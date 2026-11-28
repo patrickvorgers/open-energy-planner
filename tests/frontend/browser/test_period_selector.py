@@ -1,6 +1,7 @@
 """The shared calendar preserves page-owned day and range boundaries."""
 
 from datetime import UTC, datetime
+from pathlib import Path
 
 from playwright.sync_api import expect
 
@@ -136,3 +137,37 @@ def test_single_calendar_day_closes_the_dialog_and_returns_focus(app_page):
     expect(dialog).not_to_be_visible()
     assert page.evaluate("window.dateControl.value") == {"start": "2026-11-12", "end": "2026-11-12"}
     expect(host.locator(".period-trigger")).to_be_focused()
+
+
+def test_updated_available_days_restore_calendar_focus_without_committing(app_page):
+    """Refresh an open day calendar without submitting a filter or leaving focus on a retired day."""
+    page, url = app_page
+    host = mount(page, url, day_only=True)
+    host.locator(".period-trigger").click()
+    dialog = page.get_by_role("dialog", name="Choose day")
+    previous_focus = dialog.get_by_role("button", name="11/18/2026", exact=True)
+    previous_focus.focus()
+    expect(previous_focus).to_be_focused()
+    directory = Path("results/ci/period-selector")
+    directory.mkdir(parents=True, exist_ok=True)
+    dialog.screenshot(path=str(directory / f"calendar-{page.viewport_size['width']}.png"))
+
+    page.evaluate("window.dateControl.set({availableDays:['2026-11-13','2026-11-15']})")
+    expect(previous_focus).to_be_disabled()
+    expect(dialog.get_by_role("button", name="11/13/2026", exact=True)).to_be_focused()
+    expect(dialog.get_by_label("Day", exact=True)).to_have_value("2026-11-15")
+    assert page.evaluate("window.dateChanges") == []
+    page.keyboard.press("Escape")
+    expect(host.locator(".period-trigger")).to_be_focused()
+    assert page.evaluate("window.dateControl.value") == {"start": "2026-11-15", "end": "2026-11-15"}
+
+
+def test_custom_day_range_keeps_its_length_across_home_assistant_dst(app_page):
+    """A custom range spanning the Amsterdam fall-back moves in whole calendar days."""
+    page, url = app_page
+    host = mount(page, url)
+    page.evaluate("window.dateControl.set({start:'2026-10-24',end:'2026-10-26'})")
+    host.get_by_role("button", name="Next period").click()
+    assert page.evaluate("window.dateControl.value") == {"start": "2026-10-27", "end": "2026-10-29"}
+    host.get_by_role("button", name="Previous period").click()
+    assert page.evaluate("window.dateControl.value") == {"start": "2026-10-24", "end": "2026-10-26"}
