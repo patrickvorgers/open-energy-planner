@@ -1,5 +1,6 @@
-"""Local command admission uses app estimates without hiding newer actual vehicle measurements."""
+"""Check local EV projection admission and precedence of newer actual measurements."""
 
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
@@ -9,6 +10,17 @@ from custom_components.open_energy_planner import ev
 from tests.app.ev.support.devices import settings
 
 NOW = datetime(2026, 10, 26, 12, tzinfo=UTC)
+
+
+def vehicle_projection():
+    """Build a complete synthetic vehicle and wallbox projection."""
+    projection = {**settings(), "configuration_version": "configuration", "revision": "revision"}
+    departure = (NOW + timedelta(hours=1)).isoformat()
+    for vehicle in projection["vehicles"]:
+        vehicle.update(name="Synthetic car", next_departure=departure)
+    for point in projection["points"]:
+        point.update(name="Synthetic wallbox", actual={})
+    return projection
 
 
 @pytest.mark.parametrize(
@@ -93,11 +105,7 @@ def test_capture_preserves_meter_observation_time(monkeypatch):
 )
 def test_projection_rejects_invalid_soc_before_command_admission(field, value):
     """Nonfinite, misbound and malformed app estimates cannot enter native command state."""
-    projection = {**settings(), "configuration_version": "configuration", "revision": "revision"}
-    for vehicle in projection["vehicles"]:
-        vehicle.update(name="Synthetic car", next_departure=(NOW + timedelta(hours=1)).isoformat())
-    for point in projection["points"]:
-        point.update(name="Synthetic wallbox", actual={})
+    projection = vehicle_projection()
     actual = {
         "source_entity": "sensor.car_soc",
         "basis": "last_known",
@@ -112,11 +120,84 @@ def test_projection_rejects_invalid_soc_before_command_admission(field, value):
         ev.receive(projection)
 
 
+@pytest.mark.parametrize(
+    ("field", "value", "issue"),
+    [
+        ("connected_entity", "sensor.synthetic_plug", "Invalid EV recognition source"),
+        ("location_entity", "device_tracker." + "x" * 113, "Invalid EV recognition source"),
+        ("departure_time", "07:00:01", "Invalid daily EV departure clock"),
+        ("departure_time", "07:00+02:00", "Invalid daily EV departure clock"),
+        ("capacity_kwh", 0, "Invalid usable EV capacity"),
+        ("capacity_kwh", 1001, "Invalid usable EV capacity"),
+        ("soc_timestamp_attribute", "", "Invalid EV sample timestamp attribute"),
+        ("soc_timestamp_attribute", "x" * 65, "Invalid EV sample timestamp attribute"),
+        ("target_soc", True, "Invalid EV target SoC"),
+    ],
+)
+def test_projection_rejects_invalid_vehicle_metadata(field, value, issue):
+    """Reject invalid bindings or settings before a configuration can publish EV commands."""
+    projection = vehicle_projection()
+    projection["vehicles"][0][field] = value
+    original = deepcopy(projection)
+    with pytest.raises(ValueError, match=f"^{issue}$"):
+        ev.receive(projection)
+    assert projection == original
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "issue"),
+    [
+        (None, None, None),
+        ("status", "waiting", "Invalid EV charging request"),
+        ("vehicle_id", "different_car", "Invalid EV charging request"),
+        ("version", "", "Invalid identifier"),
+        ("ready_at", (NOW + timedelta(hours=1)).isoformat(), "Invalid EV request window"),
+        ("target_soc", 101, "Invalid EV request target"),
+        ("repeat_weekdays", None, "Invalid EV repeat weekdays"),
+        ("repeat_weekdays", [False], "Invalid EV repeat weekdays"),
+        ("repeat_weekdays", [0, 0], "Invalid EV repeat weekdays"),
+        ("repeat_weekdays", [7], "Invalid EV repeat weekdays"),
+        ("repeat_weekdays", [[]], "Invalid EV repeat weekdays"),
+    ],
+)
+def test_projection_checks_planned_request_before_vehicle_settings(field, value, issue):
+    """Keep a valid request unchanged and report a malformed request before invalid vehicle settings."""
+    projection = vehicle_projection()
+    vehicle = projection["vehicles"][0]
+    request = {
+        "id": "request",
+        "version": "request-version",
+        "status": "planned",
+        "vehicle_id": vehicle["id"],
+        "ready_at": NOW.isoformat(),
+        "departure": vehicle["next_departure"],
+        "target_soc": 100,
+        "repeat_weekdays": [0, 6],
+    }
+    vehicle["charging_request"] = request
+    vehicle["actual"] = {
+        "source_entity": vehicle["soc_entity"],
+        "basis": "estimated_from_meter",
+        "soc": 100,
+        "measured_soc": 0,
+        "observed_at": (NOW - timedelta(hours=1)).isoformat(),
+        "estimate_updated_at": NOW.isoformat(),
+    }
+    if field is not None:
+        request[field] = value
+        vehicle["capacity_kwh"] = 0
+    original = deepcopy(projection)
+    if issue is None:
+        assert ev.receive(projection) is projection
+    else:
+        with pytest.raises(ValueError, match=f"^{issue}$"):
+            ev.receive(projection)
+    assert projection == original
+
+
 def test_projection_checks_point_capability_before_power_and_membership():
     """Report the first invalid point field in the established validation order."""
-    projection = {**settings(), "configuration_version": "configuration", "revision": "revision"}
-    for vehicle in projection["vehicles"]:
-        vehicle.update(name="Synthetic car", next_departure=(NOW + timedelta(hours=1)).isoformat())
+    projection = vehicle_projection()
     point = projection["points"][0]
     point.update(name="Synthetic wallbox", control="unsupported", maximum_w=0, vehicle_ids=[])
     with pytest.raises(ValueError, match="Invalid EV capability"):
