@@ -56,6 +56,67 @@ async def worker(runtime, job):
     return result
 
 
+def _decode_history(body):
+    """Accept exactly one Recorder failure or a parsed history report."""
+    if not isinstance(body, dict):
+        raise TypeError("Invalid solar history")
+    error = body.get("error")
+    if error is None:
+        report = parse_report(body)
+        return None, report, report.history if report else None
+    if set(body) != {"request_version", "error"} or error not in (
+        "recorder_unavailable",
+        "history_unavailable",
+        "unsupported_statistics",
+    ):
+        raise ValueError("Unsupported solar history failure")
+    return error, None, None
+
+
+def _forecast_flags(runtime, current):
+    """Distinguish a usable forecast from a readable installation with no solar sources."""
+    configuration = runtime.configuration
+    if not configuration or runtime.store.issue:
+        return False, False
+    if not configuration.sources:
+        return False, True
+    return bool(forecast_usable(configuration, runtime.forecast, runtime.location, current)), False
+
+
+def _forecast_health(configuration, usable, no_sources):
+    """Explain readiness without treating missing configuration as a failed forecast."""
+    if no_sources:
+        return Health.AVAILABLE, "No solar forecast is required for this installation."
+    if usable:
+        return Health.AVAILABLE, "A current solar forecast is available."
+    unavailable = Health.UNAVAILABLE if configuration else Health.UNKNOWN
+    return unavailable, "Waiting for a usable solar forecast."
+
+
+def _forecast_retry(runtime, current, no_sources):
+    """Publish only a future retry belonging to the current configured forecast inputs."""
+    if no_sources:
+        return None
+    retry = runtime.retry_after
+    if not retry or retry <= current:
+        return None
+    return retry if runtime.failed_key == runtime.key(current) else None
+
+
+async def _restore_solar_evidence(runtime, lock):
+    """Restore committed settings under the lock and read retained feedback off-thread."""
+    async with lock:
+        if runtime.store.current is not None and runtime.store.issue:
+            cancellation = await complete_write(runtime.restore_committed_configuration)
+            if cancellation is not None:
+                raise cancellation
+        recovery = runtime.feedback_restore_job(datetime.now(UTC))
+    if recovery:
+        recovered = await asyncio.to_thread(runtime.read_feedback, recovery[1], datetime.now(UTC))
+        async with lock:
+            runtime.install_feedback_restore(recovery, recovered)
+
+
 def register(app, runtime, live, lock, persist, snapshot, membership):
     """Wire authenticated solar routes and its background model worker into the app."""
 
@@ -138,17 +199,7 @@ def register(app, runtime, live, lock, persist, snapshot, membership):
         """Accept one bounded Recorder response against the exact source/configuration request."""
         try:
             body = await request.clone(client_max_size=BYTES_PER_KIB * BYTES_PER_KIB).json()
-            if not isinstance(body, dict):
-                raise TypeError("Invalid solar history")
-            error = body.get("error")
-            if error is not None and (
-                set(body) != {"request_version", "error"}
-                or error
-                not in ("recorder_unavailable", "history_unavailable", "unsupported_statistics")
-            ):
-                raise ValueError("Unsupported solar history failure")
-            report = None if error else parse_report(body)
-            values = report.history if report else None
+            error, report, values = _decode_history(body)
         except (ValueError, TypeError, KeyError, OverflowError):
             raise web.HTTPBadRequest(text="Invalid solar history") from None
         async with lock:
@@ -248,41 +299,9 @@ def register(app, runtime, live, lock, persist, snapshot, membership):
             """Capture availability and schedule together, then publish after leaving the lock."""
             async with lock:
                 current = datetime.now(UTC)
-                usable = bool(
-                    runtime.configuration
-                    and runtime.configuration.sources
-                    and not runtime.store.issue
-                    and forecast_usable(
-                        runtime.configuration, runtime.forecast, runtime.location, current
-                    )
-                )
-                no_sources = bool(
-                    runtime.configuration
-                    and not runtime.configuration.sources
-                    and not runtime.store.issue
-                )
-                availability = (
-                    Health.AVAILABLE
-                    if usable or no_sources
-                    else Health.UNAVAILABLE
-                    if runtime.configuration
-                    else Health.UNKNOWN
-                )
-                detail = (
-                    "No solar forecast is required for this installation."
-                    if no_sources
-                    else "A current solar forecast is available."
-                    if usable
-                    else "Waiting for a usable solar forecast."
-                )
-                retry = (
-                    runtime.retry_after
-                    if not no_sources
-                    and runtime.retry_after
-                    and runtime.retry_after > current
-                    and runtime.failed_key == runtime.key(current)
-                    else None
-                )
+                usable, no_sources = _forecast_flags(runtime, current)
+                availability, detail = _forecast_health(runtime.configuration, usable, no_sources)
+                retry = _forecast_retry(runtime, current, no_sources)
                 due = next_update(current, retry) if usable or retry else None
                 context = activity_context(runtime.configuration)
             events.availability("solar", availability, detail)
@@ -294,26 +313,64 @@ def register(app, runtime, live, lock, persist, snapshot, membership):
                 context=context,
             )
 
+        async def install_result(result, activity):
+            """Install only a current result and refresh planning before publishing outcomes."""
+            async with lock:
+                installed = runtime.install(result, datetime.now(UTC))
+                if installed:
+                    if runtime.forecast is not None:
+                        forecast_logger.success("A new solar forecast is available.")
+                    if live:
+                        await live.refresh_async()
+                usable = (
+                    installed
+                    and forecast_usable(
+                        runtime.configuration,
+                        runtime.forecast,
+                        runtime.location,
+                        datetime.now(UTC),
+                    )
+                    if activity
+                    else None
+                )
+            return installed, usable
+
+        async def publish_result(activity, installed, usable):
+            """Record the background attempt outside the app state lock."""
+            await events.finish(
+                activity,
+                Outcome.COMPLETED if usable else Outcome.FAILED if installed else Outcome.SKIPPED,
+                "A new solar forecast is available."
+                if usable
+                else "No new usable solar forecast was installed. Existing forecasts retain their original expiry.",
+                usable=usable,
+            )
+            events.availability(
+                "solar",
+                Health.AVAILABLE if usable else Health.DEGRADED,
+                "Solar forecast available." if usable else "Check solar forecast validity.",
+            )
+
+        async def record_failure(job):
+            """Record a current job failure and return its bounded retry delay in seconds."""
+            async with lock:
+                failure_recorded = runtime.failed(job, datetime.now(UTC)) if job else False
+                retry_seconds = SOLAR_WORKER_POLL_SECONDS
+                if (
+                    failure_recorded
+                    and runtime.retry_after
+                    and runtime.retry_after > datetime.now(UTC)
+                ):
+                    retry_seconds = (runtime.retry_after - datetime.now(UTC)).total_seconds()
+            return max(SOLAR_WORKER_POLL_SECONDS, round(retry_seconds))
+
         async def update():
             """Install only results matching current immutable inputs, with bounded retry on failure."""
             while True:
                 job = None
                 activity = None
                 try:
-                    async with lock:
-                        if runtime.store.current is not None and runtime.store.issue:
-                            cancellation = await complete_write(
-                                runtime.restore_committed_configuration
-                            )
-                            if cancellation is not None:
-                                raise cancellation
-                        recovery = runtime.feedback_restore_job(datetime.now(UTC))
-                    if recovery:
-                        recovered = await asyncio.to_thread(
-                            runtime.read_feedback, recovery[1], datetime.now(UTC)
-                        )
-                        async with lock:
-                            runtime.install_feedback_restore(recovery, recovered)
+                    await _restore_solar_evidence(runtime, lock)
                     async with lock:
                         job = runtime.job(datetime.now(UTC))
                         context = activity_context(job[1]) if job else None
@@ -326,40 +383,9 @@ def register(app, runtime, live, lock, persist, snapshot, membership):
                             else None
                         )
                         result = await worker(runtime, job)
-                        async with lock:
-                            installed = runtime.install(result, datetime.now(UTC))
-                            if installed:
-                                if runtime.forecast is not None:
-                                    forecast_logger.success("A new solar forecast is available.")
-                                if live:
-                                    await live.refresh_async()
-                            if activity:
-                                usable = installed and forecast_usable(
-                                    runtime.configuration,
-                                    runtime.forecast,
-                                    runtime.location,
-                                    datetime.now(UTC),
-                                )
+                        installed, usable = await install_result(result, activity)
                         if activity:
-                            await events.finish(
-                                activity,
-                                Outcome.COMPLETED
-                                if usable
-                                else Outcome.FAILED
-                                if installed
-                                else Outcome.SKIPPED,
-                                "A new solar forecast is available."
-                                if usable
-                                else "No new usable solar forecast was installed. Existing forecasts retain their original expiry.",
-                                usable=usable,
-                            )
-                            events.availability(
-                                "solar",
-                                Health.AVAILABLE if usable else Health.DEGRADED,
-                                "Solar forecast available."
-                                if usable
-                                else "Check solar forecast validity.",
-                            )
+                            await publish_result(activity, installed, usable)
                 except Exception:
                     if events and job and activity in events.running:
                         await events.finish(
@@ -367,18 +393,10 @@ def register(app, runtime, live, lock, persist, snapshot, membership):
                             Outcome.FAILED,
                             "Solar forecast update failed. Retaining only valid forecasts. Planning still requires usable solar data.",
                         )
-                    async with lock:
-                        failure_recorded = runtime.failed(job, datetime.now(UTC)) if job else False
-                        retry_seconds = (
-                            (runtime.retry_after - datetime.now(UTC)).total_seconds()
-                            if failure_recorded
-                            and runtime.retry_after
-                            and runtime.retry_after > datetime.now(UTC)
-                            else SOLAR_WORKER_POLL_SECONDS
-                        )
+                    retry_seconds = await record_failure(job)
                     forecast_logger.exception(
                         "Retaining only valid forecasts. Planning still requires usable solar data.",
-                        retry_seconds=max(SOLAR_WORKER_POLL_SECONDS, round(retry_seconds)),
+                        retry_seconds=retry_seconds,
                     )
                 if events:
                     await publish_status()
