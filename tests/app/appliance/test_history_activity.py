@@ -1,6 +1,7 @@
 """History activity distinguishes examined coverage from actual usable paired measurements."""
 
 import asyncio
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -140,6 +141,72 @@ def test_history_activity_recovers_only_for_real_usable_intervals(service, opera
                     assert terminal[0]["state"] == "completed"
                     assert terminal[0]["usable"] is True and terminal[0]["recovered"] is True
                     assert ("appliances", "history") not in events.failed
+        finally:
+            await events.close()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("operation", "resolution", "progress_field", "advanced_edge"),
+    [
+        ("fine_history", "5minute", "fine_import", "start"),
+        ("hourly_history", "hour", "history_import", "end"),
+    ],
+)
+def test_history_activity_skips_replayed_checkpoint_without_batch_metadata(
+    service, operation, resolution, progress_field, advanced_edge
+):
+    """A retained scan checkpoint can recognize a replay without per-batch evidence metadata."""
+
+    async def scenario():
+        """Persist a checkpoint shaped like older archives and submit its completed range."""
+        now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+        history.scan(
+            service,
+            ENTITY,
+            POWER,
+            "processing",
+            (now - timedelta(days=14)).isoformat(),
+            now.isoformat(),
+            now,
+            resolution=resolution,
+        )
+        pending = history.request(service.state["devices"][ENTITY], resolution=resolution)
+        saved = deepcopy(service.state)
+        progress = saved["devices"][ENTITY][progress_field]
+        progress["cursor"] = pending[advanced_edge]
+        assert "last_batch" not in progress
+        service.commit(saved)
+
+        events = Events(ActivityStore(service.documents.engine))
+        app = web.Application()
+        app[EVENTS] = events
+        register_appliance_routes(app, service)
+        cursor = events.cursor
+        try:
+            async with TestClient(TestServer(app)) as client:
+                response = await client.post(
+                    "/v1/appliances/" + operation,
+                    json={
+                        "entity_id": ENTITY,
+                        "power_entity": POWER,
+                        "rows": [],
+                        "synthetic": False,
+                        **pending,
+                    },
+                )
+                assert response.status == 200
+            terminal = [
+                row["value"]
+                for row in events.changes(cursor)["events"]
+                if row["topic"] == "activity" and row["value"]["state"] != "running"
+            ]
+            assert len(terminal) == 1
+            assert terminal[0]["state"] == "skipped"
+            assert terminal[0]["detail"] == "This appliance history batch was already processed."
+            assert terminal[0]["usable"] is False
+            assert service.state["devices"][ENTITY][progress_field] == progress
         finally:
             await events.close()
 

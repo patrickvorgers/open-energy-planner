@@ -185,12 +185,22 @@ def test_claim_checks_expiry_after_lock_and_worker_waits(tasks, monkeypatch, wai
 
 
 @pytest.mark.parametrize(
-    "change", ["unrelated_write", "claim", "invalidation", "disable", "replace_plan", "expiry"]
+    "change",
+    [
+        "unrelated_write",
+        "write_in_progress",
+        "claim",
+        "invalidation",
+        "disable",
+        "replace_plan",
+        "expiry",
+    ],
 )
 def test_published_appliance_read_rechecks_changes_to_start_authority(tasks, monkeypatch, change):
     """Only unchanged, unexpired start authority survives concurrent response encoding."""
     import asyncio
     import threading
+    from contextlib import AsyncExitStack
     from types import SimpleNamespace
 
     from aiohttp import web
@@ -239,7 +249,7 @@ def test_published_appliance_read_rechecks_changes_to_start_authority(tasks, mon
         appliance_api.register(
             app, tasks, repository, None, lock, ev, thermal, mark_command_free=mark_command_free
         )
-        async with TestClient(TestServer(app)) as client:
+        async with TestClient(TestServer(app)) as client, AsyncExitStack() as concurrent_write:
             pending = asyncio.create_task(client.get("/v1/appliances"))
             try:
                 assert await asyncio.to_thread(entered.wait, 5)
@@ -256,6 +266,8 @@ def test_published_appliance_read_rechecks_changes_to_start_authority(tasks, mon
                 elif change == "unrelated_write":
                     async with lock:
                         pass
+                elif change == "write_in_progress":
+                    await concurrent_write.enter_async_context(lock)
                 elif change == "invalidation":
                     repository.pending_invalidation = True
                 elif change == "disable":

@@ -311,7 +311,12 @@ def _task_action(operation, body, service, now, repository):
 
 
 async def _write_action(app, service, operation, body, apply):
-    """Complete the durable write and record bounded learning activity when applicable."""
+    """Complete the durable write and record bounded learning activity when applicable.
+
+    The caller holds the appliance mutation lock across the worker wait so the
+    history frontiers describe this operation alone. Return deferred cancellation
+    so the route can refresh planning after a committed write before raising it.
+    """
     from open_energy_planner.activities.api import EVENTS
     from open_energy_planner.activities.events import Outcome
 
@@ -372,9 +377,9 @@ def _learning_outcome(service, body, operation, progress_field, previous_checkpo
         ]
         return True, summary["usable_intervals"] > 0
     progress = settings[progress_field]
-    accepted = previous_checkpoint != _history_frontier(progress)
-    summary = progress["last_batch"]
-    return accepted, accepted and summary["usable_intervals"] > 0
+    if previous_checkpoint == _history_frontier(progress):
+        return False, False
+    return True, progress["last_batch"]["usable_intervals"] > 0
 
 
 def _start_authority_is_current(repository, lock, view, plan, first_expiry):

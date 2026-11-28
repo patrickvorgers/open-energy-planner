@@ -278,7 +278,10 @@ def _average_irregular(previous, learned, weight):
         tuple(powers),
         previous.samples + 1,
         "synthetic" if "synthetic" in (previous.evidence, learned.evidence) else "measured",
-        phase_durations_seconds=tuple(right - left for left, right in pairwise(boundaries)),
+        # Subtraction can put adjacent microsecond boundaries below the minimum duration.
+        phase_durations_seconds=tuple(
+            round(right - left, 6) for left, right in pairwise(boundaries)
+        ),
     )
 
 
