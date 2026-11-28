@@ -1813,7 +1813,9 @@ def test_appliance_evidence_waits_for_all_reads_before_next_poll(app_page):
         """Keep the companion request active until explicitly released by the test."""
         if failing[0]:
             held.append(route)
-            page.evaluate("window.applianceCompanionReadHeld = true")
+            page.evaluate(
+                "() => { document.documentElement.dataset.applianceCompanionRead = 'held'; }"
+            )
         else:
             route.fulfill(json=sources)
 
@@ -1830,7 +1832,7 @@ def test_appliance_evidence_waits_for_all_reads_before_next_poll(app_page):
     initial_reads = len(reads)
     try:
         page.clock.fast_forward(10000)
-        page.wait_for_function("window.applianceCompanionReadHeld === true")
+        expect(page.locator("html")).to_have_attribute("data-appliance-companion-read", "held")
         page.clock.fast_forward(10000)
         page.evaluate("async () => (await fetch('/setup/session')).json()")
         assert len(reads) == initial_reads + 1
