@@ -232,21 +232,34 @@ def _trained_device(entity, record, archives, observed):
     observed[entity] = diagnostics
     ready = (
         _selection_ready(record, selection)
-        and bool(active)
+        and _active_forecast_ready(forecast, baseline, active)
+        and diagnostics["ridge"]
+    )
+    if entity == "sensor.oep_test_heat_pump_energy" and not _weather_training_ready(
+        selection, diagnostics["weather"]
+    ):
+        return False
+    return ready
+
+
+def _active_forecast_ready(forecast, baseline, active):
+    """Verify that the live choice matches the archived candidate and has a fitted baseline."""
+    return (
+        bool(active)
         and _forecast_ready(forecast, active["model"])
         and forecast.get("version") == active.get("version")
         and _forecast_ready(baseline, "weekday-hour-v2")
-        and diagnostics["ridge"]
     )
-    if entity == "sensor.oep_test_heat_pump_energy":
-        quality = selection.get("training_quality") or {}
-        if not (
-            diagnostics["weather"]
-            and quality.get("source_hours", 0) >= MIN_MODEL_TRAINING_HOURS
-            and quality.get("used_hours", 0) >= MIN_MODEL_TRAINING_HOURS
-        ):
-            ready = False
-    return ready
+
+
+def _weather_training_ready(selection, weather_ready):
+    """Require enough source and fitted history for the heat-pump weather model."""
+    quality = selection.get("training_quality") or {}
+    return (
+        weather_ready
+        and quality.get("source_hours", 0) >= MIN_MODEL_TRAINING_HOURS
+        and quality.get("used_hours", 0) >= MIN_MODEL_TRAINING_HOURS
+    )
 
 
 def _composition_ready(result, records, required):
