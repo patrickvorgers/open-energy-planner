@@ -5,6 +5,8 @@ import logging
 import threading
 from dataclasses import FrozenInstanceError, replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -16,6 +18,7 @@ from open_energy_planner.optimization.domain import Costs, SolveResult, Status
 from open_energy_planner.planning import (
     CommandMapper,
     PlanningCoordinator,
+    PlanningOutcome,
     PlanningService,
     PublicationSuperseded,
 )
@@ -508,6 +511,152 @@ def test_native_worker_deadline_does_not_prevent_a_later_successful_worker():
         assert stopped.plan is None and stopped.stop_reason == "worker_timeout"
         result = await ProcessSolver().solve(snapshot.problem)
         assert result.status == Status.OPTIMAL
+
+    asyncio.run(scenario())
+
+
+def test_closing_during_publication_preserves_the_confirmed_attempt_without_setting_ready():
+    """Audit an acknowledged plan after close without reporting a new ready generation."""
+
+    async def scenario():
+        """Close while the repository callback is waiting to acknowledge the original candidate."""
+        entered, accept = asyncio.Event(), asyncio.Event()
+        acknowledged = []
+        audit = AsyncMock()
+
+        async def publish(document):
+            """Delay acknowledgement of the candidate until the coordinator is closing."""
+            entered.set()
+            await accept.wait()
+            acknowledged.append(document)
+
+        coordinator = PlanningCoordinator(
+            service(), publish, clock=lambda: NOW, record_calculation=audit
+        )
+        snapshot = capture(NOW)
+        coordinator.submit(snapshot)
+        await asyncio.wait_for(entered.wait(), 2)
+        closing = asyncio.create_task(coordinator.close())
+        await asyncio.sleep(0)
+        assert coordinator.closed
+        accept.set()
+        await closing
+        assert coordinator.published == (snapshot, acknowledged[0])
+        assert coordinator.status == "calculating"
+        audit.assert_awaited_once()
+        assert audit.await_args.args[0] is snapshot
+        assert audit.await_args.args[-1] == "published"
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_round_finishes_activity_before_audit_on_close_and_cancellation(cancelled):
+    """Closing records only the result. Cancellation propagates and records an interrupted activity first."""
+
+    async def scenario():
+        """Keep calculation pending until the coordinator is closing, then release or cancel it."""
+        from open_energy_planner.activities.events import Outcome
+
+        entered, release = asyncio.Event(), asyncio.Event()
+        snapshot = capture(NOW)
+        trace = []
+        outcome = PlanningOutcome(None, "not_ready", None)
+        publish = AsyncMock()
+
+        async def calculate(candidate):
+            """Return one completed attempt after graceful close, or let task cancellation propagate."""
+            assert candidate is snapshot
+            entered.set()
+            await release.wait()
+            return outcome
+
+        async def finish(activity, state, message, *, usable, context):
+            """Record the activity disposition before optional history starts."""
+            trace.append(("activity", activity, state, message, usable, context))
+
+        async def record(*arguments):
+            """Record the exact attempted snapshot, result, timestamps and reason."""
+            trace.append(("audit", *arguments))
+
+        coordinator = PlanningCoordinator(
+            SimpleNamespace(calculate=calculate),
+            publish,
+            clock=lambda: NOW,
+            record_calculation=record,
+        )
+        coordinator.events = SimpleNamespace(start=AsyncMock(return_value="attempt"), finish=finish)
+        coordinator.submit(snapshot)
+        await asyncio.wait_for(entered.wait(), 2)
+        closing = asyncio.create_task(coordinator.close())
+        await asyncio.sleep(0)
+        assert coordinator.closed
+        if cancelled:
+            coordinator.task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await closing
+        else:
+            release.set()
+            await closing
+        assert coordinator.published is None
+        publish.assert_not_awaited()
+        assert trace == [
+            (
+                "activity",
+                "attempt",
+                Outcome.INTERRUPTED if cancelled else Outcome.CANCELLED,
+                "No plan was activated. Existing commands retain their original validity.",
+                False,
+                None,
+            ),
+            (
+                "audit",
+                snapshot,
+                None if cancelled else outcome,
+                NOW,
+                NOW,
+                "interrupted" if cancelled else "not_ready",
+            ),
+        ]
+
+    asyncio.run(scenario())
+
+
+def test_stale_round_rechecks_latest_after_audit_changes_the_pending_snapshot():
+    """A stale no-plan outcome skips its status update, then rechecks work queued by the audit."""
+
+    async def scenario():
+        """Replace the selected input during calculation and reselect it from the first audit."""
+        original = capture(NOW)
+        replacement = replace(original, snapshot_id="new-input")
+        attempts, audited = [], []
+        publish = AsyncMock()
+
+        async def calculate(snapshot):
+            """Make the first attempt stale before returning the same ordinary no-plan outcome."""
+            attempts.append(snapshot)
+            if len(attempts) == 1:
+                coordinator.submit(replacement)
+            return PlanningOutcome(None, "no_usable_plan", None)
+
+        async def record(snapshot, _outcome, _started, _finished, reason):
+            """Reselect the original while the stale attempt's history callback still owns the round."""
+            audited.append((snapshot, reason))
+            if len(audited) == 1:
+                coordinator.submit(original)
+
+        coordinator = PlanningCoordinator(
+            SimpleNamespace(calculate=calculate),
+            publish,
+            clock=lambda: NOW,
+            record_calculation=record,
+        )
+        coordinator.submit(original)
+        await coordinator.wait()
+        assert attempts == [original, original]
+        assert audited == [(original, "no_usable_plan"), (original, "no_usable_plan")]
+        assert (coordinator.status, coordinator.reason) == ("failed", "no_usable_plan")
+        publish.assert_not_awaited()
 
     asyncio.run(scenario())
 
