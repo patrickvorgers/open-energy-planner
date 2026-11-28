@@ -59,6 +59,30 @@ const importRate = step => step.buyRate;
 const baseExportRate = step => step.sellRate;
 const exportRate = step => step.exportWithBonus ?? step.sellRate;
 
+/** Summarize only contiguous plan evidence, keeping an empty quarter readable. */
+function quarterReadout(start, parts) {
+    const {start: coveredStart, step: firstStep} = parts[0];
+    const coveredEnd = parts.at(-1).end;
+    const quarter = {start, end: start + QUARTER_MILLISECONDS, coveredStart,
+        coveredEnd, currency: firstStep.currency, firstStep};
+    if (parts.some((part, index) => index && part.start !== parts[index - 1].end)) {
+        return {...quarter, priceStatus: "Market rate provenance unavailable", imports: {}, exports: {}, commands: []};
+    }
+    const duration = coveredEnd - coveredStart;
+    const includesBonus = parts.some(({step}) => Number.isFinite(step.exportWithBonus) && step.exportWithBonus !== step.sellRate);
+    const priceStatus = parts.every(({step}) => step.priceStatus === firstStep.priceStatus)
+        ? firstStep.priceStatus : "Market rate provenance varies within the covered quarter";
+    return {...quarter, priceStatus, includesBonus,
+        spotRate: meanRate(parts, step => step.spotRate, duration),
+        buyRate: meanRate(parts, importRate, duration),
+        sellRate: meanRate(parts, baseExportRate, duration),
+        bonusRate: includesBonus ? meanRate(parts, exportRate, duration) : null,
+        imports: quarterSettlement(parts, "gridImport", importRate),
+        exports: quarterSettlement(parts, "gridExport", exportRate),
+        commands: quarterCommands(parts, coveredEnd),
+    };
+}
+
 /** Prepare one display readout per UTC quarter while retaining actual coverage at plan edges. */
 export function planningQuarterReadouts(steps) {
     const partsByStart = new Map();
@@ -71,25 +95,5 @@ export function planningQuarterReadouts(steps) {
             partsByStart.get(start).push({step, start: left, end, fraction: (end - left) / (step.end - step.start)});
         }
     }
-    return new Map([...partsByStart].map(([start, parts]) => {
-        const coveredStart = parts[0].start, coveredEnd = parts.at(-1).end;
-        const contiguous = parts.every((part, index) => !index || part.start === parts[index - 1].end);
-        const provenance = new Set(parts.map(({step}) => step.priceStatus));
-        const includesBonus = parts.some(({step}) => Number.isFinite(step.exportWithBonus) && step.exportWithBonus !== step.sellRate);
-        const duration = coveredEnd - coveredStart;
-        return [start, {
-            start, end: start + QUARTER_MILLISECONDS, coveredStart, coveredEnd,
-            currency: parts[0].step.currency, firstStep: parts[0].step,
-            priceStatus: contiguous && provenance.size === 1 ? parts[0].step.priceStatus
-                : "Market rate provenance varies within the covered quarter",
-            spotRate: contiguous ? meanRate(parts, step => step.spotRate, duration) : null,
-            buyRate: contiguous ? meanRate(parts, importRate, duration) : null,
-            sellRate: contiguous ? meanRate(parts, baseExportRate, duration) : null,
-            bonusRate: contiguous && includesBonus ? meanRate(parts, exportRate, duration) : null,
-            includesBonus,
-            imports: contiguous ? quarterSettlement(parts, "gridImport", importRate) : {},
-            exports: contiguous ? quarterSettlement(parts, "gridExport", exportRate) : {},
-            commands: contiguous ? quarterCommands(parts, coveredEnd) : [],
-        }];
-    }));
+    return new Map([...partsByStart].map(([start, parts]) => [start, quarterReadout(start, parts)]));
 }
