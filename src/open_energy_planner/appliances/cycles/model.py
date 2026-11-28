@@ -43,54 +43,68 @@ class CycleProfile:
 
     def __post_init__(self):
         """Require finite measured nonnegative phases, including legitimate zero-power pauses."""
-        if (
-            type(self.phase_seconds) is not int
-            or self.phase_seconds not in (FINE_PROFILE_SECONDS, PROFILE_STEP_SECONDS)
-            or not isinstance(self.power_w, tuple)
-            or not 1
-            <= len(self.power_w)
-            <= (
-                MAX_VARIABLE_PROFILE_STEPS
-                if self.phase_durations_seconds is not None
-                else MAX_CYCLE_HOURS * SECONDS_PER_HOUR / self.phase_seconds
-            )
-            or type(self.samples) is not int
-            or self.samples < 1
-            or self.evidence not in ("measured", "synthetic", "manual", "hourly_estimate")
-            or any(
-                type(power) not in (int, float)
-                or not isfinite(power)
-                or not 0 <= power <= MAX_CYCLE_POWER_W
-                for power in self.power_w
-            )
-            or (
-                self.phase_durations_seconds is not None
-                and (
-                    not isinstance(self.phase_durations_seconds, tuple)
-                    or len(self.phase_durations_seconds) != len(self.power_w)
-                    or any(
-                        type(seconds) not in (int, float) or not isfinite(seconds) or seconds < 1e-6
-                        for seconds in self.phase_durations_seconds
-                    )
-                    or self.measured_duration_seconds is not None
-                    or round(sum(self.phase_durations_seconds), 6)
-                    > MAX_CYCLE_HOURS * SECONDS_PER_HOUR
-                )
-            )
-            or (
-                self.measured_duration_seconds is not None
-                and (
-                    type(self.measured_duration_seconds) not in (int, float)
-                    or not isfinite(self.measured_duration_seconds)
-                    or not (len(self.power_w) - 1) * self.phase_seconds
-                    < self.measured_duration_seconds
-                    <= len(self.power_w) * self.phase_seconds
-                )
-            )
-            or self.duration_seconds < PROFILE_STEP_SECONDS
-            or sum(self.power_w) <= 0
+        if not (
+            self._valid_shape() and self._valid_power_evidence() and self._valid_phase_timing()
         ):
             raise ValueError("A complete measured cycle profile is required")
+        if self.duration_seconds < PROFILE_STEP_SECONDS or sum(self.power_w) <= 0:
+            raise ValueError("A complete measured cycle profile is required")
+
+    def _valid_shape(self):
+        """Bound the number of phases according to the declared timing representation."""
+        if type(self.phase_seconds) is not int or self.phase_seconds not in (
+            FINE_PROFILE_SECONDS,
+            PROFILE_STEP_SECONDS,
+        ):
+            return False
+        if not isinstance(self.power_w, tuple):
+            return False
+        limit = (
+            MAX_VARIABLE_PROFILE_STEPS
+            if self.phase_durations_seconds is not None
+            else MAX_CYCLE_HOURS * SECONDS_PER_HOUR / self.phase_seconds
+        )
+        return 1 <= len(self.power_w) <= limit
+
+    def _valid_power_evidence(self):
+        """Check sample provenance and the bounded, finite AC power of each phase."""
+        if type(self.samples) is not int or self.samples < 1:
+            return False
+        if self.evidence not in ("measured", "synthetic", "manual", "hourly_estimate"):
+            return False
+        return all(
+            type(power) in (int, float) and isfinite(power) and 0 <= power <= MAX_CYCLE_POWER_W
+            for power in self.power_w
+        )
+
+    def _valid_phase_timing(self):
+        """Allow a shorter last uniform phase or a separately timed irregular trace."""
+        if self.phase_durations_seconds is not None:
+            return self._valid_irregular_durations()
+        duration = self.measured_duration_seconds
+        if duration is None:
+            return True
+        if type(duration) not in (int, float) or not isfinite(duration):
+            return False
+        return (
+            (len(self.power_w) - 1) * self.phase_seconds
+            < duration
+            <= (len(self.power_w) * self.phase_seconds)
+        )
+
+    def _valid_irregular_durations(self):
+        """Require one finite duration per phase and no competing uniform-clock override."""
+        durations = self.phase_durations_seconds
+        if not isinstance(durations, tuple) or len(durations) != len(self.power_w):
+            return False
+        if any(
+            type(seconds) not in (int, float) or not isfinite(seconds) or seconds < 1e-6
+            for seconds in durations
+        ):
+            return False
+        return self.measured_duration_seconds is None and round(sum(durations), 6) <= (
+            MAX_CYCLE_HOURS * SECONDS_PER_HOUR
+        )
 
     @property
     def duration_seconds(self):
@@ -217,66 +231,82 @@ def average_profiles(previous, learned, *, previous_weight=None):
     duration = max(previous.duration_seconds, learned.duration_seconds)
     phase_seconds = max(previous.phase_seconds, learned.phase_seconds)
     if previous.phase_durations_seconds is not None or learned.phase_durations_seconds is not None:
-        previous_boundaries, learned_boundaries = (
-            previous.phase_boundaries,
-            learned.phase_boundaries,
-        )
-        boundaries = []
-        for boundary in merge(previous_boundaries, learned_boundaries):
-            if not boundaries or boundary != boundaries[-1]:
-                boundaries.append(boundary)
-                if len(boundaries) - 1 > MAX_VARIABLE_PROFILE_STEPS:
-                    raise ValueError("Cycle profile exceeds bounded phase complexity")
-        previous_index, learned_index = 0, 0
-        powers = []
-        for left in boundaries[:-1]:
-            while (
-                previous_index + 1 < len(previous_boundaries)
-                and previous_boundaries[previous_index + 1] <= left
-            ):
-                previous_index += 1
-            while (
-                learned_index + 1 < len(learned_boundaries)
-                and learned_boundaries[learned_index + 1] <= left
-            ):
-                learned_index += 1
-            # Every union interval lies within one phase per source. Exhausted sources contribute zero.
-            previous_power = (
-                previous.power_w[previous_index] if previous_index < len(previous.power_w) else 0
-            )
-            learned_power = (
-                learned.power_w[learned_index] if learned_index < len(learned.power_w) else 0
-            )
-            powers.append((previous_power * weight + learned_power) / (weight + 1))
-        return CycleProfile(
-            tuple(powers),
-            previous.samples + 1,
-            "synthetic" if "synthetic" in (previous.evidence, learned.evidence) else "measured",
-            phase_durations_seconds=tuple(right - left for left, right in pairwise(boundaries)),
-        )
+        return _average_irregular(previous, learned, weight)
+    return _average_uniform(previous, learned, weight, duration, phase_seconds)
 
-    def phase_energy(cycle, left, right):
-        """Integrate only intersecting source phases without inventing finer source detail."""
-        return sum(
-            cycle.power_w[index]
-            * max(
-                0,
-                min(right, (index + 1) * cycle.phase_seconds, cycle.duration_seconds)
-                - max(left, index * cycle.phase_seconds),
-            )
-            for index in range(
-                int(left // cycle.phase_seconds),
-                min(len(cycle.power_w), ceil(right / cycle.phase_seconds)),
-            )
-        )
 
+def _phase_union(previous_boundaries, learned_boundaries):
+    """Merge sorted elapsed boundaries and enforce the maximum supported phase count."""
+    boundaries = []
+    for boundary in merge(previous_boundaries, learned_boundaries):
+        if not boundaries or boundary != boundaries[-1]:
+            boundaries.append(boundary)
+            if len(boundaries) - 1 > MAX_VARIABLE_PROFILE_STEPS:
+                raise ValueError("Cycle profile exceeds bounded phase complexity")
+    return boundaries
+
+
+def _average_irregular(previous, learned, weight):
+    """Sweep aligned irregular phases and treat exhausted sources as zero."""
+    previous_boundaries, learned_boundaries = (
+        previous.phase_boundaries,
+        learned.phase_boundaries,
+    )
+    boundaries = _phase_union(previous_boundaries, learned_boundaries)
+    previous_index, learned_index = 0, 0
+    powers = []
+    for left in boundaries[:-1]:
+        while (
+            previous_index + 1 < len(previous_boundaries)
+            and previous_boundaries[previous_index + 1] <= left
+        ):
+            previous_index += 1
+        while (
+            learned_index + 1 < len(learned_boundaries)
+            and learned_boundaries[learned_index + 1] <= left
+        ):
+            learned_index += 1
+        # Every union interval lies within one phase per source. Exhausted sources contribute zero.
+        previous_power = (
+            previous.power_w[previous_index] if previous_index < len(previous.power_w) else 0
+        )
+        learned_power = (
+            learned.power_w[learned_index] if learned_index < len(learned.power_w) else 0
+        )
+        powers.append((previous_power * weight + learned_power) / (weight + 1))
+    return CycleProfile(
+        tuple(powers),
+        previous.samples + 1,
+        "synthetic" if "synthetic" in (previous.evidence, learned.evidence) else "measured",
+        phase_durations_seconds=tuple(right - left for left, right in pairwise(boundaries)),
+    )
+
+
+def _phase_energy(cycle, left, right):
+    """Integrate only intersecting source phases without inventing finer source detail."""
+    return sum(
+        cycle.power_w[index]
+        * max(
+            0,
+            min(right, (index + 1) * cycle.phase_seconds, cycle.duration_seconds)
+            - max(left, index * cycle.phase_seconds),
+        )
+        for index in range(
+            int(left // cycle.phase_seconds),
+            min(len(cycle.power_w), ceil(right / cycle.phase_seconds)),
+        )
+    )
+
+
+def _average_uniform(previous, learned, weight, duration, phase_seconds):
+    """Rebin two uniform traces at the coarser cadence, including any final partial phase."""
     powers = tuple(
         (
-            phase_energy(
+            _phase_energy(
                 previous, index * phase_seconds, min(duration, (index + 1) * phase_seconds)
             )
             * weight
-            + phase_energy(
+            + _phase_energy(
                 learned, index * phase_seconds, min(duration, (index + 1) * phase_seconds)
             )
         )
@@ -306,29 +336,9 @@ def learn_cycle(points, started_at, completed_at, *, synthetic=False):
     duration = (completed_at - started_at).total_seconds()
     if not PROFILE_STEP_SECONDS <= duration <= MAX_CYCLE_HOURS * SECONDS_PER_HOUR:
         raise ValueError("Cycle duration needs at least one quarter and at most twelve hours")
-    if len(points) < 2:
-        raise ValueError("Fine cumulative energy history is required")
-    samples = tuple((instant(row["at"]), row["kwh"]) for row in points)
-    if any(
-        type(value) not in (int, float)
-        or not isfinite(value)
-        or abs(value) > MAX_ENERGY_COUNTER_KWH
-        for _, value in samples
-    ) or any(
-        not 0 < (right[0] - left[0]).total_seconds() <= PROFILE_STEP_SECONDS or right[1] < left[1]
-        for left, right in pairwise(samples)
-    ):
-        raise ValueError("Cycle history has gaps, resets or coarse observations")
+    samples = _checked_meter_samples(points)
     if samples[0][0] > started_at or samples[-1][0] < completed_at:
         raise ValueError("Cycle history does not cover the complete run")
-
-    def counter(at):
-        """Interpolate a measured cumulative counter only inside its bounded fine segment."""
-        for left, right in pairwise(samples):
-            if left[0] <= at <= right[0]:
-                fraction = (at - left[0]).total_seconds() / (right[0] - left[0]).total_seconds()
-                return left[1] + (right[1] - left[1]) * fraction
-        raise ValueError("Cycle endpoint missing")
 
     phase_seconds = (
         FINE_PROFILE_SECONDS
@@ -343,7 +353,7 @@ def learn_cycle(points, started_at, completed_at, *, synthetic=False):
     while start < completed_at:
         end = min(completed_at, start + timedelta(seconds=phase_seconds))
         powers.append(
-            (counter(end) - counter(start))
+            (_counter_at(samples, end) - _counter_at(samples, start))
             * WATTS_PER_KW
             * SECONDS_PER_HOUR
             / (end - start).total_seconds()
@@ -355,3 +365,32 @@ def learn_cycle(points, started_at, completed_at, *, synthetic=False):
         measured_duration_seconds=duration if duration % phase_seconds else None,
         phase_seconds=phase_seconds,
     )
+
+
+def _checked_meter_samples(points):
+    """Validate finite meter values before testing strictly ordered, continuous evidence."""
+    if len(points) < 2:
+        raise ValueError("Fine cumulative energy history is required")
+    samples = tuple((instant(row["at"]), row["kwh"]) for row in points)
+    history_error = "Cycle history has gaps, resets or coarse observations"
+    if any(
+        type(value) not in (int, float)
+        or not isfinite(value)
+        or abs(value) > MAX_ENERGY_COUNTER_KWH
+        for _, value in samples
+    ):
+        raise ValueError(history_error)
+    for left, right in pairwise(samples):
+        gap = (right[0] - left[0]).total_seconds()
+        if not 0 < gap <= PROFILE_STEP_SECONDS or right[1] < left[1]:
+            raise ValueError(history_error)
+    return samples
+
+
+def _counter_at(samples, at):
+    """Interpolate a measured cumulative counter only inside its bounded fine segment."""
+    for left, right in pairwise(samples):
+        if left[0] <= at <= right[0]:
+            fraction = (at - left[0]).total_seconds() / (right[0] - left[0]).total_seconds()
+            return left[1] + (right[1] - left[1]) * fraction
+    raise ValueError("Cycle endpoint missing")
