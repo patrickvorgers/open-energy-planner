@@ -634,19 +634,17 @@ def _hourly_mae(rows, errors):
     return fsum(fsum(values) / len(values) for values in by_hour.values()) / len(by_hour)
 
 
-def _weather_samples(source, location, weather, physical_hours, forecast_runs, forecast_physical):
-    """Pair each measured hour with original forecasts rather than substituting observed weather.
-
-    A None run collection is an explicit low-level controlled-weather experiment.
-    The production runtime always supplies a run collection, including an empty
-    collection while import is incomplete. Empty forecasts never borrow reanalysis.
-    """
+def _controlled_weather_samples(source_id, weather, physical_hours):
+    """Pair observed conditions and physical evidence only for controlled experiments."""
     samples = defaultdict(list)
-    if forecast_runs is None:
-        expected = {row.start: row for row in physical_hours if row.source_id == source.source_id}
-        for conditions in weather:
-            samples[conditions.start].append((conditions, expected.get(conditions.start)))
-        return samples
+    expected = {row.start: row for row in physical_hours if row.source_id == source_id}
+    for conditions in weather:
+        samples[conditions.start].append((conditions, expected.get(conditions.start)))
+    return samples
+
+
+def _location_runs(forecast_runs, location):
+    """Keep the first original run per initialization, all for the exact configured site."""
     seen = set()
     for run in sorted(
         forecast_runs, key=lambda value: (value.initialized_at, value.forecast_origin)
@@ -656,10 +654,17 @@ def _weather_samples(source, location, weather, physical_hours, forecast_runs, f
         if run.initialized_at in seen:
             continue
         seen.add(run.initialized_at)
+        yield run
+
+
+def _forecast_weather_samples(source_id, location, forecast_runs, forecast_physical):
+    """Index original forecast evidence within the supported lead-time window."""
+    samples = defaultdict(list)
+    for run in _location_runs(forecast_runs, location):
         expected = {
             row.start: row
             for row in (forecast_physical or {}).get(run.version, ())
-            if row.source_id == source.source_id
+            if row.source_id == source_id
         }
         for conditions in run.hours:
             if (
@@ -669,6 +674,13 @@ def _weather_samples(source, location, weather, physical_hours, forecast_runs, f
             ):
                 samples[conditions.start].append((conditions, expected.get(conditions.start)))
     return samples
+
+
+def _weather_samples(source, location, weather, physical_hours, forecast_runs, forecast_physical):
+    """Distinguish the controlled experiment from production's original-run evidence."""
+    if forecast_runs is None:
+        return _controlled_weather_samples(source.source_id, weather, physical_hours)
+    return _forecast_weather_samples(source.source_id, location, forecast_runs, forecast_physical)
 
 
 def _predict_rows(model_json, rows, max_power_kw, trend=None):
@@ -771,36 +783,52 @@ def _periods(excluded):
     return tuple(periods)
 
 
-def _training_rows(source, history, samples, geometry, before, known_at, max_power_kw, feedback):
-    """Build eligible measured rows and retain the first exclusion reason per weather sample."""
-    rows, excluded, diagnostics = [], [], []
+def _meter_hours(source, history, before, max_power_kw, feedback):
+    """Apply the measured-hour, cutoff and control gates before considering weather realizations."""
+    upper_kwh = max_power_kw * AC_METER_HEADROOM
     for previous, following in pairwise(history.hours if history else ()):
         instant = following.start
         end = instant + timedelta(hours=1)
         observed = following.total_kwh - previous.total_kwh
+        reason = None
+        if instant - previous.start != timedelta(hours=1):
+            reason = TrainingExclusion.HISTORY_GAP
+        elif end > before:
+            reason = TrainingExclusion.INCOMPLETE_HOUR
+        elif observed < 0:
+            reason = TrainingExclusion.METER_CORRECTION
+        elif not learning_interval(source, instant, end):
+            reason = "before_learning_start"
+        elif not unrestricted_interval(source, instant, end, feedback):
+            reason = "control_history_unconfirmed"
+        yield instant, observed, reason, observed > upper_kwh
+
+
+def _weather_exclusion(conditions, known_at, over_meter_limit):
+    """Check weather knowledge before reporting an out-of-range production observation."""
+    if conditions is None:
+        return TrainingExclusion.WEATHER_MISSING
+    if conditions.received_at > known_at:
+        return TrainingExclusion.WEATHER_NOT_KNOWN
+    if over_meter_limit:
+        return TrainingExclusion.PRODUCTION_OUT_OF_RANGE
+    return None
+
+
+def _training_rows(source, measured_hours, samples, geometry, known_at):
+    """Combine eligible measured hours with weather and preserve the owned exclusion order."""
+    rows, excluded, diagnostics = [], [], []
+    for instant, observed, reason, over_meter_limit in measured_hours:
+        if reason is not None:
+            excluded.append((instant, reason))
+            continue
+        hour_geometry = geometry[instant]
+        if hour_geometry[3] == 0:
+            excluded.append((instant, "outside_daylight"))
+            continue
         for conditions, expected in samples.get(instant, ((None, None),)):
-            reason = (
-                TrainingExclusion.HISTORY_GAP
-                if instant - previous.start != timedelta(hours=1)
-                else TrainingExclusion.INCOMPLETE_HOUR
-                if end > before
-                else TrainingExclusion.METER_CORRECTION
-                if observed < 0
-                else "before_learning_start"
-                if not learning_interval(source, instant, end)
-                else "control_history_unconfirmed"
-                if not unrestricted_interval(source, instant, end, feedback)
-                else "outside_daylight"
-                if geometry[instant][3] == 0
-                else TrainingExclusion.WEATHER_MISSING
-                if conditions is None
-                else TrainingExclusion.WEATHER_NOT_KNOWN
-                if conditions.received_at > known_at
-                else TrainingExclusion.PRODUCTION_OUT_OF_RANGE
-                if observed > max_power_kw * AC_METER_HEADROOM
-                else None
-            )
-            if reason:
+            reason = _weather_exclusion(conditions, known_at, over_meter_limit)
+            if reason is not None:
                 excluded.append((instant, reason))
                 continue
             physical = (
@@ -809,7 +837,7 @@ def _training_rows(source, history, samples, geometry, before, known_at, max_pow
                 else None
             )
             rows.append(
-                (instant, physical, observed, _features(instant, conditions, geometry[instant]))
+                (instant, physical, observed, _features(instant, conditions, hour_geometry))
             )
             if source.can_curtail and observed == 0 and conditions.ghi >= HIGH_IRRADIANCE_W_M2:
                 diagnostics.append((instant, "possible_production_limitation"))
@@ -880,9 +908,8 @@ def fit_boosted_model(
         if source.measurement_boundary == "ac"
         else source.capacity_w / 1000 * MAX_DC_CAPACITY_MULTIPLE
     )
-    rows, excluded, diagnostics = _training_rows(
-        source, history, samples, geometry, before, known_at, max_power_kw, feedback
-    )
+    measured = _meter_hours(source, history, before, max_power_kw, feedback)
+    rows, excluded, diagnostics = _training_rows(source, measured, samples, geometry, known_at)
     validation_end = before.replace(hour=0, minute=0, second=0, microsecond=0)
     cutoff = validation_end - timedelta(days=VALIDATION_DAYS)
     training = [(row[0], None, row[2], row[3]) for row in rows if row[0] < cutoff]
