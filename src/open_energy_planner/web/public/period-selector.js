@@ -13,40 +13,107 @@ function validDate(value) {
         && Number.isFinite(Date.parse(value + "T00:00:00Z"))
         && new Date(value + "T00:00:00Z").toISOString().slice(0, 10) === value;
 }
+/** A calendar range needs two real, ordered dates before its page limits can apply. */
+function validRange(first, last) {
+    return validDate(first) && validDate(last) && first <= last;
+}
+/** Check the inclusive date bounds published by the page, if present. */
+function withinBounds(first, last, minimum, maximum) {
+    return (!minimum || first >= minimum) && (!maximum || last <= maximum);
+}
+/** Make each control with its original classes, text and explicit keyboard semantics. */
+function make(tag, className, text) {
+    const element = document.createElement(tag);
+    element.className = className;
+    if (text) element.textContent = text;
+    return element;
+}
+/** Buttons keep their visible caption separate from the full accessible label. */
+function button(text, name, action) {
+    const element = make("button", "secondary", text);
+    element.type = "button";
+    element.setAttribute("aria-label", name);
+    element.onclick = action;
+    return element;
+}
+/** Assemble the modal once. The selector keeps ownership of draft dates and callbacks. */
+function buildDialog(dayOnly, describedBy, moveMonth, editDate) {
+    const unit = dayOnly ? "day" : "period";
+    const dialog = make("dialog", "period-dialog");
+    dialog.setAttribute("aria-label", "Choose " + unit);
+    const heading = make("header", "period-dialog-heading");
+    heading.append(make("h2", "", "Select " + unit), button("×", "Close date selector", () => dialog.close()));
+    const layout = make("div", "period-dialog-layout"), shortcuts = make("div", "period-shortcuts");
+    shortcuts.setAttribute("role", "group");
+    shortcuts.setAttribute("aria-label", "Standard " + unit + "s");
+    const calendar = make("div", "period-calendar"), monthHeading = make("div", "period-month"), monthTitle = make("strong");
+    const previousMonth = button("‹", "Previous month", () => moveMonth(-1)), nextMonth = button("›", "Next month", () => moveMonth(1));
+    monthHeading.append(previousMonth, monthTitle, nextMonth);
+    const weekdays = make("div", "period-weekdays");
+    weekdays.setAttribute("aria-hidden", "true");
+    for (let index = 0; index < CALENDAR_COLUMNS; index++) {
+        weekdays.append(make("span", "", when(shiftDay("2026-11-16", index) + "T00:00:00Z", {weekday: "narrow"}, "UTC")));
+    }
+    const days = make("div", "period-days");
+    days.setAttribute("role", "group");
+    days.setAttribute("aria-label", "Calendar dates");
+    const instruction = make("p", "period-instruction", dayOnly ? "Choose one whole day." : "Choose a start date and an end date.");
+    const form = make("form", "period-custom"), from = make("input"), to = make("input"), error = make("p", "period-error");
+    error.setAttribute("role", "alert");
+    for (const [input, title] of [[from, dayOnly ? "Day" : "From"], [to, "To"]]) {
+        input.type = "date";
+        input.required = true;
+        const field = make("label", "", title);
+        field.append(input);
+        form.append(field);
+        input.oninput = () => editDate(input.value);
+    }
+    if (describedBy) from.setAttribute("aria-describedby", describedBy);
+    to.closest("label").hidden = dayOnly;
+    to.required = !dayOnly;
+    const apply = make("button", "", "Apply " + unit);
+    apply.type = "submit";
+    form.append(error, apply);
+    calendar.append(monthHeading, weekdays, days, instruction, form);
+    layout.append(shortcuts, calendar);
+    dialog.append(heading, layout);
+    document.body.append(dialog);
+    return {dialog, shortcuts, monthTitle, previousMonth, nextMonth, days, instruction, form, from, to, error};
+}
+/** Constrain a parsed date to retained bounds. A missing date remains absent. */
+function clampDate(date, minimum, maximum) {
+    if (!date) return date;
+    if (minimum && date < minimum) date = minimum;
+    return maximum && date > maximum ? maximum : date;
+}
+/** Translate a calendar range by a complete UTC month or year before clipping it. */
+function shiftCalendarUnit(start, direction, yearly) {
+    const date = new Date(start + "T00:00:00Z");
+    const year = date.getUTCFullYear() + (yearly ? direction : 0);
+    const monthIndex = yearly ? 0 : date.getUTCMonth() + direction;
+    const first = new Date(Date.UTC(year, monthIndex, 1));
+    const last = new Date(Date.UTC(year, yearly ? 12 : monthIndex + 1, 0));
+    return {start: first.toISOString().slice(0, 10), end: last.toISOString().slice(0, 10)};
+}
+/** Find Monday using calendar dates, independent of physical DST day length. */
+function monday(day) {
+    return shiftDay(day, -((new Date(day + "T00:00:00Z").getUTCDay() + 6) % 7));
+}
 /** Own the compact trigger, presets and native modal. Single-day pages never emit a range. */
 export function createPeriodSelector(host, {dayOnly = false, onChange, label = "Period", describedBy} = {}) {
     let start = null, end = null, minimum = null, maximum = null, available = null, preset = "custom";
     let month = null, anchor = null, disabled = true, openingPreset = "custom", committed = false;
-    const make = (tag, className, text) => {const element = document.createElement(tag); element.className = className; if (text) element.textContent = text; return element;};
-    const button = (text, name, action) => {const element = make("button", "secondary", text); element.type = "button"; element.setAttribute("aria-label", name); element.onclick = action; return element;};
+    const unit = dayOnly ? "day" : "period", choose = "Choose " + unit;
     const control = make("div", "period-control"); control.setAttribute("role", "group"); control.setAttribute("aria-label", label);
-    const previous = button("‹", "Previous " + (dayOnly ? "day" : "period"), () => navigate(-1));
-    const next = button("›", "Next " + (dayOnly ? "day" : "period"), () => navigate(1));
-    const trigger = button("Choose " + (dayOnly ? "day" : "period"), "Choose " + (dayOnly ? "day" : "period"), open);
+    const previous = button("‹", "Previous " + unit, () => navigate(-1));
+    const next = button("›", "Next " + unit, () => navigate(1));
+    const trigger = button(choose, choose, open);
     trigger.classList.add("period-trigger"); trigger.setAttribute("aria-haspopup", "dialog");
     if (describedBy) trigger.setAttribute("aria-describedby", describedBy);
     for (const element of [previous, trigger, next]) element.disabled = true;
     control.append(previous, trigger, next); host.replaceChildren(control);
-    const dialog = make("dialog", "period-dialog"); dialog.setAttribute("aria-label", "Choose " + (dayOnly ? "day" : "period"));
-    const heading = make("header", "period-dialog-heading"); heading.append(make("h2", "", "Select " + (dayOnly ? "day" : "period")), button("×", "Close date selector", () => dialog.close()));
-    const layout = make("div", "period-dialog-layout"), shortcuts = make("div", "period-shortcuts"); shortcuts.setAttribute("role", "group"); shortcuts.setAttribute("aria-label", "Standard " + (dayOnly ? "days" : "periods"));
-    const calendar = make("div", "period-calendar"), monthHeading = make("div", "period-month"), monthTitle = make("strong");
-    const previousMonth = button("‹", "Previous month", () => moveMonth(-1)), nextMonth = button("›", "Next month", () => moveMonth(1));
-    monthHeading.append(previousMonth, monthTitle, nextMonth);
-    const weekdays = make("div", "period-weekdays"); weekdays.setAttribute("aria-hidden", "true");
-    for (let index = 0; index < CALENDAR_COLUMNS; index++) weekdays.append(make("span", "", when(shiftDay("2026-11-16", index) + "T00:00:00Z", {weekday: "narrow"}, "UTC")));
-    const days = make("div", "period-days"); days.setAttribute("role", "group"); days.setAttribute("aria-label", "Calendar dates");
-    const instruction = make("p", "period-instruction", dayOnly ? "Choose one whole day." : "Choose a start date and an end date.");
-    const form = make("form", "period-custom"), from = make("input"), to = make("input"), error = make("p", "period-error"); error.setAttribute("role", "alert");
-    for (const [input, title] of [[from, dayOnly ? "Day" : "From"], [to, "To"]]) {
-        input.type = "date"; input.required = true;
-        const field = make("label", "", title); field.append(input); form.append(field);
-        input.oninput = () => {preset = "custom"; anchor = null; error.textContent = ""; if (validDate(input.value)) month = input.value.slice(0, 7); draw();};
-    }
-    if (describedBy) from.setAttribute("aria-describedby", describedBy);
-    to.closest("label").hidden = dayOnly; to.required = !dayOnly;
-    const apply = make("button", "", "Apply " + (dayOnly ? "day" : "period")); apply.type = "submit"; form.append(error, apply);
-    calendar.append(monthHeading, weekdays, days, instruction, form); layout.append(shortcuts, calendar); dialog.append(heading, layout); document.body.append(dialog);
+    const {dialog, shortcuts, monthTitle, previousMonth, nextMonth, days, instruction, form, from, to, error}
+        = buildDialog(dayOnly, describedBy, moveMonth, editDate);
     const definitions = dayOnly ? [["today", "Today"], ["yesterday", "Yesterday"], ["custom", "Choose day"]] : [["today", "Today"], ["yesterday", "Yesterday"], ["week", "This week"], ["seven", "Last 7 days"], ["month", "This month"], ["year", "This year"], ["all", "All history"], ["custom", "Custom period"]];
     const presets = new Map(definitions.map(([key, title]) => {
         const element = button(title, title, () => {
@@ -57,9 +124,9 @@ export function createPeriodSelector(host, {dayOnly = false, onChange, label = "
     }));
     /** Keep availability checks at every entry, including stale dialog drafts and page refreshes. */
     function allowed(first, last) {
-        return !disabled && validDate(first) && validDate(last) && first <= last && (!dayOnly || first === last)
-            && (!minimum || first >= minimum) && (!maximum || last <= maximum)
-            && (!available || available.has(first) && first === last);
+        if (disabled || !validRange(first, last) || !withinBounds(first, last, minimum, maximum)) return false;
+        if (available) return first === last && available.has(first);
+        return !dayOnly || first === last;
     }
     /** Bound current-calendar shortcuts at the latest permitted date, never at the browser timezone. */
     function presetRange(key) {
@@ -68,7 +135,7 @@ export function createPeriodSelector(host, {dayOnly = false, onChange, label = "
         if (key === "yesterday") return {start: shiftDay(today, -1), end: shiftDay(today, -1)};
         if (key === "all") return {start: minimum, end: maximum};
         const first = key === "seven" ? shiftDay(latest, -6)
-            : key === "week" ? shiftDay(today, -((new Date(today + "T00:00:00Z").getUTCDay() + 6) % 7))
+            : key === "week" ? monday(today)
             : key === "year" ? today.slice(0, 4) + "-01-01" : today.slice(0, 7) + "-01";
         return boundPeriod(first, latest);
     }
@@ -76,19 +143,15 @@ export function createPeriodSelector(host, {dayOnly = false, onChange, label = "
     function shifted(direction) {
         if (!start) return {};
         if (!dayOnly && ["month", "year"].includes(preset)) {
-            const date = new Date(start + "T00:00:00Z");
-            const year = date.getUTCFullYear() + (preset === "year" ? direction : 0);
-            const monthIndex = preset === "year" ? 0 : date.getUTCMonth() + direction;
-            const first = new Date(Date.UTC(year, monthIndex, 1));
-            const last = new Date(Date.UTC(year, preset === "year" ? 12 : monthIndex + 1, 0));
-            return boundPeriod(first.toISOString().slice(0, 10), last.toISOString().slice(0, 10));
+            const range = shiftCalendarUnit(start, direction, preset === "year");
+            return boundPeriod(range.start, range.end);
         }
         if (dayOnly && available) {
             const values = [...available].sort(), index = values.indexOf(start) + direction;
             return {start: values[index], end: values[index]};
         }
         const length = dayOnly ? 1 : ["week", "seven"].includes(preset) ? 7 : Math.round((Date.parse(end) - Date.parse(start)) / DAY_MILLISECONDS) + 1;
-        const origin = preset === "week" ? shiftDay(start, -((new Date(start + "T00:00:00Z").getUTCDay() + 6) % 7)) : start;
+        const origin = preset === "week" ? monday(start) : start;
         const first = shiftDay(origin, direction * length);
         return preset === "week" ? boundPeriod(first, shiftDay(first, 6)) : {start: first, end: shiftDay(first, length - 1)};
     }
@@ -98,9 +161,13 @@ export function createPeriodSelector(host, {dayOnly = false, onChange, label = "
     function commit(first, last) {start = first; end = last; committed = true; refresh(); onChange?.({start, end});}
     /** Publish only a confirmed selection. A cancelled dialog never changes the page's filter. */
     function refresh() {
-        trigger.textContent = start ? `${dateLabel(start)}${start === end ? "" : " – " + dateLabel(end)} ⌄` : "Choose " + (dayOnly ? "day" : "period");
-        trigger.setAttribute("aria-label", "Choose " + (dayOnly ? "day" : "period") + (start ? ": " + trigger.textContent : ""));
-        trigger.disabled = disabled; previous.disabled = !allowed(shifted(-1).start, shifted(-1).end); next.disabled = !allowed(shifted(1).start, shifted(1).end);
+        trigger.textContent = start ? `${dateLabel(start)}${start === end ? "" : " – " + dateLabel(end)} ⌄` : choose;
+        trigger.setAttribute("aria-label", choose + (start ? ": " + trigger.textContent : ""));
+        trigger.disabled = disabled;
+        const before = shifted(-1);
+        previous.disabled = !allowed(before.start, before.end);
+        const after = shifted(1);
+        next.disabled = !allowed(after.start, after.end);
     }
     function open() {
         if (disabled) return;
@@ -110,25 +177,40 @@ export function createPeriodSelector(host, {dayOnly = false, onChange, label = "
         draw(); dialog.showModal();
     }
     function moveMonth(direction) {month = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)) - 1 + direction, 1)).toISOString().slice(0, 7); draw();}
-    /** Build real buttons so date selection and disabled boundaries work with native keyboard focus. */
-    function draw() {
-        const focusedDate = days.contains(document.activeElement) ? document.activeElement.dataset.date : null;
-        const first = month + "-01", monthDate = new Date(first + "T00:00:00Z");
-        monthTitle.textContent = when(first + "T00:00:00Z", {year: "numeric", month: "long"}, "UTC");
-        const last = new Date(Date.UTC(monthDate.getUTCFullYear(), monthDate.getUTCMonth() + 1, 0)).toISOString().slice(0, 10);
-        previousMonth.disabled = Boolean(minimum && first <= minimum.slice(0, 7) + "-01");
-        nextMonth.disabled = Boolean(maximum && last >= maximum);
+    /** Manual date edits update the draft and display its month without committing it. */
+    function editDate(value) {
+        preset = "custom";
+        anchor = null;
+        error.textContent = "";
+        if (validDate(value)) month = value.slice(0, 7);
+        draw();
+    }
+    /** A day commits immediately. A range waits for two endpoints and explicit Apply. */
+    function selectDate(value) {
+        preset = "custom";
+        if (dayOnly) {
+            if (allowed(value, value)) {commit(value, value); dialog.close();}
+            return;
+        }
+        if (!anchor) {
+            anchor = value;
+            from.value = value;
+            to.value = value;
+            instruction.textContent = "Now choose the end date.";
+        } else {
+            from.value = value < anchor ? value : anchor;
+            to.value = value > anchor ? value : anchor;
+            anchor = null;
+            instruction.textContent = "Select Apply period to show these dates.";
+        }
+        draw();
+    }
+    /** Build real date buttons with the same inclusive edges and interior range styling. */
+    function drawDates(first, last, leading) {
         days.replaceChildren();
-        for (let index = 0; index < (monthDate.getUTCDay() + 6) % CALENDAR_COLUMNS; index++) days.append(make("span"));
+        for (let index = 0; index < leading; index++) days.append(make("span"));
         for (let day = first; day <= last; day = shiftDay(day, 1)) {
-            const value = day;
-            const element = button(String(Number(day.slice(-2))), dateLabel(day), () => {
-                preset = "custom";
-                if (dayOnly) {if (allowed(value, value)) {commit(value, value); dialog.close();} return;}
-                if (!anchor) {anchor = value; from.value = value; to.value = value; instruction.textContent = "Now choose the end date.";}
-                else {from.value = value < anchor ? value : anchor; to.value = value > anchor ? value : anchor; anchor = null; instruction.textContent = "Select Apply period to show these dates.";}
-                draw();
-            });
+            const element = button(String(Number(day.slice(-2))), dateLabel(day), () => selectDate(day));
             element.dataset.date = day;
             element.disabled = !allowed(day, day);
             element.classList.toggle("period-edge", day === from.value || day === to.value);
@@ -136,9 +218,30 @@ export function createPeriodSelector(host, {dayOnly = false, onChange, label = "
             element.setAttribute("aria-pressed", String(day >= from.value && day <= (dayOnly ? from.value : to.value)));
             days.append(element);
         }
+    }
+    /** Refresh shortcuts after date buttons so all entry points share the active limits. */
+    function drawShortcuts() {
         for (const [key, element] of presets) {const range = key === "custom" ? null : presetRange(key); element.disabled = Boolean(range && !allowed(range.start, range.end)); element.setAttribute("aria-pressed", String(key === preset));}
+    }
+    /** Restore the user's date focus after replacing the month, falling back to an enabled date. */
+    function restoreCalendarFocus(focusedDate) {
+        if (!focusedDate) return;
+        const target = days.querySelector(`[data-date="${focusedDate}"]:not(:disabled)`)
+            || days.querySelector("button:not(:disabled)") || from;
+        target.focus({preventScroll: true});
+    }
+    /** Update month boundaries, available dates and shortcuts without committing the draft. */
+    function draw() {
+        const focusedDate = days.contains(document.activeElement) ? document.activeElement.dataset.date : null;
+        const first = month + "-01", monthDate = new Date(first + "T00:00:00Z");
+        monthTitle.textContent = when(first + "T00:00:00Z", {year: "numeric", month: "long"}, "UTC");
+        const last = new Date(Date.UTC(monthDate.getUTCFullYear(), monthDate.getUTCMonth() + 1, 0)).toISOString().slice(0, 10);
+        previousMonth.disabled = Boolean(minimum && first <= minimum.slice(0, 7) + "-01");
+        nextMonth.disabled = Boolean(maximum && last >= maximum);
+        drawDates(first, last, (monthDate.getUTCDay() + 6) % CALENDAR_COLUMNS);
+        drawShortcuts();
         for (const input of [from, to]) {input.min = minimum || ""; input.max = maximum || "";}
-        if (focusedDate) (days.querySelector(`[data-date="${focusedDate}"]:not(:disabled)`) || days.querySelector("button:not(:disabled)") || from).focus({preventScroll: true});
+        restoreCalendarFocus(focusedDate);
     }
     form.onsubmit = event => {
         event.preventDefault();
@@ -148,19 +251,21 @@ export function createPeriodSelector(host, {dayOnly = false, onChange, label = "
     };
     dialog.addEventListener("click", event => {if (event.target !== dialog) return; const bounds = dialog.getBoundingClientRect(); if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) dialog.close();});
     dialog.addEventListener("close", () => {if (!committed) preset = openingPreset;});
+    /** Normalize retained dates without emitting callbacks, preferring the last available day if needed. */
+    function updateDates(first, last) {
+        const firstDate = validDate(first) ? first : null;
+        const lastDate = dayOnly || !validDate(last) ? firstDate : last;
+        start = clampDate(firstDate, minimum, maximum);
+        end = dayOnly ? start : clampDate(lastDate, minimum, maximum);
+        if (available && !available.has(start)) start = end = [...available].sort().at(-1) || null;
+        if (start && end && start > end) start = end;
+    }
     return {
         get value() {return {start, end};},
         /** Update server-owned bounds and dates without causing a second network request. */
         set({start: first = start, end: last = end, min = minimum, max = maximum, availableDays, enabled = true, selection = preset} = {}) {
             minimum = min; maximum = max; available = availableDays ? new Set(availableDays) : available; disabled = !enabled; preset = selection;
-            start = validDate(first) ? first : null; end = dayOnly ? start : validDate(last) ? last : start;
-            if (start && minimum && start < minimum) start = minimum;
-            if (start && maximum && start > maximum) start = maximum;
-            if (end && minimum && end < minimum) end = minimum;
-            if (end && maximum && end > maximum) end = maximum;
-            if (dayOnly) end = start;
-            if (available && !available.has(start)) start = end = [...available].sort().at(-1) || null;
-            if (start && end && start > end) start = end;
+            updateDates(first, last);
             refresh(); if (dialog.open) {from.value = start || ""; to.value = end || ""; draw();}
         },
     };
