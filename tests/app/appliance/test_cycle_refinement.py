@@ -103,6 +103,51 @@ def test_partial_final_phase_preserves_measured_duration_and_energy():
     ) == pytest.approx(1 / 30)
 
 
+@pytest.mark.parametrize(
+    ("duration", "values", "message"),
+    [
+        (14, (2, 1), "Cycle duration needs at least one quarter and at most twelve hours"),
+        (15, (2, 1), "Cycle history has gaps, resets or coarse observations"),
+        (15, (1, 2), "Cycle history does not cover the complete run"),
+    ],
+)
+def test_learned_cycle_rejects_overlapping_evidence_failures_in_order(duration, values, message):
+    """Reject invalid duration first, then a meter reset before incomplete endpoint coverage."""
+    from open_energy_planner.appliances.cycles.model import learn_cycle
+
+    points = [
+        {"at": (NOW + timedelta(minutes=minute)).isoformat(), "kwh": value}
+        for minute, value in zip((5, 10), values, strict=True)
+    ]
+    with pytest.raises(ValueError) as failure:
+        learn_cycle(points, NOW, NOW + timedelta(minutes=duration))
+
+    assert str(failure.value) == message
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"phase_seconds": 301},
+        {"power_w": [1000]},
+        {"samples": True},
+        {"evidence": "unknown"},
+        {"measured_duration_seconds": float("nan")},
+        {"phase_durations_seconds": [900]},
+        {"phase_durations_seconds": (0,)},
+        {"phase_durations_seconds": (900,), "measured_duration_seconds": 900},
+        {"phase_seconds": 300},
+        {"power_w": (0,)},
+    ],
+)
+def test_cycle_profile_validates_power_provenance_and_timing_before_use(changes):
+    """Reject malformed representations, competing timings and profiles with no usable energy."""
+    from open_energy_planner.appliances.cycles.model import CycleProfile
+
+    with pytest.raises(ValueError, match="^A complete measured cycle profile is required$"):
+        CycleProfile(**{"power_w": (1000,), **changes})
+
+
 def test_fine_backfill_crosses_empty_weeks_and_resumes_after_restart(service):
     """An empty recent week cannot hide a fine cycle thirty days old or duplicate its checkpoint."""
     from open_energy_planner.appliances.cycles.model import instant
