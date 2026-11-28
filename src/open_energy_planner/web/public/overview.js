@@ -607,11 +607,24 @@ function rankPlanRates(intervals, field, extreme, order) {
         .slice(0, DAILY_HIGHLIGHT_QUARTERS).map(({start, end}) => ({start, end, extreme}));
 }
 
-/** Share the price highlights across mouse, touch and keyboard inspection. */
+/** Explain a quarter's rank only when selected intervals cover it continuously. */
 function planRankNotes(time, quarter = null) {
     const marks = charts.get("price-chart")?.dailyPriceQuarters ?? [];
-    return marks.filter(mark => quarter ? mark.start <= quarter.coveredStart && mark.end >= quarter.coveredEnd : mark.start <= time && time < mark.end)
-        .map(mark => PLAN_RANK_NOTES[mark.extreme]);
+    if (!quarter) {
+        return marks.filter(mark => mark.start <= time && time < mark.end)
+            .map(mark => PLAN_RANK_NOTES[mark.extreme]);
+    }
+    const {coveredStart, coveredEnd} = quarter;
+    const overlapping = marks.filter(mark => mark.start < coveredEnd && mark.end > coveredStart)
+        .sort((first, second) => first.start - second.start);
+    return Object.entries(PLAN_RANK_NOTES).flatMap(([extreme, note]) => {
+        let coveredThrough = coveredStart;
+        for (const mark of overlapping) {
+            if (mark.start > coveredThrough) break;
+            if (mark.extreme === extreme) coveredThrough = Math.max(coveredThrough, mark.end);
+        }
+        return coveredThrough >= coveredEnd ? [note] : [];
+    });
 }
 /** Explain the selected mark using the ranked contract rate or the spot preview's status. */
 function priceTooltipNotes(item, step, priceHoverTime) {

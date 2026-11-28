@@ -1,5 +1,7 @@
+/** Project frozen plan fragments onto the UTC quarters shown in Planning. */
 import {QUARTER_MILLISECONDS} from "./balance.js";
 
+/** Weight each value by the fraction covered and return null if any fragment value is unavailable. */
 function coveredSum(parts, valueOf) {
     let total = 0;
     for (const {step, fraction} of parts) {
@@ -55,8 +57,11 @@ function quarterCommands(parts, coveredEnd) {
     }));
 }
 
+/** Read the import price saved for the original plan fragment. */
 const importRate = step => step.buyRate;
+/** Read the contract export price before any bonus. */
 const baseExportRate = step => step.sellRate;
+/** Value expected export at the bonus-inclusive price when the plan has one. */
 const exportRate = step => step.exportWithBonus ?? step.sellRate;
 
 /** Summarize only contiguous plan evidence, keeping an empty quarter readable. */
