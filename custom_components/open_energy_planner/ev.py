@@ -178,85 +178,104 @@ def capture(coordinator, projection, now):
     }
 
 
-def _validate_vehicle(row, identity):
-    """Check estimate, recognition sources, request and schedule in that order.
+def _finite_ev_number(value):
+    """Require a finite JSON number, without accepting booleans as measurements."""
+    return type(value) in (int, float) and isfinite(value)
 
-    The first invalid field raises an exception. The row is left intact.
-    """
+
+def _valid_soc(value):
+    """Accept measured or requested percentages throughout the full SoC range."""
+    return _finite_ev_number(value) and 0 <= value <= FULL_SOC_PERCENT
+
+
+def _validate_vehicle_estimate(row):
+    """Require the original SoC source, known estimate basis and both observation clocks."""
     actual = row.get("actual")
-    if actual is not None:
-        if (
-            not isinstance(actual, dict)
-            or actual.get("source_entity") != row["soc_entity"]
-            or actual.get("basis") not in ("measured", "last_known", "estimated_from_meter")
-            or any(
-                type(actual.get(field)) not in (int, float)
-                or not isfinite(actual[field])
-                or not 0 <= actual[field] <= FULL_SOC_PERCENT
-                for field in ("soc", "measured_soc")
-            )
-        ):
-            raise ValueError("Invalid EV SoC estimate")
-        timestamp(actual.get("observed_at"))
-        timestamp(actual.get("estimate_updated_at"))
+    if actual is None:
+        return
+    if not isinstance(actual, dict) or actual.get("source_entity") != row["soc_entity"]:
+        raise ValueError("Invalid EV SoC estimate")
+    if actual.get("basis") not in ("measured", "last_known", "estimated_from_meter"):
+        raise ValueError("Invalid EV SoC estimate")
+    if not all(_valid_soc(actual.get(field)) for field in ("soc", "measured_soc")):
+        raise ValueError("Invalid EV SoC estimate")
+    timestamp(actual.get("observed_at"))
+    timestamp(actual.get("estimate_updated_at"))
+
+
+def _valid_recognition_source(source, domain):
+    """Limit optional recognition bindings to one of the accepted HA entity domains."""
+    return isinstance(source, str) and source.startswith(domain) and len(source) <= 127
+
+
+def _validate_vehicle_recognition(row):
+    """Validate configured recognition bindings without looking up Home Assistant state."""
     for field, domain in (
         ("connected_entity", "binary_sensor."),
         ("charging_entity", "binary_sensor."),
         ("location_entity", "device_tracker."),
     ):
         source = row.get(field)
-        if source is not None and (
-            not isinstance(source, str) or not source.startswith(domain) or len(source) > 127
-        ):
+        if source is not None and not _valid_recognition_source(source, domain):
             raise ValueError("Invalid EV recognition source")
-    request = row.get("charging_request")
-    if request is not None:
-        if (
-            not isinstance(request, dict)
-            or request.get("status") != "planned"
-            or request.get("vehicle_id") != identity
-        ):
-            raise ValueError("Invalid EV charging request")
-        identifier(request.get("id"))
-        identifier(request.get("version"))
-        if timestamp(request.get("ready_at")) >= timestamp(request.get("departure")):
-            raise ValueError("Invalid EV request window")
-        target_soc = request.get("target_soc")
-        if (
-            type(target_soc) not in (int, float)
-            or not isfinite(target_soc)
-            or not 0 <= target_soc <= FULL_SOC_PERCENT
-        ):
-            raise ValueError("Invalid EV request target")
-        weekdays = request.get("repeat_weekdays")
-        if (
-            not isinstance(weekdays, list)
-            or any(type(day) is not int or not 0 <= day < DAYS_PER_WEEK for day in weekdays)
-            or len(set(weekdays)) != len(weekdays)
-        ):
-            raise ValueError("Invalid EV repeat weekdays")
+
+
+def _valid_repeat_weekdays(weekdays):
+    """Require a list of distinct integer weekday indices without coercing elements."""
+    if not isinstance(weekdays, list):
+        return False
+    if any(type(day) is not int or not 0 <= day < DAYS_PER_WEEK for day in weekdays):
+        return False
+    return len(set(weekdays)) == len(weekdays)
+
+
+def _validate_charging_request(request, identity):
+    """Validate an optional planned request before allowing it to authorize charging."""
+    if request is None:
+        return
+    if not isinstance(request, dict) or request.get("status") != "planned":
+        raise ValueError("Invalid EV charging request")
+    if request.get("vehicle_id") != identity:
+        raise ValueError("Invalid EV charging request")
+    identifier(request.get("id"))
+    identifier(request.get("version"))
+    if timestamp(request.get("ready_at")) >= timestamp(request.get("departure")):
+        raise ValueError("Invalid EV request window")
+    if not _valid_soc(request.get("target_soc")):
+        raise ValueError("Invalid EV request target")
+    if not _valid_repeat_weekdays(request.get("repeat_weekdays")):
+        raise ValueError("Invalid EV repeat weekdays")
+
+
+def _valid_sample_attribute(attribute):
+    """Accept an omitted attribute or a bounded name for the original sample time."""
+    return attribute is None or (isinstance(attribute, str) and 0 < len(attribute) <= 64)
+
+
+def _validate_vehicle_settings(row):
+    """Bound usable battery capacity, the optional timestamp attribute and the target SoC."""
+    capacity = row.get("capacity_kwh")
+    if not _finite_ev_number(capacity) or not 0 < capacity <= MAX_EV_CAPACITY_KWH:
+        raise ValueError("Invalid usable EV capacity")
+    if not _valid_sample_attribute(row.get("soc_timestamp_attribute")):
+        raise ValueError("Invalid EV sample timestamp attribute")
+    if not _valid_soc(row.get("target_soc")):
+        raise ValueError("Invalid EV target SoC")
+
+
+def _validate_vehicle(row, identity):
+    """Check estimate, recognition sources, request and schedule in that order.
+
+    The first invalid field raises an exception. The row is left intact.
+    """
+    _validate_vehicle_estimate(row)
+    _validate_vehicle_recognition(row)
+    _validate_charging_request(row.get("charging_request"), identity)
     timestamp(row["next_departure"])
     clock = time.fromisoformat(row["departure_time"])
     if clock.tzinfo or clock.second or clock.microsecond:
         raise ValueError("Invalid daily EV departure clock")
-    capacity = row.get("capacity_kwh")
-    if (
-        type(capacity) not in (int, float)
-        or not isfinite(capacity)
-        or not 0 < capacity <= MAX_EV_CAPACITY_KWH
-    ):
-        raise ValueError("Invalid usable EV capacity")
-    attribute = row.get("soc_timestamp_attribute")
-    if attribute is not None and (
-        not isinstance(attribute, str) or not attribute or len(attribute) > 64
-    ):
-        raise ValueError("Invalid EV sample timestamp attribute")
-    if (
-        type(row.get("target_soc")) not in (int, float)
-        or not isfinite(row["target_soc"])
-        or not 0 <= row["target_soc"] <= FULL_SOC_PERCENT
-    ):
-        raise ValueError("Invalid EV target SoC")
+    _validate_vehicle_settings(row)
 
 
 def _validate_point(row, maximum, vehicle_ids):

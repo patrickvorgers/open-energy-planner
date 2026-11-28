@@ -32,6 +32,19 @@ def test_average_irregular_cycles_uses_actual_phase_boundaries():
     assert CycleProfile((1000,)).energy_kwh == pytest.approx(0.25)
 
 
+def test_average_profiles_retains_one_microsecond_between_adjacent_edges():
+    """Compare two 1800-second traces whose 900-second power changes differ by one microsecond."""
+    earlier = CycleProfile((1000, 2000), phase_durations_seconds=(900, 900))
+    later = CycleProfile((3000, 4000), phase_durations_seconds=(900.000001, 899.999999))
+
+    combined = average_profiles(earlier, later)
+
+    assert combined.phase_boundaries == (0, 900, 900.000001, 1800)
+    assert combined.phase_durations_seconds == (900, 1e-6, 899.999999)
+    assert combined.power_w == (2000, 2500, 3000)
+    assert combined.energy_kwh == pytest.approx((earlier.energy_kwh + later.energy_kwh) / 2)
+
+
 def test_admitted_large_irregular_average_visits_source_edges_linearly(record_testsuite_property):
     """Two admitted 900-phase traces retain 13/32 kWh without repeatedly visiting their source edges."""
     reads = [0]

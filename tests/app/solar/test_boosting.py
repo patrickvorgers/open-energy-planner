@@ -16,7 +16,7 @@ from open_energy_planner.solar.trend import YieldTrend
 from open_energy_planner.solar.wire import document
 from open_energy_planner.weather.model import WeatherHour
 from tests.app.solar.boosting_support import runtime_case
-from tests.app.solar.support import SITE, plant
+from tests.app.solar.support import SITE, frozen_runs, plant
 
 START = datetime(2026, 4, 1, tzinfo=UTC)
 
@@ -645,6 +645,44 @@ def test_training_weather_received_after_fit_time_does_not_enter_the_model():
     )
     assert result.summary.excluded_counts["weather_not_known"] == 1
     assert result.model is not None
+
+
+@pytest.mark.parametrize("late_run", [False, True])
+def test_original_weather_mode_never_backfills_with_weather_observations(late_run):
+    """Missing and late archived forecasts cannot authorize fitting, despite complete observed weather."""
+    configuration = plant()
+    history, physical, weather, before = training_data()
+    runs = ()
+    if late_run:
+        original = frozen_runs(weather, SITE, before)[0]
+        received = before + timedelta(minutes=1)
+        runs = (
+            replace(
+                original,
+                received_at=received,
+                hours=tuple(replace(row, received_at=received) for row in original.hours),
+            ),
+        )
+
+    result = fit_boosted_model(
+        configuration.sources[0],
+        configuration.inverters[0],
+        SITE,
+        history,
+        physical,
+        weather,
+        before,
+        forecast_runs=runs,
+    )
+
+    assert result.model is None
+    assert result.summary.training_hours == 0
+    assert result.summary.validation_hours == 0
+    if late_run:
+        assert result.summary.excluded_counts["weather_not_known"] > 0
+    else:
+        assert "weather_not_known" not in result.summary.excluded_counts
+    assert result.summary.excluded_counts["weather_missing"] > 0
 
 
 def test_observed_unrestricted_history_admits_only_its_bounded_period():
