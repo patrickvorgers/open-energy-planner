@@ -635,7 +635,7 @@ def test_split_quarter_tooltips_summarize_controls_storage_and_original_cash(app
             "pv_kwh": 16 / 3,
             "sell_price": 0.40,
         },
-        *following,
+        *[{**step, "buy_price": 0.30, "sell_price": 0.40} for step in following],
     ]
     problem["export_bonuses"] = [{"rates": [0, 0.15, 0, 0]}]
     plan["input_snapshot"]["problem"] = problem
@@ -698,17 +698,31 @@ def test_split_quarter_tooltips_summarize_controls_storage_and_original_cash(app
     prices = page.locator("#price-chart")
     price_tooltip = page.locator("#price-chart-tooltip")
     title = optimizer_tooltip.locator(".chart-tooltip-title").text_content()
-    for minutes in (2, 8):
-        position = prices.evaluate(
-            """(canvas, time) => {
-                const chart = Chart.getChart(canvas);
-                return {x: chart.scales.x.getPixelForValue(time), y: chart.chartArea.top + 12};
-            }""",
-            (start + timedelta(minutes=minutes)).timestamp() * 1000,
-        )
+    positions = prices.evaluate(
+        """(canvas, times) => {
+            const chart = Chart.getChart(canvas);
+            return times.map(time => ({
+                x: chart.scales.x.getPixelForValue(time), y: chart.chartArea.top + 12,
+            }));
+        }""",
+        [(start + timedelta(minutes=minutes)).timestamp() * 1000 for minutes in (2, 8, 20, 35)],
+    )
+    for position in positions[:2]:
         prices.hover(position=position)
         expect(price_tooltip.locator(".chart-tooltip-title")).to_have_text(title)
         expect(price_tooltip.locator(".chart-linked-cost tbody").nth(1)).to_contain_text("0.35")
+    # Cross the quarter boundary while Chart.js retains the same nearest price points.
+    active_prices = """canvas => Chart.getChart(canvas).tooltip.getActiveElements()
+        .map(({datasetIndex, index}) => [datasetIndex, index])"""
+    prices.hover(position=positions[2])
+    price_title = price_tooltip.locator(".chart-tooltip-title")
+    expect(price_title).not_to_have_text(title)
+    first_hour_title = price_title.inner_text()
+    previous_points = prices.evaluate(active_prices)
+    prices.hover(position=positions[-1])
+    expect(price_tooltip).to_be_visible()
+    expect(price_title).not_to_have_text(first_hour_title)
+    assert previous_points and prices.evaluate(active_prices) == previous_points
     prices.press("Home")
     expect(price_tooltip.locator(".chart-tooltip-title")).to_have_text(title)
     exports = price_tooltip.locator(".chart-linked-cost tbody").nth(1)

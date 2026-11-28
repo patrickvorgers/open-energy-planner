@@ -315,7 +315,7 @@ function optimizerQuarter(chart, time) {
 }
 
 /** Render the selected quarter for the chart that received the input. */
-function renderLinkedTooltip(chart, tooltip, interval, y) {
+function renderLinkedTooltip(chart, tooltip, interval, y, pinned = true) {
     const {start, end} = interval;
     const time = (start + end) / 2;
     const x = chart.scales.x.getPixelForValue(time);
@@ -339,7 +339,7 @@ function renderLinkedTooltip(chart, tooltip, interval, y) {
         tooltip.hidden = false;
         positionChartTooltip(tooltip, chart.canvas, x, y);
     }
-    tooltip.classList.add("chart-tooltip-linked");
+    tooltip.classList.toggle("chart-tooltip-linked", pinned);
 }
 
 /** Find the displayed quarter for an epoch-millisecond cursor. */
@@ -384,7 +384,12 @@ function linkedChartInteraction(canvas, tooltip, hideTooltip, signal) {
         beforeEvent(chart, {event, inChartArea, replay}) {
             if (replay || !priceInputPlanId) return;
             if (INTERVAL_POINTER_EVENTS.has(event.type)) {
-                selectLinkedInterval(inChartArea ? intervalAt(chart, event.x) : null);
+                const interval = inChartArea ? intervalAt(chart, event.x) : null;
+                // A new quarter can retain the same active price points and skip Chart.js's external callback.
+                const refreshPrice = canvas.id === "price-chart" && interval && interval !== linkedInterval
+                    && !tooltip.hidden && !tooltip.classList.contains("chart-tooltip-linked");
+                selectLinkedInterval(interval);
+                if (refreshPrice) renderLinkedTooltip(chart, tooltip, interval, chart.tooltip.caretY, false);
             }
             if (event.type === "mouseout" && !tooltip.classList.contains("chart-tooltip-linked")) selectLinkedInterval(null);
         },
@@ -923,8 +928,7 @@ function chart(id, series, {utcDays = false, calendarDates = false, unit = "", m
                     const cursorTime = priceHoverTime ?? context.tooltip.dataPoints?.[0]?.parsed.x;
                     const quarter = linkedInterval ?? planningQuarterAt(cursorTime);
                     if (!quarter) return;
-                    renderLinkedTooltip(context.chart, tooltip, quarter, context.tooltip.caretY);
-                    tooltip.classList.remove("chart-tooltip-linked");
+                    renderLinkedTooltip(context.chart, tooltip, quarter, context.tooltip.caretY, false);
                 } else renderTooltip(context, tooltip, balance, time);
             }, callbacks: {
                 title: (items) => !items.length ? "" : items[0].raw.start != null ? `From ${axisTime(items[0].raw.start)} to ${axisTime(items[0].raw.end)}` : axisTime(items[0].parsed.x),
