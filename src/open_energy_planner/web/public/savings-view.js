@@ -7,6 +7,7 @@ const VALUE_LABEL_FONT_PX = 13;
 const CHART_LABEL_GAP_PX = 8;
 const TOOLTIP_VIEWPORT_MARGIN_PX = 12;
 
+/** Detect unavailable backend cost components for the comparable period. */
 function hasMissingComponents(cash) {
     return cash?.coverage_seconds > 0 && (!cash.breakdown?.actual || !cash.breakdown?.without_battery);
 }
@@ -76,16 +77,19 @@ export function createSavingsView(host, api) {
         else period.set({max: yesterday});
         initialized = true;
     }
+    /** Disable period selection and clear results until a measured day is complete. */
     function showEmptyCalendar() {
         period.set({start: null, end: null, enabled: false});
         clear("Not available");
         find("savings-status").textContent = "Savings become available after the first measured day has completed.";
     }
+    /** Apply retained-day bounds and report whether clamping requires another read. */
     function updateCalendar(calendar, start, end) {
         if (!calendar) return false;
         period.set({min: calendar.min_day, max: calendar.max_day});
         return period.value.start !== start || period.value.end !== end;
     }
+    /** Display signed comparable costs and scale both bars to the larger magnitude. */
     function renderCosts(cash, currency, known) {
         const amount = value => `${money(value)} ${currency}`.trim();
         find("savings-total").textContent = known ? amount(Math.abs(cash.savings)) : "Not available";
@@ -101,6 +105,7 @@ export function createSavingsView(host, api) {
             find(`savings-${id}-bar`).style.width = `${maximum ? Math.abs(cost) / maximum * 100 : 0}%`;
         }
     }
+    /** Render comparable costs, coverage guidance and the retained chart bins. */
     function renderResults(data, start, end) {
         const cash = data.cash, currency = cash?.currency || data.currency || "";
         const known = cash?.savings != null && cash.coverage_seconds > 0;
@@ -163,10 +168,12 @@ export function createSavingsView(host, api) {
             if (bin.savings != null) total.textContent += "\n" + find("savings-bonus-basis").textContent;
             tooltip.replaceChildren(heading, table, total);
         }
+        /** Keep the tooltip open while it or its chart is hovered or the chart has focus. */
         function isInspectingTooltip() {
             if (tooltip.hidden) return false;
             return canvas.matches(":hover") || tooltip.matches(":hover") || document.activeElement === canvas;
         }
+        /** Render and position the bar breakdown and register its dismissal listeners. */
         function showBreakdown({tooltip: state}) {
             if (canvas.closest("[hidden]")) { hideTooltip(); return; }
             if (!state.opacity) {
