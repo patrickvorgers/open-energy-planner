@@ -337,6 +337,7 @@ def test_solar_history_api_discovers_years_and_commits_empty_and_gap_preserving_
 ):
     """Authenticated availability and annual reports persist bounded imports without filling absent measurements."""
     from open_energy_planner import app as app_module
+    from open_energy_planner.build_info import BUILD_INFO
     from open_energy_planner.solar import api as solar_api
 
     frozen = datetime.now(UTC)
@@ -364,6 +365,24 @@ def test_solar_history_api_discovers_years_and_commits_empty_and_gap_preserving_
             first_year = target_year - 1
             identity = {"metadata_id": 33, "source": "recorder", "unit": "kWh"}
             assert pending["basis"] == "solar_history_range"
+            for invalid in (
+                [pending["version"]],
+                {"request_version": pending["version"], "error": "unsupported"},
+                {
+                    "request_version": pending["version"],
+                    "error": "history_unavailable",
+                    "entity_id": "sensor.pv0",
+                },
+            ):
+                async with session.post(url + "/v1/solar/history", json=invalid) as response:
+                    assert response.status == 400
+                    assert await response.text() == "Invalid solar history"
+            async with session.post(
+                url + "/v1/solar/history",
+                json={"request_version": "stale", "error": "recorder_unavailable"},
+            ) as response:
+                assert response.status == 409
+                assert await response.text() == "Solar history request changed"
             async with session.post(
                 url + "/v1/solar/history",
                 json={
@@ -379,6 +398,11 @@ def test_solar_history_api_discovers_years_and_commits_empty_and_gap_preserving_
             assert pending["import_year"] == first_year
             async with session.post(
                 url + "/v1/solar/history",
+                headers={
+                    "X-OEP-View": "commands",
+                    "X-OEP-Release": BUILD_INFO["version"],
+                    "X-OEP-Build": BUILD_INFO["build"] or "",
+                },
                 json={
                     "request_version": pending["version"],
                     "basis": "solar_history_chunk",
@@ -389,7 +413,12 @@ def test_solar_history_api_discovers_years_and_commits_empty_and_gap_preserving_
                 },
             ) as response:
                 assert response.status == 200
-                pending = (await response.json())["solar"]["request"]
+                compact = await response.json()
+                assert set(compact) == {"accepted", "diagnostics"}
+                assert compact["accepted"] is True
+                assert set(compact["diagnostics"]) == {"issue", "history_issues"}
+            async with session.get(url + "/v1/solar") as response:
+                pending = (await response.json())["request"]
             assert pending["import_year"] == target_year
             first = datetime.fromisoformat(pending["start"])
             body = {
