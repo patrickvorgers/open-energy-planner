@@ -44,8 +44,6 @@ async def async_setup_entry(hass, entry):
 
         entry.async_on_unload(async_at_started(hass, after_start))
         return True
-    from .consumer import setup_consumer
-
     if entry.data.get("existing_energy"):
         from .existing import async_setup_existing
 
@@ -58,6 +56,28 @@ async def async_setup_entry(hass, entry):
         if saved
         else now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=32)
     )
+    meters = _register_meters(hass, entry)
+    ids, _ = meters
+    end = quarter_start(now)
+    history, fine_history, totals = rows(anchor, end, dict.fromkeys(ENERGY, 1000.0), quarter_energy)
+    from .balance import declare_sources
+
+    declare_sources(
+        hass,
+        entry,
+        {ids[key]: "solar" if key.startswith("solar_") else key for key in ENERGY},
+        lambda instant: {
+            ids[key]: value for key, value in quarter_energy(instant).items() if key in ENERGY
+        },
+    )
+    await _refresh_energy_sources(hass, ids)
+    await _prepare_meter_history(hass, entry, store, saved, anchor, meters, (history, fine_history))
+    await _track_meter_readings(hass, entry, now, end, totals, meters)
+    return True
+
+
+def _register_meters(hass, entry):
+    """Register the synthetic meter entities and their display attributes."""
     registry, devices = er.async_get(hass), dr.async_get(hass)
     ids = {}
     specs = {}
@@ -96,18 +116,11 @@ async def async_setup_entry(hass, entry):
             else "power",
             "state_class": "total_increasing" if key in ENERGY else "measurement",
         }
-    end = quarter_start(now)
-    history, fine_history, totals = rows(anchor, end, dict.fromkeys(ENERGY, 1000.0), quarter_energy)
-    from .balance import declare_sources
+    return ids, specs
 
-    declare_sources(
-        hass,
-        entry,
-        {ids[key]: "solar" if key.startswith("solar_") else key for key in ENERGY},
-        lambda instant: {
-            ids[key]: value for key, value in quarter_energy(instant).items() if key in ENERGY
-        },
-    )
+
+async def _refresh_energy_sources(hass, ids):
+    """Add current meter references to existing fixture Energy sources."""
     manager = await async_get_manager(hass)
     configured = deepcopy((manager.data or {}).get("energy_sources", []))
     for source in configured:
@@ -122,6 +135,49 @@ async def async_setup_entry(hass, entry):
             source.setdefault("capacity", 10)
     if configured != (manager.data or {}).get("energy_sources", []):
         await manager.async_update({"energy_sources": configured})
+
+
+def _default_energy_sources(ids):
+    """Describe the initial Energy dashboard for a fresh synthetic installation."""
+    return [
+        {
+            "type": "grid",
+            "stat_energy_from": ids["grid_import"],
+            "stat_energy_to": ids["grid_export"],
+            "stat_rate": ids["grid_power"],
+            "stat_cost": None,
+            "entity_energy_price": None,
+            "number_energy_price": None,
+            "stat_compensation": None,
+            "entity_energy_price_export": None,
+            "number_energy_price_export": None,
+            "cost_adjustment_day": 0,
+        },
+        *[
+            {
+                "type": "solar",
+                "stat_energy_from": ids[key],
+                "config_entry_solar_forecast": None,
+            }
+            for key in ("solar_roof", "solar_garage")
+        ],
+        {
+            "type": "battery",
+            "stat_energy_from": ids["battery_discharge"],
+            "stat_energy_to": ids["battery_charge"],
+            "stat_rate": ids["battery_power"],
+            "stat_soc": ids["battery_soc"],
+            "capacity": 10,
+        },
+    ]
+
+
+async def _prepare_meter_history(hass, entry, store, saved, anchor, meters, statistics):
+    """Seed Recorder when required and initialize consumers after household history is ready."""
+    from .consumer import setup_consumer
+
+    ids, specs = meters
+    history, fine_history = statistics
     if saved and saved.get("seeded") and "energy_schema" not in saved:
         saved = {**saved, "energy_schema": 1}
         await store.async_save(saved)
@@ -156,37 +212,7 @@ async def async_setup_entry(hass, entry):
                 manager = await async_get_manager(hass)
                 await manager.async_update(
                     {
-                        "energy_sources": [
-                            {
-                                "type": "grid",
-                                "stat_energy_from": ids["grid_import"],
-                                "stat_energy_to": ids["grid_export"],
-                                "stat_rate": ids["grid_power"],
-                                "stat_cost": None,
-                                "entity_energy_price": None,
-                                "number_energy_price": None,
-                                "stat_compensation": None,
-                                "entity_energy_price_export": None,
-                                "number_energy_price_export": None,
-                                "cost_adjustment_day": 0,
-                            },
-                            *[
-                                {
-                                    "type": "solar",
-                                    "stat_energy_from": ids[key],
-                                    "config_entry_solar_forecast": None,
-                                }
-                                for key in ("solar_roof", "solar_garage")
-                            ],
-                            {
-                                "type": "battery",
-                                "stat_energy_from": ids["battery_discharge"],
-                                "stat_energy_to": ids["battery_charge"],
-                                "stat_rate": ids["battery_power"],
-                                "stat_soc": ids["battery_soc"],
-                                "capacity": 10,
-                            },
-                        ],
+                        "energy_sources": _default_energy_sources(ids),
                         "device_consumption": (manager.data or {}).get("device_consumption", []),
                     }
                 )
@@ -215,6 +241,11 @@ async def async_setup_entry(hass, entry):
             )
     else:
         await setup_consumer(hass, entry)
+
+
+async def _track_meter_readings(hass, entry, now, end, totals, meters):
+    """Publish current simulated states and refresh them on the fixture interval."""
+    ids, specs = meters
     current_quarter = end
 
     from .grid import prepare_grid
@@ -287,7 +318,6 @@ async def async_setup_entry(hass, entry):
 
     update(now)
     entry.async_on_unload(async_track_time_interval(hass, update, timedelta(seconds=15)))
-    return True
 
 
 async def async_remove_entry(hass, entry):
