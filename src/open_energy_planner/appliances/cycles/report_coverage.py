@@ -10,6 +10,11 @@ RETENTION_HOURS = 14
 
 
 def _usable_reported_power(power_states):
+    """Validate the latest reported power after converting W or kW to watts.
+
+    Reject absent or malformed samples and values outside the finite, supported
+    range from zero to the maximum cycle power.
+    """
     value = power_states[-1] if power_states else None
     try:
         power = float(value["state"]) * {"W": 1, "kW": 1000}[value["unit"]]
@@ -19,6 +24,11 @@ def _usable_reported_power(power_states):
 
 
 def _extends_window(previous, body, captured, reported):
+    """Require a valid previous report from the same observer session and sensor.
+
+    The capture must advance and the report must not move backwards. Both gaps
+    must stay within the maximum interval for uninterrupted coverage.
+    """
     return (
         previous.get("session") == body.get("observer_session")
         and previous.get("power_entity") == body["power_entity"]
