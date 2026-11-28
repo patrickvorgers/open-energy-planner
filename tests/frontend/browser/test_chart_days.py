@@ -151,15 +151,49 @@ def test_calendar_bands_follow_installation_days_and_resize(
 
 @pytest.mark.parametrize("app_site", ["savings"], indirect=True)
 def test_overview_calendar_headers_refresh_without_duplicates(app_page):
-    """Keep one shared day header on redraw and preserve repeated wintertime ticks and tooltips."""
+    """Retain the shared day header and distinguish the two real quarters labeled 02:30."""
     from playwright.sync_api import expect
 
     from tests.frontend.browser.helpers import TOKEN
 
     page, url = app_page
-    # Start on a quarter so wall-clock rollover cannot reset the injected DST bounds.
-    page.clock.install(time=datetime(2026, 10, 25, tzinfo=UTC))
-    page.goto(url + "/overview")
+    # Start on a quarter so wall-clock rollover cannot reset the tested DST bounds.
+    day_start = datetime(2026, 10, 25, tzinfo=UTC)
+    page.clock.install(time=day_start)
+    headers = {"Authorization": "Bearer " + TOKEN}
+    plan_id = page.request.get(url + "/v1/plans?limit=1", headers=headers).json()["plans"][0][
+        "plan_id"
+    ]
+    response = page.request.get(
+        url + f"/v1/plans/{plan_id}/comparison?view=plan", headers=headers
+    ).json()
+    plan = response["plan"]
+    snapshot = plan["input_snapshot"]
+    first_interval = snapshot["problem"]["intervals"][0]
+    first_tariff = snapshot["tariff_evidence"][0]
+    snapshot["problem"].update(intervals=[], batteries=[])
+    snapshot["tariff_evidence"] = []
+    plan.update(generated_at=day_start.isoformat(), steps=[], expected_flows=[])
+    for index in range(5):
+        start = day_start + timedelta(minutes=30 + index * 15)
+        end = start + timedelta(minutes=15)
+        buy_price = 0.2 if index == 4 else 0.1
+        snapshot["problem"]["intervals"].append(
+            {**first_interval, "start": start.isoformat(), "buy_price": buy_price}
+        )
+        snapshot["tariff_evidence"].append(
+            {
+                **first_tariff,
+                "start": start.isoformat(),
+                "end": end.isoformat(),
+                "market_price": buy_price,
+                "buy_price": buy_price,
+            }
+        )
+        plan["expected_flows"].append({"grid_import": 1, "grid_export": 0})
+    plan["valid_until"] = snapshot["tariff_evidence"][-1]["end"]
+    page.route("**/comparison?view=plan", lambda route: route.fulfill(json=response))
+    page.goto(url + "/overview?plan=" + plan_id)
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
     expect(page.locator("#overview-status")).to_contain_text("Connected")
@@ -197,9 +231,6 @@ def test_overview_calendar_headers_refresh_without_duplicates(app_page):
         const {useHomeAssistantTimezone}=await import(new URL('./display.js', pageModule).href);
         useHomeAssistantTimezone('Europe/Amsterdam');
         const chart=Chart.getChart(document.getElementById('price-chart'));
-        chart.data.datasets=chart.data.datasets.slice(0,1);
-        chart.data.datasets[0].data=[{x:Date.parse('2026-10-25T00:30:00Z'),y:0.1},
-            {x:Date.parse('2026-10-25T01:30:00Z'),y:0.2}];
         chart.options.scales.x.min=Date.parse('2026-10-24T22:00:00Z');
         chart.options.scales.x.max=Date.parse('2026-10-25T02:00:00Z');
         chart.update('none');
@@ -210,12 +241,19 @@ def test_overview_calendar_headers_refresh_without_duplicates(app_page):
     assert axis_labels[0].startswith("00:00")
     assert all(re.fullmatch(r"\d{2}:\d{2}", label) for label in axis_labels)
     assert axis_labels.count("02:00") == 2
-    for index in range(2):
-        point = page.evaluate(
-            "index=>Chart.getChart(document.getElementById('price-chart')).getDatasetMeta(0).data[index].getCenterPoint()",
-            index,
+    tooltip = page.locator("#price-chart-tooltip")
+    for hour, expected_price in ((0, "0.10"), (1, "0.20")):
+        point = canvas.evaluate(
+            """(node, time) => {
+                const chart = Chart.getChart(node);
+                return {x: chart.scales.x.getPixelForValue(time), y: chart.chartArea.top + 12};
+            }""",
+            (day_start + timedelta(hours=hour, minutes=37)).timestamp() * 1000,
         )
-        canvas.hover(position={"x": point["x"], "y": point["y"]})
-        expect(page.locator("#price-chart-tooltip .chart-tooltip-title")).to_have_text(
-            "10/25/2026, 2:30 AM"
+        canvas.hover(position=point)
+        expect(tooltip.locator(".chart-tooltip-title")).to_have_text(
+            "From 10/25/2026, 2:30 AM to 10/25/2026, 2:45 AM"
+        )
+        expect(tooltip.locator(".chart-linked-rates").get_by_role("row").nth(1)).to_contain_text(
+            expected_price
         )
