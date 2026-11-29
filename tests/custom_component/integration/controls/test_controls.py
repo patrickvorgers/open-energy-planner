@@ -1551,6 +1551,87 @@ def test_removed_appliance_is_isolated_and_malformed_projection_withdraws_only_t
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(
+    "defect,reason",
+    [
+        ("permission", "invalid permission"),
+        ("request_type", "Invalid start request"),
+        ("request", "Start request does not match its task"),
+        ("attempt_timestamp", "Timestamp must include a timezone"),
+    ],
+)
+def test_appliance_projection_validates_every_row_before_publishing_a_request(defect, reason):
+    """A malformed later row prevents any earlier start request or partial state change."""
+    from homeassistant.core import callback
+    from homeassistant.helpers import device_registry as dr
+
+    from custom_components.open_energy_planner.appliances import consumer_identity, receive
+    from custom_components.open_energy_planner.const import projection_id
+
+    async def scenario():
+        """Listen to the real HA bus before admitting invalid and valid documents."""
+        async with running_chain(fixture_devices=False) as (hass, entry, _url, _root):
+            coordinator = entry.runtime_data
+            first = "sensor.first_appliance"
+            second = "sensor.second_appliance"
+            coordinator.consumer_forecasts = {
+                "options": [{"entity_id": first}, {"entity_id": second}]
+            }
+            previous = {"devices": [{"entity_id": second, "shiftable": False}]}
+            coordinator.appliances = previous
+            device = dr.async_get(hass).async_get_or_create(
+                config_entry_id=entry.entry_id,
+                identifiers={(DOMAIN, projection_id(entry) + "_" + consumer_identity(first))},
+                name="First appliance",
+            )
+            requests = []
+
+            @callback
+            def collect_request(event):
+                """Record published request fields without starting physical work."""
+                requests.append(dict(event.data))
+
+            hass.bus.async_listen(DOMAIN + "_appliance_request", collect_request)
+            deadline = (dt_util.utcnow() + timedelta(minutes=5)).isoformat()
+            request = {"task_id": "task", "attempt_id": "attempt", "expires_at": deadline}
+            row = {
+                "entity_id": first,
+                "shiftable": True,
+                "task": {
+                    "id": "task",
+                    "status": "requested",
+                    "deadline": deadline,
+                    "attempt": {"id": "attempt", "expires_at": deadline},
+                },
+                "request": request,
+            }
+            invalid = {**row, "entity_id": second}
+            if defect == "permission":
+                invalid["shiftable"] = "yes"
+            elif defect == "request_type":
+                invalid["request"] = ["invalid"]
+            elif defect == "request":
+                invalid["request"] = {**request, "attempt_id": "unrelated_attempt"}
+            else:
+                invalid["task"] = {
+                    **row["task"],
+                    "attempt": {"id": "attempt", "expires_at": "2026-11-29T12:00:00"},
+                }
+                invalid["request"] = {**request, "attempt_id": "unrelated_attempt"}
+            with pytest.raises(ValueError, match=reason):
+                receive(coordinator, {"devices": [row, invalid]})
+            await hass.async_block_till_done()
+            assert requests == []
+            assert coordinator.appliances is previous
+
+            receive(coordinator, {"devices": [row]})
+            await hass.async_block_till_done()
+            assert requests == [{"device_id": device.id, **request}]
+            assert coordinator.appliances["devices"] == [row]
+
+    asyncio.run(scenario())
+
+
 def test_withdrawn_consumer_removes_its_empty_virtual_device():
     """Withdrawing an Energy forecast selection removes its three sensors and the now-empty virtual device."""
     from homeassistant.helpers import device_registry as dr
