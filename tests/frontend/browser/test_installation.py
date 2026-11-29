@@ -896,6 +896,12 @@ def test_hybrid_converter_name_refresh_keeps_battery_draft(app_page):
     page.clock.fast_forward(31000)
     expect(connection.locator("option:checked")).to_contain_text("South extension")
     expect(connection).to_have_value("converter0")
+    assert connection.locator("option").evaluate_all(
+        "options => options.map(option => option.value)"
+    ) == [
+        "standalone",
+        "converter0",
+    ]
     expect(battery.get_by_label("Maximum charge power (kW)", exact=True)).to_have_value("2.35")
 
 
@@ -1544,6 +1550,8 @@ def test_configured_grid_and_solar_remain_visible_without_measurements_or_histor
     sensor = page.get_by_label("Production energy sensor", exact=True)
     expect(sensor).to_have_value("sensor.roof")
     expect(sensor.locator("option:checked")).to_contain_text("Missing or incompatible")
+    expect(sensor).to_be_disabled()
+    assert sensor.get_attribute("aria-describedby")
     expect(page.locator("#battery-rows > fieldset")).to_have_count(0)
 
 

@@ -1,8 +1,9 @@
-import {money, when, percentage, percentageInput, inputNumber, useHomeAssistantTimezone, sourceName, localDate, localInstant} from "./display.js";
+import {money, when, percentage, inputNumber, useHomeAssistantTimezone, sourceName, localDate, localInstant} from "./display.js";
 import {SaveBar} from "./save-bar.js";
 import {sessionResponse} from "./settings-actions.js";
 import {InstallationLayout} from "./installation-layout.js";
 import {PriceSourceSettings} from "./price-sources.js";
+import {appendOptions, installationField, setupSensorChoices} from "./setup-fields.js";
 import {sourceRefresh} from "./source-refresh.js";
 import {azimuthLabel, DIRECTION_CHOICES, editableSolarPanels, solarGeometryForSave} from "./solar-geometry.js";
 // The browser collects settings. Domain validation, storage and planning stay in the app.
@@ -139,85 +140,19 @@ async function api(path, method = "GET", body, signal) {
     signal?.throwIfAborted();
     return value;
 }
-/** Build a validated editor. Minimum SoC rounds to one idle decimal without changing its precise draft. */
+/** Build one physical draft field with the current matching Home Assistant choices. */
 function field(parent, title, key, value, options = {}) {
-    const label = document.createElement("label");
-    const caption = document.createElement("span");
-    caption.textContent = title;
-    label.append(caption);
     if (options.list) options.choices = sensorChoices(options.list, value);
-    const input = document.createElement(options.choices ? "select" : "input");
-    input.dataset.key = key;
-    input.setAttribute("aria-label", title);
-    if (options.choices)
-        for (const [value, text] of options.choices) {
-            const option = document.createElement("option");
-            option.value = value;
-            option.textContent = text;
-            input.append(option);
-        }
-    else input.type = options.type || "text";
-    if (input.type === "checkbox") input.checked = Boolean(value);
-    else input.value = value ?? "";
+    const detected = options.list && value && sensorChoices(options.list).some(([id]) => id === value);
+    return installationField(parent, {
+        title, key, value, options, detected, help: help[key] || "", helpId: identity("help"),
+    });
+}
 
-    if (input.type === "number") {
-        input.step = "any";
-        input.min = options.min ?? "0";
-        input.max = options.max ?? "10000000";
-        if (key === "minimum_soc") percentageInput(input, value);
-    }
-    if (options.required) input.required = true;
-    const explanation = document.createElement("small");
-    explanation.id = identity("help");
-    explanation.textContent = help[key] || "";
-    input.setAttribute("aria-describedby", explanation.id);
-    label.append(input, explanation);
-    parent.append(label);
-    if (options.list && value && sensorChoices(options.list).some(([id]) => id === value)) {
-        label.hidden = true;
-        const detected = document.createElement("p");
-        const detectedLabel = document.createElement("span");
-        detectedLabel.dataset.sourceEntity = value;
-        detectedLabel.dataset.sourceTitle = title;
-        detectedLabel.textContent = `${title}: ${input.selectedOptions[0].textContent}: `;
-        detected.append(detectedLabel);
-        const change = document.createElement("button");
-        change.type = "button";
-        change.textContent = `Change ${title.toLowerCase()}`;
-        change.onclick = () => {
-            label.hidden = false;
-            detected.hidden = true;
-        };
-        if (!options.managed) detected.append(change);
-        parent.append(detected);
-    }
-    return input;
-}
 function sensorChoices(kind, selected) {
-    const matches = (config.catalogue.data?.entities || []).filter(
-        (e) =>
-            e.entity_id.length <= 127 &&
-            (kind === "curtailment"
-                ? /^(binary_sensor|sensor)\./.test(e.entity_id)
-                : kind === "power"
-                ? e.device_class === "power" && ["W", "kW"].includes(e.unit)
-                : kind === "energy"
-                  ? e.device_class === "energy" &&
-                    ["Wh", "kWh", "MWh"].includes(e.unit) &&
-                    ["total", "total_increasing"].includes(e.state_class)
-                  : e.device_class === "battery" && e.unit === "%"),
-    );
-    const choices = [
-        ["", kind === "curtailment" ? "No feedback sensor: Assume not curtailed" : "Select a sensor…"],
-        ...matches.map((e) => [e.entity_id, `${sourceName(e, "Sensor")} (${e.entity_id})`]),
-    ];
-    if (selected && !matches.some((e) => e.entity_id === selected))
-        choices.push([
-            selected,
-            `Configured in Home Assistant. Missing or incompatible sensor: ${selected}`,
-        ]);
-    return choices;
+    return setupSensorChoices(config.catalogue.data?.entities || [], kind, selected);
 }
+
 function row(container, collection, title, old = {}) {
     const node = document.createElement("fieldset"),
         legend = document.createElement("legend");
@@ -773,38 +708,29 @@ function definitions() {
         },
     };
 }
+/** Keep the selected converter when the solar draft still offers it. */
+function refreshHybridConnections() {
+    const hybrids = solarRows.map(({node}) => values(node)).filter(source => source.hybrid);
+    const choices = ["standalone", ...new Set(hybrids.map(source => source.inverter_id))].map(id => [
+        id,
+        id === "standalone" ? "Own inverter" : solarName(hybrids.find(source => source.inverter_id === id).entity_id),
+    ]);
+    for (const {node} of batteryRows) {
+        const select = node.querySelector('[data-key="connection"]');
+        const previous = select.value;
+        select.replaceChildren();
+        appendOptions(select, choices);
+        select.value = [...select.options].some(option => option.value === previous) ? previous : "standalone";
+        if (select.value !== previous) {
+            status("A hybrid connection was removed. Confirm the affected battery's converter connection before saving.");
+        }
+    }
+}
+
 /** Select an existing setup area and refresh hybrid choices without writing any configuration. */
 function showStep(value) {
     step = value;
-    if (step === 2) {
-        // Sources may have been edited after returning from the battery screen.
-        const hybrids = solarRows
-            .map(({ node }) => values(node))
-            .filter((source) => source.hybrid);
-        for (const { node } of batteryRows) {
-            const select = node.querySelector('[data-key="connection"]');
-            const previous = select.value;
-            select.replaceChildren();
-            for (const id of [
-                "standalone",
-                ...new Set(hybrids.map((source) => source.inverter_id)),
-            ]) {
-                const option = document.createElement("option");
-                option.value = id;
-                option.textContent = id === "standalone" ? "Own inverter" : solarName(hybrids.find(source => source.inverter_id === id).entity_id);
-                select.append(option);
-            }
-            select.value = [...select.options].some(
-                (option) => option.value === previous,
-            )
-                ? previous
-                : "standalone";
-            if (select.value !== previous)
-                status(
-                    "A hybrid connection was removed. Confirm the affected battery's converter connection before saving.",
-                );
-        }
-    }
+    if (step === 2) refreshHybridConnections();
     document.querySelectorAll("[data-step]").forEach((node) => {
         node.hidden = Number(node.dataset.step) !== step;
     });
@@ -945,12 +871,7 @@ function loadConnectionFields(catalogue, hints) {
         ],
     ]) {
         $(id).replaceChildren();
-        for (const [value, text] of sensorChoices(kind, selected)) {
-            const option = document.createElement("option");
-            option.value = value;
-            option.textContent = text;
-            $(id).append(option);
-        }
+        appendOptions($(id), sensorChoices(kind, selected));
         $(id).value = selected || "";
         $(id).disabled = true;
     }
