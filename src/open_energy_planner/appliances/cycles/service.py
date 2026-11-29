@@ -1662,53 +1662,12 @@ class ApplianceView:
 
     def revision(self, *, include_observation_progress):
         """Keep observation progress out of frozen planning identity."""
-        return digest(
-            [
-                {
-                    entity: {
-                        key: (
-                            {
-                                field: detail
-                                for field, detail in value.items()
-                                if field not in ("observed_until", "energy_kwh")
-                            }
-                            if key == "observed_run"
-                            and not include_observation_progress
-                            and isinstance(value, dict)
-                            else value
-                        )
-                        for key, value in settings.items()
-                        if key
-                        not in (
-                            "finish_before",
-                            "finish_date",
-                            "finish_time",
-                            "finish_time_zone",
-                            "learning_history",
-                            "history_import",
-                            "fine_import",
-                            "raw_history",
-                            "report_coverage",
-                        )
-                        and not key.startswith("hourly_")
-                    }
-                    for entity, settings in self.state["devices"].items()
-                },
-                [
-                    {
-                        key: task[key]
-                        for key in ("id", "entity_id", "ready_at", "deadline", "profile")
-                    }
-                    | {
-                        "status": task["status"]
-                        if task["attempt"] or task["status"] not in OPEN_STATUSES
-                        else "waiting",
-                        "attempt": task["attempt"],
-                    }
-                    for task in self.state["tasks"].values()
-                ],
-            ]
-        )
+        devices = {
+            entity: _fingerprint_settings(settings, include_observation_progress)
+            for entity, settings in self.state["devices"].items()
+        }
+        tasks = [_fingerprint_task(task) for task in self.state["tasks"].values()]
+        return digest([devices, tasks])
 
     def member(self, entity):
         """Require a selected, still Energy-owned, disjoint measured device."""
@@ -1729,47 +1688,19 @@ class ApplianceView:
         for entity, settings in state["devices"].items():
             if entity not in active or raw_entity is not None and entity != raw_entity:
                 continue
-            projection = settings
-            if settings.get("raw_history", {}).get("power_entity") not in (
-                None,
-                appliance_source(self.options, entity),
-            ):
-                projection = {key: value for key, value in settings.items() if key != "raw_history"}
-            elif entity != raw_entity and settings.get("raw_history"):
-                projection = {
-                    **settings,
-                    "raw_history": {
-                        key: value
-                        for key, value in settings["raw_history"].items()
-                        if key not in ("power_curve", "energy_curve")
-                    },
-                }
+            power_entity = appliance_source(self.options, entity)
+            settings_projection = _raw_history_projection(
+                settings, power_entity, include_curves=entity == raw_entity
+            )
             task = state["tasks"].get(entity)
-            attempt = task["attempt"] if task else None
-            request = None
-            if (
-                not self.issue
-                and not observed_run(self.state, self.options, entity)
-                and now
-                and enabled
-                and plan
-                and attempt
-                and attempt["status"] == "requested"
-                and task["status"] != "execution_observed"
-                and task["plan_id"] == plan["plan_id"]
-                and now < min(instant(attempt["expires_at"]), instant(plan["valid_until"]))
-            ):
-                request = {
-                    "task_id": task["id"],
-                    "attempt_id": attempt["id"],
-                    "expires_at": attempt["expires_at"],
-                }
+            request = self._start_request(entity, task, now, enabled, plan)
+            profile_kind, learning_status = _learning_labels(settings, power_entity)
             devices.append(
                 {
                     "entity_id": entity,
                     "name": names.get(entity, entity),
-                    **projection,
-                    "power_entity": appliance_source(self.options, entity),
+                    **settings_projection,
+                    "power_entity": power_entity,
                     "planning_issue": "This cycle cannot currently be scheduled. Its measured curve is retained and ordinary consumption forecasts remain in use."
                     if entity in self.phase_limited_entities
                     else None,
@@ -1778,20 +1709,8 @@ class ApplianceView:
                     "learning_half_life_days": RECENCY_HALF_LIFE_DAYS
                     if "learning_weight" in settings or "hourly_weight" in settings
                     else None,
-                    "profile_kind": "Manual"
-                    if settings.get("profile", {}).get("evidence") == "manual"
-                    else "Historical estimate"
-                    if settings.get("profile", {}).get("evidence") == "hourly_estimate"
-                    else "Learned"
-                    if settings.get("profile")
-                    else None,
-                    "learning_status": "missing_power_sensor"
-                    if not appliance_source(self.options, entity)
-                    else "ready"
-                    if settings.get("learned_profile", {}).get("samples", 0) >= MIN_COMPLETE_CYCLES
-                    else "provisional"
-                    if settings.get("profile", {}).get("evidence") == "hourly_estimate"
-                    else "waiting_for_complete_cycles",
+                    "profile_kind": profile_kind,
+                    "learning_status": learning_status,
                     "task": task,
                     "request": request,
                 }
@@ -1801,3 +1720,96 @@ class ApplianceView:
             "issue": self.issue,
             "devices": devices,
         }
+
+    def _start_request(self, entity, task, now, enabled, plan):
+        """Expose the original request only while both the plan and attempt authorize it."""
+        attempt = task["attempt"] if task else None
+        if (
+            not self.issue
+            and not observed_run(self.state, self.options, entity)
+            and now
+            and enabled
+            and plan
+            and attempt
+            and attempt["status"] == "requested"
+            and task["status"] != "execution_observed"
+            and task["plan_id"] == plan["plan_id"]
+            and now < min(instant(attempt["expires_at"]), instant(plan["valid_until"]))
+        ):
+            return {
+                "task_id": task["id"],
+                "attempt_id": attempt["id"],
+                "expires_at": attempt["expires_at"],
+            }
+        return None
+
+
+def _fingerprint_settings(settings, include_observation_progress):
+    """Normalize device settings for API and planner identities without raw progress."""
+    relevant = {}
+    for key, value in settings.items():
+        if key in (
+            "finish_before",
+            "finish_date",
+            "finish_time",
+            "finish_time_zone",
+            *PROGRESS_FIELDS,
+        ) or key.startswith("hourly_"):
+            continue
+        if key == "observed_run" and not include_observation_progress and isinstance(value, dict):
+            value = {
+                field: detail
+                for field, detail in value.items()
+                if field not in ("observed_until", "energy_kwh")
+            }
+        relevant[key] = value
+    return relevant
+
+
+def _fingerprint_task(task):
+    """Keep waiting schedule updates equivalent until an attempt or terminal state changes."""
+    return {key: task[key] for key in ("id", "entity_id", "ready_at", "deadline", "profile")} | {
+        "status": task["status"]
+        if task["attempt"] or task["status"] not in OPEN_STATUSES
+        else "waiting",
+        "attempt": task["attempt"],
+    }
+
+
+def _raw_history_projection(settings, power_entity, *, include_curves):
+    """Show current-source raw evidence with full curves only for the selected detail."""
+    history = settings.get("raw_history", {})
+    if history.get("power_entity") not in (None, power_entity):
+        return {key: value for key, value in settings.items() if key != "raw_history"}
+    if include_curves or not history:
+        return settings
+    return {
+        **settings,
+        "raw_history": {
+            key: value
+            for key, value in history.items()
+            if key not in ("power_curve", "energy_curve")
+        },
+    }
+
+
+def _learning_labels(settings, power_entity):
+    """Describe the effective cycle profile and separately report automatic learning readiness."""
+    effective = settings.get("profile", {})
+    evidence = effective.get("evidence")
+    if evidence == "manual":
+        kind = "Manual"
+    elif evidence == "hourly_estimate":
+        kind = "Historical estimate"
+    else:
+        kind = "Learned" if effective else None
+
+    if not power_entity:
+        status = "missing_power_sensor"
+    elif settings.get("learned_profile", {}).get("samples", 0) >= MIN_COMPLETE_CYCLES:
+        status = "ready"
+    elif evidence == "hourly_estimate":
+        status = "provisional"
+    else:
+        status = "waiting_for_complete_cycles"
+    return kind, status
