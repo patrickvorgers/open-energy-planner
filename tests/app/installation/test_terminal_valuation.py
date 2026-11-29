@@ -349,6 +349,33 @@ def test_future_tariff_coverage_rejects_gaps_empty_reverse_or_excess_windows(
         derive(inputs, (tariff,))
 
 
+def test_continuation_tariffs_split_and_repeat_the_physical_profile():
+    """Five minutes at 0.20 and ten at 0.50 value 0.25 kWh at 0.40 per kWh."""
+    from open_energy_planner.contracts.model import TariffEvidence
+
+    base = problem(prices=(0.1, 0.1), loads=(0, 0.25), pv=(0, 0))
+    first, second = base.intervals
+    inputs = replace(
+        base,
+        intervals=(
+            replace(first, start=NOW, duration_h=0.25),
+            replace(second, start=NOW + timedelta(minutes=15), duration_h=0.25),
+        ),
+    )
+    start = NOW + timedelta(minutes=30)
+    edge = start + timedelta(minutes=20)
+    end = edge + timedelta(minutes=15)
+    low = TariffEvidence(start, edge, 0.2, 0.2, 0, "forecast", 60, "test", "source", "contract", 0)
+    high = replace(low, start=edge, end=end, market_price=0.5, buy_price=0.5)
+    (valuation,) = derive(inputs, (low, high))
+
+    assert valuation.window_start == start
+    assert valuation.window_end == end
+    assert valuation.tariff_evidence == (low, high)
+    assert valuation.usable_kwh == pytest.approx(0.25)
+    assert valuation.rate == pytest.approx(0.4)
+
+
 def test_full_quarter_hour_horizon_uses_only_last_day_for_valuation():
     """Only the second day of quarters contributes to the 0.2 inventory rate."""
     base = problem(prices=(1,), loads=(1,), pv=(0,))
