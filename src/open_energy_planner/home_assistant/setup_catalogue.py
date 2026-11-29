@@ -36,6 +36,36 @@ def panel_summary(source):
     )
 
 
+def _retained_batteries(batteries, hints):
+    """Bind retained settings to current Energy meters before applying supplied battery properties."""
+    retained = []
+    for battery in batteries:
+        hint = next(
+            (
+                battery_item
+                for battery_item in hints["batteries"]
+                if battery_item["energy_entity"] == battery.energy_entity
+                or (
+                    battery.energy_entity is None
+                    and (
+                        battery_item["soc_entity"] == battery.soc_entity
+                        or battery_item["power_entity"] == battery.power_entity
+                    )
+                )
+            ),
+            None,
+        )
+        if hint:
+            fields = {"energy_entity": hint["energy_entity"]}
+            if "capacity_kwh" in hint and all(
+                hint.get(key) is not None for key in BATTERY_ENERGY_FIELDS
+            ):
+                fields.update({key: hint[key] for key in BATTERY_ENERGY_FIELDS})
+                fields["power_inverted"] = False
+            retained.append(replace(battery, **fields))
+    return retained
+
+
 class SetupDiscovery:
     """Reconcile authenticated HA metadata with current installation and retained domain settings."""
 
@@ -174,6 +204,13 @@ class SetupDiscovery:
         hints = self.catalogue.value["suggestions"]
         if hints["energy_status"] != "ready":
             return
+        await self._reconcile_contract_timezone()
+        await self._reconcile_solar(hints)
+        await self._reconcile_installation(hints)
+        await self._reconcile_demand(hints)
+
+    async def _reconcile_contract_timezone(self):
+        """Persist a new bonus-clock revision when Home Assistant timezone changes."""
         if self.contracts and self.contracts.current:
             current = self.contracts.current
             bonuses = tuple(
@@ -184,6 +221,9 @@ class SetupDiscovery:
                     self.contracts.save,
                     replace(current, recorded_at=datetime.now(UTC), bonuses=bonuses),
                 )
+
+    async def _reconcile_solar(self, hints):
+        """Retain Energy-owned production sources and record panel changes after commit."""
         if self.solar.store.current:
             current = self.solar.store.current
             retained = tuple(
@@ -218,33 +258,12 @@ class SetupDiscovery:
                     # A drained write can become authoritative before cancellation propagates.
                     if self.solar.configuration == candidate:
                         self.record_panel_changes(current, candidate)
+
+    async def _reconcile_installation(self, hints):
+        """Retain current grid and battery bindings, then install their acknowledged revision."""
         if self.installation.current:
             current = self.installation.current
-            retained = []
-            for battery in current.batteries:
-                hint = next(
-                    (
-                        battery_item
-                        for battery_item in hints["batteries"]
-                        if battery_item["energy_entity"] == battery.energy_entity
-                        or (
-                            battery.energy_entity is None
-                            and (
-                                battery_item["soc_entity"] == battery.soc_entity
-                                or battery_item["power_entity"] == battery.power_entity
-                            )
-                        )
-                    ),
-                    None,
-                )
-                if hint:
-                    fields = {"energy_entity": hint["energy_entity"]}
-                    if "capacity_kwh" in hint and all(
-                        hint.get(key) is not None for key in BATTERY_ENERGY_FIELDS
-                    ):
-                        fields.update({key: hint[key] for key in BATTERY_ENERGY_FIELDS})
-                        fields["power_inverted"] = False
-                    retained.append(replace(battery, **fields))
+            retained = _retained_batteries(current.batteries, hints)
             grid_fields = {}
             if hints.get("grid_power_entities"):
                 grid_fields = {
@@ -275,6 +294,9 @@ class SetupDiscovery:
                     candidate,
                     lambda value: self.live.install_configuration(sources(value)),
                 )
+
+    async def _reconcile_demand(self, hints):
+        """Keep household balance and timezone synchronized with the accepted Energy catalogue."""
         if self.demand.store.current:
             candidate = replace(
                 self.demand.store.current,
@@ -292,21 +314,7 @@ class SetupDiscovery:
             body = await request.clone(client_max_size=MAX_CATALOGUE_REQUEST_BYTES).json()
             async with self.lock:
                 if isinstance(body, dict) and set(body) == {"confirmed_revision"}:
-                    identities = self.source_entities()
-                    available = {
-                        entity["entity_id"]
-                        for entity in (self.catalogue.value or {}).get("entities", ())
-                    }
-                    if not isinstance(identities, list) or any(
-                        not isinstance(identity, str)
-                        or len(identity) > MAX_ENTITY_ID_LENGTH
-                        or identity.partition(".")[0]
-                        not in ("sensor", "binary_sensor", "water_heater", "climate")
-                        or identity not in available
-                        for identity in identities
-                    ):
-                        raise ValueError("Current sources require fresh discovery")
-                    self.catalogue.confirm(body["confirmed_revision"], datetime.now(UTC))
+                    self._confirm_catalogue(body)
                     return web.json_response({"accepted": True})
                 if isinstance(body, dict) and set(body) == {"refresh_failed"}:
                     self.catalogue.fail_refresh(body["refresh_failed"])
@@ -314,37 +322,56 @@ class SetupDiscovery:
                 body = self.catalogue.receive_page(body, datetime.now(UTC))
                 if body is None:
                     return web.json_response({"accepted": False})
-                self.catalogue.receive(body, datetime.now(UTC))
-                consumer_version = self.demand.consumers.version
-                self.demand.consumers.sync(body)
-                if self.demand.consumers.version != consumer_version:
-                    self.demand.select_learned(False)
-                    self.demand.candidate = None
-                    self.demand.candidate_features = "consumers:" + self.demand.consumers.version
-                cancellation = None
-                if self.appliances is not None:
-                    cancellation = await complete_write(self.appliances.sync_sources)
-                issue = self.live.configuration_issue()
-                if issue:
-                    self.live.invalidate(issue)
-                await self.reconcile()
-                await self.live.refresh_async()
-                if cancellation:
-                    raise cancellation
-                result = {
-                    "accepted": True,
-                    "configuration_issue": self.live.configuration_issue(),
-                    "config_revision": self.live.configuration.revision
-                    if self.live.configuration
-                    else "demo-1",
-                    "devices": self.catalogue.devices(
-                        installation_catalogue(
-                            self.installation, self.solar, self.live.current_snapshot
-                        )
-                    )
-                    if self.required or self.installation.current is not None
-                    else None,
-                }
+                result = await self._apply_catalogue(body)
         except (ValueError, TypeError, KeyError, OverflowError):
             raise web.HTTPBadRequest(text="Invalid setup discovery") from None
         return web.json_response(result)
+
+    def _confirm_catalogue(self, body):
+        """Accept an unchanged revision only while all configured sources still have metadata."""
+        identities = self.source_entities()
+        available = {
+            entity["entity_id"] for entity in (self.catalogue.value or {}).get("entities", ())
+        }
+        if not isinstance(identities, list) or any(
+            not isinstance(identity, str)
+            or len(identity) > MAX_ENTITY_ID_LENGTH
+            or identity.partition(".")[0]
+            not in ("sensor", "binary_sensor", "water_heater", "climate")
+            or identity not in available
+            for identity in identities
+        ):
+            raise ValueError("Current sources require fresh discovery")
+        self.catalogue.confirm(body["confirmed_revision"], datetime.now(UTC))
+
+    async def _apply_catalogue(self, body):
+        """Apply complete catalogue data in order while the caller owns the setup lock."""
+        self.catalogue.receive(body, datetime.now(UTC))
+        consumer_version = self.demand.consumers.version
+        self.demand.consumers.sync(body)
+        if self.demand.consumers.version != consumer_version:
+            self.demand.select_learned(False)
+            self.demand.candidate = None
+            self.demand.candidate_features = "consumers:" + self.demand.consumers.version
+        cancellation = None
+        if self.appliances is not None:
+            cancellation = await complete_write(self.appliances.sync_sources)
+        issue = self.live.configuration_issue()
+        if issue:
+            self.live.invalidate(issue)
+        await self.reconcile()
+        await self.live.refresh_async()
+        if cancellation:
+            raise cancellation
+        return {
+            "accepted": True,
+            "configuration_issue": self.live.configuration_issue(),
+            "config_revision": self.live.configuration.revision
+            if self.live.configuration
+            else "demo-1",
+            "devices": self.catalogue.devices(
+                installation_catalogue(self.installation, self.solar, self.live.current_snapshot)
+            )
+            if self.required or self.installation.current is not None
+            else None,
+        }

@@ -22,6 +22,65 @@ class SupervisorAuthenticationRejected(ValueError):
     """The Supervisor explicitly rejected the supplied app authentication token."""
 
 
+async def _supervisor_ui_url(session, token):
+    """Read the installation link from the authenticated add-on identity."""
+    async with session.get(
+        "http://supervisor/addons/self/info",
+        headers={"Authorization": "Bearer " + token},
+        allow_redirects=False,
+    ) as response:
+        response.raise_for_status()
+        slug = (await response.json())["data"]["slug"]
+        if not isinstance(slug, str) or not slug.replace("_", "").replace("-", "").isalnum():
+            raise ValueError("Invalid Supervisor app identity")
+        return "/app/" + slug
+
+
+async def _authenticate_supervisor_websocket(websocket, token):
+    """Send the app token only after the expected Supervisor challenge."""
+    if (await websocket.receive_json())["type"] != "auth_required":
+        raise ValueError("Unexpected Supervisor authentication handshake")
+    await websocket.send_json({"type": "auth", "access_token": token})
+    authentication = await websocket.receive_json()
+    if authentication["type"] == "auth_invalid":
+        raise SupervisorAuthenticationRejected
+    if authentication["type"] != "auth_ok":
+        raise ValueError("Unexpected Supervisor authentication result")
+
+
+def _link_rejection(result):
+    """Report recognizable HA responses without exposing private provider text."""
+    error = result.get("error")
+    error_code = error.get("code") if isinstance(error, dict) else None
+    if error_code == "unknown_command":
+        return (
+            "integration not loaded",
+            (
+                "The OEP integration is not loaded in Home Assistant. "
+                "Its installation cannot be verified. Install the matching "
+                "integration if needed, then restart Home Assistant Core. "
+                "Automatic pairing remains pending."
+            ),
+        )
+    if error_code == "link_failed":
+        return (
+            "integration link failed",
+            (
+                "The OEP integration is loaded in Home Assistant, but "
+                "automatic pairing was not completed. Check the OEP "
+                "integration logs in Home Assistant."
+            ),
+        )
+    return (
+        "connection request rejected",
+        (
+            "Home Assistant rejected the automatic OEP connection request. "
+            "The integration's loaded state could not be verified. "
+            "Check the Home Assistant logs."
+        ),
+    )
+
+
 async def connect(pairing, token, address, port, pin, *, ui_url=None):
     """Retry the custom integration bootstrap through Supervisor, retaining no user HA token.
 
@@ -52,32 +111,13 @@ async def connect(pairing, token, address, port, pin, *, ui_url=None):
         while True:
             try:
                 if not ui_url:
-                    async with session.get(
-                        "http://supervisor/addons/self/info",
-                        headers={"Authorization": "Bearer " + token},
-                        allow_redirects=False,
-                    ) as response:
-                        response.raise_for_status()
-                        slug = (await response.json())["data"]["slug"]
-                        if (
-                            not isinstance(slug, str)
-                            or not slug.replace("_", "").replace("-", "").isalnum()
-                        ):
-                            raise ValueError("Invalid Supervisor app identity")
-                        pairing.ui_url = "/app/" + slug
+                    pairing.ui_url = await _supervisor_ui_url(session, token)
                 async with session.ws_connect(
                     "http://supervisor/core/websocket",
                     heartbeat=WEBSOCKET_HEARTBEAT_SECONDS,
                     max_msg_size=MAX_SUPERVISOR_RESPONSE_BYTES,
                 ) as websocket:
-                    if (await websocket.receive_json())["type"] != "auth_required":
-                        raise ValueError("Unexpected Supervisor authentication handshake")
-                    await websocket.send_json({"type": "auth", "access_token": token})
-                    authentication = await websocket.receive_json()
-                    if authentication["type"] == "auth_invalid":
-                        raise SupervisorAuthenticationRejected
-                    if authentication["type"] != "auth_ok":
-                        raise ValueError("Unexpected Supervisor authentication result")
+                    await _authenticate_supervisor_websocket(websocket, token)
                     number = 0
                     while True:
                         number += 1
@@ -98,30 +138,7 @@ async def connect(pairing, token, address, port, pin, *, ui_url=None):
                         if not isinstance(result, dict):
                             raise TypeError("Invalid Supervisor connection result")
                         if not result.get("success"):
-                            error = result.get("error")
-                            error_code = error.get("code") if isinstance(error, dict) else None
-                            if error_code == "unknown_command":
-                                report_problem(
-                                    "integration not loaded",
-                                    "The OEP integration is not loaded in Home Assistant. "
-                                    "Its installation cannot be verified. Install the matching "
-                                    "integration if needed, then restart Home Assistant Core. "
-                                    "Automatic pairing remains pending.",
-                                )
-                            elif error_code == "link_failed":
-                                report_problem(
-                                    "integration link failed",
-                                    "The OEP integration is loaded in Home Assistant, but "
-                                    "automatic pairing was not completed. Check the OEP "
-                                    "integration logs in Home Assistant.",
-                                )
-                            else:
-                                report_problem(
-                                    "connection request rejected",
-                                    "Home Assistant rejected the automatic OEP connection request. "
-                                    "The integration's loaded state could not be verified. "
-                                    "Check the Home Assistant logs.",
-                                )
+                            report_problem(*_link_rejection(result))
                             break
                         if number == 1 and (last_issue is not None or not connected_once):
                             LOG.info(
