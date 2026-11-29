@@ -46,10 +46,7 @@ def prepare_catalogue(body):
     encoded = json.dumps(body, allow_nan=False).encode()
     if len(encoded) <= CATALOGUE_PAGE_BYTES:
         snapshot = deepcopy(body)
-        revision = hashlib.sha256(
-            json.dumps(snapshot, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
-        ).hexdigest()
-        return PreparedCatalogue(snapshot, (snapshot,), revision)
+        return PreparedCatalogue(snapshot, (snapshot,), _snapshot_revision(snapshot))
     transfer = {
         "id": uuid4().hex,
         "revision": hashlib.sha256(b"").hexdigest(),
@@ -57,6 +54,27 @@ def prepare_catalogue(body):
         "index": 0,
         "complete": False,
     }
+    header, collections = _separate_collections(body)
+    pages = [_page(transfer, header=header)]
+    transfer["index"] += 1
+    for path, items in collections:
+        pages.extend(_collection_pages(transfer, path, items))
+    transfer["complete"] = True
+    pages.append(_page(transfer))
+    snapshot = deepcopy(header)
+    for path, items in collections:
+        owner = snapshot
+        for field in path[:-1]:
+            owner = owner[field]
+        owner[path[-1]] = items
+    revision = _snapshot_revision(snapshot)
+    for page in pages:
+        page["transfer"]["revision"] = revision
+    return PreparedCatalogue(snapshot, tuple(pages), revision)
+
+
+def _separate_collections(body):
+    """Detach the ordered pageable collections from the copied discovery header."""
     header = deepcopy(body)
     collections = []
     for path in (
@@ -84,58 +102,53 @@ def prepare_catalogue(body):
         if path[-1] in owner:
             collections.append((path, owner[path[-1]]))
             owner[path[-1]] = []
+    return header, collections
 
-    def message(**payload):
-        """Account for JSON escaping and protocol metadata inside the page byte budget."""
-        result = {"transfer": dict(transfer), **payload}
-        if len(json.dumps(result, allow_nan=False).encode()) > CATALOGUE_PAGE_BYTES:
-            raise ValueError("Catalogue record exceeds the discovery page budget")
-        return result
 
-    pages = [message(header=header)]
-    transfer["index"] += 1
-    for path, items in collections:
-        batch = []
-        size = len(json.dumps({"transfer": dict(transfer), "path": path, "items": []}).encode())
-        for item_index, item in enumerate(items):
-            item_bytes = len(json.dumps(item, allow_nan=False).encode())
-            added_bytes = item_bytes + (len(", ") if batch else 0)
-            if batch and size + added_bytes > CATALOGUE_PAGE_BYTES:
-                pages.append(message(path=path, items=batch))
-                transfer["index"] += 1
-                batch = []
-                size = len(
-                    json.dumps({"transfer": dict(transfer), "path": path, "items": []}).encode()
-                )
-                added_bytes = item_bytes
-            if size + added_bytes > CATALOGUE_PAGE_BYTES and path == (
-                "suggestions",
-                "solar_configurations",
-            ):
-                item = {**item, "providers": [], "issue": "solar_configuration_incomplete"}
-                items[item_index] = item
-                added_bytes = len(json.dumps(item, allow_nan=False).encode())
-            if size + added_bytes > CATALOGUE_PAGE_BYTES:
-                raise ValueError("Catalogue record exceeds the discovery page budget")
-            batch.append(item)
-            size += added_bytes
-        if batch:
-            pages.append(message(path=path, items=batch))
+def _collection_pages(transfer, path, items):
+    """Pack one collection into bounded ordinal pages and normalize oversized optional solar rows."""
+    pages = []
+    batch = []
+    size = len(json.dumps({"transfer": dict(transfer), "path": path, "items": []}).encode())
+    for item_index, item in enumerate(items):
+        item_bytes = len(json.dumps(item, allow_nan=False).encode())
+        added_bytes = item_bytes + (len(", ") if batch else 0)
+        if batch and size + added_bytes > CATALOGUE_PAGE_BYTES:
+            pages.append(_page(transfer, path=path, items=batch))
             transfer["index"] += 1
-    transfer["complete"] = True
-    pages.append(message())
-    snapshot = deepcopy(header)
-    for path, items in collections:
-        owner = snapshot
-        for field in path[:-1]:
-            owner = owner[field]
-        owner[path[-1]] = items
-    revision = hashlib.sha256(
+            batch = []
+            size = len(json.dumps({"transfer": dict(transfer), "path": path, "items": []}).encode())
+            added_bytes = item_bytes
+        if size + added_bytes > CATALOGUE_PAGE_BYTES and path == (
+            "suggestions",
+            "solar_configurations",
+        ):
+            item = {**item, "providers": [], "issue": "solar_configuration_incomplete"}
+            items[item_index] = item
+            added_bytes = len(json.dumps(item, allow_nan=False).encode())
+        if size + added_bytes > CATALOGUE_PAGE_BYTES:
+            raise ValueError("Catalogue record exceeds the discovery page budget")
+        batch.append(item)
+        size += added_bytes
+    if batch:
+        pages.append(_page(transfer, path=path, items=batch))
+        transfer["index"] += 1
+    return pages
+
+
+def _page(transfer, **payload):
+    """Account for JSON escaping and protocol metadata inside the page byte budget."""
+    result = {"transfer": dict(transfer), **payload}
+    if len(json.dumps(result, allow_nan=False).encode()) > CATALOGUE_PAGE_BYTES:
+        raise ValueError("Catalogue record exceeds the discovery page budget")
+    return result
+
+
+def _snapshot_revision(snapshot):
+    """Hash the canonical JSON of the detached normalized snapshot."""
+    return hashlib.sha256(
         json.dumps(snapshot, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
     ).hexdigest()
-    for page in pages:
-        page["transfer"]["revision"] = revision
-    return PreparedCatalogue(snapshot, tuple(pages), revision)
 
 
 def catalogue_pages(body):
