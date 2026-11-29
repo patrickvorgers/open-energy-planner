@@ -33,30 +33,6 @@ function meanRate(parts, rateOf, duration) {
     return weighted == null ? null : weighted / duration;
 }
 
-/** Collect commands by identity and only show a stored state at an actual covered endpoint. */
-function quarterCommands(parts, coveredEnd) {
-    const devices = new Map();
-    for (const {step, fraction, end} of parts) {
-        for (const row of step.commands) {
-            const key = JSON.stringify([row.kind, row.id]);
-            if (!devices.has(key)) devices.set(key, {...row, energy: 0, states: new Set(), recorded: 0, stored: null});
-            const device = devices.get(key);
-            if (row.kind === "appliance") {
-                device.energy += row.energy * fraction;
-            } else {
-                device.states.add(row.text);
-                device.recorded++;
-                if (step.end === coveredEnd && end === coveredEnd) device.stored = row.stored;
-            }
-        }
-    }
-    return [...devices.values()].map(({states, recorded, ...device}) => ({
-        ...device,
-        text: recorded !== parts.length ? "Control coverage incomplete"
-            : states.size > 1 ? "Control varies within the quarter" : states.values().next().value,
-    }));
-}
-
 /** Read the import price saved for the original plan fragment. */
 const importRate = step => step.buyRate;
 /** Read the contract export price before any bonus. */
@@ -71,7 +47,7 @@ function quarterReadout(start, parts) {
     const quarter = {start, end: start + QUARTER_MILLISECONDS, coveredStart,
         coveredEnd, currency: firstStep.currency, firstStep};
     if (parts.some((part, index) => index && part.start !== parts[index - 1].end)) {
-        return {...quarter, priceStatus: "Market rate provenance unavailable", imports: {}, exports: {}, commands: []};
+        return {...quarter, priceStatus: "Market rate provenance unavailable", imports: {}, exports: {}};
     }
     const duration = coveredEnd - coveredStart;
     const includesBonus = parts.some(({step}) => Number.isFinite(step.exportWithBonus) && step.exportWithBonus !== step.sellRate);
@@ -84,7 +60,6 @@ function quarterReadout(start, parts) {
         bonusRate: includesBonus ? meanRate(parts, exportRate, duration) : null,
         imports: quarterSettlement(parts, "gridImport", importRate),
         exports: quarterSettlement(parts, "gridExport", exportRate),
-        commands: quarterCommands(parts, coveredEnd),
     };
 }
 
