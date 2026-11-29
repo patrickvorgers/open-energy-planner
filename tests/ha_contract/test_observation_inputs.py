@@ -1020,8 +1020,9 @@ def test_command_grace_cannot_outlive_real_forecast_expiry():
     ("second_kwh", "grid_w", "expected"),
     [(6, 1500, False), (6.99, 2499, False), (7, 1500, True), (6, 2500, True)],
 )
+@pytest.mark.parametrize("legacy_grid_flow", [False, True])
 def test_installation_deviation_maps_two_independent_battery_trajectories(
-    second_kwh, grid_w, expected
+    second_kwh, grid_w, expected, legacy_grid_flow
 ):
     """Halfway: 10kWh battery 5 to 7.5 predicts 6.25. 20kWh battery 8 to 4 predicts 6.
 
@@ -1054,11 +1055,15 @@ def test_installation_deviation_maps_two_independent_battery_trajectories(
         for unit in reversed(inputs.batteries)
     )
     current = replace(original, measured_at=halfway, problem=replace(inputs, batteries=measured))
+    grid_flow = (
+        {"grid_to_load": 0.25, "grid_to_battery": 0.25, "pv_to_grid": 0.1, "battery_to_grid": 0.025}
+        if legacy_grid_flow
+        else {"grid_import": 0.5, "grid_export": 0.125}
+    )
     document = {
         "expected_flows": [
             {
-                "grid_import": 0.5,
-                "grid_export": 0.125,
+                **grid_flow,
                 "batteries": [{"device_id": "a", "end_kwh": 7.5}, {"device_id": "b", "end_kwh": 4}],
             }
         ]
