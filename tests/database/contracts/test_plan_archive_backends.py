@@ -399,14 +399,20 @@ def test_backend_plan_id_is_immutable_and_failed_save_restores_state(archive):
 
 def test_backend_transaction_failure_rolls_back_all_content_and_pointer(archive):
     """An error after writing new blocks but before state commit leaves no partial plan or orphaned evidence."""
+    from open_energy_planner.storage.adapters.lifecycle.schema import (
+        ACTIVATION_CONTEXTS,
+        ACTIVATIONS,
+        PLAN_CONTEXTS,
+    )
+
     repository, engine, root = archive
-    repository.state["plan"] = plan()
+    original = plan()
+    repository.state["plan"] = original
     repository.save()
+    tables = (VALUES, PARTS, PLANS, DOCUMENT_LINKS, PLAN_CONTEXTS, ACTIVATIONS, ACTIVATION_CONTEXTS)
     with engine.connect() as connection:
-        counts = [
-            connection.scalar(select(func.count()).select_from(table))
-            for table in (VALUES, PARTS, PLANS, DOCUMENT_LINKS)
-        ]
+        counts = [connection.scalar(select(func.count()).select_from(table)) for table in tables]
+        assert counts[-3:] == [1, 2, 1]
 
     def fail_state(_connection, _cursor, statement, _parameters, _context, _many):
         """Inject failure at the final state update, after archive inserts have already executed."""
@@ -425,10 +431,37 @@ def test_backend_transaction_failure_rolls_back_all_content_and_pointer(archive)
     assert repository.state["plan"]["plan_id"] == "plan-a"
     with engine.connect() as connection:
         assert counts == [
-            connection.scalar(select(func.count()).select_from(table))
-            for table in (VALUES, PARTS, PLANS, DOCUMENT_LINKS)
+            connection.scalar(select(func.count()).select_from(table)) for table in tables
         ]
-    assert SqlPlanRepository(root, engine=engine).get_plan("plan-b") is None
+    reopened = SqlPlanRepository(root, engine=engine)
+    assert reopened.get_plan("plan-b") is None
+    assert reopened.get_plan("plan-a") == original
+    assert reopened.state["plan"] == original
+
+
+def test_control_projection_checks_retained_context_after_full_plan_removal(archive):
+    """Mix full and thinned plan identities. Corrupt retained controls must fail closed."""
+    from open_energy_planner.storage.adapters.lifecycle.schema import ACTIVATIONS, PLAN_CONTEXTS
+
+    repository, engine, _root = archive
+    repository.state["plan"] = {**plan("thinned"), "forecast_quality_controlled": ["sensor.heat"]}
+    repository.save()
+    repository.state["plan"] = {**plan("current"), "forecast_quality_controlled": ["sensor.ev"]}
+    repository.save()
+    with engine.begin() as connection:
+        connection.execute(
+            ACTIVATIONS.update().where(ACTIVATIONS.c.plan_id == "thinned").values(plan_id=None)
+        )
+        connection.execute(PLANS.delete().where(PLANS.c.plan_id == "thinned"))
+    assert repository.get_plan("thinned") is None
+    assert repository.controlled_entities(["thinned", "current"]) == ["sensor.ev", "sensor.heat"]
+
+    with engine.begin() as connection:
+        connection.execute(
+            PLAN_CONTEXTS.update().where(PLAN_CONTEXTS.c.plan_id == "thinned").values(controls="[]")
+        )
+    with pytest.raises(ValueError, match="control hash mismatch"):
+        repository.controlled_entities(["thinned", "current"])
 
 
 def test_backend_hard_invalidation_never_resumes_commands_after_failed_commit(archive):
