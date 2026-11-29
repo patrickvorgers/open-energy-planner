@@ -69,6 +69,21 @@ def test_batch_integration_rejects_overlapping_empty_and_reversed_windows(offset
         integrals((LoadStep(START, 2, 2),), windows)
 
 
+def test_disjoint_integration_windows_do_not_require_coverage_in_the_gap():
+    """A target gap may be uncovered, and a long source span can resume in later windows."""
+    gap = START + timedelta(hours=1)
+    resume = START + timedelta(hours=2)
+    steps = (LoadStep(START, 1, 0.2), LoadStep(resume, 1, 0.4))
+    windows = (
+        (START, gap),
+        (resume, resume + timedelta(minutes=15)),
+        (resume + timedelta(minutes=45), resume + timedelta(hours=1)),
+    )
+    assert integrals(steps, windows) == pytest.approx((0.2, 0.1, 0.1))
+    with pytest.raises(ValueError, match="coverage out of order"):
+        integrals(steps[::-1], ())
+
+
 def test_fractional_second_integration_retains_energy_without_rounding_a_timedelta():
     """A .123456-second portion of .04 kWh/hour contains .04*.123456/3600 kWh exactly."""
     boundary = START + timedelta(microseconds=123456)
@@ -148,6 +163,21 @@ def test_component_guard_rejects_duplicate_missing_or_double_counted_load():
             validate_components(problem, components)
     with pytest.raises(ValueError, match="coverage"):
         validate_components(problem, (base, replace(device, steps=())))
+
+
+def test_component_guard_checks_balance_before_replacement_bounds():
+    """Redistributing energy can balance the forecast total while exceeding one component."""
+    problem = InstallationProblem(
+        (Interval(START, 1, 0.1, 0, load_kwh=0.5),), (), (), (), 3000, 3000
+    )
+    base = LoadComponent(None, "base", (LoadStep(START, 1, 0.3),), (LoadStep(START, 1, 0.25),))
+    device = LoadComponent(
+        "sensor.washer", "device", (LoadStep(START, 1, 0.2),), (LoadStep(START, 1, 0.25),)
+    )
+    with pytest.raises(ValueError, match="component replacement differs"):
+        validate_components(problem, (base, device))
+    with pytest.raises(ValueError, match="component balance differs"):
+        validate_components(problem, (replace(base, steps=base.forecast_steps), device))
 
 
 def test_bad_attribution_cannot_publish_an_otherwise_valid_solver_plan():
