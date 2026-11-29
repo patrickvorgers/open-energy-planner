@@ -87,6 +87,42 @@ def test_required_failures_are_explicit_and_never_zero(payload, reason):
     assert optional.issues[0].reason == reason
 
 
+@pytest.mark.parametrize(
+    "sample,reason",
+    [
+        (state("unavailable", attributes=None), "unavailable"),
+        (state("broken", "kWh", last_updated="bad"), "unsupported_unit"),
+        (state("broken", last_updated="bad"), "invalid_number"),
+    ],
+)
+def test_multiple_sensor_faults_keep_the_first_admission_reason(sample, reason):
+    """Keep the same source issue when value, unit and timestamp checks could all fail."""
+    batch = StateNormalizer().normalize([sample], [BINDING], NOW)
+
+    assert not batch.ready
+    assert batch.readings == ()
+    assert batch.issues[0].reason == reason
+
+
+def test_device_sample_and_ha_report_timestamps_are_validated_independently():
+    """Preserve both times in UTC and reject an invalid report even when the device sample is valid."""
+    binding = replace(BINDING, timestamp_attribute="sampled_at")
+    sample = state(last_updated="bad", last_reported="2026-10-19T13:55:00+02:00")
+    sample["attributes"]["sampled_at"] = "2026-10-19T12:30:00+01:00"
+    batch = StateNormalizer().normalize([sample], [binding], NOW)
+
+    assert batch.ready
+    assert batch.readings[0].observed_at == datetime(2026, 10, 19, 11, 30, tzinfo=UTC)
+    assert batch.readings[0].reported_at == datetime(2026, 10, 19, 11, 55, tzinfo=UTC)
+    assert batch.readings[0].timestamp_kind == "device_sample"
+
+    sample["last_reported"] = "2026-10-19T12:30:00"
+    invalid = StateNormalizer().normalize([sample], [binding], NOW)
+    assert not invalid.ready
+    assert invalid.readings == ()
+    assert invalid.issues[0].reason == "invalid_timestamp"
+
+
 @pytest.mark.parametrize("value", ["-1", "101"])
 def test_soc_range(value):
     """Supply SoC below zero or above 100 percent. Reject the reading with an explicit source issue."""
