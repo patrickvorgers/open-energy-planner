@@ -144,7 +144,7 @@ def index_plan_values(connection, values):
     """Replace links for distinct (digest, canonical JSON) leaves inside plan publication.
 
     Clear old auxiliary rows even for owners without outgoing references. Bound
-    both the owner lookup and insert batches independently. Published leaves and
+    owner deletions and replacement inserts independently. Published leaves and
     links commit or roll back together in the caller's writer transaction.
     """
     for owners in batched(values, VALUE_REFERENCE_BATCH_ROWS):
