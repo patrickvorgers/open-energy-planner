@@ -313,6 +313,43 @@ class MaintenanceHost:
                 await asyncio.to_thread(self.engine.dispose)
                 self.engine = None
 
+    async def proxy_runtime(self, request):
+        """Stream through the private listener with trust and transport headers sanitized."""
+        headers = {
+            name: value
+            for name, value in request.headers.items()
+            if name.lower()
+            not in HOP_HEADERS | {"host", "x-ingress-path", "content-length", "content-encoding"}
+        }
+        headers["X-OEP-Maintenance-Gateway"] = self.gateway_token
+        if trusted_prefix := prefix(request):
+            headers["X-Ingress-Path"] = trusted_prefix
+        try:
+            async with self.session.request(
+                request.method,
+                self.upstream + str(request.rel_url),
+                headers=headers,
+                data=request.content.iter_any() if request.body_exists else None,
+                allow_redirects=False,
+            ) as response:
+                outgoing = web.StreamResponse(
+                    status=response.status,
+                    headers={
+                        name: value
+                        for name, value in response.headers.items()
+                        if name.lower() not in HOP_HEADERS
+                    },
+                )
+                await outgoing.prepare(request)
+                async for chunk in response.content.iter_any():
+                    await outgoing.write(chunk)
+                await outgoing.write_eof()
+                return outgoing
+        except (ClientError, TimeoutError):
+            raise web.HTTPServiceUnavailable(
+                text="The app is restarting. Open Data storage for migration status."
+            ) from None
+
     async def boot(self):
         """Resume durable release intent. Leave interrupted, unreleased copies in maintenance."""
         self.session = ClientSession(
@@ -324,17 +361,7 @@ class MaintenanceHost:
             MigrationPhase.COMPLETED,
             MigrationPhase.RESTORED,
         }:
-            try:
-                self.record(
-                    phase=MigrationPhase.INTERRUPTED,
-                    error="The app stopped before migration completed. Review recovery options.",
-                )
-            except BootstrapDurabilityError:
-                return
-            except OSError:
-                self.record_failure(
-                    "Interrupted migration status could not be saved. Check free space and write permissions on the application data volume, then retry recovery."
-                )
+            self._record_interrupted_boot()
             return
         try:
             if self.journal and self.journal["released"]:
@@ -346,6 +373,20 @@ class MaintenanceHost:
                 raise
             self.record_failure(
                 "The app could not start. Check database availability and retry startup."
+            )
+
+    def _record_interrupted_boot(self):
+        """Persist the recovery phase before the gateway exposes an interrupted copy."""
+        try:
+            self.record(
+                phase=MigrationPhase.INTERRUPTED,
+                error="The app stopped before migration completed. Review recovery options.",
+            )
+        except BootstrapDurabilityError:
+            return
+        except OSError:
+            self.record_failure(
+                "Interrupted migration status could not be saved. Check free space and write permissions on the application data volume, then retry recovery."
             )
 
     async def transfer(self):
@@ -464,6 +505,21 @@ class MaintenanceHost:
                 await self.session.close()
 
 
+async def _route_during_recovery(request, handler):
+    """Serve only the maintenance bootstrap and public pages while the runtime is paused."""
+    if request.path == "/setup/session":
+        return web.json_response(
+            {"ingress": prefix(request) is not None, "build_info": {"status": "unavailable"}},
+            headers={"Cache-Control": "no-store"},
+        )
+    if request.path in {"/", "/workspace"}:
+        embedded = "?embedded=1" if request.query.get("embedded") == "1" else ""
+        raise web.HTTPFound((prefix(request) or "") + "/data-storage" + embedded)
+    if is_public(request):
+        return await handler(request)
+    raise web.HTTPServiceUnavailable(text="The app is in storage maintenance. Open Data storage.")
+
+
 def create_managed_app(directory, token, *, factory, **options):
     """Compose stable maintenance routing around the existing app without another service dependency."""
     if not isinstance(token, str) or len(token) < MIN_API_TOKEN_LENGTH:
@@ -482,54 +538,8 @@ def create_managed_app(directory, token, *, factory, **options):
                 raise web.HTTPUnauthorized()
             return await handler(request)
         if host.accepting:
-            headers = {
-                name: value
-                for name, value in request.headers.items()
-                if name.lower()
-                not in HOP_HEADERS
-                | {"host", "x-ingress-path", "content-length", "content-encoding"}
-            }
-            headers["X-OEP-Maintenance-Gateway"] = host.gateway_token
-            if trusted_prefix := prefix(request):
-                headers["X-Ingress-Path"] = trusted_prefix
-            try:
-                async with host.session.request(
-                    request.method,
-                    host.upstream + str(request.rel_url),
-                    headers=headers,
-                    data=request.content.iter_any() if request.body_exists else None,
-                    allow_redirects=False,
-                ) as response:
-                    outgoing = web.StreamResponse(
-                        status=response.status,
-                        headers={
-                            name: value
-                            for name, value in response.headers.items()
-                            if name.lower() not in HOP_HEADERS
-                        },
-                    )
-                    await outgoing.prepare(request)
-                    async for chunk in response.content.iter_any():
-                        await outgoing.write(chunk)
-                    await outgoing.write_eof()
-                    return outgoing
-            except (ClientError, TimeoutError):
-                raise web.HTTPServiceUnavailable(
-                    text="The app is restarting. Open Data storage for migration status."
-                ) from None
-        if request.path == "/setup/session":
-            return web.json_response(
-                {"ingress": prefix(request) is not None, "build_info": {"status": "unavailable"}},
-                headers={"Cache-Control": "no-store"},
-            )
-        if request.path in {"/", "/workspace"}:
-            embedded = "?embedded=1" if request.query.get("embedded") == "1" else ""
-            raise web.HTTPFound((prefix(request) or "") + "/data-storage" + embedded)
-        if is_public(request):
-            return await handler(request)
-        raise web.HTTPServiceUnavailable(
-            text="The app is in storage maintenance. Open Data storage."
-        )
+            return await host.proxy_runtime(request)
+        return await _route_during_recovery(request, handler)
 
     app = web.Application(middlewares=[gateway], client_max_size=MAX_REQUEST_BYTES)
     app[MAINTENANCE] = host
