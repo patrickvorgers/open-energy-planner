@@ -22,10 +22,16 @@ class PriceStore:
         self.current_name = "current.json"
 
     def load(self):
-        """Read normalized cache references. Reject corruption rather than inventing empty prices."""
-        if not self.documents.exists(self.current_name):
+        """Load and validate the normalized cache, returning empty for a missing pointer.
+
+        Reject corrupt references or versions. For SQL-backed storage, replay
+        the loaded sources into the published settlement projection in a
+        transaction before returning.
+        """
+        try:
+            references = self.documents.read(self.current_name)
+        except FileNotFoundError:
             return ()
-        references = self.documents.read(self.current_name)
         if not isinstance(references, list) or len(references) > MAX_PRICE_SERIES:
             raise ValueError("Expected a bounded price reference list")
         series = tuple(self._read(name) for name in references)

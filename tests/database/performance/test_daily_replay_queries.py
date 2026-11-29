@@ -6,10 +6,12 @@ import pytest
 from sqlalchemy import event
 
 from open_energy_planner.core.calendar import day_window
-from open_energy_planner.prices.model import PriceKind, PricePoint, PriceSeries
+from open_energy_planner.prices.model import MAX_PRICE_POINTS, PriceKind, PricePoint, PriceSeries
 from open_energy_planner.prices.storage.adapters.published import retain
+from open_energy_planner.prices.storage.adapters.store import PriceStore
 from open_energy_planner.savings.daily import DailySavings
 from open_energy_planner.savings.storage.adapters.sqlalchemy import stamp
+from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle.schema import ACTIVATIONS
 from tests.app.savings.support.scenarios import bindings, contract, frame
 
@@ -113,3 +115,54 @@ def test_full_day_replay_query_budget_preserves_independent_amounts(
     assert corrected["cash"]["without_battery_cost"] == pytest.approx(quarters * 0.3 + 0.3)
     assert corrected["cash"]["savings"] == 0
     assert corrected["published_price_versions"] != reports[0]["published_price_versions"]
+
+
+@pytest.mark.parametrize("quarters", [96, MAX_PRICE_POINTS])
+def test_published_price_save_and_reload_batch_projection_reads(
+    settlement, quarters, record_testsuite_property
+):
+    """Both archive entry points use two SELECTs for a normal day or the maximum-size source."""
+    _runtime, _store, _docs, engine, _plans = settlement
+    start, _end = day_window("2026-10-22", "UTC")
+    step = timedelta(minutes=15)
+    source = PriceSeries(
+        "published-fixture",
+        "NL",
+        "EUR",
+        start,
+        None,
+        None,
+        tuple(
+            PricePoint(start + i * step, start + (i + 1) * step, 0.1, PriceKind.PUBLISHED, 15)
+            for i in range(quarters)
+        ),
+    )
+    prices = PriceStore(SqlDocuments(engine, "prices"))
+    assert prices.load() == ()
+    statements, document_reads = [], []
+
+    def capture(_connection, _cursor, statement, _parameters, _context, _many):
+        """Observe actual published-state and cursor reads."""
+        sql = statement.lower().lstrip()
+        if sql.startswith("select") and "oep_published_price" in sql:
+            statements.append(statement)
+        if sql.startswith("select") and "oep_documents" in sql:
+            document_reads.append(statement)
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        prices.save((source,))
+        first_save = len(statements)
+        statements.clear()
+        prices.save((source,))
+        repeated_save = len(statements)
+        statements.clear()
+        document_reads.clear()
+        assert prices.load() == (source,)
+        reload = len(statements)
+        assert len(document_reads) == 2
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    counts = (first_save, repeated_save, reload)
+    record_testsuite_property(f"{engine.dialect.name}:{quarters}:published-selects", str(counts))
+    assert counts == (2, 2, 2)
