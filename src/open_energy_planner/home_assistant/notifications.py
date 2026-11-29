@@ -49,6 +49,24 @@ def explain_measurement_problem(reason, configuration, report, now, names=None):
         )
     if configuration is None or report.config_revision != configuration.revision:
         return None
+    affected = _first_required_problem(configuration, report, now)
+    if affected is None:
+        return None
+    spec, problem = affected
+    name = (names or {}).get(spec.entity_id)
+    identity = f"{name} ({spec.entity_id})" if name and name != spec.entity_id else spec.entity_id
+    return NoticeText(
+        "Required measurement is unavailable",
+        f"{identity}: {problem}\n\n"
+        "Check this sensor in Home Assistant and its selection in Installation settings. "
+        "Planning retries automatically when usable readings arrive.",
+        "Check installation",
+        "/setup",
+    )
+
+
+def _first_required_problem(configuration, report, now):
+    """Return the first configured required source without current usable evidence."""
     issues = {issue.key: issue.reason for issue in report.issues}
     readings = {reading.key: reading for reading in report.readings}
     for spec in configuration.bindings:
@@ -65,18 +83,7 @@ def explain_measurement_problem(reason, configuration, report, now, names=None):
         elif now >= capture_deadline(spec, report):
             problem = "The integration capture has expired. Waiting for a new report."
         if problem:
-            name = (names or {}).get(spec.entity_id)
-            identity = (
-                f"{name} ({spec.entity_id})" if name and name != spec.entity_id else spec.entity_id
-            )
-            return NoticeText(
-                "Required measurement is unavailable",
-                f"{identity}: {problem}\n\n"
-                "Check this sensor in Home Assistant and its selection in Installation settings. "
-                "Planning retries automatically when usable readings arrive.",
-                "Check installation",
-                "/setup",
-            )
+            return spec, problem
     return None
 
 

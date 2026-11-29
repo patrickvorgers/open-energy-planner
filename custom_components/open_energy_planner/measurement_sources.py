@@ -18,6 +18,56 @@ class SourceReadError(ValueError):
     """Safe diagnostics omit URLs, tokens, response bodies and raw state values."""
 
 
+def _normalize_value(raw, attributes, binding):
+    """Apply the selected quantity, unit and direction to a usable numeric reading."""
+    try:
+        factor, unit = _UNITS[binding.quantity][attributes.get("unit_of_measurement")]
+    except (KeyError, TypeError):
+        raise SourceReadError("unsupported_unit") from None
+    if isinstance(raw, bool):
+        raise SourceReadError("invalid_number")
+    try:
+        value = float(raw) * factor * binding.multiplier
+    except (ValueError, TypeError, OverflowError):
+        raise SourceReadError("invalid_number") from None
+    if not isfinite(value):
+        raise SourceReadError("invalid_number")
+    if binding.quantity == Quantity.SOC and not 0 <= value <= FULL_SOC_PERCENT:
+        raise SourceReadError("invalid_soc")
+    if binding.quantity == Quantity.ENERGY and value < 0:
+        raise SourceReadError("negative_energy")
+    return value, unit
+
+
+def _reading_timestamps(state, attributes, timestamp_attribute, now):
+    """Resolve the sample and HA report times with their original provenance."""
+    # An explicit device sample time takes precedence. Never replace it with receipt time.
+    stamp = (
+        attributes.get(timestamp_attribute)
+        if timestamp_attribute
+        else state.get("last_reported", state.get("last_updated"))
+    )
+    try:
+        observed = datetime.fromisoformat(stamp)
+        if observed.utcoffset() is None:
+            raise ValueError
+        observed = observed.astimezone(UTC)
+        reported = datetime.fromisoformat(state.get("last_reported", state.get("last_updated")))
+        if reported.utcoffset() is None:
+            raise ValueError
+        reported = reported.astimezone(UTC)
+    except (ValueError, TypeError, OverflowError):
+        raise SourceReadError("invalid_timestamp") from None
+    if observed > now or reported > now:
+        raise SourceReadError("future_measurement")
+    kind = (
+        "device_sample"
+        if timestamp_attribute
+        else ("ha_report" if "last_reported" in state else "ha_state")
+    )
+    return observed, reported, kind
+
+
 class StateNormalizer:
     """Convert selected HA states into immutable normalized readings and explicit source issues."""
 
@@ -62,45 +112,9 @@ class StateNormalizer:
         attributes = state.get("attributes")
         if not isinstance(attributes, dict):
             raise SourceReadError("invalid_attributes")
-        try:
-            factor, unit = _UNITS[binding.quantity][attributes.get("unit_of_measurement")]
-        except (KeyError, TypeError):
-            raise SourceReadError("unsupported_unit") from None
-        if isinstance(raw, bool):
-            raise SourceReadError("invalid_number")
-        try:
-            value = float(raw) * factor * binding.multiplier
-        except (ValueError, TypeError, OverflowError):
-            raise SourceReadError("invalid_number") from None
-        if not isfinite(value):
-            raise SourceReadError("invalid_number")
-        if binding.quantity == Quantity.SOC and not 0 <= value <= FULL_SOC_PERCENT:
-            raise SourceReadError("invalid_soc")
-        if binding.quantity == Quantity.ENERGY and value < 0:
-            raise SourceReadError("negative_energy")
-        # An explicit device sample time takes precedence. Never replace it with receipt time.
-        stamp = (
-            attributes.get(binding.timestamp_attribute)
-            if binding.timestamp_attribute
-            else state.get("last_reported", state.get("last_updated"))
-        )
-        try:
-            observed = datetime.fromisoformat(stamp)
-            if observed.utcoffset() is None:
-                raise ValueError
-            observed = observed.astimezone(UTC)
-            reported = datetime.fromisoformat(state.get("last_reported", state.get("last_updated")))
-            if reported.utcoffset() is None:
-                raise ValueError
-            reported = reported.astimezone(UTC)
-        except (ValueError, TypeError, OverflowError):
-            raise SourceReadError("invalid_timestamp") from None
-        if observed > now or reported > now:
-            raise SourceReadError("future_measurement")
-        kind = (
-            "device_sample"
-            if binding.timestamp_attribute
-            else ("ha_report" if "last_reported" in state else "ha_state")
+        value, unit = _normalize_value(raw, attributes, binding)
+        observed, reported, kind = _reading_timestamps(
+            state, attributes, binding.timestamp_attribute, now
         )
         return Measurement(binding.key, binding.entity_id, value, unit, observed, reported, kind)
 
