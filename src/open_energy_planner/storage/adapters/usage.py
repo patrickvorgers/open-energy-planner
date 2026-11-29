@@ -66,46 +66,56 @@ def storage_usage(engine) -> StorageUsage:
     backend = engine.dialect.name
     usage = StorageUsage(backend, database_estimated=backend in ("mysql", "mariadb"))
     if backend == "sqlite":
-        database = engine.url.database
-        if not database or database == ":memory:" or engine.url.query.get("uri"):
-            return usage
-        path = Path(database)
-        try:
-            path = path.resolve()
-        except (OSError, RuntimeError):
-            usage.measurement_failed = True
-            return usage
-        try:
-            usage.database_bytes = path.stat().st_size
-            for suffix in ("-wal", "-shm"):
-                try:
-                    usage.database_bytes += Path(str(path) + suffix).stat().st_size
-                except FileNotFoundError:
-                    pass
-        except OSError:
-            usage.database_bytes = None
-            usage.measurement_failed = True
-        try:
+        _measure_sqlite(engine, usage)
+    else:
+        _measure_server(engine, usage)
+    return usage
+
+
+def _measure_sqlite(engine, usage: StorageUsage) -> None:
+    """Keep volume capacity available when a file size cannot be read."""
+    database = engine.url.database
+    if not database or database == ":memory:" or engine.url.query.get("uri"):
+        return
+    path = Path(database)
+    try:
+        path = path.resolve()
+    except (OSError, RuntimeError):
+        usage.measurement_failed = True
+        return
+    try:
+        usage.database_bytes = path.stat().st_size
+        for suffix in ("-wal", "-shm"):
             try:
-                disk = shutil.disk_usage(path)
+                usage.database_bytes += Path(str(path) + suffix).stat().st_size
             except FileNotFoundError:
-                disk = shutil.disk_usage(path.parent)
-            usage.disk_total_bytes, usage.disk_free_bytes = disk.total, disk.free
-        except OSError:
-            usage.measurement_failed = True
-        return usage
+                pass
+    except OSError:
+        usage.database_bytes = None
+        usage.measurement_failed = True
+    try:
+        try:
+            disk = shutil.disk_usage(path)
+        except FileNotFoundError:
+            disk = shutil.disk_usage(path.parent)
+        usage.disk_total_bytes, usage.disk_free_bytes = disk.total, disk.free
+    except OSError:
+        usage.measurement_failed = True
+
+
+def _measure_server(engine, usage: StorageUsage) -> None:
+    """Use only the connected backend's database-size query."""
     query = {
         "postgresql": "SELECT pg_database_size(current_database())",
         "mysql": "SELECT COALESCE(SUM(data_length + index_length), 0) "
         "FROM information_schema.tables WHERE table_schema = DATABASE()",
         "mariadb": "SELECT COALESCE(SUM(data_length + index_length), 0) "
         "FROM information_schema.tables WHERE table_schema = DATABASE()",
-    }.get(backend)
+    }.get(usage.backend)
     if query is None:
-        return usage
+        return
     try:
         with engine.connect() as connection:
             usage.database_bytes = int(connection.execute(text(query)).scalar_one())
     except (SQLAlchemyError, TypeError, ValueError):
         usage.measurement_failed = True
-    return usage
