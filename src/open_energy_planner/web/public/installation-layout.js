@@ -44,6 +44,21 @@ function appendInputSummary(root, list, panelLists, feedInDisabled) {
     }
 }
 
+/** Prepare per-panel fact lists while retaining the editor's source and panel order. */
+function panelSummaries(groups) {
+    const panelLists = new Map(), panelSections = [];
+    for (const group of groups) {
+        const section = document.createElement("section"), title = document.createElement("h3"), facts = document.createElement("dl");
+        section.className = "solar-panel-summary";
+        title.textContent = group.getAttribute("aria-label");
+        facts.className = "settings-summary";
+        section.append(title, facts);
+        panelLists.set(group, facts);
+        panelSections.push(section);
+    }
+    return {panelLists, panelSections};
+}
+
 /** Present the existing setup draft without owning validation, writes or HA discovery. */
 export class InstallationLayout {
     /** Reuse SaveBar locks and the setup module's navigation and refresh boundaries. */
@@ -109,23 +124,34 @@ export class InstallationLayout {
         this.captureControls();
         this.config = {...this.config, catalogue: config.catalogue, devices: config.devices, annual_estimate: config.annual_estimate};
         for (const [selector, container, kind] of [["installation-solar", "solar-rows", "solar"], ["installation-battery", "battery-rows", "battery"]]) {
-            const selectedEntity = find(selector).selectedOptions[0]?.dataset.entity;
-            const choices = [...find(container).children].map((row, index) => {
-                const entity = row.querySelector(`[data-key="${kind === "solar" ? "entity_id" : "energy_entity"}"]`)?.value;
-                const option = document.createElement("option");
-                option.value = String(index);
-                option.dataset.entity = entity || "";
-                const name = sourceName(config.catalogue?.data?.entities?.find(item => item.entity_id === entity), `${optionLabel(kind)} ${index + 1}`);
-                option.dataset.name = name;
-                option.textContent = entity && name !== entity ? `${name} (${entity})` : name;
-                return option;
-            });
-            find(selector).replaceChildren(...choices);
-            const selected = choices.find(option => option.dataset.entity === selectedEntity);
-            if (selected) find(selector).value = selected.value;
-            find(selector).closest("label").hidden = choices.length === 0;
-            this.selectDevice(selector, container);
+            this.#refreshDeviceNames(config, selector, container, kind);
         }
+        this.#refreshEnergyFacts(config);
+        find("installation-shell").hidden = false;
+        find("wizard").hidden = false;
+        this.sync();
+    }
+
+    #refreshDeviceNames(config, selector, container, kind) {
+        const selectedEntity = find(selector).selectedOptions[0]?.dataset.entity;
+        const choices = [...find(container).children].map((row, index) => {
+            const entity = row.querySelector(`[data-key="${kind === "solar" ? "entity_id" : "energy_entity"}"]`)?.value;
+            const option = document.createElement("option");
+            option.value = String(index);
+            option.dataset.entity = entity || "";
+            const name = sourceName(config.catalogue?.data?.entities?.find(item => item.entity_id === entity), `${optionLabel(kind)} ${index + 1}`);
+            option.dataset.name = name;
+            option.textContent = entity && name !== entity ? `${name} (${entity})` : name;
+            return option;
+        });
+        find(selector).replaceChildren(...choices);
+        const selected = choices.find(option => option.dataset.entity === selectedEntity);
+        if (selected) find(selector).value = selected.value;
+        find(selector).closest("label").hidden = choices.length === 0;
+        this.selectDevice(selector, container);
+    }
+
+    #refreshEnergyFacts(config) {
         find("ha-installation-state").textContent = this.ready ? "Connected" : "Waiting for configuration";
         const catalogue = config.catalogue?.data;
         const facts = find("ha-installation-facts"); facts.replaceChildren();
@@ -149,9 +175,6 @@ export class InstallationLayout {
         find("ha-installation-summary").textContent = catalogue
             ? "Manage source membership, meters and battery capacity in Home Assistant Settings > Dashboards > Energy. All configured grid connections contribute to the balance. Separately modeled appliance consumption is excluded from household background demand to prevent double counting."
             : "Waiting for the Home Assistant integration to upload its Energy configuration.";
-        find("installation-shell").hidden = false;
-        find("wizard").hidden = false;
-        this.sync();
     }
 
     /** Show one detected source while retaining every draft and stable source identity. */
@@ -293,6 +316,20 @@ export class InstallationLayout {
         const tag = document.createElement("span"), heading = document.createElement("h2"), list = document.createElement("dl");
         tag.className = "settings-tag"; tag.textContent = "Saved settings";
         heading.textContent = areas.find(([key]) => key === this.area)[1];
+        const root = this.#summaryRoot(heading);
+        list.className = "settings-summary";
+        const ownership = root?.querySelector("[data-panel-ownership]");
+        if (ownership) summaryFact(list, "Panel settings", ownership.textContent);
+        const groups = this.area === 1 ? root?.querySelectorAll(".solar-panel") || [] : [];
+        const {panelLists, panelSections} = panelSummaries(groups);
+        appendInputSummary(root, list, panelLists, feedInDisabled);
+        if (this.area === 0) for (const [title, value] of this.gridSources || []) summaryFact(list, title, value);
+        if (this.area === 2 && root) summaryFact(list, "Usable capacity source", "Home Assistant Energy: Read-only");
+        summary.append(tag, heading, list, ...panelSections);
+        this.#appendSummaryStatus(summary, root, feedInDisabled);
+    }
+
+    #summaryRoot(heading) {
         let root = document.querySelector(`[data-step="${this.area}"]`);
         if (this.area === 1 || this.area === 2) {
             const container = this.area === 1 ? "solar-rows" : "battery-rows";
@@ -300,23 +337,10 @@ export class InstallationLayout {
             root = find(container).children[Number(find(selector).value)];
             heading.textContent = find(selector).selectedOptions[0]?.dataset.name || heading.textContent;
         }
-        list.className = "settings-summary";
-        const ownership = root?.querySelector("[data-panel-ownership]");
-        if (ownership) summaryFact(list, "Panel settings", ownership.textContent);
-        const panelLists = new Map(), panelSections = [];
-        if (this.area === 1) for (const group of root?.querySelectorAll(".solar-panel") || []) {
-            const section = document.createElement("section"), title = document.createElement("h3"), facts = document.createElement("dl");
-            section.className = "solar-panel-summary";
-            title.textContent = group.getAttribute("aria-label");
-            facts.className = "settings-summary";
-            section.append(title, facts);
-            panelLists.set(group, facts);
-            panelSections.push(section);
-        }
-        appendInputSummary(root, list, panelLists, feedInDisabled);
-        if (this.area === 0) for (const [title, value] of this.gridSources || []) summaryFact(list, title, value);
-        if (this.area === 2 && root) summaryFact(list, "Usable capacity source", "Home Assistant Energy: Read-only");
-        summary.append(tag, heading, list, ...panelSections);
+        return root;
+    }
+
+    #appendSummaryStatus(summary, root, feedInDisabled) {
         for (const status of root?.querySelectorAll(".calibration-status") || []) summary.append(status.cloneNode(true));
         if (!root) { const empty = document.createElement("p"); empty.textContent = `No ${this.area === 1 ? "solar sources" : "batteries"} configured in Home Assistant Energy.`; summary.append(empty); }
         if (this.area === 0 && feedInDisabled) {

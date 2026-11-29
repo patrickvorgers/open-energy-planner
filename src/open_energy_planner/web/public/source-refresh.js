@@ -2,24 +2,47 @@
 const SOURCE_WAIT_MS = 65000;
 const SOURCE_STATUS_MS = 1000;
 
+const nativeEditingEvents = ["focus", "blur"];
+
+function inputControls() {
+    return [...document.querySelectorAll("input[data-field], input[data-hour]")];
+}
+
+function fieldControls(field) {
+    return [...document.querySelectorAll("[data-field]")].filter(control => control.dataset.field === field);
+}
+
+function restoreInputDraft(values, focused, focusIndex) {
+    const replacement = inputControls();
+    // Keep the native input itself: incomplete numbers and their caret cannot be read through .value.
+    const focusedReplacement = replacement[focusIndex];
+    if (focusedReplacement && focusedReplacement !== focused) focusedReplacement.replaceWith(focused);
+    replacement.forEach((input, index) => {
+        if (index < values.length && index !== focusIndex) input.value = values[index];
+    });
+}
+
+function restoreInputFocus(focused, field, fieldIndex) {
+    if (focused?.isConnected) focused.focus({preventScroll: true});
+    else if (fieldIndex >= 0) fieldControls(field)[fieldIndex]?.focus({preventScroll: true});
+}
+
 /** Rebuild source options while retaining draft input text, invalid values and keyboard focus. */
 export function retainInputs(render) {
-    const controls = () => [...document.querySelectorAll("input[data-field], input[data-hour]")];
-    const previous = controls(), values = previous.map(input => input.value);
-    const focused = document.activeElement, focusIndex = previous.indexOf(focused);
-    const field = focused?.dataset.field, fieldIndex = field ? [...document.querySelectorAll("[data-field]")].filter(control => control.dataset.field === field).indexOf(focused) : -1;
+    const previous = inputControls();
+    const values = previous.map(input => input.value);
+    const focused = document.activeElement;
+    const focusIndex = previous.indexOf(focused);
+    const field = focused?.dataset.field;
+    const fieldIndex = field ? fieldControls(field).indexOf(focused) : -1;
     const keepNativeEditing = event => event.stopImmediatePropagation();
-    if (focusIndex >= 0) for (const type of ["focus", "blur"]) focused.addEventListener(type, keepNativeEditing, true);
+    if (focusIndex >= 0) for (const type of nativeEditingEvents) focused.addEventListener(type, keepNativeEditing, true);
     try {
         render();
-        const replacement = controls();
-        // Keep the native input itself: incomplete numbers and their caret cannot be read through .value.
-        if (focusIndex >= 0 && replacement[focusIndex] && replacement[focusIndex] !== focused) replacement[focusIndex].replaceWith(focused);
-        replacement.forEach((input, index) => { if (index < values.length && index !== focusIndex) input.value = values[index]; });
-        if (focused?.isConnected) focused.focus({preventScroll: true});
-        else if (fieldIndex >= 0) [...document.querySelectorAll("[data-field]")].filter(control => control.dataset.field === field)[fieldIndex]?.focus({preventScroll: true});
+        restoreInputDraft(values, focused, focusIndex);
+        restoreInputFocus(focused, field, fieldIndex);
     } finally {
-        if (focusIndex >= 0) for (const type of ["focus", "blur"]) focused.removeEventListener(type, keepNativeEditing, true);
+        if (focusIndex >= 0) for (const type of nativeEditingEvents) focused.removeEventListener(type, keepNativeEditing, true);
     }
 }
 
