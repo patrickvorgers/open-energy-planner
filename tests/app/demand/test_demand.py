@@ -706,6 +706,46 @@ def test_forecast_projection_uses_the_model_contract_without_concrete_type_check
     assert sum(step.kwh for step in forecast.steps) == 48
 
 
+def test_forecast_integrates_across_hours_without_borrowing_later_weather():
+    """Keep original hourly means and use only weather known when the issue was created."""
+    received = START + timedelta(minutes=45)
+    hours = tuple(START + timedelta(hours=index) for index in range(3))
+    calls = []
+
+    class Ramp:
+        """Supply known hourly means and record each request's evidence."""
+
+        model_id = "ramp"
+        residual_profile = True
+        temperature_enabled = True
+
+        def predict(self, instant, *, temperature=None, recent=None):
+            """Return 2, 4 or 6 kWh/hour for the three independently specified hours."""
+            calls.append((instant, temperature, recent))
+            return (2, 4, 6)[hours.index(instant)]
+
+    grid = ((received, 0.5), (START + timedelta(hours=1, minutes=15), 0.75), (hours[2], 1))
+    forecast = predict(
+        config(),
+        (),
+        received,
+        Ramp(),
+        grid=grid,
+        temperatures=(
+            TemperatureHour(hours[0], 9, received),
+            TemperatureHour(hours[1], 11, received + timedelta(seconds=1)),
+            TemperatureHour(hours[2], 10, received),
+        ),
+        weather_version="original-run",
+        recent=3,
+    )
+    assert calls == [(hours[0], 9, 3), (hours[1], None, 3), (hours[2], 10, 3)]
+    assert tuple((step.start, step.duration_h) for step in forecast.steps) == grid
+    assert tuple(step.kwh for step in forecast.steps) == (1.3125, 3.1875, 6)
+    assert forecast.issued_at == received
+    assert forecast.weather_version == "original-run"
+
+
 def test_legacy_demand_save_is_recoverable_after_a_history_read_failure(tmp_path, monkeypatch):
     """Keep the saved definition and suspend old forecast work until history can be restored."""
     store = make_store(tmp_path, DemandStore)

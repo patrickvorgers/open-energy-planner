@@ -79,6 +79,48 @@ def certificate(directory, instance_id):
     return context, pin
 
 
+async def _forward_peer_request(request, session, upstream, token):
+    """Forward an admitted peer request with bounded statistics and response bodies."""
+    if request.path == "/v1/history":
+        request = request.clone(client_max_size=MAX_STATISTICS_REPORT_BYTES)
+    try:
+        async with session.request(
+            request.method,
+            upstream + request.rel_url.path_qs,
+            data=await request.read(),
+            headers={
+                "Authorization": "Bearer " + token,
+                "Content-Type": "application/json",
+                **{
+                    name: request.headers[name]
+                    for name in (*HEADER_FIELDS.values(), "X-OEP-View")
+                    if name in request.headers
+                },
+            },
+            allow_redirects=False,
+        ) as response:
+            content = bytearray()
+            async for chunk in response.content.iter_chunked(PROXY_READ_CHUNK_BYTES):
+                content.extend(chunk)
+                if len(content) > MAX_PROXY_RESPONSE_MIB * BYTES_PER_KIB * BYTES_PER_KIB:
+                    raise web.HTTPBadGateway()
+            return web.Response(
+                body=bytes(content),
+                status=response.status,
+                content_type="application/json",
+                headers={
+                    name: response.headers[name]
+                    for name in (*HEADER_FIELDS.values(), "X-OEP-Mismatch", "Cache-Control")
+                    if name in response.headers
+                },
+            )
+    except ClientConnectorError:
+        LOG.debug("Local app listener unavailable. Peer can retry the request.")
+        raise web.HTTPServiceUnavailable(
+            text="Open Energy Planner is temporarily unavailable"
+        ) from None
+
+
 def connection_app(pairing, token, upstream, ui_url):
     """Terminate TLS and isolate peer access from app-admin consent endpoints."""
     app = web.Application(client_max_size=BYTES_PER_KIB * BYTES_PER_KIB)
@@ -116,47 +158,51 @@ def connection_app(pairing, token, upstream, ui_url):
             raise web.HTTPUnauthorized()
         if (request.method, request.path) not in PEER_ROUTES:
             raise web.HTTPForbidden()
-        if request.path == "/v1/history":
-            request = request.clone(client_max_size=MAX_STATISTICS_REPORT_BYTES)
-        try:
-            async with app[FORWARD].request(
-                request.method,
-                upstream + request.rel_url.path_qs,
-                data=await request.read(),
-                headers={
-                    "Authorization": "Bearer " + token,
-                    "Content-Type": "application/json",
-                    **{
-                        name: request.headers[name]
-                        for name in (*HEADER_FIELDS.values(), "X-OEP-View")
-                        if name in request.headers
-                    },
-                },
-                allow_redirects=False,
-            ) as response:
-                content = bytearray()
-                async for chunk in response.content.iter_chunked(PROXY_READ_CHUNK_BYTES):
-                    content.extend(chunk)
-                    if len(content) > MAX_PROXY_RESPONSE_MIB * BYTES_PER_KIB * BYTES_PER_KIB:
-                        raise web.HTTPBadGateway()
-                return web.Response(
-                    body=bytes(content),
-                    status=response.status,
-                    content_type="application/json",
-                    headers={
-                        name: response.headers[name]
-                        for name in (*HEADER_FIELDS.values(), "X-OEP-Mismatch", "Cache-Control")
-                        if name in response.headers
-                    },
-                )
-        except ClientConnectorError:
-            LOG.debug("Local app listener unavailable. Peer can retry the request.")
-            raise web.HTTPServiceUnavailable(
-                text="Open Energy Planner is temporarily unavailable"
-            ) from None
+        return await _forward_peer_request(request, app[FORWARD], upstream, token)
 
     app.router.add_route("*", "/{tail:.*}", handle)
     return app
+
+
+async def _advertised_address():
+    """Resolve the listener address and use the multicast route on loopback hosts."""
+    address = await asyncio.to_thread(socket.gethostbyname, socket.gethostname())
+    if ipaddress.ip_address(address).is_loopback:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+            probe.connect(("224.0.0.251", MDNS_PORT))
+            address = probe.getsockname()[0]
+    return address
+
+
+async def _announce_supervisor(supervisor, address, port, instance_id, pin):
+    """Publish discovery hints over the Supervisor API without pairing authority."""
+    # Supervisor supplies this token. It is never an app/HA peer credential.
+    async with ClientSession(
+        timeout=ClientTimeout(total=DISCOVERY_PROBE_TIMEOUT_SECONDS)
+    ) as session:
+        try:
+            async with session.post(
+                "http://supervisor/discovery",
+                headers={"Authorization": "Bearer " + supervisor},
+                json={
+                    "service": "open_energy_planner",
+                    "config": {
+                        # Supervisor suppresses identical announcements after an app restart.
+                        "announcement_id": uuid4().hex,
+                        "host": address,
+                        "port": port,
+                        "instance_id": instance_id,
+                        "release": RELEASE,
+                        "fingerprint": pin,
+                    },
+                },
+            ) as response:
+                response.raise_for_status()
+        except (ClientError, TimeoutError) as error:
+            LOG.warning(
+                "Supervisor discovery announcement failed (%s). The app remains available. Check Supervisor connectivity and the app discovery permission.",
+                failure_reason(error),
+            )
 
 
 def advertise(
@@ -186,11 +232,7 @@ def advertise(
         try:
             await web.TCPSite(runner, "0.0.0.0", port, ssl_context=context).start()
             try:
-                address = await asyncio.to_thread(socket.gethostbyname, socket.gethostname())
-                if ipaddress.ip_address(address).is_loopback:
-                    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
-                        probe.connect(("224.0.0.251", MDNS_PORT))
-                        address = probe.getsockname()[0]
+                address = await _advertised_address()
             except OSError:
                 LOG.warning("Local address discovery unavailable. Application remains available")
                 yield
@@ -200,33 +242,7 @@ def advertise(
                 supervisor_task = asyncio.create_task(
                     connect_supervisor(pairing, supervisor, address, port, pin, ui_url=ui_url)
                 )
-                # Supervisor supplies this token. It is never an app/HA peer credential.
-                async with ClientSession(
-                    timeout=ClientTimeout(total=DISCOVERY_PROBE_TIMEOUT_SECONDS)
-                ) as session:
-                    try:
-                        async with session.post(
-                            "http://supervisor/discovery",
-                            headers={"Authorization": "Bearer " + supervisor},
-                            json={
-                                "service": "open_energy_planner",
-                                "config": {
-                                    # Supervisor suppresses identical announcements after an app restart.
-                                    "announcement_id": uuid4().hex,
-                                    "host": address,
-                                    "port": port,
-                                    "instance_id": pairing.instance_id,
-                                    "release": RELEASE,
-                                    "fingerprint": pin,
-                                },
-                            },
-                        ) as response:
-                            response.raise_for_status()
-                    except (ClientError, TimeoutError) as error:
-                        LOG.warning(
-                            "Supervisor discovery announcement failed (%s). The app remains available. Check Supervisor connectivity and the app discovery permission.",
-                            failure_reason(error),
-                        )
+                await _announce_supervisor(supervisor, address, port, pairing.instance_id, pin)
             info = ServiceInfo(
                 SERVICE,
                 f"OEP-{pairing.instance_id}.{SERVICE}",
