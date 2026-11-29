@@ -414,40 +414,9 @@ class SqlPlanRepository:
             with lifecycle_transaction(self.engine) as connection:
                 if plan is not None:
                     self._write_plan(connection, plan)
-                previous = connection.execute(
-                    select(STATE.c.plan_id, STATE.c.payload).where(STATE.c.id == STATE_KEY)
-                ).first()
-                previous_id = previous.plan_id if previous else None
-                previous_enabled = (
-                    json.loads(decode_payload(previous.payload)).get("enabled")
-                    if previous
-                    else None
-                )
-                if previous_id != (
-                    plan["plan_id"] if plan else None
-                ) or previous_enabled != self.state.get("enabled"):
-                    activated_at = datetime.now(UTC).isoformat(timespec="microseconds")
-                    connection.execute(
-                        ACTIVATIONS.insert().values(
-                            activated_at=activated_at,
-                            plan_id=plan["plan_id"] if plan else None,
-                            enabled=int(bool(self.state.get("enabled"))),
-                            context_hash=digest(plan.get("comparison_bindings", {}))
-                            if plan
-                            else "",
-                        )
-                    )
-                    if plan:
-                        connection.execute(
-                            ACTIVATION_CONTEXTS.insert().values(
-                                activated_at=activated_at, plan_id=plan["plan_id"]
-                            )
-                        )
-                row = {"payload": payload, "plan_id": plan["plan_id"] if plan else None}
-                if connection.scalar(select(STATE.c.id).where(STATE.c.id == STATE_KEY)) is None:
-                    connection.execute(STATE.insert().values(id=STATE_KEY, **row))
-                else:
-                    connection.execute(STATE.update().where(STATE.c.id == STATE_KEY).values(**row))
+                plan_id = plan["plan_id"] if plan else None
+                self._record_activation(connection, plan, plan_id)
+                self._write_state(connection, payload, plan_id)
             self._committed = deepcopy(self.state)
             self.pending_invalidation = False
         except Exception as error:
@@ -458,6 +427,41 @@ class SqlPlanRepository:
             if isinstance(error, SQLAlchemyError):
                 raise OSError("Archive transaction failed. No new plan was published") from None
             raise
+
+    def _record_activation(self, connection, plan, plan_id):
+        """Append the durable command transition and its historical context before moving the pointer."""
+        previous = connection.execute(
+            select(STATE.c.plan_id, STATE.c.payload).where(STATE.c.id == STATE_KEY)
+        ).first()
+        previous_id = previous.plan_id if previous else None
+        previous_enabled = (
+            json.loads(decode_payload(previous.payload)).get("enabled") if previous else None
+        )
+        enabled = self.state.get("enabled")
+        if previous_id == plan_id and previous_enabled == enabled:
+            return
+        activated_at = datetime.now(UTC).isoformat(timespec="microseconds")
+        connection.execute(
+            ACTIVATIONS.insert().values(
+                activated_at=activated_at,
+                plan_id=plan_id,
+                enabled=int(bool(enabled)),
+                context_hash=digest(plan.get("comparison_bindings", {})) if plan else "",
+            )
+        )
+        if plan:
+            connection.execute(
+                ACTIVATION_CONTEXTS.insert().values(activated_at=activated_at, plan_id=plan_id)
+            )
+
+    @staticmethod
+    def _write_state(connection, payload, plan_id):
+        """Insert or move the singleton state pointer inside the publication transaction."""
+        row = {"payload": payload, "plan_id": plan_id}
+        if connection.scalar(select(STATE.c.id).where(STATE.c.id == STATE_KEY)) is None:
+            connection.execute(STATE.insert().values(id=STATE_KEY, **row))
+        else:
+            connection.execute(STATE.update().where(STATE.c.id == STATE_KEY).values(**row))
 
     def committed_control_state(self):
         """Borrow the stable published command while applying immediate fail-closed revocation.
@@ -517,16 +521,20 @@ class SqlPlanRepository:
                     fields=snapshot_fields if row["field"] == "input_snapshot" else None,
                 )
             else:
-                payload = row["payload"]
-                if payload is None:
-                    raise ValueError("Archive input block missing")
-                child = json.loads(decode_payload(payload))
-                if digest(child) != row["value_ref"]:
-                    raise ValueError("Archive input hash mismatch")
-                value[row["field"]] = child
+                value[row["field"]] = cls._read_input_block(row["payload"], row["value_ref"])
         if fields is None and snapshot_fields is None and digest(value) != ref:
             raise ValueError("Archive record hash mismatch")
         cache[ref] = value
+        return value
+
+    @staticmethod
+    def _read_input_block(payload, reference):
+        """Verify a selected immutable leaf before using it in a full or projected plan."""
+        if payload is None:
+            raise ValueError("Archive input block missing")
+        value = json.loads(decode_payload(payload))
+        if digest(value) != reference:
+            raise ValueError("Archive input hash mismatch")
         return value
 
     def _read_plan(self, connection, plan_id):
