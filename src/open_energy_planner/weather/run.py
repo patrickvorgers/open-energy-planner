@@ -19,6 +19,36 @@ HOUR = timedelta(hours=1)
 RUN_CYCLE_HOURS = 6
 
 
+_INVALID_RUN_IDENTITY = "Invalid frozen solar forecast identity"
+_INCOMPLETE_RUN_HORIZON = "Incomplete frozen solar forecast horizon"
+
+
+def _validate_run_clocks(initialized, received, origin, available):
+    """Require aligned initialization and origin with consistent receipt and publication times."""
+    if initialized.hour % RUN_CYCLE_HOURS or any(
+        instant.minute or instant.second or instant.microsecond for instant in (initialized, origin)
+    ):
+        raise ValueError(_INVALID_RUN_IDENTITY)
+    if received < initialized or origin < initialized:
+        raise ValueError(_INVALID_RUN_IDENTITY)
+    if available is not None and not initialized <= available <= received:
+        raise ValueError(_INVALID_RUN_IDENTITY)
+
+
+def _validate_run_horizon(hours, origin, received):
+    """Require ordered hours from the same receipt and complete planning coverage."""
+    if not 1 <= len(hours) <= MAX_FORECAST_RUN_HOURS:
+        raise ValueError(_INCOMPLETE_RUN_HORIZON)
+    for index, row in enumerate(hours):
+        if not isinstance(row, WeatherHour) or (index > 0 and row.start <= hours[index - 1].start):
+            raise ValueError(_INCOMPLETE_RUN_HORIZON)
+        if row.received_at != received:
+            raise ValueError(_INCOMPLETE_RUN_HORIZON)
+    present = {row.start for row in hours}
+    if any(origin + index * HOUR not in present for index in range(PLANNING_HORIZON_HOURS + 1)):
+        raise ValueError(_INCOMPLETE_RUN_HORIZON)
+
+
 @dataclass(frozen=True, kw_only=True)
 class ForecastWeatherRun:
     """Retain one exact forecast run without pretending retrieval occurred in the past.
@@ -49,35 +79,17 @@ class ForecastWeatherRun:
         available = (
             aware(self.available_at).astimezone(UTC) if self.available_at is not None else None
         )
+        if self.model != FORECAST_WEATHER_MODEL or self.policy_version != FORECAST_WEATHER_POLICY:
+            raise ValueError(_INVALID_RUN_IDENTITY)
+        _validate_run_clocks(initialized, received, origin, available)
         if (
-            self.model != FORECAST_WEATHER_MODEL
-            or self.policy_version != FORECAST_WEATHER_POLICY
-            or initialized.hour % RUN_CYCLE_HOURS
-            or any(
-                instant.minute or instant.second or instant.microsecond
-                for instant in (initialized, origin)
-            )
-            or received < initialized
-            or origin < initialized
-            or available is not None
-            and not initialized <= available <= received
-            or not isinstance(self.location_version, str)
+            not isinstance(self.location_version, str)
             or len(self.location_version) != 64
             or any(character not in "0123456789abcdef" for character in self.location_version)
         ):
-            raise ValueError("Invalid frozen solar forecast identity")
+            raise ValueError(_INVALID_RUN_IDENTITY)
         hours = tuple(self.hours)
-        if not 1 <= len(hours) <= MAX_FORECAST_RUN_HOURS or any(
-            not isinstance(row, WeatherHour)
-            or index > 0
-            and row.start <= hours[index - 1].start
-            or row.received_at != received
-            for index, row in enumerate(hours)
-        ):
-            raise ValueError("Incomplete frozen solar forecast horizon")
-        present = {row.start for row in hours}
-        if any(origin + index * HOUR not in present for index in range(PLANNING_HORIZON_HOURS + 1)):
-            raise ValueError("Incomplete frozen solar forecast horizon")
+        _validate_run_horizon(hours, origin, received)
         object.__setattr__(self, "initialized_at", initialized)
         object.__setattr__(self, "received_at", received)
         object.__setattr__(self, "forecast_origin", origin)

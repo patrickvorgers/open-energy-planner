@@ -265,6 +265,27 @@ class LiveInputs:
         )
         self.current_snapshot = snapshot
         elapsed = (now - self.last_submission).total_seconds() if self.last_submission else None
+        ev_deviation, new_ev_sessions, stale_id = self._ev_changes(snapshot, now)
+        regular = boundary is not None and boundary.minute % FINE_INTERVAL_MINUTES == 0
+        self.replan_requested = (
+            self.replan_requested
+            or regular
+            or force
+            or versions != self.last_basis
+            or bool(new_ev_sessions)
+            or ev_deviation
+            or self.deviated(snapshot, now)
+        )
+        if not self._submission_due(force, boundary, current):
+            return
+        reason = self._submission_reason(regular, force, new_ev_sessions, versions)
+        self._submit_prepared(snapshot, now, versions, reason, elapsed)
+        if self.ev is not None:
+            self.ev.record_submitted_sessions(new_ev_sessions, snapshot.snapshot_id, stale_id)
+            self.ev.accept_execution_deviations(now)
+
+    def _ev_changes(self, snapshot, now):
+        """Read EV departures from published execution and sessions unclaimed by an active round."""
         published = getattr(self.planner, "published", None)
         ev_deviation = bool(
             self.ev is not None
@@ -276,76 +297,69 @@ class LiveInputs:
         new_ev_sessions = (
             self.ev.unsubmitted_sessions(snapshot.problem, stale_id) if self.ev is not None else {}
         )
-        regular = boundary is not None and boundary.minute % FINE_INTERVAL_MINUTES == 0
-        self.replan_requested = (
-            self.replan_requested
-            or regular
-            or force
-            or versions != self.last_basis
-            or bool(new_ev_sessions)
-            or ev_deviation
-            or self.deviated(snapshot, now)
-        )
-        eligible_boundary = (
-            boundary is not None
-            and current < boundary + BOUNDARY_START_WINDOW
-            and self.replan_requested
-        )
-        initial = boundary is None and self.last_submission is None
-        if not self.planner.busy and (force or initial or eligible_boundary):
-            changed = (
-                ", ".join(
-                    label
-                    for label, previous, current in zip(
-                        (
-                            "configuration",
-                            "demand/solar forecasts",
-                            "market prices",
-                            "appliance requests",
-                            "EV charging",
-                            "thermal storage",
-                        ),
-                        self.last_basis,
-                        versions,
-                        strict=True,
-                    )
-                    if previous != current
+        return ev_deviation, new_ev_sessions, stale_id
+
+    def _submission_due(self, force, boundary, current):
+        """Admit idle first/forced rounds or pending work inside the current clock window."""
+        if boundary is None:
+            scheduled = self.last_submission is None
+        else:
+            scheduled = current < boundary + BOUNDARY_START_WINDOW and self.replan_requested
+        return not self.planner.busy and (force or scheduled)
+
+    def _submission_reason(self, regular, force, new_ev_sessions, versions):
+        """Describe the admitted round using the existing precedence for overlapping causes."""
+        changed = (
+            ", ".join(
+                label
+                for label, previous, current in zip(
+                    (
+                        "configuration",
+                        "demand/solar forecasts",
+                        "market prices",
+                        "appliance requests",
+                        "EV charging",
+                        "thermal storage",
+                    ),
+                    self.last_basis,
+                    versions,
+                    strict=True,
                 )
-                if self.last_basis is not None
-                else ""
+                if previous != current
             )
-            reason = (
-                "a new quarter-hour started"
-                if regular
-                else "an explicit settings or user request"
-                if force
-                else "all required inputs are ready"
-                if self.last_submission is None
-                else "a new EV session is ready to plan"
-                if new_ev_sessions
-                else f"updated {changed}"
-                if changed
-                else "pending measurement or publication updates"
-            )
-            _LOGGER.info(
-                "Planning requested: %s. %s",
-                reason,
-                f"Previous round was {elapsed:.0f} seconds ago."
-                if elapsed is not None
-                else "This is the first ready request.",
-            )
-            _LOGGER.debug(
-                "Planning input snapshot %s. Measurement version: %s. Future input versions: %s.",
-                snapshot.snapshot_id,
-                snapshot.measurement_version,
-                versions,
-            )
-            self.last_submission, self.last_basis = now, versions
-            self.replan_requested = False
-            self.planner.submit(snapshot)
-            if self.ev is not None:
-                self.ev.record_submitted_sessions(new_ev_sessions, snapshot.snapshot_id, stale_id)
-                self.ev.accept_execution_deviations(now)
+            if self.last_basis is not None
+            else ""
+        )
+        if regular:
+            return "a new quarter-hour started"
+        if force:
+            return "an explicit settings or user request"
+        if self.last_submission is None:
+            return "all required inputs are ready"
+        if new_ev_sessions:
+            return "a new EV session is ready to plan"
+        if changed:
+            return f"updated {changed}"
+        return "pending measurement or publication updates"
+
+    def _submit_prepared(self, snapshot, now, versions, reason, elapsed):
+        """Log and latch the exact prepared evidence before handing it to the coordinator."""
+        _LOGGER.info(
+            "Planning requested: %s. %s",
+            reason,
+            f"Previous round was {elapsed:.0f} seconds ago."
+            if elapsed is not None
+            else "This is the first ready request.",
+        )
+        _LOGGER.debug(
+            "Planning input snapshot %s. Measurement version: %s. Future input versions: %s.",
+            snapshot.snapshot_id,
+            snapshot.measurement_version,
+            versions,
+        )
+        self.last_submission, self.last_basis = now, versions
+        self.replan_requested = False
+        self.planner.submit(snapshot)
 
     def deviated(self, snapshot, now):
         """Compare measured grid power and battery stock with the published trajectory.

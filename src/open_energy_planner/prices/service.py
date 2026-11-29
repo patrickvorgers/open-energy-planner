@@ -63,6 +63,25 @@ def price_failure_reason(error):
     }.get(code, "no usable provider prices")
 
 
+def _selection_coverage(entries, left, right):
+    """Describe sources used in a lead period without counting boundary-only contact."""
+    overlapping = tuple(entry for entry in entries if entry.start < right and entry.end > left)
+    used = sorted({entry.source_id for entry in overlapping if entry.kind == PriceKind.FORECAST})
+    published = any(entry.kind == PriceKind.PUBLISHED for entry in overlapping)
+    return used, published
+
+
+def _selection_usage_reason(used, published, preferred, state):
+    """Give actual fallback and published coverage priority over stored preferences."""
+    if used and preferred and any(source != preferred for source in used):
+        return "available_source_fallback"
+    if published and not used:
+        return "published_prices"
+    if state.get("selection_mode") == "manual" and used:
+        return "manual_preference"
+    return state.get("reason", "available_forecast" if used else "no_forecast_coverage")
+
+
 class PriceStore(Protocol):
     """Persist normalized versions and current references behind an application port."""
 
@@ -646,32 +665,10 @@ class PriceService:
                 now + timedelta(hours=LEAD_BUCKET_HOURS * bucket),
                 now + timedelta(hours=LEAD_BUCKET_HOURS * (bucket + 1)),
             )
-            used = sorted(
-                {
-                    price_entry.source_id
-                    for price_entry in extended.entries
-                    if price_entry.start < right
-                    and price_entry.end > left
-                    and price_entry.kind == PriceKind.FORECAST
-                }
-            )
-            published = any(
-                price_entry.start < right
-                and price_entry.end > left
-                and price_entry.kind == PriceKind.PUBLISHED
-                for price_entry in extended.entries
-            )
+            used, published = _selection_coverage(extended.entries, left, right)
             state = dict(self.selection.state(bucket)) if self.selection else {}
             preferred = self.selection.preferred[bucket] if self.selection else None
-            reason = (
-                "available_source_fallback"
-                if used and preferred and any(source != preferred for source in used)
-                else "published_prices"
-                if published and not used
-                else "manual_preference"
-                if state.get("selection_mode") == "manual" and used
-                else state.get("reason", "available_forecast" if used else "no_forecast_coverage")
-            )
+            reason = _selection_usage_reason(used, published, preferred, state)
             rows.append(
                 {
                     **state,
