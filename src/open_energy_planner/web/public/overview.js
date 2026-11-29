@@ -143,6 +143,34 @@ function balanceNotes(bar, id, axisTime) {
     }
     return notes;
 }
+/** Display one visible dataset with its original swatch and unit. */
+function tooltipItemRow(item) {
+    const line = document.createElement("tr"), label = document.createElement("td"), value = document.createElement("td"), unit = document.createElement("td");
+    const swatch = document.createElement("span"); swatch.className = "series-swatch"; swatch.style.backgroundColor = item.dataset.swatchColor || item.dataset.backgroundColor;
+    swatch.classList.toggle("series-swatch-expected", item.dataset.deviceState === "expected");
+    label.append(swatch, document.createTextNode(item.dataset.label));
+    value.className = "chart-tooltip-value";
+    value.textContent = valueText(item.parsed.y, item.dataset.unit);
+    unit.className = "chart-tooltip-unit"; unit.textContent = item.dataset.unit;
+    line.append(label, value, unit);
+    return line;
+}
+
+/** Display a grouped total only when every archived contribution is known. */
+function tooltipTotalRow(flows, name, dayTotals) {
+    const total = flows.every(item => Number.isFinite(item.parsed.y)) ? flows.reduce((sum, item) => sum + item.parsed.y, 0) : null;
+    const line = document.createElement("tr"), label = document.createElement("td"), value = document.createElement("td"), unit = document.createElement("td");
+    line.className = "chart-tooltip-total";
+    label.textContent = `Total ${name.toLowerCase()}`;
+    if (dayTotals) {
+        label.textContent = name === "Consumption" ? "Total expected energy use" : "Total expected production";
+    }
+    value.className = "chart-tooltip-value"; value.textContent = valueText(total, flows[0].dataset.unit);
+    unit.className = "chart-tooltip-unit"; unit.textContent = flows[0].dataset.unit;
+    line.append(label, value, unit);
+    return line;
+}
+
 /** Render the visible rows and the totals of all flows separately. */
 function tooltipSections(items, totalItems, groupedBalance, dayTotals) {
     const groups = groupedBalance ? ["Production", "Consumption", "Battery state"].map(name => [name, items.filter(item => item.dataset.tooltipGroup === name)]).filter(([name, items]) => items.length || totalItems.some(item => item.dataset.tooltipGroup === name)) : [[null, items]];
@@ -153,29 +181,9 @@ function tooltipSections(items, totalItems, groupedBalance, dayTotals) {
             const heading = document.createElement("h4"); heading.textContent = name; section.append(heading);
             if (name === "Battery state") section.className = "chart-tooltip-state";
         }
-        for (const item of items) {
-            const line = document.createElement("tr"), label = document.createElement("td"), value = document.createElement("td"), unit = document.createElement("td");
-            const swatch = document.createElement("span"); swatch.className = "series-swatch"; swatch.style.backgroundColor = item.dataset.swatchColor || item.dataset.backgroundColor;
-            swatch.classList.toggle("series-swatch-expected", item.dataset.deviceState === "expected");
-            label.append(swatch, document.createTextNode(item.dataset.label));
-            value.className = "chart-tooltip-value";
-            value.textContent = valueText(item.parsed.y, item.dataset.unit);
-            unit.className = "chart-tooltip-unit"; unit.textContent = item.dataset.unit;
-            line.append(label, value, unit); table.append(line);
-        }
+        for (const item of items) table.append(tooltipItemRow(item));
         const flows = totalItems.filter(item => item.dataset.tooltipGroup === name);
-        if (flows.length) {
-            const total = flows.every(item => Number.isFinite(item.parsed.y)) ? flows.reduce((sum, item) => sum + item.parsed.y, 0) : null;
-            const line = document.createElement("tr"), label = document.createElement("td"), value = document.createElement("td"), unit = document.createElement("td");
-            line.className = "chart-tooltip-total";
-            label.textContent = `Total ${name.toLowerCase()}`;
-            if (dayTotals) {
-                label.textContent = name === "Consumption" ? "Total expected energy use" : "Total expected production";
-            }
-            value.className = "chart-tooltip-value"; value.textContent = valueText(total, flows[0].dataset.unit);
-            unit.className = "chart-tooltip-unit"; unit.textContent = flows[0].dataset.unit;
-            line.append(label, value, unit); table.append(line);
-        }
+        if (flows.length) table.append(tooltipTotalRow(flows, name, dayTotals));
         section.append(table); sections.append(section);
     }
     return sections;
@@ -649,6 +657,19 @@ function chartTooltipNotes(items, {id, balance, axisTime, priceHoverTime}) {
     return [];
 }
 
+/** Device rows remain eligible for unknown evidence and powers above the display threshold. */
+function eligibleDeviceBars(instance, indexes, minimum, maximum) {
+    const bars = new Map();
+    let unknown = false;
+    for (const index of indexes) for (const point of instance.data.datasets[index].data) {
+        if (!(point.start < maximum && point.end > minimum)) continue;
+        if (!Number.isFinite(point.y)) { unknown = true; continue; }
+        const key = `${point.start}:${point.end}`;
+        bars.set(key, (bars.get(key) || 0) + Math.abs(point.y));
+    }
+    return unknown || [...bars.values()].some(power => DEVICE_ROUNDING_KW - power <= DEVICE_ROUNDING_TOLERANCE_KW);
+}
+
 /** Show the actual visible datasets and keep checkbox choices in the shared series menu. */
 function createOverviewLegend(id, series, {preserveVisibility, signal, gridSteps, legend}) {
     const planComparison = ["plan-chart", "reference-chart", "self-consumption-chart"].includes(id);
@@ -694,15 +715,7 @@ function createOverviewLegend(id, series, {preserveVisibility, signal, gridSteps
         const maximum = instance.options.scales.x.max ?? Infinity;
         for (const {label, input, indexes, device} of legendEntries) {
             if (!device) continue;
-            const bars = new Map();
-            let unknown = false;
-            for (const index of indexes) for (const point of instance.data.datasets[index].data) {
-                if (!(point.start < maximum && point.end > minimum)) continue;
-                if (!Number.isFinite(point.y)) { unknown = true; continue; }
-                const key = `${point.start}:${point.end}`;
-                bars.set(key, (bars.get(key) || 0) + Math.abs(point.y));
-            }
-            label.hidden = !unknown && ![...bars.values()].some(power => DEVICE_ROUNDING_KW - power <= DEVICE_ROUNDING_TOLERANCE_KW);
+            label.hidden = !eligibleDeviceBars(instance, indexes, minimum, maximum);
             for (const index of indexes) instance.setDatasetVisibility(index, input.checked && !label.hidden);
         }
         if (deviceKey) deviceKey.hidden = !legendEntries.some(({label, device}) => device && !label.hidden);
@@ -1542,13 +1555,8 @@ function renderOriginalPlanHeader(plan, id) {
     return {samePlan, currency};
 }
 
-/**
- * Prepare each frozen interval's inspector evidence, series, and physical balance.
- * Reset the interval inspector and clear linked chart selection before building the new evidence.
- */
-function prepareOriginalPlanEvidence(plan, currency) {
-    const buy = [], sell = [], spot = [], bonusSell = [], demandForecast = [], solarForecast = [];
-    const bonusRules = plan.input_snapshot?.problem?.export_bonuses || [];
+/** Name archived batteries without merging devices that share a display name. */
+function originalBatteryLabels(plan) {
     const batteryLabels = new Map();
     const identities = plan.input_snapshot?.problem?.batteries || plan.expected_flows?.[0]?.batteries || [];
     const names = identities.map((battery, index) => plan.comparison_names?.[battery.device_id] || `Battery ${index + 1}`);
@@ -1557,56 +1565,80 @@ function prepareOriginalPlanEvidence(plan, currency) {
         const label = names.filter((name) => name === names[index]).length > 1 ? `${names[index]}: ${index + 1}` : names[index];
         batteryLabels.set(battery.device_id, label);
     });
+    return {batteryLabels, identities};
+}
+
+/** Project original tariff and forecast traces using recorded interval boundaries. */
+function appendOriginalIntervalPrices(plan, step, index, command, {intervals, bonusRules, points}) {
+    const {buy, sell, bonusSell, demandForecast, solarForecast} = points;
+    const time = new Date(step.start).getTime();
+    // Use the recorded boundary. Rebuilding microsecond durations can exceed Date's millisecond endpoint.
+    const boundary = intervals[index + 1]?.start ?? command?.end;
+    const end = boundary ? Date.parse(boundary) : Math.floor(time + step.duration_h * 3600000);
+    const prices = plan.input_snapshot?.problem?.intervals?.[index] || step;
+    const tariff = plan.input_snapshot?.tariff_evidence?.find((t) => Date.parse(t.start) <= time && Date.parse(t.end) > time);
+    const add = (list, value, priceKind) => { if (value != null) list.push([time, value, priceKind], [end, value, priceKind]); };
+    add(buy, prices.buy_price, tariff?.price_kind); add(sell, prices.sell_price, tariff?.price_kind);
+    const rates = intervalContractRates({plan, bonusRules, index, start: time, end, prices, tariff, bonusSell});
+    const originalDemand = householdForecastEnergy(plan, prices);
+    add(demandForecast, prices.duration_h > 0 && originalDemand != null ? originalDemand / prices.duration_h : null);
+    add(solarForecast, prices.duration_h > 0 && typeof prices.pv_kwh === "number" ? prices.pv_kwh / prices.duration_h : null);
+    return {time, end, prices, tariff, rates};
+}
+
+/** Keep every archived interval in the inspector even when its physical evidence is missing. */
+function originalIntervalEvidence(plan, step, index, context) {
+    const {currency, batteryLabels, identities, inverterGroups} = context;
+    // Keep every declared interval in the inspector. Absent evidence must not shift later values.
+    const flow = plan.expected_flows?.[index] || {};
+    const {imported, exported} = intervalGridTotals(flow);
+    const command = plan.steps.find((entry) => new Date(entry.start) <= new Date(step.start) && new Date(entry.end) > new Date(step.start));
+    const {time, end, prices, tariff, rates} = appendOriginalIntervalPrices(plan, step, index, command, context);
+    const commands = [], deviceValues = [], applianceValues = [], batteryFlowValues = [];
+    for (const task of plan.appliance_schedule || []) {
+        const energy = task.interval_kwh[index];
+        if (energy > 0) {
+            const name = plan.comparison_names?.[task.entity_id] || "Appliance";
+            commands.push({kind: "appliance", id: task.entity_id, name, energy});
+            applianceValues.push(intervalCard(name, [["Energy in this interval", energy, "kWh"], ["Cycle starts", when(task.start)], ["Cycle ends", when(task.end)]]));
+        }
+    }
+    appendIntervalBatteryEvidence(
+        {plan, flow, command, intervalIndex: index, batteryLabels, identities, inverterGroups},
+        {commands, deviceValues, batteryFlowValues}
+    );
+    appendIntervalSolarEvidence(plan, step, command, inverterGroups, {commands, deviceValues});
+    return {start: time, end, commands,
+        gridImport: imported, gridExport: exported, currency,
+        ...rates,
+        priceStatus: tariff ? `${tariff.price_kind === "published" ? "Published market rate" : tariff.price_kind === "forecast" ? "Forecast market rate" : "Market rate provenance unclassified"}: Native ${tariff.native_resolution_minutes}-minute resolution` : "Market provenance unavailable",
+        values: [
+            intervalCard("Energy in this interval", [["Grid import", imported, "kWh"], ["Grid export", exported, "kWh"], ["Household demand: AC", step.load_kwh, "kWh"], ["Available solar: DC", step.pv_kwh, "kWh"]]),
+            intervalCard("Electricity rates", [["Import", prices.buy_price, `${currency}/kWh`], ["Export", prices.sell_price, `${currency}/kWh`]]),
+            ...applianceValues, ...deviceValues
+        ],
+        applianceValues, batteryFlowValues,
+        priceSource: intervalCard("Price source", [["Market rate", tariff ? optionLabel(tariff.price_kind || "unknown") : null], ["Native resolution", tariff?.native_resolution_minutes, "minutes"]]),
+        balances: []};
+}
+
+/**
+ * Prepare each frozen interval's inspector evidence, series, and physical balance.
+ * Reset the interval inspector and clear linked chart selection before building the new evidence.
+ */
+function prepareOriginalPlanEvidence(plan, currency) {
+    const buy = [], sell = [], spot = [], bonusSell = [], demandForecast = [], solarForecast = [];
+    const bonusRules = plan.input_snapshot?.problem?.export_bonuses || [];
+    const {batteryLabels, identities} = originalBatteryLabels(plan);
     inspectSteps = [];
     planningQuarters = new Map();
     clearLinkedInspection();
     const intervals = plan.input_snapshot?.problem?.intervals || [];
     const inverterGroups = new Map((plan.input_snapshot?.problem?.inverters || []).map((inverter, index) =>
         [inverter.inverter_id, {id: inverter.inverter_id, title: plan.comparison_names?.[inverter.inverter_id] || `Inverter ${index + 1}`} ]));
-    intervals.forEach((step, i) => {
-        // Keep every declared interval in the inspector. Absent evidence must not shift later values.
-        const flow = plan.expected_flows?.[i] || {};
-        const {imported, exported} = intervalGridTotals(flow);
-        const command = plan.steps.find((entry) => new Date(entry.start) <= new Date(step.start) && new Date(entry.end) > new Date(step.start));
-        const time = new Date(step.start).getTime();
-        // Use the recorded boundary. Rebuilding microsecond durations can exceed Date's millisecond endpoint.
-        const boundary = intervals[i + 1]?.start ?? command?.end;
-        const end = boundary ? Date.parse(boundary) : Math.floor(time + step.duration_h * 3600000);
-        const prices = plan.input_snapshot?.problem?.intervals?.[i] || step;
-        const tariff = plan.input_snapshot?.tariff_evidence?.find((t) => Date.parse(t.start) <= time && Date.parse(t.end) > time);
-        const add = (list, value, priceKind) => { if (value != null) list.push([time, value, priceKind], [end, value, priceKind]); };
-        add(buy, prices.buy_price, tariff?.price_kind); add(sell, prices.sell_price, tariff?.price_kind);
-        const rates = intervalContractRates({plan, bonusRules, index: i, start: time, end, prices, tariff, bonusSell});
-        const originalDemand = householdForecastEnergy(plan, prices);
-        add(demandForecast, prices.duration_h > 0 && originalDemand != null ? originalDemand / prices.duration_h : null);
-        add(solarForecast, prices.duration_h > 0 && typeof prices.pv_kwh === "number" ? prices.pv_kwh / prices.duration_h : null);
-        const commands = [], deviceValues = [], applianceValues = [], batteryFlowValues = [];
-        for (const task of plan.appliance_schedule || []) {
-            const energy = task.interval_kwh[i];
-            if (energy > 0) {
-                const name = plan.comparison_names?.[task.entity_id] || "Appliance";
-                commands.push({kind: "appliance", id: task.entity_id, name, energy});
-                applianceValues.push(intervalCard(name, [["Energy in this interval", energy, "kWh"], ["Cycle starts", when(task.start)], ["Cycle ends", when(task.end)]]));
-            }
-        }
-        appendIntervalBatteryEvidence(
-            {plan, flow, command, intervalIndex: i, batteryLabels, identities, inverterGroups},
-            {commands, deviceValues, batteryFlowValues}
-        );
-        appendIntervalSolarEvidence(plan, step, command, inverterGroups, {commands, deviceValues});
-        inspectSteps.push({start: time, end, commands,
-            gridImport: imported, gridExport: exported, currency,
-            ...rates,
-            priceStatus: tariff ? `${tariff.price_kind === "published" ? "Published market rate" : tariff.price_kind === "forecast" ? "Forecast market rate" : "Market rate provenance unclassified"}: Native ${tariff.native_resolution_minutes}-minute resolution` : "Market provenance unavailable",
-            values: [
-                intervalCard("Energy in this interval", [["Grid import", imported, "kWh"], ["Grid export", exported, "kWh"], ["Household demand: AC", step.load_kwh, "kWh"], ["Available solar: DC", step.pv_kwh, "kWh"]]),
-                intervalCard("Electricity rates", [["Import", prices.buy_price, `${currency}/kWh`], ["Export", prices.sell_price, `${currency}/kWh`]]),
-                ...applianceValues, ...deviceValues
-            ],
-            applianceValues, batteryFlowValues,
-            priceSource: intervalCard("Price source", [["Market rate", tariff ? optionLabel(tariff.price_kind || "unknown") : null], ["Native resolution", tariff?.native_resolution_minutes, "minutes"]]),
-            balances: []});
-    });
+    const points = {buy, sell, spot, bonusSell, demandForecast, solarForecast};
+    const context = {intervals, currency, bonusRules, batteryLabels, identities, inverterGroups, points};
+    intervals.forEach((step, index) => inspectSteps.push(originalIntervalEvidence(plan, step, index, context)));
     const balances = energyBalances(plan, new Map([...Object.entries(plan.comparison_names || {}), ...batteryLabels]));
     planningQuarters = planningQuarterReadouts(inspectSteps);
     inspectSteps.forEach((step, index) => {
@@ -1619,7 +1651,7 @@ function prepareOriginalPlanEvidence(plan, currency) {
     });
     return {
         balance: balances[0], batteryLabels, bonusRules,
-        points: {buy, sell, spot, bonusSell, demandForecast, solarForecast}
+        points
     };
 }
 

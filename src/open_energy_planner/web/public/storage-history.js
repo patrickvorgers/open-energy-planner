@@ -21,6 +21,16 @@ function historyPoints(samples, start, end) {
     return points;
 }
 
+/** Use the card's observation in the chart and omit any later observations. */
+function chartWindow(history, measurement, live, selectedStart) {
+    if (!measurement) return {start: selectedStart, samples: history.samples};
+    const day = measurement.day || localDate(measurement.observed_at);
+    const start = live && history.period === "all" && day < history.start ? day : selectedStart;
+    const samples = history.samples.filter(row => row.day < day);
+    if (day >= start && day <= history.end) samples.push({...measurement, day});
+    return {start, samples};
+}
+
 /** Own request ordering, keyboard inspection and chart teardown for this read-only page. */
 export function bindStorageHistory(readToken, bytes, showDatabase) {
     const find = id => document.getElementById(id);
@@ -144,13 +154,9 @@ export function bindStorageHistory(readToken, bytes, showDatabase) {
             find("storage-history-summary").textContent = "Waiting for the Home Assistant installation timezone. Refresh after the connection is restored.";
             return;
         }
-        const measurementDay = measurement && (measurement.day || localDate(measurement.observed_at));
-        const start = live && history.period === "all" && measurementDay < history.start ? measurementDay : period.value.start;
-        if (measurement) samples = samples.filter(row => row.day < measurementDay);
-        if (measurementDay >= start && measurementDay <= history.end) {
-            samples.push({...measurement, day: measurementDay});
-        }
-        renderHistory(start, history.end);
+        const window = chartWindow(history, measurement, live, period.value.start);
+        samples = window.samples;
+        renderHistory(window.start, history.end);
     }
 
     /** Replace the period only after confirming the asynchronous result still owns the view. */

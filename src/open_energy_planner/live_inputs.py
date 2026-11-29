@@ -362,11 +362,11 @@ class LiveInputs:
         self.planner.submit(snapshot)
 
     def deviated(self, snapshot, now):
-        """Compare measured grid power and battery stock with the published trajectory.
+        """Compare grid power and device state with the active published trajectory.
 
-        A 1 kW instantaneous grid difference or 5 percentage points of battery
-        capacity requests a throttled round. Expected charging/discharging is
-        interpolated, so normal SoC movement does not count as forecast error.
+        A 1 kW grid difference, five percentage points of battery or EV capacity,
+        or a 2 °C temperature difference requests a throttled round. Expected
+        storage is interpolated within the active interval.
         """
         published = getattr(self.planner, "published", None)
         if not published:
@@ -399,49 +399,13 @@ class LiveInputs:
                 fraction = (now - interval.start).total_seconds() / (
                     interval.duration_h * SECONDS_PER_HOUR
                 )
-                for key, battery in batteries.items():
-                    if key not in before or key not in ends:
-                        return True
-                    expected = before[key] + fraction * (ends[key] - before[key])
-                    if (
-                        abs(battery.initial_kwh - expected)
-                        >= BATTERY_DEVIATION_FRACTION * battery.capacity_kwh
-                    ):
-                        return True
-                for row in flow.get("ev", ()):
-                    identity = row["session_id"]
-                    vehicle = vehicles.get(identity)
-                    if vehicle is not None:
-                        expected = vehicle_before[identity] + fraction * row["stored_kwh"]
-                        actual = vehicle.initial_soc * vehicle.capacity_kwh / FULL_SOC_PERCENT
-                        if (
-                            abs(actual - expected)
-                            >= BATTERY_DEVIATION_FRACTION * vehicle.capacity_kwh
-                        ):
-                            return True
-                for row in flow.get("thermal", ()):
-                    identity = row["device_id"]
-                    if identity in thermal and identity in thermal_before:
-                        expected = thermal_before[identity] + fraction * (
-                            row["end_c"] - thermal_before[identity]
-                        )
-                        if abs(thermal[identity].initial_c - expected) >= THERMAL_DEVIATION_C:
-                            return True
-                grid_readings = [
-                    reading_item.value
-                    for reading_item in self.report.readings
-                    if reading_item.key == "grid.power"
-                    or reading_item.key.startswith("grid.power.")
-                ]
-                imported = flow.get(
-                    "grid_import", flow.get("grid_to_load", 0) + flow.get("grid_to_battery", 0)
-                )
-                exported = flow.get(
-                    "grid_export", flow.get("pv_to_grid", 0) + flow.get("battery_to_grid", 0)
-                )
-                expected_w = (imported - exported) / interval.duration_h * WATTS_PER_KW
                 return (
-                    bool(grid_readings) and abs(sum(grid_readings) - expected_w) >= GRID_DEVIATION_W
+                    _battery_stock_deviated(batteries, before, ends, fraction)
+                    or _ev_stock_deviated(vehicles, vehicle_before, flow.get("ev", ()), fraction)
+                    or _thermal_stock_deviated(
+                        thermal, thermal_before, flow.get("thermal", ()), fraction
+                    )
+                    or _grid_deviated(self.report.readings, flow, interval.duration_h)
                 )
             before = ends
             for row in flow.get("ev", ()):
@@ -449,3 +413,53 @@ class LiveInputs:
             for row in flow.get("thermal", ()):
                 thermal_before[row["device_id"]] = row["end_c"]
         return False
+
+
+def _battery_stock_deviated(batteries, before, ends, fraction):
+    """Compare each battery with its interpolated, published energy in kWh."""
+    for key, battery in batteries.items():
+        if key not in before or key not in ends:
+            return True
+        expected = before[key] + fraction * (ends[key] - before[key])
+        if abs(battery.initial_kwh - expected) >= BATTERY_DEVIATION_FRACTION * battery.capacity_kwh:
+            return True
+    return False
+
+
+def _ev_stock_deviated(vehicles, vehicle_before, flows, fraction):
+    """Compare each observed EV session with the published energy added so far."""
+    for row in flows:
+        identity = row["session_id"]
+        vehicle = vehicles.get(identity)
+        if vehicle is not None:
+            expected = vehicle_before[identity] + fraction * row["stored_kwh"]
+            actual = vehicle.initial_soc * vehicle.capacity_kwh / FULL_SOC_PERCENT
+            if abs(actual - expected) >= BATTERY_DEVIATION_FRACTION * vehicle.capacity_kwh:
+                return True
+    return False
+
+
+def _thermal_stock_deviated(thermal, thermal_before, flows, fraction):
+    """Compare observed temperatures with the published trajectory in degrees Celsius."""
+    for row in flows:
+        identity = row["device_id"]
+        if identity in thermal and identity in thermal_before:
+            expected = thermal_before[identity] + fraction * (
+                row["end_c"] - thermal_before[identity]
+            )
+            if abs(thermal[identity].initial_c - expected) >= THERMAL_DEVIATION_C:
+                return True
+    return False
+
+
+def _grid_deviated(readings, flow, duration_h):
+    """Compare signed grid W with the published interval's mean power."""
+    grid_readings = [
+        reading_item.value
+        for reading_item in readings
+        if reading_item.key == "grid.power" or reading_item.key.startswith("grid.power.")
+    ]
+    imported = flow.get("grid_import", flow.get("grid_to_load", 0) + flow.get("grid_to_battery", 0))
+    exported = flow.get("grid_export", flow.get("pv_to_grid", 0) + flow.get("battery_to_grid", 0))
+    expected_w = (imported - exported) / duration_h * WATTS_PER_KW
+    return bool(grid_readings) and abs(sum(grid_readings) - expected_w) >= GRID_DEVIATION_W

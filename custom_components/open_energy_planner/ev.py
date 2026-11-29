@@ -92,6 +92,16 @@ def soc_reading(hass, vehicle, now):
     return result.readings[0] if result.ready and result.readings else None
 
 
+def _connection_session(coordinator, point_id, connected):
+    """Reuse the nonce only when the last physical connection state still matches."""
+    previous = coordinator.ev_sessions.get(point_id)
+    if previous is not None and previous["connected"] == connected:
+        return previous, False
+    session = {"session_id": str(uuid4()), "connected": connected}
+    coordinator.ev_sessions[point_id] = session
+    return session, True
+
+
 def watch_connections(coordinator):
     """Rotate identity on every physical transition, including reconnects hidden between HTTP polls."""
     sources = tuple(
@@ -117,9 +127,8 @@ def watch_connections(coordinator):
         point_id = by_entity[event.data["entity_id"]]
         state = event.data.get("new_state")
         connected = {"on": True, "off": False}.get(state.state) if state else None
-        previous = coordinator.ev_sessions.get(point_id)
-        if previous is None or previous["connected"] != connected:
-            coordinator.ev_sessions[point_id] = {"session_id": str(uuid4()), "connected": connected}
+        _session, rotated = _connection_session(coordinator, point_id, connected)
+        if rotated:
             coordinator.refresh()
 
     coordinator.ev_cancel = async_track_state_change_event(
@@ -127,49 +136,50 @@ def watch_connections(coordinator):
     )
 
 
+def _vehicle_observation(hass, vehicle, now):
+    """Keep real SoC timing and privacy-filtered vehicle recognition together."""
+    measured = soc_reading(hass, vehicle, now)
+    return {
+        "id": vehicle["id"],
+        "soc": measured.value if measured else None,
+        "observed_at": measured.observed_at.isoformat() if measured else None,
+        "reported_at": measured.reported_at.isoformat() if measured else None,
+        "timestamp_kind": measured.timestamp_kind if measured else None,
+        "source_timestamp_attribute": sample_attribute(
+            hass.states.get(vehicle["soc_entity"]),
+            vehicle.get("soc_timestamp_attribute"),
+        )
+        if measured
+        else None,
+        "connected": vehicle_status(hass, vehicle.get("connected_entity"), now),
+        "charging": vehicle_status(hass, vehicle.get("charging_entity"), now),
+        "home": vehicle_status(hass, vehicle.get("location_entity"), now, location=True),
+    }
+
+
+def _point_observation(coordinator, point, now):
+    """Bind power and energy measurements to the presently observed connection."""
+    state = coordinator.hass.states.get(point["connected_entity"])
+    connected = {"on": True, "off": False}.get(state.state) if state else None
+    session, _rotated = _connection_session(coordinator, point["id"], connected)
+    measured = power_reading(coordinator.hass, point, now)
+    energy = energy_reading(coordinator.hass, point, now)
+    return {
+        "id": point["id"],
+        **session,
+        "power_w": measured.value if measured else None,
+        "energy_kwh": energy.value if energy else None,
+        "energy_observed_at": energy.observed_at.isoformat() if energy else None,
+    }
+
+
 def capture(coordinator, projection, now):
     """Create a fresh nonce per physical connection and per integration boot, never guessing a car."""
-    vehicles, points = [], []
-    for vehicle in projection.get("vehicles", []):
-        measured = soc_reading(coordinator.hass, vehicle, now)
-        vehicles.append(
-            {
-                "id": vehicle["id"],
-                "soc": measured.value if measured else None,
-                "observed_at": measured.observed_at.isoformat() if measured else None,
-                "reported_at": measured.reported_at.isoformat() if measured else None,
-                "timestamp_kind": measured.timestamp_kind if measured else None,
-                "source_timestamp_attribute": sample_attribute(
-                    coordinator.hass.states.get(vehicle["soc_entity"]),
-                    vehicle.get("soc_timestamp_attribute"),
-                )
-                if measured
-                else None,
-                "connected": vehicle_status(coordinator.hass, vehicle.get("connected_entity"), now),
-                "charging": vehicle_status(coordinator.hass, vehicle.get("charging_entity"), now),
-                "home": vehicle_status(
-                    coordinator.hass, vehicle.get("location_entity"), now, location=True
-                ),
-            }
-        )
-    for point in projection.get("points", []):
-        state = coordinator.hass.states.get(point["connected_entity"])
-        connected = {"on": True, "off": False}.get(state.state) if state else None
-        previous = coordinator.ev_sessions.get(point["id"])
-        if previous is None or previous["connected"] != connected:
-            previous = {"session_id": str(uuid4()), "connected": connected}
-            coordinator.ev_sessions[point["id"]] = previous
-        measured = power_reading(coordinator.hass, point, now)
-        energy = energy_reading(coordinator.hass, point, now)
-        points.append(
-            {
-                "id": point["id"],
-                **previous,
-                "power_w": measured.value if measured else None,
-                "energy_kwh": energy.value if energy else None,
-                "energy_observed_at": energy.observed_at.isoformat() if energy else None,
-            }
-        )
+    vehicles = [
+        _vehicle_observation(coordinator.hass, vehicle, now)
+        for vehicle in projection.get("vehicles", [])
+    ]
+    points = [_point_observation(coordinator, point, now) for point in projection.get("points", [])]
     return {
         "configuration_version": projection["configuration_version"],
         "at": now.isoformat(),
@@ -305,6 +315,30 @@ def _validate_point(row, maximum, vehicle_ids):
             raise ValueError("Invalid EV connection state")
 
 
+def _validate_device_sources(row, identities, entity_fields):
+    """Admit a unique device identity and its required HA entity bindings."""
+    if not isinstance(row, dict):
+        raise TypeError("Invalid EV device")
+    identity = identifier(row.get("id"))
+    if identity in identities or not isinstance(row.get("name"), str) or len(row["name"]) > 160:
+        raise ValueError("Invalid EV identity or name")
+    identities.add(identity)
+    for field in entity_fields:
+        source = row.get(field)
+        domain = "binary_sensor." if field == "connected_entity" else "sensor."
+        if not isinstance(source, str) or not source.startswith(domain) or len(source) > 127:
+            raise ValueError("Invalid EV source entity")
+    return identity
+
+
+def _validate_maximum_power(row):
+    """Apply the same maximum AC power bound to vehicles and charge points."""
+    maximum = row.get("maximum_w")
+    if not _finite_ev_number(maximum) or not 0 < maximum <= MAX_EV_POWER_W:
+        raise ValueError("Invalid EV maximum power")
+    return maximum
+
+
 def receive(value):
     """Validate bounded app projections before dynamic entities or source reads can use them."""
     validate_projection_size(value, MAX_API_RESPONSE_BYTES)
@@ -318,44 +352,21 @@ def receive(value):
     identifier(value.get("configuration_version"))
     identifier(value.get("revision"))
     vehicle_ids = {identifier(row.get("id")) for row in value["vehicles"] if isinstance(row, dict)}
-    for kind, entity_fields in (
-        ("vehicles", ("soc_entity",)),
-        ("points", ("energy_entity", "power_entity", "connected_entity")),
-    ):
-        identities = set()
-        for row in value[kind]:
-            if not isinstance(row, dict):
-                raise TypeError("Invalid EV device")
-            identity = identifier(row.get("id"))
-            if (
-                identity in identities
-                or not isinstance(row.get("name"), str)
-                or len(row["name"]) > 160
-            ):
-                raise ValueError("Invalid EV identity or name")
-            identities.add(identity)
-            for field in entity_fields:
-                source = row.get(field)
-                domain = "binary_sensor." if field == "connected_entity" else "sensor."
-                if (
-                    not isinstance(source, str)
-                    or not source.startswith(domain)
-                    or len(source) > 127
-                ):
-                    raise ValueError("Invalid EV source entity")
-            if kind == "vehicles":
-                _validate_vehicle(row, identity)
-            elif row.get("control") not in ("read_only", "on_off", "variable"):
-                raise ValueError("Invalid EV capability")
-            maximum = row.get("maximum_w")
-            if (
-                type(maximum) not in (int, float)
-                or not isfinite(maximum)
-                or not 0 < maximum <= MAX_EV_POWER_W
-            ):
-                raise ValueError("Invalid EV maximum power")
-            if kind == "points":
-                _validate_point(row, maximum, vehicle_ids)
+    vehicle_identities = set()
+    for vehicle in value["vehicles"]:
+        identity = _validate_device_sources(vehicle, vehicle_identities, ("soc_entity",))
+        _validate_vehicle(vehicle, identity)
+        _validate_maximum_power(vehicle)
+
+    point_identities = set()
+    for point in value["points"]:
+        _validate_device_sources(
+            point, point_identities, ("energy_entity", "power_entity", "connected_entity")
+        )
+        if point.get("control") not in ("read_only", "on_off", "variable"):
+            raise ValueError("Invalid EV capability")
+        _validate_point(point, _validate_maximum_power(point), vehicle_ids)
+
     if vehicle_ids & {point["id"] for point in value["points"]} or any(
         len({point[field] for point in value["points"]}) != len(value["points"])
         for field in ("power_entity", "connected_entity", "energy_entity")
@@ -364,23 +375,25 @@ def receive(value):
     return value
 
 
+def _sample_supersedes_estimate(measured, actual):
+    """Accept a changed value at the anchor or a strictly newer genuine device sample."""
+    if not measured:
+        return False
+    if not actual:
+        return True
+    anchor = timestamp(actual["observed_at"])
+    if measured.observed_at < anchor:
+        return False
+    return measured.value != actual["measured_soc"] or (
+        measured.timestamp_kind == "device_sample" and measured.observed_at > anchor
+    )
+
+
 def soc_evidence(hass, vehicle, now):
     """Use the app estimate unless a genuinely newer local sample supersedes its real anchor."""
     measured = soc_reading(hass, vehicle, now)
     actual = vehicle.get("actual")
-    if measured and (
-        not actual
-        or (
-            measured.observed_at >= timestamp(actual["observed_at"])
-            and (
-                measured.value != actual["measured_soc"]
-                or (
-                    measured.timestamp_kind == "device_sample"
-                    and measured.observed_at > timestamp(actual["observed_at"])
-                )
-            )
-        )
-    ):
+    if _sample_supersedes_estimate(measured, actual):
         return {
             "soc": measured.value,
             "basis": "measured",
@@ -390,6 +403,35 @@ def soc_evidence(hass, vehicle, now):
             "estimate_updated_at": measured.observed_at.isoformat(),
         }
     return actual or {}
+
+
+def _session_target(devices, point, session_id):
+    """Match power permission to the same charge point, assigned vehicle and local nonce."""
+    target = next(
+        (row for row in devices if row.kind == "ev" and row.device_id == point["id"]),
+        None,
+    )
+    if (
+        not target
+        or target.power_w is None
+        or target.session_id != session_id
+        or target.vehicle_id != point.get("vehicle_id")
+    ):
+        return None
+    return target
+
+
+def _request_is_current(coordinator, request, now):
+    """Require the planned charging window and the schedule's matching EV revision."""
+    document = getattr(getattr(coordinator, "schedule", None), "document", None)
+    if not request or request.get("status") != "planned":
+        return False
+    if not timestamp(request["ready_at"]) <= now < timestamp(request["departure"]):
+        return False
+    return bool(
+        document
+        and document.get("ev_context", {}).get("revision") == coordinator.ev.get("revision")
+    )
 
 
 def command(coordinator, point):
@@ -405,20 +447,8 @@ def command(coordinator, point):
         or local.get("connected") is not True
     ):
         return None
-    target = next(
-        (
-            row
-            for row in projection.command.devices
-            if row.kind == "ev" and row.device_id == point["id"]
-        ),
-        None,
-    )
-    if (
-        not target
-        or target.power_w is None
-        or target.session_id != local.get("session_id")
-        or target.vehicle_id != point.get("vehicle_id")
-    ):
+    target = _session_target(projection.command.devices, point, local.get("session_id"))
+    if target is None:
         return None
     vehicle = next(
         (row for row in coordinator.ev.get("vehicles", []) if row["id"] == target.vehicle_id), None
@@ -427,14 +457,7 @@ def command(coordinator, point):
         return None
     request = vehicle.get("charging_request")
     now = dt_util.utcnow()
-    document = getattr(getattr(coordinator, "schedule", None), "document", None)
-    if (
-        not request
-        or request.get("status") != "planned"
-        or not timestamp(request["ready_at"]) <= now < timestamp(request["departure"])
-        or not document
-        or document.get("ev_context", {}).get("revision") != coordinator.ev.get("revision")
-    ):
+    if not _request_is_current(coordinator, request, now):
         return None
     soc = soc_evidence(coordinator.hass, vehicle, now).get("soc")
     if soc is None or soc >= request["target_soc"]:

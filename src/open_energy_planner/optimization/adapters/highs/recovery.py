@@ -22,6 +22,35 @@ def set_time_budget(native, remaining):
         raise ValueError("Rejected remaining solve time limit")
 
 
+def _prove_reserve_checkpoint(native, shortfall, deadline):
+    """Prove a finite aggregate shortfall or identify why the priority stopped."""
+    remaining = deadline - perf_counter()
+    if remaining <= 0:
+        return None, "reserve_recovery_time_limit"
+    set_time_budget(native, remaining)
+    native.setObjective(sum(shortfall))
+    if native.run() == highspy.HighsStatus.kError:
+        return None, "reserve_recovery_native_error"
+    status = native.getModelStatus()
+    if status != highspy.HighsModelStatus.kOptimal:
+        if status == highspy.HighsModelStatus.kTimeLimit:
+            return None, "reserve_recovery_time_limit"
+        return None, "reserve_recovery_" + (
+            "infeasible" if status == highspy.HighsModelStatus.kInfeasible else "unproven"
+        )
+    optimum = native.getObjectiveValue()
+    if not isfinite(optimum):
+        return None, "reserve_recovery_invalid_objective"
+    return optimum, None
+
+
+def _protect_recovered_units(context, native, units, interval_index):
+    """Make the implied future reserve floors explicit for native presolve."""
+    for key, target in units:
+        for end in context.binding(key).variables["energy"][interval_index + 1 :]:
+            native.addConstr(end >= target - RESERVE_PRIORITY_TOLERANCE_KWH)
+
+
 def prioritize_reserve(model, problem: InstallationProblem, deadline):
     """Minimize aggregate unmet reserve at successive original interval ends before money.
 
@@ -88,30 +117,14 @@ def prioritize_reserve(model, problem: InstallationProblem, deadline):
                     deficit >= target - context.binding(key).variables["energy"][interval_index]
                 )
                 shortfall.append(deficit)
-            remaining = deadline - perf_counter()
-            if remaining <= 0:
-                return "reserve_recovery_time_limit"
-            set_time_budget(native, remaining)
-            native.setObjective(sum(shortfall))
-            if native.run() == highspy.HighsStatus.kError:
-                return "reserve_recovery_native_error"
-            status = native.getModelStatus()
-            if status != highspy.HighsModelStatus.kOptimal:
-                if status == highspy.HighsModelStatus.kTimeLimit:
-                    return "reserve_recovery_time_limit"
-                return "reserve_recovery_" + (
-                    "infeasible" if status == highspy.HighsModelStatus.kInfeasible else "unproven"
-                )
-            optimum = native.getObjectiveValue()
-            if not isfinite(optimum):
-                return "reserve_recovery_invalid_objective"
+            optimum, issue = _prove_reserve_checkpoint(native, shortfall, deadline)
+            if issue is not None:
+                return issue
             columns = list(native.getSolution().col_value)
             native.addConstr(sum(shortfall) <= max(0, optimum) + RESERVE_PRIORITY_TOLERANCE_KWH)
             if optimum <= RESERVE_PRIORITY_TOLERANCE_KWH:
                 # Recovery cannot be undone. Make that implied future floor explicit for presolve.
-                for key, target in units:
-                    for end in context.binding(key).variables["energy"][interval_index + 1 :]:
-                        native.addConstr(end >= target - RESERVE_PRIORITY_TOLERANCE_KWH)
+                _protect_recovered_units(context, native, units, interval_index)
                 break
     finally:
         native.setObjective(objective, sense)

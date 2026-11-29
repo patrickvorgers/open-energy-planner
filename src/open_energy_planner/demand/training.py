@@ -148,6 +148,32 @@ def _read(documents, target, binding, configuration, now):
     return state, models
 
 
+def _available_training_rows(
+    samples, temperatures, now, cutoff, *, retain_daily_fit, weather_sensitive
+):
+    """Select completed fit hours and the weather already known for those hours.
+
+    Historical replay supplies a pre-cut prefix. Only retained daily fits apply
+    the current UTC completion cutoff to their input measurements here.
+    """
+    training = (
+        tuple(sample for sample in samples if sample.start + timedelta(hours=1) <= cutoff)
+        if retain_daily_fit
+        else tuple(samples)
+    )
+    instants = {sample.start for sample in training}
+    weather = (
+        tuple(
+            temperature
+            for temperature in temperatures
+            if temperature.start in instants and temperature.known_at <= now
+        )
+        if weather_sensitive
+        else ()
+    )
+    return training, weather
+
+
 def daily_models(
     documents,
     configuration,
@@ -175,20 +201,13 @@ def daily_models(
     local = now.astimezone(ZoneInfo(configuration.timezone))
     day = local.date().isoformat()
     cutoff = now.astimezone(UTC)
-    training = (
-        tuple(sample for sample in samples if sample.start + timedelta(hours=1) <= cutoff)
-        if documents is not None
-        else tuple(samples)
-    )
-    instants = {sample.start for sample in training}
-    weather = (
-        tuple(
-            temperature
-            for temperature in temperatures
-            if temperature.start in instants and temperature.known_at <= now
-        )
-        if weather_sensitive
-        else ()
+    training, weather = _available_training_rows(
+        samples,
+        temperatures,
+        now,
+        cutoff,
+        retain_daily_fit=documents is not None,
+        weather_sensitive=weather_sensitive,
     )
     use_weather_model = weather_sensitive and include_weather
     binding = digest(
