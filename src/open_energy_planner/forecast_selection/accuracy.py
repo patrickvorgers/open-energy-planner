@@ -14,6 +14,7 @@ from open_energy_planner.forecast_selection.calculation.accuracy import (
     MIN_ACCURACY_DAYS,
     MIN_RELATIVE_ACCURACY_GAIN,
     comparison_hours,
+    daily_energy_error,
     improves,
     mean_absolute_error,
 )
@@ -136,7 +137,7 @@ def _score_live_window(day, record, values, *, include_replay_metadata):
         "actual_version": digest(values),
         "forecast_version": digest(record),
         "daily_energy_error_kwh": {
-            name: abs(fsum(predicted) - fsum(values))
+            name: daily_energy_error(predicted, values)
             for name, predicted in record["predictions"].items()
         },
     }
