@@ -367,13 +367,7 @@ def catalogue_entity(hass, state, energy_names):
     entry = er.async_get(hass).async_get(state.entity_id)
     if entry and entry.platform == "open_energy_planner":
         return None
-    physical = dr.async_get(hass).async_get(entry.device_id) if entry and entry.device_id else None
-    integration = (
-        hass.config_entries.async_get_entry(entry.config_entry_id)
-        if entry and entry.config_entry_id
-        else None
-    )
-    area_id = (entry.area_id if entry else None) or (physical.area_id if physical else None)
+    physical, integration, area_id = _source_registry_details(hass, entry)
     return {
         "entity_id": state.entity_id,
         "name": str(state.name)[:MAX_CATALOGUE_TEXT_LENGTH],
@@ -385,17 +379,7 @@ def catalogue_entity(hass, state, energy_names):
         "device_name": str(
             (physical.name_by_user or physical.name or state.name) if physical else state.name
         )[:MAX_CATALOGUE_TEXT_LENGTH],
-        "unit": str(
-            hass.config.units.temperature_unit
-            if state.domain == "water_heater"
-            else state.attributes.get("unit_of_measurement", "")
-        )[:MAX_CATALOGUE_TEXT_LENGTH],
-        "device_class": str(
-            "temperature"
-            if state.domain == "water_heater"
-            else state.attributes.get("device_class", "")
-        )[:MAX_CATALOGUE_TEXT_LENGTH],
-        "state_class": str(state.attributes.get("state_class", ""))[:MAX_CATALOGUE_TEXT_LENGTH],
+        **_source_measurement_metadata(hass, state),
         "device_id": entry.device_id if entry and entry.device_id else "",
         **({"area_id": area_id} if area_id else {}),
         **(
@@ -412,6 +396,35 @@ def catalogue_entity(hass, state, energy_names):
             if integration
             else {}
         ),
+    }
+
+
+def _source_registry_details(hass, entry):
+    """Resolve the linked device, account and most specific configured area."""
+    if not entry:
+        return None, None, None
+    physical = dr.async_get(hass).async_get(entry.device_id) if entry.device_id else None
+    integration = (
+        hass.config_entries.async_get_entry(entry.config_entry_id)
+        if entry.config_entry_id
+        else None
+    )
+    area_id = entry.area_id or (physical.area_id if physical else None)
+    return physical, integration, area_id
+
+
+def _source_measurement_metadata(hass, state):
+    """Expose bounded measurement descriptors while keeping actual states local to HA."""
+    if state.domain == "water_heater":
+        unit = hass.config.units.temperature_unit
+        device_class = "temperature"
+    else:
+        unit = state.attributes.get("unit_of_measurement", "")
+        device_class = state.attributes.get("device_class", "")
+    return {
+        "unit": str(unit)[:MAX_CATALOGUE_TEXT_LENGTH],
+        "device_class": str(device_class)[:MAX_CATALOGUE_TEXT_LENGTH],
+        "state_class": str(state.attributes.get("state_class", ""))[:MAX_CATALOGUE_TEXT_LENGTH],
     }
 
 
