@@ -129,33 +129,20 @@ export function householdForecastEnergy(plan, interval) {
     return values.every(energy) ? total(values) : null;
 }
 
-/** Project each frozen device once. Expected contributions are already included in interval.load_kwh. */
-function deviceContributions(plan, intervals, labels) {
-    const problem = plan.input_snapshot?.problem || {}, components = plan.input_snapshot?.load_components || [];
+/** Keep related device forecasts and scheduled flows on the same stable color. */
+function contributionColor(components, tasks, workItems, chargerMeters) {
+    const colorIds = [...new Set([
+        ...components.map(component => component.entity_id),
+        ...tasks.map(task => task.entity_id || task.task_id),
+        ...workItems.map(work => chargerMeters.get(work.point_id) || work.point_id || work.session_id)
+    ].filter(Boolean))].sort();
+    return identity => DEVICE_COLORS[Math.max(0, colorIds.indexOf(identity)) % DEVICE_COLORS.length];
+}
+
+/** Use one admissible archived AC energy contribution per vehicle session and interval. */
+function vehicleContributions(plan, intervals, labels, chargerMeters, workItems, deviceColor) {
     const parts = [];
-    const chargerMeters = new Map((plan.input_snapshot?.ev_evidence || []).map(row => [row.work.point_id, row.energy_entity]));
-    const colorIds = [...new Set([...components.map(component => component.entity_id), ...(plan.appliance_schedule || []).map(task => task.entity_id || task.task_id), ...(problem.ev_work || []).map(work => chargerMeters.get(work.point_id) || work.point_id || work.session_id)].filter(Boolean))].sort();
-    const deviceColor = identity => DEVICE_COLORS[Math.max(0, colorIds.indexOf(identity)) % DEVICE_COLORS.length];
-    const identities = components.map(component => component.entity_id);
-    const valid = !components.length || (new Set(identities).size === identities.length && identities.filter(identity => identity == null).length === 1);
-    const base = intervals.map(interval => {
-        if (!valid) return null;
-        if (!components.length) return finite(interval.load_kwh) ? interval.load_kwh : null;
-        const values = components.map(component => componentEnergy(component.steps, interval));
-        if (!values.every(energy) || Math.abs(total(values) - interval.load_kwh) > BALANCE_TOLERANCE_KWH) return null;
-        return values[identities.indexOf(null)];
-    });
-    for (const component of components.filter(component => component.entity_id != null)) {
-        const name = labels.get(component.entity_id) || "Appliance";
-        parts.push({identity: component.entity_id, legendName: name, state: "expected", name: `${name}: Expected`, color: deviceColor(component.entity_id), included: true,
-            values: intervals.map((interval, index) => base[index] == null ? null : componentEnergy(component.steps, interval))});
-    }
-    for (const [index, task] of (plan.appliance_schedule || []).entries()) {
-        const name = labels.get(task.entity_id) || `Appliance ${index + 1}`;
-        parts.push({identity: task.entity_id || task.task_id, legendName: name, state: "scheduled", name: `${name}: Scheduled`, color: deviceColor(task.entity_id || task.task_id),
-            values: intervals.map((_interval, intervalIndex) => energy(task.interval_kwh?.[intervalIndex]) ? task.interval_kwh[intervalIndex] : null)});
-    }
-    for (const [index, work] of (problem.ev_work || []).entries()) {
+    for (const [index, work] of workItems.entries()) {
         const identity = chargerMeters.get(work.point_id) || work.point_id || work.session_id;
         const name = labels.get(identity) || labels.get(work.point_id) || `Charge point ${index + 1}`;
         parts.push({identity, legendName: name, state: "scheduled", name: `${name}: Scheduled`, color: deviceColor(identity),
@@ -164,7 +151,41 @@ function deviceContributions(plan, intervals, labels) {
                 return matches.length === 1 && energy(matches[0].ac_kwh) ? matches[0].ac_kwh : null;
             })});
     }
-    return {base, parts};
+    return parts;
+}
+
+/** Derive the household remainder only when component identities and interval totals agree. */
+function householdBalance(intervals, components) {
+    const identities = components.map(component => component.entity_id);
+    const valid = !components.length || (new Set(identities).size === identities.length && identities.filter(identity => identity == null).length === 1);
+    return intervals.map(interval => {
+        if (!valid) return null;
+        if (!components.length) return finite(interval.load_kwh) ? interval.load_kwh : null;
+        const values = components.map(component => componentEnergy(component.steps, interval));
+        if (!values.every(energy) || Math.abs(total(values) - interval.load_kwh) > BALANCE_TOLERANCE_KWH) return null;
+        return values[identities.indexOf(null)];
+    });
+}
+
+/** Project each frozen device once. Expected contributions are already included in interval.load_kwh. */
+function deviceContributions(plan, intervals, labels) {
+    const problem = plan.input_snapshot?.problem || {}, components = plan.input_snapshot?.load_components || [];
+    const parts = [];
+    const chargerMeters = new Map((plan.input_snapshot?.ev_evidence || []).map(row => [row.work.point_id, row.energy_entity]));
+    const tasks = plan.appliance_schedule || [], workItems = problem.ev_work || [];
+    const deviceColor = contributionColor(components, tasks, workItems, chargerMeters);
+    const base = householdBalance(intervals, components);
+    for (const component of components.filter(component => component.entity_id != null)) {
+        const name = labels.get(component.entity_id) || "Appliance";
+        parts.push({identity: component.entity_id, legendName: name, state: "expected", name: `${name}: Expected`, color: deviceColor(component.entity_id), included: true,
+            values: intervals.map((interval, index) => base[index] == null ? null : componentEnergy(component.steps, interval))});
+    }
+    for (const [index, task] of tasks.entries()) {
+        const name = labels.get(task.entity_id) || `Appliance ${index + 1}`;
+        parts.push({identity: task.entity_id || task.task_id, legendName: name, state: "scheduled", name: `${name}: Scheduled`, color: deviceColor(task.entity_id || task.task_id),
+            values: intervals.map((_interval, intervalIndex) => energy(task.interval_kwh?.[intervalIndex]) ? task.interval_kwh[intervalIndex] : null)});
+    }
+    return {base, parts: [...parts, ...vehicleContributions(plan, intervals, labels, chargerMeters, workItems, deviceColor)]};
 }
 
 /**
@@ -220,6 +241,19 @@ export function batteryPlanSeries(plan, labels) {
     });
 }
 
+/** Require complete, finite terminal flows and declared efficiencies before computing losses. */
+function validatedBalanceEvidence(flow, group, converters, localSources) {
+    const solar = localSources.map((source) => flow.solar?.find((entry) => entry.source_id === source.source_id)?.used_kwh);
+    const batteries = group.units.map((unit) => flow.batteries?.find((entry) => entry.device_id === unit.device_id));
+    const conversionFlows = converters.map((inverter) => flow.inverters?.find((entry) => entry.inverter_id === inverter.inverter_id));
+    if (!solar.every(energy)
+        || !batteries.every((battery) => battery && energy(battery.charge_kwh) && energy(battery.discharge_kwh))
+        || !conversionFlows.every((converter) => converter && energy(converter.import_kwh) && energy(converter.export_kwh))
+        || !converters.every((inverter) => efficiency(inverter.efficiency))
+        || !group.units.every((unit) => efficiency(unit.dc_efficiency))) return null;
+    return {solar, batteries, conversionFlows};
+}
+
 /**
  * Build signed kWh balances, then convert to mean kW: solar/import/discharge supply
  * positive energy. Load/export/charge/losses consume negative energy. Installation
@@ -233,14 +267,9 @@ export function batteryPlanSeries(plan, labels) {
 function balanceRow(plan, problem, group, consumption, acSolar, converters, localSources, interval, index) {
     const flow = plan.expected_flows?.[index];
     if (!flow || !finite(interval.duration_h) || interval.duration_h <= 0 || !Number.isFinite(Date.parse(interval.start))) return null;
-    const solar = localSources.map((source) => flow.solar?.find((entry) => entry.source_id === source.source_id)?.used_kwh);
-    const batteries = group.units.map((unit) => flow.batteries?.find((entry) => entry.device_id === unit.device_id));
-    const conversionFlows = converters.map((inverter) => flow.inverters?.find((entry) => entry.inverter_id === inverter.inverter_id));
-    if (!solar.every(energy)
-        || !batteries.every((battery) => battery && energy(battery.charge_kwh) && energy(battery.discharge_kwh))
-        || !conversionFlows.every((converter) => converter && energy(converter.import_kwh) && energy(converter.export_kwh))
-        || !converters.every((inverter) => efficiency(inverter.efficiency))
-        || !group.units.every((unit) => efficiency(unit.dc_efficiency))) return null;
+    const evidence = validatedBalanceEvidence(flow, group, converters, localSources);
+    if (evidence == null) return null;
+    const {solar, batteries, conversionFlows} = evidence;
     const imported = !group.inverter ? flow.grid_import : conversionFlows[0]?.import_kwh;
     const exported = !group.inverter ? flow.grid_export : conversionFlows[0]?.export_kwh;
     const load = !group.inverter ? consumption.base[index] : 0;
@@ -273,6 +302,38 @@ function balanceRow(plan, problem, group, consumption, acSolar, converters, loca
     return Math.abs(total(Object.values(row))) <= BALANCE_TOLERANCE_KWH ? row : null;
 }
 
+/** Add scheduled thermal flows on the installation AC boundary. */
+function thermalBalanceSeries(plan, problem, consumption, labels, intervals, rows) {
+    const series = [];
+    // Thermal stores consume AC at the installation boundary, never inside a battery converter.
+    for (const [storeIndex, work] of (problem.thermal_work || []).entries()) {
+        const values = rows.map((row, index) => row == null ? null : -plan.expected_flows[index].thermal.find((item) => item.device_id === work.device_id).ac_kwh);
+        const meter = plan.input_snapshot?.thermal_evidence?.find(row => row.configuration.id === work.device_id)?.configuration.energy_entity;
+        const name = labels.get(meter) || labels.get(work.device_id) || `Thermal store ${storeIndex + 1}`;
+        const expected = meter ? consumption.parts.find(part => part.identity === meter) : null;
+        series.push({...flowSeries(`${name}: Scheduled`, expected?.color || THERMAL_COLORS[storeIndex % THERMAL_COLORS.length], intervals, values, "Consumption"), legendId: meter || work.device_id, legendName: name, deviceState: "scheduled"});
+    }
+    return series;
+}
+
+/** Continue each vehicle state until a missing archived interval makes it unknown. */
+function vehicleStates(plan, problem, labels, intervals, batteryCount) {
+    const series = [];
+    for (const [vehicleIndex, work] of (problem.ev_work || []).entries()) {
+        let stored = work.initial_soc * work.capacity_kwh / PERCENT;
+        const points = [];
+        intervals.forEach((step, index) => {
+            const start = Date.parse(step.start), row = plan.expected_flows?.[index]?.ev?.find((item) => item.session_id === work.session_id);
+            points.push([start, stored == null ? null : stored / work.capacity_kwh * PERCENT]);
+            stored = stored == null || !energy(row?.stored_kwh) ? null : stored + row.stored_kwh;
+            points.push([start + step.duration_h * MILLISECONDS_PER_HOUR, stored == null ? null : stored / work.capacity_kwh * PERCENT]);
+        });
+        series.push({name: `${labels.get(work.vehicle_id) || `Vehicle ${vehicleIndex + 1}`}: SoC`, points, color: SOC_COLORS[(batteryCount + vehicleIndex) % SOC_COLORS.length], axis: "soc", unit: "%", tooltipGroup: "Battery state"});
+    }
+    return series;
+}
+
+/** Combine signed flows and state-of-charge series in their existing legend order. */
 function balanceSeries(plan, problem, group, consumption, labels, intervals, rows) {
     const converter = Boolean(group.inverter);
     const definitions = [
@@ -291,26 +352,12 @@ function balanceSeries(plan, problem, group, consumption, labels, intervals, row
         series.push({...flowSeries(part.name, part.color, intervals, rows.map((row, index) => row == null ? null : -part.values[index]), "Consumption"), legendId: part.identity, legendName: part.legendName, deviceState: part.state});
     }
     series.push(...socSeries(plan, intervals, group.units, labels));
-    // Thermal stores consume AC at the installation boundary, never inside a battery converter.
-    if (!converter) for (const [storeIndex, work] of (problem.thermal_work || []).entries()) {
-        const values = rows.map((row, index) => row == null ? null : -plan.expected_flows[index].thermal.find((item) => item.device_id === work.device_id).ac_kwh);
-        const meter = plan.input_snapshot?.thermal_evidence?.find(row => row.configuration.id === work.device_id)?.configuration.energy_entity;
-        const name = labels.get(meter) || labels.get(work.device_id) || `Thermal store ${storeIndex + 1}`;
-        const expected = meter ? consumption.parts.find(part => part.identity === meter) : null;
-        series.push({...flowSeries(`${name}: Scheduled`, expected?.color || THERMAL_COLORS[storeIndex % THERMAL_COLORS.length], intervals, values, "Consumption"), legendId: meter || work.device_id, legendName: name, deviceState: "scheduled"});
-    }
-    if (!converter) for (const [vehicleIndex, work] of (problem.ev_work || []).entries()) {
-        let stored = work.initial_soc * work.capacity_kwh / PERCENT;
-        const points = [];
-        intervals.forEach((step, index) => {
-            const start = Date.parse(step.start), row = plan.expected_flows?.[index]?.ev?.find((item) => item.session_id === work.session_id);
-            points.push([start, stored == null ? null : stored / work.capacity_kwh * PERCENT]);
-            stored = stored == null || !energy(row?.stored_kwh) ? null : stored + row.stored_kwh;
-            points.push([start + step.duration_h * MILLISECONDS_PER_HOUR, stored == null ? null : stored / work.capacity_kwh * PERCENT]);
-        });
-        series.push({name: `${labels.get(work.vehicle_id) || `Vehicle ${vehicleIndex + 1}`}: SoC`, points, color: SOC_COLORS[(group.units.length + vehicleIndex) % SOC_COLORS.length], axis: "soc", unit: "%", tooltipGroup: "Battery state"});
-    }
-    return series;
+    if (converter) return series;
+    return [
+        ...series,
+        ...thermalBalanceSeries(plan, problem, consumption, labels, intervals, rows),
+        ...vehicleStates(plan, problem, labels, intervals, group.units.length)
+    ];
 }
 
 export function energyBalances(plan, labels) {

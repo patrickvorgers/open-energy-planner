@@ -37,6 +37,25 @@ def period_start(day, period):
     return day.replace(year=year, month=month + 1, day=min(day.day, monthrange(year, month + 1)[1]))
 
 
+def _history_request(query):
+    """Validate a preset or custom calendar range before consulting the installation timezone."""
+    period = query.get("period", "month")
+    custom = "start" in query or "end" in query
+    if period not in HISTORY_PERIODS and not (custom and period == "custom"):
+        raise ValueError(INVALID_PERIOD)
+    if not custom:
+        return period, None
+
+    try:
+        start_value, end_value = query["start"], query["end"]
+        start, end = date.fromisoformat(start_value), date.fromisoformat(end_value)
+        if start.isoformat() != start_value or end.isoformat() != end_value or start > end:
+            raise ValueError
+    except (ValueError, KeyError):
+        raise ValueError(INVALID_HISTORY_RANGE) from None
+    return period, (start, end)
+
+
 def register(app, engine, timezone):
     """Compose read-only HTTP routes and daily collection around the app-owned database."""
     history = StorageHistory(engine)
@@ -61,23 +80,7 @@ def register(app, engine, timezone):
     async def observations(request):
         """Return a bounded calendar window without exposing connection credentials or paths."""
         try:
-            period = request.query.get("period", "month")
-            custom = "start" in request.query or "end" in request.query
-            if period not in HISTORY_PERIODS and not (custom and period == "custom"):
-                raise ValueError(INVALID_PERIOD)
-            if custom:
-                try:
-                    start, end = (
-                        date.fromisoformat(request.query[key]) for key in ("start", "end")
-                    )
-                    if (
-                        start.isoformat() != request.query["start"]
-                        or end.isoformat() != request.query["end"]
-                        or start > end
-                    ):
-                        raise ValueError
-                except (ValueError, KeyError):
-                    raise ValueError(INVALID_HISTORY_RANGE) from None
+            period, requested_days = _history_request(request.query)
             zone = timezone()
             if not zone:
                 return web.json_response(
@@ -93,7 +96,8 @@ def register(app, engine, timezone):
                     headers={"Cache-Control": "no-store"},
                 )
             today = datetime.now(UTC).astimezone(ZoneInfo(zone)).date()
-            if custom:
+            if requested_days is not None:
+                start, end = requested_days
                 if end > today:
                     raise ValueError(INVALID_HISTORY_RANGE)
                 period = "custom"
