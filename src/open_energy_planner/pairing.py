@@ -174,7 +174,11 @@ class Pairing:
         os.replace(temporary, self.path)
 
     def claim(self, body):
-        """Return an approved credential only over pinned TLS to the holder of its request secret."""
+        """Return the approval state to the holder of a valid, unexpired request secret.
+
+        Include the stored peer token after approval. The client verifies the TLS
+        pin before contacting the pairing endpoint.
+        """
         self.expire()
         _validate_wire_fields(body, {"request_id", "secret"}, minimum_length=0)
         if not body["secret"].isascii():

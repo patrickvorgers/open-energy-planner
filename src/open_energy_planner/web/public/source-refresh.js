@@ -12,6 +12,7 @@ function fieldControls(field) {
     return [...document.querySelectorAll("[data-field]")].filter(control => control.dataset.field === field);
 }
 
+/** Restore draft values by position and retain the focused input for native editing. */
 function restoreInputDraft(values, focused, focusIndex) {
     const replacement = inputControls();
     // Keep the native input itself: incomplete numbers and their caret cannot be read through .value.
@@ -22,6 +23,7 @@ function restoreInputDraft(values, focused, focusIndex) {
     });
 }
 
+/** Restore focus without scrolling, falling back to the matching field and position. */
 function restoreInputFocus(focused, field, fieldIndex) {
     if (focused?.isConnected) focused.focus({preventScroll: true});
     else if (fieldIndex >= 0) fieldControls(field)[fieldIndex]?.focus({preventScroll: true});

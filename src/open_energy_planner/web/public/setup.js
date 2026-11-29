@@ -568,6 +568,7 @@ function savedOrder(records, saved = [], key) {
 function watts(kilowatts, savedWatts) {
     return kilowatts === savedWatts / 1000 ? savedWatts : kilowatts * 1000;
 }
+/** Register an inverter or reject conflicting settings for its ID. */
 function registerConverter(inverters, converter) {
     const {inverter_id} = converter;
     if (inverters.has(inverter_id) && JSON.stringify(inverters.get(inverter_id)) !== JSON.stringify(converter)) {
@@ -597,6 +598,7 @@ function learningStart(date, previous) {
     return previous && localDate(previous) === date ? previous : localInstant(date);
 }
 
+/** Build a solar source while preserving unchanged legacy panel definitions and learning instants. */
 function solarDefinition({node, old}, inverters) {
     const draft = values(node);
     if (draft.learning_start && draft.learning_start > localDate()) {
@@ -632,6 +634,7 @@ function solarDefinition({node, old}, inverters) {
     };
 }
 
+/** Reuse the chosen hybrid converter or register a standalone battery inverter. */
 function batteryConverter(draft, old, inverters) {
     if (draft.connection !== "standalone") {
         const converter = inverters.get(draft.connection);
@@ -1127,7 +1130,7 @@ $("next").onclick = async () => {
     }
 };
 $("wizard").onsubmit = (event) => event.preventDefault();
-/** Confirm the persisted installation before updating any local comparison baseline. */
+/** Adopt the saved installation response and reset the local comparison baseline. */
 function acceptSavedInstallation(result) {
     config.demand = result.demand;
     config.solar = result.solar;

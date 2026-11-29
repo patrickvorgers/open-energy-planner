@@ -132,6 +132,7 @@ export class InstallationLayout {
         this.sync();
     }
 
+    /** Refresh device names and keep the selected entity when it still exists. */
     #refreshDeviceNames(config, selector, container, kind) {
         const selectedEntity = find(selector).selectedOptions[0]?.dataset.entity;
         const choices = [...find(container).children].map((row, index) => {

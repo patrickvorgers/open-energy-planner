@@ -345,7 +345,13 @@ class SetupDiscovery:
         self.catalogue.confirm(body["confirmed_revision"], datetime.now(UTC))
 
     async def _apply_catalogue(self, body):
-        """Apply complete catalogue data in order while the caller owns the setup lock."""
+        """Apply a complete catalogue while the caller holds the setup lock.
+
+        Reset learned-demand selection when the consumer configuration version
+        changes. Reconcile persisted settings before refreshing live state and
+        returning the revision and any provisionable devices. Defer cancellation
+        reported by the completed appliance write until after the live refresh.
+        """
         self.catalogue.receive(body, datetime.now(UTC))
         consumer_version = self.demand.consumers.version
         self.demand.consumers.sync(body)

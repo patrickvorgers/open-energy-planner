@@ -37,7 +37,12 @@ async def _supervisor_ui_url(session, token):
 
 
 async def _authenticate_supervisor_websocket(websocket, token):
-    """Send the app token only after the expected Supervisor challenge."""
+    """Send the app token after the Supervisor challenge and require an auth_ok reply.
+
+    Raises:
+        SupervisorAuthenticationRejected: Supervisor explicitly rejects the token.
+        ValueError: The challenge or reply has an unexpected message type.
+    """
     if (await websocket.receive_json())["type"] != "auth_required":
         raise ValueError("Unexpected Supervisor authentication handshake")
     await websocket.send_json({"type": "auth", "access_token": token})
