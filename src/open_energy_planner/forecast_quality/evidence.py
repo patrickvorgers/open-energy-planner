@@ -81,6 +81,14 @@ def alternatives(
     return result
 
 
+def _available_alternatives(*args, **kwargs):
+    """Leave the primary comparison available when its candidates cannot be read."""
+    try:
+        return alternatives(*args, **kwargs)
+    except (OSError, KeyError, TypeError, ValueError):
+        return []
+
+
 def measured(archive, sources, terms, start, end):
     """Require every frozen source identity and signed channel. Missing channels never become zero."""
     by_entity = {row["entity_id"]: row for row in sources}
@@ -135,6 +143,59 @@ def _solar_hourly_issues(source, inverter, siblings, meter_readings, feedback, s
     return hourly_issues
 
 
+def _append_device_evidence(
+    rows, version, plan, archive, demand_documents, sources, start, end, now, names
+):
+    component_path = "quality-components-" + version + ".json"
+    if not demand_documents.exists(component_path):
+        return
+    reference = demand_documents.read(component_path)
+    components = (
+        reference["components"]
+        if "components" in reference
+        else demand_documents.read("consumer-forecast-" + reference["version"] + ".json")[
+            "components"
+        ]
+    )
+    for device in components["devices"]:
+        entity = device["entity_id"]
+        actual, receipt = measured(archive, sources, [{"entity_id": entity, "sign": 1}], start, end)
+        controlled = entity in plan.get("forecast_quality_controlled", [])
+        issue = (
+            "Controlled operation changes consumption timing. This comparison does not score model accuracy"
+            if controlled
+            else None
+        )
+        row = series(
+            entity,
+            (names or {}).get(entity, plan.get("forecast_quality_names", {}).get(entity, entity)),
+            device["forecast"],
+            device["forecast"]["steps"],
+            actual,
+            start,
+            end,
+            now,
+            receipt=receipt,
+            issue=issue,
+        )
+        row.update(
+            scope="devices",
+            weather_sensitive=device["weather_sensitive"],
+            weather_features_used=device["weather_features_used"],
+            composition_selected=reference["selected"],
+            controlled=controlled,
+        )
+        rows.append(row)
+
+
+def _household_measurements(configuration, excluded_devices):
+    terms = [{"entity_id": row["entity_id"], "sign": row["sign"]} for row in configuration["terms"]]
+    if not excluded_devices:
+        return terms, "Household consumption"
+    terms.extend({"entity_id": row["entity_id"], "sign": -1} for row in configuration["exclusions"])
+    return terms, "Residual household consumption"
+
+
 def _append_demand_evidence(
     result, entries, plan, archive, demand_documents, sources, start, end, now, names
 ):
@@ -153,21 +214,8 @@ def _append_demand_evidence(
             configuration = demand_documents.read(
                 "configuration-" + entry["configuration_version"] + ".json"
             )
-            terms = [
-                {"entity_id": row["entity_id"], "sign": row["sign"]}
-                for row in configuration["terms"]
-            ]
-            if forecast.get("excluded_devices"):
-                terms.extend(
-                    {"entity_id": row["entity_id"], "sign": -1}
-                    for row in configuration["exclusions"]
-                )
+            terms, title = _household_measurements(configuration, forecast.get("excluded_devices"))
             actual, receipt = measured(archive, sources, terms, start, end)
-            title = (
-                "Residual household consumption"
-                if forecast.get("excluded_devices")
-                else "Household consumption"
-            )
             controlled = bool(plan.get("forecast_quality_controlled"))
             issue = (
                 "Controlled EV/appliance schedules alter household timing. This comparison does not score model accuracy"
@@ -187,65 +235,31 @@ def _append_demand_evidence(
                 issue=issue,
             )
             household["scope"] = "household"
-            try:
-                household["alternatives"] = alternatives(
-                    demand_documents,
-                    forecast,
-                    "household",
-                    title,
-                    actual,
-                    start,
-                    end,
-                    now,
-                    receipt=receipt,
-                    issue=issue,
-                )
-            except (FileNotFoundError, OSError, KeyError, TypeError, ValueError):
-                household["alternatives"] = []
+            household["alternatives"] = _available_alternatives(
+                demand_documents,
+                forecast,
+                "household",
+                title,
+                actual,
+                start,
+                end,
+                now,
+                receipt=receipt,
+                issue=issue,
+            )
             result["series"].append(household)
-            component_path = "quality-components-" + version + ".json"
-            if demand_documents.exists(component_path):
-                reference = demand_documents.read(component_path)
-                components = (
-                    reference["components"]
-                    if "components" in reference
-                    else demand_documents.read(
-                        "consumer-forecast-" + reference["version"] + ".json"
-                    )["components"]
-                )
-                for device in components["devices"]:
-                    entity = device["entity_id"]
-                    actual, receipt = measured(
-                        archive, sources, [{"entity_id": entity, "sign": 1}], start, end
-                    )
-                    controlled = entity in plan.get("forecast_quality_controlled", [])
-                    issue = (
-                        "Controlled operation changes consumption timing. This comparison does not score model accuracy"
-                        if controlled
-                        else None
-                    )
-                    row = series(
-                        entity,
-                        (names or {}).get(
-                            entity, plan.get("forecast_quality_names", {}).get(entity, entity)
-                        ),
-                        device["forecast"],
-                        device["forecast"]["steps"],
-                        actual,
-                        start,
-                        end,
-                        now,
-                        receipt=receipt,
-                        issue=issue,
-                    )
-                    row.update(
-                        scope="devices",
-                        weather_sensitive=device["weather_sensitive"],
-                        weather_features_used=device["weather_features_used"],
-                        composition_selected=reference["selected"],
-                        controlled=controlled,
-                    )
-                    result["series"].append(row)
+            _append_device_evidence(
+                result["series"],
+                version,
+                plan,
+                archive,
+                demand_documents,
+                sources,
+                start,
+                end,
+                now,
+                names,
+            )
         except (FileNotFoundError, KeyError, TypeError, ValueError):
             result["issues"].append("Original household or component forecast evidence unavailable")
 
@@ -264,6 +278,105 @@ def _solar_feedback_for(source, feedback_by_source, unavailable_sensors, solar_d
         return None
 
 
+def _read_inverter_meters(source, configured_sources, meter_readings, archive, sources, start, end):
+    siblings = [
+        other for other in configured_sources if other["inverter_id"] == source["inverter_id"]
+    ]
+    for other in siblings:
+        entity = other["entity_id"]
+        if entity not in meter_readings:
+            meter_readings[entity] = measured(
+                archive, sources, [{"entity_id": entity, "sign": 1}], start, end
+            )
+    return siblings
+
+
+def _original_radiation_view(weather_documents, forecast, start, end, now):
+    try:
+        radiation = original_radiation(weather_documents, forecast, start, end)
+        radiation_issue = None
+    except (OSError, KeyError, TypeError, ValueError):
+        radiation, radiation_issue = {}, "Original irradiance forecast unavailable"
+    return radiation_view(radiation, {}, start, end, now, issue=radiation_issue)
+
+
+def _solar_source_evidence(
+    source,
+    plan,
+    archive,
+    solar_documents,
+    sources,
+    window,
+    now,
+    names,
+    forecast,
+    configuration,
+    source_models,
+    inverters,
+    meter_readings,
+    feedback_by_source,
+    unavailable_sensors,
+    weather_documents,
+):
+    start, end = window
+    identity = source["source_id"]
+    boundary = source.get("measurement_boundary", "ac")
+    field = "ac_kwh" if boundary == "ac" else "dc_kwh"
+    steps = [
+        {"start": row["start"], "duration_h": row["duration_h"], "kwh": row[field]}
+        for row in forecast["energies"]
+        if row["source_id"] == identity
+    ]
+    siblings = _read_inverter_meters(
+        source, configuration["sources"], meter_readings, archive, sources, start, end
+    )
+    actual, receipt = meter_readings[source["entity_id"]]
+    inverter = inverters[source["inverter_id"]]
+    feedback = _solar_feedback_for(
+        source, feedback_by_source, unavailable_sensors, solar_documents, now
+    )
+    hourly_issues = _solar_hourly_issues(
+        source, inverter, siblings, meter_readings, feedback, start, end
+    )
+    row = series(
+        identity,
+        (names or {}).get(
+            source["entity_id"],
+            plan.get("comparison_names", {}).get(identity, identity),
+        ),
+        {
+            **forecast,
+            "model": source_models.get(identity, forecast["model"]),
+        },
+        steps,
+        actual,
+        start,
+        end,
+        now,
+        receipt=receipt,
+        hourly_issues=hourly_issues,
+    )
+    row["measurement_boundary"] = boundary.upper()
+
+    row["alternatives"] = _available_alternatives(
+        solar_documents,
+        {**forecast, "model": row["model"]},
+        identity,
+        row["title"],
+        actual,
+        start,
+        end,
+        now,
+        receipt=receipt,
+        field=field,
+        hourly_issues=hourly_issues,
+    )
+    row["scope"] = "solar"
+    row["weather_location"] = forecast.get("location")
+    row["radiation"] = _original_radiation_view(weather_documents, forecast, start, end, now)
+    return row
+
+
 def _append_solar_evidence(
     result,
     entries,
@@ -279,7 +392,6 @@ def _append_solar_evidence(
     weather_documents,
 ):
     """Read original solar series, comparable meter hours and their irradiance evidence."""
-    start, end = window
     for entry in entries:
         try:
             forecast = solar_documents.read("forecast-" + entry["forecast_version"] + ".json")[
@@ -300,77 +412,23 @@ def _append_solar_evidence(
                 identity = source["source_id"]
                 if identity not in entry["source_ids"]:
                     continue
-                boundary = source.get("measurement_boundary", "ac")
-                field = "ac_kwh" if boundary == "ac" else "dc_kwh"
-                steps = [
-                    {"start": row["start"], "duration_h": row["duration_h"], "kwh": row[field]}
-                    for row in forecast["energies"]
-                    if row["source_id"] == identity
-                ]
-                siblings = [
-                    other
-                    for other in configuration["sources"]
-                    if other["inverter_id"] == source["inverter_id"]
-                ]
-                for other in siblings:
-                    entity = other["entity_id"]
-                    if entity not in meter_readings:
-                        meter_readings[entity] = measured(
-                            archive, sources, [{"entity_id": entity, "sign": 1}], start, end
-                        )
-                actual, receipt = meter_readings[source["entity_id"]]
-                inverter = inverters[source["inverter_id"]]
-                feedback = _solar_feedback_for(
-                    source, feedback_by_source, unavailable_sensors, solar_documents, now
-                )
-                hourly_issues = _solar_hourly_issues(
-                    source, inverter, siblings, meter_readings, feedback, start, end
-                )
-                row = series(
-                    identity,
-                    (names or {}).get(
-                        source["entity_id"],
-                        plan.get("comparison_names", {}).get(identity, identity),
-                    ),
-                    {
-                        **forecast,
-                        "model": source_models.get(identity, forecast["model"]),
-                    },
-                    steps,
-                    actual,
-                    start,
-                    end,
+                row = _solar_source_evidence(
+                    source,
+                    plan,
+                    archive,
+                    solar_documents,
+                    sources,
+                    window,
                     now,
-                    receipt=receipt,
-                    hourly_issues=hourly_issues,
-                )
-                row["measurement_boundary"] = boundary.upper()
-
-                try:
-                    row["alternatives"] = alternatives(
-                        solar_documents,
-                        {**forecast, "model": row["model"]},
-                        identity,
-                        row["title"],
-                        actual,
-                        start,
-                        end,
-                        now,
-                        receipt=receipt,
-                        field=field,
-                        hourly_issues=hourly_issues,
-                    )
-                except (FileNotFoundError, OSError, KeyError, TypeError, ValueError):
-                    row["alternatives"] = []
-                row["scope"] = "solar"
-                row["weather_location"] = forecast.get("location")
-                try:
-                    radiation = original_radiation(weather_documents, forecast, start, end)
-                    radiation_issue = None
-                except (FileNotFoundError, OSError, KeyError, TypeError, ValueError):
-                    radiation, radiation_issue = {}, "Original irradiance forecast unavailable"
-                row["radiation"] = radiation_view(
-                    radiation, {}, start, end, now, issue=radiation_issue
+                    names,
+                    forecast,
+                    configuration,
+                    source_models,
+                    inverters,
+                    meter_readings,
+                    feedback_by_source,
+                    unavailable_sensors,
+                    weather_documents,
                 )
                 result["series"].append(row)
         except (FileNotFoundError, KeyError, TypeError, ValueError):

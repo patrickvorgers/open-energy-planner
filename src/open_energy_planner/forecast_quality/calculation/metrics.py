@@ -34,6 +34,36 @@ def integral(steps, start, end):
     return total if cursor == end else None
 
 
+def _hourly_issue(prediction, observation, issued, start, maximum, declared_issue):
+    if prediction is None:
+        return "Original forecast does not cover this complete hour"
+    if issued > start:
+        return "Forecast was issued after this hour started"
+    if observation is None:
+        return "Completed-hour measurement unavailable"
+    if maximum is not None and observation >= maximum:
+        return "Clipped AC production cannot establish available PV"
+    return declared_issue
+
+
+def _accuracy(errors):
+    if not errors:
+        return {
+            "mae_kwh": None,
+            "bias_kwh": None,
+            "rmse_kwh": None,
+            "wape_percent": None,
+        }
+    absolute = fsum(abs(error) for error, _value in errors)
+    measured_total = fsum(value for _error, value in errors)
+    return {
+        "mae_kwh": absolute / len(errors),
+        "bias_kwh": fsum(error for error, _value in errors) / len(errors),
+        "rmse_kwh": sqrt(fsum(error * error for error, _value in errors) / len(errors)),
+        "wape_percent": absolute / measured_total * 100 if measured_total > 0 else None,
+    }
+
+
 def series(
     identity,
     title,
@@ -82,15 +112,14 @@ def series(
     while cursor < end:
         prediction = integral(steps, cursor, cursor + HOUR)
         observation = actual.get(cursor) if cursor + HOUR <= completed else None
-        reason = issue or (hourly_issues or {}).get(cursor)
-        if prediction is None:
-            reason = "Original forecast does not cover this complete hour"
-        elif issued > cursor:
-            reason = "Forecast was issued after this hour started"
-        elif observation is None:
-            reason = "Completed-hour measurement unavailable"
-        elif maximum_comparable_kwh is not None and observation >= maximum_comparable_kwh:
-            reason = "Clipped AC production cannot establish available PV"
+        reason = _hourly_issue(
+            prediction,
+            observation,
+            issued,
+            cursor,
+            maximum_comparable_kwh,
+            issue or (hourly_issues or {}).get(cursor),
+        )
         error = prediction - observation if reason is None else None
         if error is not None:
             errors.append((error, observation))
@@ -105,8 +134,6 @@ def series(
             }
         )
         cursor += HOUR
-    absolute = fsum(abs(error) for error, _value in errors)
-    measured_total = fsum(value for _error, value in errors)
     return {
         "id": identity,
         "title": title,
@@ -122,12 +149,5 @@ def series(
             "measured_hours": sum(row["measured_kwh"] is not None for row in rows),
             "paired_hours": len(errors),
         },
-        "metrics": {
-            "mae_kwh": absolute / len(errors) if errors else None,
-            "bias_kwh": fsum(error for error, _value in errors) / len(errors) if errors else None,
-            "rmse_kwh": sqrt(fsum(error * error for error, _value in errors) / len(errors))
-            if errors
-            else None,
-            "wape_percent": absolute / measured_total * 100 if measured_total > 0 else None,
-        },
+        "metrics": _accuracy(errors),
     }
