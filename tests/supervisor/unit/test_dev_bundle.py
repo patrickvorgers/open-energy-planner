@@ -198,6 +198,38 @@ def test_original_full_ci_bundle_is_bound_to_a_verified_merge(evidence):
     }
 
 
+@pytest.mark.parametrize("matching_pull_details", [True, False])
+def test_push_run_requires_verified_merge_in_association_and_pull_details(
+    evidence, matching_pull_details
+):
+    """Use the merge SHA for the original push run even when the PR head SHA differs."""
+    documents = evidence.documents
+    api_root = "repos/patrickvorgers/open-energy-planner"
+    run_path = f"{api_root}/actions/runs/40969348570"
+    documents[run_path].update(event="push", head_sha=MERGE)
+    documents[f"{api_root}/commits/{MERGE}/pulls?per_page=100"] = documents.pop(
+        f"{api_root}/commits/{HEAD}/pulls?per_page=100"
+    )
+    jobs = documents[f"{run_path}/attempts/1/jobs?per_page=100"]
+    quality = jobs["jobs"][0]
+    quality["head_sha"] = MERGE
+    jobs.update(jobs=[quality], total_count=1)
+    artifact = documents[f"{run_path}/artifacts?per_page=100"]["artifacts"][0]
+    artifact["workflow_run"]["head_sha"] = MERGE
+
+    if not matching_pull_details:
+        pull_path = f"{api_root}/pulls/121"
+        documents[pull_path] = {**documents[pull_path], "merge_commit_sha": REVISION}
+        with pytest.raises(VerificationError, match="has not been merged onto main"):
+            dev_bundle.evidence(evidence, 40969348570, "e" * 64)
+        return
+
+    result = dev_bundle.evidence(evidence, 40969348570, "e" * 64)
+    assert result["merge"] == MERGE
+    assert result["tree"] == TREE
+    assert result["artifact_id"] == 1234
+
+
 def test_successful_selected_ci_package_remains_eligible(evidence):
     """A scoped suite success is real CI evidence even when the full-suite branch is skipped."""
     jobs = next(value for key, value in evidence.documents.items() if "/attempts/" in key)
@@ -410,13 +442,22 @@ def test_paired_payload_identity_and_checksum_validation():
         dev_bundle.unpack(zipped(outer))
 
 
-def test_wrong_integration_identity_is_rejected_even_with_correct_payload_hashes():
-    """Matching archive hashes cannot legitimize different app and integration build numbers."""
+@pytest.mark.parametrize(
+    ("filename", "field", "value", "reason"),
+    [
+        ("build-info.json", "build", "732.1", "build identities differ"),
+        ("manifest.json", "version", "9.9.9", "Component versions differ from bundle"),
+    ],
+)
+def test_wrong_integration_identity_is_rejected_even_with_correct_payload_hashes(
+    filename, field, value, reason
+):
+    """Matching archive hashes still require equal build identities and component versions."""
     outer = dev_bundle.archive_files(package())
     integration = dev_bundle.archive_files(outer["open_energy_planner.zip"])
-    identity = json.loads(integration["build-info.json"])
-    identity["build"] = "732.1"
-    integration["build-info.json"] = json.dumps(identity)
+    identity = json.loads(integration[filename])
+    identity[field] = value
+    integration[filename] = json.dumps(identity)
     outer["open_energy_planner.zip"] = zipped(integration)
     manifest = json.loads(outer["release-manifest.json"])
     manifest["artifacts"]["open_energy_planner.zip"] = hashlib.sha256(
@@ -426,7 +467,7 @@ def test_wrong_integration_identity_is_rejected_even_with_correct_payload_hashes
     outer["SHA256SUMS"] = "".join(
         f"{digest}  {name}\n" for name, digest in manifest["artifacts"].items()
     )
-    with pytest.raises(VerificationError, match="build identities differ"):
+    with pytest.raises(VerificationError, match=reason):
         dev_bundle.unpack(zipped(outer))
 
 

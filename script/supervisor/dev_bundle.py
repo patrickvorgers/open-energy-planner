@@ -71,6 +71,14 @@ def complete_rows(document, key):
     return rows
 
 
+def _pull_matches_source(pull, head, event):
+    """Match a candidate to its PR head or a push run to the actual merge commit."""
+    revision = (
+        pull.get("head", {}).get("sha") if event == "pull_request" else pull.get("merge_commit_sha")
+    )
+    return revision == head
+
+
 def _verified_merge(client, root, head, event):
     """Resolve exactly one signed source merge still reachable from main."""
     associated = client.get_list(f"{root}/commits/{head}/pulls?per_page={API_PAGE_SIZE}")
@@ -78,12 +86,7 @@ def _verified_merge(client, root, head, event):
     candidates = [
         pull
         for pull in associated
-        if pull.get("base", {}).get("ref") == "main"
-        and (
-            pull.get("head", {}).get("sha") == head
-            if event == "pull_request"
-            else pull.get("merge_commit_sha") == head
-        )
+        if pull.get("base", {}).get("ref") == "main" and _pull_matches_source(pull, head, event)
     ]
     require(len(candidates) == 1, "CI source has no unique merged PR")
     pull = client.get(f"{root}/pulls/{positive_id(candidates[0].get('number'))}")
@@ -94,11 +97,7 @@ def _verified_merge(client, root, head, event):
             pull.get(key, {}).get("repo", {}).get("full_name") == REPOSITORY
             for key in ("base", "head")
         )
-        and (
-            pull.get("head", {}).get("sha") == head
-            if event == "pull_request"
-            else pull.get("merge_commit_sha") == head
-        ),
+        and _pull_matches_source(pull, head, event),
         "CI source PR has not been merged onto main",
     )
     merged_sha = sha(pull.get("merge_commit_sha"))
@@ -337,9 +336,8 @@ def archive_files(data, *, tar=False):
     return files
 
 
-def unpack(data):
-    """Validate paired component identities and all payload hashes before staging any file."""
-    package = archive_files(data)
+def _package_manifest(package):
+    """Validate the outer manifest and its checksums before decoding component archives."""
     require(set(package) == PACKAGE_FILES, "Unexpected installation package contents")
     manifest = json.loads(package["release-manifest.json"])
     require(
@@ -376,6 +374,11 @@ def unpack(data):
         == "".join(f"{digest}  {name}\n" for name, digest in manifest["artifacts"].items()),
         "Package checksum list differs from manifest",
     )
+    return manifest
+
+
+def _paired_component_files(package, manifest):
+    """Validate both component identities before returning their matched staged files."""
     integration = archive_files(package["open_energy_planner.zip"])
     application = archive_files(package["ha-app-repository.tar.gz"], tar=True)
     prefix = "ha-app-repository/open-energy-planner/"
@@ -405,9 +408,16 @@ def unpack(data):
         and json.loads(integration["manifest.json"])["version"] == expected["version"],
         "Component versions differ from bundle",
     )
-    return manifest, {"app/" + name: value for name, value in application.items()} | {
+    return {"app/" + name: value for name, value in application.items()} | {
         "integration/" + name: value for name, value in integration.items()
     }
+
+
+def unpack(data):
+    """Validate paired component identities and all payload hashes before staging any file."""
+    package = archive_files(data)
+    manifest = _package_manifest(package)
+    return manifest, _paired_component_files(package, manifest)
 
 
 def source_hashes(root):
