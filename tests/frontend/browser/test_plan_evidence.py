@@ -851,13 +851,14 @@ def test_hung_publication_read_times_out_before_the_next_completed_plan(
 
 @pytest.mark.parametrize("app_site", ["savings"], indirect=True)
 def test_hidden_page_resumes_once_and_slow_poll_keeps_user_selection(automatic_plan_overview):
-    """Hidden views pause polling and one slow resumed request cannot overwrite a later historical choice."""
+    """A late newest-plan response leaves the user's selected historical identity, exact rates and ranks intact."""
     state = automatic_plan_overview
     page = state["page"]
     page.evaluate("window.forceHidden = true")
     page.clock.run_for(30000)
     assert state["poll_reads"] == 0
     state["plans"].insert(0, state["newer"])
+    state["current_buy_price"] = 0.88
     state["hold_poll"] = True
     with page.expect_request("**/v1/plans?limit=1"):
         page.evaluate(
@@ -869,11 +870,27 @@ def test_hidden_page_resumes_once_and_slow_poll_keeps_user_selection(automatic_p
     assert state["poll_reads"] == 1
     page.locator("#plan-version").select_option("older-plan")
     expect(page.locator("#plan-version option:checked")).to_contain_text("Minimize consumption")
+    price_state = """() => {
+        const chart = Chart.getChart(document.getElementById('price-chart'));
+        return {rate: chart.data.datasets[1].data[0].y, ranks: chart.dailyPriceQuarters};
+    }"""
+    page.wait_for_function(
+        """() => Chart.getChart(document.getElementById('price-chart'))
+            ?.data.datasets[1]?.data[0]?.y === 0.17"""
+    )
+    frozen = page.evaluate(price_state)
+    assert frozen["rate"] == 0.17 and frozen["ranks"]
     reads = list(state["comparison_reads"])
     state["held_polls"][0].fulfill(json={"plans": state["plans"][:1], "next_before": None})
     expect(page.locator("#plan-version option")).to_have_count(3)
     expect(page.locator("#plan-version")).to_have_value("older-plan")
     assert state["comparison_reads"] == reads
+    wait_for_product_reads(page)
+    assert page.evaluate(price_state) == frozen
+    expect(page.locator("#current-price-status")).to_be_empty()
+    expect(page.locator("#price-daily-status")).to_contain_text(
+        "The most expensive quarters use export rates"
+    )
 
 
 @pytest.mark.parametrize("app_site", ["savings"], indirect=True)

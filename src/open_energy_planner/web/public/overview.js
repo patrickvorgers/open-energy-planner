@@ -585,6 +585,25 @@ async function loadDailyPrices(instance) {
         instance.dailyPricePending = false;
     }
 }
+/** Project only the quarters named by the backend's ranking, preserving its order. */
+function marketRankingDescription(day, extreme, label, marks) {
+    const heading = `${dateLabel(day.day)}: ${label}: ${day.status === "final" ? "Final" : "Provisional"}`;
+    const intervals = [];
+    for (const selected of day[extreme] || []) {
+        const quarter = day.quarters.find(quarter => quarter.start === selected);
+        if (!quarter) continue;
+        marks.push({start: Date.parse(quarter.start), end: Date.parse(quarter.end), extreme, status: day.status});
+        intervals.push(`${when(quarter.start)} to ${when(quarter.end)}: ${money(quarter.market_price)} ${day.currency}/kWh`);
+    }
+    return `${heading}: ${intervals.join(": ")}`;
+}
+
+/** Describe which complete-day rankings can change and which days have no ranking. */
+function marketRankingStatus(days, descriptions) {
+    const provisional = days.some(day => day.status === "provisional"), incomplete = !days.length || days.some(day => day.status === "incomplete");
+    return `Spot market prices ranked across each complete installation day, including elapsed quarters. ${provisional ? "Provisional selections can change with new prices. " : ""}${days.some(day => day.status === "final") ? "Final selections are retained. " : ""}${incomplete ? "Incomplete days have no ranking. " : ""}${descriptions.join(": ")}`;
+}
+
 /** Project the market preview selection and its accessible whole-day explanation. */
 function updateMarketRankings(instance, status, days) {
     const dailyDocument = JSON.stringify(days);
@@ -593,20 +612,10 @@ function updateMarketRankings(instance, status, days) {
     instance.dailyPriceQuarters = [];
     for (const day of days) {
         if (day.status === "incomplete") continue;
-        for (const [extreme, label] of [["cheapest", "12 cheapest quarters"], ["most_expensive", "12 most expensive quarters"]]) {
-            const heading = `${dateLabel(day.day)}: ${label}: ${day.status === "final" ? "Final" : "Provisional"}`;
-            const intervals = [];
-            for (const selected of day[extreme] || []) {
-                const quarter = day.quarters.find(quarter => quarter.start === selected);
-                if (!quarter) continue;
-                instance.dailyPriceQuarters.push({start: Date.parse(quarter.start), end: Date.parse(quarter.end), extreme, status: day.status});
-                intervals.push(`${when(quarter.start)} to ${when(quarter.end)}: ${money(quarter.market_price)} ${day.currency}/kWh`);
-            }
-            descriptions.push(`${heading}: ${intervals.join(": ")}`);
-        }
+        descriptions.push(marketRankingDescription(day, "cheapest", "12 cheapest quarters", instance.dailyPriceQuarters));
+        descriptions.push(marketRankingDescription(day, "most_expensive", "12 most expensive quarters", instance.dailyPriceQuarters));
     }
-    const provisional = days.some(day => day.status === "provisional"), incomplete = !days.length || days.some(day => day.status === "incomplete");
-    status.textContent = `Spot market prices ranked across each complete installation day, including elapsed quarters. ${provisional ? "Provisional selections can change with new prices. " : ""}${days.some(day => day.status === "final") ? "Final selections are retained. " : ""}${incomplete ? "Incomplete days have no ranking. " : ""}${descriptions.join(": ")}`;
+    status.textContent = marketRankingStatus(days, descriptions);
     instance.dailyPriceDocument = dailyDocument;
     instance.dailyPriceStatus = status.textContent;
     instance.update("none");
@@ -1442,16 +1451,21 @@ function renderPlanComparisons(data, plan, {deferRange = false} = {}) {
     inspect(); if (!deferRange) applyRange();
 }
 
+/** Read compiled bonus rates only for intervals covered by the archived tariff evidence. */
+function compiledExportRateWithBonus({plan, bonusRules, index, start, end, sellPrice}) {
+    // Frozen compiled rates already include rule/window eligibility. Intentionally ignore quota.
+    const rates = bonusRules.map(rule => rule.rates?.[index]);
+    const tariffs = plan.input_snapshot?.tariff_evidence || [];
+    const covered = !tariffs.length || tariffs.some(tariff => Date.parse(tariff.start) <= start && Date.parse(tariff.end) >= end);
+    const known = covered && Number.isFinite(sellPrice) && rates.every(rate => Number.isFinite(rate) && rate >= 0);
+    return known ? sellPrice + rates.reduce((sum, rate) => sum + rate, 0) : null;
+}
+
 /** Preserve frozen base and bonus-inclusive rates as distinct interval values. */
 function intervalContractRates({plan, bonusRules, index, start, end, prices, tariff, bonusSell}) {
     let exportWithBonus = null;
     if (bonusRules.length) {
-        // Frozen compiled rates already include rule/window eligibility. Intentionally ignore quota.
-        const rates = bonusRules.map((rule) => rule.rates?.[index]);
-        const tariffs = plan.input_snapshot?.tariff_evidence || [];
-        const covered = !tariffs.length || tariffs.some((tariff) => Date.parse(tariff.start) <= start && Date.parse(tariff.end) >= end);
-        const known = covered && Number.isFinite(prices.sell_price) && rates.every((rate) => Number.isFinite(rate) && rate >= 0);
-        exportWithBonus = known ? prices.sell_price + rates.reduce((sum, rate) => sum + rate, 0) : null;
+        exportWithBonus = compiledExportRateWithBonus({plan, bonusRules, index, start, end, sellPrice: prices.sell_price});
         bonusSell.push([start, exportWithBonus, tariff?.price_kind], [end, exportWithBonus, tariff?.price_kind]);
     }
     const buyRate = tariff ? tariff.buy_price : prices.buy_price;
@@ -1539,20 +1553,25 @@ async function finishPlanSupplements(simulationRead, plan, id, request) {
     }
 }
 
+/** Keep a gap between separately covered native intervals and retain publication provenance. */
+function appendNativeRate(points, start, end, value, kind) {
+    const previousEnd = points.at(-1)?.[0];
+    if (previousEnd != null && start > previousEnd) points.push([previousEnd, null], [start, null]);
+    const price = typeof value === "number" ? value : null;
+    points.push([start, price, kind], [end, price, kind]);
+}
+
 /** Replace interval prices with their original native rates and explicit gaps when available. */
 function applyIntervalTariffEvidence(plan, {spot, buy, sell}) {
     const tariffEvidence = plan.input_snapshot?.tariff_evidence || [];
-    if (tariffEvidence.length) {
-        buy.length = 0; sell.length = 0;
-        for (const tariff of tariffEvidence) {
-            const start = Date.parse(tariff.start), end = Date.parse(tariff.end);
-            if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
-            for (const [points, value] of [[spot, tariff.market_price], [buy, tariff.buy_price], [sell, tariff.sell_price]]) {
-                const previousEnd = points.at(-1)?.[0];
-                if (previousEnd != null && start > previousEnd) points.push([previousEnd, null], [start, null]);
-                points.push([start, typeof value === "number" ? value : null, tariff.price_kind], [end, typeof value === "number" ? value : null, tariff.price_kind]);
-            }
-        }
+    if (!tariffEvidence.length) return;
+    buy.length = 0; sell.length = 0;
+    for (const tariff of tariffEvidence) {
+        const start = Date.parse(tariff.start), end = Date.parse(tariff.end);
+        if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) continue;
+        appendNativeRate(spot, start, end, tariff.market_price, tariff.price_kind);
+        appendNativeRate(buy, start, end, tariff.buy_price, tariff.price_kind);
+        appendNativeRate(sell, start, end, tariff.sell_price, tariff.price_kind);
     }
 }
 
@@ -1642,6 +1661,27 @@ function appendOriginalIntervalPrices(plan, step, index, command, {intervals, bo
     return {time, end, prices, tariff, rates};
 }
 
+/** Include the frozen cycle quantities associated with this specific archived interval. */
+function originalApplianceValues(plan, index) {
+    const applianceValues = [];
+    for (const task of plan.appliance_schedule || []) {
+        const energy = task.interval_kwh[index];
+        if (energy > 0) {
+            const name = plan.comparison_names?.[task.entity_id] || "Appliance";
+            applianceValues.push(intervalCard(name, [["Energy in this interval", energy, "kWh"], ["Cycle starts", when(task.start)], ["Cycle ends", when(task.end)]]));
+        }
+    }
+    return applianceValues;
+}
+
+/** Display native market-rate resolution without inferring unknown publication status. */
+function originalTariffProvenance(tariff) {
+    if (!tariff) return "Market provenance unavailable";
+    const provenance = tariff.price_kind === "published" ? "Published market rate"
+        : tariff.price_kind === "forecast" ? "Forecast market rate" : "Market rate provenance unclassified";
+    return `${provenance}: Native ${tariff.native_resolution_minutes}-minute resolution`;
+}
+
 /** Keep every archived interval in the inspector even when its physical evidence is missing. */
 function originalIntervalEvidence(plan, step, index, context) {
     const {currency, batteryLabels, identities, inverterGroups} = context;
@@ -1650,14 +1690,8 @@ function originalIntervalEvidence(plan, step, index, context) {
     const {imported, exported} = intervalGridTotals(flow);
     const command = plan.steps.find((entry) => new Date(entry.start) <= new Date(step.start) && new Date(entry.end) > new Date(step.start));
     const {time, end, prices, tariff, rates} = appendOriginalIntervalPrices(plan, step, index, command, context);
-    const deviceValues = [], applianceValues = [], batteryFlowValues = [];
-    for (const task of plan.appliance_schedule || []) {
-        const energy = task.interval_kwh[index];
-        if (energy > 0) {
-            const name = plan.comparison_names?.[task.entity_id] || "Appliance";
-            applianceValues.push(intervalCard(name, [["Energy in this interval", energy, "kWh"], ["Cycle starts", when(task.start)], ["Cycle ends", when(task.end)]]));
-        }
-    }
+    const deviceValues = [], batteryFlowValues = [];
+    const applianceValues = originalApplianceValues(plan, index);
     appendIntervalBatteryEvidence(
         {plan, flow, command, intervalIndex: index, batteryLabels, identities, inverterGroups},
         {deviceValues, batteryFlowValues}
@@ -1666,7 +1700,7 @@ function originalIntervalEvidence(plan, step, index, context) {
     return {start: time, end,
         gridImport: imported, gridExport: exported, currency,
         ...rates,
-        priceStatus: tariff ? `${tariff.price_kind === "published" ? "Published market rate" : tariff.price_kind === "forecast" ? "Forecast market rate" : "Market rate provenance unclassified"}: Native ${tariff.native_resolution_minutes}-minute resolution` : "Market provenance unavailable",
+        priceStatus: originalTariffProvenance(tariff),
         values: [
             intervalCard("Energy in this interval", [["Grid import", imported, "kWh"], ["Grid export", exported, "kWh"], ["Household demand: AC", step.load_kwh, "kWh"], ["Available solar: DC", step.pv_kwh, "kWh"]]),
             intervalCard("Electricity rates", [["Import", prices.buy_price, `${currency}/kWh`], ["Export", prices.sell_price, `${currency}/kWh`]]),
@@ -1675,6 +1709,18 @@ function originalIntervalEvidence(plan, step, index, context) {
         applianceValues, batteryFlowValues,
         priceSource: intervalCard("Price source", [["Market rate", tariff ? optionLabel(tariff.price_kind || "unknown") : null], ["Native resolution", tariff?.native_resolution_minutes, "minutes"]]),
         balances: []};
+}
+
+/** Attach independently projected technical balances in the original interval order. */
+function attachOriginalBalanceCards(intervals, balances, inverterGroups) {
+    intervals.forEach((step, index) => {
+        step.balances = balances.map((group) => {
+            const result = intervalCard(group.inverter ? inverterGroups.get(group.id)?.title || "Inverter" : group.name,
+                group.series.map((series) => [series.name, series.type === "bar" ? series.intervals[index]?.value : series.points[index * 2 + 1]?.[1], series.type === "bar" ? "kW" : "%"]));
+            if (group.missing) result.observations.push(`${group.missing} interval(s) have unavailable physical evidence. Missing values are not zero.`);
+            return result;
+        });
+    });
 }
 
 /**
@@ -1696,14 +1742,7 @@ function prepareOriginalPlanEvidence(plan, currency) {
     intervals.forEach((step, index) => inspectSteps.push(originalIntervalEvidence(plan, step, index, context)));
     const balances = energyBalances(plan, new Map([...Object.entries(plan.comparison_names || {}), ...batteryLabels]));
     planningQuarters = planningQuarterReadouts(inspectSteps);
-    inspectSteps.forEach((step, index) => {
-        step.balances = balances.map((group) => {
-            const result = intervalCard(group.inverter ? inverterGroups.get(group.id)?.title || "Inverter" : group.name,
-                group.series.map((series) => [series.name, series.type === "bar" ? series.intervals[index]?.value : series.points[index * 2 + 1]?.[1], series.type === "bar" ? "kW" : "%"]));
-            if (group.missing) result.observations.push(`${group.missing} interval(s) have unavailable physical evidence. Missing values are not zero.`);
-            return result;
-        });
-    });
+    attachOriginalBalanceCards(inspectSteps, balances, inverterGroups);
     return {
         balance: balances[0], batteryLabels, bonusRules,
         points
@@ -1909,6 +1948,39 @@ function selectOriginal(id, signal) {
     const loaded = showPlan(signal); $("plan-heading").scrollIntoView({behavior: "smooth"});
     return loaded;
 }
+/** Project the live tariff service's actual intervals, keeping unknown prices as gaps. */
+function tariffPreviewSeries(intervals, hasBonus) {
+    const buy = [], sell = [], market = [], total = [];
+    for (const interval of intervals) {
+        const start = Date.parse(interval.start), end = Date.parse(interval.end);
+        for (const [points, value] of [[buy, interval.buy_price], [sell, interval.sell_price], [market, interval.market_price], [total, interval.total_export_price]]) points.push([start, value, interval.price_kind], [end, value, interval.price_kind]);
+    }
+    const series = [{...PRICE_SERIES.spot, points: market}, {...PRICE_SERIES.buy, points: buy}, {...PRICE_SERIES.sell, points: sell}];
+    if (hasBonus) series.push({...PRICE_SERIES.bonus, points: total});
+    return series;
+}
+
+/** Report availability, bonus coverage and partial market data for the current saved tariff. */
+function tariffPreviewStatus(data, intervals) {
+    if (data.issue) return `Current price preview unavailable: ${optionLabel(data.issue)}`;
+    if (!intervals.length) return "Current price preview unavailable: No price intervals available.";
+    const bonus = intervals.some(interval => interval.bonus_issue)
+        ? "Bonus eligibility unavailable: Missing values remain gaps."
+        : data.has_bonus ? "Bonus volume is not applied in this preview." : "No bonus applies in this period.";
+    const coverage = data.coverage === "shortened_horizon" ? " Market-price coverage ends early." : "";
+    return `No plan available: Current tariff preview: Saved contract rates as of: ${when(data.as_of)}: ${bonus}${coverage}`;
+}
+
+/** Draw a successful live preview only after request ownership has been checked. */
+function renderCurrentTariffPreview(data) {
+    const intervals = data.intervals || [];
+    const series = tariffPreviewSeries(intervals, data.has_bonus);
+    currentPriceWindow = intervals.length ? {start: Math.floor(Date.parse(data.as_of) / QUARTER_MILLISECONDS) * QUARTER_MILLISECONDS, end: Date.parse(intervals.at(-1).end)} : null;
+    $("price-chart").closest(".chart-wrap").hidden = !intervals.length;
+    chart("price-chart", series, {unit: `${data.currency || "EUR"}/kWh`});
+    $("current-price-status").textContent = tariffPreviewStatus(data, intervals);
+}
+
 /**
  * Read current saved tariffs only without a selected plan. Late preview reads never replace plan prices.
  * @param {AbortSignal} [signal] Aborting the newest request follows the read failure path.
@@ -1922,17 +1994,7 @@ async function currentPrices(signal) {
     try {
         const data = await api("v1/prices/inputs", signal);
         if (request !== priceRequest || $("plan-version").value) return;
-        const intervals = data.intervals || [], buy = [], sell = [], market = [], total = [];
-        for (const interval of intervals) {
-            const start = Date.parse(interval.start), end = Date.parse(interval.end);
-            for (const [points, value] of [[buy, interval.buy_price], [sell, interval.sell_price], [market, interval.market_price], [total, interval.total_export_price]]) points.push([start, value, interval.price_kind], [end, value, interval.price_kind]);
-        }
-        currentPriceWindow = intervals.length ? {start: Math.floor(Date.parse(data.as_of) / QUARTER_MILLISECONDS) * QUARTER_MILLISECONDS, end: Date.parse(intervals.at(-1).end)} : null;
-        const series = [{...PRICE_SERIES.spot, points: market}, {...PRICE_SERIES.buy, points: buy}, {...PRICE_SERIES.sell, points: sell}];
-        if (data.has_bonus) series.push({...PRICE_SERIES.bonus, points: total});
-        $("price-chart").closest(".chart-wrap").hidden = !intervals.length;
-        chart("price-chart", series, {unit: `${data.currency || "EUR"}/kWh`});
-        $("current-price-status").textContent = data.issue ? `Current price preview unavailable: ${optionLabel(data.issue)}` : !intervals.length ? "Current price preview unavailable: No price intervals available." : `No plan available: Current tariff preview: Saved contract rates as of: ${when(data.as_of)}: ${intervals.some(interval => interval.bonus_issue) ? "Bonus eligibility unavailable: Missing values remain gaps." : data.has_bonus ? "Bonus volume is not applied in this preview." : "No bonus applies in this period."}${data.coverage === "shortened_horizon" ? " Market-price coverage ends early." : ""}`;
+        renderCurrentTariffPreview(data);
         priceRefreshPending = false;
         return true;
     } catch (error) {
