@@ -451,7 +451,7 @@ class DemandRuntime:
             now,
             learned_preferred,
             consumers,
-            previous_features,
+            _previous_features,
             weather_reference,
             weather_until,
             original_weather_runs,
@@ -460,100 +460,31 @@ class DemandRuntime:
         ) = job
         grid = live_forecast_grid(now, temperatures) if weather_reference else None
         projection = {"grid": grid, "weather_version": weather_reference}
-        issue, comparison, daily_selection = None, None, None
-        reconstruction = DemandReconstructor().analyze(configuration, histories, before=now)
-        samples = reconstruction.samples
-        known_weather = tuple(
-            temperature for temperature in temperatures if temperature.known_at <= now
+        reconstruction, known_weather, fitted = self._fit_household(
+            configuration, histories, temperatures, now
         )
-        fitted = daily_models(
-            self.store.documents,
-            configuration,
-            samples,
-            now,
-            temperatures=known_weather,
-            weather_sensitive=True,
-            include_weather=False,
+        samples, baseline = reconstruction.samples, fitted["baseline"]
+        project = partial(
+            predict, configuration, samples, now, temperatures=known_weather, **projection
         )
-        baseline = fitted["baseline"]
-        if reconstruction.notification_required:
-            issue = "demand_boundary_inconsistent"
-        selected, ridge, candidate = baseline, None, None
-        status = "insufficient_training_history"
-        try:
-            ridge = fitted.get("ridge")
-            if ridge is None:
-                raise ValueError("Demand model needs more completed training history")
-            candidate = predict(
-                configuration, samples, now, ridge, temperatures=known_weather, **projection
-            )
-            status = "shadow_waiting_for_decision_evidence"
-            if learned_preferred:
-                selected, status = ridge, "active"
-            if self.scorer is not None and samples:
-                last = samples[-1].start + timedelta(hours=1)
-                cutoffs = evaluation_cutoffs(last)
-                comparison = compare(
-                    configuration, samples, cutoffs, self.scorer, temperatures=temperatures
-                )
-                if (
-                    comparison.improved
-                    and comparison.temperature_enabled == ridge.temperature_enabled
-                ):
-                    selected, status = ridge, "active"
-                else:
-                    selected, status = baseline, "shadow_no_consistent_decision_benefit"
-        except ValueError:
-            if ridge is not None:
-                status = "shadow_feature_or_evaluation_coverage_missing"
-        baseline_forecast = predict(
-            configuration, samples, now, baseline, temperatures=known_weather, **projection
+        issue = "demand_boundary_inconsistent" if reconstruction.notification_required else None
+        daily_selection = None
+        selected, ridge, candidate, status, comparison = self._compare_ridge_candidate(
+            fitted, configuration, samples, temperatures, project, learned_preferred
         )
-        from open_energy_planner.appliances.forecasting import (
-            build_components,
-            component_history_ready,
-        )
-        from open_energy_planner.forecast_selection.device_history import (
-            calendar_replay_days,
-            replay_days,
-        )
-
-        device_replays = (
-            replay_days(now, configuration.timezone, original_weather_runs) if consumers[1] else ()
-        )
-        calendar_replays = (
-            calendar_replay_days(now, configuration.timezone)
-            if any(not row["weather_sensitive"] for row in consumers[1])
-            else ()
-        )
-        controlled_days = self.control_days(now)
-        composite, consumer_result = build_components(
+        baseline_forecast = project(baseline)
+        composite, consumer_result, controlled_days = self._consumer_forecasts(
             configuration,
             histories,
             known_weather,
             now,
             consumers,
-            documents=self.store.documents,
-            controlled_days=controlled_days,
-            replay_windows=device_replays,
-            calendar_windows=calendar_replays,
-            replay_jobs=replay_jobs,
-            replay_evidence=replay_evidence,
-            **projection,
+            original_weather_runs,
+            replay_jobs,
+            replay_evidence,
+            projection,
         )
-        consumer_features = "consumers:" + consumers[0]
-        weather_models = tuple(
-            (record["entity_id"], record["forecast"]["model"])
-            for record in (consumer_result or {}).get("devices", ())
-            if record.get("weather_sensitive")
-        )
-        if any(model_id == "xgboost-weather-v1" for _, model_id in weather_models):
-            consumer_features += ":weather:" + digest(weather_models)
-        if consumer_features != previous_features and (
-            ":weather:" in consumer_features or ":weather:" in previous_features
-        ):
-            # Another algorithm family needs its own financial shadow evidence.
-            learned_preferred = False
+        consumer_features = _consumer_feature_family(consumers[0], consumer_result)
         if consumers[1]:
             candidate = composite
             # Selection validates the complete composition against the incumbent,
@@ -563,31 +494,16 @@ class DemandRuntime:
             # component independently retains its baseline until daily proof.
             forecast = composite or baseline_forecast
         else:
-            if (
-                self.scorer is None
-                and baseline.residual_profile
-                and component_history_ready(configuration, samples)
-            ):
-                from open_energy_planner.appliances.forecasting import component
-
-                excluded_dates = sorted({day for days in controlled_days.values() for day in days})
-                selected, forecast, daily_selection, _ = component(
-                    configuration,
-                    samples,
-                    known_weather,
-                    now,
-                    True,
-                    documents=self.store.documents,
-                    include_weather=False,
-                    learner="household",
-                    excluded_dates=excluded_dates,
-                    **projection,
-                )
-                status = daily_selection["status"]
-            elif self.scorer is None:
-                selected, status = baseline, "insufficient_training_history"
-            forecast = predict(
-                configuration, samples, now, selected, temperatures=known_weather, **projection
+            forecast, status, daily_selection = self._household_forecast(
+                configuration,
+                samples,
+                now,
+                known_weather,
+                baseline,
+                selected,
+                status,
+                controlled_days,
+                projection,
             )
         if weather_reference and forecast.weather_version == weather_reference:
             forecast = replace(forecast, weather_valid_until=weather_until)
@@ -617,6 +533,144 @@ class DemandRuntime:
             daily_selection,
         )
 
+    def _fit_household(self, configuration, histories, temperatures, now):
+        """Reconstruct eligible samples and fit against the weather known at issue time."""
+        reconstruction = DemandReconstructor().analyze(configuration, histories, before=now)
+        known_weather = tuple(
+            temperature for temperature in temperatures if temperature.known_at <= now
+        )
+        fitted = daily_models(
+            self.store.documents,
+            configuration,
+            reconstruction.samples,
+            now,
+            temperatures=known_weather,
+            weather_sensitive=True,
+            include_weather=False,
+        )
+        return reconstruction, known_weather, fitted
+
+    def _compare_ridge_candidate(
+        self, fitted, configuration, samples, temperatures, project, learned_preferred
+    ):
+        """Retain the original ridge issue and any separately evaluated research comparison."""
+        baseline = fitted["baseline"]
+        selected, ridge, candidate, comparison = baseline, None, None, None
+        status = "insufficient_training_history"
+        try:
+            ridge = fitted.get("ridge")
+            if ridge is None:
+                raise ValueError("Demand model needs more completed training history")
+            candidate = project(ridge)
+            status = "shadow_waiting_for_decision_evidence"
+            if learned_preferred:
+                selected, status = ridge, "active"
+            if self.scorer is not None and samples:
+                last = samples[-1].start + timedelta(hours=1)
+                cutoffs = evaluation_cutoffs(last)
+                comparison = compare(
+                    configuration, samples, cutoffs, self.scorer, temperatures=temperatures
+                )
+                if (
+                    comparison.improved
+                    and comparison.temperature_enabled == ridge.temperature_enabled
+                ):
+                    selected, status = ridge, "active"
+                else:
+                    selected, status = baseline, "shadow_no_consistent_decision_benefit"
+        except ValueError:
+            if ridge is not None:
+                status = "shadow_feature_or_evaluation_coverage_missing"
+        return selected, ridge, candidate, status, comparison
+
+    def _household_forecast(
+        self,
+        configuration,
+        samples,
+        now,
+        known_weather,
+        baseline,
+        selected,
+        status,
+        controlled_days,
+        projection,
+    ):
+        """Build the unseparated household forecast after local-day model selection."""
+        from open_energy_planner.appliances.forecasting import component_history_ready
+
+        daily_selection = None
+        if (
+            self.scorer is None
+            and baseline.residual_profile
+            and component_history_ready(configuration, samples)
+        ):
+            from open_energy_planner.appliances.forecasting import component
+
+            excluded_dates = sorted({day for days in controlled_days.values() for day in days})
+            selected, _forecast, daily_selection, _ = component(
+                configuration,
+                samples,
+                known_weather,
+                now,
+                True,
+                documents=self.store.documents,
+                include_weather=False,
+                learner="household",
+                excluded_dates=excluded_dates,
+                **projection,
+            )
+            status = daily_selection["status"]
+        elif self.scorer is None:
+            selected, status = baseline, "insufficient_training_history"
+        forecast = predict(
+            configuration, samples, now, selected, temperatures=known_weather, **projection
+        )
+        return forecast, status, daily_selection
+
+    def _consumer_forecasts(
+        self,
+        configuration,
+        histories,
+        known_weather,
+        now,
+        consumers,
+        original_weather_runs,
+        replay_jobs,
+        replay_evidence,
+        projection,
+    ):
+        """Build the measured component split with its original replay and control-day evidence."""
+        from open_energy_planner.appliances.forecasting import build_components
+        from open_energy_planner.forecast_selection.device_history import (
+            calendar_replay_days,
+            replay_days,
+        )
+
+        device_replays = (
+            replay_days(now, configuration.timezone, original_weather_runs) if consumers[1] else ()
+        )
+        calendar_replays = (
+            calendar_replay_days(now, configuration.timezone)
+            if any(not row["weather_sensitive"] for row in consumers[1])
+            else ()
+        )
+        controlled_days = self.control_days(now)
+        composite, consumer_result = build_components(
+            configuration,
+            histories,
+            known_weather,
+            now,
+            consumers,
+            documents=self.store.documents,
+            controlled_days=controlled_days,
+            replay_windows=device_replays,
+            calendar_windows=calendar_replays,
+            replay_jobs=replay_jobs,
+            replay_evidence=replay_evidence,
+            **projection,
+        )
+        return composite, consumer_result, controlled_days
+
     def _archive_forecasts(
         self, forecast, baseline_forecast, candidate, composite, consumer_result, *, separated
     ):
@@ -626,6 +680,15 @@ class DemandRuntime:
             self.store.archive(forecast)
         if candidate is not None and not separated:
             self.store.archive(candidate)
+        self._archive_quality_candidates(forecast, baseline_forecast, candidate, separated)
+        if composite is not None:
+            self.store.archive_composite(composite, consumer_result)
+        if composite is not None or consumer_result and consumer_result.get("devices"):
+            self.store.archive_components(forecast, composite, consumer_result)
+            self.store.archive_components(baseline_forecast, composite, consumer_result)
+
+    def _archive_quality_candidates(self, forecast, baseline_forecast, candidate, separated):
+        """Store immutable alternatives under the original forecast issue and model identities."""
         candidates_path = "quality-candidates-" + forecast.version + ".json"
         if not self.store.documents.exists(candidates_path):
             self.store.documents.write(
@@ -638,11 +701,6 @@ class DemandRuntime:
                     ]
                 },
             )
-        if composite is not None:
-            self.store.archive_composite(composite, consumer_result)
-        if composite is not None or consumer_result and consumer_result.get("devices"):
-            self.store.archive_components(forecast, composite, consumer_result)
-            self.store.archive_components(baseline_forecast, composite, consumer_result)
 
     def install(self, result, now):
         """Reject a worker result superseded by configuration, history, weather or a quarter boundary."""
@@ -742,6 +800,19 @@ class DemandRuntime:
     def document(self, now):
         """Expose current model, quality and requested history without inventing measurements."""
         return self.capture_document(now)()
+
+
+def _consumer_feature_family(consumer_version, consumer_result):
+    """Identify the retained algorithm family without combining unrelated shadow evidence."""
+    consumer_features = "consumers:" + consumer_version
+    weather_models = tuple(
+        (record["entity_id"], record["forecast"]["model"])
+        for record in (consumer_result or {}).get("devices", ())
+        if record.get("weather_sensitive")
+    )
+    if any(model_id == "xgboost-weather-v1" for _, model_id in weather_models):
+        consumer_features += ":weather:" + digest(weather_models)
+    return consumer_features
 
 
 def demand_document(forecast, candidate, comparison, now, status):
