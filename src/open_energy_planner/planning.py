@@ -452,6 +452,19 @@ def _ev_dispatch_rejection(document, original_problem, original_ev, current):
     return None
 
 
+def _planning_work_changed(original, current, original_ev):
+    """Compare frozen dispatch work, including passive EV reserves when present."""
+    return (
+        original.appliance_revision != current.appliance_revision
+        or (
+            (original_ev or original.ev_power_bounds)
+            and original.ev_revision != current.ev_revision
+        )
+        or original.thermal_revision != current.thermal_revision
+        or type(original.problem) is not type(current.problem)
+    )
+
+
 class PlanningCoordinator:
     """Finish valid calculations while coalescing ordinary updates into the next round.
 
@@ -582,15 +595,7 @@ class PlanningCoordinator:
         ):
             return "configuration_changed"
         original_ev = getattr(original.problem, "ev_work", ())
-        if (
-            original.appliance_revision != current.appliance_revision
-            or (
-                (original_ev or original.ev_power_bounds)
-                and original.ev_revision != current.ev_revision
-            )
-            or original.thermal_revision != current.thermal_revision
-            or type(original.problem) is not type(current.problem)
-        ):
+        if _planning_work_changed(original, current, original_ev):
             return "planning_work_changed"
         if document["input_snapshot_id"] != original.snapshot_id:
             return "candidate_input_mismatch"
