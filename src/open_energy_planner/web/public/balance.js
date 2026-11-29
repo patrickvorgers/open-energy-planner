@@ -49,6 +49,23 @@ export function balancePeriodEnergy(intervals, start, end) {
     return end > start && Math.abs(cursor - end) <= TIMESTAMP_ROUNDOFF_MILLISECONDS ? result : null;
 }
 
+/** Average recorded power over the real covered duration of one display quarter. */
+function projectedQuarter(source, start, first, last) {
+    const end = start + QUARTER_MILLISECONDS;
+    const coveredStart = Math.max(start, first), coveredEnd = Math.min(end, last);
+    let cursor = coveredStart, weighted = 0, valid = true;
+    for (const row of source) {
+        const left = Math.max(coveredStart, row.start), right = Math.min(coveredEnd, Math.round(row.end));
+        if (right <= left) continue;
+        if (Math.abs(left - cursor) > TIMESTAMP_ROUNDOFF_MILLISECONDS || !finite(row.value)) valid = false;
+        weighted += (right - left) * row.value;
+        cursor = right;
+    }
+    if (Math.abs(cursor - coveredEnd) > TIMESTAMP_ROUNDOFF_MILLISECONDS) valid = false;
+    const duration = coveredEnd - coveredStart;
+    return {start, end, coveredStart, coveredEnd, value: valid ? weighted / duration : null};
+}
+
 /** Project balance bars onto UTC quarters without changing archived flows or SoC points.
  * Weight mean powers by overlap duration. Coarse intervals retain their recorded mean.
  * Partial horizon edges average only their covered duration and expose that coverage.
@@ -61,19 +78,7 @@ export function quarterBalanceSeries(series) {
         const first = source[0].start, last = Math.round(source.at(-1).end);
         const intervals = [];
         for (let start = Math.floor(first / QUARTER_MILLISECONDS) * QUARTER_MILLISECONDS; start < last; start += QUARTER_MILLISECONDS) {
-            const end = start + QUARTER_MILLISECONDS;
-            const coveredStart = Math.max(start, first), coveredEnd = Math.min(end, last);
-            let cursor = coveredStart, weighted = 0, valid = true;
-            for (const row of source) {
-                const left = Math.max(coveredStart, row.start), right = Math.min(coveredEnd, Math.round(row.end));
-                if (right <= left) continue;
-                if (Math.abs(left - cursor) > TIMESTAMP_ROUNDOFF_MILLISECONDS || !finite(row.value)) valid = false;
-                weighted += (right - left) * row.value;
-                cursor = right;
-            }
-            if (Math.abs(cursor - coveredEnd) > TIMESTAMP_ROUNDOFF_MILLISECONDS) valid = false;
-            const duration = coveredEnd - coveredStart;
-            intervals.push({start, end, coveredStart, coveredEnd, value: valid ? weighted / duration : null});
+            intervals.push(projectedQuarter(source, start, first, last));
         }
         return {...entry, intervals};
     });
@@ -102,6 +107,15 @@ function timestampRemainder(start) {
     return Number(`0.${fraction.slice(3)}`);
 }
 
+/** Locate one valid archived energy step relative to the requested interval. */
+function componentStepBounds(step, start, remainder) {
+    const sourceStart = Date.parse(step.start) - start + timestampRemainder(step.start) - remainder;
+    const sourceEnd = sourceStart + step.duration_h * MILLISECONDS_PER_HOUR;
+    if (!finite(sourceStart) || !finite(sourceEnd) || !finite(step.duration_h)
+        || step.duration_h <= 0 || !finite(step.kwh) || step.kwh < 0) return null;
+    return {sourceStart, sourceEnd};
+}
+
 /** Integrate archived kWh using relative times to preserve microsecond weights and avoid epoch roundoff. */
 function componentEnergy(steps, interval) {
     const start = Date.parse(interval.start), end = interval.duration_h * MILLISECONDS_PER_HOUR;
@@ -109,9 +123,9 @@ function componentEnergy(steps, interval) {
     const remainder = timestampRemainder(interval.start);
     let cursor = 0, result = 0;
     for (const step of steps || []) {
-        const sourceStart = Date.parse(step.start) - start + timestampRemainder(step.start) - remainder;
-        const sourceEnd = sourceStart + step.duration_h * MILLISECONDS_PER_HOUR;
-        if (!finite(sourceStart) || !finite(sourceEnd) || !finite(step.duration_h) || step.duration_h <= 0 || !finite(step.kwh) || step.kwh < 0) return null;
+        const bounds = componentStepBounds(step, start, remainder);
+        if (bounds == null) return null;
+        const {sourceStart, sourceEnd} = bounds;
         const left = Math.max(0, sourceStart), right = Math.min(end, sourceEnd);
         if (right <= left) continue;
         if (Math.abs(left - cursor) > TIMESTAMP_ROUNDOFF_MILLISECONDS) return null;
@@ -254,6 +268,21 @@ function validatedBalanceEvidence(flow, group, converters, localSources) {
     return {solar, batteries, conversionFlows};
 }
 
+/** Validate the demand evidence that belongs only to the installation AC boundary. */
+function installationDemand(flow, problem, consumption, index) {
+    const load = consumption.base[index];
+    const devices = consumption.parts.map(part => part.values[index]);
+    const thermal = workEnergy(flow.thermal, problem.thermal_work || [], "device_id");
+    if (!energy(workEnergy(flow.ev, problem.ev_work || [], "session_id"))) return null;
+    if (!devices.every(energy) || !energy(thermal)) return null;
+    return {load, devices, thermal};
+}
+
+/** Compare signed flows against the physical tolerance before and after display adjustments. */
+function balanceConserved(row) {
+    return Math.abs(total(Object.values(row))) <= BALANCE_TOLERANCE_KWH;
+}
+
 /**
  * Build signed kWh balances, then convert to mean kW: solar/import/discharge supply
  * positive energy. Load/export/charge/losses consume negative energy. Installation
@@ -272,11 +301,9 @@ function balanceRow(plan, problem, group, consumption, acSolar, converters, loca
     const {solar, batteries, conversionFlows} = evidence;
     const imported = !group.inverter ? flow.grid_import : conversionFlows[0]?.import_kwh;
     const exported = !group.inverter ? flow.grid_export : conversionFlows[0]?.export_kwh;
-    const load = !group.inverter ? consumption.base[index] : 0;
-    const devices = !group.inverter ? consumption.parts.map(part => part.values[index]) : [];
-    const thermal = !group.inverter ? workEnergy(flow.thermal, problem.thermal_work || [], "device_id") : 0;
-    if (!group.inverter && !energy(workEnergy(flow.ev, problem.ev_work || [], "session_id"))) return null;
-    if (!devices.every(energy) || !energy(thermal)) return null;
+    const demand = group.inverter ? {load: 0, devices: [], thermal: 0} : installationDemand(flow, problem, consumption, index);
+    if (demand == null) return null;
+    const {load, devices, thermal} = demand;
     if (![imported, exported, load].every(energy)) return null;
     const converterLosses = converters.map((inverter, converterIndex) =>
         conversionFlows[converterIndex].import_kwh * (1 - inverter.efficiency)
@@ -292,14 +319,14 @@ function balanceRow(plan, problem, group, consumption, acSolar, converters, loca
         charge: -total(batteries.map((battery) => battery.charge_kwh)), losses: -losses
     };
     // Validate original DC evidence before moving separate PV losses outside the display boundary.
-    if (!(Math.abs(total(Object.values(row))) <= BALANCE_TOLERANCE_KWH)) return null;
+    if (!balanceConserved(row)) return null;
     if (!group.inverter) {
         row.solar = total(solar.filter((_, sourceIndex) => !acSolar.has(localSources[sourceIndex].inverter_id)));
         row.solarAC = total(conversionFlows.filter((_, converterIndex) => acSolar.has(converters[converterIndex].inverter_id))
             .map((converter) => converter.export_kwh));
         row.losses += total(converterLosses.filter((_, converterIndex) => acSolar.has(converters[converterIndex].inverter_id)));
     }
-    return Math.abs(total(Object.values(row))) <= BALANCE_TOLERANCE_KWH ? row : null;
+    return balanceConserved(row) ? row : null;
 }
 
 /** Add scheduled thermal flows on the installation AC boundary. */
