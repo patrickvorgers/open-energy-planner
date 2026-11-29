@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.exc import IntegrityError
 
-from open_energy_planner.storage.adapters.lifecycle.schema import DOCUMENT_LINKS
+from open_energy_planner.storage.adapters.lifecycle.schema import DOCUMENT_LINKS, STATE
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
     META,
     PARTS,
@@ -534,6 +534,36 @@ def test_sqlite_backend_change_rejected_without_replacing_existing_history(tmp_p
         assert "secret" not in (tmp_path / "archive-backend.json").read_text()
     finally:
         reopened.close()
+
+
+@pytest.mark.parametrize(
+    ("table", "reason"),
+    [(META, "Active archive metadata is missing"), (STATE, "Active archive state is missing")],
+    ids=["metadata", "state"],
+)
+def test_owned_archive_does_not_recreate_missing_current_records(tmp_path, table, reason):
+    """A recorded backend missing current records retains the old binding and immutable plans."""
+    archive_path = tmp_path / "archive-backend.json"
+    repository = SqlPlanRepository(tmp_path)
+    try:
+        repository.state["plan"] = plan()
+        repository.save()
+        recorded = archive_path.read_bytes()
+        with repository.engine.begin() as connection:
+            connection.execute(table.delete())
+    finally:
+        repository.close()
+
+    with pytest.raises(OSError, match=reason):
+        SqlPlanRepository(tmp_path)
+    assert archive_path.read_bytes() == recorded
+    engine = archive_engine(tmp_path)
+    try:
+        with engine.connect() as connection:
+            assert connection.scalar(select(func.count()).select_from(PLANS)) == 1
+            assert connection.scalar(select(func.count()).select_from(table)) == 0
+    finally:
+        engine.dispose()
 
 
 def test_sqlite_abrupt_process_exit_rolls_back_unpublished_candidate(tmp_path):
