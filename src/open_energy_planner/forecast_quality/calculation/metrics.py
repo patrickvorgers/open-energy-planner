@@ -35,6 +35,11 @@ def integral(steps, start, end):
 
 
 def _hourly_issue(prediction, observation, issued, start, maximum, declared_issue):
+    """Return the first applicable reason an hour cannot be scored.
+
+    Original coverage, issue time, observed coverage and AC clipping take
+    precedence over the supplied comparison exclusion.
+    """
     if prediction is None:
         return "Original forecast does not cover this complete hour"
     if issued > start:
@@ -47,6 +52,11 @@ def _hourly_issue(prediction, observation, issued, start, maximum, declared_issu
 
 
 def _accuracy(errors):
+    """Summarize eligible errors and observed energy supplied in kWh.
+
+    Errors are prediction minus observation. Empty input yields unavailable
+    metrics. WAPE is unavailable without positive total observed energy.
+    """
     if not errors:
         return {
             "mae_kwh": None,

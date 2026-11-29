@@ -146,6 +146,12 @@ def _solar_hourly_issues(source, inverter, siblings, meter_readings, feedback, s
 def _append_device_evidence(
     rows, version, plan, archive, demand_documents, sources, start, end, now, names
 ):
+    """Append original device comparisons to rows in archived component order.
+
+    A missing component reference adds no rows. Malformed or missing retained
+    component documents propagate to the household evidence handler. Controlled
+    devices retain their display series but are excluded from accuracy scoring.
+    """
     component_path = "quality-components-" + version + ".json"
     if not demand_documents.exists(component_path):
         return
@@ -189,6 +195,11 @@ def _append_device_evidence(
 
 
 def _household_measurements(configuration, excluded_devices):
+    """Build fresh signed meter terms for household or residual consumption.
+
+    When the original forecast excluded devices, subtract the configured
+    exclusion meters and use the residual household label.
+    """
     terms = [{"entity_id": row["entity_id"], "sign": row["sign"]} for row in configuration["terms"]]
     if not excluded_devices:
         return terms, "Household consumption"
@@ -279,6 +290,11 @@ def _solar_feedback_for(source, feedback_by_source, unavailable_sensors, solar_d
 
 
 def _read_inverter_meters(source, configured_sources, meter_readings, archive, sources, start, end):
+    """Return configured inverter siblings and populate missing meter readings.
+
+    The mutable cache is shared across sources for one comparison window.
+    Each cache entry stores the measurements with their receipt timestamp.
+    """
     siblings = [
         other for other in configured_sources if other["inverter_id"] == source["inverter_id"]
     ]
@@ -292,6 +308,11 @@ def _read_inverter_meters(source, configured_sources, meter_readings, archive, s
 
 
 def _original_radiation_view(weather_documents, forecast, start, end, now):
+    """Project irradiance from the forecast's original weather evidence.
+
+    Unavailable or invalid retained evidence yields an empty view with an
+    owned reason.
+    """
     try:
         radiation = original_radiation(weather_documents, forecast, start, end)
         radiation_issue = None
@@ -318,6 +339,12 @@ def _solar_source_evidence(
     unavailable_sensors,
     weather_documents,
 ):
+    """Build an original comparison for one configured solar source.
+
+    Use forecast energy at the source's AC or DC meter boundary, populate the
+    shared inverter meter cache and flag ineligible hours. Attach alternatives
+    and original irradiance. The caller handles invalid retained source evidence.
+    """
     start, end = window
     identity = source["source_id"]
     boundary = source.get("measurement_boundary", "ac")
