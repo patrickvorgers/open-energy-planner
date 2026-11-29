@@ -262,24 +262,8 @@ async def historical(coordinator, device, entity, power, synthetic, now):
     first = progress.get("start")
     if not first:
         await status("discovering")
-        available = await capture_range(
-            hass,
-            entity,
-            power,
-            HISTORY_EPOCH,
-            target,
-            "day",
-            timeout_seconds=HISTORY_DISCOVERY_TIMEOUT_SECONDS,
-        )
-        paired = [row for row in available if row["power_w"] is not None and row["kwh"] is not None]
-        if not paired:
-            await status("unavailable")
-            return False
-        earliest = datetime.fromisoformat(paired[0]["at"])
-        first = datetime.fromtimestamp(
-            int(earliest.timestamp()) // HOUR_SECONDS * HOUR_SECONDS, UTC
-        ).isoformat()
-        if datetime.fromisoformat(first) >= target:
+        first = await _first_paired_hour(hass, entity, power, target)
+        if first is None:
             await status("unavailable")
             return False
     pending_work = False
@@ -322,3 +306,26 @@ async def historical(coordinator, device, entity, power, synthetic, now):
             await status("failed", resolution=resolution)
             pending_work = True
     return pending_work
+
+
+async def _first_paired_hour(hass, entity, power, target):
+    """Find the first paired Recorder coverage hour strictly before the scan target."""
+    available = await capture_range(
+        hass,
+        entity,
+        power,
+        HISTORY_EPOCH,
+        target,
+        "day",
+        timeout_seconds=HISTORY_DISCOVERY_TIMEOUT_SECONDS,
+    )
+    paired = [row for row in available if row["power_w"] is not None and row["kwh"] is not None]
+    if not paired:
+        return None
+    earliest = datetime.fromisoformat(paired[0]["at"])
+    first = datetime.fromtimestamp(
+        int(earliest.timestamp()) // HOUR_SECONDS * HOUR_SECONDS, UTC
+    ).isoformat()
+    if datetime.fromisoformat(first) >= target:
+        return None
+    return first

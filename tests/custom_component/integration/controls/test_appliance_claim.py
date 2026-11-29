@@ -17,6 +17,62 @@ from custom_components.open_energy_planner.const import DOMAIN
 from tests.custom_component.support.chain import running_chain
 
 
+def test_appliance_context_reads_latest_attempt_of_requested_device(monkeypatch):
+    """The context service refreshes before returning the requested device's attempt."""
+    from custom_components.open_energy_planner.const import projection_id
+
+    async def scenario():
+        """Call the actual HA service with one synthetic consumer selected."""
+        async with running_chain(fixture_devices=False) as (hass, entry, _url, _root):
+            coordinator = entry.runtime_data
+            entity = "sensor.appliance_context_fixture"
+            coordinator.consumer_forecasts = {"options": [{"entity_id": entity}]}
+            device = dr.async_get(hass).async_get_or_create(
+                config_entry_id=entry.entry_id,
+                identifiers={(DOMAIN, projection_id(entry) + "_" + consumer_identity(entity))},
+                name="Context fixture",
+            )
+            coordinator.appliances = {"devices": []}
+            issued = "2026-11-29T12:00:00+00:00"
+
+            async def sync():
+                """Make the matching attempt available only after the service refresh."""
+                coordinator.appliances = {
+                    "devices": [
+                        {
+                            "entity_id": entity,
+                            "task": {
+                                "id": "current-task",
+                                "attempt": {
+                                    "id": "current-attempt",
+                                    "status": "issued",
+                                    "issued_at": issued,
+                                },
+                            },
+                        }
+                    ]
+                }
+
+            monkeypatch.setattr(coordinator, "sync", sync)
+            context = await hass.services.async_call(
+                DOMAIN,
+                "appliance_context",
+                {"device_id": device.id},
+                blocking=True,
+                return_response=True,
+            )
+            assert context == {
+                "entity_id": entity,
+                "task_id": "current-task",
+                "attempt_id": "current-attempt",
+                "status": "issued",
+                "started_at": None,
+                "issued_at": issued,
+            }
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize(
     "reply_case",
     [

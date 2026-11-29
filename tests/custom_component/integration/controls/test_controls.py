@@ -1551,7 +1551,16 @@ def test_removed_appliance_is_isolated_and_malformed_projection_withdraws_only_t
     asyncio.run(scenario())
 
 
-def test_appliance_projection_validates_every_row_before_publishing_a_request():
+@pytest.mark.parametrize(
+    "defect,reason",
+    [
+        ("permission", "invalid permission"),
+        ("request_type", "Invalid start request"),
+        ("request", "Start request does not match its task"),
+        ("attempt_timestamp", "Timestamp must include a timezone"),
+    ],
+)
+def test_appliance_projection_validates_every_row_before_publishing_a_request(defect, reason):
     """A malformed later row prevents any earlier start request or partial state change."""
     from homeassistant.core import callback
     from homeassistant.helpers import device_registry as dr
@@ -1596,8 +1605,21 @@ def test_appliance_projection_validates_every_row_before_publishing_a_request():
                 },
                 "request": request,
             }
-            with pytest.raises(ValueError, match="invalid permission"):
-                receive(coordinator, {"devices": [row, {"entity_id": second, "shiftable": "yes"}]})
+            invalid = {**row, "entity_id": second}
+            if defect == "permission":
+                invalid["shiftable"] = "yes"
+            elif defect == "request_type":
+                invalid["request"] = ["invalid"]
+            elif defect == "request":
+                invalid["request"] = {**request, "attempt_id": "unrelated_attempt"}
+            else:
+                invalid["task"] = {
+                    **row["task"],
+                    "attempt": {"id": "attempt", "expires_at": "2026-11-29T12:00:00"},
+                }
+                invalid["request"] = {**request, "attempt_id": "unrelated_attempt"}
+            with pytest.raises(ValueError, match=reason):
+                receive(coordinator, {"devices": [row, invalid]})
             await hass.async_block_till_done()
             assert requests == []
             assert coordinator.appliances is previous

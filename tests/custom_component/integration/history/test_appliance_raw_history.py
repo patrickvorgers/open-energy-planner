@@ -363,6 +363,43 @@ def test_collector_drops_a_row_bounded_frame_above_512_kib(monkeypatch):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("paired_at_boundary", [False, True])
+def test_history_discovery_requires_paired_coverage_before_hourly_target(
+    monkeypatch, paired_at_boundary
+):
+    """Do not admit an older scan without paired data strictly before its target."""
+    now = datetime.fromisoformat("2026-11-29T12:15:00+00:00")
+    target = datetime.fromisoformat("2026-11-29T11:00:00+00:00")
+    statuses = []
+
+    async def capture(hass, entity, power, start, end, period, *, timeout_seconds):
+        """Provide only unpaired history or one paired observation at the excluded boundary."""
+        assert (entity, power, end, period) == (ENTITY, POWER, target, "day")
+        return [
+            {
+                "at": (target if paired_at_boundary else target - timedelta(days=1)).isoformat(),
+                "power_w": 100,
+                "kwh": 2 if paired_at_boundary else None,
+            }
+        ]
+
+    async def request(method, path, body):
+        """Collect source-bound status transitions before any historical transfer."""
+        assert (method, path) == ("POST", "/v1/appliances/history_scan")
+        assert (body["entity_id"], body["power_entity"]) == (ENTITY, POWER)
+        statuses.append((body["phase"], body["resolution"]))
+        return {}
+
+    monkeypatch.setattr(appliance_history, "capture_range", capture)
+    coordinator = SimpleNamespace(hass=None, client=SimpleNamespace(request=request), closed=False)
+
+    assert (
+        asyncio.run(appliance_history.historical(coordinator, {}, ENTITY, POWER, False, now))
+        is False
+    )
+    assert statuses == [("discovering", "hour"), ("unavailable", "hour")]
+
+
 def test_recorder_sql_failure_keeps_statistics_scan_and_next_appliance(monkeypatch, caplog):
     """An actual Recorder executor SQL failure stays local to raw capture and never leaks its private values."""
     caplog.set_level(
