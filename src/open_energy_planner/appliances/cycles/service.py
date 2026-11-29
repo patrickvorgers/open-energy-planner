@@ -4,6 +4,7 @@ from bisect import bisect_left, bisect_right
 from copy import deepcopy
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, date, datetime, time, timedelta
+from itertools import pairwise
 from math import fsum
 from time import monotonic
 from uuid import uuid4
@@ -135,6 +136,87 @@ def _variable_phase_boundaries(work, origins, start, end):
             boundary = origin + timedelta(seconds=offset)
             if start < boundary < end:
                 yield boundary
+
+
+def _variable_window_cost(work, first, last, intervals, origins):
+    """Count explicit phase edges across candidate origins and overlapping parent intervals."""
+    extra_edges = (len(work.profile.power_w) + 1) * len(origins)
+    checks = extra_edges * sum(
+        step.start < last and step.start + timedelta(hours=step.duration_h) > first
+        for step in intervals
+    )
+    return extra_edges, checks
+
+
+def _within_parent(boundaries, start, end):
+    """Select only the sorted candidate boundaries strictly inside one parent."""
+    return boundaries[bisect_right(boundaries, start) : bisect_left(boundaries, end)]
+
+
+def _refine_appliance_intervals(intervals, components, uniform_boundaries, task_windows, origins):
+    """Split forecast and admitted device edges while retaining original parent indices."""
+    component_boundaries = sorted(
+        {part.start for component in components for part in component.steps}
+    )
+    refined, parents = [], []
+    for parent_index, step in enumerate(intervals):
+        end = step.start + timedelta(hours=step.duration_h)
+        boundaries = {step.start, end}
+        boundaries.update(_within_parent(component_boundaries, step.start, end))
+        boundaries.update(_within_parent(uniform_boundaries, step.start, end))
+        for work, first, last in task_windows:
+            if end <= first or step.start >= last:
+                continue
+            if work.profile.phase_durations_seconds is not None:
+                boundaries.update(
+                    _variable_phase_boundaries(work, origins[work.entity_id], step.start, end)
+                )
+        for left, right in pairwise(sorted(boundaries)):
+            # Preserve forecast means while retaining the device's physical phase peaks.
+            refined.append(
+                step if left == step.start and right == end else slice_interval(step, left, right)
+            )
+            parents.append(parent_index)
+            if len(refined) > MAX_REFINED_PLAN_INTERVALS:
+                raise ValueError("Appliance phase refinement exceeds bounded planning complexity")
+    return refined, parents
+
+
+def _refined_problem(problem, intervals, parents, works, components):
+    """Integrate active components into the local interval list and retain original tariff rules."""
+    from open_energy_planner.appliances.cycles.model import ENERGY_TOLERANCE_KWH
+    from open_energy_planner.demand.calculation.composition import integrals, validate_components
+
+    windows = tuple(
+        (part.start, part.start + timedelta(hours=part.duration_h)) for part in intervals
+    )
+    contributions = [integrals(component.steps, windows) for component in components]
+    for index, part in enumerate(intervals):
+        residual = fsum(series[index] for series in contributions)
+        if residual < -ENERGY_TOLERANCE_KWH:
+            raise ValueError("Appliance forecast exceeds household boundary")
+        intervals[index] = replace(part, load_kwh=max(0, residual))
+    refined = replace(
+        problem,
+        intervals=tuple(intervals),
+        appliances=tuple(works),
+        export_bonuses=tuple(
+            replace(
+                rule,
+                rates=tuple(rule.rates[index] for index in parents),
+                caps_kwh=tuple(rule.caps_kwh[index] for index in parents),
+                periods=tuple(rule.periods[index] for index in parents),
+                prevent_battery_export=tuple(
+                    rule.prevent_battery_export[index] for index in parents
+                )
+                if rule.prevent_battery_export
+                else (),
+            )
+            for rule in problem.export_bonuses
+        ),
+    )
+    validate_components(refined, components)
+    return refined
 
 
 class ApplianceService:
@@ -1024,9 +1106,6 @@ class ApplianceService:
 
     def _collect_planning_work(self, intervals, now, excluded_entities):
         """Collect open tasks and observed cycles with feasible origins in planning order."""
-        from .observed import work as observed_work
-        from .programs import CycleProgram
-
         works, task_windows, entities = [], [], set(excluded_entities)
         origins_by_entity = {}
         for entity, task in self.state["tasks"].items():
@@ -1040,29 +1119,7 @@ class ApplianceService:
                 self.member(entity)
             except ValueError:
                 continue
-            attempt = task["attempt"]
-            run = self.observed(entity)
-            observed = (
-                observed_work(entity, run, now) if run and run["status"] == "observed" else None
-            )
-            fixed = None
-            if attempt and attempt["status"] != "not_started":
-                fixed = instant(attempt.get("started_at") or attempt["start"])
-                if not attempt.get("started_at") and observed:
-                    fixed = observed.fixed_start
-            detected_additional = (
-                observed
-                and not task.get("program")
-                and (run.get("program") == CycleProgram.ADDITIONAL)
-            )
-            work = ApplianceWork(
-                task["id"],
-                entity,
-                instant(task["ready_at"]),
-                instant(task["deadline"]),
-                observed.profile if detected_additional else profile(task["profile"]),
-                fixed,
-            )
+            work = self._task_work(entity, task, now)
             starts = candidates(work, intervals)
             if starts:
                 origins_by_entity[entity] = starts
@@ -1081,6 +1138,31 @@ class ApplianceService:
             entities.add(observed.entity_id)
             task_windows.append((observed, observed.fixed_start, observed.deadline))
         return works, task_windows, entities, origins_by_entity
+
+    def _task_work(self, entity, task, now):
+        """Freeze eligible task work and prefer the confirmed start and program evidence."""
+        from .observed import work as observed_work
+        from .programs import CycleProgram
+
+        attempt = task["attempt"]
+        run = self.observed(entity)
+        observed = observed_work(entity, run, now) if run and run["status"] == "observed" else None
+        fixed = None
+        if attempt and attempt["status"] != "not_started":
+            fixed = instant(attempt.get("started_at") or attempt["start"])
+            if not attempt.get("started_at") and observed:
+                fixed = observed.fixed_start
+        detected_additional = (
+            observed and not task.get("program") and (run.get("program") == CycleProgram.ADDITIONAL)
+        )
+        return ApplianceWork(
+            task["id"],
+            entity,
+            instant(task["ready_at"]),
+            instant(task["deadline"]),
+            observed.profile if detected_additional else profile(task["profile"]),
+            fixed,
+        )
 
     def _unrepresented_observed_work(self, entities, now):
         """Yield active observed cycles whose meter is not already represented."""
@@ -1136,23 +1218,14 @@ class ApplianceService:
 
         for work, first, last in task_windows:
             if work.profile.phase_durations_seconds is not None:
-                edge_count = len(work.profile.power_w) + 1
-                origin_count = len(origins_by_entity[work.entity_id])
-                checks = (
-                    edge_count
-                    * origin_count
-                    * sum(
-                        step.start < last and step.start + timedelta(hours=step.duration_h) > first
-                        for step in intervals
-                    )
+                extra_edges, checks = _variable_window_cost(
+                    work, first, last, intervals, origins_by_entity[work.entity_id]
                 )
-                if edge_count * origin_count > remaining_edges or checks > remaining_checks:
-                    self._phase_limited_entities.add(work.entity_id)
-                    if work.entity_id not in excluded_entities:
-                        entities.discard(work.entity_id)
-                    continue
-                remaining_edges -= edge_count * origin_count
-                remaining_checks -= checks
+                additions = ()
+                if extra_edges > remaining_edges or checks > remaining_checks:
+                    # Rejected irregular windows only estimate their cost. Uniform
+                    # admission below can consume checks while searching for edges.
+                    additions, checks = None, 0
             else:
                 additions, checks, extra_edges = _uniform_window_edges(
                     work,
@@ -1163,14 +1236,14 @@ class ApplianceService:
                     remaining_edges,
                     remaining_checks,
                 )
-                remaining_checks -= min(checks, remaining_checks)
-                if additions is None:
-                    self._phase_limited_entities.add(work.entity_id)
-                    if work.entity_id not in excluded_entities:
-                        entities.discard(work.entity_id)
-                    continue
-                remaining_edges -= extra_edges
-                uniform_boundaries.update(additions)
+            remaining_checks -= min(checks, remaining_checks)
+            if additions is None:
+                self._phase_limited_entities.add(work.entity_id)
+                if work.entity_id not in excluded_entities:
+                    entities.discard(work.entity_id)
+                continue
+            remaining_edges -= extra_edges
+            uniform_boundaries.update(additions)
             admitted.append((work, first, last))
         return admitted, sorted(uniform_boundaries)
 
@@ -1203,15 +1276,6 @@ class ApplianceService:
         """
         if not isinstance(snapshot.problem, InstallationProblem):
             return snapshot
-        from open_energy_planner.demand.calculation.composition import (
-            LoadComponent,
-            LoadStep,
-            integrals,
-            replace_cycle,
-            scale_window,
-            validate_components,
-        )
-
         problem = snapshot.problem
         self.issue = None
         self._phase_limited_entities = set()
@@ -1241,176 +1305,21 @@ class ApplianceService:
             self.issue = "Appliance forecasts not ready. Retaining household forecast"
             return replace(snapshot, appliance_revision=self.planning_revision)
 
-        def covered_series(forecast):
-            """Require fresh complete evidence even for components removed from the future load."""
-            issued_at = instant(forecast["issued_at"])
-            checked_at = getattr(self.consumers, "checked_at", None) or issued_at
-            if (
-                not issued_at
-                <= checked_at
-                <= now
-                < checked_at + timedelta(minutes=COMPONENT_FORECAST_MAX_AGE_MINUTES)
-            ):
-                raise ValueError("Appliance forecast expired")
-            energy = tuple(
-                LoadStep(
-                    start=instant(row["start"]),
-                    duration_h=row["duration_h"],
-                    kwh=row["kwh"],
-                )
-                for row in forecast["steps"]
-            )
-            windows = tuple(
-                (step.start, step.start + timedelta(hours=step.duration_h))
-                for step in problem.intervals
-            )
-            integrals(energy, windows)
-            start, end = windows[0][0], windows[-1][1]
-            clipped = []
-            for step in energy:
-                left = max(start, step.start)
-                right = min(end, step.start + timedelta(hours=step.duration_h))
-                if left < right:
-                    duration = (right - left) / timedelta(hours=1)
-                    clipped.append(LoadStep(left, duration, step.kwh * duration / step.duration_h))
-            return tuple(clipped)
-
         try:
-            # Keep the active component models and their original measurement
-            # boundary. A concrete task replaces expectation, not training data.
-            horizon_start = problem.intervals[0].start
-            horizon_end = problem.intervals[-1].start + timedelta(
-                hours=problem.intervals[-1].duration_h
+            components, baseline_parts = self._planning_components(
+                result,
+                forecasts,
+                entities,
+                works,
+                problem.intervals,
+                replacement_windows,
+                demand,
+                now,
             )
-            baseline_parts = [
-                result["residual"]
-                if demand is not None
-                and getattr(getattr(demand, "forecast", None), "model", None)
-                == "consumer-composite-v1"
-                else result["residual_baseline"]
-            ]
-            base = covered_series(baseline_parts[0])
-            components = [
-                LoadComponent(
-                    None,
-                    baseline_parts[0].get("version") or digest(baseline_parts[0]),
-                    base,
-                    base,
-                    tuple(
-                        sorted(
-                            {row["entity_id"] for row in self.consumers.selected} - set(forecasts)
-                        )
-                    ),
-                )
-            ]
-            work_by_entity = {work.entity_id: work for work in works}
-            windows = {entity: (left, right) for entity, left, right in replacement_windows}
-            for row in result["devices"]:
-                if row["entity_id"] in entities:
-                    covered_series(row["forecast"])
-                    covered_series(row["baseline_forecast"])
-                forecast = (
-                    row["forecast"]
-                    if demand is not None
-                    and getattr(getattr(demand, "forecast", None), "model", None)
-                    == "consumer-composite-v1"
-                    else row["baseline_forecast"]
-                )
-                expected = covered_series(forecast)
-                entity = row["entity_id"]
-                if entity in work_by_entity:
-                    remaining = replace_cycle(
-                        expected, work_by_entity[entity], horizon_start, horizon_end
-                    )
-                elif entity in entities:
-                    remaining = scale_window(
-                        expected, *windows.get(entity, (horizon_start, horizon_end)), 1
-                    )
-                else:
-                    remaining = expected
-                components.append(
-                    LoadComponent(
-                        entity, forecast.get("version") or digest(forecast), expected, remaining
-                    )
-                )
-                if entity not in entities:
-                    baseline_parts.append(forecast)
-            component_boundaries = sorted(
-                {part.start for component in components for part in component.steps}
+            intervals, parents = _refine_appliance_intervals(
+                problem.intervals, components, uniform_boundaries, task_windows, origins_by_entity
             )
-            intervals, parents = [], []
-            for parent_index, step in enumerate(problem.intervals):
-                end = step.start + timedelta(hours=step.duration_h)
-                boundaries = {step.start, end}
-                boundaries.update(
-                    component_boundaries[
-                        bisect_right(component_boundaries, step.start) : bisect_left(
-                            component_boundaries, end
-                        )
-                    ]
-                )
-                boundaries.update(
-                    uniform_boundaries[
-                        bisect_right(uniform_boundaries, step.start) : bisect_left(
-                            uniform_boundaries, end
-                        )
-                    ]
-                )
-                for work, first, last in task_windows:
-                    if end <= first or step.start >= last:
-                        continue
-                    if work.profile.phase_durations_seconds is not None:
-                        boundaries.update(
-                            _variable_phase_boundaries(
-                                work, origins_by_entity[work.entity_id], step.start, end
-                            )
-                        )
-                from itertools import pairwise
-
-                for left, right in pairwise(sorted(boundaries)):
-                    # Preserve forecast means. Refine only task windows to retain actual phase peaks.
-                    part = (
-                        step
-                        if left == step.start and right == end
-                        else slice_interval(step, left, right)
-                    )
-                    intervals.append(part)
-                    parents.append(parent_index)
-                    if len(intervals) > MAX_REFINED_PLAN_INTERVALS:
-                        raise ValueError(
-                            "Appliance phase refinement exceeds bounded planning complexity"
-                        )
-            windows = tuple(
-                (part.start, part.start + timedelta(hours=part.duration_h)) for part in intervals
-            )
-            contributions = [integrals(component.steps, windows) for component in components]
-            from open_energy_planner.appliances.cycles.model import ENERGY_TOLERANCE_KWH
-
-            for index, part in enumerate(intervals):
-                residual = fsum(series[index] for series in contributions)
-                if residual < -ENERGY_TOLERANCE_KWH:
-                    raise ValueError("Appliance forecast exceeds household boundary")
-                intervals[index] = replace(part, load_kwh=max(0, residual))
-            refined = replace(
-                problem,
-                intervals=tuple(intervals),
-                appliances=tuple(works),
-                export_bonuses=tuple(
-                    replace(
-                        rule,
-                        rates=tuple(rule.rates[index] for index in parents),
-                        caps_kwh=tuple(rule.caps_kwh[index] for index in parents),
-                        periods=tuple(rule.periods[index] for index in parents),
-                        prevent_battery_export=tuple(
-                            rule.prevent_battery_export[index] for index in parents
-                        )
-                        if rule.prevent_battery_export
-                        else (),
-                    )
-                    for rule in problem.export_bonuses
-                ),
-            )
-            validate_components(refined, components)
+            refined = _refined_problem(problem, intervals, parents, works, components)
         except (ValueError, KeyError):
             self.issue = "Appliance forecast boundary unavailable. Retaining household forecast"
             return replace(snapshot, appliance_revision=self.planning_revision)
@@ -1423,6 +1332,101 @@ class ApplianceService:
             appliance_evidence=tuple(deepcopy(baseline_parts)),
             load_components=tuple(components),
         )
+
+    def _covered_component_series(self, forecast, windows, now):
+        """Require fresh complete evidence, then clip it to the planning horizon."""
+        from open_energy_planner.demand.calculation.composition import LoadStep, integrals
+
+        issued_at = instant(forecast["issued_at"])
+        checked_at = getattr(self.consumers, "checked_at", None) or issued_at
+        if (
+            not issued_at
+            <= checked_at
+            <= now
+            < checked_at + timedelta(minutes=COMPONENT_FORECAST_MAX_AGE_MINUTES)
+        ):
+            raise ValueError("Appliance forecast expired")
+        energy = tuple(
+            LoadStep(
+                start=instant(row["start"]),
+                duration_h=row["duration_h"],
+                kwh=row["kwh"],
+            )
+            for row in forecast["steps"]
+        )
+        integrals(energy, windows)
+        start, end = windows[0][0], windows[-1][1]
+        clipped = []
+        for step in energy:
+            left = max(start, step.start)
+            right = min(end, step.start + timedelta(hours=step.duration_h))
+            if left < right:
+                duration = (right - left) / timedelta(hours=1)
+                clipped.append(LoadStep(left, duration, step.kwh * duration / step.duration_h))
+        return tuple(clipped)
+
+    def _planning_components(
+        self, result, forecasts, entities, works, intervals, replacement_windows, demand, now
+    ):
+        """Compose retained expectation with only the admitted services removed."""
+        from open_energy_planner.demand.calculation.composition import (
+            LoadComponent,
+            replace_cycle,
+            scale_window,
+        )
+
+        horizon_start = intervals[0].start
+        horizon_end = intervals[-1].start + timedelta(hours=intervals[-1].duration_h)
+        windows = tuple(
+            (step.start, step.start + timedelta(hours=step.duration_h)) for step in intervals
+        )
+        composite = (
+            demand is not None
+            and getattr(getattr(demand, "forecast", None), "model", None) == "consumer-composite-v1"
+        )
+        residual = result["residual" if composite else "residual_baseline"]
+        baseline_parts = [residual]
+        base = self._covered_component_series(residual, windows, now)
+        components = [
+            LoadComponent(
+                None,
+                residual.get("version") or digest(residual),
+                base,
+                base,
+                tuple(
+                    sorted({row["entity_id"] for row in self.consumers.selected} - set(forecasts))
+                ),
+            )
+        ]
+        work_by_entity = {work.entity_id: work for work in works}
+        replacement_by_entity = {
+            entity: (left, right) for entity, left, right in replacement_windows
+        }
+        for row in result["devices"]:
+            entity = row["entity_id"]
+            if entity in entities:
+                # Keep both measurement boundaries valid even when this meter is replaced.
+                self._covered_component_series(row["forecast"], windows, now)
+                self._covered_component_series(row["baseline_forecast"], windows, now)
+            forecast = row["forecast" if composite else "baseline_forecast"]
+            expected = self._covered_component_series(forecast, windows, now)
+            if entity in work_by_entity:
+                remaining = replace_cycle(
+                    expected, work_by_entity[entity], horizon_start, horizon_end
+                )
+            elif entity in entities:
+                remaining = scale_window(
+                    expected, *replacement_by_entity.get(entity, (horizon_start, horizon_end)), 1
+                )
+            else:
+                remaining = expected
+                baseline_parts.append(forecast)
+            components.append(
+                LoadComponent(
+                    entity, forecast.get("version") or digest(forecast), expected, remaining
+                )
+            )
+        return components, baseline_parts
 
     def accept_plan(self, document):
         """Retain a validated schedule. No start attempt is authorized just by calculating it."""
