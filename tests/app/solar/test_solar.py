@@ -404,6 +404,34 @@ def test_invalid_weather_metadata_only_allows_explicit_ha_source(tmp_path, forec
         assert runtime.forecast.energies[0].ac_kwh == pytest.approx(0.2)
 
 
+@pytest.mark.parametrize("authoritative", [False, True])
+def test_invalid_original_run_batch_leaves_admitted_weather_and_job_unchanged(
+    tmp_path, authoritative
+):
+    """Duplicate initialization keys cannot replace the original cohort or invalidate a pending issue."""
+    from tests.app.solar.support import frozen_runs
+
+    store = make_store(tmp_path, SolarStore)
+    store.save(plant())
+    runtime = SolarRuntime(store)
+    runtime.set_weather(SITE, weather())
+    conditions = tuple(
+        replace(row, received_at=START) for row in weather(START - timedelta(days=2), days=7)
+    )
+    run = frozen_runs(conditions, SITE, START)[0]
+    assert runtime.set_forecast_runs(SITE, (run,))
+    first = runtime.job(START)
+    assert first is not None
+    epoch = runtime.run_evidence_revision
+
+    with pytest.raises(ValueError, match="Invalid original solar forecast run cohort"):
+        runtime.set_forecast_runs(SITE, (run, run), authoritative=authoritative)
+    assert runtime.forecast_runs == first[7]
+    assert runtime.run_evidence_revision == epoch
+    assert runtime.training.site_revision(version(document(SITE))) == epoch
+    assert runtime.job(START) == first
+
+
 def test_failed_history_source_does_not_block_other_inverters(tmp_path):
     """Record a Recorder failure for source one and advance to source two without inventing zero historical yield."""
     store = make_store(tmp_path, SolarStore)
