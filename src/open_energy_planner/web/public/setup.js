@@ -395,14 +395,8 @@ function addSolar(old = {}) {
     learningStart.addEventListener("input", () => { learningStart.max = localDate(); });
     field(node, "Curtailment feedback sensor", "curtailment_entity_id", old.curtailment_entity_id || "", {list: "curtailment"});
 }
-/** Build a battery editor with HA-owned measurements/capacity and app-owned limits. Hybrid labels retain stable converter option values. */
-function addBattery(old = {}) {
-    old = { ...old, device_id: old.device_id || config.devices.find((d) => d.kind === "battery" && d.energy_entity === old.energy_entity).id };
-    const own =
-        (config.installation?.inverters || []).find(
-            (i) => i.inverter_id === old.inverter_id,
-        ) || {};
-    const node = row("battery-rows", batteryRows, "Battery", old);
+/** Show battery readings and capacity from Home Assistant as read-only. */
+function addBatteryReadings(node, old) {
     const reserveLabels = {
         measurement_unavailable: "Waiting for usable measurements",
         reserve_satisfied: "Reserve satisfied",
@@ -444,6 +438,65 @@ function addBattery(old = {}) {
         min: "0.001",
         required: true,
     }).disabled = true;
+}
+
+/** Describe accepted calibration progress independently of the editable timing controls. */
+function calibrationMessage(progress) {
+    if (progress.status === "unavailable") {
+        return "Calibration: Progress unavailable. Check the active database before continuing.";
+    }
+    const hold = progress.hold_until ? `Holding until ${when(progress.hold_until)}.` : "";
+    if (progress.status === "overdue") {
+        return [`Calibration: Overdue since ${when(progress.due_at)}.`, hold, "Charging or valid measurements are still required."].filter(Boolean).join(" ");
+    }
+    if (hold) return `Calibration: ${hold}`;
+    const completion = progress.completed_at ? `Last completed ${when(progress.completed_at)}.` : "No completed calibration recorded yet.";
+    return `Calibration: Next deadline ${when(progress.due_at)}. ${completion}`;
+}
+
+/** Bind optional calibration timing and show any accepted progress. */
+function addBatteryCalibration(node, old) {
+    const toggle = field(node, "Periodic battery calibration", "calibration_enabled", old.calibration_enabled ?? false, {type: "checkbox"});
+    const calibrationDefaults = {
+        calibration_interval_days: old.calibration_interval_days ?? DEFAULT_CALIBRATION_INTERVAL_DAYS,
+        calibration_hold_hours: old.calibration_hold_hours ?? DEFAULT_CALIBRATION_HOLD_HOURS,
+    };
+    const calibrationFields = document.createElement("fieldset");
+    calibrationFields.className = "calibration-fields";
+    calibrationFields.setAttribute("aria-label", "Calibration timing");
+    field(calibrationFields, "Calibration interval (days)", "calibration_interval_days", calibrationDefaults.calibration_interval_days, {type: "number", min: "1", max: "180", required: true});
+    calibrationFields.querySelector("input").step = "1";
+    field(calibrationFields, "Calibration hold (hours)", "calibration_hold_hours", calibrationDefaults.calibration_hold_hours, {type: "number", min: "0.25", max: "24", required: true});
+    node.append(calibrationFields);
+    toggle.closest("label").classList.add("calibration-toggle");
+    const showCalibration = () => {
+        if (!toggle.checked) {
+            for (const input of calibrationFields.querySelectorAll("input")) {
+                if (!input.validity.valid) input.value = calibrationDefaults[input.dataset.key];
+            }
+        }
+        calibrationFields.hidden = calibrationFields.disabled = !toggle.checked;
+    };
+    toggle.addEventListener("change", showCalibration);
+    showCalibration();
+    const progress = config.devices?.find(device => device.id === old.device_id)?.calibration;
+    if (!old.calibration_enabled || !progress) return;
+    const status = document.createElement("p");
+    status.className = "installation-note calibration-status";
+    status.setAttribute("role", "status");
+    status.textContent = calibrationMessage(progress);
+    node.append(status);
+}
+
+/** Build a battery editor with HA-owned measurements/capacity and app-owned limits. Hybrid labels retain stable converter option values. */
+function addBattery(old = {}) {
+    old = { ...old, device_id: old.device_id || config.devices.find((d) => d.kind === "battery" && d.energy_entity === old.energy_entity).id };
+    const own =
+        (config.installation?.inverters || []).find(
+            (i) => i.inverter_id === old.inverter_id,
+        ) || {};
+    const node = row("battery-rows", batteryRows, "Battery", old);
+    addBatteryReadings(node, old);
     field(
         node,
         "Maximum charge power (kW)",
@@ -500,39 +553,7 @@ function addBattery(old = {}) {
     );
     field(node, "Restore minimum reserve immediately", "recover_reserve", old.recover_reserve ?? false,
           { type: "checkbox" });
-    field(node, "Periodic battery calibration", "calibration_enabled", old.calibration_enabled ?? false, {type: "checkbox"});
-    const calibrationDefaults = {
-        calibration_interval_days: old.calibration_interval_days ?? DEFAULT_CALIBRATION_INTERVAL_DAYS,
-        calibration_hold_hours: old.calibration_hold_hours ?? DEFAULT_CALIBRATION_HOLD_HOURS,
-    };
-    const calibrationFields = document.createElement("fieldset");
-    calibrationFields.className = "calibration-fields";
-    calibrationFields.setAttribute("aria-label", "Calibration timing");
-    field(calibrationFields, "Calibration interval (days)", "calibration_interval_days", calibrationDefaults.calibration_interval_days, {type: "number", min: "1", max: "180", required: true});
-    calibrationFields.querySelector("input").step = "1";
-    field(calibrationFields, "Calibration hold (hours)", "calibration_hold_hours", calibrationDefaults.calibration_hold_hours, {type: "number", min: "0.25", max: "24", required: true});
-    node.append(calibrationFields);
-    const calibrationToggle = node.querySelector('[data-key="calibration_enabled"]');
-    calibrationToggle.closest("label").classList.add("calibration-toggle");
-    const showCalibration = () => {
-        if (!calibrationToggle.checked) for (const input of calibrationFields.querySelectorAll("input")) {
-            if (!input.validity.valid) input.value = calibrationDefaults[input.dataset.key];
-        }
-        calibrationFields.hidden = calibrationFields.disabled = !calibrationToggle.checked;
-    };
-    calibrationToggle.addEventListener("change", showCalibration);
-    showCalibration();
-    const progress = config.devices?.find(device => device.id === old.device_id)?.calibration;
-    if (old.calibration_enabled && progress) {
-        const status = document.createElement("p");
-        status.className = "installation-note calibration-status";
-        status.setAttribute("role", "status");
-        status.textContent = progress.status === "unavailable" ? "Calibration: Progress unavailable. Check the active database before continuing."
-            : progress.status === "overdue" ? `Calibration: Overdue since ${when(progress.due_at)}. ${progress.hold_until ? `Holding until ${when(progress.hold_until)}. ` : ""}Charging or valid measurements are still required.`
-            : progress.hold_until ? `Calibration: Holding until ${when(progress.hold_until)}.`
-            : `Calibration: Next deadline ${when(progress.due_at)}. ${progress.completed_at ? `Last completed ${when(progress.completed_at)}.` : "No completed calibration recorded yet."}`;
-        node.append(status);
-    }
+    addBatteryCalibration(node, old);
     field(
         node,
         "Cost per kWh (optional)",
