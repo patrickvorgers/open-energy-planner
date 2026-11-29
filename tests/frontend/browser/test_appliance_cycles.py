@@ -195,6 +195,7 @@ def test_poll_updates_active_and_completed_cycles_without_replacing_profile(revi
         "status": "observed",
         "started_at": "2026-07-20T10:00:00Z",
         "energy_kwh": 0.5,
+        "program": "additional",
     }
     devices[0]["recent_cycles"][-1]["energy_kwh"] = 1.23
     with page.expect_response("**/v1/appliances"):
@@ -205,6 +206,7 @@ def test_poll_updates_active_and_completed_cycles_without_replacing_profile(revi
     expect(active).to_contain_text("Cycle in progress")
     expect(active).not_to_contain_text("cannot confirm whether this cycle")
     expect(active).to_contain_text("Started:")
+    expect(active).to_contain_text("Additional profile in use.")
     expect(first).to_contain_text("1.23 kWh")
     expect(page.locator("#detected-cycles > li")).to_have_count(8)
     assert active.bounding_box()["y"] < first.bounding_box()["y"]
@@ -225,6 +227,7 @@ def test_poll_updates_active_and_completed_cycles_without_replacing_profile(revi
     devices[0]["observed_run"]["status"] = "complete"
     page.clock.fast_forward(300000)
     expect(active).to_have_count(0)
+    expect(first).to_contain_text("1.23 kWh")
 
 
 @pytest.mark.parametrize(
