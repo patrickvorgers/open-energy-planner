@@ -581,7 +581,9 @@ def test_capture_waits_for_every_available_candidate_then_freezes_the_same_build
     assert list(store.documents.iter_prefix("source-day-")) == captured
 
 
-@pytest.mark.parametrize("failure", ["shape", "json", "io"])
+@pytest.mark.parametrize(
+    "failure", ["shape", "json", "io", "coverage", "provider-revision", "late"]
+)
 @pytest.mark.parametrize(
     ("requested", "expected"), [("automatic", "pvwatts-v2"), ("ha", "ha-production-v1")]
 )
@@ -601,6 +603,23 @@ def test_unusable_optional_accuracy_evidence_keeps_the_physical_forecast(
     )
     path = "source-day-" + family(plant(), plant().sources[0], SITE) + "-2026-06-19.json"
     bad = {"broken": True}
+    if failure in {"coverage", "provider-revision", "late"}:
+        day = date(2026, 6, 19)
+        hours, _end = comparison_hours(day, SITE.timezone)
+        bad = {
+            "source_id": "pv0",
+            "day": day.isoformat(),
+            "timezone": SITE.timezone,
+            "hours": [instant.isoformat() for instant in hours],
+            "models": {"pvwatts": [0.4] * len(hours)},
+            "captured_at": hours[0].isoformat(),
+        }
+        if failure == "coverage":
+            bad["models"]["pvwatts"].pop()
+        elif failure == "provider-revision":
+            bad["ha_configuration_versions"] = [42]
+        else:
+            bad["captured_at"] = (hours[0] + timedelta(minutes=1)).isoformat()
     store.documents.write(path, bad)
     read = store.documents.read
 
