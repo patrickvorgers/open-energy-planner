@@ -265,6 +265,47 @@ def test_published_basis_uses_contiguous_coverage_and_preserves_forecast_drafts(
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
 
 
+def test_matched_forecast_predictions_keep_expanded_metrics_across_refresh(price_page):
+    """Preserve open horizon details and distinguish measured zero error from missing evidence."""
+    page = price_page
+    page.evaluate(
+        """() => {
+            window.comparison = {
+                primary_source: 'epex_predictor', alternative_source: 'jeroen_nl',
+                primary_mae: 0, alternative_mae: null, matched_hours: 48,
+                settled_days: 2, assessed_on: '2026-10-27'
+            };
+            window.renderComparison = comparisons => window.sources.update({
+                forecast_selection: [{lead_start_hours: 0, lead_end_hours: 24, comparisons}]
+            });
+            window.renderComparison([window.comparison]);
+        }"""
+    )
+    detail = page.locator("#price-source-list details")
+    detail.get_by_text("Forecast quality: Matched original predictions", exact=True).click()
+    expect(detail.locator("dt")).to_have_text(
+        ["EpexPredictor", "Jeroen.nl", "Matched hours", "Settled days", "Assessed"]
+    )
+    expect(detail.locator("dd")).to_have_text(
+        ["0.00 ct/kWh MAE", "Not yet measured", "48", "2", "2026-10-27 UTC"]
+    )
+
+    page.evaluate(
+        """window.renderComparison([
+            {...window.comparison, alternative_mae: 0.032, matched_hours: 72},
+            {primary_source: 'epex_predictor', alternative_source: 'energy_price_forecast_eu'}
+        ])"""
+    )
+    expect(detail).to_have_attribute("open", "")
+    expect(detail.locator("dl")).to_have_count(2)
+    expect(detail.locator("dl").first.locator("dd")).to_have_text(
+        ["0.00 ct/kWh MAE", "3.20 ct/kWh MAE", "72", "2", "2026-10-27 UTC"]
+    )
+    expect(detail.locator("dl").last.locator("dd")).to_have_text(
+        ["Not yet measured", "Not yet measured", "0", "0", "Not yet assessed"]
+    )
+
+
 def test_forecast_availability_keeps_provenance_honest_and_details_with_source(price_page):
     """Unknown issue times stay unknown and open details follow source identity across polling."""
     page = price_page

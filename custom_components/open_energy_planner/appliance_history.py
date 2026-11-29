@@ -143,91 +143,98 @@ async def process(coordinator):
         )
         attempts[key] = now + timedelta(seconds=RETRY_SECONDS)
         try:
-            # Recent hourly evidence is useful before years of older batches finish.
-            hourly_end = now.replace(minute=0, second=0, microsecond=0)
-            for period, start, end in (
-                ("hour", hourly_end - timedelta(days=HISTORY_DAYS), hourly_end),
-                (
-                    "5minute",
-                    now.replace(
-                        minute=now.minute // SAMPLE_MINUTES * SAMPLE_MINUTES,
-                        second=0,
-                        microsecond=0,
-                    )
-                    - timedelta(days=HISTORY_DAYS),
-                    now.replace(
-                        minute=now.minute // SAMPLE_MINUTES * SAMPLE_MINUTES,
-                        second=0,
-                        microsecond=0,
-                    ),
-                ),
-            ):
-                recent_key = (*key, period)
-                if recent_key in attempts and now < attempts[recent_key]:
-                    continue
-                try:
-                    rows = await capture_range(coordinator.hass, entity, power, start, end, period)
-                    await coordinator.client.request(
-                        "POST",
-                        "/v1/appliances/history",
-                        {
-                            "entity_id": entity,
-                            "power_entity": power,
-                            "rows": rows,
-                            "synthetic": synthetic,
-                            "resolution": period,
-                        },
-                    )
-                    attempts[recent_key] = now + timedelta(seconds=REFRESH_SECONDS)
-                except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
-                    raise
-                except (ClientError, OSError, ValueError, RuntimeError):
-                    _LOGGER.debug(
-                        "Recent %s appliance history unavailable for %s. Retaining accepted evidence and continuing historical scan",
-                        period,
-                        entity,
-                    )
-            raw_key = (*key, "raw_states")
-            if raw_key not in attempts or now >= attempts[raw_key]:
-                from .appliance_raw_history import capture as capture_raw
-
-                attempts[raw_key] = now + timedelta(seconds=REFRESH_SECONDS)
-                try:
-                    raw = await capture_raw(coordinator, entity, power, synthetic)
-                    if raw is not None and not coordinator.closed:
-                        await coordinator.client.request("POST", "/v1/appliances/raw_history", raw)
-                except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
-                    raise
-                except (ClientError, OSError, ValueError, RuntimeError):
-                    _LOGGER.debug(
-                        "Raw appliance state history unavailable for %s. Retaining statistics and continuing historical scan",
-                        entity,
-                    )
+            await _refresh_recent_statistics(coordinator, attempts, key, synthetic, now)
+            await _refresh_raw_states(coordinator, attempts, key, synthetic, now)
             pending = await historical(coordinator, device, entity, power, synthetic, now)
             attempts[key] = now + timedelta(seconds=RETRY_SECONDS if pending else REFRESH_SECONDS)
         except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
             raise
         except (ClientError, OSError, ValueError, RuntimeError):
-            _LOGGER.warning(
-                "Appliance history import failed for %s. Retained profiles remain available. Check its Energy sensor pair. Retrying in one minute",
+            await _report_scan_failure(coordinator, entity, power)
+
+
+async def _refresh_recent_statistics(coordinator, attempts, key, synthetic, now):
+    """Refresh available recent hourly and fine Recorder statistics independently."""
+    entity, power = key
+    # Recent hourly evidence is useful before years of older batches finish.
+    hourly_end = now.replace(minute=0, second=0, microsecond=0)
+    fine_end = now.replace(
+        minute=now.minute // SAMPLE_MINUTES * SAMPLE_MINUTES, second=0, microsecond=0
+    )
+    for period, start, end in (
+        ("hour", hourly_end - timedelta(days=HISTORY_DAYS), hourly_end),
+        ("5minute", fine_end - timedelta(days=HISTORY_DAYS), fine_end),
+    ):
+        recent_key = (*key, period)
+        if recent_key in attempts and now < attempts[recent_key]:
+            continue
+        try:
+            rows = await capture_range(coordinator.hass, entity, power, start, end, period)
+            await coordinator.client.request(
+                "POST",
+                "/v1/appliances/history",
+                {
+                    "entity_id": entity,
+                    "power_entity": power,
+                    "rows": rows,
+                    "synthetic": synthetic,
+                    "resolution": period,
+                },
+            )
+            attempts[recent_key] = now + timedelta(seconds=REFRESH_SECONDS)
+        except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
+            raise
+        except (ClientError, OSError, ValueError, RuntimeError):
+            _LOGGER.debug(
+                "Recent %s appliance history unavailable for %s. Retaining accepted evidence and continuing historical scan",
+                period,
                 entity,
             )
-            try:
-                await coordinator.client.request(
-                    "POST",
-                    "/v1/appliances/history_scan",
-                    {
-                        "entity_id": entity,
-                        "power_entity": power,
-                        "phase": "failed",
-                        "start": None,
-                        "end": None,
-                    },
-                )
-            except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
-                raise
-            except (ClientError, OSError, ValueError, RuntimeError):
-                _LOGGER.debug("Unable to report appliance history failure for %s", entity)
+
+
+async def _refresh_raw_states(coordinator, attempts, key, synthetic, now):
+    """Attempt one due raw-state refresh without blocking paired history on transient errors."""
+    entity, power = key
+    raw_key = (*key, "raw_states")
+    if raw_key not in attempts or now >= attempts[raw_key]:
+        from .appliance_raw_history import capture as capture_raw
+
+        attempts[raw_key] = now + timedelta(seconds=REFRESH_SECONDS)
+        try:
+            raw = await capture_raw(coordinator, entity, power, synthetic)
+            if raw is not None and not coordinator.closed:
+                await coordinator.client.request("POST", "/v1/appliances/raw_history", raw)
+        except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
+            raise
+        except (ClientError, OSError, ValueError, RuntimeError):
+            _LOGGER.debug(
+                "Raw appliance state history unavailable for %s. Retaining statistics and continuing historical scan",
+                entity,
+            )
+
+
+async def _report_scan_failure(coordinator, entity, power):
+    """Best-effort report of a failed scan while keeping authentication failures visible."""
+    _LOGGER.warning(
+        "Appliance history import failed for %s. Retained profiles remain available. Check its Energy sensor pair. Retrying in one minute",
+        entity,
+    )
+    try:
+        await coordinator.client.request(
+            "POST",
+            "/v1/appliances/history_scan",
+            {
+                "entity_id": entity,
+                "power_entity": power,
+                "phase": "failed",
+                "start": None,
+                "end": None,
+            },
+        )
+    except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
+        raise
+    except (ClientError, OSError, ValueError, RuntimeError):
+        _LOGGER.debug("Unable to report appliance history failure for %s", entity)
 
 
 async def historical(coordinator, device, entity, power, synthetic, now):
@@ -255,24 +262,8 @@ async def historical(coordinator, device, entity, power, synthetic, now):
     first = progress.get("start")
     if not first:
         await status("discovering")
-        available = await capture_range(
-            hass,
-            entity,
-            power,
-            HISTORY_EPOCH,
-            target,
-            "day",
-            timeout_seconds=HISTORY_DISCOVERY_TIMEOUT_SECONDS,
-        )
-        paired = [row for row in available if row["power_w"] is not None and row["kwh"] is not None]
-        if not paired:
-            await status("unavailable")
-            return False
-        earliest = datetime.fromisoformat(paired[0]["at"])
-        first = datetime.fromtimestamp(
-            int(earliest.timestamp()) // HOUR_SECONDS * HOUR_SECONDS, UTC
-        ).isoformat()
-        if datetime.fromisoformat(first) >= target:
+        first = await _first_paired_hour(hass, entity, power, target)
+        if first is None:
             await status("unavailable")
             return False
     pending_work = False
@@ -315,3 +306,26 @@ async def historical(coordinator, device, entity, power, synthetic, now):
             await status("failed", resolution=resolution)
             pending_work = True
     return pending_work
+
+
+async def _first_paired_hour(hass, entity, power, target):
+    """Find the first paired Recorder coverage hour strictly before the scan target."""
+    available = await capture_range(
+        hass,
+        entity,
+        power,
+        HISTORY_EPOCH,
+        target,
+        "day",
+        timeout_seconds=HISTORY_DISCOVERY_TIMEOUT_SECONDS,
+    )
+    paired = [row for row in available if row["power_w"] is not None and row["kwh"] is not None]
+    if not paired:
+        return None
+    earliest = datetime.fromisoformat(paired[0]["at"])
+    first = datetime.fromtimestamp(
+        int(earliest.timestamp()) // HOUR_SECONDS * HOUR_SECONDS, UTC
+    ).isoformat()
+    if datetime.fromisoformat(first) >= target:
+        return None
+    return first

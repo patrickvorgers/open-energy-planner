@@ -423,120 +423,9 @@ class PriceService:
             before = self.version
             previous_timeline = self.timeline(now)
             previous_coverage = self.last_coverage or self._coverage(previous_timeline)
-            local = now.astimezone(ZoneInfo(self.schedule.timezone))
-            today = local.date()
-            self.issues = {
-                key: value
-                for key, value in self.issues.items()
-                if not key.startswith("published:") or key.split(":", 1)[1] >= today.isoformat()
-            }
-            self.refresh_logs = {
-                key: status
-                for key, status in self.refresh_logs.items()
-                if not key.startswith("published:") or key.split(":", 1)[1] >= today.isoformat()
-            }
-            days = [today]
-            if local.time() >= self.schedule.publication:
-                days.append(today + timedelta(days=1))
-            for day in days if self.published is not None else ():
-                issue_key = f"published:{day.isoformat()}"
-                correction = (
-                    day > today
-                    and local.time() >= self.schedule.correction
-                    and day not in self.corrections
-                )
-                if self.complete(day) and not correction:
-                    self.issues.pop(issue_key, None)
-                    continue
-                previous = self.attempts.get(day)
-                # A scheduled correction is allowed even if a missing-day retry was recent.
-                if (
-                    previous is not None
-                    and now - previous < self.schedule.retry
-                    and not (
-                        correction
-                        and previous.astimezone(ZoneInfo(self.schedule.timezone)).time()
-                        < self.schedule.correction
-                    )
-                ):
-                    continue
-                self.attempts[day] = now
-                status = self.refresh_logs.setdefault(
-                    issue_key,
-                    BackgroundLog(_LOGGER, f"Published market prices for {day.isoformat()}"),
-                )
-                try:
-                    candidate = await self.fetch_activity(self.published, now, day)
-                    if correction and self.complete(day):
-                        self.corrections.add(day)
-                    self.issues.pop(issue_key, None)
-                    status.success(
-                        "The complete delivery day is available. Scheduled correction checks remain enabled."
-                    )
-                except (PricesUnavailable, OSError) as error:
-                    self.issues[issue_key] = str(error)
-                    status.exception(
-                        "Previously accepted prices keep their original expiry. Planning requires usable price coverage.",
-                        retry_seconds=self.schedule.retry.total_seconds(),
-                        expected=True,
-                        reason=price_failure_reason(error),
-                        waiting=str(error)
-                        in {
-                            "published_prices_not_final",
-                            "home_assistant_prices_pending",
-                            "published_day_incomplete",
-                        },
-                    )
-            paired = []
-            for key, source in (
-                ("forecast", self.forecast),
-                ("alternative_forecast", self.alternative),
-                *((source.SOURCE_ID, source) for source in self.extra_forecasts),
-            ):
-                if source is None:
-                    continue
-                previous = self.forecast_attempts.get(key)
-                interval = (
-                    timedelta(minutes=FORECAST_FAILURE_RETRY_MINUTES)
-                    if key in self.issues
-                    else timedelta(hours=FORECAST_REFRESH_INTERVAL_HOURS)
-                )
-                if previous is not None and now - previous < interval:
-                    continue
-                self.forecast_attempts[key] = now
-                status = self.refresh_logs.setdefault(
-                    key,
-                    BackgroundLog(_LOGGER, f"Price forecast {getattr(source, 'SOURCE_ID', key)}"),
-                )
-                try:
-                    candidate = await self.fetch_activity(source, now)
-                    paired.append(candidate)
-                    self.issues.pop(key, None)
-                    status.success(
-                        f"Received {len(candidate.points)} price intervals. Next refresh in {FORECAST_REFRESH_INTERVAL_HOURS * MINUTES_PER_HOUR:g} minutes."
-                    )
-                except (PricesUnavailable, OSError) as error:
-                    self.issues[key] = str(error)
-                    status.exception(
-                        "Previously accepted prices keep their original expiry. Other available sources remain usable.",
-                        retry_seconds=FORECAST_FAILURE_RETRY_MINUTES * SECONDS_PER_MINUTE,
-                        expected=True,
-                        reason=price_failure_reason(error),
-                    )
-                finally:
-                    if self.events:
-                        minutes = (
-                            FORECAST_FAILURE_RETRY_MINUTES
-                            if key in self.issues
-                            else FORECAST_REFRESH_INTERVAL_HOURS * MINUTES_PER_HOUR
-                        )
-                        self.events.scheduled(
-                            self.activity_owner(source),
-                            "prices",
-                            "Fetch price forecast",
-                            now + timedelta(minutes=minutes),
-                        )
-            await self.assess(now, tuple(paired))
+            await self._refresh_published_prices(now)
+            paired = await self._refresh_forecasts(now)
+            await self.assess(now, paired)
             current_timeline = self.timeline(now)
             current_coverage = self._coverage(current_timeline)
             if self.last_coverage is None or previous_coverage != current_coverage:
@@ -560,6 +449,130 @@ class PriceService:
                     self.activity_coverage(now),
                 )
             return before != self.version or previous_coverage != current_coverage
+
+    async def _refresh_published_prices(self, now):
+        """Request expected delivery days and retire their obsolete diagnostics."""
+        local = now.astimezone(ZoneInfo(self.schedule.timezone))
+        today = local.date()
+        self.issues = {
+            key: value
+            for key, value in self.issues.items()
+            if not key.startswith("published:") or key.split(":", 1)[1] >= today.isoformat()
+        }
+        self.refresh_logs = {
+            key: status
+            for key, status in self.refresh_logs.items()
+            if not key.startswith("published:") or key.split(":", 1)[1] >= today.isoformat()
+        }
+        days = [today]
+        if local.time() >= self.schedule.publication:
+            days.append(today + timedelta(days=1))
+        for day in days if self.published is not None else ():
+            correction = (
+                day > today
+                and local.time() >= self.schedule.correction
+                and day not in self.corrections
+            )
+            await self._refresh_published_day(now, day, correction)
+
+    async def _refresh_published_day(self, now, day, correction):
+        """Keep published-day completeness, retry and correction rules together."""
+        issue_key = f"published:{day.isoformat()}"
+        if self.complete(day) and not correction:
+            self.issues.pop(issue_key, None)
+            return
+        previous = self.attempts.get(day)
+        # A scheduled correction is allowed even if a missing-day retry was recent.
+        if (
+            previous is not None
+            and now - previous < self.schedule.retry
+            and not (
+                correction
+                and previous.astimezone(ZoneInfo(self.schedule.timezone)).time()
+                < self.schedule.correction
+            )
+        ):
+            return
+        self.attempts[day] = now
+        status = self.refresh_logs.setdefault(
+            issue_key,
+            BackgroundLog(_LOGGER, f"Published market prices for {day.isoformat()}"),
+        )
+        try:
+            await self.fetch_activity(self.published, now, day)
+            if correction and self.complete(day):
+                self.corrections.add(day)
+            self.issues.pop(issue_key, None)
+            status.success(
+                "The complete delivery day is available. Scheduled correction checks remain enabled."
+            )
+        except (PricesUnavailable, OSError) as error:
+            self.issues[issue_key] = str(error)
+            status.exception(
+                "Previously accepted prices keep their original expiry. Planning requires usable price coverage.",
+                retry_seconds=self.schedule.retry.total_seconds(),
+                expected=True,
+                reason=price_failure_reason(error),
+                waiting=str(error)
+                in {
+                    "published_prices_not_final",
+                    "home_assistant_prices_pending",
+                    "published_day_incomplete",
+                },
+            )
+
+    async def _refresh_forecasts(self, now):
+        """Poll due forecast sources and collect accepted receipts for assessment."""
+        paired = []
+        for key, source in (
+            ("forecast", self.forecast),
+            ("alternative_forecast", self.alternative),
+            *((source.SOURCE_ID, source) for source in self.extra_forecasts),
+        ):
+            if source is None:
+                continue
+            previous = self.forecast_attempts.get(key)
+            interval = (
+                timedelta(minutes=FORECAST_FAILURE_RETRY_MINUTES)
+                if key in self.issues
+                else timedelta(hours=FORECAST_REFRESH_INTERVAL_HOURS)
+            )
+            if previous is not None and now - previous < interval:
+                continue
+            self.forecast_attempts[key] = now
+            status = self.refresh_logs.setdefault(
+                key,
+                BackgroundLog(_LOGGER, f"Price forecast {getattr(source, 'SOURCE_ID', key)}"),
+            )
+            try:
+                candidate = await self.fetch_activity(source, now)
+                paired.append(candidate)
+                self.issues.pop(key, None)
+                status.success(
+                    f"Received {len(candidate.points)} price intervals. Next refresh in {FORECAST_REFRESH_INTERVAL_HOURS * MINUTES_PER_HOUR:g} minutes."
+                )
+            except (PricesUnavailable, OSError) as error:
+                self.issues[key] = str(error)
+                status.exception(
+                    "Previously accepted prices keep their original expiry. Other available sources remain usable.",
+                    retry_seconds=FORECAST_FAILURE_RETRY_MINUTES * SECONDS_PER_MINUTE,
+                    expected=True,
+                    reason=price_failure_reason(error),
+                )
+            finally:
+                if self.events:
+                    minutes = (
+                        FORECAST_FAILURE_RETRY_MINUTES
+                        if key in self.issues
+                        else FORECAST_REFRESH_INTERVAL_HOURS * MINUTES_PER_HOUR
+                    )
+                    self.events.scheduled(
+                        self.activity_owner(source),
+                        "prices",
+                        "Fetch price forecast",
+                        now + timedelta(minutes=minutes),
+                    )
+        return tuple(paired)
 
     async def assess(self, now, paired=()):
         """Own the comparison writer through completion. Failed storage retains the previous preference."""
