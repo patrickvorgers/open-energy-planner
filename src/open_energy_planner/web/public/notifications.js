@@ -307,14 +307,17 @@ function invalidNotificationText(item) {
         [item.key, item.owner].some(value => value != null && (typeof value !== "string" || !value.trim()));
 }
 
+function invalidNotificationLifecycle({state, since, auto_clear_minutes: lifetime}) {
+    return (state != null && !["active", "recovering"].includes(state)) ||
+        (lifetime != null && (!Number.isSafeInteger(lifetime) || lifetime <= 0)) ||
+        (since != null && (typeof since !== "string" || !Number.isFinite(Date.parse(since))));
+}
+
 function invalidNotificationState(item) {
     return (item.level != null && !["info", "warning", "error"].includes(item.level)) ||
-        (item.state != null && !["active", "recovering"].includes(item.state)) ||
         (item.blocks != null && (!Array.isArray(item.blocks) || item.blocks.some(value => typeof value !== "string" || !value.trim()))) ||
-        (item.stale != null && typeof item.stale !== "boolean") ||
-        (item.auto_clear_minutes != null && (!Number.isSafeInteger(item.auto_clear_minutes) || item.auto_clear_minutes <= 0)) ||
-        (item.fallback != null && typeof item.fallback !== "boolean") ||
-        (item.since != null && (typeof item.since !== "string" || !Number.isFinite(Date.parse(item.since))));
+        [item.stale, item.fallback].some(value => value != null && typeof value !== "boolean") ||
+        invalidNotificationLifecycle(item);
 }
 
 function validateNotificationDocument(result) {
@@ -361,16 +364,43 @@ function beginNotificationRead(session, focus) {
     return requestGeneration;
 }
 
+function requestNotifications() {
+    const base = new URL(document.querySelector('meta[name="oep-api-base"]').content, location.href);
+    return fetch(new URL("v1/notifications", base), {
+        headers: token ? {Authorization: `Bearer ${token}`} : {}, cache: "no-store", redirect: "error",
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(NOTIFICATION_READ_TIMEOUT_MILLISECONDS)]),
+    });
+}
+
+function showFreshNotifications(result, focus) {
+    const unavailable = validateNotificationDocument(result);
+    lastDocument = mergeNotifications(result, unavailable, lastDocument);
+    const stale = lastDocument.notifications.some(notice => notice.stale);
+    const warning = stale
+        ? "Some notification sources are unavailable. Their last known notifications are retained."
+        : unavailable.length ? "Some notification sources are unavailable." : "";
+    render(lastDocument, warning);
+    if (focus && !banner.hidden) {
+        detailFocusRequested = true;
+        focusDetail();
+    }
+}
+
+function showRetainedNotifications() {
+    const notices = lastDocument?.notifications ?? [];
+    const retained = {...lastDocument, notifications: notices.map(notice => ({...notice, stale: true}))};
+    const warning = notices.length
+        ? "Notification status could not be refreshed. These are the last known notifications."
+        : "Notification status is unavailable. Check the app connection before relying on an earlier plan.";
+    render(retained, warning);
+}
+
 /** Preserve stale evidence on failed reads. Focus fresh notices only after an explicit user action. */
 export async function refreshNotifications(session, focus = false) {
     const requestGeneration = beginNotificationRead(session, focus);
     if (requestGeneration === undefined) return;
     try {
-        const base = new URL(document.querySelector('meta[name="oep-api-base"]').content, location.href);
-        const response = await fetch(new URL("v1/notifications", base), {
-            headers: token ? {Authorization: `Bearer ${token}`} : {}, cache: "no-store", redirect: "error",
-            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(NOTIFICATION_READ_TIMEOUT_MILLISECONDS)]),
-        });
+        const response = await requestNotifications();
         if (requestGeneration !== generation) return;
         if ([401, 403].includes(response.status)) {
             lastDocument = undefined;
@@ -381,21 +411,10 @@ export async function refreshNotifications(session, focus = false) {
         const result = await response.json();
         if (requestGeneration !== generation) return;
         connectEvents(document.querySelector('meta[name="oep-api-base"]').content, token);
-        const unavailable = validateNotificationDocument(result);
-        lastDocument = mergeNotifications(result, unavailable, lastDocument);
-        const stale = lastDocument.notifications.some(notice => notice.stale);
-        const warning = stale
-            ? "Some notification sources are unavailable. Their last known notifications are retained."
-            : unavailable.length ? "Some notification sources are unavailable." : "";
-        render(lastDocument, warning);
-        if (focus && !banner.hidden) {
-            detailFocusRequested = true;
-            focusDetail();
-        }
+        showFreshNotifications(result, focus);
     } catch {
         if (requestGeneration !== generation) return;
-        const retained = lastDocument ? {...lastDocument, notifications: lastDocument.notifications.map(notice => ({...notice, stale: true}))} : {notifications: []};
-        render(retained, lastDocument?.notifications.length ? "Notification status could not be refreshed. These are the last known notifications." : "Notification status is unavailable. Check the app connection before relying on an earlier plan.");
+        showRetainedNotifications();
     } finally {
         if (focusedReadGeneration === requestGeneration) focusedReadGeneration = 0;
     }
