@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from open_energy_planner.forecast_quality.daily import day_window
-from open_energy_planner.forecast_quality.radiation import radiation_view
+from open_energy_planner.forecast_quality.radiation import RadiationArchive, radiation_view
 from open_energy_planner.weather.satellite import OpenMeteoSatelliteSource
 from tests.app.demand.test_demand_weather import Response
 
@@ -60,6 +60,46 @@ def test_satellite_uses_named_dataset_and_retains_zero_gaps_and_completion():
     assert request["params"]["models"] == "dwd_sis_europe_africa_v4"
     assert request["params"]["end_date"] == "2026-10-27"
     assert request["allow_redirects"] is False
+
+
+def test_archive_keeps_accepted_irradiance_when_the_provider_payload_is_invalid(tmp_path):
+    """A malformed refresh retains the accepted receipt until the ten-minute retry is due."""
+    from open_energy_planner.storage.adapters.documents import SqlDocuments
+    from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
+
+    repo = SqlPlanRepository(tmp_path)
+    archive = RadiationArchive(SqlDocuments(repo.engine, "solar"))
+    session = Session(payload([0, 300]))
+    archive.source = OpenMeteoSatelliteSource(session)
+    location = {"latitude": 52, "longitude": 5}
+    end = START + timedelta(days=1)
+    now = START + timedelta(hours=2)
+
+    async def scenario():
+        accepted, issue = await archive.read(location, START, end, now)
+        assert issue is None
+        assert [row["ghi"] for row in accepted["hours"]] == [0, 300]
+
+        session.body["hourly_units"]["shortwave_radiation"] = "J/cm²"
+        reused, issue = await archive.read(location, START, end, now + timedelta(minutes=9))
+        assert (reused, issue) == (accepted, None)
+        assert len(session.calls) == 1
+        stale, issue = await archive.read(location, START, end, now + timedelta(minutes=10))
+        assert stale == accepted and "Retained observations" in issue
+
+        session.body = payload([0, 250])
+        still_stale, issue = await archive.read(location, START, end, now + timedelta(minutes=19))
+        assert still_stale == accepted and "Retained observations" in issue
+        assert len(session.calls) == 2
+        recovered, issue = await archive.read(location, START, end, now + timedelta(minutes=20))
+        assert issue is None
+        assert [row["ghi"] for row in recovered["hours"]] == [0, 250]
+        assert len(session.calls) == 3
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        repo.close()
 
 
 @pytest.mark.parametrize("invalid", [True, "500", -1, 2001, float("nan"), float("inf"), 10**309])
