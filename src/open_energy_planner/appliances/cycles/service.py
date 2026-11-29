@@ -838,6 +838,21 @@ class ApplianceService:
         task = self.state["tasks"].get(entity)
         if not settings.get("shiftable") or (task and task["status"] in OPEN_STATUSES):
             raise ValueError("Enable shifting and resolve the open task before editing")
+        parsed, zone = self._parse_deadline_field(field, value, time_zone)
+        data = deepcopy(self.state)
+        changed = data["devices"][entity]
+        if settings.get("finish_before"):
+            previous = instant(settings["finish_before"]).astimezone(zone)
+            changed.setdefault("finish_date", previous.date().isoformat())
+            changed.setdefault("finish_time", previous.time().isoformat())
+        changed["finish_" + field] = parsed.isoformat()
+        changed["finish_time_zone"] = time_zone
+        changed["finish_before"] = self._resolve_deadline_fields(changed, zone, now)
+        self.commit(data)
+
+    @staticmethod
+    def _parse_deadline_field(field, value, time_zone):
+        """Decode local input without guessing an offset or accepting an unknown zone."""
         if (
             field not in ("date", "time")
             or not isinstance(value, str)
@@ -851,30 +866,26 @@ class ApplianceService:
         parsed = date.fromisoformat(value) if field == "date" else time.fromisoformat(value)
         if field == "time" and parsed.tzinfo is not None:
             raise ValueError("Use local time without an offset")
-        data = deepcopy(self.state)
-        changed = data["devices"][entity]
-        if settings.get("finish_before"):
-            previous = instant(settings["finish_before"]).astimezone(zone)
-            changed.setdefault("finish_date", previous.date().isoformat())
-            changed.setdefault("finish_time", previous.time().isoformat())
-        changed["finish_" + field] = parsed.isoformat()
-        changed["finish_time_zone"] = time_zone
-        changed["finish_before"] = None
-        if changed.get("finish_date") and changed.get("finish_time"):
-            local = datetime.combine(
-                date.fromisoformat(changed["finish_date"]),
-                time.fromisoformat(changed["finish_time"]),
-                zone,
-            )
-            # A repeated clock hour selects the first future occurrence. Nonexistent local times remain incomplete.
-            for fold in (0, 1):
-                candidate = local.replace(fold=fold).astimezone(UTC)
-                if candidate.astimezone(zone).replace(tzinfo=None) == local.replace(
-                    tzinfo=None
-                ) and now < candidate <= now + timedelta(days=MAX_TASK_WINDOW_DAYS):
-                    changed["finish_before"] = candidate.isoformat()
-                    break
-        self.commit(data)
+        return parsed, zone
+
+    @staticmethod
+    def _resolve_deadline_fields(settings, zone, now):
+        """Select the first in-range occurrence of a complete local date and time."""
+        if not settings.get("finish_date") or not settings.get("finish_time"):
+            return None
+        local = datetime.combine(
+            date.fromisoformat(settings["finish_date"]),
+            time.fromisoformat(settings["finish_time"]),
+            zone,
+        )
+        # Repeated hours may have two candidates. Spring gaps have no round-tripping candidate.
+        for fold in (0, 1):
+            candidate = local.replace(fold=fold).astimezone(UTC)
+            if candidate.astimezone(zone).replace(tzinfo=None) == local.replace(
+                tzinfo=None
+            ) and now < candidate <= now + timedelta(days=MAX_TASK_WINDOW_DAYS):
+                return candidate.isoformat()
+        return None
 
     def record_cycle(self, entity, cycle_id, started_at, completed_at, points, *, synthetic=False):
         """Learn one explicitly completed measured cycle once. Never treat an idle pause as completion."""
@@ -919,44 +930,16 @@ class ApplianceService:
         from .programs import CycleProgram
 
         self.member(entity)
-        if program is not None:
-            try:
-                program = CycleProgram(program)
-            except ValueError as error:
-                raise ValueError("Choose the default or additional program") from error
-        if not isinstance(request_id, str) or not 1 <= len(request_id) <= MAX_CORRELATION_LENGTH:
-            raise ValueError("A stable readiness request identity is required")
-        request_key = "appliance-request-" + digest([entity, request_id]) + ".json"
-        request = {
-            "entity_id": entity,
-            "request_id": request_id,
-            "ready_at": ready_at.isoformat(),
-            "deadline": deadline.isoformat(),
-            **({"program": program} if program else {}),
-        }
+        request_key, request = self._readiness_request(
+            entity, request_id, ready_at, deadline, program
+        )
+        program = request.get("program")
         if self.documents.exists(request_key):
             saved = self.documents.read(request_key)
             if saved["request"] != request:
                 raise ValueError("Readiness identity reused with different times or program")
             return self.documents.read("appliance-task-" + saved["task_id"] + ".json")
-        settings = self.state["devices"].get(entity, {})
-        if not settings.get("shiftable") or not settings.get("profile"):
-            raise ValueError(
-                "Enable shifting and wait for automatic learning or save a manual cycle profile first"
-            )
-        if (
-            ready_at > deadline
-            or deadline <= now
-            or deadline - now > timedelta(days=MAX_TASK_WINDOW_DAYS)
-        ):
-            raise ValueError("Finish-before deadline must be in the next seven days")
-        if self.observed(entity):
-            raise ValueError(
-                "Appliance activity is unresolved. Wait for quiet measurements before submitting readiness"
-            )
-        old = self.state["tasks"].get(entity)
-        if old and old["status"] in OPEN_STATUSES:
-            raise ValueError("This appliance already has an unresolved task")
+        settings = self._validate_new_readiness(entity, ready_at, deadline, now)
         additional = settings.get("additional_profile")
         if program == CycleProgram.ADDITIONAL and not additional:
             raise ValueError("No additional program has been learned for this appliance")
@@ -976,6 +959,50 @@ class ApplianceService:
         data["tasks"][entity] = task
         self.commit(data, extra=((request_key, {"request": request, "task_id": task["id"]}),))
         return task
+
+    @staticmethod
+    def _readiness_request(entity, request_id, ready_at, deadline, program):
+        """Normalize the caller's request before checking the durable idempotency identity."""
+        from .programs import CycleProgram
+
+        if program is not None:
+            try:
+                program = CycleProgram(program)
+            except ValueError as error:
+                raise ValueError("Choose the default or additional program") from error
+        if not isinstance(request_id, str) or not 1 <= len(request_id) <= MAX_CORRELATION_LENGTH:
+            raise ValueError("A stable readiness request identity is required")
+        request_key = "appliance-request-" + digest([entity, request_id]) + ".json"
+        request = {
+            "entity_id": entity,
+            "request_id": request_id,
+            "ready_at": ready_at.isoformat(),
+            "deadline": deadline.isoformat(),
+            **({"program": program} if program else {}),
+        }
+        return request_key, request
+
+    def _validate_new_readiness(self, entity, ready_at, deadline, now):
+        """Check a new request against current permissions, activity and unresolved work."""
+        settings = self.state["devices"].get(entity, {})
+        if not settings.get("shiftable") or not settings.get("profile"):
+            raise ValueError(
+                "Enable shifting and wait for automatic learning or save a manual cycle profile first"
+            )
+        if (
+            ready_at > deadline
+            or deadline <= now
+            or deadline - now > timedelta(days=MAX_TASK_WINDOW_DAYS)
+        ):
+            raise ValueError("Finish-before deadline must be in the next seven days")
+        if self.observed(entity):
+            raise ValueError(
+                "Appliance activity is unresolved. Wait for quiet measurements before submitting readiness"
+            )
+        old = self.state["tasks"].get(entity)
+        if old and old["status"] in OPEN_STATUSES:
+            raise ValueError("This appliance already has an unresolved task")
+        return settings
 
     def _collect_planning_work(self, intervals, now, excluded_entities):
         """Collect open tasks and observed cycles with feasible origins in planning order."""
