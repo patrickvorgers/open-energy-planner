@@ -98,7 +98,10 @@ def test_savings_overview_uses_ingress_without_asking_for_token(app_page):
 
 
 @pytest.mark.parametrize("app_site", ["pairing"], indirect=True)
-def test_app_confirms_discovered_home_assistant_once_without_copying_credentials(app_page):
+@pytest.mark.parametrize("failed_action", [None, "approve", "reset"])
+def test_app_confirms_discovered_home_assistant_once_without_copying_credentials(
+    app_page, failed_action
+):
     """Desktop/mobile users approve a code-matched candidate in the authenticated app. A paired peer then appears without entering a HA token."""
     page, url = app_page
     discover(page, url)
@@ -107,14 +110,29 @@ def test_app_confirms_discovered_home_assistant_once_without_copying_credentials
     expect(
         page.get_by_text("Browser test Home Assistant. Verification code:", exact=False)
     ).to_be_visible()
-    page.get_by_role("button", name="Pair this Home Assistant", exact=True).click()
+
+    def change_pairing(action, label):
+        button = page.get_by_role("button", name=label, exact=True)
+        if action == failed_action:
+            path = f"**/v1/pairing/{action}"
+            page.route(
+                path,
+                lambda route: route.fulfill(status=503, body="Pairing temporarily unavailable."),
+            )
+            button.click()
+            expect(page.locator("#status")).to_contain_text("Pairing temporarily unavailable.")
+            expect(button).to_be_enabled()
+            page.unroute(path)
+        button.click()
+
+    change_pairing("approve", "Pair this Home Assistant")
     expect(page.get_by_text("Connected to Browser test Home Assistant.", exact=True)).to_be_visible(
         timeout=10000
     )
     response = page.request.get(url + "/v1/pairing", headers={"Authorization": "Bearer " + TOKEN})
     assert response.json()["paired"] is True
     assert "token" not in response.json()
-    page.get_by_role("button", name="Forget Home Assistant connection", exact=True).click()
+    change_pairing("reset", "Forget Home Assistant connection")
     expect(page.get_by_role("button", name="Forget Home Assistant connection")).to_be_hidden(
         timeout=10000
     )
