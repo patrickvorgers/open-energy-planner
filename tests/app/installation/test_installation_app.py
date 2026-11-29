@@ -459,11 +459,30 @@ def test_live_bootstrap_builds_complete_plan_from_settings_forecasts_prices_and_
                 assert (config["revision"] != previous_revision) is bool(count)
                 assert len(config["bindings"]) == 1 + 2 * count
                 await observe(session, url, config)
+                expired_snapshot = None
+                retry_capture_sent = False
+                minimum_horizon_steps = 192
                 for _ in range(500):
                     async with session.get(url + "/v1/snapshot") as response:
                         state = await response.json()
                     if state["plan"]:
                         break
+                    planning = state["planning"]
+                    if (
+                        expired_snapshot is None
+                        and planning["reason"] == "input_expired_during_solve"
+                    ):
+                        # The first partial quarter can end while HiGHS is still solving.
+                        expired_snapshot = planning["requested_snapshot_id"]
+                    if expired_snapshot and planning["requested_snapshot_id"] == expired_snapshot:
+                        forecast = state["demand"]["forecast"]
+                        # Wait for the next complete demand horizon before requesting a new plan.
+                        if forecast and len(forecast["steps"]) >= minimum_horizon_steps:
+                            if not retry_capture_sent:
+                                await observe(session, url, config)
+                                retry_capture_sent = True
+                            async with session.post(url + "/v1/replan") as response:
+                                assert response.status == 200, await response.text()
                     await asyncio.sleep(0.05)
                 else:
                     raise AssertionError(state["planning"])
@@ -544,7 +563,7 @@ def test_live_bootstrap_builds_complete_plan_from_settings_forecasts_prices_and_
                                         result = result["plan"]
                                     assert result["reference_forecast_issue"] == expected_issue
                             assert archive.get_plan(retained["plan_id"]) == retained
-                assert len(plan["steps"]) >= 192
+                assert len(plan["steps"]) >= minimum_horizon_steps
                 assert len(plan["input_snapshot"]["problem"]["batteries"]) == count
                 values = plan["input_snapshot"]["problem"]["terminal_valuations"]
                 assert len(values) == count
