@@ -764,29 +764,31 @@ class PlanCoordinator:
                 return False
             return True
 
+    def _configure_catalogue_sources(self, entities):
+        """Reconfigure source identity evidence and reset backoff after recovery."""
+        try:
+            self.catalogue_discovery.configure(entities)
+        except (ValueError, TypeError):
+            if not self.catalogue_bindings_rejected:
+                self.catalogue_discovery.repair()
+                _LOGGER.warning(
+                    "Home Assistant source bindings cannot be used for metadata refresh. "
+                    "Previous metadata is retained without freshness confirmation. "
+                    "Check the configured source identities in settings"
+                )
+            self.catalogue_bindings_rejected = True
+        else:
+            if self.catalogue_bindings_rejected:
+                self.catalogue_failed_at = None
+                _LOGGER.info("Home Assistant source bindings accepted. Metadata refresh can resume")
+            self.catalogue_bindings_rejected = False
+
     async def _sync_service_catalogue(self, data, now):
         """Refresh Energy metadata while preserving rejection, retry and close behaviour."""
         if data.get("source") == "home_assistant":
-            try:
-                self.catalogue_discovery.configure(
-                    data.get("installation", {}).get("setup_source_entities", [])
-                )
-            except (ValueError, TypeError):
-                if not self.catalogue_bindings_rejected:
-                    self.catalogue_discovery.repair()
-                    _LOGGER.warning(
-                        "Home Assistant source bindings cannot be used for metadata refresh. "
-                        "Previous metadata is retained without freshness confirmation. "
-                        "Check the configured source identities in settings"
-                    )
-                self.catalogue_bindings_rejected = True
-            else:
-                if self.catalogue_bindings_rejected:
-                    self.catalogue_failed_at = None
-                    _LOGGER.info(
-                        "Home Assistant source bindings accepted. Metadata refresh can resume"
-                    )
-                self.catalogue_bindings_rejected = False
+            self._configure_catalogue_sources(
+                data.get("installation", {}).get("setup_source_entities", [])
+            )
         catalogue_request = data.get("installation", {}).get("setup_discovery_requested")
         forced_catalogue = self.catalogue_sent is None or (
             catalogue_request and catalogue_request != self.catalogue_request
