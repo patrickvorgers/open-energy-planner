@@ -131,6 +131,55 @@ def test_expired_bridge_names_integration_instead_of_claiming_sensor_failure():
     assert "not the age of an unchanged sensor value" in text.message
 
 
+def test_required_sensor_capture_expiry_precedes_later_sensor_issue():
+    """Explain the first source's shorter deadline while the overall report remains recent."""
+    from open_energy_planner.home_assistant.observation_wire import (
+        parse_configuration,
+        parse_report,
+    )
+
+    config = parse_configuration(
+        {
+            "bindings": [
+                {
+                    "key": "grid.power",
+                    "entity_id": "sensor.grid",
+                    "quantity": "power",
+                    "maximum_age_s": 30,
+                },
+                {"key": "battery.soc", "entity_id": "sensor.soc", "quantity": "soc"},
+            ]
+        }
+    )
+    now = NOW + timedelta(seconds=30)
+    previous_sample = (NOW - timedelta(hours=2)).isoformat()
+    report = parse_report(
+        {
+            "config_revision": config.revision,
+            "captured_at": NOW.isoformat(),
+            "readings": [
+                {
+                    "key": "grid.power",
+                    "entity_id": "sensor.grid",
+                    "unit": "W",
+                    "value": 192,
+                    "observed_at": previous_sample,
+                    "reported_at": previous_sample,
+                    "timestamp_kind": "ha_report",
+                }
+            ],
+            "issues": [{"key": "battery.soc", "entity_id": "sensor.soc", "reason": "unavailable"}],
+        },
+        config,
+        NOW,
+    )
+    notice = explain_measurement_problem("required_measurement_expired", config, report, now)
+
+    assert notice.title == "Required measurement is unavailable"
+    assert "sensor.grid: The integration capture has expired." in notice.message
+    assert "sensor.soc" not in notice.message
+
+
 def test_unknown_source_issue_never_echoes_private_diagnostic_payload():
     """Unrecognized integration reasons retain the configured identity but cannot leak raw provider text."""
     config, report = measurement_evidence(NOW)

@@ -9,6 +9,18 @@ from math import isfinite
 MAX_READING_AGE_SECONDS = 300
 
 
+def _validate_maximum_age(maximum_age_s):
+    """Require a positive finite age representable in seconds."""
+    try:
+        valid_age = (
+            type(maximum_age_s) in (int, float) and isfinite(maximum_age_s) and maximum_age_s > 0
+        )
+    except OverflowError:
+        valid_age = False
+    if not valid_age:
+        raise ValueError("Source maximum age must be finite and positive")
+
+
 class Quantity(StrEnum):
     """Identify supported normalized power, cumulative energy and state-of-charge measurements."""
 
@@ -44,16 +56,7 @@ class SourceBinding:
             raise ValueError("Source direction must be +1 or -1")
         if self.quantity != Quantity.POWER and self.multiplier != 1:
             raise ValueError("Only signed power sources may invert direction")
-        try:
-            valid_age = (
-                type(self.maximum_age_s) in (int, float)
-                and isfinite(self.maximum_age_s)
-                and self.maximum_age_s > 0
-            )
-        except OverflowError:
-            valid_age = False
-        if not valid_age:
-            raise ValueError("Source maximum age must be finite and positive")
+        _validate_maximum_age(self.maximum_age_s)
         if self.timestamp_attribute is not None and (
             not isinstance(self.timestamp_attribute, str) or not self.timestamp_attribute.strip()
         ):

@@ -608,8 +608,8 @@ def test_incomplete_first_flow_keeps_metadata_names_gap_and_later_inspection(app
 
 
 @pytest.mark.parametrize("app_site", ["savings"], indirect=True)
-def test_split_quarter_tooltips_summarize_controls_storage_and_original_cash(app_page):
-    """Two frozen tariff fragments share one battery command and one linked chart readout."""
+def test_split_quarter_tooltips_show_compact_balance_and_original_cash(app_page):
+    """Two frozen tariff fragments share one compact balance and one original-cash readout."""
     page, url = app_page
     headers = {"Authorization": "Bearer " + TOKEN}
     plan_id = page.request.get(url + "/v1/plans?limit=1", headers=headers).json()["plans"][0][
@@ -688,10 +688,12 @@ def test_split_quarter_tooltips_summarize_controls_storage_and_original_cash(app
     optimizer.scroll_into_view_if_needed()
     optimizer.press("Home")
     optimizer_tooltip = page.locator("#plan-chart-tooltip")
-    notes = optimizer_tooltip.locator(".chart-tooltip-explanation")
-    expect(notes).to_contain_text("6.52 kWh")
-    assert notes.inner_text().count("fixed power (+ discharge)") == 1
-    expect(notes).not_to_contain_text("5.507 kWh")
+    expect(optimizer_tooltip.locator("section h4")).to_have_text(
+        ["Production", "Consumption", "Battery state"]
+    )
+    expect(optimizer_tooltip.locator(".chart-tooltip-total")).to_have_count(2)
+    expect(optimizer_tooltip).to_contain_text("SoC at start")
+    expect(optimizer_tooltip.locator(".chart-tooltip-explanation")).to_have_count(0)
     width = page.viewport_size["width"]
     page.screenshot(path=f"results/ci/planning-quarter-optimizer-{width}.png")
 

@@ -1,6 +1,8 @@
 """Verify safe recovery from lost HA responses and revalidation of current product bindings."""
 
 import asyncio
+import json
+from contextlib import asynccontextmanager
 from copy import deepcopy
 from types import SimpleNamespace
 
@@ -217,3 +219,117 @@ def test_unavailable_product_api_does_not_authorize_pending_actions(tmp_path, mo
     boundary.app_request = original
     run(boundary, journal, monkeypatch)
     assert len(boundary.definitions) == 6
+
+
+def _provision_session(onboarding_status, steps, responses):
+    """Return a synthetic HA session and a trace of its authenticated and anonymous requests."""
+    headers = {}
+    calls = []
+
+    @asynccontextmanager
+    async def context(value):
+        """Supply the session and its responses without opening connections."""
+        yield value
+
+    def response(payload, status=200):
+        """Model the successful JSON requests and the special onboarding 404."""
+
+        async def read_json():
+            """Return the scripted response payload."""
+            return payload
+
+        def require_success():
+            """Reject unexpected status checking on the onboarding 404 path."""
+            assert status == 200
+
+        return context(
+            SimpleNamespace(status=status, json=read_json, raise_for_status=require_success)
+        )
+
+    def get(url):
+        """Answer the unauthenticated onboarding readiness probe."""
+        assert url == "http://homeassistant-test:8123/api/onboarding"
+        return response(steps, onboarding_status)
+
+    def request(method, url, **kwargs):
+        """Record headers and payload as they stand at the time of the call."""
+        endpoint = url.removeprefix("http://homeassistant-test:8123")
+        calls.append((method, endpoint, kwargs, headers.get("Authorization")))
+        return response(responses[endpoint])
+
+    return context(SimpleNamespace(headers=headers, get=get, request=request)), calls
+
+
+@pytest.mark.parametrize(
+    ("setup", "account_requests"),
+    [
+        ("fresh", ["/api/onboarding/users"]),
+        ("interrupted", ["/auth/login_flow", "/auth/login_flow/flow"]),
+        ("retained", []),
+    ],
+)
+def test_provision_uses_the_matching_login_path_and_connects_after_onboarding(
+    tmp_path, monkeypatch, setup, account_requests
+):
+    """Keep the new-account, interrupted-account and retained-token flows distinct."""
+    state_path = tmp_path / "developer.json"
+    state = {"username": "developer", "password": "synthetic-password"}
+    if setup == "retained":
+        state["refresh_token"] = "retained-refresh"
+    state_path.write_text(json.dumps(state))
+    client, calls = _provision_session(
+        404 if setup == "retained" else 200,
+        [{"step": "user", "done": setup != "fresh"}, {"step": "core_config", "done": False}],
+        {
+            "/api/onboarding/users": {"auth_code": "onboarding-code"},
+            "/auth/login_flow": {"flow_id": "flow"},
+            "/auth/login_flow/flow": {"result": "recovery-code"},
+            "/auth/token": {"access_token": "session-token", "refresh_token": "issued-refresh"},
+            "/api/onboarding/core_config": {},
+            "/api/config/config_entries/entry": [{"domain": "open_energy_planner"}],
+            "/api/states": [{"entity_id": "sensor.open_energy_planner_status", "state": "active"}],
+        },
+    )
+    monkeypatch.setenv("OEP_DEV_HA_URL", "http://homeassistant-test:8123/")
+    monkeypatch.setenv("OEP_DEV_STATE", str(state_path))
+    monkeypatch.delenv("OEP_DEV_AUTOMATIC", raising=False)
+    monkeypatch.delenv("OEP_DEV_ONBOARD_ONLY", raising=False)
+    monkeypatch.delenv("OEP_DEV_EXPECT_ACTIVE", raising=False)
+    monkeypatch.setattr(provision_ha, "ClientSession", lambda **kwargs: client)
+    asyncio.run(provision_ha.provision())
+
+    assert [endpoint for _, endpoint, _, _ in calls] == [
+        *account_requests,
+        "/auth/token",
+        *([] if setup == "retained" else ["/api/onboarding/core_config"]),
+        "/api/config/config_entries/entry",
+        "/api/states",
+    ]
+    token_position = len(account_requests)
+    token_request = calls[token_position]
+    assert token_request == (
+        "POST",
+        "/auth/token",
+        {
+            "data": {
+                "client_id": "http://localhost:8123/",
+                **{
+                    "fresh": {"grant_type": "authorization_code", "code": "onboarding-code"},
+                    "interrupted": {"grant_type": "authorization_code", "code": "recovery-code"},
+                    "retained": {
+                        "grant_type": "refresh_token",
+                        "refresh_token": "retained-refresh",
+                    },
+                }[setup],
+            }
+        },
+        None,
+    )
+    assert all(headers is None for _, _, _, headers in calls[:token_position])
+    assert all(
+        headers == "Bearer session-token" for _, _, _, headers in calls[token_position + 1 :]
+    )
+    assert json.loads(state_path.read_text()) == {
+        **state,
+        "refresh_token": "retained-refresh" if setup == "retained" else "issued-refresh",
+    }
