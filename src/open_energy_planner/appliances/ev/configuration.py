@@ -66,6 +66,35 @@ def charging_efficiency(row):
     }
 
 
+def _timestamp_attribute(row):
+    """Validate the optional Home Assistant attribute that provides sample time."""
+    attribute = row.get("soc_timestamp_attribute")
+    if attribute is not None and (
+        not isinstance(attribute, str)
+        or not attribute
+        or len(attribute) > 64
+        or attribute.strip() != attribute
+        or not attribute.isprintable()
+    ):
+        raise ValueError("Invalid SoC sample timestamp attribute")
+    return attribute
+
+
+def _recognition_sources(row, metadata):
+    """Normalize each configured recognition source against its required domain."""
+    optional = {}
+    for field, domain in (
+        ("connected_entity", "binary_sensor"),
+        ("charging_entity", "binary_sensor"),
+        ("location_entity", "device_tracker"),
+    ):
+        source_id = row.get(field)
+        if source_id is not None and entity(source_id, domain) not in metadata:
+            raise ValueError("Select an available vehicle recognition source")
+        optional[field] = source_id
+    return optional
+
+
 def _vehicle(row, metadata):
     """Validate one vehicle and normalize its optional recognition and charging settings."""
     if not isinstance(row, dict) or set(row) - {
@@ -96,44 +125,15 @@ def _vehicle(row, metadata):
         raise ValueError("Use a daily local departure time with minute precision")
     if round(row["maximum_w"]) != row["maximum_w"]:
         raise ValueError("Maximum charging power requires whole watts")
-    attribute = row.get("soc_timestamp_attribute")
-    if attribute is not None and (
-        not isinstance(attribute, str)
-        or not attribute
-        or len(attribute) > 64
-        or attribute.strip() != attribute
-        or not attribute.isprintable()
-    ):
-        raise ValueError("Invalid SoC sample timestamp attribute")
-    optional = {}
-    for field, domain in (
-        ("connected_entity", "binary_sensor"),
-        ("charging_entity", "binary_sensor"),
-        ("location_entity", "device_tracker"),
-    ):
-        source_id = row.get(field)
-        if source_id is not None and entity(source_id, domain) not in metadata:
-            raise ValueError("Select an available vehicle recognition source")
-        optional[field] = source_id
+    attribute = _timestamp_attribute(row)
+    optional = _recognition_sources(row, metadata)
     efficiency = charging_efficiency(row)
     normalized = {key: value for key, value in row.items() if key != "charging_phases"}
     return {**normalized, **optional, "soc_timestamp_attribute": attribute, **efficiency}
 
 
-def _charge_point(row, metadata, consumers, vehicle_ids, appliances):
-    """Validate one Energy-owned charge point and its permitted vehicles."""
-    if not isinstance(row, dict) or set(row) != {
-        "id",
-        "energy_entity",
-        "power_entity",
-        "connected_entity",
-        "minimum_w",
-        "maximum_w",
-        "control",
-        "vehicle_ids",
-    }:
-        raise ValueError("Invalid charge-point fields")
-    identity(row["id"])
+def _validate_charge_point_sources(row, metadata, consumers):
+    """Check the Energy-owned power link before admitting the physical connection source."""
     entity(row["energy_entity"], "sensor")
     energy_source = next(
         (source for source in consumers.options if source["entity_id"] == row["energy_entity"]),
@@ -153,6 +153,23 @@ def _charge_point(row, metadata, consumers, vehicle_ids, appliances):
         raise ValueError("Select an AC charging power sensor")
     if entity(row["connected_entity"], "binary_sensor") not in metadata:
         raise ValueError("Select the charge point's vehicle-connected binary sensor")
+
+
+def _charge_point(row, metadata, consumers, vehicle_ids, appliances):
+    """Validate one Energy-owned charge point and its permitted vehicles."""
+    if not isinstance(row, dict) or set(row) != {
+        "id",
+        "energy_entity",
+        "power_entity",
+        "connected_entity",
+        "minimum_w",
+        "maximum_w",
+        "control",
+        "vehicle_ids",
+    }:
+        raise ValueError("Invalid charge-point fields")
+    identity(row["id"])
+    _validate_charge_point_sources(row, metadata, consumers)
     if row["control"] not in ("read_only", "on_off", "variable"):
         raise ValueError("Invalid charge-point control mode")
     number(row["maximum_w"], 1, MAX_EV_POWER_W)

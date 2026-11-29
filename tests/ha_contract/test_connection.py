@@ -373,8 +373,8 @@ def test_tls_peer_request_recovers_when_local_listener_starts(tmp_path, caplog):
     assert not any(record.name == "aiohttp.server" for record in caplog.records)
 
 
-def test_malformed_json_secrets_are_rejected_over_pinned_tls(tmp_path):
-    """Unauthenticated lone-surrogate JSON proofs must return 403/400 without server errors or peer ownership."""
+def test_invalid_pairing_proofs_are_rejected_over_pinned_tls(tmp_path):
+    """Each pairing route keeps its own admission, authentication and unknown-request responses."""
 
     async def scenario():
         """Exercise actual JSON decoding on the TLS gateway for Supervisor, standalone request and claim routes."""
@@ -387,6 +387,9 @@ def test_malformed_json_secrets_are_rejected_over_pinned_tls(tmp_path):
             ClientSession() as client,
         ):
             for path, body, expected in (
+                ("/pair/supervisor", {**PEER, "secret": ""}, 400),
+                ("/pair/request", {**PEER, "secret": ""}, 400),
+                ("/pair/claim", {"request_id": "missing", "secret": ""}, 404),
                 ("/pair/supervisor", {**PEER, "secret": "\ud800"}, 403),
                 ("/pair/request", {**PEER, "secret": "\ud800" * 24}, 400),
                 ("/pair/claim", {"request_id": "missing", "secret": "\ud800"}, 400),

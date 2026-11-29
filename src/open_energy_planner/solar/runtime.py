@@ -1036,7 +1036,7 @@ class SolarRuntime:
         run_evidence_revision=None,
     ):
         """Persist bounded tree weights once and retain separate source/cleaning provenance per fit."""
-        from .backtest import assess_forecasts, validation_baselines
+        from .backtest import validation_baselines
 
         inverters = {row.inverter_id: row for row in configuration.inverters}
         forecast_physical = validation_baselines(configuration, location, forecast_runs, now)
@@ -1073,22 +1073,16 @@ class SolarRuntime:
                     forecast_physical=forecast_physical,
                     feedback=(feedback or {}).get(source.curtailment_entity_id),
                 )
-                if result.model:
-                    assessment = assess_forecasts(
-                        configuration,
-                        source,
-                        location,
-                        histories[source.entity_id],
-                        forecast_runs,
-                        now,
-                        result.model.policy_version,
-                        self.store,
-                        histories=histories,
-                        feedback=feedback,
-                    )
-                    result = replace(
-                        result, summary=replace(result.summary, historical_assessment=assessment)
-                    )
+                result = self._attach_historical_assessment(
+                    result,
+                    configuration,
+                    source,
+                    location,
+                    histories,
+                    forecast_runs,
+                    now,
+                    feedback=feedback,
+                )
                 metadata = None
                 if result.model:
                     metadata = self.store.archive_model(result.model)
@@ -1110,33 +1104,59 @@ class SolarRuntime:
                 learning[source.source_id] = self.training.save(token, result, record)
             except (ImportError, ValueError, RuntimeError, OSError) as error:
                 failed = True
-                self.learning_log.exception(
-                    "PVWatts remains available. Retrying with the next usable solar forecast update.",
-                    expected=True,
-                    reason=type(error).__name__,
-                )
-                _LOGGER.debug(
-                    "Solar ML candidate learning failure (%s).\n%s",
-                    type(error).__name__,
-                    failure_trace(error),
-                )
-                learning[source.source_id] = self.training.fallback(token) or TrainingResult(
-                    None,
-                    TrainingSummary(
-                        TrainingStatus.FAILED,
-                        len(histories[source.entity_id].hours) - 1,
-                        0,
-                        0,
-                        {},
-                        (),
-                        issue="The ML candidate could not be updated. Simpler forecasts remain usable.",
-                    ),
-                )
+                learning[source.source_id] = self._learning_failure(token, histories, source, error)
         if learning and not failed:
             self.learning_log.success(
                 "Training checks completed. Candidate activation still requires matched forecast evidence."
             )
         return learning
+
+    def _attach_historical_assessment(
+        self, result, configuration, source, location, histories, forecast_runs, now, *, feedback
+    ):
+        """Bind replay admission evidence to the fitted model before it is archived."""
+        from .backtest import assess_forecasts
+
+        if not result.model:
+            return result
+        assessment = assess_forecasts(
+            configuration,
+            source,
+            location,
+            histories[source.entity_id],
+            forecast_runs,
+            now,
+            result.model.policy_version,
+            self.store,
+            histories=histories,
+            feedback=feedback,
+        )
+        return replace(result, summary=replace(result.summary, historical_assessment=assessment))
+
+    def _learning_failure(self, token, histories, source, error):
+        """Report a failed fit and keep a retained model when its evidence is usable."""
+        self.learning_log.exception(
+            "PVWatts remains available. Retrying with the next usable solar forecast update.",
+            expected=True,
+            reason=type(error).__name__,
+        )
+        _LOGGER.debug(
+            "Solar ML candidate learning failure (%s).\n%s",
+            type(error).__name__,
+            failure_trace(error),
+        )
+        return self.training.fallback(token) or TrainingResult(
+            None,
+            TrainingSummary(
+                TrainingStatus.FAILED,
+                len(histories[source.entity_id].hours) - 1,
+                0,
+                0,
+                {},
+                (),
+                issue="The ML candidate could not be updated. Simpler forecasts remain usable.",
+            ),
+        )
 
     def install(self, result, now):
         """Preserve every captured input guard except additive immutable forecast-history imports."""

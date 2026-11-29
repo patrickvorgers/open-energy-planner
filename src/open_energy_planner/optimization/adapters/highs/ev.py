@@ -155,6 +155,37 @@ def extract(context, problem, interval_index, values):
     return tuple(flows)
 
 
+def _lock_ev_priority(native, expression, maximum_service, deadline):
+    """Lock proved useful charge for one departure group and preserve its incumbent."""
+    remaining = deadline - perf_counter()
+    if remaining <= 0:
+        return "ev_service_time_limit"
+    native.setObjective(-expression)
+    if (
+        native.setOptionValue("objective_target", -maximum_service + EV_ENERGY_TOLERANCE_KWH)
+        != highspy.HighsStatus.kOk
+    ):
+        raise ValueError("EV service objective target was rejected")
+    set_time_budget(native, remaining)
+    if native.run() == highspy.HighsStatus.kError:
+        return "ev_service_error"
+    solution = native.getSolution()
+    complete = (
+        solution.value_valid
+        and native.getInfo().primal_solution_status
+        == highspy.SolutionStatus.kSolutionStatusFeasible
+        and -native.getObjectiveValue() >= maximum_service - EV_ENERGY_TOLERANCE_KWH
+    )
+    if native.getModelStatus() != highspy.HighsModelStatus.kOptimal and not complete:
+        return "ev_service_unproven"
+    native.addConstr(expression >= -native.getObjectiveValue() - EV_ENERGY_TOLERANCE_KWH)
+    seed = highspy.HighsSolution()
+    seed.col_value, seed.value_valid = list(solution.col_value), True
+    if native.setSolution(seed) != highspy.HighsStatus.kOk:
+        raise ValueError("EV priority incumbent was rejected")
+    return None
+
+
 def prioritize_service(model, problem, deadline):
     """Prove maximum useful charge by earliest departure before consumption/money optimization.
 
@@ -181,34 +212,9 @@ def prioritize_service(model, problem, deadline):
             maximum_service = sum(
                 work.required_kwh for work in problem.ev_work if work.deadline == departure
             )
-            remaining = deadline - perf_counter()
-            if remaining <= 0:
-                return "ev_service_time_limit"
-            native.setObjective(-expression)
-            if (
-                native.setOptionValue(
-                    "objective_target", -maximum_service + EV_ENERGY_TOLERANCE_KWH
-                )
-                != highspy.HighsStatus.kOk
-            ):
-                raise ValueError("EV service objective target was rejected")
-            set_time_budget(native, remaining)
-            if native.run() == highspy.HighsStatus.kError:
-                return "ev_service_error"
-            solution = native.getSolution()
-            complete = (
-                solution.value_valid
-                and native.getInfo().primal_solution_status
-                == highspy.SolutionStatus.kSolutionStatusFeasible
-                and -native.getObjectiveValue() >= maximum_service - EV_ENERGY_TOLERANCE_KWH
-            )
-            if native.getModelStatus() != highspy.HighsModelStatus.kOptimal and not complete:
-                return "ev_service_unproven"
-            native.addConstr(expression >= -native.getObjectiveValue() - EV_ENERGY_TOLERANCE_KWH)
-            seed = highspy.HighsSolution()
-            seed.col_value, seed.value_valid = list(solution.col_value), True
-            if native.setSolution(seed) != highspy.HighsStatus.kOk:
-                raise ValueError("EV priority incumbent was rejected")
+            issue = _lock_ev_priority(native, expression, maximum_service, deadline)
+            if issue is not None:
+                return issue
     finally:
         native.setOptionValue("objective_target", previous_target)
         native.setObjective(objective, sense)

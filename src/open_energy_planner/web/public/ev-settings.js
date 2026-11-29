@@ -80,17 +80,32 @@ function sectionSummary(row, section) {
     }
     return percentage(row.target_soc) + " target, " + (row.departure_time || "no departure time");
 }
-/** Use the same read-only, Edit and Cancel boundary as the other Appliances editors. */
-function syncEditor() {
-    const locked = saveState.busy || !saveState.ready;
-    for (const section of document.querySelectorAll("#vehicles > section, #points > section")) for (const control of section.querySelectorAll("input, select, button")) control.disabled = locked || !editing || section.hidden || control.dataset.energyOwned === "true" || control.dataset.stageLimit === "true";
-    const row = selected(), missingBasics = needsVehicleBasics();
+/** Disable controls until editing is ready. Keep hidden, Energy-owned and stage-limit controls locked. */
+function lockDraftControls(locked) {
+    for (const section of document.querySelectorAll("#vehicles > section, #points > section")) {
+        for (const control of section.querySelectorAll("input, select, button")) {
+            const sourceOwned = control.dataset.energyOwned === "true" || control.dataset.stageLimit === "true";
+            control.disabled = locked || !editing || section.hidden || sourceOwned;
+        }
+    }
+}
+
+/** Collapse and hide later sections until the basics are complete, and refresh their summaries. */
+function syncVehicleSections(row, missingBasics) {
     for (const group of find("vehicles").querySelectorAll("section:not([hidden]) > details.ev-group")) {
         const key = group.dataset.evSection;
         group.hidden = missingBasics && key !== "basics";
         if (group.hidden) group.open = false;
         group.querySelector("summary small").textContent = sectionSummary(row, key);
     }
+}
+
+/** Use the same read-only, Edit and Cancel boundary as the other Appliances editors. */
+function syncEditor() {
+    const locked = saveState.busy || !saveState.ready;
+    lockDraftControls(locked);
+    const row = selected(), missingBasics = needsVehicleBasics();
+    syncVehicleSections(row, missingBasics);
     find("ev-device-select").disabled = locked || editing || !row;
     find("edit-ev").disabled = locked || !selected(); find("add-ev").disabled = locked;
     find("ev-editor").hidden = !editing; find("ev-summary").hidden = editing;
@@ -207,10 +222,11 @@ function pickerOptions(groups) {
         return [id, `${label}: ${position}`];
     });
 }
-/** Select integration, optional account, device and SoC in order. Unique compatible choices remain drafts until Save. */
-function vehicleSourcePicker(card, row) {
-    const candidates = current.catalogue.entities.filter(isVehicleSoc);
-    const source = candidates.find(entity => entity.entity_id === row.soc_entity);
+/**
+ * Keep an unavailable integration type visible. An explicit type change clears
+ * the account and device choices and discards an incompatible SoC selection.
+ */
+function pickVehicleIntegrationType(card, row, candidates, source) {
     const groups = new Map(candidates.map(entity => [vehicleIntegration(entity), entity.integration_display_name || entity.integration_name || "Other Home Assistant sources"]));
     const type = integrationTypeSelections.get(row.id) ?? (source ? vehicleIntegration(source) : "");
     integrationTypeSelections.set(row.id, type);
@@ -225,7 +241,14 @@ function vehicleSourcePicker(card, row) {
         if (integrationControl.value && (!selectedSource || vehicleIntegration(selectedSource) !== integrationControl.value)) setSocSource(row, "");
         render(); changed();
     };
-    const typed = candidates.filter(entity => vehicleIntegration(entity) === type);
+    return type;
+}
+
+/**
+ * Use the selected type's saved or sole account when possible. Keep an unavailable
+ * account and its SoC selection until the user chooses a replacement.
+ */
+function pickVehicleIntegrationInstance(card, row, typed, source, type) {
     const entries = new Map(typed.map(entity => [entity.integration_id || "other", entity.integration_name || "Other Home Assistant sources"]));
     const sameType = source && vehicleIntegration(source) === type;
     const integration = integrationSelections.get(row.id) ?? (sameType ? source.integration_id || "other" : entries.size === 1 ? entries.keys().next().value : "");
@@ -244,9 +267,16 @@ function vehicleSourcePicker(card, row) {
             render(); changed();
         };
     }
-    const scoped = typed.filter(entity => (entity.integration_id || "other") === integration);
+    return integration;
+}
+
+/**
+ * Retain the selected device and group unassigned sensors separately. Fill an
+ * empty SoC field only while editing and when the selected device has one candidate.
+ */
+function pickVehicleDevice(card, row, scoped, source, type, integration) {
     const devices = new Map(scoped.map(entity => [entity.device_id || NO_DEVICE, entity.device_id ? entity.device_name || "Home Assistant device" : "Sources without a Home Assistant device"]));
-    const sameEntry = sameType && (source.integration_id || "other") === integration;
+    const sameEntry = source && vehicleIntegration(source) === type && (source.integration_id || "other") === integration;
     const device = deviceSelections.get(row.id) ?? (sameEntry ? source.device_id || NO_DEVICE : !row.soc_entity && devices.size === 1 ? devices.keys().next().value : "");
     deviceSelections.set(row.id, device);
     if (device && !devices.has(device)) devices.set(device, "Previously selected device (unavailable)");
@@ -265,6 +295,16 @@ function vehicleSourcePicker(card, row) {
     const entities = scoped.filter(entity => (entity.device_id || NO_DEVICE) === device);
     if (editing && !row.soc_entity && entities.length === 1) row.soc_entity = entities[0].entity_id;
     return {entities, device};
+}
+/** Select integration, optional account, device and SoC in order. Unique compatible choices remain drafts until Save. */
+function vehicleSourcePicker(card, row) {
+    const candidates = current.catalogue.entities.filter(isVehicleSoc);
+    const source = candidates.find(entity => entity.entity_id === row.soc_entity);
+    const type = pickVehicleIntegrationType(card, row, candidates, source);
+    const typed = candidates.filter(entity => vehicleIntegration(entity) === type);
+    const integration = pickVehicleIntegrationInstance(card, row, typed, source, type);
+    const scoped = typed.filter(entity => (entity.integration_id || "other") === integration);
+    return pickVehicleDevice(card, row, scoped, source, type, integration);
 }
 /** Percentage SoC may omit HA's optional battery class, but incompatible classes remain excluded. */
 function isVehicleSoc(entity) { return entity.device_entry_type !== "service" && entity.entity_id.startsWith("sensor.") && entity.unit === "%" && ["battery", ""].includes(entity.device_class); }
@@ -391,32 +431,60 @@ function render() {
     renderSummary(); saveState.update();
     syncEditor();
 }
-/** Show only saved type-specific configuration, with operational preferences kept in the side panel. */
-function renderSummary() {
-    const row = selected();
-    if (!row) { find("ev-summary").replaceChildren(); find("ev-request-summary").replaceChildren(); return; }
-    const vehicle = draft.vehicles.includes(row);
-    find("ev-title").textContent = displayName(row, vehicle); find("ev-kind").textContent = vehicle ? "Vehicle" : "Charge point";
-    const sourceFacts = vehicle ? [["State of charge", row.soc_entity, true], ["Vehicle plugged in", row.connected_entity, true], ["Vehicle charging", row.charging_entity, true], ["Vehicle location", row.location_entity, true]] : [["Consumption meter", row.energy_entity, true], ["Measured power", row.power_entity, true], ["Connection status", row.connected_entity, true]];
-    const limits = vehicle ? [["Usable battery", Number.isFinite(row.capacity_kwh) ? row.capacity_kwh.toLocaleString(undefined, {maximumFractionDigits: 3}) + " kWh" : "Unavailable"], ["Maximum AC power", power(row.maximum_w)]] : [["Control", {read_only: "Measurement only", on_off: "On/off at fixed power", variable: "Variable power"}[row.control]], ...(row.control === "variable" ? [["Minimum active power", power(row.minimum_w)]] : []), ["Maximum charging power", power(row.maximum_w)], ["Allowed vehicles", row.vehicle_ids.map(id => { const car = draft.vehicles.find(item => item.id === id); return car ? displayName(car, true) : id; }).join(", ") || "None"]];
-    const efficiency = vehicle && row.charging_phases
+/** Show saved sources, charging settings and defaults. Preserve the open section for the same vehicle. */
+function renderSavedVehicle(overview, row) {
+    const capacity = Number.isFinite(row.capacity_kwh)
+        ? row.capacity_kwh.toLocaleString(undefined, {maximumFractionDigits: 3}) + " kWh" : "Unavailable";
+    const basicsFacts = [
+        ["State of charge", row.soc_entity, true],
+        ["Usable battery", capacity],
+        ["Maximum AC power", power(row.maximum_w)],
+    ];
+    const efficiency = row.charging_phases
         ? [["Phases", row.charging_phases === 1 ? "Single-phase" : "Three-phase"],
             ...row.efficiency_stages.map(stage => [power(stage.power_w), percentage(stage.efficiency_percent)])]
         : [["Phases", "Unspecified"], ["Efficiency", "Original curve"]];
-    const overview = find("ev-summary");
-    if (vehicle) {
-        const opened = overview.dataset.vehicleId === row.id
-            ? overview.querySelector("details.ev-group[open]")?.dataset.evSection : undefined;
-        overview.replaceChildren(); overview.dataset.vehicleId = row.id;
-        const {basics, recognition, profile, preferences} = vehicleSections(overview, "saved-vehicle", opened, row);
-        settingsSummary(basics, [[null, [sourceFacts[0], ...limits]]]);
-        settingsSummary(recognition, [[null, [...sourceFacts.slice(1), ["Original SoC sample timestamp", row.soc_timestamp_attribute || "Automatic"]]]]);
-        settingsSummary(profile, [[null, efficiency]]);
-        settingsSummary(preferences, [[null, [["Target SoC", percentage(row.target_soc)], ["Departure time", row.departure_time]]]]);
-    } else {
-        delete overview.dataset.vehicleId;
-        settingsSummary(overview, [["Home Assistant sources", sourceFacts], ["Charging capability", limits]]);
-    }
+    const opened = overview.dataset.vehicleId === row.id
+        ? overview.querySelector("details.ev-group[open]")?.dataset.evSection : undefined;
+    overview.replaceChildren(); overview.dataset.vehicleId = row.id;
+    const {basics, recognition, profile, preferences} = vehicleSections(overview, "saved-vehicle", opened, row);
+    settingsSummary(basics, [[null, basicsFacts]]);
+    settingsSummary(recognition, [[null, [
+        ["Vehicle plugged in", row.connected_entity, true],
+        ["Vehicle charging", row.charging_entity, true],
+        ["Vehicle location", row.location_entity, true],
+        ["Original SoC sample timestamp", row.soc_timestamp_attribute || "Automatic"],
+    ]]]);
+    settingsSummary(profile, [[null, efficiency]]);
+    settingsSummary(preferences, [[null, [["Target SoC", percentage(row.target_soc)], ["Departure time", row.departure_time]]]]);
+}
+
+/**
+ * Clear the saved vehicle's open-section state. Show Energy sources and charger
+ * limits, including minimum power only for variable control.
+ */
+function renderSavedChargePoint(overview, row) {
+    const sourceFacts = [
+        ["Consumption meter", row.energy_entity, true],
+        ["Measured power", row.power_entity, true],
+        ["Connection status", row.connected_entity, true],
+    ];
+    const limits = [
+        ["Control", {read_only: "Measurement only", on_off: "On/off at fixed power", variable: "Variable power"}[row.control]],
+    ];
+    if (row.control === "variable") limits.push(["Minimum active power", power(row.minimum_w)]);
+    limits.push(["Maximum charging power", power(row.maximum_w)]);
+    const vehicles = row.vehicle_ids.map(id => {
+        const car = draft.vehicles.find(item => item.id === id);
+        return car ? displayName(car, true) : id;
+    }).join(", ") || "None";
+    limits.push(["Allowed vehicles", vehicles]);
+    delete overview.dataset.vehicleId;
+    settingsSummary(overview, [["Home Assistant sources", sourceFacts], ["Charging capability", limits]]);
+}
+
+/** Use confirmed vehicle preferences or charge-point status, with fallbacks for unsaved devices. */
+function renderRequestSummary(row, vehicle) {
     find("ev-request-title").textContent = vehicle ? "Charging request" : "Charging sessions";
     find("ev-request-description").textContent = vehicle ? "Target state of charge and departure remain available under Energy and through the HA integration." : "Connection, automatic vehicle recognition and charging evidence remain under Energy. Recognition is checked for each physical connection.";
     const saved = (vehicle ? current.vehicles : current.points).find(item => item.id === row.id);
@@ -424,6 +492,17 @@ function renderSummary() {
     settingsSummary(find("ev-request-summary"), [[vehicle && !saved ? "Initial defaults" : "Saved defaults",
         vehicle ? [["Target SoC", percentage(preferences.target_soc)], ["Departure time", preferences.departure_time]]
             : [["Status", saved?.status ? optionLabel(saved.status) : "Not saved yet"]]]]);
+}
+/** Show only saved type-specific configuration, with operational preferences kept in the side panel. */
+function renderSummary() {
+    const row = selected();
+    if (!row) { find("ev-summary").replaceChildren(); find("ev-request-summary").replaceChildren(); return; }
+    const vehicle = draft.vehicles.includes(row);
+    find("ev-title").textContent = displayName(row, vehicle); find("ev-kind").textContent = vehicle ? "Vehicle" : "Charge point";
+    const overview = find("ev-summary");
+    if (vehicle) renderSavedVehicle(overview, row);
+    else renderSavedChargePoint(overview, row);
+    renderRequestSummary(row, vehicle);
 }
 /** Reload confirmed configuration only through an explicit SaveBar transition. */
 async function load(selection = selectedId) {

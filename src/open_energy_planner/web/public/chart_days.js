@@ -42,6 +42,26 @@ function dayEnd(maximum, date, utc) {
     return Math.min(maximum, utc ? Date.parse(next + "T00:00:00Z") : calendarDayStart(next));
 }
 
+/** Render the accessible day header and attach its existing keyboard and tooltip owner. */
+function appendDayHeading(chart, headings, options, {date, start, end, left, right, alternate, today, tomorrow}) {
+    const heading = document.createElement("span"), title = document.createElement("strong"), caption = document.createElement("span");
+    const instant = Date.parse(date + "T12:00:00Z");
+    const format = parts => when(options.utc ? instant : start, parts, options.utc ? "UTC" : undefined);
+    const relative = date === today ? "Today" : date === tomorrow ? "Tomorrow" : null;
+    const full = `${relative ? relative + ": " : ""}${format({weekday: "long", year: "numeric", month: "long", day: "numeric"})}`;
+    const width = right - left;
+    heading.style.cssText = `left:${left}px;width:${width}px;background:${alternate ? "#edf5fa" : "#edf6f2"}`;
+    heading.setAttribute("role", "listitem");
+    heading.setAttribute("aria-label", full); heading.title = full;
+    if (width >= MIN_HEADING_WIDTH) {
+        title.textContent = width >= FULL_HEADING_WIDTH && relative ? relative : format(width >= COMPACT_HEADING_WIDTH ? {weekday: "short"} : {day: "numeric"});
+        caption.textContent = format(width >= COMPACT_HEADING_WIDTH ? {day: "numeric", month: "short"} : {month: "short"});
+        heading.append(title, caption);
+    }
+    headings.append(heading);
+    options.onHeading?.(chart, heading, {date, start, end, full});
+}
+
 /** Decorate real calendar charts only. Relative appliance-cycle axes do not install this plugin. */
 export const calendarDays = {
     id: "calendarDays",
@@ -88,24 +108,7 @@ export const calendarDays = {
                 ctx.strokeStyle = "#9bafbc"; ctx.lineWidth = 1; ctx.setLineDash([4, 3]);
                 ctx.beginPath(); ctx.moveTo(left, chartArea.top); ctx.lineTo(left, chartArea.bottom); ctx.stroke();
             }
-            if (rebuild) {
-                const heading = document.createElement("span"), title = document.createElement("strong"), caption = document.createElement("span");
-                const instant = Date.parse(date + "T12:00:00Z");
-                const format = parts => when(options.utc ? instant : start, parts, options.utc ? "UTC" : undefined);
-                const relative = date === today ? "Today" : date === tomorrow ? "Tomorrow" : null;
-                const full = `${relative ? relative + ": " : ""}${format({weekday: "long", year: "numeric", month: "long", day: "numeric"})}`;
-                const width = right - left;
-                heading.style.cssText = `left:${left}px;width:${width}px;background:${alternate ? "#edf5fa" : "#edf6f2"}`;
-                heading.setAttribute("role", "listitem");
-                heading.setAttribute("aria-label", full); heading.title = full;
-                if (width >= MIN_HEADING_WIDTH) {
-                    title.textContent = width >= FULL_HEADING_WIDTH && relative ? relative : format(width >= COMPACT_HEADING_WIDTH ? {weekday: "short"} : {day: "numeric"});
-                    caption.textContent = format(width >= COMPACT_HEADING_WIDTH ? {day: "numeric", month: "short"} : {month: "short"});
-                    heading.append(title, caption);
-                }
-                headings.append(heading);
-                options.onHeading?.(chart, heading, {date, start, end, full});
-            }
+            if (rebuild) appendDayHeading(chart, headings, options, {date, start, end, left, right, alternate, today, tomorrow});
             start = end;
         }
         ctx.restore();
