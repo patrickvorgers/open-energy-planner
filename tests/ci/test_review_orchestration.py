@@ -1143,7 +1143,9 @@ def test_advance_publication_failure_recovers_without_blocking_or_resending(monk
 
 
 @pytest.mark.parametrize("bad_evidence", ["malformed", "overlimit", "unavailable"])
-def test_sweep_records_failure_but_still_processes_the_next_pr(tmp_path, monkeypatch, bad_evidence):
+def test_sweep_records_failure_but_still_processes_the_next_pr(
+    tmp_path, monkeypatch, capsys, bad_evidence
+):
     """One invalid PR cannot starve a different eligible request or turn the overall sweep green."""
     client = GitHubEvidence()
     original_get_list = client.get_list
@@ -1190,6 +1192,9 @@ def test_sweep_records_failure_but_still_processes_the_next_pr(tmp_path, monkeyp
         lambda token: client.publisher if token == "synthetic-command-token" else client,
     )
     assert review.main() == 1
+    diagnostic = capsys.readouterr().out
+    assert diagnostic.count("Other PRs will still be checked.") == 1
+    assert "PRIVATE-SWEEP-SENTINEL" not in diagnostic
     assert client.provider_commands() == ["@coderabbitai rate limit"]
 
 
