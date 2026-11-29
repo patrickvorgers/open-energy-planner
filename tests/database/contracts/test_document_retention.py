@@ -11,7 +11,7 @@ from sqlalchemy import event, select
 from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle import document_retention
 from open_energy_planner.storage.adapters.lifecycle.document_retention import maintain_documents
-from open_energy_planner.storage.adapters.lifecycle.retention import collect_blocks
+from open_energy_planner.storage.adapters.lifecycle.retention import collect_blocks, thin
 from open_energy_planner.storage.adapters.lifecycle.schema import (
     ACTIVATIONS,
     DOCUMENT_LINKS,
@@ -401,3 +401,49 @@ def test_new_original_plan_after_finished_backfill_immediately_protects_forecast
     assert maintain_documents(maintenance, NOW) == 1
     assert plans.get_plan(plan["plan_id"]) == plan
     assert solar.exists(protected_name) and not solar.exists(orphan_name)
+
+
+def test_plan_thinning_releases_only_superseded_forecast_roots(settlement):
+    """An hourly anchor retains its forecast after thinning releases the superseded plan's root."""
+    _runtime, _store, maintenance, engine, plans = settlement
+    solar = SqlDocuments(engine, "solar")
+    anchor_ref, replaced_ref = "8" * 64, "9" * 64
+    anchor_forecast = archived(solar, "forecast", anchor_ref, {"version": anchor_ref, "kwh": 1})
+    replaced_forecast = archived(
+        solar, "forecast", replaced_ref, {"version": replaced_ref, "kwh": 2}
+    )
+    original = plans.get_plan("original-plan")
+    now = datetime(2026, 11, 28, 12, tzinfo=UTC)
+    anchor_start = now - timedelta(days=7)
+    for identity, generated_at, reference in (
+        ("hourly-anchor", anchor_start, anchor_ref),
+        ("hourly-replaced", anchor_start + timedelta(minutes=10), replaced_ref),
+        ("recent-active", now, None),
+    ):
+        plan = {
+            **deepcopy(original),
+            "plan_id": identity,
+            "generated_at": generated_at.isoformat(),
+        }
+        if reference is not None:
+            plan["input_snapshot"]["solar_evidence"] = {"version": reference}
+        plans.state["plan"] = plan
+        plans.save()
+    before = {
+        identity: plans.get_plan(identity) for identity in ("hourly-anchor", "hourly-replaced")
+    }
+    finish_index(maintenance)
+    assert maintain_documents(maintenance, now) == 0
+
+    assert thin(plans, maintenance, now, "UTC") == 1
+    finish_collection(SqlDocuments(engine, "savings"), now)
+
+    assert plans.get_plan("hourly-anchor") == before["hourly-anchor"]
+    assert plans.get_plan("hourly-replaced") is None
+    for identity, plan in before.items():
+        expected = {
+            key: value for key, value in plan["input_snapshot"].items() if key != "solar_evidence"
+        }
+        assert plans.get_context(identity)["input_snapshot"] == expected
+    assert solar.read(anchor_forecast) == {"version": anchor_ref, "kwh": 1}
+    assert not solar.exists(replaced_forecast)
