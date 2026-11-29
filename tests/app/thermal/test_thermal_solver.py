@@ -2,13 +2,14 @@
 
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from math import exp
+from math import exp, expm1
 
 import pytest
 
 from open_energy_planner.appliances.cycles.model import ApplianceWork, CycleProfile
 from open_energy_planner.appliances.ev.model import EVWork, refine
 from open_energy_planner.appliances.thermal.model import ThermalWork
+from open_energy_planner.appliances.thermal.validation import validate as validate_thermal
 from open_energy_planner.installation.model import BatteryState, InstallationProblem, PVUnit
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.adapters.highs import HighsSolver
@@ -69,6 +70,26 @@ def test_exponential_cooling_and_constant_rate_draw_use_independent_heat_equatio
         previous = 20 + (previous - 20) * decay - 0.2 * draw_factor / 0.1
         assert flow.thermal[0].end_c == pytest.approx(previous)
         assert flow.thermal[0].ac_kwh == 0
+
+
+def test_nearly_lossless_planning_uses_each_archived_ambient_and_draw():
+    """An independent expm1 oracle covers the small-decay branch without cancellation."""
+    ambient = (5, -4)
+    current = work(
+        2,
+        minimum_c=0,
+        terminal_c=0,
+        loss_w_per_c=0.00004,
+        demand_kwh=(0.2, 0.2),
+        ambient_profile_c=ambient,
+    )
+    plan = solve(problem(current, limit=0))
+    temperature = current.initial_c
+    exponent = 1e-7
+    for flow, outside in zip(plan.flows, ambient, strict=True):
+        temperature = outside + (temperature - outside) * exp(-exponent)
+        temperature -= 0.2 * (-expm1(-exponent) / exponent) / 0.1
+        assert flow.thermal[0].end_c == pytest.approx(temperature, rel=0, abs=1e-8)
 
 
 def test_no_hot_water_draw_does_not_invent_thermal_consumption():
@@ -165,6 +186,36 @@ def test_bonus_billing_split_keeps_one_physical_heater_command_per_quarter():
     plan = solve(inputs)
     assert [flow.thermal[0].power_w for flow in plan.flows] == [0, 0]
     assert [flow.thermal[0].end_c for flow in plan.flows] == pytest.approx([40, 40])
+
+
+@pytest.mark.parametrize(
+    "boundary,reason",
+    [
+        ("quarter", "Thermal quarter control"),
+        ("readiness", "Thermal heating before readiness"),
+        ("state", "Thermal heating before state admission"),
+    ],
+)
+def test_validator_checks_command_boundaries_before_energy_arithmetic(boundary, reason):
+    """Valid off flows become invalid upon forging a heater command with inconsistent energy."""
+    split = START + timedelta(minutes=7)
+    current = work(
+        2,
+        ready_at=START if boundary == "quarter" else split,
+        state_at=split if boundary == "state" else None,
+    )
+    inputs = replace(
+        problem(current),
+        intervals=(Interval(START, 7 / 60, 0.2, 0), Interval(split, 8 / 60, 0.2, 0)),
+    )
+    plan = solve(inputs)
+    index = 1 if boundary == "quarter" else 0
+    flows = list(plan.flows)
+    flow = flows[index]
+    assert flow.thermal[0].ac_kwh == 0
+    flows[index] = replace(flow, thermal=(replace(flow.thermal[0], power_w=current.heater_w),))
+    with pytest.raises(ValueError, match=reason):
+        validate_thermal(inputs, replace(plan, flows=tuple(flows)), 1e-6)
 
 
 def test_before_observation_time_retains_state_without_backdated_heat_or_losses():
