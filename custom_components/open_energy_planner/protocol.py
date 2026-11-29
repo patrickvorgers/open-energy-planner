@@ -59,8 +59,45 @@ def identifier(value):
     return value
 
 
-def validate_device_configuration(device):
-    """Bound descriptive metadata at the peer boundary. Never pass arbitrary HA attributes into entities."""
+_DEVICE_CONFIGURATION_FIELDS = {
+    "source_id",
+    "entity_id",
+    "inverter_id",
+    "capacity_w",
+    "orientation",
+    "tilt",
+    "measurement_boundary",
+    "can_curtail",
+    "device_id",
+    "soc_entity",
+    "power_entity",
+    "capacity_kwh",
+    "charge_limit_w",
+    "discharge_limit_w",
+    "minimum_soc",
+    "charge_efficiency",
+    "discharge_efficiency",
+    "wear_cost_per_kwh",
+    "power_inverted",
+    "dc_efficiency",
+    "can_follow_grid",
+    "recover_reserve",
+    "calibration_enabled",
+    "calibration_interval_days",
+    "calibration_hold_hours",
+    "energy_entity",
+    "charge_energy_entity",
+    "inverter",
+    "grid_power_entity",
+    "grid_power_inverted",
+    "grid_export_entity",
+    "import_limit_w",
+    "export_limit_w",
+}
+
+
+def _validate_device_capabilities(device):
+    """Check advertised capabilities and source identity before admitting settings."""
     if "reserve_status" in device and (
         device.get("kind") != "battery"
         or device["reserve_status"]
@@ -77,82 +114,65 @@ def validate_device_configuration(device):
             raise ValueError("Invalid device capability")
     if device.get("energy_entity") is not None:
         identifier(device["energy_entity"])
-    configuration = device.get("configuration", {})
-    fields = {
-        "source_id",
-        "entity_id",
+
+
+def _validate_battery_setting(key, value):
+    """Apply the explicit battery policy checks required by the metadata contract."""
+    if key == "calibration_enabled" and type(value) is not bool:
+        raise ValueError("Invalid calibration permission")
+    if key == "calibration_interval_days" and (
+        type(value) is not int or not 1 <= value <= MAX_CALIBRATION_INTERVAL_DAYS
+    ):
+        raise ValueError("Invalid calibration interval")
+    if key == "calibration_hold_hours" and (
+        type(value) not in (int, float)
+        or not isfinite(value)
+        or not MIN_CALIBRATION_HOLD_HOURS <= value <= MAX_CALIBRATION_HOLD_HOURS
+    ):
+        raise ValueError("Invalid calibration hold")
+    if key == "recover_reserve" and type(value) is not bool:
+        raise ValueError("Invalid reserve recovery permission")
+
+
+def _device_property_values(key, value):
+    """Check the dedicated inverter shape before reading its bounded attributes."""
+    if key != "inverter":
+        return (value,)
+    if not isinstance(value, dict) or set(value) != {
         "inverter_id",
-        "capacity_w",
-        "orientation",
-        "tilt",
-        "measurement_boundary",
-        "can_curtail",
-        "device_id",
-        "soc_entity",
-        "power_entity",
-        "capacity_kwh",
-        "charge_limit_w",
-        "discharge_limit_w",
-        "minimum_soc",
-        "charge_efficiency",
-        "discharge_efficiency",
-        "wear_cost_per_kwh",
-        "power_inverted",
-        "dc_efficiency",
-        "can_follow_grid",
-        "recover_reserve",
-        "calibration_enabled",
-        "calibration_interval_days",
-        "calibration_hold_hours",
-        "energy_entity",
-        "charge_energy_entity",
-        "inverter",
-        "grid_power_entity",
-        "grid_power_inverted",
-        "grid_export_entity",
-        "import_limit_w",
-        "export_limit_w",
-    }
-    if not isinstance(configuration, dict) or configuration.keys() - fields:
+        "ac_limit_w",
+        "efficiency",
+        "hybrid",
+    }:
+        raise ValueError("Invalid inverter configuration")
+    return value.values()
+
+
+def _validate_device_property(item):
+    """Admit only scalar values that can safely appear as Home Assistant attributes."""
+    if item is None or type(item) is bool:
+        return
+    if isinstance(item, str) and len(item) <= MAX_TEXT_ATTRIBUTE_LENGTH:
+        return
+    if (
+        type(item) in (int, float)
+        and isfinite(item)
+        and abs(item) <= MAX_NUMERIC_ATTRIBUTE_MAGNITUDE
+    ):
+        return
+    raise ValueError("Invalid device property")
+
+
+def validate_device_configuration(device):
+    """Validate descriptive peer metadata before making it available to Home Assistant."""
+    _validate_device_capabilities(device)
+    configuration = device.get("configuration", {})
+    if not isinstance(configuration, dict) or configuration.keys() - _DEVICE_CONFIGURATION_FIELDS:
         raise ValueError("Invalid device configuration")
     for key, value in configuration.items():
-        if key == "calibration_enabled" and type(value) is not bool:
-            raise ValueError("Invalid calibration permission")
-        if key == "calibration_interval_days" and (
-            type(value) is not int or not 1 <= value <= MAX_CALIBRATION_INTERVAL_DAYS
-        ):
-            raise ValueError("Invalid calibration interval")
-        if key == "calibration_hold_hours" and (
-            type(value) not in (int, float)
-            or not isfinite(value)
-            or not MIN_CALIBRATION_HOLD_HOURS <= value <= MAX_CALIBRATION_HOLD_HOURS
-        ):
-            raise ValueError("Invalid calibration hold")
-        if key == "recover_reserve" and type(value) is not bool:
-            raise ValueError("Invalid reserve recovery permission")
-        if key == "inverter":
-            if not isinstance(value, dict) or set(value) != {
-                "inverter_id",
-                "ac_limit_w",
-                "efficiency",
-                "hybrid",
-            }:
-                raise ValueError("Invalid inverter configuration")
-            values = value.values()
-        else:
-            values = (value,)
-        for item in values:
-            if item is None or type(item) is bool:
-                continue
-            if isinstance(item, str) and len(item) <= MAX_TEXT_ATTRIBUTE_LENGTH:
-                continue
-            if (
-                type(item) in (int, float)
-                and isfinite(item)
-                and abs(item) <= MAX_NUMERIC_ATTRIBUTE_MAGNITUDE
-            ):
-                continue
-            raise ValueError("Invalid device property")
+        _validate_battery_setting(key, value)
+        for item in _device_property_values(key, value):
+            _validate_device_property(item)
 
 
 @dataclass(frozen=True)
