@@ -41,61 +41,9 @@ def _restore(kind, body, configuration, now):
     if not isinstance(body, dict) or body.get("timezone") != configuration.timezone:
         raise ValueError("Demand training configuration changed")
     if kind == "baseline":
-        model = WeekdayProfile(**{**body, "cells": tuple(tuple(cell) for cell in body["cells"])})
-        quantity(model.annual_kwh)
-        if model.annual_kwh != configuration.annual_kwh or len(model.cells) > MAX_PROFILE_CELLS:
-            raise ValueError("Invalid demand profile archive")
-        identities = []
-        for weekday, hour, energy in model.cells:
-            if type(weekday) is not int or not 0 <= weekday < DAYS_PER_WEEK:
-                raise ValueError("Invalid demand profile weekday")
-            if type(hour) is not int or not 0 <= hour < HOURS_PER_DAY:
-                raise ValueError("Invalid demand profile hour")
-            quantity(energy)
-            identities.append((weekday, hour))
-        if (
-            identities != sorted(set(identities))
-            or model.cells
-            and {hour for _, hour in identities} != set(range(HOURS_PER_DAY))
-        ):
-            raise ValueError("Invalid demand profile cells")
-        if model.fallback_kwh is not None:
-            quantity(model.fallback_kwh)
-        if bool(model.cells) != (model.fallback_kwh is not None):
-            raise ValueError("Incomplete demand profile archive")
-        return model
+        return _restore_baseline(body, configuration)
     if kind == "ridge":
-        if type(body.get("temperature_enabled")) is not bool:
-            raise ValueError("Invalid demand regression feature policy")
-        model = RidgeDemandModel(
-            **{
-                **body,
-                "coefficients": tuple(body["coefficients"]),
-                "means": tuple(body["means"]),
-                "scales": tuple(body["scales"]),
-                "trained_until": aware(datetime.fromisoformat(body["trained_until"])),
-            }
-        )
-        expected = len(
-            features(
-                now, configuration.timezone, temperature=0 if model.temperature_enabled else None
-            )
-        )
-        for values in (model.coefficients, model.means, model.scales):
-            if len(values) != expected or any(
-                type(value) not in (int, float) or not isfinite(value) for value in values
-            ):
-                raise ValueError("Invalid demand regression coefficients")
-        if (
-            any(value <= 0 for value in model.scales)
-            or model.trained_until > now
-            or model.trained_until.minute
-            or model.trained_until.second
-            or model.trained_until.microsecond
-        ):
-            raise ValueError("Invalid demand regression training boundary")
-        quantity(model.recent_kwh)
-        return model
+        return _restore_ridge(body, configuration, now)
     if kind == "weather":
         from open_energy_planner.appliances.weather_model import WeatherDemandModel
 
@@ -106,12 +54,68 @@ def _restore(kind, body, configuration, now):
     raise ValueError("Unknown daily demand model")
 
 
-def _read(documents, target, binding, configuration, now):
-    """Restore the latest checked fits for the learner's current configuration."""
-    try:
-        state = documents.read(target)
-    except FileNotFoundError:
-        return None, {}
+def _restore_baseline(body, configuration):
+    """Restore complete, chronologically ordered weekday and hour cells."""
+    model = WeekdayProfile(**{**body, "cells": tuple(tuple(cell) for cell in body["cells"])})
+    quantity(model.annual_kwh)
+    if model.annual_kwh != configuration.annual_kwh or len(model.cells) > MAX_PROFILE_CELLS:
+        raise ValueError("Invalid demand profile archive")
+    identities = []
+    for weekday, hour, energy in model.cells:
+        if type(weekday) is not int or not 0 <= weekday < DAYS_PER_WEEK:
+            raise ValueError("Invalid demand profile weekday")
+        if type(hour) is not int or not 0 <= hour < HOURS_PER_DAY:
+            raise ValueError("Invalid demand profile hour")
+        quantity(energy)
+        identities.append((weekday, hour))
+    if (
+        identities != sorted(set(identities))
+        or model.cells
+        and {hour for _, hour in identities} != set(range(HOURS_PER_DAY))
+    ):
+        raise ValueError("Invalid demand profile cells")
+    if model.fallback_kwh is not None:
+        quantity(model.fallback_kwh)
+    if bool(model.cells) != (model.fallback_kwh is not None):
+        raise ValueError("Incomplete demand profile archive")
+    return model
+
+
+def _restore_ridge(body, configuration, now):
+    """Restore the feature vectors and the completed UTC boundary of the fitted model."""
+    if type(body.get("temperature_enabled")) is not bool:
+        raise ValueError("Invalid demand regression feature policy")
+    model = RidgeDemandModel(
+        **{
+            **body,
+            "coefficients": tuple(body["coefficients"]),
+            "means": tuple(body["means"]),
+            "scales": tuple(body["scales"]),
+            "trained_until": aware(datetime.fromisoformat(body["trained_until"])),
+        }
+    )
+    expected = len(
+        features(now, configuration.timezone, temperature=0 if model.temperature_enabled else None)
+    )
+    for values in (model.coefficients, model.means, model.scales):
+        if len(values) != expected or any(
+            type(value) not in (int, float) or not isfinite(value) for value in values
+        ):
+            raise ValueError("Invalid demand regression coefficients")
+    if (
+        any(value <= 0 for value in model.scales)
+        or model.trained_until > now
+        or model.trained_until.minute
+        or model.trained_until.second
+        or model.trained_until.microsecond
+    ):
+        raise ValueError("Invalid demand regression training boundary")
+    quantity(model.recent_kwh)
+    return model
+
+
+def _validate_training_document(state):
+    """Require the active fit schema and checksum before checking its learner binding."""
     if (
         not isinstance(state, dict)
         or set(state)
@@ -125,6 +129,15 @@ def _read(documents, target, binding, configuration, now):
         or "baseline" not in state["models"]
     ):
         raise ValueError("Invalid active demand training checksum or schema")
+
+
+def _read(documents, target, binding, configuration, now):
+    """Restore the latest checked fits for the learner's current configuration."""
+    try:
+        state = documents.read(target)
+    except FileNotFoundError:
+        return None, {}
+    _validate_training_document(state)
     if state["binding"] != binding:
         return None, {}
     if date.fromisoformat(state["day"]) > now.astimezone(ZoneInfo(configuration.timezone)).date():

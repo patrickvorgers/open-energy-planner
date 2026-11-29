@@ -499,3 +499,60 @@ def test_household_runtime_keeps_cached_baseline_when_current_history_shrinks(
     )
     assert runtime.daily_selection is None
     assert [learner.call_count for learner in fit_counts] == [1, 1, 0]
+
+
+@pytest.mark.parametrize(
+    "family,field,value,error",
+    [
+        (None, "complete", 1, "Invalid active demand training checksum or schema"),
+        ("baseline", "fallback_kwh", None, "Incomplete demand profile archive"),
+        ("ridge", "temperature_enabled", 0, "Invalid demand regression feature policy"),
+        ("ridge", "scales", [], "Invalid demand regression coefficients"),
+    ],
+)
+def test_daily_restore_checks_document_and_model_shape_separately(
+    demand_store, configuration, fit_counts, family, field, value, error
+):
+    """A valid receipt hash cannot bless invalid baseline or regression parameters."""
+    samples = samples_before(NOW)
+    documents = demand_store.documents
+    trained = daily_models(documents, configuration, samples, NOW)
+    assert set(trained) == {"baseline", "ridge"}
+    name = "active-training-" + digest("household") + ".json"
+    corrupted = documents.read(name)
+    section = corrupted if family is None else corrupted["models"][family]
+    section[field] = value
+    if family is None:
+        corrupted["binding"] = "unrelated learner binding"
+    del corrupted["checksum"]
+    corrupted["checksum"] = digest(corrupted)
+    documents.write(name, corrupted)
+
+    reopened = SqlDocuments(documents.engine, "demand")
+    with pytest.raises(ValueError, match=error):
+        daily_models(reopened, configuration, samples, NOW)
+    assert reopened.read(name) == corrupted
+    assert [learner.call_count for learner in fit_counts] == [1, 1, 0]
+
+
+@pytest.mark.parametrize("failure", [ImportError, OSError])
+def test_restoration_retries_only_weather_and_keeps_checked_receipt(
+    demand_store, configuration, fit_counts, failure
+):
+    """A temporary native dependency failure still allows both restored scalar models."""
+    samples = samples_before(NOW)
+    options = {"temperatures": temperatures_for(samples, NOW), "weather_sensitive": True}
+    documents = demand_store.documents
+    first = daily_models(documents, configuration, samples, NOW, **options)
+    assert set(first) == {"baseline", "ridge", "weather"}
+    before = pointer(documents)
+    reopened = SqlDocuments(documents.engine, "demand")
+    with patch.object(WeatherDemandModel, "restore", side_effect=failure("synthetic unavailable")):
+        usable = daily_models(reopened, configuration, samples, NOW, **options)
+    assert usable == {"baseline": first["baseline"], "ridge": first["ridge"]}
+    assert pointer(reopened) == before
+
+    recovered = daily_models(reopened, configuration, samples, NOW, **options)
+    assert recovered == first
+    assert pointer(reopened) == before
+    assert [learner.call_count for learner in fit_counts] == [1, 1, 1]
