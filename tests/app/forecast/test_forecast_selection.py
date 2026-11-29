@@ -20,6 +20,15 @@ from open_energy_planner.savings.model import Frame, PendingSettlement
 from tests.app.savings.support.scenarios import START, contract, problem
 
 
+@pytest.mark.parametrize(
+    ("final_status", "activity_state", "health_state"),
+    [
+        ("pending", "skipped", "unknown"),
+        ("failed", "failed", "degraded"),
+        ("ok", "completed", "available"),
+        ("interrupted", "interrupted", "unknown"),
+    ],
+)
 @pytest.mark.parametrize("operation", ["capture", "evaluate"])
 @pytest.mark.parametrize(
     "kind, names, expected_label",
@@ -30,9 +39,17 @@ from tests.app.savings.support.scenarios import START, contract, problem
     ],
 )
 def test_model_comparison_activity_names_its_captured_subject(
-    tmp_path, monkeypatch, operation, kind, names, expected_label
+    tmp_path,
+    monkeypatch,
+    operation,
+    kind,
+    names,
+    expected_label,
+    final_status,
+    activity_state,
+    health_state,
 ):
-    """Capture and evaluation identify the compared household or roof without exposing opaque IDs."""
+    """Report the final retained outcome and identify the household or roof without opaque IDs."""
     import asyncio
 
     from open_energy_planner.activities.events import Events
@@ -68,9 +85,13 @@ def test_model_comparison_activity_names_its_captured_subject(
         }
 
         def compare():
-            """Leave missing evidence pending while executing the actual activity lifecycle."""
+            """Settle the caller's outcome before the activity context closes."""
             with runtime._comparison(payload) as result:
                 assert result == {"status": "pending"}
+                if final_status == "interrupted":
+                    runtime.stop.set()
+                else:
+                    result["status"] = final_status
 
         try:
             await asyncio.to_thread(compare)
@@ -79,7 +100,8 @@ def test_model_comparison_activity_names_its_captured_subject(
                 for row in events.changes(cursor)["events"]
                 if row["topic"] == "activity"
             ]
-            assert [row["state"] for row in rows] == ["running", "skipped"]
+            assert [row["state"] for row in rows] == ["running", activity_state]
+            assert events.health["models"]["state"] == health_state
             assert all(row["context"] == {"label": expected_label} for row in rows)
         finally:
             await events.close()
@@ -198,6 +220,24 @@ def test_wrong_timing_is_not_rescued_by_hindsight_dispatch():
     result = score(capture, original, realized(bindings, (1, 0)), markets, terms, dispatch)
     assert result["baseline"]["economic_cost"] == pytest.approx(0.1)
     assert result["candidate"]["economic_cost"] == pytest.approx(0.2)
+
+
+def test_each_frozen_scenario_uses_the_same_terminal_inventory_valuation():
+    """The candidate buys energy for 0.60 and retains 1 kWh worth 0.30 under the common valuation."""
+    original, capture, terms, markets, bindings = shadow_fixture()
+    original["input_snapshot"]["problem"]["terminal_valuations"][0]["rate"] = 0.3
+    capture["candidate"]["steps"][-1]["devices"]["battery"]["power_w"] = 0
+
+    result = score(capture, original, realized(bindings, (0, 1)), markets, terms, dispatch)
+
+    baseline, candidate = result["baseline"], result["candidate"]
+    assert baseline["end_stored"] == {"battery": 0}
+    assert baseline["inventory_change"] == 0
+    assert baseline["economic_cost"] == pytest.approx(0.5)
+    assert candidate["end_stored"] == {"battery": 1}
+    assert candidate["purchase"] == pytest.approx(0.6)
+    assert candidate["inventory_change"] == pytest.approx(0.3)
+    assert candidate["economic_cost"] == pytest.approx(0.3)
 
 
 def test_estimated_or_missing_measurements_cannot_promote_a_model():
@@ -738,6 +778,23 @@ def test_model_family_identity_tracks_location_contract_strategy_and_feature_mod
         assert [row["family_id"] for row in first[1:]] == [
             row["family_id"] for row in temperature[1:]
         ]
+        assert all(row["eligibility_issue"] is None for row in first)
+
+        solar.configuration = replace(
+            solar.configuration,
+            inverters=tuple(
+                replace(inverter, hybrid=True) for inverter in solar.configuration.inverters
+            ),
+        )
+        pv_blocked = variants(installation, demand, solar, terms, Strategy.COST, "counter-a")
+        assert {row["eligibility_issue"] for row in pv_blocked} == {
+            "Available PV needs uncurtailed, independent production evidence"
+        }
+        demand.candidate = replace(demand.candidate, excluded_devices=("controlled-load",))
+        load_blocked = variants(installation, demand, solar, terms, Strategy.COST, "counter-a")
+        assert {row["eligibility_issue"] for row in load_blocked} == {
+            "Controlled-load realization is required for model comparison"
+        }
     finally:
         repository.close()
 

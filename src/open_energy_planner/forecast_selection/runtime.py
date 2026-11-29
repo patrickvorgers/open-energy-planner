@@ -69,17 +69,7 @@ def variants(installation, demand, solar, contract, strategy, counter_version=No
                 "algorithm": solar.candidate.model if solar.candidate else "pvwatts-calibrated-v2",
             }
         )
-    inverters = {row.inverter_id: row for row in solar.configuration.inverters}
-    blocker = (
-        "Available PV needs uncurtailed, independent production evidence"
-        if any(
-            source.can_curtail or inverters[source.inverter_id].hybrid
-            for source in solar.configuration.sources
-        )
-        else None
-    )
-    if demand.candidate and demand.candidate.excluded_devices:
-        blocker = "Controlled-load realization is required for model comparison"
+    blocker = _comparison_eligibility(demand.candidate, solar.configuration)
     return [
         {
             **row,
@@ -95,6 +85,22 @@ def variants(installation, demand, solar, contract, strategy, counter_version=No
         }
         for row in rows
     ]
+
+
+def _comparison_eligibility(demand_candidate, solar_configuration):
+    """Require evidence that separates household demand and independently observable PV."""
+    inverters = {row.inverter_id: row for row in solar_configuration.inverters}
+    blocker = (
+        "Available PV needs uncurtailed, independent production evidence"
+        if any(
+            source.can_curtail or inverters[source.inverter_id].hybrid
+            for source in solar_configuration.sources
+        )
+        else None
+    )
+    if demand_candidate and demand_candidate.excluded_devices:
+        blocker = "Controlled-load realization is required for model comparison"
+    return blocker
 
 
 class ModelSelection:
@@ -317,7 +323,7 @@ class ModelSelection:
         if self.events is None:
             yield self._execute(payload)
             return
-        from ..activities.events import Health, Outcome
+        from ..activities.events import Health
 
         subject = payload.get("variant") or payload.get("capture") or {}
         names = payload["original"].get("comparison_names", {})
@@ -343,38 +349,36 @@ class ModelSelection:
                     "Comparison evidence could not be accepted. Baseline models remain active.",
                 )
                 raise
-            interrupted = self.stop.is_set()
-            usable = result["status"] == "ok" and not interrupted
-            pending = result["status"] == "pending" and not interrupted
-            self.events.finish_thread(
-                identity,
-                Outcome.INTERRUPTED
-                if interrupted
-                else Outcome.COMPLETED
-                if usable
-                else Outcome.SKIPPED
-                if pending
-                else Outcome.FAILED,
-                "Forecast comparison evidence is available."
-                if usable
-                else "Comparison evidence is pending. Baseline models remain active."
-                if pending
-                else "No new usable comparison evidence. Baseline models remain active.",
-                usable=usable,
+            self._report_comparison_result(identity, result["status"])
+
+    def _report_comparison_result(self, identity, status):
+        """Publish the final outcome after the caller has finished retaining evidence."""
+        from ..activities.events import Health, Outcome
+
+        if self.stop.is_set():
+            outcome = Outcome.INTERRUPTED
+        else:
+            outcome = {"ok": Outcome.COMPLETED, "pending": Outcome.SKIPPED}.get(
+                status, Outcome.FAILED
             )
-            self.events.availability_thread(
-                "models",
-                Health.AVAILABLE
-                if usable
-                else Health.UNKNOWN
-                if pending or interrupted
-                else Health.DEGRADED,
-                "Comparison evidence is available."
-                if usable
-                else "Waiting for comparison evidence. Baseline models remain active."
-                if pending or interrupted
-                else "Baseline models remain active without new comparison evidence.",
-            )
+        if outcome == Outcome.COMPLETED:
+            detail = "Forecast comparison evidence is available."
+            health = Health.AVAILABLE
+            availability = "Comparison evidence is available."
+        elif outcome == Outcome.SKIPPED:
+            detail = "Comparison evidence is pending. Baseline models remain active."
+            health = Health.UNKNOWN
+            availability = "Waiting for comparison evidence. Baseline models remain active."
+        else:
+            detail = "No new usable comparison evidence. Baseline models remain active."
+            if outcome == Outcome.INTERRUPTED:
+                health = Health.UNKNOWN
+                availability = "Waiting for comparison evidence. Baseline models remain active."
+            else:
+                health = Health.DEGRADED
+                availability = "Baseline models remain active without new comparison evidence."
+        self.events.finish_thread(identity, outcome, detail, usable=outcome == Outcome.COMPLETED)
+        self.events.availability_thread("models", health, availability)
 
     def _execute(self, payload):
         """Translate bounded process failure into explicit absent selection evidence, never a fabricated score."""
