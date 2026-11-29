@@ -7,6 +7,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from aiohttp import ClientSession
 
+from open_energy_planner.build_info import BUILD_INFO
 from open_energy_planner.home_assistant.observation_wire import parse_configuration
 from open_energy_planner.storage.counters import CounterStore
 from tests.app.contract.support.settings import settings
@@ -114,7 +115,10 @@ async def prepare(session, url, *, draft=False, multiple=False, statistics=True,
     }
 
 
-def test_annual_history_over_http_persists_seed_and_supplies_measured_plan_budget(tmp_path):
+@pytest.mark.parametrize("commands_view", [False, True])
+def test_annual_history_over_http_persists_seed_and_supplies_measured_plan_budget(
+    tmp_path, commands_view
+):
     """Accept a bounded annual transfer. 2 kWh/hour without a physical live tail becomes the planner's actual starting quota."""
 
     async def scenario():
@@ -128,9 +132,22 @@ def test_annual_history_over_http_persists_seed_and_supplies_measured_plan_budge
                 anonymous.post(url + "/v1/history", json=body) as response,
             ):
                 assert response.status == 401
-            async with session.post(url + "/v1/history", json=body) as response:
+            headers = (
+                {
+                    "X-OEP-View": "commands",
+                    "X-OEP-Release": BUILD_INFO["version"],
+                    "X-OEP-Build": BUILD_INFO["build"] or "",
+                }
+                if commands_view
+                else None
+            )
+            async with session.post(url + "/v1/history", json=body, headers=headers) as response:
                 assert response.status == 200, await response.text()
-                assert (await response.json())["bonus_history"]["request"] is None
+                result = await response.json()
+                if commands_view:
+                    assert result == {"accepted": True, "issue": None}
+                else:
+                    assert result["bonus_history"]["request"] is None
             book = read_current(tmp_path, CounterStore)
             expected = 2 * (len(body["statistics"][0]["hours"]) - 1)
             assert book.seeds[0].used_kwh == expected
