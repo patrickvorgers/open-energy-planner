@@ -1572,10 +1572,7 @@ class ApplianceService:
             raise ValueError("Invalid task/attempt identity")
         task = self.state["tasks"].get(entity)
         if archived and (not task or task["id"] != task_id):
-            key = "appliance-task-" + task_id + ".json"
-            task = self.documents.read(key) if self.documents.exists(key) else None
-            if task and (task.get("entity_id") != entity or task.get("status") != "cancelled"):
-                task = None
+            task = self._cancelled_task_archive(entity, task_id)
         if (
             not task
             or task["id"] != task_id
@@ -1583,6 +1580,14 @@ class ApplianceService:
             or task["attempt"]["id"] != attempt_id
         ):
             raise ValueError("Unknown or stale appliance task/attempt")
+        return task
+
+    def _cancelled_task_archive(self, entity, task_id):
+        """Return a superseded task only when the exact owner and cancelled status match."""
+        key = "appliance-task-" + task_id + ".json"
+        task = self.documents.read(key) if self.documents.exists(key) else None
+        if task and (task.get("entity_id") != entity or task.get("status") != "cancelled"):
+            task = None
         return task
 
     def feedback(self, entity, task_id, attempt_id, event, at, now, *, cancelled=False):
@@ -1595,7 +1600,6 @@ class ApplianceService:
         may therefore differ from current planning work.
         """
         task = self.match(entity, task_id, attempt_id, archived=True)
-        attempt = task["attempt"]
         evidence = {
             "attempt_id": attempt_id,
             "event": event,
@@ -1604,6 +1608,21 @@ class ApplianceService:
         }
         if evidence in task["events"]:
             return task
+        self._validate_feedback(task, event, at, now, cancelled)
+        data = deepcopy(self.state)
+        historical = self.state["tasks"].get(entity, {}).get("id") != task_id
+        changed = deepcopy(task) if historical else data["tasks"][entity]
+        self._apply_feedback(changed, evidence, task["status"])
+        if historical:
+            self._commit_archived_feedback(task_id, evidence, changed)
+        else:
+            self.commit(data)
+        return changed
+
+    @staticmethod
+    def _validate_feedback(task, event, at, now, cancelled):
+        """Allow only chronological, bounded and compatible physical transitions."""
+        attempt = task["attempt"]
         if event not in ("started", "not_started", "completed") or type(cancelled) is not bool:
             raise ValueError("Unsupported execution feedback")
         if at > now + timedelta(seconds=1) or at < instant(attempt["issued_at"]):
@@ -1619,30 +1638,31 @@ class ApplianceService:
             raise ValueError("Confirm that this attempt cannot execute later")
         if event == "completed" and (status != "started" or at < instant(attempt["started_at"])):
             raise ValueError("Completion requires confirmed actual start")
-        data = deepcopy(self.state)
-        historical = self.state["tasks"].get(entity, {}).get("id") != task_id
-        changed = deepcopy(task) if historical else data["tasks"][entity]
+
+    @staticmethod
+    def _apply_feedback(changed, evidence, previous_status):
+        """Record accepted outcomes while retaining an existing observation or cancellation fence."""
+        event = evidence["event"]
         changed["events"].append(evidence)
         changed["attempt"]["status"] = event
         if event == "started":
-            changed["attempt"]["started_at"] = at.isoformat()
+            changed["attempt"]["started_at"] = evidence["at"]
             changed["status"] = "running"
         elif event == "completed":
-            changed["attempt"]["completed_at"] = at.isoformat()
+            changed["attempt"]["completed_at"] = evidence["at"]
             changed["status"] = "completed"
         else:
             changed.update(status="pending", scheduled_start=None, plan_id=None)
-        if task["status"] in ("cancelled", "execution_observed"):
-            changed["status"] = task["status"]
-        if historical:
-            with self.documents.transaction():
-                self.documents.write(
-                    "appliance-feedback-" + digest([task_id, evidence]) + ".json", changed
-                )
-                self.documents.write("appliance-task-" + task_id + ".json", changed)
-        else:
-            self.commit(data)
-        return changed
+        if previous_status in ("cancelled", "execution_observed"):
+            changed["status"] = previous_status
+
+    def _commit_archived_feedback(self, task_id, evidence, changed):
+        """Commit the historical projection and immutable evidence in the same transaction."""
+        with self.documents.transaction():
+            self.documents.write(
+                "appliance-feedback-" + digest([task_id, evidence]) + ".json", changed
+            )
+            self.documents.write("appliance-task-" + task_id + ".json", changed)
 
     def document(self, now=None, enabled=False, plan=None, *, raw_entity=None):
         """Expose current work and learned profile evidence. Archived transitions remain in the database."""
