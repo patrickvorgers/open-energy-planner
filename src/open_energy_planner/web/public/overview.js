@@ -29,11 +29,23 @@ const isMoneyUnit = (unit) => /^[A-Z]{3}(\/kWh)?$/.test(unit || "");
 const number = (value) => typeof value === "number" && Number.isFinite(value) ? value.toLocaleString(undefined, {maximumFractionDigits: 3}) : "-";
 /** Share numeric precision across evidence cards, tooltip columns and chart axes. Units remain separate. */
 const valueText = (value, unit) => unit === "%" ? percentage(value, false) : unit === "W" ? Math.round(value).toLocaleString() : (isMoneyUnit(unit) ? money : number)(value);
+/** Use the session route for bootstrap; ordinary reads use the current token. */
+function overviewResponse(path, signal) {
+    if (path === "setup/session") return sessionResponse(base, signal);
+    const headers = token ? {Authorization: `Bearer ${token}`} : {};
+    return fetch(base + path, {headers, redirect: "error", cache: "no-store", signal});
+}
+
+/** Reject a response addressed to a different frozen plan before rendering its contents. */
+function requirePlanIdentity(actual, requested) {
+    if (actual !== requested) throw new Error("Cannot read this view: The plan identity does not match. Please retry.");
+}
+
 /** Read JSON with owned guidance and a default deadline. An explicit signal owns its request group. */
 async function api(path, signal = AbortSignal.timeout(PLAN_READ_TIMEOUT_MILLISECONDS)) {
     let response;
     try {
-        response = path === "setup/session" ? await sessionResponse(base, signal) : await fetch(base + path, {headers: token ? {Authorization: `Bearer ${token}`} : {}, redirect: "error", cache: "no-store", signal});
+        response = await overviewResponse(path, signal);
     } catch (error) {
         throw new Error(signal?.aborted || error?.name === "TimeoutError" ? "This view took too long to load. Please retry." : "Cannot read this view: Check the connection and retry.");
     }
@@ -102,36 +114,51 @@ function deviceFill(color, state) {
     return brush.createPattern(tile, "repeat");
 }
 
-/** Render app-owned factual cards as text. Never infer reasons or interpret device names as markup. */
+/** Create one labelled inverter group in the order its first fact card appears. */
+function evidenceGroup(parent, {title, id}, groups) {
+    if (groups.has(id)) return groups.get(id);
+    const section = document.createElement("section"), heading = document.createElement("h4"), grid = document.createElement("div");
+    section.className = "evidence-inverter-group";
+    section.setAttribute("aria-label", title);
+    heading.textContent = title; grid.className = "evidence-grid";
+    section.append(heading, grid); parent.append(section); groups.set(id, grid);
+    return grid;
+}
+
+/** Retain original evidence precision, including the special wear coefficient. */
+function evidenceFactValue(fact) {
+    if (fact.value == null) return "Not recorded";
+    if (typeof fact.value !== "number") return fact.value;
+    const formatted = fact.key === "wear_cost_per_kwh" ? configuredRate(fact.value) : valueText(fact.value, fact.unit);
+    return `${formatted} ${fact.unit}`.trim();
+}
+
+/** Draw a card without interpreting domain labels or observations as markup. */
+function evidenceCard(card) {
+    const article = document.createElement("article"), heading = document.createElement(card.group ? "h5" : "h4"), list = document.createElement("dl");
+    article.className = "evidence-card"; heading.textContent = card.title; article.append(heading);
+    for (const fact of card.facts) {
+        const term = document.createElement("dt"), value = document.createElement("dd");
+        term.textContent = fact.label; value.textContent = evidenceFactValue(fact);
+        list.append(term, value);
+    }
+    article.append(list);
+    for (const observation of card.observations) {
+        const text = document.createElement("p"); text.className = "evidence-observation"; text.textContent = observation; article.append(text);
+    }
+    return article;
+}
+
+/** Render app-owned factual cards in their source order and separate inverter groups. */
 function evidenceCards(parent, cards) {
     parent.replaceChildren();
     const groups = new Map();
     for (const card of cards) {
-        let target = parent;
-        if (card.group) {
-            if (!groups.has(card.group.id)) {
-                const section = document.createElement("section"), title = document.createElement("h4"), grid = document.createElement("div");
-                section.className = "evidence-inverter-group"; section.setAttribute("aria-label", card.group.title);
-                title.textContent = card.group.title; grid.className = "evidence-grid";
-                section.append(title, grid); parent.append(section); groups.set(card.group.id, grid);
-            }
-            target = groups.get(card.group.id);
-        }
-        const article = document.createElement("article"), heading = document.createElement(card.group ? "h5" : "h4"), list = document.createElement("dl");
-        article.className = "evidence-card"; heading.textContent = card.title; article.append(heading);
-        for (const fact of card.facts) {
-            const term = document.createElement("dt"), value = document.createElement("dd");
-            term.textContent = fact.label;
-            value.textContent = fact.value == null ? "Not recorded" : typeof fact.value === "number" ? `${fact.key === "wear_cost_per_kwh" ? configuredRate(fact.value) : valueText(fact.value, fact.unit)} ${fact.unit}`.trim() : fact.value;
-            list.append(term, value);
-        }
-        article.append(list);
-        for (const observation of card.observations) {
-            const text = document.createElement("p"); text.className = "evidence-observation"; text.textContent = observation; article.append(text);
-        }
-        target.append(article);
+        const target = card.group ? evidenceGroup(parent, card.group, groups) : parent;
+        target.append(evidenceCard(card));
     }
 }
+
 /** Explain when a quarter shows the mean of only the covered portion. */
 function balanceNotes(bar, axisTime) {
     return bar.coveredStart !== bar.start || bar.coveredEnd !== bar.end
@@ -1146,9 +1173,8 @@ function inspect() {
     $("evidence-time").textContent = evidence ? `From ${when(evidence.start)} to ${when(evidence.end)}: ${number((Date.parse(evidence.end) - Date.parse(evidence.start)) / MILLISECONDS_PER_MINUTE)} minutes: Energy quantities apply to this interval. Prices are rates per kWh.` : "";
     $("evidence-issue").textContent = evidence?.issue || planEvidence?.issue || (!planEvidence ? $("plan-evidence-status").textContent : !evidence ? "Original interval evidence is unavailable." : "");
 }
-/** Switch focused functional pages. Keep forms, selected versions and chart data in memory. */
-function view() {
-    const selected = location.hash === "#savings" ? "savings" : "planning";
+/** Keep view labels and same-origin workspace navigation in sync. */
+function renderOverviewNavigation(selected) {
     const title = selected === "savings" ? "Savings" : "Planning";
     $("page-title").textContent = title;
     $("page-icon").src = base + `setup/icons/${selected}.svg`;
@@ -1161,13 +1187,24 @@ function view() {
         const host = parent !== window && parent.document.getElementById("workspace-content");
         if (host?.contentWindow === window) host.dispatchEvent(new Event("oep-view-change"));
     } catch { /* Standalone and cross-origin views have no shared navigation owner. */ }
-    for (const instance of charts.values()) instance.resize();
-    for (const tooltip of document.querySelectorAll(".chart-tooltip")) tooltip.hidden = true;
+}
+
+/** Reconcile the selected view without discarding its existing result. */
+function refreshVisibleOverview(selected) {
     if (overviewSessionReady && (overviewIngress || token)) {
         if (selected === "savings") savings();
         else if (renderedPlanId && renderedPlanId === $("plan-version").value && planSourceNamesGeneration !== sourceNamesGeneration) showPlan();
         else if (!planRefreshEnabled && !selectedLinkedPlan) load();
     }
+}
+
+/** Switch focused functional pages. Keep forms, selected versions and chart data in memory. */
+function view() {
+    const selected = location.hash === "#savings" ? "savings" : "planning";
+    renderOverviewNavigation(selected);
+    for (const instance of charts.values()) instance.resize();
+    for (const tooltip of document.querySelectorAll(".chart-tooltip")) tooltip.hidden = true;
+    refreshVisibleOverview(selected);
 }
 window.addEventListener("hashchange", view);
 $("inspect-time").addEventListener("input", inspect);
@@ -1310,6 +1347,20 @@ function clearPlanComparisons() {
     $("plan-evidence-status").textContent = "Open this panel to load original plan evidence.";
     evidenceCards($("plan-evidence"), []);
 }
+/** Admit only the shared read that still belongs to the charted original. */
+function ownsEvidenceRead(pending, id) {
+    return evidenceRequest === pending && id === renderedPlanId;
+}
+
+/** Display evidence admitted for the selected original while retaining the inspected interval. */
+function renderOriginalEvidence(evidence) {
+    planEvidence = evidence;
+    $("evidence-period").textContent = planEvidence?.period ? `From ${when(planEvidence.period.start)} to ${when(planEvidence.period.end)}: ${number(planEvidence.period.duration_h)} hours: All totals below cover this whole period.` : "";
+    $("plan-evidence-status").textContent = planEvidence?.issue || "";
+    evidenceCards($("plan-evidence"), planEvidence?.summary || []);
+    inspect();
+}
+
 /**
  * Load evidence for an open disclosure, sharing completion through rendering and recovery.
  * Callers joining a pending read await the same lifecycle without issuing another fetch.
@@ -1323,15 +1374,11 @@ function loadPlanEvidence() {
     const pending = (async () => {
         try {
             const data = await api(`v1/plans/${encodeURIComponent(id)}/comparison?view=evidence`);
-            if (evidenceRequest !== pending || id !== renderedPlanId) return;
-            if (data.plan_id !== id) throw new Error("Cannot read this view: The plan identity does not match. Please retry.");
-            planEvidence = data.evidence;
-            $("evidence-period").textContent = planEvidence?.period ? `From ${when(planEvidence.period.start)} to ${when(planEvidence.period.end)}: ${number(planEvidence.period.duration_h)} hours: All totals below cover this whole period.` : "";
-            $("plan-evidence-status").textContent = planEvidence?.issue || "";
-            evidenceCards($("plan-evidence"), planEvidence?.summary || []);
-            inspect();
+            if (!ownsEvidenceRead(pending, id)) return;
+            requirePlanIdentity(data.plan_id, id);
+            renderOriginalEvidence(data.evidence);
         } catch {
-            if (evidenceRequest !== pending || id !== renderedPlanId) return;
+            if (!ownsEvidenceRead(pending, id)) return;
             planEvidence = null;
             const message = "Original plan evidence is unavailable. Close and reopen this panel to retry.";
             $("plan-evidence-status").textContent = $("evidence-issue").textContent = message;
@@ -1412,6 +1459,28 @@ function intervalContractRates({plan, bonusRules, index, start, end, prices, tar
     return {spotRate: tariff?.market_price, buyRate, sellRate, exportWithBonus, rankedExportRate: bonusRules.length ? exportWithBonus : sellRate};
 }
 
+/** Clear only chart data owned by the prior plan; a running standalone preview can stay. */
+function clearSelectedPlanCharts(clearPrices) {
+    for (const chartId of ["plan-chart", "reference-chart", "self-consumption-chart", "energy-chart", "forecast-chart", "price-chart"]) {
+        if (chartId === "price-chart" && !clearPrices) continue;
+        if (charts.has(chartId)) chart(chartId, [], {deferRange: true});
+    }
+}
+
+/** Show pending or empty comparison and evidence state until the selected original arrives. */
+function resetSelectedPlanDetails(id) {
+    $("reference-issue").textContent = $("self-consumption-issue").textContent = "";
+    for (const caption of document.querySelectorAll(".scenario-period")) caption.textContent = id ? "Loading original plan comparison…" : "No plan selected.";
+    for (const costId of ["reference-costs", "self-consumption-costs", "ems-costs"]) renderScenarioCosts(costId, null, "", null, costId !== "reference-costs");
+    $("expected-benefit").textContent = "";
+    planEvidence = null;
+    $("inspect-time").disabled = true;
+    $("inspect-values").textContent = id ? "Loading original interval values…" : "No plan selected.";
+    $("evidence-period").textContent = ""; $("plan-evidence-status").textContent = id ? "Loading original whole-plan evidence…" : "No plan selected.";
+    evidenceCards($("plan-evidence"), []);
+    $("evidence-time").textContent = ""; $("evidence-issue").textContent = id ? "Loading original plan evidence…" : "No plan selected.";
+}
+
 /** Clear display state before reading a different plan or the live price preview. */
 function resetPlanSelection(id) {
     periodCostPlan = null; periodCostKey = ""; periodCostRequest++;
@@ -1431,20 +1500,16 @@ function resetPlanSelection(id) {
     planningQuarters = new Map();
     clearLinkedInspection();
     clearBatteryPlan();
-    for (const chartId of ["plan-chart", "reference-chart", "self-consumption-chart", "energy-chart", "forecast-chart", "price-chart"]) {
-        if (chartId === "price-chart" && !clearPrices) continue;
-        if (charts.has(chartId)) chart(chartId, [], {deferRange: true});
-    }
-    $("reference-issue").textContent = $("self-consumption-issue").textContent = "";
-    for (const caption of document.querySelectorAll(".scenario-period")) caption.textContent = id ? "Loading original plan comparison…" : "No plan selected.";
-    for (const costId of ["reference-costs", "self-consumption-costs", "ems-costs"]) renderScenarioCosts(costId, null, "", null, costId !== "reference-costs");
-    $("expected-benefit").textContent = "";
-    planEvidence = null;
-    $("inspect-time").disabled = true;
-    $("inspect-values").textContent = id ? "Loading original interval values…" : "No plan selected.";
-    $("evidence-period").textContent = ""; $("plan-evidence-status").textContent = id ? "Loading original whole-plan evidence…" : "No plan selected.";
-    evidenceCards($("plan-evidence"), []);
-    $("evidence-time").textContent = ""; $("evidence-issue").textContent = id ? "Loading original plan evidence…" : "No plan selected.";
+    clearSelectedPlanCharts(clearPrices);
+    resetSelectedPlanDetails(id);
+}
+
+/** Preserve the loaded original and any previous comparison during a failed supplement. */
+function showSimulationReadFailure() {
+    simulationReadPending = true;
+    const message = periodCostPlan ? "Simulation update is unavailable. Showing the previously loaded comparisons. Use Refresh overview to retry." : "Simulations are unavailable. Use Refresh overview to retry.";
+    $("overview-status").textContent = `Plan loaded. ${message}`;
+    for (const caption of document.querySelectorAll(".scenario-period")) caption.textContent = message;
 }
 
 /** Settle independently loaded simulations and evidence for the still-selected plan. */
@@ -1456,17 +1521,14 @@ async function finishPlanSupplements(simulationRead, plan, id, request) {
         if (result.error) throw result.error;
         const supplementary = result.value;
         if (request !== selectionRequest) return false;
-        if (supplementary.plan_id !== id) throw new Error("Cannot read this view: The plan identity does not match. Please retry.");
+        requirePlanIdentity(supplementary.plan_id, id);
         renderPlanComparisons(supplementary, plan);
         simulationReadPending = false;
         simulationsLoaded = true;
         return true;
     } catch {
         if (request !== selectionRequest) return false;
-        simulationReadPending = true;
-        const message = periodCostPlan ? "Simulation update is unavailable. Showing the previously loaded comparisons. Use Refresh overview to retry." : "Simulations are unavailable. Use Refresh overview to retry.";
-        $("overview-status").textContent = `Plan loaded. ${message}`;
-        for (const caption of document.querySelectorAll(".scenario-period")) caption.textContent = message;
+        showSimulationReadFailure();
         return true;
     } finally {
         if (request === selectionRequest && simulationsLoaded && evidenceRequest) $("overview-status").textContent = "Plan loaded. Loading original plan evidence…";
@@ -1676,6 +1738,29 @@ function renderOriginalPlanCharts(plan, balance, batteryLabels, points, {id, cur
     $("inspect-time").max = Math.max(0, inspectSteps.length - 1); $("inspect-time").value = 0; inspect(); applyRange();
 }
 
+/** Rebuild rendering for the admitted original before any supplemental transition. */
+function renderSelectedOriginal(plan, id) {
+    const {samePlan, currency} = renderOriginalPlanHeader(plan, id);
+    const {balance, batteryLabels, points, bonusRules} = prepareOriginalPlanEvidence(plan, currency);
+    renderOriginalPlanCharts(plan, balance, batteryLabels, points, {id, currency, samePlan, bonusRules});
+}
+
+/** Keep an already displayed plan on failed refresh, or show a failed explicit selection. */
+function showOriginalReadFailure(error, retained) {
+    if (retained) {
+        planReadPending = true;
+        $("overview-status").textContent = `${error.message} Showing the previously loaded plan. The update is not available yet.`;
+        return;
+    }
+    for (const caption of document.querySelectorAll(".scenario-period")) caption.textContent = "Original plan comparison unavailable.";
+    renderedPlanId = null;
+    $("current-price-status").textContent = `Selected plan prices could not be loaded. ${error.message}`;
+    $("overview-status").textContent = error.message;
+    $("plan-description").textContent = "Selected plan could not be loaded.";
+    $("plan-evidence-status").textContent = $("evidence-issue").textContent = `Original evidence could not be loaded. ${error.message}`;
+    $("inspect-values").textContent = "Original interval values could not be loaded.";
+}
+
 /**
  * Fetch frozen advice and separate valuations, ignoring stale selection responses.
  * Read plan and simulations concurrently, displaying the original as soon as it arrives. Evidence loads only on disclosure.
@@ -1710,10 +1795,8 @@ async function showPlan(signal, background = false) {
         const data = await planRead;
         if (request !== selectionRequest) { simulationController.abort(); return false; }
         const plan = data.plan;
-        if (plan?.plan_id !== id) throw new Error("Cannot read this view: The plan identity does not match. Please retry.");
-        const {samePlan, currency} = renderOriginalPlanHeader(plan, id);
-        const {balance, batteryLabels, points, bonusRules} = prepareOriginalPlanEvidence(plan, currency);
-        renderOriginalPlanCharts(plan, balance, batteryLabels, points, {id, currency, samePlan, bonusRules});
+        requirePlanIdentity(plan?.plan_id, id);
+        renderSelectedOriginal(plan, id);
         renderedPlanId = id;
         planSourceNamesGeneration = sourceNamesAtRequest;
         if (requestedPlan === id) requestedPlan = null;
@@ -1722,23 +1805,18 @@ async function showPlan(signal, background = false) {
         return await finishPlanSupplements(simulationRead, plan, id, request);
     } catch (error) {
         simulationController.abort();
-        if (request === selectionRequest && retainDisplayedPlan) {
-            planReadPending = true;
-            $("overview-status").textContent = `${error.message} Showing the previously loaded plan. The update is not available yet.`;
-            return false;
-        }
-        if (request === selectionRequest) {
-            for (const caption of document.querySelectorAll(".scenario-period")) caption.textContent = "Original plan comparison unavailable.";
-            renderedPlanId = null;
-            $("current-price-status").textContent = `Selected plan prices could not be loaded. ${error.message}`;
-            $("overview-status").textContent = error.message;
-            $("plan-description").textContent = "Selected plan could not be loaded.";
-            $("plan-evidence-status").textContent = $("evidence-issue").textContent = `Original evidence could not be loaded. ${error.message}`;
-            $("inspect-values").textContent = "Original interval values could not be loaded.";
-        }
+        if (request === selectionRequest) showOriginalReadFailure(error, retainDisplayedPlan);
         return false;
     }
 }
+/** Use the original plan's opaque ID as the option identity. */
+function planVersionOption(plan) {
+    const option = document.createElement("option");
+    option.value = plan.plan_id;
+    option.textContent = planName(plan);
+    return option;
+}
+
 /** Page original plan identities without activating them. */
 async function plans(older = false, signal) {
     planRefreshEnabled = true;
@@ -1748,10 +1826,11 @@ async function plans(older = false, signal) {
     if (selectionGeneration !== selectionRequest) return false;
     if (!older) $("plan-version").replaceChildren();
     for (const plan of data.plans) {
-        const option = document.createElement("option"); option.value = plan.plan_id; option.textContent = planName(plan); $("plan-version").append(option);
+        $("plan-version").append(planVersionOption(plan));
     }
     cursor = data.next_before; $("older-plans").hidden = !cursor;
-    if (!older && linkedPlan) {
+    if (older) return;
+    if (linkedPlan) {
         const loading = selectOriginal(linkedPlan), request = selectionRequest;
         const loaded = await loading;
         if (request !== selectionRequest) return false;
@@ -1759,35 +1838,59 @@ async function plans(older = false, signal) {
         else $("overview-status").textContent = "The linked plan could not be loaded. Check the connection and choose Refresh to retry. No other plan has been selected.";
         return loaded;
     }
-    if (!older) { selectedLinkedPlan = false; return showPlan(); }
+    selectedLinkedPlan = false;
+    return showPlan();
 }
+/** Avoid polling during explicit reads, hidden pages and the independent Savings view. */
+function canPollPlans() {
+    return planRefreshEnabled && !planRefreshBusy && !overviewLoads && !document.hidden && location.hash !== "#savings";
+}
+
+/** Install a newer publication in the list without selecting it for a linked historical view. */
+function prependPublishedPlan(selector, latest, selected) {
+    [...selector.options].find(option => option.value === latest.plan_id)?.remove();
+    selector.prepend(planVersionOption(latest));
+    selector.value = selected;
+}
+
+/** Retry incomplete original and supplemental reads even if no new plan has been published. */
+function needsPlanRefresh(identity) {
+    return renderedPlanId !== identity || planReadPending || simulationReadPending;
+}
+
+/** Reject a poll superseded by explicit listing or changed latest selection. */
+function isCurrentPublication(latest, selector, previousLatest) {
+    return latest && !overviewLoads && previousLatest === (selector.options[0]?.value || "");
+}
+
+/** A failed preview can retry independently while no explicit archive read owns the view. */
+function retryPendingPricePreview() {
+    if (priceRefreshPending && !overviewLoads) {
+        return currentPrices(AbortSignal.timeout(PLAN_READ_TIMEOUT_MILLISECONDS));
+    }
+}
+
 /** Follow completed publications while preserving a deliberately selected historical plan. */
 async function refreshLatestPlan() {
-    if (!planRefreshEnabled || planRefreshBusy || overviewLoads || document.hidden || location.hash === "#savings") return;
+    if (!canPollPlans()) return;
     planRefreshBusy = true;
     const selector = $("plan-version"), previousLatest = selector.options[0]?.value || "";
     let priceRead;
     try {
         const data = await api("v1/plans?limit=1", AbortSignal.timeout(PLAN_READ_TIMEOUT_MILLISECONDS)), latest = data.plans[0];
-        if (!latest || overviewLoads || previousLatest !== (selector.options[0]?.value || "")) return;
+        if (!isCurrentPublication(latest, selector, previousLatest)) return;
         const selected = selector.value, followingLatest = !selectedLinkedPlan && selected === previousLatest;
         if (latest.plan_id !== previousLatest) {
             priceRead ??= currentPrices(AbortSignal.timeout(PLAN_READ_TIMEOUT_MILLISECONDS));
-            [...selector.options].find(option => option.value === latest.plan_id)?.remove();
-            const option = document.createElement("option");
-            option.value = latest.plan_id;
-            option.textContent = planName(latest);
-            selector.prepend(option);
-            selector.value = followingLatest ? latest.plan_id : selected;
+            prependPublishedPlan(selector, latest, followingLatest ? latest.plan_id : selected);
         }
-        const needsPlan = renderedPlanId !== latest.plan_id || planReadPending || simulationReadPending;
-        if (followingLatest && needsPlan) {
+        if (followingLatest && needsPlanRefresh(latest.plan_id)) {
             const signal = AbortSignal.timeout(PLAN_READ_TIMEOUT_MILLISECONDS);
             await Promise.all([showPlan(signal, true), priceRead ??= currentPrices(signal)]);
         }
     } catch { /* Retain the last usable plan and retry after a transient archive read failure. */ }
     finally {
-        if (!priceRead && priceRefreshPending && !overviewLoads) priceRead = currentPrices(AbortSignal.timeout(PLAN_READ_TIMEOUT_MILLISECONDS));
+        priceRead ||= retryPendingPricePreview();
         await Promise.allSettled([priceRead]);
         const priceChart = charts.get("price-chart");
         if (!overviewLoads && priceChart) await loadDailyPrices(priceChart);
@@ -1842,6 +1945,20 @@ async function currentPrices(signal) {
         return false;
     }
 }
+/** Always attempt the price preview after the original listing settles, with its own deadline. */
+function overviewPlanningReads(signal) {
+    const planRead = plans(false, signal);
+    const previewRead = planRead.catch(() => {}).then(
+        () => currentPrices(AbortSignal.timeout(PLAN_READ_TIMEOUT_MILLISECONDS))
+    );
+    return Promise.allSettled([planRead, previewRead]);
+}
+
+/** Finish a manual Savings load only if the tab, selected plan and cash period are still current. */
+function ownsSavingsConnection(period, selection) {
+    return period === periodRequest && selection === selectionRequest && location.hash === "#savings";
+}
+
 /** Refresh the active view, preserving errors owned by a newer selection or period. */
 async function load() {
     if (!overviewSessionReady && !await initializeOverview()) return;
@@ -1850,14 +1967,10 @@ async function load() {
         const signal = AbortSignal.timeout(PLAN_READ_TIMEOUT_MILLISECONDS);
         if (location.hash === "#savings") {
             const selection = selectionRequest, read = savings(signal), period = periodRequest;
-            if (await read && period === periodRequest && selection === selectionRequest && location.hash === "#savings") $("overview-status").textContent = CONNECTED_MESSAGE;
+            if (await read && ownsSavingsConnection(period, selection)) $("overview-status").textContent = CONNECTED_MESSAGE;
             return;
         }
-        const planRead = plans(false, signal);
-        const previewRead = planRead.catch(() => {}).then(
-            () => currentPrices(AbortSignal.timeout(PLAN_READ_TIMEOUT_MILLISECONDS))
-        );
-        const results = await Promise.allSettled([planRead, previewRead]);
+        const results = await overviewPlanningReads(signal);
         const failure = results.find(result => result.status === "rejected");
         if (failure) throw failure.reason;
     }
