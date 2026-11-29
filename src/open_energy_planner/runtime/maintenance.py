@@ -147,6 +147,99 @@ class MaintenanceHost:
                 "error": "Database recovery status could not be saved. Check free space and write permissions on the application data volume, then retry recovery.",
             }
 
+    async def _check_migration_destination(self, body):
+        """Check a fresh destination without releasing admission before probe cleanup."""
+        self.preflight = None
+        if not self.accepting:
+            raise ValueError
+        target_url = body["url"]
+        if target_url is not None and (not isinstance(target_url, str) or not target_url.strip()):
+            raise ValueError
+        source_url = selected_url(self.root, self.configured_url)
+        evidence = {}
+
+        def probe():
+            """Finish alias-probe cleanup before cancellation can release the operation lock."""
+            evidence.update(check_destination(self.root, source_url, target_url))
+
+        cancellation = await complete_write(probe)
+        if cancellation is not None:
+            raise cancellation
+        check_id = uuid4().hex
+        self.preflight = (check_id, source_url, target_url)
+        return {**evidence, "check_id": check_id}
+
+    def _begin_migration(self, body):
+        """Persist explicit checked overwrite consent before closing normal runtime admission."""
+        if (
+            not self.accepting
+            or body.get("overwrite") is not True
+            or self.preflight is None
+            or body.get("check_id") != self.preflight[0]
+        ):
+            raise ValueError
+        _, source_url, target_url = self.preflight
+        self.record(
+            source_url=source_url,
+            target_url=target_url,
+            released=False,
+            phase=MigrationPhase.PREPARING,
+            error=None,
+        )
+        self.accepting = False
+        self.preflight = None
+        self.task = asyncio.create_task(self.transfer())
+
+    def _retry_migration(self, body):
+        """Retry the retained target startup or require fresh overwrite consent for another copy."""
+        if (
+            self.journal is None
+            or self.accepting
+            or self.journal["phase"] not in {MigrationPhase.FAILED, MigrationPhase.INTERRUPTED}
+        ):
+            raise ValueError
+        if self.journal["released"]:
+            self.record(phase=MigrationPhase.RESTARTING, error=None)
+            self.task = asyncio.create_task(self.restart())
+        else:
+            if body.get("overwrite") is not True:
+                raise ValueError
+            self.record(phase=MigrationPhase.PREPARING, error=None)
+            self.task = asyncio.create_task(self.transfer())
+
+    def _restore_previous_database(self):
+        """Restore only a retained source whose destination has never been released."""
+        if not self.status()["can_restore"]:
+            raise ValueError
+        self.record(phase=MigrationPhase.RESTARTING, error=None)
+        self.task = asyncio.create_task(self.restart(restore=True))
+
+    def _status_error(self, journal):
+        """Prefer a durability failure over the retained phase error."""
+        return (
+            "Database recovery state could not be durably saved. Check the application data volume, repair its storage error and restart the app to read the retained recovery state."
+            if self.durability_error
+            else "Private database recovery settings are unreadable. Restore the bootstrap backup before starting the app."
+            if self.bootstrap_error
+            else journal.get("error")
+        )
+
+    def _status_url(self, journal):
+        """Describe the released target once selected, otherwise use the current backend."""
+        return (
+            journal["target_url"]
+            if journal.get("released")
+            else selected_url(self.root, self.configured_url)
+        )
+
+    def _recovery_actions(self, journal):
+        """Publish only the recovery operations allowed by the durable release boundary."""
+        if self.bootstrap_error or not journal:
+            return {"can_restore": False, "can_retry": False}
+        released = journal["released"]
+        can_retry = journal["phase"] in {MigrationPhase.FAILED, MigrationPhase.INTERRUPTED}
+        return {"can_restore": not released and can_retry, "can_retry": can_retry}
+
     def status(self):
         """Project durable phases and truthful progress without credentials or raw exceptions."""
         journal = self.journal or {}
@@ -156,39 +249,15 @@ class MaintenanceHost:
             if self.bootstrap_error
             else journal.get("phase", "idle"),
             "released": journal.get("released", False),
-            "error": "Database recovery state could not be durably saved. Check the application data volume, repair its storage error and restart the app to read the retained recovery state."
-            if self.durability_error
-            else "Private database recovery settings are unreadable. Restore the bootstrap backup before starting the app."
-            if self.bootstrap_error
-            else journal.get("error"),
+            "error": self._status_error(journal),
             "running": self.accepting,
-            "backend": "Unknown"
-            if self.bootstrap_error
-            else describe(
-                journal["target_url"]
-                if journal.get("released")
-                else selected_url(self.root, self.configured_url)
-            ),
+            "backend": "Unknown" if self.bootstrap_error else describe(self._status_url(journal)),
             "source": connection_description(journal.get("source_url")) if journal else None,
             "destination": connection_description(journal.get("target_url")) if journal else None,
             "connection": None
             if self.bootstrap_error
-            else connection_description(
-                journal["target_url"]
-                if journal.get("released")
-                else selected_url(self.root, self.configured_url)
-            ),
-            "can_restore": bool(
-                not self.bootstrap_error
-                and journal
-                and not journal["released"]
-                and journal["phase"] in {MigrationPhase.FAILED, MigrationPhase.INTERRUPTED}
-            ),
-            "can_retry": bool(
-                not self.bootstrap_error
-                and journal
-                and journal["phase"] in {MigrationPhase.FAILED, MigrationPhase.INTERRUPTED}
-            ),
+            else connection_description(self._status_url(journal)),
+            **self._recovery_actions(journal),
             **progress,
         }
 
@@ -488,69 +557,14 @@ def create_managed_app(directory, token, *, factory, **options):
                     raise TypeError
                 operation = request.match_info["action"]
                 if operation == "check":
-                    host.preflight = None
-                    if not host.accepting:
-                        raise ValueError
-                    target_url = body["url"]
-                    if target_url is not None and (
-                        not isinstance(target_url, str) or not target_url.strip()
-                    ):
-                        raise ValueError
-                    source_url = selected_url(host.root, host.configured_url)
-                    evidence = {}
-
-                    def probe():
-                        """Finish alias-probe cleanup before cancellation can release the operation lock."""
-                        evidence.update(check_destination(host.root, source_url, target_url))
-
-                    cancellation = await complete_write(probe)
-                    if cancellation is not None:
-                        raise cancellation
-                    check_id = uuid4().hex
-                    host.preflight = (check_id, source_url, target_url)
-                    return web.json_response(
-                        {**evidence, "check_id": check_id}, headers={"Cache-Control": "no-store"}
-                    )
+                    result = await host._check_migration_destination(body)
+                    return web.json_response(result, headers={"Cache-Control": "no-store"})
                 if operation == "start":
-                    if (
-                        not host.accepting
-                        or body.get("overwrite") is not True
-                        or host.preflight is None
-                        or body.get("check_id") != host.preflight[0]
-                    ):
-                        raise ValueError
-                    _, source_url, target_url = host.preflight
-                    host.record(
-                        source_url=source_url,
-                        target_url=target_url,
-                        released=False,
-                        phase=MigrationPhase.PREPARING,
-                        error=None,
-                    )
-                    host.accepting = False
-                    host.preflight = None
-                    host.task = asyncio.create_task(host.transfer())
+                    host._begin_migration(body)
                 elif operation == "retry":
-                    if (
-                        host.journal is None
-                        or host.accepting
-                        or host.journal["phase"]
-                        not in {MigrationPhase.FAILED, MigrationPhase.INTERRUPTED}
-                    ):
-                        raise ValueError
-                    if host.journal["released"]:
-                        host.record(phase=MigrationPhase.RESTARTING, error=None)
-                        host.task = asyncio.create_task(host.restart())
-                    else:
-                        if body.get("overwrite") is not True:
-                            raise ValueError
-                        host.record(phase=MigrationPhase.PREPARING, error=None)
-                        host.task = asyncio.create_task(host.transfer())
+                    host._retry_migration(body)
                 elif operation == "restore":
-                    if not host.status()["can_restore"]:
-                        raise ValueError
-                    host.record(phase=MigrationPhase.RESTARTING, error=None)
-                    host.task = asyncio.create_task(host.restart(restore=True))
+                    host._restore_previous_database()
                 else:
                     raise ValueError
             except DestinationCheckError as error:

@@ -128,6 +128,7 @@ def test_interrupted_migration_is_readable_and_only_unreleased_source_can_restor
             status = await response.json()
             assert status["phase"] == "interrupted"
             assert status["can_restore"] is not released
+            assert status["can_retry"] is True and not status["running"]
             assert "private-user" not in str(status) and "password-secret" not in str(status)
             assert (await client.get("/v1/snapshot", headers=HEADERS)).status == 503
             from script.runtime.healthcheck import check
@@ -170,6 +171,7 @@ def test_start_requires_fresh_preflight_explicit_consent_and_single_owner(tmp_pa
             checked = await client.post(
                 "/v1/storage/migration/check", headers=HEADERS, json={"url": SECRET_URL}
             )
+            assert checked.status == 200 and checked.headers["Cache-Control"] == "no-store"
             check_id = (await checked.json())["check_id"]
             for body in ({"check_id": check_id}, {"check_id": "stale", "overwrite": True}):
                 assert (
@@ -180,8 +182,14 @@ def test_start_requires_fresh_preflight_explicit_consent_and_single_owner(tmp_pa
                 headers=HEADERS,
                 json={"check_id": check_id, "overwrite": True},
             )
-            assert response.status == 202
-            assert read_private(tmp_path, JOURNAL_FILE)["released"] is False
+            assert response.status == 202 and response.headers["Cache-Control"] == "no-store"
+            status = await response.json()
+            assert status["phase"] == "preparing"
+            assert not any(
+                status[key] for key in ("running", "released", "can_restore", "can_retry")
+            )
+            persisted = read_private(tmp_path, JOURNAL_FILE)
+            assert persisted["released"] is False and persisted["phase"] == "preparing"
             assert (await client.get("/v1/snapshot", headers=HEADERS)).status == 503
             assert (await client.get("/v1/storage/migration", headers=HEADERS)).status == 200
             assert (
