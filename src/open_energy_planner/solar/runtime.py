@@ -406,7 +406,17 @@ class SolarRuntime:
         incoming = tuple(weather)
         provenance = dict(service) if service is not None else {}
         received = received_at or (incoming[-1].received_at if incoming else None)
-        if (
+        if self._same_live_weather(location, incoming, provenance):
+            if received is not None:
+                self.weather_received_at = max(received, self.weather_received_at or received)
+            return
+        self.weather_revision += 1
+        self.location, self.weather, self.weather_service = location, incoming, provenance
+        self.weather_received_at = received
+
+    def _same_live_weather(self, location, incoming, provenance):
+        """Compare the live weather content and provenance independently of the receipt time."""
+        return (
             location == self.location
             and len(incoming) == len(self.weather)
             and {key: value for key, value in provenance.items() if key != "received_at"}
@@ -415,13 +425,7 @@ class SolarRuntime:
                 original == replace(current, received_at=original.received_at)
                 for original, current in zip(self.weather, incoming)
             )
-        ):
-            if received is not None:
-                self.weather_received_at = max(received, self.weather_received_at or received)
-            return
-        self.weather_revision += 1
-        self.location, self.weather, self.weather_service = location, incoming, provenance
-        self.weather_received_at = received
+        )
 
     def set_forecast_runs(self, location, runs, *, authoritative=True):
         """Admit partial loaded runs, or reconcile an authoritative snapshot including explicit withdrawals."""
@@ -783,14 +787,7 @@ class SolarRuntime:
             tuple(weather_item for weather_item in weather if weather_item.received_at <= now),
         )
         histories = dict(histories)
-        self.weather_archive.archive_series(
-            "weather", forecast.weather_version, [document(row) for row in weather]
-        )
-        for history in histories.values():
-            body = document(history)
-            self.store.archive_series(
-                "history", version(body), body["hours"], entity=history.entity_id
-            )
+        self._archive_forecast_inputs(forecast.weather_version, weather, histories)
         learning = self._learned_candidates(
             configuration,
             location,
@@ -844,28 +841,7 @@ class SolarRuntime:
         learned_references = {
             source_id: learning[source_id].archive_reference for source_id in models_by_source
         }
-        if candidate:
-            self.store.archive(
-                "forecast",
-                candidate.version,
-                {"forecast": forecast_document(candidate), **weather_provenance},
-            )
-        self.store.archive(
-            "forecast",
-            forecast.version,
-            {
-                "forecast": forecast_document(forecast),
-                **weather_provenance,
-                "assumptions": {
-                    "pvlib": distribution_version("pvlib"),
-                    "gamma_pdc": -DEFAULT_TEMPERATURE_COEFFICIENT_MAGNITUDE,
-                    "temperature": "faiman",
-                    "sky": "isotropic",
-                    "albedo": DEFAULT_GROUND_ALBEDO,
-                    "east_west_split": [EAST_WEST_ARRAY_SHARE, EAST_WEST_ARRAY_SHARE],
-                },
-            },
-        )
+        self._archive_physical_forecasts(forecast, candidate, weather_provenance)
         baseline = forecast
         ha, ha_issues = ha_energies(configuration, baseline, ha_predictions, now)
         choices, selection_status = choose_sources(
@@ -973,6 +949,42 @@ class SolarRuntime:
             selection_status,
             ha_issues,
             learning,
+        )
+
+    def _archive_forecast_inputs(self, weather_version, weather, histories):
+        """Retain the exact weather and measurement inputs used by this worker."""
+        self.weather_archive.archive_series(
+            "weather", weather_version, [document(row) for row in weather]
+        )
+        for history in histories.values():
+            body = document(history)
+            self.store.archive_series(
+                "history", version(body), body["hours"], entity=history.entity_id
+            )
+
+    def _archive_physical_forecasts(self, baseline, candidate, weather_provenance):
+        """Archive the baseline and optional learned forecast against the captured weather issue."""
+        if candidate:
+            self.store.archive(
+                "forecast",
+                candidate.version,
+                {"forecast": forecast_document(candidate), **weather_provenance},
+            )
+        self.store.archive(
+            "forecast",
+            baseline.version,
+            {
+                "forecast": forecast_document(baseline),
+                **weather_provenance,
+                "assumptions": {
+                    "pvlib": distribution_version("pvlib"),
+                    "gamma_pdc": -DEFAULT_TEMPERATURE_COEFFICIENT_MAGNITUDE,
+                    "temperature": "faiman",
+                    "sky": "isotropic",
+                    "albedo": DEFAULT_GROUND_ALBEDO,
+                    "east_west_split": [EAST_WEST_ARRAY_SHARE, EAST_WEST_ARRAY_SHARE],
+                },
+            },
         )
 
     def _archive_source_models(

@@ -285,7 +285,9 @@ def test_runtime_archives_original_forecast_rejects_stale_workers_and_handles_co
 
 
 def test_live_solar_reuses_a_full_issue_until_weather_changes(tmp_path):
-    """The moving planning window retains its original issue and can still admit fresh estimates."""
+    """Forecast quality keeps the original irradiance through reuse and a new live issue."""
+    from open_energy_planner.forecast_quality.radiation import original_radiation
+
     store = make_store(tmp_path, SolarStore)
     configuration = plant()
     store.save(configuration)
@@ -323,6 +325,16 @@ def test_live_solar_reuses_a_full_issue_until_weather_changes(tmp_path):
     assert runtime.forecast.weather_version != original.weather_version
     assert store.documents.exists(f"weather-{runtime.forecast.weather_version}.json")
     assert store.documents.read(archive_name) == archived
+    newer = store.documents.read(f"forecast-{runtime.forecast.version}.json")
+    shared_hour = START + timedelta(hours=2)
+    hour_end = shared_hour + timedelta(hours=1)
+    documents = runtime.weather_archive.documents
+    assert original_radiation(documents, archived["forecast"], shared_hour, hour_end) == {
+        shared_hour: 600
+    }
+    assert original_radiation(documents, newer["forecast"], shared_hour, hour_end) == {
+        shared_hour: 500
+    }
 
 
 @pytest.mark.parametrize(
