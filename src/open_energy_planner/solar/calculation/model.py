@@ -147,6 +147,15 @@ class SolarSource:
             raise ValueError("Unsupported approximate orientation")
         if self.measurement_boundary not in ("ac", "dc") or type(self.can_curtail) is not bool:
             raise ValueError("Invalid solar measurement/control boundary")
+        self._normalize_history_period()
+        self._normalize_learning_start()
+        object.__setattr__(self, "forecast_source", ForecastSource(self.forecast_source))
+        object.__setattr__(self, "capacity_w", float(self.capacity_w))
+        object.__setattr__(self, "tilt", float(self.tilt))
+        self._validate_panel_configuration()
+
+    def _normalize_history_period(self):
+        """Require a complete positive interval for independently unrestricted production."""
         if (self.unrestricted_history_start is None) != (self.unrestricted_history_end is None):
             raise ValueError("Confirm both unrestricted history boundaries")
         if self.unrestricted_history_start is not None:
@@ -159,15 +168,18 @@ class SolarSource:
                 raise ValueError("Unrestricted history must have a positive duration")
             object.__setattr__(self, "unrestricted_history_start", start.isoformat())
             object.__setattr__(self, "unrestricted_history_end", end.isoformat())
+
+    def _normalize_learning_start(self):
+        """Normalize an optional beginning of model training to its UTC instant."""
         if self.learning_start is not None:
             try:
                 learning_start = aware(datetime.fromisoformat(self.learning_start)).astimezone(UTC)
             except (TypeError, ValueError):
                 raise ValueError("Invalid solar learning start") from None
             object.__setattr__(self, "learning_start", learning_start.isoformat())
-        object.__setattr__(self, "forecast_source", ForecastSource(self.forecast_source))
-        object.__setattr__(self, "capacity_w", float(self.capacity_w))
-        object.__setattr__(self, "tilt", float(self.tilt))
+
+    def _validate_panel_configuration(self):
+        """Validate edited geometry and read-only provider evidence independently."""
         if (
             not isinstance(self.panels, tuple)
             or any(not isinstance(panel, SolarPanel) for panel in self.panels)

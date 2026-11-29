@@ -207,3 +207,58 @@ def test_import_provenance_rejects_credentials():
     ]
     with pytest.raises(TypeError, match="api_key"):
         parse_configuration(body)
+
+
+def test_configured_geometry_keeps_history_boundaries_and_provider_evidence_distinct():
+    """Retain UTC learning input and immutable imported planes beside installed settings."""
+    panel = SolarPanel("east", 2500, 90, 35)
+    provider = SolarImport("forecast_solar", "roof", (replace(panel, capacity_w=3000),))
+    source = replace(
+        plant().sources[0],
+        capacity_w=2500,
+        panels=(panel,),
+        ha_imports=(provider,),
+        unrestricted_history_start="2026-01-01T00:00:00+01:00",
+        unrestricted_history_end="2026-02-01T00:00:00+01:00",
+        learning_start="2026-01-15T00:00:00+01:00",
+    )
+    assert source.unrestricted_history_start == "2025-12-31T23:00:00+00:00"
+    assert source.unrestricted_history_end == "2026-01-31T23:00:00+00:00"
+    assert source.learning_start == "2026-01-14T23:00:00+00:00"
+    assert source.geometry == (panel,)
+    assert source.ha_imports == (provider,)
+
+
+@pytest.mark.parametrize(
+    "changes,error",
+    [
+        (
+            {"unrestricted_history_start": "2026-01-01T00:00:00+00:00"},
+            "Confirm both unrestricted history boundaries",
+        ),
+        (
+            {
+                "unrestricted_history_start": "2026-01-01T00:00:00",
+                "unrestricted_history_end": "2026-02-01T00:00:00+00:00",
+            },
+            "Invalid unrestricted history period",
+        ),
+        (
+            {
+                "unrestricted_history_start": "2026-02-01T00:00:00+00:00",
+                "unrestricted_history_end": "2026-02-01T00:00:00+00:00",
+            },
+            "Unrestricted history must have a positive duration",
+        ),
+        ({"learning_start": "2026-01-01T00:00:00"}, "Invalid solar learning start"),
+        ({"panels": (SolarPanel("east", 2, 90, 35),)}, "capacities must equal"),
+        (
+            {"panels": (SolarPanel("east", 1, 90, 35), SolarPanel("east", 1, 90, 35))},
+            "Invalid solar panel geometry",
+        ),
+    ],
+)
+def test_invalid_solar_source_history_or_geometry_is_rejected(changes, error):
+    """Check distinct validation errors and retain their order when another field is invalid."""
+    with pytest.raises(ValueError, match=error):
+        replace(plant().sources[0], **{**changes, "ha_imports": ("invalid",)})
