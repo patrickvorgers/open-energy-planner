@@ -89,6 +89,12 @@ def _settlement_frames(pending, body, now):
         datetime.fromisoformat(pending["end"]),
     )
     scanned = datetime.fromisoformat(body["scanned_until"]) if sparse else frames[-1].end
+    _validate_reported_coverage(frames, start, end, scanned, now, sparse=sparse)
+    return frames, start, scanned
+
+
+def _validate_reported_coverage(frames, start, end, scanned, now, *, sparse):
+    """Enforce request bounds, frame order and UTC quarter alignment before archiving."""
     if (
         scanned.utcoffset() is None
         or not start < scanned <= min(end, now)
@@ -108,7 +114,6 @@ def _settlement_frames(pending, body, now):
         for frame in frames
     ):
         raise ValueError("Settlement frame does not end on a requested quarter boundary")
-    return frames, start, scanned
 
 
 def capture_start(instant):

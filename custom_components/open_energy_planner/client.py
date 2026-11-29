@@ -47,6 +47,51 @@ class SupersededInstallationExchangeError(ValueError):
     """A response arrived after the confirmed installation epoch changed."""
 
 
+def _validate_response_status(response, path):
+    """Map status failures and require the paired release before reading a command response."""
+    if response.status in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
+        raise AuthenticationError("Local API token rejected", status=response.status)
+    if response.status == HTTPStatus.CONFLICT and response.headers.get("X-OEP-Mismatch") == "true":
+        raise ReleaseMismatchError(
+            "App rejected a different integration release build", status=response.status
+        )
+    response.raise_for_status()
+    received = {
+        "version": response.headers.get("X-OEP-Release"),
+        "build": response.headers.get("X-OEP-Build") or None,
+    }
+    if path.startswith("/v1/") and any(received[field] != BUILD_INFO[field] for field in received):
+        raise ReleaseMismatchError(
+            "App and integration release builds differ", status=response.status
+        )
+
+
+async def _read_response_object(response, path):
+    """Read one object without exceeding the response size allowed for its endpoint."""
+    # Bound complete command and metadata projections independently of ordinary receipts.
+    snapshot_response = path.partition("?")[0] in (
+        "/v1/ha/plan",
+        "/v1/ha/requests",
+        "/v1/ha/catalogue",
+    )
+    limit = (
+        MAX_APPLIANCE_RESPONSE_BYTES
+        if path == "/v1/appliances" or path.startswith("/v1/appliances/")
+        else MAX_SNAPSHOT_RESPONSE_BYTES
+        if snapshot_response
+        else MAX_API_RESPONSE_BYTES
+    )
+    data = bytearray()
+    async for part in response.content.iter_chunked(RESPONSE_READ_CHUNK_BYTES):
+        data.extend(part)
+        if len(data) > limit:
+            raise ValueError("App response exceeds size limit")
+    result = json.loads(data)
+    if not isinstance(result, dict):
+        raise ValueError("Invalid app response")  # noqa: TRY004 - Preserve the existing ValueError validation contract.
+    return result
+
+
 class LocalClient:
     """Exchange bounded JSON with the local app using the existing HA HTTP session."""
 
@@ -100,21 +145,7 @@ class LocalClient:
         generation = self.instance_generation
         try:
             result = await self._exchange(method, path, body)
-            if generation != self.instance_generation:
-                raise SupersededInstallationExchangeError("Installation exchange was superseded")
-            if self.expected_instance_id is not None:
-                if (identity_status or "instance_id" in result) and result.get(
-                    "instance_id"
-                ) != self.expected_instance_id:
-                    self.instance_generation += 1
-                    self.instance_mismatch = True
-                    self.instance_confirmed = False
-                    raise InstallationMismatchError("App installation identity changed")
-                if identity_status:
-                    if self.instance_mismatch:
-                        self.instance_generation += 1
-                    self.instance_mismatch = False
-                    self.instance_confirmed = True
+            self._confirm_exchange_identity(result, generation, identity_status)
         except SupersededInstallationExchangeError:
             raise
         except (ClientError, TimeoutError, ValueError, TypeError, KeyError) as error:
@@ -124,31 +155,48 @@ class LocalClient:
                 raise SupersededInstallationExchangeError(
                     "Installation exchange was superseded"
                 ) from None
-            failure = type(error).__name__
-            if (
-                isinstance(error, (ClientResponseError, _HTTPRejection))
-                and error.status is not None
-            ):
-                failure = f"{failure} (HTTP {error.status})"
-            level = (
-                logging.DEBUG
-                if self._request_failures.get(operation) == failure
-                else logging.WARNING
-            )
-            self._request_failures[operation] = failure
-            _LOGGER.log(
-                level,
-                "App request %s %s failed after %.3f s (%s).",
-                *operation,
-                monotonic() - started_at,
-                failure,
-            )
+            self._log_request_failure(operation, started_at, error)
             raise
         if self._request_failures.pop(operation, None) is not None:
             _LOGGER.info(
                 "App request %s %s recovered in %.3f s.", *operation, monotonic() - started_at
             )
         return result
+
+    def _confirm_exchange_identity(self, result, generation, identity_status):
+        """Accept only current exchanges and re-confirm a revoked installation from status."""
+        if generation != self.instance_generation:
+            raise SupersededInstallationExchangeError("Installation exchange was superseded")
+        if self.expected_instance_id is not None:
+            if (identity_status or "instance_id" in result) and result.get(
+                "instance_id"
+            ) != self.expected_instance_id:
+                self.instance_generation += 1
+                self.instance_mismatch = True
+                self.instance_confirmed = False
+                raise InstallationMismatchError("App installation identity changed")
+            if identity_status:
+                if self.instance_mismatch:
+                    self.instance_generation += 1
+                self.instance_mismatch = False
+                self.instance_confirmed = True
+
+    def _log_request_failure(self, operation, started_at, error):
+        """Log only the owned method and path, failure type, status and elapsed time."""
+        failure = type(error).__name__
+        if isinstance(error, (ClientResponseError, _HTTPRejection)) and error.status is not None:
+            failure = f"{failure} (HTTP {error.status})"
+        level = (
+            logging.DEBUG if self._request_failures.get(operation) == failure else logging.WARNING
+        )
+        self._request_failures[operation] = failure
+        _LOGGER.log(
+            level,
+            "App request %s %s failed after %.3f s (%s).",
+            *operation,
+            monotonic() - started_at,
+            failure,
+        )
 
     async def _exchange(self, method, path, body):
         """Perform one HTTP exchange and validate the bounded response and release."""
@@ -171,48 +219,8 @@ class LocalClient:
             allow_redirects=False,
             ssl=self.fingerprint,
         ) as response:
-            if response.status in (HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN):
-                raise AuthenticationError("Local API token rejected", status=response.status)
-            if (
-                response.status == HTTPStatus.CONFLICT
-                and response.headers.get("X-OEP-Mismatch") == "true"
-            ):
-                raise ReleaseMismatchError(
-                    "App rejected a different integration release build", status=response.status
-                )
-            response.raise_for_status()
-            received = {
-                "version": response.headers.get("X-OEP-Release"),
-                "build": response.headers.get("X-OEP-Build") or None,
-            }
-            if path.startswith("/v1/") and any(
-                received[field] != BUILD_INFO[field] for field in received
-            ):
-                raise ReleaseMismatchError(
-                    "App and integration release builds differ", status=response.status
-                )
-            # Bound complete command and metadata projections independently of ordinary receipts.
-            snapshot_response = path.partition("?")[0] in (
-                "/v1/ha/plan",
-                "/v1/ha/requests",
-                "/v1/ha/catalogue",
-            )
-            limit = (
-                MAX_APPLIANCE_RESPONSE_BYTES
-                if path == "/v1/appliances" or path.startswith("/v1/appliances/")
-                else MAX_SNAPSHOT_RESPONSE_BYTES
-                if snapshot_response
-                else MAX_API_RESPONSE_BYTES
-            )
-            data = bytearray()
-            async for part in response.content.iter_chunked(RESPONSE_READ_CHUNK_BYTES):
-                data.extend(part)
-                if len(data) > limit:
-                    raise ValueError("App response exceeds size limit")
-            result = json.loads(data)
-            if not isinstance(result, dict):
-                raise ValueError("Invalid app response")  # noqa: TRY004 - Preserve the existing ValueError validation contract.
-            return result
+            _validate_response_status(response, path)
+            return await _read_response_object(response, path)
 
     async def watch_plan_status(self, cursor):
         """Wait for an advisory cursor on the existing paired HTTP connection."""

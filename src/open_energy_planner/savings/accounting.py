@@ -71,14 +71,8 @@ def opening_counter_key(identity, period, start, counters, seeds, meter_start):
     return key
 
 
-def bill(
-    contract, frame, imported, exported, counters, seeds, market_rows, location, *, uncapped=False
-):
-    """Split at price, contract, annual reset and daylight edges. Preserve every used rule/price version.
-
-    Quarter totals imply a uniform rate inside the recorded interval. Sub-quarter
-    splits are labelled estimated by the caller, never claimed as sub-minute measurements.
-    """
+def _billing_edges(contract, frame, market_rows, location, *, uncapped):
+    """Order the distinct price and rule boundaries inside a measured frame."""
     edges = {frame.start, frame.end}
     edges.update(
         BonusCompiler().boundaries(
@@ -97,33 +91,50 @@ def bill(
             edges.add(period.effective_from)
         if period.effective_until and frame.start < period.effective_until < frame.end:
             edges.add(period.effective_until)
+    return sorted(edge for edge in edges if frame.start <= edge <= frame.end)
+
+
+def _covered_tariff(contract, market_rows, left, right):
+    """Select the newest covering quote and the first covering contract period."""
+    price = max(
+        (
+            row_item
+            for row_item in market_rows
+            if datetime.fromisoformat(row_item["start"]) <= left
+            and datetime.fromisoformat(row_item["end"]) >= right
+        ),
+        key=lambda price_record: price_record.get("received_at", ""),
+        default=None,
+    )
+    period = next(
+        (
+            period_item
+            for period_item in contract.periods
+            if period_item.effective_from <= left
+            and (period_item.effective_until is None or period_item.effective_until >= right)
+        ),
+        None,
+    )
+    if price is None:
+        raise PendingSettlement("Published price coverage is missing")
+    if period is None:
+        raise ValueError("Contract coverage is missing")
+    return price, period
+
+
+def bill(
+    contract, frame, imported, exported, counters, seeds, market_rows, location, *, uncapped=False
+):
+    """Split at price, contract, annual reset and daylight edges. Preserve every used rule/price version.
+
+    Quarter totals imply a uniform rate inside the recorded interval. Sub-quarter
+    splits are labelled estimated by the caller, never claimed as sub-minute measurements.
+    """
     purchase = sale = bonus = 0.0
     evidence = []
-    ordered = sorted(edge for edge in edges if frame.start <= edge <= frame.end)
+    ordered = _billing_edges(contract, frame, market_rows, location, uncapped=uncapped)
     for left, right in pairwise(ordered):
-        price = max(
-            (
-                row_item
-                for row_item in market_rows
-                if datetime.fromisoformat(row_item["start"]) <= left
-                and datetime.fromisoformat(row_item["end"]) >= right
-            ),
-            key=lambda price_record: price_record.get("received_at", ""),
-            default=None,
-        )
-        period = next(
-            (
-                period_item
-                for period_item in contract.periods
-                if period_item.effective_from <= left
-                and (period_item.effective_until is None or period_item.effective_until >= right)
-            ),
-            None,
-        )
-        if price is None:
-            raise PendingSettlement("Published price coverage is missing")
-        if period is None:
-            raise ValueError("Contract coverage is missing")
+        price, period = _covered_tariff(contract, market_rows, left, right)
         fraction = (right - left) / (frame.end - frame.start)
         buy, sell = (
             period.import_formula.evaluate(price["price"]),

@@ -583,131 +583,153 @@ class PlanningCoordinator:
         return None
 
     async def _run(self):
-        """Publish feasible active results despite soft updates. Discard hard-invalid candidates and keep newer readiness."""
+        """Drain coalesced inputs until the active round settles or the coordinator closes."""
         while not self.closed and self.latest is not None:
-            snapshot = self.latest
-            self.active = snapshot
-            self._set_status("calculating")
-            started = monotonic()
-            calculation_started = self.clock()
-            outcome = None
-            calculation_reason = "planning_error"
-            superseded = False
-            activity = None
-            _LOGGER.debug(
-                "Planning calculation started. Snapshot: %s. Strategy: %s. Intervals: %d.",
-                snapshot.snapshot_id,
-                snapshot.strategy,
-                len(snapshot.problem.intervals),
-            )
-            try:
-                if self.events:
-                    intervals = snapshot.problem.intervals
-                    context = (
-                        {
-                            "start": intervals[0].start.isoformat(),
-                            "end": (
-                                intervals[-1].start + timedelta(hours=intervals[-1].duration_h)
-                            ).isoformat(),
-                        }
-                        if intervals
-                        else None
-                    )
-                    activity = await self.events.start(
-                        "planning", "planning", "Calculate energy plan", context=context
-                    )
-                outcome = await self.service.calculate(snapshot)
-                calculation_reason = outcome.reason
-                if self.closed:
-                    return
-                if outcome.document is not None:
-                    self.active = outcome.fallback_snapshot or snapshot
-                    reason = self.publication_rejection(
-                        outcome.document, self.service.clock(), self.latest
-                    )
-                    if reason:
-                        raise PublicationSuperseded(reason)
-                    await self.publish(outcome.document)
-                    self.published = (self.active, outcome.document)
-                    calculation_reason = "published"
-                    _LOGGER.info(
-                        "Plan published in %.2f seconds. Strategy: %s. Validated forecast intervals: %d.",
-                        monotonic() - started,
-                        snapshot.strategy,
-                        len(snapshot.problem.intervals),
-                    )
-                    _LOGGER.debug(
-                        "Published plan %s from input snapshot %s. Valid until %s.",
-                        outcome.document.get("plan_id"),
-                        snapshot.snapshot_id,
-                        outcome.document.get("valid_until"),
-                    )
-                    if self.closed or self.latest is None:
-                        continue
-                    self._set_status("ready", outcome.reason)
-                else:
-                    if snapshot is not self.latest:
-                        continue
-                    self._set_status("failed", outcome.reason or "no_usable_plan")
-            except PublicationSuperseded as error:
-                superseded = True
-                calculation_reason = str(error) or "inputs_changed"
-                _LOGGER.info(
-                    "Plan discarded before publication (%s). No partial plan was activated. %s",
-                    str(error) or "inputs_changed",
-                    "Rechecking the latest inputs."
-                    if snapshot is not self.latest and self.latest is not None
-                    else "Waiting for the next valid input refresh.",
-                )
-                if snapshot is self.latest:
-                    self.invalidate(str(error) or "publication_inputs_expired")
-            except asyncio.CancelledError:
-                calculation_reason = "interrupted"
-                raise
-            except Exception:
-                calculation_reason = "planning_error"
-                _LOGGER.exception("Planning round failed. No partial plan published")
-                if not self.closed and snapshot is self.latest:
-                    self._set_status("failed", "planning_error")
-            finally:
-                if activity:
-                    from .activities.events import Outcome
-
-                    published = calculation_reason == "published"
-                    if published:
-                        state = Outcome.COMPLETED
-                    elif calculation_reason == "interrupted":
-                        state = Outcome.INTERRUPTED
-                    elif self.closed:
-                        state = Outcome.CANCELLED
-                    elif superseded:
-                        state = Outcome.SKIPPED
-                    else:
-                        state = Outcome.FAILED
-                    await self.events.finish(
-                        activity,
-                        state,
-                        "A validated plan was published."
-                        if published
-                        else "No plan was activated. Existing commands retain their original validity.",
-                        usable=published,
-                        context={
-                            "plan_id": outcome.document.get("plan_id"),
-                            "plan_generated_at": outcome.document.get("generated_at"),
-                            "plan_strategy": outcome.document.get("strategy"),
-                        }
-                        if published
-                        else None,
-                    )
-                if self.record_calculation is not None:
-                    try:
-                        await self.record_calculation(
-                            snapshot, outcome, calculation_started, self.clock(), calculation_reason
-                        )
-                    except Exception:
-                        _LOGGER.exception("Calculation history unavailable. Planning is unaffected")
-            if snapshot is self.latest:
+            if await self._run_round(self.latest):
                 return
+
+    async def _run_round(self, snapshot):
+        """Complete and audit one attempt. Return whether the coordinator should stop draining."""
+        self.active = snapshot
+        self._set_status("calculating")
+        started = monotonic()
+        calculation_started = self.clock()
+        outcome = None
+        calculation_reason = "planning_error"
+        superseded = False
+        activity = None
+        _LOGGER.debug(
+            "Planning calculation started. Snapshot: %s. Strategy: %s. Intervals: %d.",
+            snapshot.snapshot_id,
+            snapshot.strategy,
+            len(snapshot.problem.intervals),
+        )
+        try:
+            activity = await self._begin_round_activity(snapshot)
+            outcome = await self.service.calculate(snapshot)
+            calculation_reason = outcome.reason
+            if self.closed:
+                return True
+            if outcome.document is not None:
+                await self._publish_round(snapshot, outcome, started)
+                calculation_reason = "published"
+                if self.closed or self.latest is None:
+                    return False
+                self._set_status("ready", outcome.reason)
+            else:
+                if snapshot is not self.latest:
+                    return False
+                self._set_status("failed", outcome.reason or "no_usable_plan")
+        except PublicationSuperseded as error:
+            superseded = True
+            calculation_reason = str(error) or "inputs_changed"
+            self._discard_superseded_round(snapshot, error)
+        except asyncio.CancelledError:
+            calculation_reason = "interrupted"
+            raise
+        except Exception:
+            calculation_reason = "planning_error"
+            _LOGGER.exception("Planning round failed. No partial plan published")
+            if not self.closed and snapshot is self.latest:
+                self._set_status("failed", "planning_error")
+        finally:
+            if activity:
+                await self._finish_round_activity(activity, outcome, calculation_reason, superseded)
+            await self._record_round(snapshot, outcome, calculation_started, calculation_reason)
+        return snapshot is self.latest
+
+    def _discard_superseded_round(self, snapshot, error):
+        """Clear authority only if the discarded candidate still owns the latest input."""
+        _LOGGER.info(
+            "Plan discarded before publication (%s). No partial plan was activated. %s",
+            str(error) or "inputs_changed",
+            "Rechecking the latest inputs."
+            if snapshot is not self.latest and self.latest is not None
+            else "Waiting for the next valid input refresh.",
+        )
+        if snapshot is self.latest:
+            self.invalidate(str(error) or "publication_inputs_expired")
+
+    async def _begin_round_activity(self, snapshot):
+        """Start optional progress reporting with the captured calculation horizon."""
+        if not self.events:
+            return None
+        intervals = snapshot.problem.intervals
+        context = (
+            {
+                "start": intervals[0].start.isoformat(),
+                "end": (
+                    intervals[-1].start + timedelta(hours=intervals[-1].duration_h)
+                ).isoformat(),
+            }
+            if intervals
+            else None
+        )
+        return await self.events.start(
+            "planning", "planning", "Calculate energy plan", context=context
+        )
+
+    async def _publish_round(self, snapshot, outcome, started):
+        """Validate the exact candidate basis and publish only after the current authority check."""
+        self.active = outcome.fallback_snapshot or snapshot
+        reason = self.publication_rejection(outcome.document, self.service.clock(), self.latest)
+        if reason:
+            raise PublicationSuperseded(reason)
+        await self.publish(outcome.document)
+        self.published = (self.active, outcome.document)
+        _LOGGER.info(
+            "Plan published in %.2f seconds. Strategy: %s. Validated forecast intervals: %d.",
+            monotonic() - started,
+            snapshot.strategy,
+            len(snapshot.problem.intervals),
+        )
+        _LOGGER.debug(
+            "Published plan %s from input snapshot %s. Valid until %s.",
+            outcome.document.get("plan_id"),
+            snapshot.snapshot_id,
+            outcome.document.get("valid_until"),
+        )
+
+    async def _finish_round_activity(self, activity, outcome, calculation_reason, superseded):
+        """Finish progress reporting in publication, interruption and shutdown precedence."""
+        from .activities.events import Outcome
+
+        published = calculation_reason == "published"
+        if published:
+            state = Outcome.COMPLETED
+        elif calculation_reason == "interrupted":
+            state = Outcome.INTERRUPTED
+        elif self.closed:
+            state = Outcome.CANCELLED
+        elif superseded:
+            state = Outcome.SKIPPED
+        else:
+            state = Outcome.FAILED
+        await self.events.finish(
+            activity,
+            state,
+            "A validated plan was published."
+            if published
+            else "No plan was activated. Existing commands retain their original validity.",
+            usable=published,
+            context={
+                "plan_id": outcome.document.get("plan_id"),
+                "plan_generated_at": outcome.document.get("generated_at"),
+                "plan_strategy": outcome.document.get("strategy"),
+            }
+            if published
+            else None,
+        )
+
+    async def _record_round(self, snapshot, outcome, calculation_started, calculation_reason):
+        """Record the final attempt after activity completion, containing audit writer failures."""
+        if self.record_calculation is not None:
+            try:
+                await self.record_calculation(
+                    snapshot, outcome, calculation_started, self.clock(), calculation_reason
+                )
+            except Exception:
+                _LOGGER.exception("Calculation history unavailable. Planning is unaffected")
 
     async def wait(self):
         """Wait for the current coordinator task when a round has been started."""

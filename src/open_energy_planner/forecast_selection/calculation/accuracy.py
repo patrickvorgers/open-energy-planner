@@ -34,6 +34,11 @@ def mean_absolute_error(predicted, actual):
     ) / len(actual)
 
 
+def daily_energy_error(predicted, actual):
+    """Return the absolute difference between the two complete daily energy totals in kWh."""
+    return abs(fsum(predicted) - fsum(actual))
+
+
 def improves(candidate, baseline):
     """Require a material absolute and relative accuracy gain before changing models."""
     return baseline - candidate > max(
