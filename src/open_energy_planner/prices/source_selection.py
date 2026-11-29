@@ -65,15 +65,7 @@ class SourceSelection:
         self.alternative = self.sources[1] if len(self.sources) > 1 else None
         self.known_sources = tuple(known_sources) if known_sources is not None else self.sources
         self.documents = documents
-        self.source_horizons = (
-            dict(source_horizons)
-            if source_horizons is not None
-            else dict.fromkeys(self.sources, PRICE_COVERAGE_HOURS)
-        )
-        if set(self.source_horizons) != set(self.sources) or any(
-            type(hours) is not int or hours <= 0 for hours in self.source_horizons.values()
-        ):
-            raise ValueError("Invalid forecast source horizons")
+        self.source_horizons = self._validated_source_horizons(source_horizons)
         self.defaults = (
             tuple(defaults) if defaults is not None else (self.primary,) * LEAD_BUCKET_COUNT
         )
@@ -94,6 +86,19 @@ class SourceSelection:
         except (OSError, ValueError, TypeError, KeyError):
             self.issue = "forecast_selection_storage_unavailable"
             self._restoration_issue = self.issue
+
+    def _validated_source_horizons(self, source_horizons):
+        """Require a positive whole-hour horizon for every eligible market source."""
+        horizons = (
+            dict(source_horizons)
+            if source_horizons is not None
+            else dict.fromkeys(self.sources, PRICE_COVERAGE_HOURS)
+        )
+        if set(horizons) != set(self.sources) or any(
+            type(hours) is not int or hours <= 0 for hours in horizons.values()
+        ):
+            raise ValueError("Invalid forecast source horizons")
+        return horizons
 
     def _legacy_recommendations(self, first):
         """Retain valid pair defaults unless a configured source needs more matched evidence."""
