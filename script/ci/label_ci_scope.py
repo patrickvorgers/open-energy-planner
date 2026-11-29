@@ -69,6 +69,59 @@ def merged_scope(base, head):
     return select_profile(base, tree, ROOT)
 
 
+def _planned_scope_labels(profile):
+    """Translate selected suites to advisory labels without using them as test evidence."""
+    suites = selected_suites(profile)
+    functional_profile = matrix_profile(profile)
+    planned_labels = (
+        {
+            SCOPE_PREFIX + ("frontend" if suite == "unit-frontend" else suite)
+            for suite in suites - {"ci", "performance-queries"}
+        }
+        if functional_profile.startswith("selected:")
+        else {SCOPE_PREFIX + functional_profile}
+    ) or {SCOPE_PREFIX + "ci"}
+    if "performance-queries" in suites:
+        planned_labels.discard(SCOPE_PREFIX + "ci")
+        planned_labels.add(PERFORMANCE_SCOPE_LABEL)
+    return planned_labels
+
+
+def _ensure_scope_label(client, repository, label):
+    """Create the label or verify its identity if another request created it first."""
+    color = PERFORMANCE_SCOPE_COLOR if label == PERFORMANCE_SCOPE_LABEL else DEFAULT_SCOPE_COLOR
+    try:
+        client.write(
+            "POST",
+            f"repos/{repository}/labels",
+            {
+                "name": label,
+                "color": color,
+                "description": "Planned test selection for the current PR revision. Not a test result.",
+            },
+        )
+    except LabelWriteError as error:
+        if error.status != 422:
+            raise
+        existing = client.get(f"repos/{repository}/labels/{quote(label, safe='')}")
+        if existing.get("name") != label:
+            raise
+        if label == PERFORMANCE_SCOPE_LABEL and existing.get("color") != color:
+            client.write(
+                "PATCH", f"repos/{repository}/labels/{quote(label, safe='')}", {"color": color}
+            )
+
+
+def _ensure_performance_scope_color(client, repository):
+    """Refuse an unexpected label and retain the distinct performance label color."""
+    label_path = f"repos/{repository}/labels/{quote(PERFORMANCE_SCOPE_LABEL, safe='')}"
+    existing = client.get(label_path)
+    if existing.get("name") != PERFORMANCE_SCOPE_LABEL:
+        raise VerificationError("Unexpected performance scope label")
+    if existing.get("color") != PERFORMANCE_SCOPE_COLOR:
+        client.write("PATCH", label_path, {"color": PERFORMANCE_SCOPE_COLOR})
+
+
 def update(event, repository, client):
     """Replace only scope labels for the current PR range, preserving request and user labels."""
     number, base, head = identity(event, repository)
@@ -91,53 +144,16 @@ def update(event, repository, client):
         return None
     client.fetch_pr_history(repository, number)
     profile = merged_scope(base, head)
-    suites = selected_suites(profile)
-    functional_profile = matrix_profile(profile)
-    planned_labels = (
-        {
-            SCOPE_PREFIX + ("frontend" if suite == "unit-frontend" else suite)
-            for suite in suites - {"ci", "performance-queries"}
-        }
-        if functional_profile.startswith("selected:")
-        else {SCOPE_PREFIX + functional_profile}
-    ) or {SCOPE_PREFIX + "ci"}
-    if "performance-queries" in suites:
-        planned_labels.discard(SCOPE_PREFIX + "ci")
-        planned_labels.add(PERFORMANCE_SCOPE_LABEL)
+    planned_labels = _planned_scope_labels(profile)
     document = current()
     if document is None:
         return None
     labels = {item["name"] for item in document["labels"]}
     missing_labels = sorted(planned_labels - labels)
     for label in missing_labels:
-        color = PERFORMANCE_SCOPE_COLOR if label == PERFORMANCE_SCOPE_LABEL else DEFAULT_SCOPE_COLOR
-        try:
-            client.write(
-                "POST",
-                f"repos/{repository}/labels",
-                {
-                    "name": label,
-                    "color": color,
-                    "description": "Planned test selection for the current PR revision. Not a test result.",
-                },
-            )
-        except LabelWriteError as error:
-            if error.status != 422:
-                raise
-            existing = client.get(f"repos/{repository}/labels/{quote(label, safe='')}")
-            if existing.get("name") != label:
-                raise
-            if label == PERFORMANCE_SCOPE_LABEL and existing.get("color") != color:
-                client.write(
-                    "PATCH", f"repos/{repository}/labels/{quote(label, safe='')}", {"color": color}
-                )
+        _ensure_scope_label(client, repository, label)
     if PERFORMANCE_SCOPE_LABEL in planned_labels and PERFORMANCE_SCOPE_LABEL not in missing_labels:
-        label_path = f"repos/{repository}/labels/{quote(PERFORMANCE_SCOPE_LABEL, safe='')}"
-        existing = client.get(label_path)
-        if existing.get("name") != PERFORMANCE_SCOPE_LABEL:
-            raise VerificationError("Unexpected performance scope label")
-        if existing.get("color") != PERFORMANCE_SCOPE_COLOR:
-            client.write("PATCH", label_path, {"color": PERFORMANCE_SCOPE_COLOR})
+        _ensure_performance_scope_color(client, repository)
     if missing_labels:
         if current() is None:
             return None

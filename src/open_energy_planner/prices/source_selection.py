@@ -65,15 +65,7 @@ class SourceSelection:
         self.alternative = self.sources[1] if len(self.sources) > 1 else None
         self.known_sources = tuple(known_sources) if known_sources is not None else self.sources
         self.documents = documents
-        self.source_horizons = (
-            dict(source_horizons)
-            if source_horizons is not None
-            else dict.fromkeys(self.sources, PRICE_COVERAGE_HOURS)
-        )
-        if set(self.source_horizons) != set(self.sources) or any(
-            type(hours) is not int or hours <= 0 for hours in self.source_horizons.values()
-        ):
-            raise ValueError("Invalid forecast source horizons")
+        self.source_horizons = self._validated_source_horizons(source_horizons)
         self.defaults = (
             tuple(defaults) if defaults is not None else (self.primary,) * LEAD_BUCKET_COUNT
         )
@@ -81,19 +73,7 @@ class SourceSelection:
             source is not None and source not in self.sources for source in self.defaults
         ):
             raise ValueError("Invalid initial forecast preferences")
-        self.states = {
-            bucket: state
-            for bucket, state in (first.states.items() if first else ())
-            if state.get("preferred_source") in (first.primary, first.alternative)
-            and not (
-                self.defaults[bucket] != self.primary
-                and (
-                    state.get("matched_hours", 0) < MIN_MATCHED_HOURS
-                    or state.get("settled_days", 0) < MIN_SETTLED_DAYS
-                )
-                and state.get("preferred_source") == self.primary
-            )
-        }
+        self.states = self._legacy_recommendations(first)
         self.issue = next((pair.issue for pair in self.comparisons if pair.issue), None)
         self.manual = (None,) * LEAD_BUCKET_COUNT
         self.configuration_version = None
@@ -102,18 +82,51 @@ class SourceSelection:
         self._restoration_issue = self.issue
         try:
             self._restore_recommendations(documents)
-            if documents.exists(self.settings_name):
-                saved = documents.read(self.settings_name)
-                # Retain historical choices without silently rewriting unrelated preferences.
-                preferences = self.validate(
-                    saved["preferences"], enforce_horizons=False, restoring=True
-                )
-                if saved["version"] != self.preference_version(preferences):
-                    raise ValueError("Invalid saved forecast preferences")
-                self.manual, self.configuration_version = preferences, saved["version"]
+            self._restore_manual_preferences(documents)
         except (OSError, ValueError, TypeError, KeyError):
             self.issue = "forecast_selection_storage_unavailable"
             self._restoration_issue = self.issue
+
+    def _validated_source_horizons(self, source_horizons):
+        """Require a positive whole-hour horizon for every eligible market source."""
+        horizons = (
+            dict(source_horizons)
+            if source_horizons is not None
+            else dict.fromkeys(self.sources, PRICE_COVERAGE_HOURS)
+        )
+        if set(horizons) != set(self.sources) or any(
+            type(hours) is not int or hours <= 0 for hours in horizons.values()
+        ):
+            raise ValueError("Invalid forecast source horizons")
+        return horizons
+
+    def _legacy_recommendations(self, first):
+        """Retain valid pair defaults unless a configured source needs more matched evidence."""
+        accepted = {}
+        if not first:
+            return accepted
+        for bucket, state in first.states.items():
+            if state.get("preferred_source") not in (first.primary, first.alternative):
+                continue
+            if self.defaults[bucket] != self.primary:
+                insufficient_evidence = (
+                    state.get("matched_hours", 0) < MIN_MATCHED_HOURS
+                    or state.get("settled_days", 0) < MIN_SETTLED_DAYS
+                )
+                if insufficient_evidence and state.get("preferred_source") == self.primary:
+                    continue
+            accepted[bucket] = state
+        return accepted
+
+    def _restore_manual_preferences(self, documents):
+        """Restore a verified historical revision without rewriting now-inactive preferences."""
+        if not documents.exists(self.settings_name):
+            return
+        saved = documents.read(self.settings_name)
+        preferences = self.validate(saved["preferences"], enforce_horizons=False, restoring=True)
+        if saved["version"] != self.preference_version(preferences):
+            raise ValueError("Invalid saved forecast preferences")
+        self.manual, self.configuration_version = preferences, saved["version"]
 
     def _restore_recommendations(self, documents):
         """Validate persisted scores before replacing legacy defaults with eligible recommendations."""
@@ -265,34 +278,7 @@ class SourceSelection:
             old = self.states.get(bucket, {})
             if old.get("assessed_on") == day.date().isoformat():
                 continue
-            current = old.get("preferred_source", self.defaults[bucket])
-            candidates, retained = [], []
-            for pair in self.comparisons:
-                if current not in (pair.primary, pair.alternative):
-                    continue
-                state = pair.state(bucket)
-                score = ForecastScore(
-                    state.get("primary_mae"),
-                    state.get("alternative_mae"),
-                    state.get("matched_hours", 0),
-                    state.get("settled_days", 0),
-                )
-                decision = pair.decide({**old, "preferred_source": current}, score, day)
-                decision.update(primary_source=pair.primary, alternative_source=pair.alternative)
-                other = pair.alternative if current == pair.primary else pair.primary
-                if decision["challenger"] == other or decision["preferred_source"] == other:
-                    improvement = (score.primary_mae - score.alternative_mae) * (
-                        1 if current == pair.primary else -1
-                    )
-                    candidates.append((improvement, other, decision))
-                else:
-                    retained.append(decision)
-            if candidates:
-                proposed[bucket] = max(
-                    candidates, key=lambda candidate: (candidate[0], candidate[1])
-                )[2]
-            else:
-                proposed[bucket] = max(retained, key=lambda decision: decision["matched_hours"])
+            proposed[bucket] = self._next_bucket_state(bucket, old, day)
         with self.documents.transaction():
             if proposed != self.states:
                 self.documents.write(
@@ -300,3 +286,31 @@ class SourceSelection:
                 )
                 self.documents.write(self.state_name, proposed)
         return proposed
+
+    def _next_bucket_state(self, bucket, old, day):
+        """Compare each challenger to the current source and prefer the best matched gain."""
+        current = old.get("preferred_source", self.defaults[bucket])
+        candidates, retained = [], []
+        for pair in self.comparisons:
+            if current not in (pair.primary, pair.alternative):
+                continue
+            state = pair.state(bucket)
+            score = ForecastScore(
+                state.get("primary_mae"),
+                state.get("alternative_mae"),
+                state.get("matched_hours", 0),
+                state.get("settled_days", 0),
+            )
+            decision = pair.decide({**old, "preferred_source": current}, score, day)
+            decision.update(primary_source=pair.primary, alternative_source=pair.alternative)
+            other = pair.alternative if current == pair.primary else pair.primary
+            if decision["challenger"] == other or decision["preferred_source"] == other:
+                improvement = (score.primary_mae - score.alternative_mae) * (
+                    1 if current == pair.primary else -1
+                )
+                candidates.append((improvement, other, decision))
+            else:
+                retained.append(decision)
+        if candidates:
+            return max(candidates, key=lambda candidate: (candidate[0], candidate[1]))[2]
+        return max(retained, key=lambda decision: decision["matched_hours"])
