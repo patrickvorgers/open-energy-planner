@@ -59,38 +59,7 @@ def realized_inputs(problem, bindings, records, start, end):
         if load < -ENERGY_TOLERANCE_KWH:
             raise ValueError("Realized household balance is negative")
         duration = (frame.end - frame.start).total_seconds() / SECONDS_PER_HOUR
-        totals = {
-            identity: fsum(
-                frame.channels[sources[source.source_id]["entity_id"]]
-                * (
-                    inverter.efficiency
-                    if sources[source.source_id].get("measurement_boundary", "ac") == "dc"
-                    else 1
-                )
-                for source in problem.pv_sources
-                if source.inverter_id == identity
-            )
-            for identity, inverter in inverters.items()
-        }
-        pv = []
-        for source in problem.pv_sources:
-            inverter = inverters[source.inverter_id]
-            if source.can_curtail or inverter.hybrid:
-                raise ValueError("Available PV needs uncurtailed, independent production evidence")
-            amount = frame.channels[sources[source.source_id]["entity_id"]]
-            if (
-                totals[source.inverter_id]
-                >= inverter.ac_limit_w / WATTS_PER_KW * duration * INVERTER_CLIPPING_THRESHOLD
-            ):
-                raise ValueError("Clipped PV cannot establish available production")
-            pv.append(
-                (
-                    source.source_id,
-                    amount
-                    if sources[source.source_id].get("measurement_boundary", "ac") == "dc"
-                    else amount / inverter.efficiency,
-                )
-            )
+        pv = _realized_pv(problem.pv_sources, inverters, sources, frame, duration)
         result.append(
             (
                 frame,
@@ -101,7 +70,7 @@ def realized_inputs(problem, bindings, records, start, end):
                     0,
                     max(0, load),
                     fsum(amount for _, amount in pv),
-                    pv_sources=tuple(pv),
+                    pv_sources=pv,
                 ),
             )
         )
@@ -109,6 +78,43 @@ def realized_inputs(problem, bindings, records, start, end):
     if cursor != end:
         raise PendingSettlement("Recorded quarter evidence is incomplete")
     return tuple(result)
+
+
+def _realized_pv(pv_sources, inverters, bindings, frame, duration):
+    """Convert independent PV observations to DC and reject aggregate inverter clipping."""
+    totals = {
+        identity: fsum(
+            frame.channels[bindings[source.source_id]["entity_id"]]
+            * (
+                inverter.efficiency
+                if bindings[source.source_id].get("measurement_boundary", "ac") == "dc"
+                else 1
+            )
+            for source in pv_sources
+            if source.inverter_id == identity
+        )
+        for identity, inverter in inverters.items()
+    }
+    pv = []
+    for source in pv_sources:
+        inverter = inverters[source.inverter_id]
+        if source.can_curtail or inverter.hybrid:
+            raise ValueError("Available PV needs uncurtailed, independent production evidence")
+        amount = frame.channels[bindings[source.source_id]["entity_id"]]
+        if (
+            totals[source.inverter_id]
+            >= inverter.ac_limit_w / WATTS_PER_KW * duration * INVERTER_CLIPPING_THRESHOLD
+        ):
+            raise ValueError("Clipped PV cannot establish available production")
+        pv.append(
+            (
+                source.source_id,
+                amount
+                if bindings[source.source_id].get("measurement_boundary", "ac") == "dc"
+                else amount / inverter.efficiency,
+            )
+        )
+    return tuple(pv)
 
 
 def score(capture, original, records, market_rows, contract, replay, seeds=()):

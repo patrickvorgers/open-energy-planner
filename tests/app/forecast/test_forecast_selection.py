@@ -8,7 +8,7 @@ import pytest
 
 from open_energy_planner.demand.calculation.model import DemandForecast, ForecastStep
 from open_energy_planner.forecast_selection.calculation.decision import learned_is_better
-from open_energy_planner.forecast_selection.evaluation import score
+from open_energy_planner.forecast_selection.evaluation import realized_inputs, score
 from open_energy_planner.forecast_selection.worker import capture_pair
 from open_energy_planner.installation.commands import plan_document
 from open_energy_planner.installation.validation import validate
@@ -347,7 +347,6 @@ def test_realized_replay_runs_in_the_bounded_native_child():
 
 def test_shared_inverter_clipping_cannot_be_missed_per_source():
     """Two 0.5 kWh AC sources saturate a shared 4 kW converter for a quarter, despite neither doing so alone."""
-    from open_energy_planner.forecast_selection.evaluation import realized_inputs
     from open_energy_planner.installation.model import PVUnit
 
     inputs = problem()
@@ -385,6 +384,51 @@ def test_shared_inverter_clipping_cannot_be_missed_per_source():
             frame.start,
             frame.end,
         )
+
+
+def test_realized_replay_converts_mixed_pv_sensor_boundaries_to_dc():
+    """Measured 0.4 kWh AC and 0.5 kWh DC both represent 0.5 kWh DC at 80% efficiency."""
+    from open_energy_planner.installation.model import PVUnit
+
+    template = problem()
+    inputs = replace(
+        template,
+        batteries=(),
+        terminal_valuations=(),
+        inverters=(replace(template.inverters[0], hybrid=False, efficiency=0.8),),
+        pv_sources=(PVUnit("first", "inv", False), PVUnit("second", "inv", False)),
+        intervals=(
+            replace(template.intervals[0], pv_kwh=1, pv_sources=(("first", 0.5), ("second", 0.5))),
+        ),
+    )
+    bindings = {
+        "terms": [{"entity_id": "sensor.load", "sign": 1}],
+        "solar": [
+            {"source_id": "first", "entity_id": "sensor.first", "measurement_boundary": "ac"},
+            {"source_id": "second", "entity_id": "sensor.second", "measurement_boundary": "dc"},
+        ],
+    }
+    frame = Frame(
+        START,
+        START + timedelta(minutes=15),
+        {"sensor.load": 0.15, "sensor.first": 0.4, "sensor.second": 0.5},
+        {},
+        {},
+        {},
+        "recorded",
+    )
+    ((actual, interval),) = realized_inputs(
+        inputs,
+        bindings,
+        [{"frame": frame.record(), "context": {"bindings": bindings}}],
+        frame.start,
+        frame.end,
+    )
+    assert actual == frame
+    assert interval.load_kwh == pytest.approx(0.15)
+    assert interval.duration_h == 0.25
+    assert interval.pv_kwh == pytest.approx(1)
+    assert dict(interval.pv_sources) == pytest.approx({"first": 0.5, "second": 0.5})
 
 
 def test_future_issued_challenger_cannot_create_historical_decision_evidence():
@@ -537,6 +581,7 @@ def test_three_real_shadow_windows_promote_and_a_later_loss_restores_baseline(
             }
             runtime.process(original, [choice], issued)
             assert runtime.store.state["families"]["family"]["pending"] is not None
+            assert runtime.rows[0]["pending_until"] == end.isoformat()
             # Only after the pair is retained do its actual load and price evidence become available.
             evidence.end = end
             evidence.records = []
@@ -566,6 +611,16 @@ def test_three_real_shadow_windows_promote_and_a_later_loss_restores_baseline(
             ]
             runtime.process(original, [choice], end)
             assert runtime.preferences["family"] is (window_index == 2)
+            assert runtime.rows[0]["pending_until"] is None
+            assert (
+                runtime.rows[0]["status"]
+                == (
+                    "collecting_decision_evidence",
+                    "collecting_decision_evidence",
+                    "learned_preferred",
+                    "no_consistent_decision_benefit",
+                )[window_index]
+            )
             assert runtime.rows[0]["windows"][-1]["baseline"]["economic_cost"] == pytest.approx(
                 0.5 if window_index < 3 else 0.1
             )
