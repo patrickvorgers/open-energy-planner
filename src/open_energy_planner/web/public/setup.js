@@ -1090,22 +1090,27 @@ const refreshDraftSources = sourceRefresh(
     (path, body, signal) => api(path, body === undefined ? "GET" : "POST", body, signal), null,
     $("reload"), $("status"), async (_catalogue, signal) => refreshSourceNames(signal)
 );
-async function refreshInstallation(discard) {
-    if (saveState.busy) return;
-    if (discard && step === 5) {
+/** Discard the current independent section without reloading physical settings. */
+function discardPreferenceDraft() {
+    if (step === 5) {
         priceSettings.discard();
         layout.editing = false;
         saveState.update("Price source edits cancelled. Other drafts retained.");
         layout.sync();
-        return;
+        return true;
     }
-    if (discard && step === 4) {
+    if (step === 4) {
         $("strategy").value = requestedStrategy;
         layout.editing = false;
         saveState.update("Planning strategy edits cancelled. Installation draft retained.");
         layout.sync();
-        return;
+        return true;
     }
+    return false;
+}
+
+async function refreshInstallation(discard) {
+    if (saveState.busy || (discard && discardPreferenceDraft())) return;
     if (saveState.dirty && !discard) {
         $("status").hidden = false;
         await refreshDraftSources();
@@ -1151,9 +1156,28 @@ function acceptSavedInstallation(result) {
     return `Installation saved. Home Assistant will provision ${result.devices.length} virtual device(s).${result.warnings.length ? " Fixed PV may exceed the configured export limit. Check the Home Assistant notification." : ""}`;
 }
 
+/** Validate the selected area before taking ownership of the draft and its saved versions. */
+function canSaveSettings() {
+    if (busy || !layout.editing || (layout.wizard && ![3, 4, 5].includes(step))) return false;
+    return step === 4 || step === 5 || validateVisible(0);
+}
+
+/** Confirm the section that was saved while keeping other independent drafts in the editor. */
+function showSavedSettings(message) {
+    if (step === 4) {
+        layout.editing = false;
+        saveState.update(layout.wizard ? "Planning strategy saved. Review the installation draft before saving its settings." : "Planning strategy saved. Installation draft retained without saving.");
+        return;
+    }
+    const savedArea = layout.wizard ? 0 : step;
+    layout.saved(Boolean(config.installation?.version));
+    showStep(savedArea);
+    status(message);
+    saveState.update(message);
+}
+
 $("save").onclick = async () => {
-    if (busy || !layout.editing || (layout.wizard && ![3, 4, 5].includes(step))) return;
-    if (step !== 4 && step !== 5 && !validateVisible(0)) return;
+    if (!canSaveSettings()) return;
     ++configurationGeneration;
     busy = true;
     saveState.begin();
@@ -1177,21 +1201,13 @@ $("save").onclick = async () => {
             await api("/v1/strategy", "PUT", {strategy: $("strategy").value, expected_strategy: requestedStrategy});
             await loadStrategy();
         }
-        if (step === 4) {
-            layout.editing = false;
-            saveState.update(layout.wizard ? "Planning strategy saved. Review the installation draft before saving its settings." : "Planning strategy saved. Installation draft retained without saving.");
-            return;
-        }
-        const savedArea = layout.wizard ? 0 : step;
-        layout.saved(Boolean(config.installation?.version));
-        showStep(savedArea);
-        status(message); saveState.update(message);
+        showSavedSettings(message);
     } catch (error) {
         const message = error.message;
         const detail = `Save could not be confirmed: ${message}. Your edits are retained. Earlier independent saves may already be committed. Discard changes to reload if a version conflict requires it.`;
         status(detail); saveState.update(detail);
     } finally {
-        ((busy = false), discoveryTimer);
+        busy = false;
         saveState.end();
         $("strategy").disabled = requestedStrategy === null;
         showStep(step);
@@ -1249,6 +1265,11 @@ async function loadStrategy(updateChoice = true, signal) {
         if (strategyPendingRequest === pending) strategyPendingRequest = null;
     }
     if (requestVersion !== strategyRequestVersion) return;
+    applyStrategyRead(state, updateChoice, selected, baseline);
+}
+
+/** Apply a current strategy response without taking ownership from an intervening edit. */
+function applyStrategyRead(state, updateChoice, selected, baseline) {
     if (requestedStrategy === null || (updateChoice && selected === $("strategy").value && baseline === requestedStrategy)) {
         requestedStrategy = state.requested;
         $("strategy").value = state.requested;
