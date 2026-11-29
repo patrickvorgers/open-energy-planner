@@ -200,27 +200,47 @@ def refine(problem, ready_at):
     )
 
 
-def validate_boiler_settings(row):
-    """Validate one saved boiler's bounds, permissions and expected draw."""
+def _validate_boiler_header(row):
+    """Require the saved boiler fields, canonical identity and explicit enablement."""
     if not isinstance(row, dict) or set(row) != CONFIGURATION_FIELDS:
         raise ValueError("Invalid thermal settings")
     if not isinstance(row["id"], str) or str(UUID(row["id"])) != row["id"]:
         raise ValueError("Invalid thermal identity")
     if type(row["enabled"]) is not bool:
         raise ValueError("Thermal enabled must be boolean")
+
+
+def _validate_boiler_draw_profile(profile, enabled):
+    """Check the declared hourly demand and require positive total demand if enabled."""
+    if not isinstance(profile, list) or len(profile) != HOURS_PER_DAY:
+        raise ValueError("Specify 24 hourly thermal draw rates")
+    for rate in profile:
+        number(rate, 0, MAX_THERMAL_HOURLY_DRAW_KWH)
+    if enabled and sum(profile) <= 0:
+        raise ValueError("Declare expected hot-water heat demand before enabling")
+
+
+def validate_boiler_settings(row):
+    """Validate one boiler's identity, physical bounds and declared draw in order."""
+    _validate_boiler_header(row)
     for field, (minimum, maximum) in THERMAL_CONFIGURATION_BOUNDS.items():
         number(row[field], minimum, maximum)
     if row["minimum_c"] > row["maximum_c"] or row["ambient_c"] > row["maximum_c"]:
         raise ValueError("Thermal temperatures exceed the supported planning maximum")
     if row["heater_w"] != round(row["heater_w"]):
         raise ValueError("Heater power requires whole watts")
-    profile = row["draw_profile_kwh"]
-    if not isinstance(profile, list) or len(profile) != HOURS_PER_DAY:
-        raise ValueError("Specify 24 hourly thermal draw rates")
-    for rate in profile:
-        number(rate, 0, MAX_THERMAL_HOURLY_DRAW_KWH)
-    if row["enabled"] and sum(profile) <= 0:
-        raise ValueError("Declare expected hot-water heat demand before enabling")
+    _validate_boiler_draw_profile(row["draw_profile_kwh"], row["enabled"])
+
+
+def _validate_boiler_binding(value, domains):
+    """Distinguish missing entity references from invalid domains or object IDs."""
+    if not isinstance(value, str) or len(value) > MAX_THERMAL_ENTITY_ID_LENGTH:
+        raise ValueError("Select a Home Assistant entity")
+    domain, separator, object_id = value.partition(".")
+    if not separator:
+        raise ValueError("Select a Home Assistant entity")
+    if domain not in domains or not object_id.isascii() or not object_id.replace("_", "").isalnum():
+        raise ValueError("Invalid Home Assistant entity")
 
 
 def validate_boiler_bindings(row):
@@ -230,21 +250,7 @@ def validate_boiler_bindings(row):
         ("power_entity", ("sensor",)),
         ("temperature_entity", ("sensor", "water_heater")),
     ):
-        value = row[field]
-        if (
-            not isinstance(value, str)
-            or len(value) > MAX_THERMAL_ENTITY_ID_LENGTH
-            or "." not in value
-        ):
-            raise ValueError("Select a Home Assistant entity")
-        domain, identifier = value.split(".", 1)
-        if (
-            domain not in domains
-            or not identifier
-            or not identifier.isascii()
-            or not identifier.replace("_", "").isalnum()
-        ):
-            raise ValueError("Invalid Home Assistant entity")
+        _validate_boiler_binding(row[field], domains)
 
 
 def boiler_work(row, reading, intervals, now, ready, zone):
