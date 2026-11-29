@@ -1733,7 +1733,8 @@ def test_installation_design_reveals_invalid_unselected_source_before_advancing(
     assert read_settings(page, url)["installation"] is None
 
 
-def test_installation_lists_four_solar_sources_and_all_grid_meters(app_page):
+@pytest.mark.parametrize("explicit_settlement", [False, True])
+def test_installation_lists_four_solar_sources_and_all_grid_meters(app_page, explicit_settlement):
     """HA and connection summaries list every meter. Four independent PV drafts retain their values and IDs."""
     page, url = app_page
     body = discover(page, url, devices=True)
@@ -1765,10 +1766,12 @@ def test_installation_lists_four_solar_sources_and_all_grid_meters(app_page):
         {"entity_id": "sensor." + name, "sign": sign}
         for name, sign in (("terrace", 1), ("carport", 1), ("incoming2", 1), ("outgoing2", -1))
     )
-    hints["settlement"] = {
+    settlement = {
         "imports": ["sensor.incoming", "sensor.incoming2"],
         "exports": ["sensor.outgoing", "sensor.outgoing2"],
     }
+    if explicit_settlement:
+        hints["settlement"] = settlement
     hints["grid_export"] = "sensor.outgoing"
     assert page.request.post(
         url + "/v1/ha/catalogue", headers={"Authorization": f"Bearer {TOKEN}"}, data=body
@@ -1778,15 +1781,15 @@ def test_installation_lists_four_solar_sources_and_all_grid_meters(app_page):
     for title, expected in (
         ("Solar sources", hints["solar_sources"]),
         ("Grid power sensors", hints["grid_power_entities"]),
-        ("Grid import energy meters", hints["settlement"]["imports"]),
-        ("Grid export energy meters", hints["settlement"]["exports"]),
+        ("Grid import energy meters", settlement["imports"]),
+        ("Grid export energy meters", settlement["exports"]),
     ):
         row = page.locator("#ha-installation-facts > div").filter(
             has=page.locator("dt", has_text=title)
         )
         expect(row.locator("li")).to_have_count(len(expected))
-        for entity in expected:
-            expect(row).to_contain_text(entity)
+        resolved = row.locator("li").all_text_contents()
+        assert [label.rsplit("(", 1)[-1].removesuffix(")") for label in resolved] == expected
     page.get_by_role("button", name="Continue", exact=True).click()
     expect(page.locator("#installation-grid-sources")).to_contain_text("sensor.incoming2")
     expect(page.locator("#installation-grid-sources")).to_contain_text("sensor.outgoing2")

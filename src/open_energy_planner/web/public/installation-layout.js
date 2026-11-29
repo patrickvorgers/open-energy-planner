@@ -59,6 +59,34 @@ function panelSummaries(groups) {
     return {panelLists, panelSections};
 }
 
+/** Resolve the selected Energy sources and retain their exact entity IDs in the display. */
+function energySourceFacts(catalogue) {
+    const hints = catalogue?.suggestions;
+    const name = entity => {
+        const label = sourceName(catalogue?.entities?.find(item => item.entity_id === entity), null);
+        return label && label !== entity ? `${label} (${entity})` : entity;
+    };
+    const solarSources = hints?.solar_sources || [];
+    const batteries = hints?.batteries || [];
+    const generationAndStorage = new Set([
+        ...solarSources,
+        ...batteries.flatMap(battery => [battery.energy_entity, battery.charge_energy_entity]),
+    ]);
+    const gridMeters = sign => (hints?.terms || [])
+        .filter(term => term.sign === sign && !generationAndStorage.has(term.entity_id))
+        .map(term => term.entity_id);
+    const gridPower = hints?.grid_power_entities || (hints?.grid_power ? [hints.grid_power] : []);
+    return {
+        grid: [
+            ["Grid power sensors", gridPower.map(name)],
+            ["Grid import energy meters", (hints?.settlement?.imports || gridMeters(1)).map(name)],
+            ["Grid export energy meters", (hints?.settlement?.exports || gridMeters(-1)).map(name)],
+        ],
+        solar: solarSources.map(name),
+        batteries: batteries.map(battery => name(battery.energy_entity)),
+    };
+}
+
 const capacityNumber = value => value == null ? "Not configured" : Number(value).toLocaleString();
 const capacityQuantity = (value, unit) => value == null ? "Not configured" : `${capacityNumber(value)} ${unit}`;
 
@@ -241,19 +269,15 @@ export class InstallationLayout {
         find("ha-installation-state").textContent = this.ready ? "Connected" : "Waiting for configuration";
         const catalogue = config.catalogue?.data;
         const facts = find("ha-installation-facts"); facts.replaceChildren();
-        const hints = catalogue?.suggestions;
-        const name = entity => {
-            const label = sourceName(catalogue?.entities?.find(item => item.entity_id === entity), null);
-            return label && label !== entity ? `${label} (${entity})` : entity;
-        };
-        const storageMeters = new Set(hints?.batteries?.flatMap(battery => [battery.energy_entity, battery.charge_energy_entity]) || []);
-        const meters = sign => (hints?.terms || []).filter(term => term.sign === sign && !hints?.solar_sources?.includes(term.entity_id) && !storageMeters.has(term.entity_id)).map(term => term.entity_id);
-        this.gridSources = [
-            ["Grid power sensors", (hints?.grid_power_entities || (hints?.grid_power ? [hints.grid_power] : [])).map(name)],
-            ["Grid import energy meters", (hints?.settlement?.imports || meters(1)).map(name)],
-            ["Grid export energy meters", (hints?.settlement?.exports || meters(-1)).map(name)],
-        ];
-        for (const [title, value] of [["Energy configuration", this.ready ? "Ready" : "Waiting for complete configuration"], ...this.gridSources, ["Solar sources", hints?.solar_sources?.map(name) || []], ["Batteries", hints?.batteries?.map(battery => name(battery.energy_entity)) || []], ["Timezone", catalogue?.timezone || "Unavailable"]]) summaryFact(facts, title, value);
+        const sources = energySourceFacts(catalogue);
+        this.gridSources = sources.grid;
+        for (const [title, value] of [
+            ["Energy configuration", this.ready ? "Ready" : "Waiting for complete configuration"],
+            ...this.gridSources,
+            ["Solar sources", sources.solar],
+            ["Batteries", sources.batteries],
+            ["Timezone", catalogue?.timezone || "Unavailable"],
+        ]) summaryFact(facts, title, value);
         const estimate = this.config.annual_estimate;
         if (estimate) summaryFact(facts, "Annual household consumption", `${estimate.annual_kwh} kWh/year. ${estimate.extrapolated === false ? `Measured over ${estimate.days} complete days.` : `Extrapolated from ${estimate.days} complete days within the last year. Seasonal differences may affect it.`}`);
         const connectionSources = find("installation-grid-sources"); connectionSources.replaceChildren();
