@@ -1053,30 +1053,73 @@ async function showDayBenefit(tooltip, button, scenario, start, end) {
         benefit = scenarios?.[scenario]?.benefit_vs_without_battery;
     } catch { /* Keep energy totals usable when the financial comparison fails. */ }
     if (periodCostPlan !== plan || !line.isConnected || tooltip.hidden) return;
-    const known = Number.isFinite(benefit);
-    const zero = known && money(Math.abs(benefit)) === money(0);
-    const amount = known ? `${money(zero ? 0 : benefit)} ${plan.currency}`.trim() : "Unavailable";
+    const {value, state} = scenarioBenefit(benefit);
+    const amount = state === "unavailable" ? "Unavailable" : `${money(value)} ${plan.currency}`.trim();
     line.textContent = `${label}: ${amount}`;
     positionDayTooltip(tooltip, button);
 }
+const SCENARIO_COST_HOSTS = [
+    ["optimizer", "ems-costs"],
+    ["self_consumption", "self-consumption-costs"],
+    ["without_battery", "reference-costs"],
+];
+
+/** Select one scenario's full or selected-period basis from the server's distinct valuations. */
+function scenarioPeriodCosts(name, entry, plan, original, valuation, fullPeriod) {
+    const corrected = valuation && name !== "without_battery";
+    const correctedCosts = corrected ? valuation[name === "optimizer" ? "ems_costs" : "reference_costs"] : null;
+    const usesFullValuation = corrected && fullPeriod;
+    return {
+        costs: usesFullValuation ? correctedCosts : entry?.costs,
+        benefit: usesFullValuation ? null : entry?.benefit_vs_without_battery,
+        valuation: corrected ? {costs: correctedCosts, evaluated_at: valuation.evaluated_at, period: plan.period, separate: !fullPeriod} : null,
+        originalCosts: corrected ? original[name]?.costs : null,
+        basis: valuation && !corrected ? "Original contract: A corrected no-battery valuation is unavailable." : ""
+    };
+}
+
+/** Name the valuation basis shared by the three scenario period captions. */
+function periodValuationBasis(valuation, fullPeriod) {
+    if (!valuation) return "";
+    return fullPeriod
+        ? "Optimizer and self-consumption use the latest successful contract valuation. Without battery retains original contract rates."
+        : "Original contract rates for this selected period. The full original plan valuation is shown separately.";
+}
+
 /** Keep successful full-plan valuations visible independently of selected-period loading or failure. */
 function renderPeriodCosts(period, scenarios, currency, message, plan = null) {
     const valuation = plan?.projection.valuation, original = plan ? originalScenarioCosts(plan) : null;
     const fullPeriod = period && plan && Date.parse(period.start) === plan.start && Date.parse(period.end) === plan.end;
-    for (const [name, host] of [["optimizer", "ems-costs"], ["self_consumption", "self-consumption-costs"], ["without_battery", "reference-costs"]]) {
-        const entry = scenarios?.[name];
-        const corrected = valuation && name !== "without_battery";
-        const correctedCosts = corrected ? valuation[name === "optimizer" ? "ems_costs" : "reference_costs"] : null;
-        const costs = corrected && fullPeriod ? correctedCosts : entry?.costs;
-        renderScenarioCosts(host, costs, currency, corrected && fullPeriod ? null : entry?.benefit_vs_without_battery, name !== "without_battery", {
-            valuation: corrected ? {costs: correctedCosts, evaluated_at: valuation.evaluated_at, period: plan.period, separate: !fullPeriod} : null,
-            originalCosts: corrected ? original[name]?.costs : null,
-            basis: valuation && !corrected ? "Original contract: A corrected no-battery valuation is unavailable." : ""
-        });
+    for (const [name, host] of SCENARIO_COST_HOSTS) {
+        const {costs, benefit, ...valuationOptions} = scenarioPeriodCosts(name, scenarios?.[name], plan, original, valuation, fullPeriod);
+        renderScenarioCosts(host, costs, currency, benefit, name !== "without_battery", valuationOptions);
     }
-    const basis = !valuation ? "" : fullPeriod ? "Optimizer and self-consumption use the latest successful contract valuation. Without battery retains original contract rates." : "Original contract rates for this selected period. The full original plan valuation is shown separately.";
+    const basis = periodValuationBasis(valuation, fullPeriod);
     for (const caption of document.querySelectorAll(".scenario-period")) caption.textContent = message || (period ? `From ${when(period.start)} to ${when(period.end)}.${basis ? ` ${basis}` : ""}` : "No planned intervals in this period. Select an earlier plan or wait for a new plan.");
 }
+/** Keep selected-period navigation linked to the original full-plan advice. */
+function appendFullPlanLinks(plan) {
+    for (const caption of document.querySelectorAll(".scenario-period")) {
+        caption.append(" ");
+        const link = document.createElement("a"), target = new URL(location.href);
+        target.searchParams.set("plan", plan.id); link.href = target.href;
+        link.textContent = "Open full original plan";
+        link.addEventListener("click", event => {
+            if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+            event.preventDefault(); selectPlanningRange(0); selectOriginal(plan.id);
+        });
+        caption.append(link);
+    }
+}
+
+/** Show any server-owned issue next to the scenario it affects. */
+function appendPeriodScenarioIssues(scenarios) {
+    for (const [name, host] of SCENARIO_COST_HOSTS) {
+        const issue = scenarios?.[name]?.issue;
+        if (issue) $(host).closest("figcaption").querySelector(".scenario-period").textContent += ` ${issue}`;
+    }
+}
+
 /** Request financial slices from their owning module. Late responses cannot replace another plan or range. */
 async function showPeriodCosts(start, end) {
     const plan = periodCostPlan;
@@ -1094,21 +1137,8 @@ async function showPeriodCosts(start, end) {
         const data = await planWindowCosts(plan, start, end);
         if (request !== periodCostRequest || periodCostPlan !== plan) return;
         renderPeriodCosts(data.period, data.scenarios, plan.currency, undefined, plan);
-        if (plan.projection.valuation) for (const caption of document.querySelectorAll(".scenario-period")) {
-            caption.append(" ");
-            const link = document.createElement("a"), target = new URL(location.href);
-            target.searchParams.set("plan", plan.id); link.href = target.href;
-            link.textContent = "Open full original plan";
-            link.addEventListener("click", event => {
-                if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-                event.preventDefault(); selectPlanningRange(0); selectOriginal(plan.id);
-            });
-            caption.append(link);
-        }
-        for (const [name, host] of [["optimizer", "ems-costs"], ["self_consumption", "self-consumption-costs"], ["without_battery", "reference-costs"]]) {
-            const issue = data.scenarios?.[name]?.issue;
-            if (issue) document.getElementById(host).closest("figcaption").querySelector(".scenario-period").textContent += ` ${issue}`;
-        }
+        if (plan.projection.valuation) appendFullPlanLinks(plan);
+        appendPeriodScenarioIssues(data.scenarios);
     } catch (error) {
         if (request !== periodCostRequest || periodCostPlan !== plan) return;
         periodCostKey = "";
@@ -1181,35 +1211,51 @@ for (const button of document.querySelectorAll("[data-hours]")) button.addEventL
     applyRange();
 });
 view();
-/** Display server-valued costs without mixing contract bases, retaining original amounts in the disclosure. */
-function renderScenarioCosts(id, costs, currency, benefit, showBenefit, {valuation = null, originalCosts = null, basis = ""} = {}) {
-    const host = $(id), expanded = host.querySelector("details")?.open || false;
+/** Use the same monetary fields for headline numbers and both contract cost breakdowns. */
+function appendScenarioMetric(parent, label, value, currency) {
+    const field = document.createElement("div"), name = document.createElement("dt"), amount = document.createElement("dd");
+    name.textContent = label; amount.textContent = `${money(value)} ${currency}`;
+    field.append(name, amount); parent.append(field);
+}
+
+/** Apply the displayed precision consistently when indicating zero or unknown benefit. */
+function scenarioBenefit(benefit) {
+    if (!Number.isFinite(benefit)) return {value: benefit, state: "unavailable"};
+    if (money(Math.abs(benefit)) === money(0)) return {value: 0, state: "zero"};
+    return {value: benefit, state: benefit > 0 ? "positive" : "negative"};
+}
+
+/** Use the financial API's own component values for either valuation basis. */
+function appendCostComponents(target, values, currency) {
+    appendScenarioMetric(target, "Import cost", values?.purchase, currency);
+    appendScenarioMetric(target, "Export income", values?.sale, currency);
+    appendScenarioMetric(target, "Bonus income", values?.bonus, currency);
+    appendScenarioMetric(target, "Net electricity cost", values?.electricity_cost ?? values?.grid_cash, currency);
+    appendScenarioMetric(target, "Wear", values?.wear, currency);
+    appendScenarioMetric(target, "Battery value change (not cash)", values?.inventory_change, currency);
+}
+
+/** Render the economic cost and applicable comparison benefit for the selected basis. */
+function scenarioCostTotals(costs, currency, benefit, showBenefit, separate) {
     const totals = document.createElement("dl");
-    const metric = (parent, label, value) => {
-        const field = document.createElement("div"), name = document.createElement("dt"), amount = document.createElement("dd");
-        name.textContent = label; amount.textContent = `${money(value)} ${currency}`;
-        field.append(name, amount); parent.append(field);
-    };
-    if (valuation?.separate) totals.className = "selected-period-costs";
-    metric(totals, valuation?.separate ? "Selected period economic cost: Original contract" : costs?.economic_cost == null ? "Expected costs unavailable" : "Expected economic cost", costs?.economic_cost);
+    if (separate) totals.className = "selected-period-costs";
+    const costLabel = separate ? "Selected period economic cost: Original contract"
+        : costs?.economic_cost == null ? "Expected costs unavailable" : "Expected economic cost";
+    appendScenarioMetric(totals, costLabel, costs?.economic_cost, currency);
     if (showBenefit) {
-        const known = typeof benefit === "number" && Number.isFinite(benefit);
-        const zero = known && money(Math.abs(benefit)) === money(0);
-        metric(totals, valuation?.separate ? "Selected period benefit versus without battery: Original contract" : "Expected benefit versus without battery", zero ? 0 : benefit);
-        totals.lastElementChild.dataset.benefitState = !known ? "unavailable" : zero ? "zero" : benefit > 0 ? "positive" : "negative";
+        const {value, state} = scenarioBenefit(benefit);
+        const label = separate ? "Selected period benefit versus without battery: Original contract" : "Expected benefit versus without battery";
+        appendScenarioMetric(totals, label, value, currency);
+        totals.lastElementChild.dataset.benefitState = state;
     }
+    return totals;
+}
+
+/** Preserve both original and corrected amounts in the expandable cost breakdown. */
+function scenarioCostDetails(costs, currency, {expanded, valuation, originalCosts}) {
     const details = document.createElement("details"), summary = document.createElement("summary"), breakdown = document.createElement("dl");
     summary.textContent = "Cost breakdown"; details.open = expanded;
-    /** Use the financial API's own component values for either valuation basis. */
-    const components = (target, values) => {
-        metric(target, "Import cost", values?.purchase);
-        metric(target, "Export income", values?.sale);
-        metric(target, "Bonus income", values?.bonus);
-        metric(target, "Net electricity cost", values?.electricity_cost ?? values?.grid_cash);
-        metric(target, "Wear", values?.wear);
-        metric(target, "Battery value change (not cash)", values?.inventory_change);
-    };
-    components(breakdown, costs);
+    appendCostComponents(breakdown, costs, currency);
     const cashExplanation = document.createElement("p"), explanation = document.createElement("p");
     cashExplanation.textContent = "Net electricity cost = import cost - export income - bonus income. Amounts are rounded for display. Totals use full precision.";
     explanation.textContent = "Economic cost = net electricity cost + wear - battery value change. A positive value change reduces economic cost. Battery value change is not cash.";
@@ -1221,33 +1267,43 @@ function renderScenarioCosts(id, costs, currency, benefit, showBenefit, {valuati
     if (valuation?.separate) {
         const updated = document.createElement("section"), title = document.createElement("h4"), amounts = document.createElement("dl");
         updated.className = "valuation-costs"; title.textContent = "Latest valuation: Full original plan";
-        components(amounts, valuation.costs); updated.append(title, amounts); details.append(updated);
+        appendCostComponents(amounts, valuation.costs, currency); updated.append(title, amounts); details.append(updated);
     }
     if (valuation) {
         const original = document.createElement("section"), title = document.createElement("h4"), amounts = document.createElement("dl");
         original.className = "original-costs"; title.textContent = "Original expected costs";
-        metric(amounts, "Original expected economic cost", originalCosts?.economic_cost);
-        components(amounts, originalCosts);
+        appendScenarioMetric(amounts, "Original expected economic cost", originalCosts?.economic_cost, currency);
+        appendCostComponents(amounts, originalCosts, currency);
         original.append(title, amounts); details.append(original);
     }
+    return details;
+}
+
+/** Explain when the latest full-plan valuation was calculated and what it represents. */
+function scenarioValuationNote(basis, valuation) {
+    const note = document.createElement("p"); note.textContent = basis;
+    if (!valuation) return note;
+    note.className = "valuation-period";
+    const calculated = document.createElement("time"); calculated.dateTime = valuation.evaluated_at;
+    calculated.className = "valuation-calculated";
+    calculated.textContent = when(valuation.evaluated_at);
+    const period = valuation.period ? `From ${when(valuation.period.start)} to ${when(valuation.period.end)}: ${number(valuation.period.duration_h)} hours.` : "Period unavailable.";
+    note.replaceChildren("Contract updated: Calculated ", calculated, `: Full original plan: ${period} Repricing does not re-optimize the plan. Full-plan benefit versus without battery is unavailable because a corrected no-battery valuation is unavailable.`);
+    return note;
+}
+
+/** Display server-valued costs without mixing contract bases, retaining original amounts in the disclosure. */
+function renderScenarioCosts(id, costs, currency, benefit, showBenefit, {valuation = null, originalCosts = null, basis = ""} = {}) {
+    const host = $(id), expanded = host.querySelector("details")?.open || false;
+    const totals = scenarioCostTotals(costs, currency, benefit, showBenefit, valuation?.separate);
+    const details = scenarioCostDetails(costs, currency, {expanded, valuation, originalCosts});
     host.replaceChildren(totals, details);
     if (valuation?.separate) {
         const updated = document.createElement("dl"); updated.className = "contract-valuation";
-        metric(updated, "Latest expected economic cost: Full original plan", valuation.costs?.economic_cost);
+        appendScenarioMetric(updated, "Latest expected economic cost: Full original plan", valuation.costs?.economic_cost, currency);
         host.prepend(updated);
     }
-    if (basis || valuation) {
-        const note = document.createElement("p"); note.textContent = basis;
-        if (valuation) {
-            note.className = "valuation-period";
-            const calculated = document.createElement("time"); calculated.dateTime = valuation.evaluated_at;
-            calculated.className = "valuation-calculated";
-            calculated.textContent = when(valuation.evaluated_at);
-            const period = valuation.period ? `From ${when(valuation.period.start)} to ${when(valuation.period.end)}: ${number(valuation.period.duration_h)} hours.` : "Period unavailable.";
-            note.replaceChildren("Contract updated: Calculated ", calculated, `: Full original plan: ${period} Repricing does not re-optimize the plan. Full-plan benefit versus without battery is unavailable because a corrected no-battery valuation is unavailable.`);
-        }
-        host.insertBefore(note, valuation?.separate ? totals : details);
-    }
+    if (basis || valuation) host.insertBefore(scenarioValuationNote(basis, valuation), valuation?.separate ? totals : details);
     if (!showBenefit) {
         const note = document.createElement("p"); note.textContent = "Baseline without storage"; host.append(note);
     }
@@ -1344,6 +1400,13 @@ function loadPlanEvidence() {
 }
 $("plan-evidence-panel").addEventListener("toggle", loadPlanEvidence);
 $("interval-evidence-panel").addEventListener("toggle", loadPlanEvidence);
+/** Plot one reference's signed net grid power over the original interval width. */
+function appendReferenceExchange(points, interval, duration, start, end) {
+    if (!interval) return;
+    const power = (interval.import_kwh - interval.export_kwh) / duration * 1000;
+    points.push([start, power], [end, power]);
+}
+
 /** Project original grid flows and optional references using the already rendered interval boundaries. */
 function gridExchangeSeries(plan, comparison = null, baseline = null) {
     const intervals = plan.input_snapshot?.problem?.intervals || [];
@@ -1351,18 +1414,46 @@ function gridExchangeSeries(plan, comparison = null, baseline = null) {
     intervals.forEach((step, index) => {
         const flow = plan.expected_flows?.[index] || {}, ref = comparison?.reference?.[index], bare = baseline?.reference?.[index];
         const start = inspectSteps[index].start, end = inspectSteps[index].end;
-        const imported = flow.grid_import ?? (flow.grid_to_load != null && flow.grid_to_battery != null ? flow.grid_to_load + flow.grid_to_battery : null);
-        const exported = flow.grid_export ?? (flow.pv_to_grid != null && flow.battery_to_grid != null ? flow.pv_to_grid + flow.battery_to_grid : null);
+        const {imported, exported} = intervalGridTotals(flow);
         const power = imported != null && exported != null ? (imported - exported) / step.duration_h * 1000 : null;
         ems.push([start, power], [end, power]);
-        if (ref) reference.push([start, (ref.import_kwh - ref.export_kwh) / step.duration_h * 1000], [end, (ref.import_kwh - ref.export_kwh) / step.duration_h * 1000]);
-        if (bare) bareReference.push([start, (bare.import_kwh - bare.export_kwh) / step.duration_h * 1000], [end, (bare.import_kwh - bare.export_kwh) / step.duration_h * 1000]);
+        appendReferenceExchange(reference, ref, step.duration_h, start, end);
+        appendReferenceExchange(bareReference, bare, step.duration_h, start, end);
     });
     const series = [{name: $("optimizer-heading").textContent, legendId: "optimizer", points: ems}];
     if (reference.length) series.push({name: $("self-consumption-heading").textContent, legendId: "self-consumption", points: reference, color: palette[2]});
     if (bareReference.length) series.push({name: $("reference-heading").textContent, legendId: "without-battery", points: bareReference, color: palette[1]});
     return series;
 }
+/** Display each independently supplied reference chart and its original issue together. */
+function renderComparisonCharts({withoutBattery, selfConsumption}, plan, samePlan) {
+    for (const [chartId, entry, issueId] of [["reference-chart", withoutBattery, "reference-issue"], ["self-consumption-chart", selfConsumption, "self-consumption-issue"]]) {
+        const balance = entry?.chart ? energyBalances(entry.chart, new Map(Object.entries(plan.comparison_names || {})))[0] : null;
+        $(chartId).closest(".chart-wrap").hidden = !balance;
+        chart(chartId, balance?.series || [], {unit: "kW", balance: true, preserveVisibility: samePlan, deferRange: true});
+        $(issueId).textContent = entry?.issue || (balance?.missing ? `${balance.missing} interval(s) have incomplete physical evidence.` : "");
+    }
+}
+
+/** Keep comparison warnings independent of the date and chart visibility controls. */
+function comparisonMessage(data, comparison) {
+    const messages = [];
+    if (data.valuation) messages.push("Contract updated. Self-consumption costs were repriced without re-optimization.");
+    if (data.valuation_status?.issue) messages.push(`Repricing unavailable: ${data.valuation_status.issue}.`);
+    if (comparison?.reference_start?.status === "provisional_common_start") messages.push("Self-consumption reference initialization is provisional.");
+    if (comparison?.reference_start?.estimated) messages.push("Self-consumption reference start is estimated.");
+    return messages.join(" ").trim();
+}
+
+/** Retain the original comparison coverage for subsequent financial window reads. */
+function originalComparisonPeriod(plan) {
+    return inspectSteps.length ? {
+        start: new Date(inspectSteps[0].start).toISOString(),
+        end: new Date(inspectSteps.at(-1).end).toISOString(),
+        duration_h: (plan.input_snapshot?.problem?.intervals || []).reduce((total, interval) => total + interval.duration_h, 0)
+    } : null;
+}
+
 /** Add same-plan simulations and server-owned costs without rebuilding the user's plan charts. */
 function renderPlanComparisons(data, plan, {deferRange = false} = {}) {
     const id = plan.plan_id, currency = plan.currency || "";
@@ -1371,22 +1462,10 @@ function renderPlanComparisons(data, plan, {deferRange = false} = {}) {
     const confirmedProjection = periodCostPlan?.projection === data;
     const withoutBattery = data.scenarios?.without_battery;
     const selfConsumption = data.scenarios?.self_consumption;
-    if (!confirmedProjection) {
-        for (const [chartId, entry, issueId] of [["reference-chart", withoutBattery, "reference-issue"], ["self-consumption-chart", selfConsumption, "self-consumption-issue"]]) {
-            const balance = entry?.chart ? energyBalances(entry.chart, new Map(Object.entries(plan.comparison_names || {})))[0] : null;
-            $(chartId).closest(".chart-wrap").hidden = !balance;
-            chart(chartId, balance?.series || [], {unit: "kW", balance: true, preserveVisibility: samePlan, deferRange: true});
-            $(issueId).textContent = entry?.issue || (balance?.missing ? `${balance.missing} interval(s) have incomplete physical evidence.` : "");
-        }
-    }
+    if (!confirmedProjection) renderComparisonCharts({withoutBattery, selfConsumption}, plan, samePlan);
     const baseline = withoutBattery?.comparison;
-    const period = inspectSteps.length ? {start: new Date(inspectSteps[0].start).toISOString(), end: new Date(inspectSteps.at(-1).end).toISOString(), duration_h: (plan.input_snapshot?.problem?.intervals || []).reduce((total, interval) => total + interval.duration_h, 0)} : null;
-    let message = "";
-    if (data.valuation) message += " Contract updated. Self-consumption costs were repriced without re-optimization.";
-    if (data.valuation_status?.issue) message += ` Repricing unavailable: ${data.valuation_status.issue}.`;
-    if (comparison?.reference_start?.status === "provisional_common_start") message += " Self-consumption reference initialization is provisional.";
-    if (comparison?.reference_start?.estimated) message += " Self-consumption reference start is estimated.";
-    $("expected-benefit").textContent = message.trim();
+    const period = originalComparisonPeriod(plan);
+    $("expected-benefit").textContent = comparisonMessage(data, comparison);
     if (!confirmedProjection) {
         chart("energy-chart", gridExchangeSeries(plan, comparison, baseline), {unit: "W", preserveVisibility: samePlan, deferRange: true});
         periodCostPlan = {id, currency, projection: data, scenarios: data.scenarios, period, start: inspectSteps[0]?.start, end: inspectSteps.at(-1)?.end, windows: new Map()};
