@@ -206,19 +206,7 @@ def assess_trend(trend, folds):
         )
     for year_index in range(TREND_VALIDATION_YEARS):
         year = folds[year_index * QUARTERS_PER_YEAR : (year_index + 1) * QUARTERS_PER_YEAR]
-        hours = sum(fold.hours for fold in year)
-        baseline = sum(fold.baseline_mae_kwh * fold.hours for fold in year) / hours
-        candidate = sum(fold.trend_mae_kwh * fold.hours for fold in year) / hours
-        if (
-            baseline - candidate
-            < max(MIN_YEAR_ABSOLUTE_GAIN_KWH, baseline * MIN_YEAR_RELATIVE_GAIN)
-            or sum(fold.trend_mae_kwh < fold.baseline_mae_kwh for fold in year)
-            < MIN_QUARTER_WINS_PER_YEAR
-            or any(
-                fold.trend_mae_kwh - fold.baseline_mae_kwh > MAX_QUARTER_REGRESSION_KWH
-                for fold in year
-            )
-        ):
+        if _insufficient_yearly_improvement(year):
             return TrendAssessment(
                 TrendStatus.NOT_IMPROVED,
                 **report,
@@ -229,4 +217,20 @@ def assess_trend(trend, folds):
         annual_change=trend.annual_change,
         **report,
         reason="The measured yield trend improved both later validation years across seasons. It is applied automatically.",
+    )
+
+
+def _insufficient_yearly_improvement(folds):
+    """Check hour-weighted yearly gains, quarterly wins and the worst quarterly loss."""
+    hours = sum(fold.hours for fold in folds)
+    baseline = sum(fold.baseline_mae_kwh * fold.hours for fold in folds) / hours
+    candidate = sum(fold.trend_mae_kwh * fold.hours for fold in folds) / hours
+    return (
+        baseline - candidate < max(MIN_YEAR_ABSOLUTE_GAIN_KWH, baseline * MIN_YEAR_RELATIVE_GAIN)
+        or sum(fold.trend_mae_kwh < fold.baseline_mae_kwh for fold in folds)
+        < MIN_QUARTER_WINS_PER_YEAR
+        or any(
+            fold.trend_mae_kwh - fold.baseline_mae_kwh > MAX_QUARTER_REGRESSION_KWH
+            for fold in folds
+        )
     )
