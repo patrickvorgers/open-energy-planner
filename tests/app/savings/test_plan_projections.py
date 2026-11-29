@@ -2,7 +2,7 @@
 
 import asyncio
 import json
-from contextlib import closing
+from contextlib import closing, contextmanager
 from copy import deepcopy
 from dataclasses import asdict
 
@@ -78,6 +78,18 @@ def test_plan_and_simulation_reads_skip_evidence_and_preserve_originals(tmp_path
         calls.append("valuation")
         return original_latest(*arguments)
 
+    timings = []
+    original_phase = api.phase
+
+    @contextmanager
+    def phase(request, name):
+        """Check the named comparison phases at the HTTP boundary."""
+        if request.path.endswith("/comparison"):
+            timings.append(name)
+        with original_phase(request, name):
+            yield
+
+    monkeypatch.setattr(api, "phase", phase)
     monkeypatch.setattr(api, "evidence", evidence)
     monkeypatch.setattr(scenario_module, "scenarios", scenarios)
     monkeypatch.setattr(api.PlanValuations, "latest", latest)
@@ -89,12 +101,14 @@ def test_plan_and_simulation_reads_skip_evidence_and_preserve_originals(tmp_path
             async with session.get(path) as response:
                 assert response.status == 200
                 complete = await response.json()
+            assert timings == ["archive", "scenarios", "json"]
             for view, expected_calls in (
                 ("plan", []),
                 ("simulations", ["valuation", "scenarios"]),
                 ("evidence", ["evidence"]),
             ):
                 calls.clear()
+                timings.clear()
                 async with (
                     ClientSession() as anonymous,
                     anonymous.get(path, params={"view": view}) as response,
@@ -105,6 +119,11 @@ def test_plan_and_simulation_reads_skip_evidence_and_preserve_originals(tmp_path
                     assert response.headers["Cache-Control"] == "no-store"
                     projected = await response.json()
                 assert calls == expected_calls
+                assert timings == (
+                    ["archive", "scenarios", "json"]
+                    if view == "simulations"
+                    else ["archive", "json"]
+                )
                 if view == "plan":
                     expected = {
                         key: value
