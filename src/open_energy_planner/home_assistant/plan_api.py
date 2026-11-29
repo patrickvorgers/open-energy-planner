@@ -19,15 +19,12 @@ def command_mode(repository, live):
     state = repository.committed_control_state()
     plan = state["plan"]
     revision = live.configuration.revision if live and live.configuration else "demo-1"
-    if (
-        plan is not None
-        and state["enabled"]
-        and not state["command_suspended"]
-        and plan["config_revision"] == revision
-        and datetime.fromisoformat(plan["valid_until"]) > datetime.now(UTC)
-    ):
-        return state, revision, plan
-    return state, revision, None
+    if plan is None or not state["enabled"] or state["command_suspended"]:
+        return state, revision, None
+    if plan["config_revision"] != revision:
+        return state, revision, None
+    expires_at = datetime.fromisoformat(plan["valid_until"])
+    return state, revision, plan if expires_at > datetime.now(UTC) else None
 
 
 def register(app, repository, planner, live, lock, command_context):

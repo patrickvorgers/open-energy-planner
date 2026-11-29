@@ -89,6 +89,21 @@ DATABASE_URL_UNSET = object()
 _LOGGER = logging.getLogger(__name__)
 
 
+async def _record_calibration_observation(installation, live, report):
+    """Apply durable calibration changes and defer cancellation until the live capture is installed."""
+    if installation.current is None or not any(
+        battery.calibration_enabled for battery in installation.current.batteries
+    ):
+        return None
+    previous_progress = installation.calibration.command_revision
+    cancellation = None
+    if installation.calibration.issue is None:
+        cancellation = await complete_write(installation.observe, report)
+    if installation.calibration.command_revision != previous_progress:
+        live.invalidate("battery_calibration_changed")
+    return cancellation
+
+
 def _register_live_observations(
     app, live, installation, repository, demand, lock, persist_then_install, snapshot
 ):
@@ -136,15 +151,7 @@ def _register_live_observations(
                 report = parse_report(body, live.configuration, datetime.now(UTC))
                 if live.report is not None and report.captured_at <= live.report.captured_at:
                     raise ValueError("Observation reports must advance capture time")
-                cancellation = None
-                if installation.current is not None and any(
-                    battery.calibration_enabled for battery in installation.current.batteries
-                ):
-                    previous_progress = installation.calibration.command_revision
-                    if installation.calibration.issue is None:
-                        cancellation = await complete_write(installation.observe, report)
-                    if installation.calibration.command_revision != previous_progress:
-                        live.invalidate("battery_calibration_changed")
+                cancellation = await _record_calibration_observation(installation, live, report)
                 demand.set_weather_location(report.location)
                 await live.receive_async(report)
                 if cancellation is not None:

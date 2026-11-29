@@ -350,6 +350,33 @@ def test_current_power_is_not_replicated_as_a_future_load_forecast():
         SnapshotAssembler().build(config, parse_report(body, config, NOW), None, NOW)
 
 
+@pytest.mark.parametrize(
+    ("future_case", "expected_reason"),
+    [
+        ("wrong_revision", "forecast_or_prices_invalid"),
+        ("expired", "forecast_or_prices_invalid"),
+        ("starts_later", "forecast_or_prices_have_no_current_coverage"),
+    ],
+)
+def test_current_capture_requires_matching_future_inputs(future_case, expected_reason):
+    """Current and complete observations cannot make mismatched or unavailable forecasts usable."""
+    config = configuration()
+    report = parse_report(report_body(config), config, NOW)
+    future = basis(config)
+    if future_case == "wrong_revision":
+        future = replace(future, config_revision="sources-2")
+    elif future_case == "expired":
+        future = replace(future, valid_until=NOW)
+    else:
+        future = basis(config, now=NOW + timedelta(minutes=15))
+
+    assembler = SnapshotAssembler()
+    with pytest.raises(InputsUnavailable, match=expected_reason):
+        assembler.build(config, report, future, NOW)
+    with pytest.raises(InputsUnavailable, match="report_configuration_mismatch"):
+        assembler.build(config, replace(report, config_revision="earlier"), future, NOW)
+
+
 def test_installation_without_battery_has_no_soc_requirement():
     """Configure a battery-free installation. Assemble valid input without inventing a mandatory SoC source."""
     config = configuration(battery=False)
