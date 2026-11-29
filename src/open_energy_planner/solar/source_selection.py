@@ -147,6 +147,13 @@ def _read_comparison(documents, path, source_id, day, timezone, hours):
     if not documents.exists(path):
         return None
     record = documents.read(path)
+    _validate_comparison_header(record, source_id, day, timezone, hours)
+    _validate_comparison_values(record, len(hours))
+    return record
+
+
+def _validate_comparison_header(record, source_id, day, timezone, hours):
+    """Require the same source, local day, and original capture boundary."""
     if (
         not isinstance(record, dict)
         or record["source_id"] != source_id
@@ -162,8 +169,12 @@ def _read_comparison(documents, path, source_id, day, timezone, hours):
     start, _end = day_window(day.isoformat(), timezone)
     if aware(datetime.fromisoformat(record["captured_at"])) > start:
         raise ValueError("Solar comparison was captured after its day began")
+
+
+def _validate_comparison_values(record, hours):
+    """Check each model's exact coverage and the retained provider revisions."""
     for values in record["models"].values():
-        if not isinstance(values, list) or len(values) != len(hours):
+        if not isinstance(values, list) or len(values) != hours:
             raise ValueError("Invalid retained solar comparison coverage")
         for value in values:
             number(value, 0, MAX_SOLAR_ENERGY_KWH)
@@ -172,7 +183,6 @@ def _read_comparison(documents, path, source_id, day, timezone, hours):
         raise TypeError("Invalid retained solar provider revisions")
     for revision in revisions:
         identity(revision)
-    return record
 
 
 def _production_control_issue(source, hours, control):
@@ -488,12 +498,16 @@ def _capture_context(configuration, baseline, candidate, now):
     )
 
 
-def _apply_daily_total_guard(chosen, learning_issue, preference, cohorts, models):
-    """Keep PVWatts active when an automatic ML choice repeatedly underestimates production."""
+def _choose_effective_source(source, models, scores, control, now, cohorts, *, enforce_ml_policy):
+    """Apply the per-model policy and the safeguard for Automatic daily totals."""
+    chosen, learning_issue = _select_model(
+        source, models, scores, control, now, enforce_ml_policy=enforce_ml_policy
+    )
     daily_totals = _daily_total_comparison(
         cohorts,
         models,
-        automatic_ml=preference == ForecastSource.AUTOMATIC and chosen == ForecastSource.ML,
+        automatic_ml=source.forecast_source == ForecastSource.AUTOMATIC
+        and chosen == ForecastSource.ML,
     )
     if daily_totals["ml_held"]:
         chosen = ForecastSource.PVWATTS
@@ -501,6 +515,18 @@ def _apply_daily_total_guard(chosen, learning_issue, preference, cohorts, models
             "PVWatts is active because machine learning repeatedly underestimated daily production."
         )
     return chosen, learning_issue, daily_totals
+
+
+def _admit_historical_scores(
+    scores, issue, models, assessment, *, configuration, source, location, policy, now
+):
+    """Use matched historical replay only if no valid captured ranking is available."""
+    if scores or issue is not None or ForecastSource.ML not in models:
+        return scores, "captured_forecasts"
+    historical = _historical_scores(assessment, configuration, source, location, policy, now)
+    if historical is None:
+        return scores, "captured_forecasts"
+    return historical, "historical_forecast_backtest"
 
 
 def _comparison_status(daily_totals, admission_basis, exclusions, history):
@@ -616,31 +642,26 @@ def choose_sources(
             control=control,
             evidence_issue=evidence_issue,
         )
-        admission_basis = "captured_forecasts"
-        assessment = (historical_assessments or {}).get(source_id)
-        if not scores and issue is None and ForecastSource.ML in models:
-            historical_scores = _historical_scores(
-                assessment,
-                configuration,
-                source,
-                baseline.location,
-                policy,
-                now,
-            )
-            if historical_scores is not None:
-                scores = historical_scores
-                admission_basis = "historical_forecast_backtest"
+        scores, admission_basis = _admit_historical_scores(
+            scores,
+            issue,
+            models,
+            (historical_assessments or {}).get(source_id),
+            configuration=configuration,
+            source=source,
+            location=baseline.location,
+            policy=policy,
+            now=now,
+        )
         preference = source.forecast_source
-        chosen, learning_issue = _select_model(
+        chosen, learning_issue, daily_totals = _choose_effective_source(
             source,
             models,
             scores,
             control,
             now,
+            cohorts,
             enforce_ml_policy=source_id in (ml_policies or {}),
-        )
-        chosen, learning_issue, daily_totals = _apply_daily_total_guard(
-            chosen, learning_issue, preference, cohorts, models
         )
         selected[source_id] = (chosen, models[chosen])
         statuses[source_id] = {
