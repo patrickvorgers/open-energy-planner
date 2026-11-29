@@ -159,6 +159,23 @@ def _complete_batch_checkpoint(updated, evidence, last, resolution):
         updated["phase"] = HistoryPhase.COMPLETE
 
 
+def _checked_batch_cycles(rows, now, sample_seconds, read_start, read_end):
+    """Detect completed runs within the original requested read bounds."""
+    query_start, query_end = instant(read_start), min(instant(read_end), now)
+    cycles = detect_cycles(rows, now, sample_seconds=sample_seconds)
+    if any(not query_start <= instant(row["at"]) < query_end for row in rows):
+        raise ValueError("Hourly samples exceed the requested batch")
+    return cycles
+
+
+def _advance_batch_cursor(updated, first, last, boundary, resolution):
+    """Keep fine backfill and forward progress separate at the completed boundary."""
+    if resolution == "5minute" and first >= boundary:
+        updated["forward_cursor"] = last.isoformat()
+    else:
+        updated["cursor"] = (first if resolution == "5minute" else last).isoformat()
+
+
 def batch(
     service,
     entity,
@@ -204,10 +221,7 @@ def batch(
     expected = request(settings, resolution=resolution)
     if expected != {"start": start, "end": end, "read_start": read_start, "read_end": read_end}:
         raise ValueError("History progress changed. Refresh before continuing")
-    query_start, query_end = instant(read_start), min(instant(read_end), now)
-    cycles = detect_cycles(rows, now, sample_seconds=sample_seconds)
-    if any(not query_start <= instant(row["at"]) < query_end for row in rows):
-        raise ValueError("Hourly samples exceed the requested batch")
+    cycles = _checked_batch_cycles(rows, now, sample_seconds, read_start, read_end)
     from .evidence import refine
 
     records, extra, changed = service.collect_cycles(
@@ -227,10 +241,7 @@ def batch(
     if changed:
         refine(target, list(records.values()))
     updated = target[field]
-    if resolution == "5minute" and first >= boundary:
-        updated["forward_cursor"] = last.isoformat()
-    else:
-        updated["cursor"] = (first if resolution == "5minute" else last).isoformat()
+    _advance_batch_cursor(updated, first, last, boundary, resolution)
     evidence = history_evidence(
         rows, len(extra), sample_seconds=sample_seconds, start=first, end=last
     )
