@@ -189,62 +189,72 @@ def _validate_energy_grid(hints):
                 raise ValueError("Invalid grid settlement bindings")
 
 
+def _validate_battery_suggestion(battery):
+    """Check the typed metadata and bounded capacity of a discovered battery."""
+    if (
+        not isinstance(battery, dict)
+        or set(battery)
+        != {
+            "energy_entity",
+            "soc_entity",
+            "power_entity",
+            "charge_energy_entity",
+            "capacity_kwh",
+        }
+        or any(
+            value_item is not None
+            and (not isinstance(value_item, str) or len(value_item) > MAX_ENTITY_ID_LENGTH)
+            for key, value_item in battery.items()
+            if key != "capacity_kwh"
+        )
+    ):
+        raise ValueError("Invalid battery suggestion")
+    capacity = battery.get("capacity_kwh")
+    if capacity is not None and (
+        type(capacity) not in (int, float)
+        or not isfinite(capacity)
+        or not 0 < capacity <= MAX_BATTERY_NUMERIC_SETTING
+    ):
+        raise ValueError("Invalid Energy battery capacity")
+
+
+def _validate_ready_battery_balance(hints):
+    """Require distinct supply meters and explicit charging demand in a ready balance."""
+    meters = [
+        *hints["solar_sources"],
+        *[battery_item["energy_entity"] for battery_item in hints["batteries"]],
+    ]
+    positive = {
+        energy_term["entity_id"] for energy_term in hints["terms"] if energy_term["sign"] == 1
+    }
+    negative = {term["entity_id"] for term in hints["terms"] if term["sign"] == -1}
+    if any(
+        battery.get("charge_energy_entity") is not None
+        and battery["charge_energy_entity"] not in negative
+        for battery in hints["batteries"]
+    ):
+        raise ValueError("Battery charging must be present in the household energy balance")
+    if len(set(meters)) != len(meters) or any(
+        meter_entity not in positive for meter_entity in meters
+    ):
+        raise ValueError(
+            "Energy devices must identify distinct supply meters in the household balance"
+        )
+
+
 def _validate_energy_batteries(hints):
     """Check battery suggestions and their household balance membership."""
     if not isinstance(hints["batteries"], list):
         raise TypeError("Invalid battery suggestions")
     for battery in hints["batteries"]:
-        if (
-            not isinstance(battery, dict)
-            or set(battery)
-            != {
-                "energy_entity",
-                "soc_entity",
-                "power_entity",
-                "charge_energy_entity",
-                "capacity_kwh",
-            }
-            or any(
-                value_item is not None
-                and (not isinstance(value_item, str) or len(value_item) > MAX_ENTITY_ID_LENGTH)
-                for key, value_item in battery.items()
-                if key != "capacity_kwh"
-            )
-        ):
-            raise ValueError("Invalid battery suggestion")
-        capacity = battery.get("capacity_kwh")
-        if capacity is not None and (
-            type(capacity) not in (int, float)
-            or not isfinite(capacity)
-            or not 0 < capacity <= MAX_BATTERY_NUMERIC_SETTING
-        ):
-            raise ValueError("Invalid Energy battery capacity")
+        _validate_battery_suggestion(battery)
     if hints["grid_export"] is not None and (
         not isinstance(hints["grid_export"], str)
         or len(hints["grid_export"]) > MAX_ENTITY_ID_LENGTH
     ):
         raise ValueError("Invalid grid export suggestion")
     if hints["energy_status"] == "ready":
-        meters = [
-            *hints["solar_sources"],
-            *[battery_item["energy_entity"] for battery_item in hints["batteries"]],
-        ]
-        positive = {
-            energy_term["entity_id"] for energy_term in hints["terms"] if energy_term["sign"] == 1
-        }
-        negative = {term["entity_id"] for term in hints["terms"] if term["sign"] == -1}
-        if any(
-            battery.get("charge_energy_entity") is not None
-            and battery["charge_energy_entity"] not in negative
-            for battery in hints["batteries"]
-        ):
-            raise ValueError("Battery charging must be present in the household energy balance")
-        if len(set(meters)) != len(meters) or any(
-            meter_entity not in positive for meter_entity in meters
-        ):
-            raise ValueError(
-                "Energy devices must identify distinct supply meters in the household balance"
-            )
+        _validate_ready_battery_balance(hints)
 
 
 def _validate_energy_hints(hints, timezone):
@@ -296,6 +306,55 @@ def _validate_energy_hints(hints, timezone):
     if (hints["energy_status"] == "ready") != bool(hints["terms"]):
         raise ValueError("Energy readiness requires a complete balance")
     _validate_energy_batteries(hints)
+
+
+def _validate_installed_grid(configuration, hints):
+    """Compare installed grid channels and export order with current Energy authority."""
+    if "grid_power_entities" not in hints:
+        return
+    powers = hints["grid_power_entities"]
+    if (
+        not powers
+        or [
+            configuration.grid_power_entity,
+            *configuration.additional_grid_power_entities,
+        ]
+        != powers
+        or configuration.grid_power_inverted
+    ):
+        raise ValueError(
+            "Configure grid power in the Home Assistant Energy dashboard. The normalized sensors are used without additional inversion"
+        )
+    if configuration.grid_export_entity != hints["grid_export"]:
+        raise ValueError("Grid export meters are managed in the Home Assistant Energy dashboard")
+    if (
+        list(configuration.additional_grid_export_entities)
+        != hints.get("settlement", {}).get("exports", [])[1:]
+    ):
+        raise ValueError("Grid export meters are managed in the Home Assistant Energy dashboard")
+
+
+def _validate_installed_batteries(batteries, hints):
+    """Require each bound battery to follow the exact Energy-owned settings."""
+    for battery in batteries:
+        hint = next(
+            (item for item in hints["batteries"] if item["energy_entity"] == battery.energy_entity),
+            None,
+        )
+        if hint is not None and "capacity_kwh" in hint:
+            for key in BATTERY_ENERGY_FIELDS:
+                if hint.get(key) is None:
+                    raise ValueError(
+                        f"Configure battery {key} in the Home Assistant Energy dashboard"
+                    )
+                if getattr(battery, key) != hint[key]:
+                    raise ValueError(
+                        "Battery meters, SoC, power and capacity are managed in the Home Assistant Energy dashboard"
+                    )
+            if battery.power_inverted:
+                raise ValueError(
+                    "Battery power direction is managed in the Home Assistant Energy dashboard"
+                )
 
 
 class HACatalogue:
@@ -433,54 +492,8 @@ class HACatalogue:
         else:
             actual = [battery_item.energy_entity for battery_item in configuration.batteries]
             expected = [battery_item["energy_entity"] for battery_item in hints["batteries"]]
-            if "grid_power_entities" in hints:
-                powers = hints["grid_power_entities"]
-                if (
-                    not powers
-                    or [
-                        configuration.grid_power_entity,
-                        *configuration.additional_grid_power_entities,
-                    ]
-                    != powers
-                    or configuration.grid_power_inverted
-                ):
-                    raise ValueError(
-                        "Configure grid power in the Home Assistant Energy dashboard. The normalized sensors are used without additional inversion"
-                    )
-                if configuration.grid_export_entity != hints["grid_export"]:
-                    raise ValueError(
-                        "Grid export meters are managed in the Home Assistant Energy dashboard"
-                    )
-                if (
-                    list(configuration.additional_grid_export_entities)
-                    != hints.get("settlement", {}).get("exports", [])[1:]
-                ):
-                    raise ValueError(
-                        "Grid export meters are managed in the Home Assistant Energy dashboard"
-                    )
-            for battery in configuration.batteries:
-                hint = next(
-                    (
-                        item
-                        for item in hints["batteries"]
-                        if item["energy_entity"] == battery.energy_entity
-                    ),
-                    None,
-                )
-                if hint is not None and "capacity_kwh" in hint:
-                    for key in BATTERY_ENERGY_FIELDS:
-                        if hint.get(key) is None:
-                            raise ValueError(
-                                f"Configure battery {key} in the Home Assistant Energy dashboard"
-                            )
-                        if getattr(battery, key) != hint[key]:
-                            raise ValueError(
-                                "Battery meters, SoC, power and capacity are managed in the Home Assistant Energy dashboard"
-                            )
-                    if battery.power_inverted:
-                        raise ValueError(
-                            "Battery power direction is managed in the Home Assistant Energy dashboard"
-                        )
+            _validate_installed_grid(configuration, hints)
+            _validate_installed_batteries(configuration.batteries, hints)
         if len(actual) != len(expected) or set(actual) != set(expected):
             raise ValueError("Device membership is managed in the Home Assistant Energy dashboard")
 
