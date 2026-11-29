@@ -313,6 +313,49 @@ def test_native_training_failure_keeps_new_scalar_fit_during_retry(demand_store,
     assert pointer(documents) == before
 
 
+def test_daily_recovery_publishes_weather_with_the_retained_regression(
+    demand_store, configuration, fit_counts
+):
+    """A corrected same-day cohort may add a learned family while reusing another's archived fit."""
+    samples = samples_before(NOW)
+    documents = demand_store.documents
+    with patch.object(
+        WeatherDemandModel, "fit", side_effect=ValueError("Synthetic missing weather")
+    ):
+        original = daily_models(
+            documents,
+            configuration,
+            samples,
+            NOW,
+            temperatures=temperatures_for(samples, NOW),
+            weather_sensitive=True,
+        )
+    assert set(original) == {"baseline", "ridge"}
+    before = pointer(documents)
+    assert before["complete"] is False
+
+    later = NOW + timedelta(hours=1)
+    extended = samples + samples_before(later, hours=1)
+    options = {"temperatures": temperatures_for(extended, later), "weather_sensitive": True}
+    reopened = SqlDocuments(documents.engine, "demand")
+    with patch.object(
+        RidgeDemandModel, "fit", side_effect=ValueError("Synthetic incomplete meter")
+    ):
+        recovered = daily_models(reopened, configuration, extended, later, **options)
+
+    after = pointer(reopened)
+    assert after["day"] == before["day"] and after["binding"] == before["binding"]
+    assert after["input_version"] != before["input_version"]
+    assert after["complete"] is False
+    assert recovered["ridge"] == original["ridge"]
+    assert after["models"]["ridge"] == before["models"]["ridge"]
+    assert recovered["weather"].trained_until == later
+    restored = daily_models(documents, configuration, extended, later, **options)
+    assert restored == recovered
+    assert pointer(documents) == after
+    assert [learner.call_count for learner in fit_counts] == [2, 1, 1]
+
+
 @pytest.mark.parametrize("learner", [RidgeDemandModel, WeatherDemandModel])
 def test_transient_training_diagnostics_deduplicate_and_recover_without_private_payload(
     demand_store, configuration, caplog, learner

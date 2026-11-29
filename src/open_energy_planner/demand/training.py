@@ -4,6 +4,7 @@ import json
 import logging
 from dataclasses import asdict
 from datetime import UTC, date, datetime, timedelta
+from functools import partial
 from math import isfinite
 from weakref import WeakKeyDictionary
 from zoneinfo import ZoneInfo
@@ -248,45 +249,14 @@ def daily_models(
         state["input_version"] == input_version or state["day"] == day and state["complete"]
     ):
         return previous
-    models = {"baseline": WeekdayProfile.fit(configuration, training)}
-    if not models["baseline"].residual_profile and previous.get("baseline") is not None:
-        models["baseline"] = previous["baseline"]
-    failed, complete = False, True
-    ridge_log = _training_log(documents, binding, "ridge")
-    try:
-        models["ridge"] = RidgeDemandModel.fit(configuration, training, temperatures=weather)
-        ridge_log.success("Updated coefficients are available for forecasts.")
-    except ValueError:
-        complete = False
-        if "ridge" in previous:
-            models["ridge"] = previous["ridge"]
-    except (ImportError, OSError, RuntimeError):
-        if raise_on_transient_failure:
-            raise
-        ridge_log.exception(
-            "Retaining usable models. Retrying on the next forecast update.", expected=True
-        )
-        failed = True
-    if use_weather_model:
-        from open_energy_planner.appliances.weather_model import WeatherDemandModel
-
-        weather_log = _training_log(documents, binding, "weather")
-        try:
-            models["weather"] = WeatherDemandModel.fit(
-                configuration, training, temperatures=weather, known_at=now
-            )
-            weather_log.success("Updated coefficients are available for forecasts.")
-        except ValueError:
-            complete = False
-            if "weather" in previous:
-                models["weather"] = previous["weather"]
-        except (ImportError, OSError, RuntimeError):
-            if raise_on_transient_failure:
-                raise
-            weather_log.exception(
-                "Retaining usable models. Retrying on the next forecast update.", expected=True
-            )
-            failed = True
+    models, complete, failed = _fit_models(
+        documents,
+        binding,
+        previous,
+        WeekdayProfile.fit(configuration, training),
+        _learned_fits(configuration, training, weather, now, use_weather_model),
+        raise_on_transient_failure=raise_on_transient_failure,
+    )
     if failed:
         return {**previous, **models}
     if documents is not None:
@@ -300,3 +270,44 @@ def daily_models(
         }
         documents.write(target, {**body, "checksum": digest(body)})
     return models
+
+
+def _learned_fits(configuration, training, weather, now, use_weather_model):
+    """Schedule Ridge first and import the optional weather learner only when needed."""
+    yield "ridge", partial(RidgeDemandModel.fit, configuration, training, temperatures=weather)
+    if use_weather_model:
+        from open_energy_planner.appliances.weather_model import WeatherDemandModel
+
+        yield (
+            "weather",
+            partial(
+                WeatherDemandModel.fit, configuration, training, temperatures=weather, known_at=now
+            ),
+        )
+
+
+def _fit_models(
+    documents, binding, previous, baseline, learned_fits, *, raise_on_transient_failure
+):
+    """Fit available families and retain accepted models when a family has insufficient input."""
+    if not baseline.residual_profile and previous.get("baseline") is not None:
+        baseline = previous["baseline"]
+    models = {"baseline": baseline}
+    complete, failed = True, False
+    for kind, fit in learned_fits:
+        log = _training_log(documents, binding, kind)
+        try:
+            models[kind] = fit()
+            log.success("Updated coefficients are available for forecasts.")
+        except ValueError:
+            complete = False
+            if kind in previous:
+                models[kind] = previous[kind]
+        except (ImportError, OSError, RuntimeError):
+            if raise_on_transient_failure:
+                raise
+            log.exception(
+                "Retaining usable models. Retrying on the next forecast update.", expected=True
+            )
+            failed = True
+    return models, complete, failed
