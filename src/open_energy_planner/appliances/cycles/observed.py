@@ -41,7 +41,12 @@ def observe(settings, rows, cycles, activity, power_entity, now, *, observed_unt
 
 
 def _finish_observation(previous, cycles, activity, observed_until):
-    """Use a matching completed cycle or quiet evidence to close the prior observation."""
+    """Close the prior observation with a matching completed cycle or quiet evidence.
+
+    The saved start must be a timezone-aware ISO timestamp and cycle endpoints
+    must be comparable to it. Invalid timestamps or incompatible endpoints may
+    raise. Without a matching cycle or quiet evidence, the observation is uncertain.
+    """
     closed = any(start <= instant(previous["started_at"]) < end for start, end, _ in cycles)
     return {
         **previous,
