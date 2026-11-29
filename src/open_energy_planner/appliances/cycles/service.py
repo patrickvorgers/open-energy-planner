@@ -1415,24 +1415,27 @@ class ApplianceService:
                 continue
             if task["status"] not in OPEN_STATUSES:
                 continue
-            row = rows.get(task["id"])
-            if task["attempt"] and task["attempt"]["status"] != "not_started":
-                if row:
-                    task["plan_id"] = document["plan_id"]
-                continue
-            if row:
-                task.update(
-                    status="scheduled", scheduled_start=row["start"], plan_id=document["plan_id"]
-                )
-            else:
-                task.update(
-                    status="forecast_not_ready"
-                    if self.issue or task["entity_id"] in self._phase_limited_entities
-                    else "deadline_not_achievable",
-                    scheduled_start=None,
-                    plan_id=None,
-                )
+            self._apply_schedule(task, rows.get(task["id"]), document)
         self.commit(data)
+
+    def _apply_schedule(self, task, row, document):
+        """Carry active attempts unchanged and update only the validated plan association."""
+        if task["attempt"] and task["attempt"]["status"] != "not_started":
+            if row:
+                task["plan_id"] = document["plan_id"]
+            return
+        if row:
+            task.update(
+                status="scheduled", scheduled_start=row["start"], plan_id=document["plan_id"]
+            )
+        else:
+            task.update(
+                status="forecast_not_ready"
+                if self.issue or task["entity_id"] in self._phase_limited_entities
+                else "deadline_not_achievable",
+                scheduled_start=None,
+                plan_id=None,
+            )
 
     @staticmethod
     def _expire_start_attempt(task, now):
@@ -1454,49 +1457,70 @@ class ApplianceService:
             if task["status"] == "cancelled":
                 continue
             self._expire_start_attempt(task, now)
-            if (
-                self.observed(entity)
-                or task["status"] != "scheduled"
-                or not enabled
-                or not plan
-                or self.issue
-            ):
-                continue
-            try:
-                self.member(entity)
-            except ValueError:
-                continue
-            start = instant(task["scheduled_start"])
-            if (
-                task["plan_id"] != plan["plan_id"]
-                or now >= instant(plan["valid_until"])
-                or now < start
-            ):
-                continue
-            latest = instant(task["deadline"]) - timedelta(
-                seconds=profile(task["profile"]).duration_seconds + DURATION_ALLOWANCE_SECONDS
-            )
-            expires = min(
-                now + timedelta(seconds=CONFIRMATION_SECONDS), latest, instant(plan["valid_until"])
-            )
-            if now >= expires:
-                task.update(status="deadline_not_achievable", scheduled_start=None)
-                continue
-            attempt = {
-                "id": str(uuid4()),
-                "status": "requested",
-                "start": start.isoformat(),
-                "expires_at": expires.isoformat(),
-                "issued_at": now.isoformat(),
-            }
-            task.update(attempt=attempt, status="requested")
+            schedule = self._due_start(entity, task, now, enabled, plan)
+            if schedule is not None:
+                self._issue_start_attempt(task, now, *schedule)
         self.commit(data)
+
+    def _due_start(self, entity, task, now, enabled, plan):
+        """Admit a due schedule only from the current valid plan and eligible sensor binding."""
+        if (
+            self.observed(entity)
+            or task["status"] != "scheduled"
+            or not enabled
+            or not plan
+            or self.issue
+        ):
+            return None
+        try:
+            self.member(entity)
+        except ValueError:
+            return None
+        start = instant(task["scheduled_start"])
+        if task["plan_id"] != plan["plan_id"]:
+            return None
+        valid_until = instant(plan["valid_until"])
+        if now >= valid_until or now < start:
+            return None
+        return start, valid_until
+
+    @staticmethod
+    def _issue_start_attempt(task, now, start, plan_valid_until):
+        """Respect the physical finish deadline and cap the lease by plan validity."""
+        latest = instant(task["deadline"]) - timedelta(
+            seconds=profile(task["profile"]).duration_seconds + DURATION_ALLOWANCE_SECONDS
+        )
+        expires = min(now + timedelta(seconds=CONFIRMATION_SECONDS), latest, plan_valid_until)
+        if now >= expires:
+            task.update(status="deadline_not_achievable", scheduled_start=None)
+            return
+        attempt = {
+            "id": str(uuid4()),
+            "status": "requested",
+            "start": start.isoformat(),
+            "expires_at": expires.isoformat(),
+            "issued_at": now.isoformat(),
+        }
+        task.update(attempt=attempt, status="requested")
 
     def claim(self, entity, task_id, attempt_id, now, enabled, plan):
         """Claim once and return the effective lease deadline for admission after response delivery."""
         task = self.match(entity, task_id, attempt_id)
-        attempt = task["attempt"]
         self.member(entity)
+        expires_at = self._claim_deadline(entity, task, now, enabled, plan)
+        data = deepcopy(self.state)
+        data["tasks"][entity]["attempt"]["status"] = "claimed"
+        self.commit(data)
+        return {
+            "authorized": True,
+            "task_id": task_id,
+            "attempt_id": attempt_id,
+            "expires_at": expires_at.isoformat(),
+        }
+
+    def _claim_deadline(self, entity, task, now, enabled, plan):
+        """Validate the single-use command against both leases without mutating its authority."""
+        attempt = task["attempt"]
         if not plan:
             raise ValueError("Start request expired, superseded, paused or already claimed")
         expires_at = min(instant(plan["valid_until"]), instant(attempt["expires_at"]))
@@ -1510,15 +1534,7 @@ class ApplianceService:
             or attempt["status"] != "requested"
         ):
             raise ValueError("Start request expired, superseded, paused or already claimed")
-        data = deepcopy(self.state)
-        data["tasks"][entity]["attempt"]["status"] = "claimed"
-        self.commit(data)
-        return {
-            "authorized": True,
-            "task_id": task_id,
-            "attempt_id": attempt_id,
-            "expires_at": expires_at.isoformat(),
-        }
+        return expires_at
 
     def cancel_task(self, entity, task_id):
         """Withdraw planning at any stage. Retain physical evidence and leave equipment decisions to HA."""
