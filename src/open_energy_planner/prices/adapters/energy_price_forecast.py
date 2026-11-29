@@ -12,6 +12,44 @@ KNOWN_ISSUE_MAX_AGE_HOURS = 6
 UNKNOWN_ISSUE_MAX_AGE_HOURS = 1
 
 
+def _forecast_validity(raw, now):
+    """Use model issue time when present and response time only for the shorter expiry."""
+    source = raw.get("source")
+    model = source.get("firestore") if isinstance(source, dict) else None
+    issue_text = model.get("updated_at") if isinstance(model, dict) else None
+    issued = stamp(issue_text) if issue_text else None
+    generated = stamp(raw["generated_at"]) if issued is None else issued
+    if generated > now:
+        raise ValueError("Forecast response is from the future")
+    # Response creation is not a model issue time. Unknown model age gets
+    # a shorter response-age bound and remains unknown in the archive.
+    expiry = generated + timedelta(
+        hours=KNOWN_ISSUE_MAX_AGE_HOURS if issued is not None else UNKNOWN_ISSUE_MAX_AGE_HOURS
+    )
+    if expiry <= now:
+        raise PricesUnavailable("price_forecast_expired")
+    return issued, expiry
+
+
+def _forecast_points(entries):
+    """Validate forecast-only base prices and retain each row's native resolution."""
+    points = []
+    for row in price_rows(entries):
+        if row["source"] != "forecast" or row["unit"] != "EUR/kWh":
+            raise ValueError("Expected forecast-only base prices")
+        start, end = stamp(row["start"]), stamp(row["end"])
+        points.append(
+            PricePoint(
+                start,
+                end,
+                row["value"],
+                PriceKind.FORECAST,
+                row.get("native_resolution_minutes", int((end - start).total_seconds() / 60)),
+            )
+        )
+    return tuple(points)
+
+
 class EnergyPriceForecast:
     """Normalize public forecast-only base prices at native resolution."""
 
@@ -89,38 +127,8 @@ class EnergyPriceForecast:
                 or raw.get("currency", "EUR") != "EUR"
             ):
                 raise ValueError("Unexpected forecast identity")
-            source = raw.get("source")
-            model = source.get("firestore") if isinstance(source, dict) else None
-            issue_text = model.get("updated_at") if isinstance(model, dict) else None
-            issued = stamp(issue_text) if issue_text else None
-            generated = stamp(raw["generated_at"]) if issued is None else issued
-            if generated > now:
-                raise ValueError("Forecast response is from the future")
-            # Response creation is not a model issue time. Unknown model age gets
-            # a shorter response-age bound and remains unknown in the archive.
-            expiry = generated + timedelta(
-                hours=KNOWN_ISSUE_MAX_AGE_HOURS
-                if issued is not None
-                else UNKNOWN_ISSUE_MAX_AGE_HOURS
-            )
-            if expiry <= now:
-                raise PricesUnavailable("price_forecast_expired")
-            points = []
-            for row in price_rows(raw["entries"]):
-                if row["source"] != "forecast" or row["unit"] != "EUR/kWh":
-                    raise ValueError("Expected forecast-only base prices")
-                start, end = stamp(row["start"]), stamp(row["end"])
-                points.append(
-                    PricePoint(
-                        start,
-                        end,
-                        row["value"],
-                        PriceKind.FORECAST,
-                        row.get(
-                            "native_resolution_minutes", int((end - start).total_seconds() / 60)
-                        ),
-                    )
-                )
+            issued, expiry = _forecast_validity(raw, now)
+            points = _forecast_points(raw["entries"])
             return PriceSeries(
                 self.SOURCE_ID,
                 self.market_area,
@@ -128,7 +136,7 @@ class EnergyPriceForecast:
                 now,
                 issued,
                 expiry,
-                tuple(points),
+                points,
             )
         except PricesUnavailable:
             raise

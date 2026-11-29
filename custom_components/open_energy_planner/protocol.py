@@ -485,6 +485,36 @@ def _validate_space_heating_quantities(row):
         raise ValueError("Invalid space heating execution bounds")
 
 
+def _parse_plan_steps(raw_steps):
+    """Validate contiguous steps and stable device capabilities inside one plan."""
+    steps = []
+    if not isinstance(raw_steps, list) or not 1 <= len(raw_steps) <= (MAX_INSTALLATION_STEPS):
+        raise ValueError("Invalid step count")
+    for raw in raw_steps:
+        if not isinstance(raw, dict):
+            raise ValueError("Invalid step")  # noqa: TRY004 - Preserve the existing ValueError validation contract.
+        start, end = timestamp(raw.get("start")), timestamp(raw.get("end"))
+        grid_control_mode = raw.get("grid_control_mode")
+        if grid_control_mode not in ("zero_grid", "inactive") or start >= end:
+            raise ValueError("Invalid interval or grid control mode")
+        if steps and start != steps[-1].end:
+            raise ValueError("Plan intervals must be contiguous")
+        devices = device_commands(raw.get("devices"))
+        if any(
+            device_item.kind == "battery" and device_item.mode == "follow_grid_target"
+            for device_item in devices
+        ) != (grid_control_mode == "zero_grid"):
+            raise ValueError("Grid command and battery follower modes disagree")
+        if steps and tuple(
+            (device_item.device_id, device_item.kind) for device_item in devices
+        ) != tuple(
+            (device_item.device_id, device_item.kind) for device_item in steps[0].command.devices
+        ):
+            raise ValueError("Plan device capabilities changed within one revision")
+        steps.append(Step(start, end, Command(grid_control_mode, devices)))
+    return steps
+
+
 @dataclass(frozen=True)
 class Plan:
     """Keep a validated plan's identity, strategy, configuration and time-bounded commands."""
@@ -517,33 +547,7 @@ class Plan:
             raise ValueError("Invalid strategy")
         if document.get("solution_status") not in ("optimal", "feasible"):
             raise ValueError("No usable candidate")
-        steps = []
-        raw_steps = document.get("steps")
-        if not isinstance(raw_steps, list) or not 1 <= len(raw_steps) <= (MAX_INSTALLATION_STEPS):
-            raise ValueError("Invalid step count")
-        for raw in raw_steps:
-            if not isinstance(raw, dict):
-                raise ValueError("Invalid step")  # noqa: TRY004 - Preserve the existing ValueError validation contract.
-            start, end = timestamp(raw.get("start")), timestamp(raw.get("end"))
-            grid_control_mode = raw.get("grid_control_mode")
-            if grid_control_mode not in ("zero_grid", "inactive") or start >= end:
-                raise ValueError("Invalid interval or grid control mode")
-            if steps and start != steps[-1].end:
-                raise ValueError("Plan intervals must be contiguous")
-            devices = device_commands(raw.get("devices"))
-            if any(
-                device_item.kind == "battery" and device_item.mode == "follow_grid_target"
-                for device_item in devices
-            ) != (grid_control_mode == "zero_grid"):
-                raise ValueError("Grid command and battery follower modes disagree")
-            if steps and tuple(
-                (device_item.device_id, device_item.kind) for device_item in devices
-            ) != tuple(
-                (device_item.device_id, device_item.kind)
-                for device_item in steps[0].command.devices
-            ):
-                raise ValueError("Plan device capabilities changed within one revision")
-            steps.append(Step(start, end, Command(grid_control_mode, devices)))
+        steps = _parse_plan_steps(document.get("steps"))
         validate_ev_context(document.get("ev_context"), steps)
         validate_thermal_context(document.get("thermal_context"), steps)
         made, until = (
