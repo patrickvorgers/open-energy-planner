@@ -720,21 +720,28 @@ class EVService:
         for deviation in self.confirmed_power_deviations(now).values():
             deviation["acknowledged"] = True
 
-    def document(self, now, timezone, catalogue=None, plan=None):
-        """Expose authoritative configuration, current session issues and explicit predicted shortfall."""
-        names = source_names(catalogue)
-        vehicle_names = vehicle_source_names(catalogue)
-        live = {row["id"]: row for row in self.live(now)}
-        readings = self.vehicle_readings(now)
-        works = {work.point_id: work for work in self.work(now, timezone)}
-        confirmed = self.confirmed_power_deviations(now)
-        current_revision = self.hard_revision(now, timezone)
-        usable = bool(
-            plan
-            and instant(plan["valid_until"]) > now
-            and plan.get("ev_context", {}).get("revision") == current_revision
-        )
-        schedules = {row["point_id"]: row for row in plan.get("ev_schedule", [])} if usable else {}
+    def _point_status(self, point, actual, vehicle_id, session_request, works):
+        """Apply current telemetry, ownership and request admission in priority order."""
+        if not self.energy_source_available(point):
+            return "energy_source_unavailable"
+        if not actual:
+            return "telemetry_unavailable"
+        if actual["connected"] is False:
+            return "disconnected"
+        if actual["connected"] is None:
+            return "connection_unknown"
+        if not vehicle_id:
+            return "vehicle_unknown"
+        if point["control"] == "read_only":
+            return "measurement_only"
+        if active_request(self.state, vehicle_id) is None:
+            if session_request and session_request["status"] != "planned":
+                return "request_finished"
+            return "request_missing"
+        return "ready" if point["id"] in works else "soc_or_limits_unavailable"
+
+    def _point_documents(self, names, live, works, schedules, confirmed):
+        """Project the point's current session with only its matching schedule and advice."""
         points = []
         for point in self.state["points"]:
             actual = live.get(point["id"], {})
@@ -751,29 +758,7 @@ class EVService:
                 .get("request_ids", {})
                 .get(vehicle_id)
             )
-            status = (
-                "energy_source_unavailable"
-                if not self.energy_source_available(point)
-                else "telemetry_unavailable"
-                if not actual
-                else "disconnected"
-                if actual["connected"] is False
-                else "connection_unknown"
-                if actual["connected"] is None
-                else "vehicle_unknown"
-                if not vehicle_id
-                else "measurement_only"
-                if point["control"] == "read_only"
-                else "request_finished"
-                if active_request(self.state, vehicle_id) is None
-                and session_request
-                and session_request["status"] != "planned"
-                else "request_missing"
-                if active_request(self.state, vehicle_id) is None
-                else "ready"
-                if point["id"] in works
-                else "soc_or_limits_unavailable"
-            )
+            status = self._point_status(point, actual, vehicle_id, session_request, works)
             points.append(
                 {
                     **point,
@@ -789,13 +774,47 @@ class EVService:
                     .get("energy_issue"),
                     "status": status,
                     "execution_issue": (
-                        EXECUTION_DEVIATION_ADVICE if usable and point["id"] in confirmed else None
+                        EXECUTION_DEVIATION_ADVICE if point["id"] in confirmed else None
                     ),
                     "schedule": schedules.get(point["id"])
                     if schedules.get(point["id"], {}).get("session_id") == actual.get("session_id")
                     else None,
                 }
             )
+        return points
+
+    def _vehicle_documents(self, vehicle_names, readings, now, timezone):
+        """Expose current requests and defaults alongside accepted vehicle measurements."""
+        return [
+            {
+                **car,
+                "name": vehicle_names.get(car["soc_entity"], "Vehicle"),
+                "actual": readings.get(car["id"]),
+                "next_departure": (active_request(self.state, car["id"]) or {}).get(
+                    "departure", departure(car, now, timezone).isoformat()
+                ),
+                "default_departure": departure(car, now, timezone).isoformat(),
+                "charging_request": request_document(active_request(self.state, car["id"])),
+            }
+            for car in self.state["vehicles"]
+        ]
+
+    def document(self, now, timezone, catalogue=None, plan=None):
+        """Expose authoritative configuration, current session issues and explicit predicted shortfall."""
+        names = source_names(catalogue)
+        vehicle_names = vehicle_source_names(catalogue)
+        live = {row["id"]: row for row in self.live(now)}
+        readings = self.vehicle_readings(now)
+        works = {work.point_id: work for work in self.work(now, timezone)}
+        confirmed = self.confirmed_power_deviations(now)
+        current_revision = self.hard_revision(now, timezone)
+        usable = bool(
+            plan
+            and instant(plan["valid_until"]) > now
+            and plan.get("ev_context", {}).get("revision") == current_revision
+        )
+        schedules = {row["point_id"]: row for row in plan.get("ev_schedule", [])} if usable else {}
+        points = self._point_documents(names, live, works, schedules, confirmed if usable else {})
         return {
             "configuration_version": self.configuration_version,
             "revision": current_revision,
@@ -810,18 +829,6 @@ class EVService:
                 for phases, stages in AC_EFFICIENCY_DEFAULTS.items()
             },
             "max_efficiency_stages": MAX_EFFICIENCY_STAGES,
-            "vehicles": [
-                {
-                    **car,
-                    "name": vehicle_names.get(car["soc_entity"], "Vehicle"),
-                    "actual": readings.get(car["id"]),
-                    "next_departure": (active_request(self.state, car["id"]) or {}).get(
-                        "departure", departure(car, now, timezone).isoformat()
-                    ),
-                    "default_departure": departure(car, now, timezone).isoformat(),
-                    "charging_request": request_document(active_request(self.state, car["id"])),
-                }
-                for car in self.state["vehicles"]
-            ],
+            "vehicles": self._vehicle_documents(vehicle_names, readings, now, timezone),
             "points": points,
         }
