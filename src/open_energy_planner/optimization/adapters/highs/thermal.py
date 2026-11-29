@@ -150,6 +150,61 @@ def extract(context, problem, interval_index, values):
     return tuple(flows)
 
 
+def _thermal_priority_expressions(model, problem, works):
+    """Build unmet draw, integrated comfort and ending-stock deficits in priority order."""
+    unmet_draw = sum(
+        model.context.binding("thermal:" + work.device_id).ports["unmet_draw"][interval_index]
+        for work in works
+        for interval_index in range(len(problem.intervals))
+    )
+    comfort = sum(
+        model.context.binding("thermal:" + work.device_id).ports["shortfall"][interval_index]
+        * step.duration_h
+        for work in works
+        for interval_index, step in enumerate(problem.intervals)
+    )
+    ending = sum(
+        model.context.binding("thermal:" + work.device_id).ports["terminal_shortfall"]
+        for work in works
+    )
+    return unmet_draw, comfort, ending
+
+
+def _lock_thermal_priority(native, expression, deadline):
+    """Lock one proved thermal deficit and seed its incumbent for the next priority."""
+    remaining = deadline - perf_counter()
+    if remaining <= 0:
+        return "thermal_service_time_limit"
+    native.setObjective(expression)
+    set_time_budget(native, remaining)
+    if native.run() == highspy.HighsStatus.kError:
+        return "thermal_service_error"
+    optimum = native.getObjectiveValue()
+    solution = native.getSolution()
+    feasible = (
+        solution.value_valid
+        and native.getInfo().primal_solution_status
+        == highspy.SolutionStatus.kSolutionStatusFeasible
+    )
+    if not feasible or not isfinite(optimum):
+        return "thermal_service_unproven"
+    if (
+        native.getModelStatus() != highspy.HighsModelStatus.kOptimal
+        and optimum > THERMAL_PRIORITY_TOLERANCE_KWH
+    ):
+        return (
+            "thermal_service_time_limit"
+            if native.getModelStatus() == highspy.HighsModelStatus.kTimeLimit
+            else "thermal_service_unproven"
+        )
+    native.addConstr(expression <= max(0.0, optimum) + THERMAL_PRIORITY_TOLERANCE_KWH)
+    seed = highspy.HighsSolution()
+    seed.col_value, seed.value_valid = list(solution.col_value), True
+    if native.setSolution(seed) != highspy.HighsStatus.kOk:
+        raise ValueError("Thermal priority incumbent was rejected")
+    return None
+
+
 def prioritize_service(model, problem, deadline):
     """Prove least unmet draw, integrated comfort deficit and final stock deficit before money.
 
@@ -178,54 +233,12 @@ def prioritize_service(model, problem, deadline):
         for option, setting in priority_options.items():
             if native.setOptionValue(option, setting) != highspy.HighsStatus.kOk:
                 raise ValueError("Thermal priority option was rejected")
-        unmet_draw = sum(
-            model.context.binding("thermal:" + work.device_id).ports["unmet_draw"][interval_index]
-            for work in works
-            for interval_index in range(len(problem.intervals))
-        )
-        comfort = sum(
-            model.context.binding("thermal:" + work.device_id).ports["shortfall"][interval_index]
-            * step.duration_h
-            for work in works
-            for interval_index, step in enumerate(problem.intervals)
-        )
-        ending = sum(
-            model.context.binding("thermal:" + work.device_id).ports["terminal_shortfall"]
-            for work in works
-        )
-        for expression in (unmet_draw, comfort, ending):
+        for expression in _thermal_priority_expressions(model, problem, works):
             if isinstance(expression, (int, float)):
                 continue
-            remaining = deadline - perf_counter()
-            if remaining <= 0:
-                return "thermal_service_time_limit"
-            native.setObjective(expression)
-            set_time_budget(native, remaining)
-            if native.run() == highspy.HighsStatus.kError:
-                return "thermal_service_error"
-            optimum = native.getObjectiveValue()
-            solution = native.getSolution()
-            feasible = (
-                solution.value_valid
-                and native.getInfo().primal_solution_status
-                == highspy.SolutionStatus.kSolutionStatusFeasible
-            )
-            if not feasible or not isfinite(optimum):
-                return "thermal_service_unproven"
-            if (
-                native.getModelStatus() != highspy.HighsModelStatus.kOptimal
-                and optimum > THERMAL_PRIORITY_TOLERANCE_KWH
-            ):
-                return (
-                    "thermal_service_time_limit"
-                    if native.getModelStatus() == highspy.HighsModelStatus.kTimeLimit
-                    else "thermal_service_unproven"
-                )
-            native.addConstr(expression <= max(0.0, optimum) + THERMAL_PRIORITY_TOLERANCE_KWH)
-            seed = highspy.HighsSolution()
-            seed.col_value, seed.value_valid = list(solution.col_value), True
-            if native.setSolution(seed) != highspy.HighsStatus.kOk:
-                raise ValueError("Thermal priority incumbent was rejected")
+            issue = _lock_thermal_priority(native, expression, deadline)
+            if issue is not None:
+                return issue
     finally:
         native.setObjective(objective, sense)
         for option, previous in saved_options.items():
