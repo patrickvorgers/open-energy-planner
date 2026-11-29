@@ -625,9 +625,22 @@ class ApplianceService:
         ):
             raise ValueError("Cycle profile exceeds bounded phase complexity")
 
+    def _raw_profile_candidate(self, data, entity, settings, records):
+        """Refine a draft without installing it until the phase budget passes."""
+        from .evidence import refine
+
+        candidate = deepcopy(settings)
+        try:
+            refine(candidate, list(records.values()))
+            self._validate_raw_profile_projection(data, entity, candidate)
+        except ValueError as error:
+            if str(error) != "Cycle profile exceeds bounded phase complexity":
+                raise
+            return None
+        return candidate
+
     def _collect_raw_records(self, data, records, body, result, coverage):
         """Stage original frames and admit conserved runs before one atomic commit."""
-        from .evidence import refine
         from .report_coverage import covers
 
         entity, power_entity = body["entity_id"], body["power_entity"]
@@ -682,13 +695,8 @@ class ApplianceService:
                 record["rejection"] = "not_observed"
             candidate_records = {**records, "appliance-raw-" + identity: dict(record)}
             if record["training_usable"]:
-                candidate = deepcopy(settings)
-                try:
-                    refine(candidate, list(candidate_records.values()))
-                    self._validate_raw_profile_projection(data, entity, candidate)
-                except ValueError as error:
-                    if str(error) != "Cycle profile exceeds bounded phase complexity":
-                        raise
+                candidate = self._raw_profile_candidate(data, entity, settings, candidate_records)
+                if candidate is None:
                     record["training_usable"] = False
                     record["rejection"] = "complexity_limited"
                     result["status"] = "complexity_limited"

@@ -29,7 +29,7 @@ def test_async_counter_anchors_preserve_real_twenty_second_peak_and_energy():
 def test_running_raw_evidence_is_visible_but_never_a_completed_training_sample():
     """A fifteen-minute partial run retains its exact measured start and pulse, without training."""
     result = analyze(raw_trace(completed=False))
-    assert not result["cycles"]
+    assert not result["cycles"] and not result["runs"]
     assert result["running"]["status"] == "observed"
     assert result["running"]["energy_kwh"] == pytest.approx(0.25 + 1 / 90)
     assert result["status"] == "running"
@@ -49,7 +49,11 @@ def test_unprovable_energy_keeps_original_power_curve_without_training(fault):
     assert not result["cycles"]
     assert result["status"] == "unverified"
     [unverified] = result["runs"]
-    assert unverified["profile"] is None
+    assert unverified == {
+        "started_at": body["power_states"][1]["at"],
+        "completed_at": body["power_states"][4]["at"],
+        "profile": None,
+    }
     assert max(point["power_w"] or 0 for point in result["power_curve"]) == 3000
 
 
