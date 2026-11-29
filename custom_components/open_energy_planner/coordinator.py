@@ -842,8 +842,8 @@ class PlanCoordinator:
                 self.catalogue_sent, self.catalogue_request = now, catalogue_request
         return True
 
-    async def _sync_service_histories(self, data, intent_at_request, ev_intent_at_request):
-        """Transfer optional Recorder histories without taking command authority."""
+    async def _sync_quality_and_settlement(self, data, intent_at_request, ev_intent_at_request):
+        """Publish received control decisions before capturing quality or settlement evidence."""
         for request_key, bridge, endpoint, label in (
             (
                 "forecast_quality_request",
@@ -861,7 +861,7 @@ class PlanCoordinator:
             try:
                 historical = await bridge.capture(pending_history)
                 if self.closed:
-                    return
+                    return False
                 if historical is not None:
                     await self.client.request("POST", endpoint, historical)
             except AuthenticationError:
@@ -879,7 +879,33 @@ class PlanCoordinator:
                 or self.schedule.resume_after != intent_at_request
                 or self.ev_intent_generation != ev_intent_at_request
             ):
+                return False
+        return True
+
+    async def _sync_diagnostic_history(self, domain, bridge, endpoint, pending):
+        """Transfer one history and apply only the admitted diagnostic result."""
+        try:
+            historical = await bridge.capture(pending)
+            if self.closed or historical is None:
                 return
+            receipt = await self.client.request("POST", endpoint, historical)
+            diagnostics = receipt.get("diagnostics")
+            if domain == "bonus_history" and "issue" in receipt:
+                diagnostics = {"issue": receipt["issue"]}
+            if not self.closed and isinstance(diagnostics, dict):
+                self.service_diagnostics[domain] = diagnostics
+                self._update_snapshot_notification(self.service_diagnostics)
+        except (InstallationMismatchError, ReleaseMismatchError, AuthenticationError):
+            raise
+        except (ClientError, TimeoutError, ValueError, TypeError, KeyError):
+            _LOGGER.debug("Optional history transfer did not complete", exc_info=True)
+
+    async def _sync_service_histories(self, data, intent_at_request, ev_intent_at_request):
+        """Transfer optional Recorder histories without taking command authority."""
+        if not await self._sync_quality_and_settlement(
+            data, intent_at_request, ev_intent_at_request
+        ):
+            return
         for domain, bridge, endpoint in (
             (
                 "bonus_history",
@@ -901,26 +927,7 @@ class PlanCoordinator:
                 return
             pending = data.get(domain, {}).get("request")
             if pending:
-                try:
-                    historical = await bridge.capture(pending)
-                    if self.closed:
-                        return
-                    if historical is not None:
-                        receipt = await self.client.request("POST", endpoint, historical)
-                        diagnostics = receipt.get("diagnostics")
-                        if domain == "bonus_history" and "issue" in receipt:
-                            diagnostics = {"issue": receipt["issue"]}
-                        if not self.closed and isinstance(diagnostics, dict):
-                            self.service_diagnostics[domain] = diagnostics
-                            self._update_snapshot_notification(self.service_diagnostics)
-                except (
-                    InstallationMismatchError,
-                    ReleaseMismatchError,
-                    AuthenticationError,
-                ):
-                    raise
-                except (ClientError, TimeoutError, ValueError, TypeError, KeyError):
-                    _LOGGER.debug("Optional history transfer did not complete", exc_info=True)
+                await self._sync_diagnostic_history(domain, bridge, endpoint, pending)
 
     async def _sync_thermal_projection(self, projection, intent_at_request, ev_intent_at_request):
         """Apply optional heating state and reject observation replies after authority changes."""
