@@ -244,7 +244,12 @@ def corrected_problem(plan, contract):
 def _reprice_flow_costs(
     plan, problem, contract, tariffs, original_reference, actual_counters, reference_counters
 ):
-    """Bill saved EMS and reference flows with independent chronological bonus counters."""
+    """Bill saved EMS and reference flows with independent chronological bonus counters.
+
+    Pass separate mutable kWh mappings for actual and reference counters. Billing
+    can advance each mapping in place. If billing raises, earlier advances
+    remain in those mappings, so discard both before retrying.
+    """
     location_data = plan["input_snapshot"].get("site_location")
     location = SiteLocation(**location_data) if location_data else None
     prices = [
