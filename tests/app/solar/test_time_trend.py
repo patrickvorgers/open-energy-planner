@@ -8,7 +8,14 @@ import numpy as np
 import pytest
 
 from open_energy_planner.solar.boosting import _choose_trend, _predict_rows, _train
-from open_energy_planner.solar.trend import TrendRateOutOfRange, YieldTrend, estimate_trend
+from open_energy_planner.solar.trend import (
+    TrendFold,
+    TrendRateOutOfRange,
+    YieldTrend,
+    assess_trend,
+    estimate_trend,
+    quarterly_windows,
+)
 
 
 def production_rows(*, rate=0, bad_year=None, dark_year=None):
@@ -118,6 +125,46 @@ def test_trend_estimation_retains_zero_production_and_rejects_unsafe_rates():
         estimate_trend(production_rows(rate=-0.2), baseline)
     zero_rows = tuple((row[0], None, 0.0, row[3]) for row in rows)
     assert estimate_trend(zero_rows, baseline) is None
+
+
+def test_origin_density_cannot_replace_hour_weighted_trend_evidence():
+    """Average forecast origins per meter hour, then require each later year to pass on measured hours."""
+    rows = production_rows(rate=-0.02)
+    origin = rows[0][0]
+    predictions = tuple(
+        row[2]
+        / exp(-0.02 * ((row[0] - origin) / timedelta(days=365.2425)))
+        * (1.2 if row[0].hour == 10 else 0.8)
+        for row in rows
+    )
+    repeated_rows, repeated_predictions = [], []
+    for row, predicted in zip(rows, predictions, strict=True):
+        if row[0].year >= 2023 and row[0].hour == 10:
+            repeated_rows.extend((row, row))
+            repeated_predictions.extend((0.75 * predicted, 1.25 * predicted))
+        else:
+            repeated_rows.append(row)
+            repeated_predictions.append(predicted)
+
+    trend = estimate_trend(rows, predictions)
+    repeated = estimate_trend(repeated_rows, repeated_predictions)
+    assert trend.annual_change == pytest.approx(-0.0198, abs=0.001)
+    assert repeated.annual_change == pytest.approx(trend.annual_change, abs=1e-12)
+    assert repeated.reference == trend.reference
+
+    folds = tuple(
+        TrendFold(start, start, end, 0.1, 0.09, repeated.annual_change, 100, 35)
+        for start, end in quarterly_windows(rows)
+    )
+    assert len(folds) == 8
+    small_regression = replace(folds[-1], trend_mae_kwh=0.1005)
+    assert assess_trend(repeated, (*folds[:-1], small_regression)).status == "active"
+    weighted_regression = (*folds[:-1], replace(small_regression, hours=1_000))
+    report = assess_trend(repeated, weighted_regression)
+    assert report.status == "not_improved"
+    assert report.annual_change is None
+    assert report.candidate_annual_change == repeated.annual_change
+    assert report.folds == weighted_regression
 
 
 def test_unsafe_measured_change_reports_instability_instead_of_missing_history():

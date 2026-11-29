@@ -116,6 +116,27 @@ def estimate_trend(rows, predictions):
     """
     if (rows[-1][0] - rows[0][0]).total_seconds() / SECONDS_PER_DAY < MIN_TREND_TRAINING_DAYS:
         return None
+    ratios = _monthly_yield_ratios(rows, predictions)
+    matched = []
+    for samples in ratios.values():
+        if len(samples) >= 2:
+            matched.append(
+                median(
+                    (later[1] - earlier[1]) / (later[0] - earlier[0])
+                    for index, earlier in enumerate(samples)
+                    for later in samples[index + 1 :]
+                )
+            )
+    if len(matched) < MIN_MATCHED_MONTHS:
+        return None
+    rate = median(matched)
+    if not log(1 - MAX_ANNUAL_TREND_FRACTION) <= rate <= log(1 + MAX_ANNUAL_TREND_FRACTION):
+        raise TrendRateOutOfRange("Measured solar yield trend exceeds the safety range")
+    return YieldTrend(rate, rows[-1][0])
+
+
+def _monthly_yield_ratios(rows, predictions):
+    """Average origins per measured hour before admitting comparable monthly yields."""
     months = defaultdict(list)
     hourly = defaultdict(list)
     for row, predicted in zip(rows, predictions, strict=True):
@@ -139,22 +160,7 @@ def estimate_trend(rows, predictions):
             and predicted > 0
         ):
             ratios[month].append((year, log(actual / predicted)))
-    matched = []
-    for samples in ratios.values():
-        if len(samples) >= 2:
-            matched.append(
-                median(
-                    (later[1] - earlier[1]) / (later[0] - earlier[0])
-                    for index, earlier in enumerate(samples)
-                    for later in samples[index + 1 :]
-                )
-            )
-    if len(matched) < MIN_MATCHED_MONTHS:
-        return None
-    rate = median(matched)
-    if not log(1 - MAX_ANNUAL_TREND_FRACTION) <= rate <= log(1 + MAX_ANNUAL_TREND_FRACTION):
-        raise TrendRateOutOfRange("Measured solar yield trend exceeds the safety range")
-    return YieldTrend(rate, rows[-1][0])
+    return ratios
 
 
 def quarterly_windows(rows):
