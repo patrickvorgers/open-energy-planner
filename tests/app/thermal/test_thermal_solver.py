@@ -85,6 +85,47 @@ def test_missing_interval_draw_is_rejected_instead_of_filled_with_zero():
         replace(inputs, thermal_work=(work(demand_kwh=(0, 0, 0)),))
 
 
+@pytest.mark.parametrize(
+    "overrides,error,message",
+    [
+        (
+            {"ready_at": START.replace(tzinfo=None), "heater_w": 0},
+            ValueError,
+            "Thermal dispatch needs an aware timestamp",
+        ),
+        (
+            {"state_at": START + timedelta(seconds=1), "initially_heating": True},
+            ValueError,
+            "Thermal state needs an aware initialization no later than dispatch",
+        ),
+        (
+            {"initially_heating": True, "demand_kwh": []},
+            ValueError,
+            "Continuing heat requires a current state and immediate dispatch boundary",
+        ),
+        (
+            {"heater_w": 1200.5, "demand_kwh": []},
+            ValueError,
+            "Thermal heater ratings require whole watts",
+        ),
+        (
+            {"demand_kwh": [], "ambient_profile_c": []},
+            TypeError,
+            "Thermal demand must be immutable",
+        ),
+        (
+            {"demand_kwh": (0,), "ambient_profile_c": [12]},
+            TypeError,
+            "Thermal ambient profile must be immutable",
+        ),
+    ],
+)
+def test_thermal_work_rejects_inconsistent_dispatch_and_profile_inputs(overrides, error, message):
+    """Timing, physical settings and immutable profiles keep their admission order."""
+    with pytest.raises(error, match=message):
+        work(**overrides)
+
+
 def test_negative_prices_never_relax_hard_temperature_ceiling():
     """One complete quarter adds 5 C. A second would exceed 46 C despite earning money."""
     plan = solve(problem(work(maximum_c=46), prices=(-1,) * 4))
