@@ -11,22 +11,7 @@ SOURCE_CHOICE_SCOPES = ("ev", "thermal")
 
 async def refresh_choices(coordinator, requests):
     """Attempt each finite request once and report failure without retrying all sources on every poll."""
-    if not isinstance(requests, list) or len(requests) > len(SOURCE_CHOICE_SCOPES):
-        raise ValueError("Invalid source choice requests")
-    if any(
-        not isinstance(request, dict)
-        or set(request) != {"id", "scope"}
-        or request["scope"] not in SOURCE_CHOICE_SCOPES
-        or not isinstance(request["id"], str)
-        or len(request["id"]) != 32
-        for request in requests
-    ):
-        raise ValueError("Invalid source choice requests")
-    identifiers = {request["id"] for request in requests}
-    if len(identifiers) != len(requests) or len({request["scope"] for request in requests}) != len(
-        requests
-    ):
-        raise ValueError("Duplicate source choice requests")
+    identifiers = _validated_request_ids(requests)
     coordinator.choice_requests.intersection_update(identifiers)
     for request in requests:
         if coordinator.closed:
@@ -61,3 +46,24 @@ async def refresh_choices(coordinator, requests):
             except (ClientError, TimeoutError, ValueError, TypeError, KeyError):
                 # The app expires the request. A fresh explicit request can retry safely.
                 pass
+
+
+def _validated_request_ids(requests):
+    """Admit one complete set of unique request IDs and supported chooser scopes."""
+    if not isinstance(requests, list) or len(requests) > len(SOURCE_CHOICE_SCOPES):
+        raise ValueError("Invalid source choice requests")
+    if any(
+        not isinstance(request, dict)
+        or set(request) != {"id", "scope"}
+        or request["scope"] not in SOURCE_CHOICE_SCOPES
+        or not isinstance(request["id"], str)
+        or len(request["id"]) != 32
+        for request in requests
+    ):
+        raise ValueError("Invalid source choice requests")
+    identifiers = {request["id"] for request in requests}
+    if len(identifiers) != len(requests) or len({request["scope"] for request in requests}) != len(
+        requests
+    ):
+        raise ValueError("Duplicate source choice requests")
+    return identifiers
