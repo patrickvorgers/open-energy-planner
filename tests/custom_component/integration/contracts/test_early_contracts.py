@@ -64,6 +64,61 @@ def test_changed_revision_in_observation_response_revokes_old_commands_immediate
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("intent_changed", [False, True])
+def test_service_ev_reply_is_admitted_only_for_current_intent(monkeypatch, intent_changed):
+    """A changed EV intent keeps the local revision and skips subsequent service updates."""
+    from tests.app.ev.support.devices import settings
+
+    async def scenario():
+        """Return controlled EV transport data through a real synchronized coordinator."""
+        async with running_chain() as (_hass, entry, _url, _root):
+            coordinator = entry.runtime_data
+            service_requests = coordinator.client.service_requests
+            request = coordinator.client.request
+            vehicle = {
+                **settings()["vehicles"][0],
+                "name": "Synthetic car",
+                "next_departure": (dt_util.utcnow() + timedelta(hours=1)).isoformat(),
+            }
+
+            async def pending():
+                """Provide a distinct service EV revision and invalid optional consumer data."""
+                data = await service_requests()
+                data["ev"] = {
+                    "configuration_version": "configuration",
+                    "revision": "received",
+                    "vehicles": [vehicle],
+                    "points": [],
+                }
+                data["consumers"] = {"result": {"status": True}}
+                return data
+
+            async def reply(method, path, body=None):
+                """Change intent at the actual send boundary before returning the reply."""
+                if path != "/v1/ev/observations":
+                    return await request(method, path, body)
+                assert body["configuration_version"] == "configuration"
+                assert [reading["id"] for reading in body["vehicles"]] == [vehicle["id"]]
+                if intent_changed:
+                    coordinator.ev_intent_generation += 1
+                return {
+                    "configuration_version": "configuration",
+                    "revision": "reply",
+                    "vehicles": [vehicle],
+                    "points": [],
+                }
+
+            monkeypatch.setattr(coordinator.client, "service_requests", pending)
+            monkeypatch.setattr(coordinator.client, "request", reply)
+            prior_forecast = {"options": [{"entity_id": "sensor.retained", "name": "Retained"}]}
+            coordinator.consumer_forecasts = prior_forecast
+            await coordinator.sync_services()
+            assert coordinator.ev["revision"] == ("received" if intent_changed else "reply")
+            assert coordinator.consumer_forecasts == (prior_forecast if intent_changed else {})
+
+    asyncio.run(scenario())
+
+
 @asynccontextmanager
 async def _recorder_demand_forecast(monkeypatch, *, source_end=None):
     """Import a real 169-endpoint Recorder source and retain its active HA/archive context for assertions."""
