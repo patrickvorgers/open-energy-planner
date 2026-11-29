@@ -569,6 +569,28 @@ class SolarRuntime:
             else None
         )
 
+    def _weather_expired(self, now):
+        """Check source receipt age or the full hourly coverage of a current weather run."""
+        if not self.weather_service:
+            return (
+                self.weather_received_at is not None
+                and now - self.weather_received_at > timedelta(hours=2)
+            )
+        try:
+            initialized = datetime.fromisoformat(self.weather_service["initialized_at"])
+            available = datetime.fromisoformat(self.weather_service["available_at"])
+            expired = not initialized <= available <= now or now - initialized > timedelta(
+                hours=MAX_LIVE_RUN_AGE_HOURS
+            )
+            origin = now.replace(minute=0, second=0, microsecond=0)
+            present = {row.start for row in self.weather}
+            return expired or any(
+                origin + timedelta(hours=index) not in present
+                for index in range(PLANNING_HORIZON_HOURS + 1)
+            )
+        except (TypeError, ValueError, KeyError):
+            return True
+
     def job(self, now):
         """Capture an immutable worker job. Unchanged failures back off for five minutes."""
         if self.configuration is None or self.store.issue or not self.configuration.sources:
@@ -580,26 +602,7 @@ class SolarRuntime:
         if self.location is None or not self.weather and not ha_only:
             self.issue = "solar_weather_unavailable"
             return None
-        if self.weather_service:
-            try:
-                initialized = datetime.fromisoformat(self.weather_service["initialized_at"])
-                available = datetime.fromisoformat(self.weather_service["available_at"])
-                expired = not initialized <= available <= now or now - initialized > timedelta(
-                    hours=MAX_LIVE_RUN_AGE_HOURS
-                )
-                origin = now.replace(minute=0, second=0, microsecond=0)
-                present = {row.start for row in self.weather}
-                expired = expired or any(
-                    origin + timedelta(hours=index) not in present
-                    for index in range(PLANNING_HORIZON_HOURS + 1)
-                )
-            except (TypeError, ValueError, KeyError):
-                expired = True
-        else:
-            expired = (
-                self.weather_received_at is not None
-                and now - self.weather_received_at > timedelta(hours=2)
-            )
+        expired = self._weather_expired(now)
         if expired and not ha_only:
             self.issue = "solar_weather_expired"
             return None
@@ -609,12 +612,7 @@ class SolarRuntime:
             self.forecast = replace(self.forecast, checked_at=now)
             self.issue = None
             return None
-        if (
-            self.last_key
-            and key[:-1] == self.last_key[:-1]
-            and self.last_fit_at
-            and now - self.last_fit_at < timedelta(seconds=MIN_HISTORY_MODEL_UPDATE_SECONDS)
-        ):
+        if self._recent_run_evidence_fit(key, now):
             return None
         if key == self.last_key or (
             key == self.failed_key and self.retry_after and now < self.retry_after
@@ -640,6 +638,15 @@ class SolarRuntime:
             self.run_evidence_revision,
         )
 
+    def _recent_run_evidence_fit(self, key, now):
+        """Defer another fit when only the archived weather-run cohort has changed."""
+        return bool(
+            self.last_key
+            and key[:-1] == self.last_key[:-1]
+            and self.last_fit_at
+            and now - self.last_fit_at < timedelta(seconds=MIN_HISTORY_MODEL_UPDATE_SECONDS)
+        )
+
     def _reuse_forecast(self, key, now, weather_expired):
         """Reuse one immutable issue when only the planning quarter advanced."""
         forecast = self.forecast
@@ -650,13 +657,7 @@ class SolarRuntime:
             or key[2:] != self.last_key[2:]
             or (weather_expired and forecast.weather_version != "none")
             or (forecast.valid_until is not None and now >= forecast.valid_until)
-            or (
-                now.astimezone(UTC).date() != forecast.freshness_at.astimezone(UTC).date()
-                and any(
-                    (result.attempt_status or result.summary.status) in RETRYABLE_TRAINING
-                    for result in self.learning.values()
-                )
-            )
+            or self._training_retry_due(forecast, now)
         ):
             return False
         grid = horizon(now)
@@ -666,6 +667,15 @@ class SolarRuntime:
             row.source_id: row.start + timedelta(hours=row.duration_h) for row in forecast.energies
         }
         return all(ends.get(source.source_id, now) >= end for source in self.configuration.sources)
+
+    def _training_retry_due(self, forecast, now):
+        """Reopen an incomplete learning attempt at the next UTC validation day."""
+        if now.astimezone(UTC).date() == forecast.freshness_at.astimezone(UTC).date():
+            return False
+        return any(
+            (result.attempt_status or result.summary.status) in RETRYABLE_TRAINING
+            for result in self.learning.values()
+        )
 
     def _build_ha_only_forecast(self, configuration, location, now, ha_predictions):
         """Archive an explicit Home Assistant forecast when no weather fallback is available."""

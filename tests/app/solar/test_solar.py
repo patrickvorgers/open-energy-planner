@@ -13,13 +13,17 @@ from open_energy_planner.installation.location import SiteLocation
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.adapters.highs import HighsSolver
 from open_energy_planner.solar.basis import forecast_usable
+from open_energy_planner.solar.boosting import TrainingResult, TrainingStatus, TrainingSummary
 from open_energy_planner.solar.calculation.model import (
     SolarConfiguration,
     SolarEnergy,
+    SolarImport,
+    SolarPanel,
     horizon,
     version,
 )
 from open_energy_planner.solar.calculation.predictor import PVWattsPredictor
+from open_energy_planner.solar.ha_forecasts import HAProductionForecast, ProductionInterval
 from open_energy_planner.solar.learning import fit
 from open_energy_planner.solar.runtime import SolarRuntime
 from open_energy_planner.solar.storage import SolarStore
@@ -301,6 +305,7 @@ def test_live_solar_reuses_a_full_issue_until_weather_changes(tmp_path):
         assert runtime.job(now) is None
         assert runtime.forecast.version == original.version
         assert runtime.forecast.issued_at == START
+        assert runtime.forecast.freshness_at == now
         assert forecast_usable(configuration, runtime.forecast, SITE, now)
         grid = horizon(now)
         assert runtime.forecast.energies[-1].start + timedelta(minutes=15) >= (
@@ -318,6 +323,73 @@ def test_live_solar_reuses_a_full_issue_until_weather_changes(tmp_path):
     assert runtime.forecast.weather_version != original.weather_version
     assert store.documents.exists(f"weather-{runtime.forecast.weather_version}.json")
     assert store.documents.read(archive_name) == archived
+
+
+@pytest.mark.parametrize(
+    ("summary_status", "attempt_status", "retry_due"),
+    [
+        ("baseline_preferred", None, False),
+        ("training_failed", None, True),
+        ("baseline_preferred", "training_failed", True),
+        ("training_failed", "baseline_preferred", False),
+    ],
+)
+def test_live_solar_rechecks_training_only_after_utc_day_boundary(
+    tmp_path, summary_status, attempt_status, retry_due
+):
+    """Keep a usable issue across UTC midnight unless its latest training attempt can retry."""
+    store = make_store(tmp_path, SolarStore)
+    store.save(plant())
+    runtime = SolarRuntime(store)
+    issued = START - timedelta(minutes=30)
+    runtime.set_weather(SITE, weather(issued, days=4))
+    assert runtime.install(runtime.build(runtime.job(issued)), issued)
+    original = runtime.forecast
+    runtime.learning["pv0"] = TrainingResult(
+        None,
+        TrainingSummary(TrainingStatus(summary_status), 47, 40, 7, {}, ()),
+        attempt_status=TrainingStatus(attempt_status) if attempt_status else None,
+    )
+
+    before_midnight = issued + timedelta(minutes=15)
+    assert runtime.job(before_midnight) is None
+    assert runtime.forecast.freshness_at == before_midnight
+
+    queued = runtime.job(START)
+    assert (queued is not None) is retry_due
+    assert runtime.forecast.version == original.version
+    assert runtime.forecast.issued_at == issued
+    assert runtime.forecast.freshness_at == (before_midnight if retry_due else START)
+    assert runtime.issue == ("solar_forecast_updating" if retry_due else None)
+
+
+@pytest.mark.parametrize("forecast_source", ["pvwatts", "ha"])
+def test_invalid_weather_metadata_only_allows_explicit_ha_source(tmp_path, forecast_source):
+    """Reject invalid weather metadata without blocking a complete explicit HA forecast."""
+    store = make_store(tmp_path, SolarStore)
+    configuration = plant()
+    source = replace(configuration.sources[0], forecast_source=forecast_source)
+    store.save(replace(configuration, sources=(source,)))
+    runtime = SolarRuntime(store)
+    runtime.set_weather(SITE, weather(), service={"initialized_at": "invalid timestamp"})
+    provider = HAProductionForecast(
+        SolarImport("forecast_solar", "test-entry", (SolarPanel("pv0", 1000, 180, 30),)),
+        tuple(ProductionInterval(START + timedelta(hours=hour), 1, 0.8) for hour in range(48)),
+        START,
+        START,
+        "test-configuration",
+    )
+    runtime.receive_ha({source.entity_id: (provider,)})
+
+    queued = runtime.job(START)
+    if forecast_source == "pvwatts":
+        assert queued is None
+        assert runtime.issue == "solar_weather_expired"
+    else:
+        assert queued is not None
+        assert runtime.install(runtime.build(queued), START)
+        assert runtime.forecast.weather_version == "none"
+        assert runtime.forecast.energies[0].ac_kwh == pytest.approx(0.2)
 
 
 def test_failed_history_source_does_not_block_other_inverters(tmp_path):
