@@ -95,6 +95,7 @@ def test_raw_projection_limit_keeps_the_original_frame_without_installing_the_pr
     previous = profile(service.state["devices"][ENTITY]["profile"])
     body = raw_trace()
     start_observing(service, body)
+    original_limit = service_module.MAX_PROJECTED_IRREGULAR_PHASES
     monkeypatch.setattr(service_module, "MAX_PROJECTED_IRREGULAR_PHASES", 0)
     service.learn_raw_history(body, instant(body["end"]))
 
@@ -105,6 +106,13 @@ def test_raw_projection_limit_keeps_the_original_frame_without_installing_the_pr
     assert record["training_usable"] is False
     assert record["rejection"] == "complexity_limited"
     assert service.documents.read(record["history_ref"]) == body
+
+    cached = deepcopy(service._cycle_records)
+    monkeypatch.setattr(service_module, "MAX_PROJECTED_IRREGULAR_PHASES", original_limit)
+    service.learn_raw_history(body, instant(body["end"]))
+    assert service.state["devices"][ENTITY]["raw_history"]["status"] == "complexity_limited"
+    assert service._cycle_records == cached
+    assert list(service.documents.iter_prefix("appliance-raw-")) == [record]
 
 
 def test_raw_conflict_remains_visible_and_keeps_existing_statistics_profile(service):

@@ -259,52 +259,14 @@ class ApplianceService:
 
     def sync_sources(self):
         """Withdraw learned profiles after a sensor change, retaining manual estimates and archives."""
-        from .evidence import completion, refine
-
         data = deepcopy(self.state)
         withdrawn = set()
         for entity, settings in data["devices"].items():
-            for field in ("fine_import", "observed_run", "raw_history", "report_coverage"):
-                if settings.get(field, {}).get("power_entity") not in (None, self.source(entity)):
-                    settings.pop(field)
-            progress = settings.get("history_import")
-            if progress and progress.get("power_entity") != self.source(entity):
-                settings.pop("history_import", None)
-                for key in tuple(settings):
-                    if key.startswith("hourly_"):
-                        settings.pop(key)
-                if settings.get("profile", {}).get("evidence") == "hourly_estimate":
-                    settings.pop("profile")
-            history = settings.get("learning_history")
-            if history and history.get("power_entity") != self.source(entity):
-                settings.pop("learning_history", None)
-            if settings.get("learning_source") and settings["learning_source"] != self.source(
-                entity
-            ):
+            power_entity = self.source(entity)
+            self._discard_stale_source_progress(settings, power_entity)
+            if settings.get("learning_source") and settings["learning_source"] != power_entity:
+                self._withdraw_learned_source(entity, settings)
                 withdrawn.add(entity)
-                for key in tuple(settings):
-                    if key.startswith("hourly_"):
-                        settings.pop(key)
-                settings.pop("learned_profile", None)
-                settings.pop("learning_source", None)
-                settings.pop("recent_cycles", None)
-                settings.pop("profile_sources", None)
-                settings.pop("profile_basis", None)
-                settings.pop("hourly_profile_policy", None)
-                settings.pop("additional_profile", None)
-                settings.pop("last_detected_end", None)
-                settings.pop("learning_weight", None)
-                settings.pop("first_detected_start", None)
-                settings.pop("profile", None)
-                if settings.get("manual_profile"):
-                    settings["profile"] = asdict(manual_profile(**settings["manual_profile"]))
-                explicit = [
-                    completion(record)
-                    for record in self.documents.iter_prefix("appliance-cycle-")
-                    if record["entity_id"] == entity
-                ]
-                if explicit:
-                    refine(settings, explicit)
         self.commit(data)
         for pair in tuple(self._cycle_records):
             if pair[0] in withdrawn:
@@ -312,6 +274,57 @@ class ApplianceService:
         self._report_pairs.intersection_update(
             (entity, self.source(entity)) for entity in data["devices"]
         )
+
+    @staticmethod
+    def _discard_hourly_evidence(settings):
+        """Clear hourly-derived state without disturbing manual or fine evidence."""
+        for field in tuple(settings):
+            if field.startswith("hourly_"):
+                settings.pop(field)
+
+    def _discard_stale_source_progress(self, settings, power_entity):
+        """Clear progress and provisional estimates from an obsolete sensor."""
+        for field in ("fine_import", "observed_run", "raw_history", "report_coverage"):
+            if settings.get(field, {}).get("power_entity") not in (None, power_entity):
+                settings.pop(field)
+        progress = settings.get("history_import")
+        if progress and progress.get("power_entity") != power_entity:
+            settings.pop("history_import", None)
+            self._discard_hourly_evidence(settings)
+            if settings.get("profile", {}).get("evidence") == "hourly_estimate":
+                settings.pop("profile")
+        history = settings.get("learning_history")
+        if history and history.get("power_entity") != power_entity:
+            settings.pop("learning_history", None)
+
+    def _withdraw_learned_source(self, entity, settings):
+        """Replace stale learned state with source-independent estimates and completions."""
+        from .evidence import completion, refine
+
+        self._discard_hourly_evidence(settings)
+        for field in (
+            "learned_profile",
+            "learning_source",
+            "recent_cycles",
+            "profile_sources",
+            "profile_basis",
+            "hourly_profile_policy",
+            "additional_profile",
+            "last_detected_end",
+            "learning_weight",
+            "first_detected_start",
+            "profile",
+        ):
+            settings.pop(field, None)
+        if settings.get("manual_profile"):
+            settings["profile"] = asdict(manual_profile(**settings["manual_profile"]))
+        explicit = [
+            completion(record)
+            for record in self.documents.iter_prefix("appliance-cycle-")
+            if record["entity_id"] == entity
+        ]
+        if explicit:
+            refine(settings, explicit)
 
     def set_manual_profile(self, entity, duration_minutes, energy_kwh, expected_version):
         """Retain an explicit estimate without replacing a ready learned profile or accepted task."""
@@ -339,99 +352,115 @@ class ApplianceService:
         retain their original counters. The cache contains derived profiles only
         in memory and is updated by the caller after its durable transaction.
         """
-        from .evidence import completion, measured
-
         pair = (entity, power_entity)
         if pair not in self._cycle_records:
-            restored = {
-                prefix + record["id"]: record
-                for prefix in ("appliance-detected-", "appliance-hourly-", "appliance-raw-")
-                for record in self.documents.iter_prefix(prefix)
-                if record["entity_id"] == entity
-                and record["power_entity"] == power_entity
-                and record.get("training_usable", True)
-            }
-            for record in self.documents.iter_prefix("appliance-cycle-"):
-                if record["entity_id"] == entity:
-                    explicit = completion(record)
-                    restored["appliance-cycle-" + explicit["id"]] = explicit
-            settings = self.state["devices"].get(entity, {})
-            saved = settings.get("profile", {})
-            if saved.get("evidence") != "manual" and saved.get("samples", 0) > len(restored):
-                raise ValueError(
-                    "Archived cycle evidence is incomplete. Retained profile is unchanged"
-                )
-            for field, is_hourly in (("learned_profile", False), ("hourly_profile", True)):
-                available = sum(
-                    (record.get("quality") == "hourly_estimate") == is_hourly
-                    for record in restored.values()
-                )
-                if settings.get(field, {}).get("samples", 0) > available:
-                    raise ValueError(
-                        "Archived cycle evidence is incomplete. Retained profile is unchanged"
-                    )
-            records = restored
+            records = self._restore_cycle_records(entity, power_entity)
         else:
             records = dict(self._cycle_records[pair])
         extra = []
-        prefix = "appliance-hourly-" if hourly else "appliance-detected-"
-        for started, completed, points in cycles:
-            statistical = None
-            if not hourly and rows is not None:
-                from .learning import statistics_profile
-
-                try:
-                    statistical = statistics_profile(
-                        rows, started, completed, points, synthetic=synthetic
-                    )
-                except ValueError:
-                    continue
-            identity = digest(
-                [
-                    entity,
-                    power_entity,
-                    started.isoformat(),
-                    completed.isoformat(),
-                    *([asdict(statistical)] if statistical else []),
-                ]
-            )
-            key = prefix + identity + ".json"
-            # Resolution is part of archive identity even when both time ranges agree.
-            record_key = prefix + identity
-            if record_key in records or self.documents.exists(key):
-                continue
-            body = {
-                "id": identity,
-                "entity_id": entity,
-                "power_entity": power_entity,
-                "started_at": started.isoformat(),
-                "completed_at": completed.isoformat(),
-                "points": points,
-                "synthetic": synthetic,
-                **({"quality": "hourly_estimate"} if hourly else {}),
-                **(
-                    {
-                        "quality": "five_minute_statistics",
-                        "profile": asdict(statistical),
-                        "mean_power": [
-                            row for row in rows if started <= instant(row["at"]) < completed
-                        ],
-                    }
-                    if statistical
-                    else {}
-                ),
-            }
-            cached = dict(body)
-            try:
-                learned = measured(cached)
-            except ValueError:
-                continue
-            if not hourly:
-                body["energy_kwh"] = learned.energy_kwh
-            records[record_key] = cached
-            extra.append((key, body))
+        for cycle in cycles:
+            staged = self._stage_sampled_cycle(pair, cycle, records, rows, hourly, synthetic)
+            if staged is not None:
+                record_key, cached, body = staged
+                records[record_key] = cached
+                extra.append((record_key + ".json", body))
         changed = bool(extra) or pair not in self._cycle_records
         return records, extra, changed
+
+    def _restore_cycle_records(self, entity, power_entity):
+        """Hydrate training-usable records from the current pair and unbound explicit evidence."""
+        from .evidence import completion
+
+        restored = {
+            prefix + record["id"]: record
+            for prefix in ("appliance-detected-", "appliance-hourly-", "appliance-raw-")
+            for record in self.documents.iter_prefix(prefix)
+            if record["entity_id"] == entity
+            and record["power_entity"] == power_entity
+            and record.get("training_usable", True)
+        }
+        for record in self.documents.iter_prefix("appliance-cycle-"):
+            if record["entity_id"] == entity:
+                explicit = completion(record)
+                restored["appliance-cycle-" + explicit["id"]] = explicit
+        self._validate_restored_cycle_records(self.state["devices"].get(entity, {}), restored)
+        return restored
+
+    @staticmethod
+    def _validate_restored_cycle_records(settings, restored):
+        """Reject incomplete archives before replacing a saved profile or its resolution counts."""
+        saved = settings.get("profile", {})
+        if saved.get("evidence") != "manual" and saved.get("samples", 0) > len(restored):
+            raise ValueError("Archived cycle evidence is incomplete. Retained profile is unchanged")
+        for field, is_hourly in (("learned_profile", False), ("hourly_profile", True)):
+            available = sum(
+                (record.get("quality") == "hourly_estimate") == is_hourly
+                for record in restored.values()
+            )
+            if settings.get(field, {}).get("samples", 0) > available:
+                raise ValueError(
+                    "Archived cycle evidence is incomplete. Retained profile is unchanged"
+                )
+
+    def _stage_sampled_cycle(self, pair, cycle, records, rows, hourly, synthetic):
+        """Prepare one valid, distinct sampled cycle without writing or changing the cache."""
+        from .evidence import measured
+
+        entity, power_entity = pair
+        started, completed, points = cycle
+        statistical = None
+        if not hourly and rows is not None:
+            from .learning import statistics_profile
+
+            try:
+                statistical = statistics_profile(
+                    rows, started, completed, points, synthetic=synthetic
+                )
+            except ValueError:
+                return None
+        identity = digest(
+            [
+                entity,
+                power_entity,
+                started.isoformat(),
+                completed.isoformat(),
+                *([asdict(statistical)] if statistical else []),
+            ]
+        )
+        # Resolution is part of archive identity even when both time ranges agree.
+        prefix = "appliance-hourly-" if hourly else "appliance-detected-"
+        record_key = prefix + identity
+        if record_key in records or self.documents.exists(record_key + ".json"):
+            return None
+        body = {
+            "id": identity,
+            "entity_id": entity,
+            "power_entity": power_entity,
+            "started_at": started.isoformat(),
+            "completed_at": completed.isoformat(),
+            "points": points,
+            "synthetic": synthetic,
+            **({"quality": "hourly_estimate"} if hourly else {}),
+            **(
+                {
+                    "quality": "five_minute_statistics",
+                    "profile": asdict(statistical),
+                    "mean_power": [
+                        row for row in rows if started <= instant(row["at"]) < completed
+                    ],
+                }
+                if statistical
+                else {}
+            ),
+        }
+        cached = dict(body)
+        try:
+            learned = measured(cached)
+        except ValueError:
+            return None
+        if not hourly:
+            body["energy_kwh"] = learned.energy_kwh
+        return record_key, cached, body
 
     def learn_history(
         self,
@@ -671,28 +700,9 @@ class ApplianceService:
                 if not retained["training_usable"]:
                     result["status"] = retained.get("rejection", "unverified")
                 continue
-            record = {
-                "id": identity,
-                "entity_id": entity,
-                "power_entity": power_entity,
-                "started_at": cycle["started_at"],
-                "completed_at": cycle["completed_at"],
-                "quality": "recorder_state",
-                "synthetic": body["synthetic"],
-                "history_ref": frame,
-                "training_usable": cycle["profile"] is not None and followed,
-                "observation_coverage": followed,
-                "profile": asdict(cycle["profile"]) if cycle["profile"] else None,
-                "points": [
-                    row
-                    for row in result["power_curve"]
-                    if instant(cycle["started_at"])
-                    <= instant(row["at"])
-                    <= instant(cycle["completed_at"])
-                ],
-            }
-            if cycle["profile"] is not None and not followed:
-                record["rejection"] = "not_observed"
+            record = self._raw_cycle_record(
+                body, cycle, result["power_curve"], frame, identity, followed
+            )
             candidate_records = {**records, "appliance-raw-" + identity: dict(record)}
             if record["training_usable"]:
                 candidate = self._raw_profile_candidate(data, entity, settings, candidate_records)
@@ -707,6 +717,33 @@ class ApplianceService:
         if extra:
             extra.insert(0, (frame, body))
         return records, extra
+
+    @staticmethod
+    def _raw_cycle_record(body, cycle, power_curve, frame, identity, followed):
+        """Attach bounded original samples and coverage to one decoded Recorder cycle."""
+        record = {
+            "id": identity,
+            "entity_id": body["entity_id"],
+            "power_entity": body["power_entity"],
+            "started_at": cycle["started_at"],
+            "completed_at": cycle["completed_at"],
+            "quality": "recorder_state",
+            "synthetic": body["synthetic"],
+            "history_ref": frame,
+            "training_usable": cycle["profile"] is not None and followed,
+            "observation_coverage": followed,
+            "profile": asdict(cycle["profile"]) if cycle["profile"] else None,
+            "points": [
+                row
+                for row in power_curve
+                if instant(cycle["started_at"])
+                <= instant(row["at"])
+                <= instant(cycle["completed_at"])
+            ],
+        }
+        if cycle["profile"] is not None and not followed:
+            record["rejection"] = "not_observed"
+        return record
 
     def _filter_raw_observations(self, result, coverage):
         """Require continuous reports before interpreting recent running or completed motion."""
