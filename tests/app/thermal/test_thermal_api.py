@@ -107,6 +107,80 @@ def configuration():
     }
 
 
+def test_boiler_validation_preserves_error_order_and_saved_bindings(tmp_path):
+    """Return the first configuration error and accept a disabled boiler without current readings."""
+
+    async def scenario():
+        """Exercise normal HTTP writes with synthetic physical settings and Energy metadata."""
+        application = create_app(tmp_path, TOKEN, source="home_assistant")
+        metadata = catalogue()
+        temperature_entity = "water_heater.boiler"
+        for entity in metadata["entities"]:
+            if entity["entity_id"] == "sensor.boiler_temperature":
+                entity["entity_id"] = temperature_entity
+        headers = {"Authorization": "Bearer " + TOKEN}
+        async with server(application) as url, ClientSession(headers=headers) as client:
+            async with client.post(url + "/v1/ha/catalogue", json=metadata) as response:
+                assert response.status == 200, await response.text()
+            async with client.get(url + "/v1/thermal") as response:
+                initial = await response.json()
+            body = {
+                "configuration": configuration(),
+                "expected_version": initial["configuration_version"],
+            }
+            row = body["configuration"]["stores"][0]
+            row["temperature_entity"] = temperature_entity
+            for changes, error in (
+                ({"unsupported_field": 0, "id": 101}, "Invalid thermal settings"),
+                ({"id": 101, "enabled": 1}, "Invalid thermal identity"),
+                ({"enabled": 1, "heater_w": 2000.5}, "Thermal enabled must be boolean"),
+                (
+                    {"minimum_c": 66, "heater_w": 2000.5},
+                    "Thermal temperatures exceed the supported planning maximum",
+                ),
+                (
+                    {"heater_w": 2000.5, "draw_profile_kwh": []},
+                    "Heater power requires whole watts",
+                ),
+                (
+                    {"draw_profile_kwh": []},
+                    "Specify 24 hourly thermal draw rates",
+                ),
+                (
+                    {"draw_profile_kwh": [0] * 23 + [-1], "power_entity": "sensor"},
+                    "Invalid thermal physical quantity",
+                ),
+                (
+                    {"draw_profile_kwh": [0] * 24, "power_entity": "sensor"},
+                    "Declare expected hot-water heat demand before enabling",
+                ),
+                ({"power_entity": "sensor"}, "Select a Home Assistant entity"),
+                ({"power_entity": "sensor." + "x" * 121}, "Select a Home Assistant entity"),
+                ({"power_entity": "sensor.____"}, "Invalid Home Assistant entity"),
+                (
+                    {"power_entity": "sensor.boiler_é"},
+                    "Invalid Home Assistant entity",
+                ),
+                (
+                    {"temperature_entity": "binary_sensor.boiler"},
+                    "Invalid Home Assistant entity",
+                ),
+            ):
+                invalid = deepcopy(body)
+                invalid["configuration"]["stores"][0].update(changes)
+                async with client.post(url + "/v1/thermal/configuration", json=invalid) as response:
+                    assert response.status == 400
+                    assert await response.text() == error
+            row.update(enabled=False, draw_profile_kwh=[0] * 24)
+            async with client.post(url + "/v1/thermal/configuration", json=body) as response:
+                assert response.status == 200, await response.text()
+                saved = await response.json()
+            assert saved["configuration"] == body["configuration"]
+            assert saved["devices"][0]["actual"] is None
+
+    asyncio.run(scenario())
+
+
 def test_shared_heat_source_keeps_one_weather_forecast_and_configured_boiler(tmp_path):
     """Share one meter across room and water without changing the configured boiler or meter total."""
 
