@@ -11,6 +11,7 @@ from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.statistics import get_metadata, statistics_during_period
 from homeassistant.util import dt as dt_util
 
+from .history import usable_recorder_energy_sum
 from .recorder_batches import channel_batches
 
 QUARTER_SECONDS = 900
@@ -30,6 +31,225 @@ MAX_SETTLEMENT_METER_KWH = 1_000_000_000
 _LOGGER = logging.getLogger(__name__)
 
 
+def _grid_meters(data):
+    """Read legacy or grouped AC grid meters from current HA Energy sources."""
+    imports, exports = [], []
+    for source in (data or {}).get("energy_sources", []):
+        if source.get("type") == "grid":
+            imports.extend(
+                [source["stat_energy_from"]]
+                if source.get("stat_energy_from")
+                else [row_item["stat_energy_from"] for row_item in source.get("flow_from", [])]
+            )
+            exports.extend(
+                [source["stat_energy_to"]]
+                if source.get("stat_energy_to")
+                else [row_item["stat_energy_to"] for row_item in source.get("flow_to", [])]
+            )
+    return imports, exports
+
+
+def _settlement_entities(bindings, imports, exports, start):
+    """Collect the request's required meters and report the first unavailable battery binding."""
+    entities = (
+        {energy_term["entity_id"] for energy_term in bindings["terms"]}
+        | set(imports)
+        | set(exports)
+    )
+    entities.update(solar_flow["entity_id"] for solar_flow in bindings["solar"])
+    for battery_item in bindings["batteries"]:
+        if not battery_item.get("energy_entity"):
+            _LOGGER.warning(
+                "Settlement capture stopped at %s: Battery energy meter energy_entity "
+                "is required for %s: %r",
+                start.isoformat(),
+                battery_item["soc_entity"],
+                battery_item.get("energy_entity"),
+            )
+            return None
+    entities.update(battery_item["energy_entity"] for battery_item in bindings["batteries"])
+    return entities
+
+
+def _recorder_endpoints(hass, entities, start, end):
+    """Read normalized sums and states through bounded batches for each supported interval."""
+    metadata = {}
+    for batch in channel_batches(entities):
+        metadata.update(get_metadata(hass, statistic_ids=set(batch)))
+    usable = {
+        entity_item
+        for entity_item in entities
+        if entity_item in metadata and usable_recorder_energy_sum(metadata[entity_item])
+    }
+    datasets = []
+    for period, seconds in (("5minute", STATISTIC_SECONDS), ("hour", HOUR_SECONDS)):
+        rows = {}
+        for batch in channel_batches(usable):
+            rows.update(
+                statistics_during_period(
+                    hass,
+                    datetime.fromtimestamp(
+                        int(start.timestamp()) // seconds * seconds - HOUR_SECONDS,
+                        start.tzinfo,
+                    ),
+                    end,
+                    set(batch),
+                    period,
+                    {"energy": "kWh"},
+                    {"sum", "state"},
+                )
+            )
+        datasets.append(
+            (
+                {
+                    entity_item: {
+                        row["start"] + seconds: row
+                        for row in rows.get(entity_item, ())
+                        if row.get("sum") is not None
+                    }
+                    for entity_item in entities
+                },
+                seconds,
+            )
+        )
+    return usable, datasets
+
+
+def _interpolated_endpoint(rows, target, seconds):
+    """Use a complete counter bracket without interpolating across a reset."""
+    left = target // seconds * seconds
+    start_counter_entry, end_counter_entry = rows.get(left), rows.get(left + seconds)
+    if not (
+        start_counter_entry
+        and end_counter_entry
+        and start_counter_entry.get("state") is not None
+        and end_counter_entry.get("state") is not None
+        and end_counter_entry["sum"] >= start_counter_entry["sum"] - COUNTER_ROUNDING_KWH
+    ):
+        return None
+    part = (target - left) / seconds
+    return (
+        start_counter_entry["sum"] + (end_counter_entry["sum"] - start_counter_entry["sum"]) * part,
+        start_counter_entry["state"]
+        + (end_counter_entry["state"] - start_counter_entry["state"]) * part,
+        "estimated_hourly" if seconds == HOUR_SECONDS else "estimated_boundary",
+    )
+
+
+def _endpoint(usable, datasets, entity, instant):
+    """Prefer fine sums and their brackets before trying the hourly fallback."""
+    if entity not in usable:
+        raise ValueError(f"Energy statistics metadata is unusable: {entity}")
+    target = instant.timestamp()
+    for data, seconds in datasets:
+        rows = data[entity]
+        if target in rows:
+            row = rows[target]
+            return (
+                float(row["sum"]),
+                float(row["state"]) if row.get("state") is not None else None,
+                "estimated_hourly" if seconds == HOUR_SECONDS else "recorded",
+            )
+        estimated = _interpolated_endpoint(rows, target, seconds)
+        if estimated is not None:
+            return estimated
+    raise ValueError(f"Settlement statistics have a gap: {entity} at {instant.isoformat()}")
+
+
+def _channel_values(usable, datasets, entity, cursor, right):
+    """Validate cumulative and physical counter evidence before retaining a channel."""
+    start_counter, meter, start_quality = _endpoint(usable, datasets, entity, cursor)
+    end_counter, _, end_quality = _endpoint(usable, datasets, entity, right)
+    delta = end_counter - start_counter
+    if (
+        delta < -COUNTER_ROUNDING_KWH
+        or delta > MAX_SETTLEMENT_ENERGY_KWH
+        or not isfinite(delta)
+        or (
+            meter is not None
+            and (not isfinite(meter) or not 0 <= meter <= MAX_SETTLEMENT_METER_KWH)
+        )
+    ):
+        raise ValueError(f"Invalid settlement sum: {entity}")
+    return delta, meter, start_quality, end_quality
+
+
+def _frame(usable, datasets, entities, cursor, right):
+    """Build one complete quarter fragment with the least precise channel quality."""
+    channels, meters, quality = {}, {}, "recorded"
+    for entity in sorted(entities):
+        delta, meter, start_quality, end_quality = _channel_values(
+            usable, datasets, entity, cursor, right
+        )
+        channels[entity] = max(0, delta)
+        if meter is not None:
+            meters[entity] = meter
+        for candidate in (start_quality, end_quality):
+            if candidate == "estimated_hourly" or (
+                candidate == "estimated_boundary" and quality == "recorded"
+            ):
+                quality = candidate
+    return {
+        "start": cursor.isoformat(),
+        "end": right.isoformat(),
+        "channels": channels,
+        "battery_start": {},
+        "battery_end": {},
+        "meter_start": meters,
+        "quality": quality,
+    }
+
+
+def _read_settlement(hass, request, imports, exports, entities, start, end):
+    """Scan bounded intervals and keep coverage open for missing or invalid evidence."""
+    usable, datasets = _recorder_endpoints(hass, entities, start, end)
+    frames, cursor, unavailable = [], start, False
+    base_report = {
+        "request_version": request["version"],
+        "imports": imports,
+        "exports": exports,
+        "frames": [],
+        "scanned_until": end.isoformat(),
+    }
+    report_bytes = len(json.dumps(base_report).encode())
+    for _ in range(MAX_CAPTURE_INTERVALS):
+        if cursor >= end:
+            break
+        boundary = datetime.fromtimestamp(
+            (int(cursor.timestamp()) // QUARTER_SECONDS + 1) * QUARTER_SECONDS,
+            cursor.tzinfo,
+        )
+        right = min(end, boundary)
+        try:
+            frame = _frame(usable, datasets, entities, cursor, right)
+            added_bytes = len(json.dumps(frame, allow_nan=False).encode()) + (2 if frames else 0)
+            if report_bytes + added_bytes > MAX_SETTLEMENT_REPORT_BYTES:
+                break
+            frames.append(frame)
+            report_bytes += added_bytes
+        except (ValueError, TypeError) as error:
+            if not unavailable:
+                _LOGGER.warning(
+                    "Settlement interval unavailable at %s: %s. Later intervals continue. "
+                    "Missing measurements remain uncovered and are retried during daily recovery.",
+                    cursor.isoformat(),
+                    error,
+                )
+            unavailable = True
+        cursor = right
+    return (
+        {
+            "request_version": request["version"],
+            "imports": imports,
+            "exports": exports,
+            "frames": frames,
+            "scanned_until": cursor.isoformat(),
+        }
+        if cursor > start
+        else None
+    )
+
+
 class SettlementBridge:
     """Transfer requested AC energy meters, with explicit reconstruction quality and no SoC dependency."""
 
@@ -37,17 +257,23 @@ class SettlementBridge:
         """Keep retry bookkeeping local. Financial arithmetic and persistence belong to the app."""
         self.hass, self.retry_after = hass, {}
 
-    async def capture(self, request):
-        """Read at most a day. Prefer five-minute sums and label hourly interpolation explicitly."""
-        now = dt_util.utcnow()
+    def _claim_request(self, request, now):
+        """Reserve a bounded retry slot before validating or reading this version."""
         self.retry_after = {
             version: deadline for version, deadline in self.retry_after.items() if now < deadline
         }
         if request["version"] in self.retry_after:
-            return None
+            return False
         if len(self.retry_after) >= MAX_CAPTURE_REQUEST_BACKOFFS:
             self.retry_after.pop(next(iter(self.retry_after)))
         self.retry_after[request["version"]] = now + timedelta(minutes=RETRY_MINUTES)
+        return True
+
+    async def capture(self, request):
+        """Read at most a day. Prefer five-minute sums and label hourly interpolation explicitly."""
+        now = dt_util.utcnow()
+        if not self._claim_request(request, now):
+            return None
         start, end = (datetime.fromisoformat(request[key]) for key in ("start", "end"))
         if (
             start.utcoffset() is None
@@ -57,210 +283,17 @@ class SettlementBridge:
         ):
             raise ValueError("Invalid settlement capture range")
         manager = await async_get_manager(self.hass)
-        imports, exports = [], []
-        for source in (manager.data or {}).get("energy_sources", []):
-            if source.get("type") == "grid":
-                imports.extend(
-                    [source["stat_energy_from"]]
-                    if source.get("stat_energy_from")
-                    else [row_item["stat_energy_from"] for row_item in source.get("flow_from", [])]
-                )
-                exports.extend(
-                    [source["stat_energy_to"]]
-                    if source.get("stat_energy_to")
-                    else [row_item["stat_energy_to"] for row_item in source.get("flow_to", [])]
-                )
+        imports, exports = _grid_meters(manager.data)
         bindings = request["bindings"]
         if "imports" in bindings and "exports" in bindings:
             imports, exports = bindings["imports"], bindings["exports"]
-        entities = (
-            {energy_term["entity_id"] for energy_term in bindings["terms"]}
-            | set(imports)
-            | set(exports)
-        )
-        entities.update(solar_flow["entity_id"] for solar_flow in bindings["solar"])
-        for battery_item in bindings["batteries"]:
-            if not battery_item.get("energy_entity"):
-                _LOGGER.warning(
-                    "Settlement capture stopped at %s: Battery energy meter energy_entity "
-                    "is required for %s: %r",
-                    start.isoformat(),
-                    battery_item["soc_entity"],
-                    battery_item.get("energy_entity"),
-                )
-                return None
-        entities.update(battery_item["energy_entity"] for battery_item in bindings["batteries"])
-        if "recorder" not in self.hass.config.components:
+        entities = _settlement_entities(bindings, imports, exports, start)
+        if entities is None or "recorder" not in self.hass.config.components:
             return None
 
         def read():
-            """Use Recorder-owned execution, units and sum-reset handling for measured energy."""
-            metadata = {}
-            for batch in channel_batches(entities):
-                metadata.update(get_metadata(self.hass, statistic_ids=set(batch)))
-            usable = {
-                entity_item
-                for entity_item in entities
-                if entity_item in metadata
-                and metadata[entity_item][1]["has_sum"]
-                and metadata[entity_item][1]["unit_of_measurement"] in ("Wh", "kWh", "MWh")
-            }
-            datasets = []
-            for period, seconds in (("5minute", STATISTIC_SECONDS), ("hour", HOUR_SECONDS)):
-                rows = {}
-                for batch in channel_batches(usable):
-                    rows.update(
-                        statistics_during_period(
-                            self.hass,
-                            datetime.fromtimestamp(
-                                int(start.timestamp()) // seconds * seconds - HOUR_SECONDS,
-                                start.tzinfo,
-                            ),
-                            end,
-                            set(batch),
-                            period,
-                            {"energy": "kWh"},
-                            {"sum", "state"},
-                        )
-                    )
-                datasets.append(
-                    (
-                        {
-                            entity_item: {
-                                row["start"] + seconds: row
-                                for row in rows.get(entity_item, ())
-                                if row.get("sum") is not None
-                            }
-                            for entity_item in entities
-                        },
-                        seconds,
-                    )
-                )
-
-            def endpoint(entity, instant, interpolate=False):
-                """Use true sum endpoints first. Hourly fallback retains its estimated classification."""
-                if entity not in usable:
-                    raise ValueError(f"Energy statistics metadata is unusable: {entity}")
-                target = instant.timestamp()
-                for data, seconds in datasets:
-                    rows = data[entity]
-                    if target in rows:
-                        row = rows[target]
-                        return (
-                            float(row["sum"]),
-                            float(row["state"]) if row.get("state") is not None else None,
-                            "estimated_hourly" if seconds == HOUR_SECONDS else "recorded",
-                        )
-                    if interpolate:
-                        left = target // seconds * seconds
-                        start_counter_entry, end_counter_entry = (
-                            rows.get(left),
-                            rows.get(left + seconds),
-                        )
-                        if (
-                            start_counter_entry
-                            and end_counter_entry
-                            and start_counter_entry.get("state") is not None
-                            and end_counter_entry.get("state") is not None
-                            and end_counter_entry["sum"]
-                            >= start_counter_entry["sum"] - COUNTER_ROUNDING_KWH
-                        ):
-                            part = (target - left) / seconds
-                            return (
-                                start_counter_entry["sum"]
-                                + (end_counter_entry["sum"] - start_counter_entry["sum"]) * part,
-                                start_counter_entry["state"]
-                                + (end_counter_entry["state"] - start_counter_entry["state"])
-                                * part,
-                                "estimated_hourly"
-                                if seconds == HOUR_SECONDS
-                                else "estimated_boundary",
-                            )
-                raise ValueError(
-                    f"Settlement statistics have a gap: {entity} at {instant.isoformat()}"
-                )
-
-            frames, cursor, unavailable = [], start, False
-            base_report = {
-                "request_version": request["version"],
-                "imports": imports,
-                "exports": exports,
-                "frames": [],
-                "scanned_until": end.isoformat(),
-            }
-            report_bytes = len(json.dumps(base_report).encode())
-            for _ in range(MAX_CAPTURE_INTERVALS):
-                if cursor >= end:
-                    break
-                boundary = datetime.fromtimestamp(
-                    (int(cursor.timestamp()) // QUARTER_SECONDS + 1) * QUARTER_SECONDS,
-                    cursor.tzinfo,
-                )
-                right = min(end, boundary)
-                channels, meters, quality = {}, {}, "recorded"
-                try:
-                    for entity in sorted(entities):
-                        start_counter, meter, qa = endpoint(entity, cursor, True)
-                        end_counter, _, qb = endpoint(entity, right, True)
-                        delta = end_counter - start_counter
-                        if (
-                            delta < -COUNTER_ROUNDING_KWH
-                            or delta > MAX_SETTLEMENT_ENERGY_KWH
-                            or not isfinite(delta)
-                            or (
-                                meter is not None
-                                and (
-                                    not isfinite(meter)
-                                    or not 0 <= meter <= MAX_SETTLEMENT_METER_KWH
-                                )
-                            )
-                        ):
-                            raise ValueError(f"Invalid settlement sum: {entity}")
-                        channels[entity] = max(0, delta)
-                        if meter is not None:
-                            meters[entity] = meter
-                        for candidate in (qa, qb):
-                            if candidate == "estimated_hourly" or (
-                                candidate == "estimated_boundary" and quality == "recorded"
-                            ):
-                                quality = candidate
-                    frame = {
-                        "start": cursor.isoformat(),
-                        "end": right.isoformat(),
-                        "channels": channels,
-                        "battery_start": {},
-                        "battery_end": {},
-                        "meter_start": meters,
-                        "quality": quality,
-                    }
-                    added_bytes = len(json.dumps(frame, allow_nan=False).encode()) + (
-                        2 if frames else 0
-                    )
-                    if report_bytes + added_bytes > MAX_SETTLEMENT_REPORT_BYTES:
-                        break
-                    frames.append(frame)
-                    report_bytes += added_bytes
-                except (ValueError, TypeError) as error:
-                    if not unavailable:
-                        _LOGGER.warning(
-                            "Settlement interval unavailable at %s: %s. Later intervals continue. "
-                            "Missing measurements remain uncovered and are retried during daily recovery.",
-                            cursor.isoformat(),
-                            error,
-                        )
-                    unavailable = True
-                cursor = right
-            return (
-                {
-                    "request_version": request["version"],
-                    "imports": imports,
-                    "exports": exports,
-                    "frames": frames,
-                    "scanned_until": cursor.isoformat(),
-                }
-                if cursor > start
-                else None
-            )
+            """Read and build the bounded report inside Recorder's owned executor."""
+            return _read_settlement(self.hass, request, imports, exports, entities, start, end)
 
         try:
             return await asyncio.wait_for(

@@ -60,6 +60,26 @@ PLAN_CONNECTION_ISSUES = {
 _LOGGER = logging.getLogger(__name__)
 
 
+def _plan_status_fields(status):
+    """Validate the authoritative status fields before any local state changes."""
+    if status.get("release") != RELEASE:
+        raise ReleaseMismatchError("Plan status release mismatch")
+    enabled = status.get("enabled")
+    if type(enabled) is not bool:
+        raise ValueError("Invalid plan enable state")
+    revision = identifier(status.get("config_revision"))
+    measurements_required = status.get("measurements_required")
+    if type(measurements_required) is not bool:
+        raise ValueError("Invalid measurement requirement")
+    plan_id = status.get("plan_id")
+    if plan_id is not None:
+        identifier(plan_id)
+    suspended = status.get("command_suspended", False)
+    if type(suspended) is not bool or suspended and (not enabled or plan_id is not None):
+        raise ValueError("Invalid temporary command suspension")
+    return enabled, revision, measurements_required, plan_id, suspended
+
+
 class PlanCoordinator:
     """Own HA enable intent, the command projection and independent data exchange timers."""
 
@@ -419,56 +439,11 @@ class PlanCoordinator:
                 status = await self.client.plan_status()
                 if not self._same_intent(generation):
                     return False
-                enabled, revision, measurements_required, plan_id = await self._apply_plan_status(
-                    status
-                )
+                authorization = await self._apply_plan_status(status)
                 if status.get("command_suspended") is True:
                     return True
                 try:
-                    if measurements_required and (
-                        self.observation_bridge is None
-                        or self.observation_bridge.revision != revision
-                    ):
-                        self.schedule.invalidate()
-                        self.refresh()
-                        reply = await self.client.measurement_config(revision)
-                        if not self._same_intent(generation):
-                            return False
-                        configuration = reply["measurement_config"]
-                        if configuration["revision"] != revision:
-                            raise ValueError("Measurement configuration revision mismatch")
-                        self._configure_measurements(configuration)
-                    elif not measurements_required and self.observation_bridge is not None:
-                        self._configure_measurements(None)
-                    if plan_id is None:
-                        return not enabled or self.schedule.enabled
-                    if not self.schedule.enabled or (
-                        measurements_required and not self._capture_required_sources()
-                    ):
-                        self.revoke_observation_authority()
-                        return False
-                    observation_generation = self.observation_generation
-                    if self.schedule.plan and self.schedule.plan.plan_id == plan_id:
-                        if status.get("acknowledged_plan") != plan_id:
-                            await self.client.acknowledge(plan_id)
-                        if (
-                            not self._same_intent(generation)
-                            or observation_generation != self.observation_generation
-                        ):
-                            return False
-                        if measurements_required and not self._capture_required_sources():
-                            self.revoke_observation_authority()
-                            return False
-                        self.schedule.suspended = False
-                        return self.schedule.plan is not None
-                    return await self._install_received_plan(
-                        status,
-                        revision,
-                        measurements_required,
-                        plan_id,
-                        generation,
-                        observation_generation,
-                    )
+                    return await self._reconcile_authorized_plan(status, authorization, generation)
                 except RevokedPlan:
                     return False
                 except ClientResponseError as error:
@@ -495,6 +470,59 @@ class PlanCoordinator:
             finally:
                 self.refresh()
             return False
+
+    async def _sync_plan_measurements(self, revision, measurements_required, generation):
+        """Refresh local input bindings for the authorized revision without accepting older intent."""
+        if measurements_required and (
+            self.observation_bridge is None or self.observation_bridge.revision != revision
+        ):
+            self.schedule.invalidate()
+            self.refresh()
+            reply = await self.client.measurement_config(revision)
+            if not self._same_intent(generation):
+                return False
+            configuration = reply["measurement_config"]
+            if configuration["revision"] != revision:
+                raise ValueError("Measurement configuration revision mismatch")
+            self._configure_measurements(configuration)
+        elif not measurements_required and self.observation_bridge is not None:
+            self._configure_measurements(None)
+        return True
+
+    async def _reconcile_authorized_plan(self, status, authorization, generation):
+        """Keep authorized commands or install the current acknowledged candidate."""
+        enabled, revision, measurements_required, plan_id = authorization
+        if not await self._sync_plan_measurements(revision, measurements_required, generation):
+            return False
+        if plan_id is None:
+            return not enabled or self.schedule.enabled
+        if not self.schedule.enabled or (
+            measurements_required and not self._capture_required_sources()
+        ):
+            self.revoke_observation_authority()
+            return False
+        observation_generation = self.observation_generation
+        if self.schedule.plan and self.schedule.plan.plan_id == plan_id:
+            if status.get("acknowledged_plan") != plan_id:
+                await self.client.acknowledge(plan_id)
+            if (
+                not self._same_intent(generation)
+                or observation_generation != self.observation_generation
+            ):
+                return False
+            if measurements_required and not self._capture_required_sources():
+                self.revoke_observation_authority()
+                return False
+            self.schedule.suspended = False
+            return self.schedule.plan is not None
+        return await self._install_received_plan(
+            status,
+            revision,
+            measurements_required,
+            plan_id,
+            generation,
+            observation_generation,
+        )
 
     async def _install_received_plan(
         self, status, revision, measurements_required, plan_id, generation, observation_generation
@@ -538,21 +566,7 @@ class PlanCoordinator:
 
     async def _apply_plan_status(self, status):
         """Apply durable enable intent and fail closed independently of publication acceptance."""
-        if status.get("release") != RELEASE:
-            raise ReleaseMismatchError("Plan status release mismatch")
-        enabled = status.get("enabled")
-        if type(enabled) is not bool:
-            raise ValueError("Invalid plan enable state")
-        revision = identifier(status.get("config_revision"))
-        measurements_required = status.get("measurements_required")
-        if type(measurements_required) is not bool:
-            raise ValueError("Invalid measurement requirement")
-        plan_id = status.get("plan_id")
-        if plan_id is not None:
-            identifier(plan_id)
-        suspended = status.get("command_suspended", False)
-        if type(suspended) is not bool or suspended and (not enabled or plan_id is not None):
-            raise ValueError("Invalid temporary command suspension")
+        enabled, revision, measurements_required, plan_id, suspended = _plan_status_fields(status)
 
         if revision != self.schedule.config_revision:
             self.schedule.invalidate()

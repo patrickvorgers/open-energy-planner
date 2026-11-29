@@ -186,12 +186,9 @@ def _forecast_ready(forecast, model, *, archived=False):
     )
 
 
-def _trained_device(entity, record, archives, observed):
-    """Check one component's live choice and archived training alternatives."""
-    forecast = record.get("forecast") or {}
-    baseline = record.get("baseline_forecast") or {}
-    selection = record.get("model_selection") or {}
-    alternatives = next(
+def _matching_alternatives(archives, baseline):
+    """Find the originally fitted alternatives for the active baseline revision."""
+    return next(
         (
             row
             for row in archives
@@ -201,42 +198,82 @@ def _trained_device(entity, record, archives, observed):
         ),
         {},
     )
-    weather = alternatives.get("weather") or {}
+
+
+def _selection_ready(record, selection):
+    """Require a baseline before evidence accrues, or a selection with completed evidence."""
     selected = selection.get("selected")
-    active = alternatives.get(selected) or {}
     windows = selection.get("windows") or []
     status = record.get("status")
-    observed[entity] = {
-        "model": forecast.get("model"),
-        "trained": bool(forecast.get("training_version")),
-        "weather": _forecast_ready(weather, "xgboost-weather-v1", archived=True),
-        "ridge": _forecast_ready(alternatives.get("ridge") or {}, "ridge-v2", archived=True),
-    }
-    ready = (
-        (
-            status == "collecting_forward_accuracy"
-            and selected == "baseline"
-            and not windows
-            or status == "accuracy_validated"
-            and bool(windows)
-        )
+    collecting = status == "collecting_forward_accuracy" and selected == "baseline" and not windows
+    validated = status == "accuracy_validated" and bool(windows)
+    return (
+        (collecting or validated)
         and selection.get("completed_windows") == len(windows)
         and (selected != "baseline" or record.get("weather_features_used") is False)
-        and bool(active)
+    )
+
+
+def _trained_device(entity, record, archives, observed):
+    """Check one component's live choice and archived training alternatives."""
+    forecast = record.get("forecast") or {}
+    baseline = record.get("baseline_forecast") or {}
+    selection = record.get("model_selection") or {}
+    alternatives = _matching_alternatives(archives, baseline)
+    active = alternatives.get(selection.get("selected")) or {}
+    diagnostics = {
+        "model": forecast.get("model"),
+        "trained": bool(forecast.get("training_version")),
+        "weather": _forecast_ready(
+            alternatives.get("weather") or {}, "xgboost-weather-v1", archived=True
+        ),
+        "ridge": _forecast_ready(alternatives.get("ridge") or {}, "ridge-v2", archived=True),
+    }
+    observed[entity] = diagnostics
+    ready = (
+        _selection_ready(record, selection)
+        and _active_forecast_ready(forecast, baseline, active)
+        and diagnostics["ridge"]
+    )
+    if entity == "sensor.oep_test_heat_pump_energy" and not _weather_training_ready(
+        selection, diagnostics["weather"]
+    ):
+        return False
+    return ready
+
+
+def _active_forecast_ready(forecast, baseline, active):
+    """Verify that the live choice matches the archived candidate and has a fitted baseline."""
+    return (
+        bool(active)
         and _forecast_ready(forecast, active["model"])
         and forecast.get("version") == active.get("version")
         and _forecast_ready(baseline, "weekday-hour-v2")
-        and observed[entity]["ridge"]
     )
-    if entity == "sensor.oep_test_heat_pump_energy":
-        quality = selection.get("training_quality") or {}
-        if not (
-            observed[entity]["weather"]
-            and quality.get("source_hours", 0) >= MIN_MODEL_TRAINING_HOURS
-            and quality.get("used_hours", 0) >= MIN_MODEL_TRAINING_HOURS
-        ):
-            ready = False
-    return ready
+
+
+def _weather_training_ready(selection, weather_ready):
+    """Require enough source and fitted history for the heat-pump weather model."""
+    quality = selection.get("training_quality") or {}
+    return (
+        weather_ready
+        and quality.get("source_hours", 0) >= MIN_MODEL_TRAINING_HOURS
+        and quality.get("used_hours", 0) >= MIN_MODEL_TRAINING_HOURS
+    )
+
+
+def _composition_ready(result, records, required):
+    """Confirm consumer forecasts are separated without claiming unavailable laundry history."""
+    entities = set(records)
+    laundry = {"sensor.oep_test_washing_machine_energy", "sensor.oep_test_dryer_energy"}
+    return (
+        required <= entities
+        and not laundry & entities
+        and set(result.get("separated_entities", [])) == entities
+        and result.get("status") == "partial_history"
+        and result.get("detail")
+        == "Some appliance forecasts are unavailable. Check the energy sensors and usable history."
+    )
 
 
 def model_history():
@@ -263,17 +300,7 @@ def model_history():
             record = records.get(entity, {})
             if not _trained_device(entity, record, archives, observed):
                 ready = False
-        if not ready:
-            return None
-        if not (
-            required <= set(records)
-            and not {"sensor.oep_test_washing_machine_energy", "sensor.oep_test_dryer_energy"}
-            & set(records)
-            and set(result.get("separated_entities", [])) == set(records)
-            and result.get("status") == "partial_history"
-            and result.get("detail")
-            == "Some appliance forecasts are unavailable. Check the energy sensors and usable history."
-        ):
+        if not ready or not _composition_ready(result, records, required):
             return None
         demand = app_request("demand")
         if not (
