@@ -3,9 +3,11 @@
 import json
 from copy import deepcopy
 from dataclasses import asdict, replace
+from datetime import timedelta
 
 import pytest
 
+from open_energy_planner.installation.model import PVUnit
 from open_energy_planner.savings.forecast import comparison
 from open_energy_planner.savings.scenarios import scenario, scenarios
 from tests.app.savings.support.scenarios import problem
@@ -133,6 +135,53 @@ def test_reference_charts_conserve_energy_with_losses_and_clipping(efficiency, p
             load + flow["grid_export"] + charged + losses
         )
         assert solar <= pv
+
+
+def test_reference_charges_from_both_converters_then_replays_stored_energy():
+    """One hybrid consumes local DC before using AC surplus and the next quarter uses that stock."""
+    single = problem(pv_kwh=0.75, load_kwh=0)
+    first = replace(
+        single.intervals[0],
+        pv_kwh=1.75,
+        pv_sources=(("roof", 0.75), ("annex", 1)),
+    )
+    second = replace(
+        first,
+        start=first.start + timedelta(minutes=15),
+        pv_kwh=0,
+        pv_sources=(("roof", 0), ("annex", 0)),
+        load_kwh=0.5,
+    )
+    physics = replace(
+        single,
+        intervals=(first, second),
+        inverters=(
+            *single.inverters,
+            replace(single.inverters[0], inverter_id="annex-inv", hybrid=False),
+        ),
+        pv_sources=(*single.pv_sources, PVUnit("annex", "annex-inv", False)),
+    )
+    plan = plan_document(physics)
+    reference = comparison(plan)
+    charged, supplied = reference["reference"]
+    assert charged["batteries"]["battery"] == {
+        "charge_kwh": 1,
+        "discharge_kwh": 0,
+        "end_kwh": 3,
+    }
+    assert charged["inverters"] == [
+        {"inverter_id": "inv", "import_kwh": 0.25, "export_kwh": 0},
+        {"inverter_id": "annex-inv", "import_kwh": 0, "export_kwh": 1},
+    ]
+    assert charged["solar"] == [
+        {"source_id": "roof", "used_kwh": 0.75},
+        {"source_id": "annex", "used_kwh": 1},
+    ]
+    assert charged["export_kwh"] == 0.75
+    assert supplied["import_kwh"] == 0
+    assert supplied["stored"] == {"battery": 2.5}
+    view = scenario(plan, reference)
+    assert [step["batteries"][0]["end_kwh"] for step in view["chart"]["expected_flows"]] == [3, 2.5]
 
 
 def test_legacy_replay_requires_the_retained_reference_outcomes():
