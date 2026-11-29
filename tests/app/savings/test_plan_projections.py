@@ -5,6 +5,7 @@ import json
 from contextlib import closing, contextmanager
 from copy import deepcopy
 from dataclasses import asdict
+from datetime import timedelta
 
 import pytest
 from aiohttp import ClientSession
@@ -102,6 +103,7 @@ def test_plan_and_simulation_reads_skip_evidence_and_preserve_originals(tmp_path
                 assert response.status == 200
                 complete = await response.json()
             assert timings == ["archive", "scenarios", "json"]
+            assert calls == ["evidence", "valuation", "scenarios"]
             for view, expected_calls in (
                 ("plan", []),
                 ("simulations", ["valuation", "scenarios"]),
@@ -171,9 +173,32 @@ def test_plan_and_simulation_reads_skip_evidence_and_preserve_originals(tmp_path
                 assert response.status == 200
                 assert (await response.json())["scenarios"] == complete["scenarios"]
             assert calls == ["valuation"]
+            calls.clear()
+            timings.clear()
             for query in ({"view": "unknown"}, {"view": "plan", "start": START.isoformat()}):
                 async with session.get(path, params=query) as response:
                     assert response.status == 400
+            assert calls == timings == []
+
+            def unavailable_period(*_arguments):
+                """Represent a read-side failure that carries an internal archive detail."""
+                raise ValueError("private-recorded-plan-evidence")
+
+            with monkeypatch.context() as patch:
+                patch.setattr(api, "window_summary", unavailable_period)
+                async with session.get(
+                    path,
+                    params={
+                        "start": START.isoformat(),
+                        "end": (START + timedelta(minutes=15)).isoformat(),
+                    },
+                ) as response:
+                    assert response.status == 503
+                    explanation = await response.text()
+                assert "Expected costs for this period are unavailable" in explanation
+                assert "private-recorded-plan-evidence" not in explanation
+            assert calls == ["scenarios"]
+            assert timings == ["archive", "scenarios"]
             async with session.get(url + "/v1/plans/projection-original") as response:
                 assert await response.json() == before
             async with session.get(
