@@ -14,6 +14,7 @@ from open_energy_planner.forecast_selection.calculation.accuracy import (
     MIN_ACCURACY_DAYS,
     MIN_RELATIVE_ACCURACY_GAIN,
     comparison_hours,
+    daily_energy_error,
     improves,
     mean_absolute_error,
 )
@@ -118,6 +119,30 @@ def _update_pending_capture(documents, pointer, prefix, family, timezone, foreca
     return None
 
 
+def _score_live_window(day, record, values, *, include_replay_metadata):
+    """Validate hourly observations and score a completed, matched live day.
+
+    Keep both archive digests and add replay metadata only for device selection.
+    """
+    for value in values:
+        quantity(value)
+    scores = {
+        name: mean_absolute_error(predicted, values)
+        for name, predicted in record["predictions"].items()
+    }
+    return {
+        "day": day.isoformat(),
+        **({"source": "live", "hours": len(values)} if include_replay_metadata else {}),
+        "mae_kwh": scores,
+        "actual_version": digest(values),
+        "forecast_version": digest(record),
+        "daily_energy_error_kwh": {
+            name: daily_energy_error(predicted, values)
+            for name, predicted in record["predictions"].items()
+        },
+    }
+
+
 def _live_windows(
     documents,
     prefix,
@@ -155,28 +180,61 @@ def _live_windows(
         values = [actual.get(hour) for hour in hours]
         if any(value is None for value in values):
             continue
-        for value in values:
-            quantity(value)
-        scores = {
-            name: mean_absolute_error(predicted, values)
-            for name, predicted in record["predictions"].items()
-        }
         windows.append(
-            {
-                "day": day.isoformat(),
-                **({"source": "live", "hours": len(hours)} if include_replay_metadata else {}),
-                "mae_kwh": scores,
-                "actual_version": digest(values),
-                "forecast_version": digest(record),
-                "daily_energy_error_kwh": {
-                    name: abs(fsum(predicted) - fsum(values))
-                    for name, predicted in record["predictions"].items()
-                },
-            }
+            _score_live_window(day, record, values, include_replay_metadata=include_replay_metadata)
         )
         if not include_replay_metadata and len(windows) == MIN_ACCURACY_DAYS:
             break
     return windows
+
+
+def _matching_replays(replays, live_days, forecasts, actual, today, timezone, excluded_dates):
+    """Yield historical days with current measurements and matching local-hour coverage."""
+    from .device_history import REPLAY_HISTORY_DAYS
+
+    for window in replays:
+        day_text = window["day"]
+        day = date.fromisoformat(day_text)
+        if (
+            not 0 < (today - day).days <= REPLAY_HISTORY_DAYS
+            or day_text in live_days
+            or day_text in excluded_dates
+            or "*" in excluded_dates
+            or set(window["mae_kwh"]) != set(forecasts)
+        ):
+            continue
+        hours, _ = comparison_hours(day, timezone)
+        measured = [actual.get(hour) for hour in hours]
+        # Drop a corrected day while its replacement score is computed off the live path.
+        if (
+            window["hours"] == len(hours)
+            and all(value is not None for value in measured)
+            and digest(measured) == window["actual_version"]
+        ):
+            yield window
+
+
+def _apply_device_replay(
+    result, windows, replays, forecasts, actual, today, timezone, excluded_dates
+):
+    """Rank device models from the live cohort and admissible historical days.
+
+    Record replay season counts while giving a completed live day precedence.
+    """
+    from .device_history import REPLAY_SEASONS, replay_season
+
+    live_days = {window["day"] for window in windows}
+    windows.extend(
+        _matching_replays(replays, live_days, forecasts, actual, today, timezone, excluded_dates)
+    )
+    windows.sort(key=lambda window: window["day"], reverse=True)
+    seasons = dict.fromkeys(REPLAY_SEASONS, 0)
+    for window in windows:
+        if window["source"] == "historical_replay":
+            seasons[replay_season(date.fromisoformat(window["day"]))] += 1
+    result.update(completed_windows=len(windows), windows=windows, historical_seasons=seasons)
+    if windows and len(forecasts) > 1:
+        result.update(selected=_best_device_model(forecasts, windows), status="accuracy_validated")
 
 
 def choose_daily(
@@ -237,41 +295,9 @@ def choose_daily(
             result=result,
         )
         if replays is not None:
-            from .device_history import REPLAY_HISTORY_DAYS, REPLAY_SEASONS, replay_season
-
-            live_days = {window["day"] for window in windows}
-            for window in replays:
-                day_text = window["day"]
-                day = date.fromisoformat(day_text)
-                if (
-                    not 0 < (today - day).days <= REPLAY_HISTORY_DAYS
-                    or day_text in live_days
-                    or day_text in excluded_dates
-                    or "*" in excluded_dates
-                    or set(window["mae_kwh"]) != set(forecasts)
-                ):
-                    continue
-                hours, _ = comparison_hours(day, timezone)
-                measured = [actual.get(hour) for hour in hours]
-                # Drop a corrected day while its replacement score is computed off the live path.
-                if (
-                    window["hours"] == len(hours)
-                    and all(value is not None for value in measured)
-                    and digest(measured) == window["actual_version"]
-                ):
-                    windows.append(window)
-            windows.sort(key=lambda window: window["day"], reverse=True)
-            seasons = dict.fromkeys(REPLAY_SEASONS, 0)
-            for window in windows:
-                if window["source"] == "historical_replay":
-                    seasons[replay_season(date.fromisoformat(window["day"]))] += 1
-            result.update(
-                completed_windows=len(windows), windows=windows, historical_seasons=seasons
+            _apply_device_replay(
+                result, windows, replays, forecasts, actual, today, timezone, excluded_dates
             )
-            if windows and len(forecasts) > 1:
-                result.update(
-                    selected=_best_device_model(forecasts, windows), status="accuracy_validated"
-                )
             return result
         result.update(completed_windows=len(windows), windows=windows)
         if len(windows) == MIN_ACCURACY_DAYS and len(forecasts) > 1:

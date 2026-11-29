@@ -20,6 +20,7 @@ from open_energy_planner.demand.training import daily_models
 from open_energy_planner.forecast_selection.calculation.accuracy import (
     HOUR,
     comparison_hours,
+    daily_energy_error,
     mean_absolute_error,
 )
 from open_energy_planner.runtime.diagnostics.logging import BackgroundLog
@@ -179,6 +180,30 @@ def replay_family(configuration, models):
     )
 
 
+def _replay_training(samples, temperatures, windows, models):
+    """Prepare measured energy and weather available by the latest replay origin."""
+    measured = {sample.start: sample.residual_kwh for sample in samples}
+    latest_origin = max(window[1] for window in windows)
+    observed = {row.start: row.celsius for row in temperatures if row.start + HOUR <= latest_origin}
+    needs_temperature = any(
+        getattr(model, "temperature_enabled", False) for model in models.values()
+    )
+    return _ReplayTraining(samples, measured, observed if needs_temperature else None)
+
+
+def _retained_replays(documents, path, windows):
+    """Prune the archive to requested days while preserving prior evidence for scoring."""
+    previous = _read_replays(documents, path)
+    checked = {
+        day.isoformat(): previous[day.isoformat()]
+        for day, _, _ in windows
+        if day.isoformat() in previous
+    }
+    if checked != previous:
+        _write_replays(documents, path, checked)
+    return previous, checked
+
+
 def replay_scores(
     documents,
     configuration,
@@ -201,23 +226,10 @@ def replay_scores(
         return ()
     if len(models) < 2 or "*" in excluded_dates:
         return ()
-    measured = {sample.start: sample.residual_kwh for sample in samples}
-    latest_origin = max(window[1] for window in windows)
-    observed = {row.start: row.celsius for row in temperatures if row.start + HOUR <= latest_origin}
-    needs_temperature = any(
-        getattr(model, "temperature_enabled", False) for model in models.values()
-    )
-    training = _ReplayTraining(samples, measured, observed if needs_temperature else None)
+    training = _replay_training(samples, temperatures, windows, models)
     family = replay_family(configuration, models)
     path = f"device-replay-{family}.json"
-    previous = _read_replays(documents, path)
-    checked = {
-        day.isoformat(): previous[day.isoformat()]
-        for day, _, _ in windows
-        if day.isoformat() in previous
-    }
-    if checked != previous:
-        _write_replays(documents, path, checked)
+    previous, checked = _retained_replays(documents, path, windows)
     logs = _REPLAY_LOGS.setdefault(documents, {})
     log = logs.setdefault(family, BackgroundLog(_LOGGER, "Device forecast history replay"))
     attempted_fit = failed = False
@@ -359,7 +371,7 @@ def _score_predictions(day, evidence, saved, models):
             role: mean_absolute_error(values, measured) for role, values in predictions.items()
         },
         "daily_energy_error_kwh": {
-            role: abs(fsum(values) - fsum(measured)) for role, values in predictions.items()
+            role: daily_energy_error(values, measured) for role, values in predictions.items()
         },
     }
 
