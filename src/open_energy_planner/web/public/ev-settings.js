@@ -80,6 +80,7 @@ function sectionSummary(row, section) {
     }
     return percentage(row.target_soc) + " target, " + (row.departure_time || "no departure time");
 }
+/** Disable controls until editing is ready. Keep hidden, Energy-owned and stage-limit controls locked. */
 function lockDraftControls(locked) {
     for (const section of document.querySelectorAll("#vehicles > section, #points > section")) {
         for (const control of section.querySelectorAll("input, select, button")) {
@@ -89,6 +90,7 @@ function lockDraftControls(locked) {
     }
 }
 
+/** Collapse and hide later sections until the basics are complete, and refresh their summaries. */
 function syncVehicleSections(row, missingBasics) {
     for (const group of find("vehicles").querySelectorAll("section:not([hidden]) > details.ev-group")) {
         const key = group.dataset.evSection;
@@ -220,6 +222,10 @@ function pickerOptions(groups) {
         return [id, `${label}: ${position}`];
     });
 }
+/**
+ * Keep an unavailable integration type visible. An explicit type change clears
+ * the account and device choices and discards an incompatible SoC selection.
+ */
 function pickVehicleIntegrationType(card, row, candidates, source) {
     const groups = new Map(candidates.map(entity => [vehicleIntegration(entity), entity.integration_display_name || entity.integration_name || "Other Home Assistant sources"]));
     const type = integrationTypeSelections.get(row.id) ?? (source ? vehicleIntegration(source) : "");
@@ -238,6 +244,10 @@ function pickVehicleIntegrationType(card, row, candidates, source) {
     return type;
 }
 
+/**
+ * Use the selected type's saved or sole account when possible. Keep an unavailable
+ * account and its SoC selection until the user chooses a replacement.
+ */
 function pickVehicleIntegrationInstance(card, row, typed, source, type) {
     const entries = new Map(typed.map(entity => [entity.integration_id || "other", entity.integration_name || "Other Home Assistant sources"]));
     const sameType = source && vehicleIntegration(source) === type;
@@ -260,6 +270,10 @@ function pickVehicleIntegrationInstance(card, row, typed, source, type) {
     return integration;
 }
 
+/**
+ * Retain the selected device and group unassigned sensors separately. Fill an
+ * empty SoC field only while editing and when the selected device has one candidate.
+ */
 function pickVehicleDevice(card, row, scoped, source, type, integration) {
     const devices = new Map(scoped.map(entity => [entity.device_id || NO_DEVICE, entity.device_id ? entity.device_name || "Home Assistant device" : "Sources without a Home Assistant device"]));
     const sameEntry = source && vehicleIntegration(source) === type && (source.integration_id || "other") === integration;
@@ -417,6 +431,7 @@ function render() {
     renderSummary(); saveState.update();
     syncEditor();
 }
+/** Show saved sources, charging settings and defaults. Preserve the open section for the same vehicle. */
 function renderSavedVehicle(overview, row) {
     const capacity = Number.isFinite(row.capacity_kwh)
         ? row.capacity_kwh.toLocaleString(undefined, {maximumFractionDigits: 3}) + " kWh" : "Unavailable";
@@ -444,6 +459,10 @@ function renderSavedVehicle(overview, row) {
     settingsSummary(preferences, [[null, [["Target SoC", percentage(row.target_soc)], ["Departure time", row.departure_time]]]]);
 }
 
+/**
+ * Clear the saved vehicle's open-section state. Show Energy sources and charger
+ * limits, including minimum power only for variable control.
+ */
 function renderSavedChargePoint(overview, row) {
     const sourceFacts = [
         ["Consumption meter", row.energy_entity, true],
@@ -464,6 +483,7 @@ function renderSavedChargePoint(overview, row) {
     settingsSummary(overview, [["Home Assistant sources", sourceFacts], ["Charging capability", limits]]);
 }
 
+/** Use confirmed vehicle preferences or charge-point status, with fallbacks for unsaved devices. */
 function renderRequestSummary(row, vehicle) {
     find("ev-request-title").textContent = vehicle ? "Charging request" : "Charging sessions";
     find("ev-request-description").textContent = vehicle ? "Target state of charge and departure remain available under Energy and through the HA integration." : "Connection, automatic vehicle recognition and charging evidence remain under Energy. Recognition is checked for each physical connection.";

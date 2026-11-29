@@ -741,7 +741,11 @@ class EVService:
         return "ready" if point["id"] in works else "soc_or_limits_unavailable"
 
     def _point_documents(self, names, live, works, schedules, confirmed):
-        """Project the point's current session with only its matching schedule and advice."""
+        """Project current charge-point sessions, schedules and execution advice.
+
+        Callers pass schedules and confirmed deviations only for an unexpired
+        plan with the current EV revision. Use empty mappings otherwise.
+        """
         points = []
         for point in self.state["points"]:
             actual = live.get(point["id"], {})
