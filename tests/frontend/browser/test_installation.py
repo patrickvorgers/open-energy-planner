@@ -259,6 +259,11 @@ def test_installation_summary_totals_reserves_power_and_goal_without_saving_draf
     expect(reserve.locator(".capacity-detail")).to_have_text(
         "3.21 kWh reserved" if battery_count == 1 else "5.21 kWh reserved"
     )
+    editor.get_by_label("Minimum state of charge (%)", exact=True).fill("0")
+    expect(reserve.locator("strong")).to_have_text("0.0%" if battery_count == 1 else "Per battery")
+    expect(reserve.locator(".capacity-detail")).to_have_text(
+        "0 kWh reserved" if battery_count == 1 else "2 kWh reserved"
+    )
     expect(page.locator("#installation-capacity-note")).to_contain_text(
         "Unsaved configuration values"
     )
