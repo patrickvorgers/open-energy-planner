@@ -44,22 +44,10 @@ def declare(context, problem):
             ambient = work.ambient_for(interval_index)
             unmet_draw = 0
             if hours:
-                end = step.start + timedelta(hours=step.duration_h)
-                active_start = max(step.start, work.state_at or step.start)
-                if active_start >= work.ready_at:
-                    quarter = int(active_start.timestamp()) // quarter_seconds
-                    if (
-                        end.timestamp()
-                        > (quarter + 1) * quarter_seconds + THERMAL_TIME_TOLERANCE_SECONDS
-                    ):
-                        raise ValueError("Thermal control intervals are not exactly refined")
-                    if quarter not in controls:
-                        controls[quarter] = native.addBinary()
-                    on = controls[quarter]
-                    power = work.heater_w * on
-                    ac = power * hours / WATTS_PER_KW
-                else:
-                    on, power, ac = 0, 0, 0
+                on, power, ac = _heater_command(
+                    native, work, step, hours, controls, quarter_seconds
+                )
+                demand = work.demand_kwh[interval_index]
                 exponent = work.loss_w_per_c / WATTS_PER_KW * hours / work.capacity_kwh_per_c
                 decay = exp(-exponent)
                 heating_factor = -expm1(-exponent) / exponent if exponent else 1.0
@@ -67,23 +55,20 @@ def declare(context, problem):
                     0,
                     ambient
                     + (passive_temperature - ambient) * decay
-                    - work.demand_kwh[interval_index] * heating_factor / work.capacity_kwh_per_c,
+                    - demand * heating_factor / work.capacity_kwh_per_c,
                 )
                 if (
-                    work.demand_kwh[interval_index] > 0
+                    demand > 0
                     and passive_temperature * work.capacity_kwh_per_c
                     <= THERMAL_PRIORITY_TOLERANCE_KWH
                 ):
-                    unmet_draw = native.addVariable(lb=0, ub=work.demand_kwh[interval_index])
-                    exhausted = native.addBinary()
-                    native.addConstr(unmet_draw <= work.demand_kwh[interval_index] * exhausted)
-                    native.addConstr(
-                        temperatures[interval_index] <= work.maximum_c * (1 - exhausted)
+                    unmet_draw = _declare_exhaustion(
+                        native, demand, temperatures[interval_index], work.maximum_c
                     )
                 expected_temperature = (
                     ambient
                     + (previous - ambient) * decay
-                    + (work.efficiency * ac - work.demand_kwh[interval_index] + unmet_draw)
+                    + (work.efficiency * ac - demand + unmet_draw)
                     * heating_factor
                     / work.capacity_kwh_per_c
                 )
@@ -111,6 +96,31 @@ def declare(context, problem):
             unmet_draw=tuple(unmet_rows),
             terminal_shortfall=terminal_deficit,
         )
+
+
+def _heater_command(native, work, step, hours, controls, quarter_seconds):
+    """Create at most one enabled heater binary per active UTC quarter."""
+    end = step.start + timedelta(hours=step.duration_h)
+    active_start = max(step.start, work.state_at or step.start)
+    if active_start < work.ready_at:
+        return 0, 0, 0
+    quarter = int(active_start.timestamp()) // quarter_seconds
+    if end.timestamp() > (quarter + 1) * quarter_seconds + THERMAL_TIME_TOLERANCE_SECONDS:
+        raise ValueError("Thermal control intervals are not exactly refined")
+    if quarter not in controls:
+        controls[quarter] = native.addBinary()
+    on = controls[quarter]
+    power = work.heater_w * on
+    return on, power, power * hours / WATTS_PER_KW
+
+
+def _declare_exhaustion(native, demand, temperature, maximum_c):
+    """Allow unmet draw only when the ending heat inventory is exhausted."""
+    unmet_draw = native.addVariable(lb=0, ub=demand)
+    exhausted = native.addBinary()
+    native.addConstr(unmet_draw <= demand * exhausted)
+    native.addConstr(temperature <= maximum_c * (1 - exhausted))
+    return unmet_draw
 
 
 def energy(context, problem, interval_index):

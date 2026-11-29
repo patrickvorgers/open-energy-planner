@@ -218,6 +218,20 @@ def test_validator_checks_command_boundaries_before_energy_arithmetic(boundary, 
         validate_thermal(inputs, replace(plan, flows=tuple(flows)), 1e-6)
 
 
+def test_terminal_heat_reuses_heater_power_across_a_split_quarter():
+    """One quarter of heating admits both billing segments and supplies the terminal stock."""
+    current = work(2, terminal_c=45)
+    split = START + timedelta(minutes=7)
+    inputs = replace(
+        problem(current),
+        intervals=(Interval(START, 7 / 60, 0.2, 0), Interval(split, 8 / 60, 0.4, 0)),
+    )
+    flows = [flow.thermal[0] for flow in solve(inputs).flows]
+    assert [flow.power_w for flow in flows] == [2000, 2000]
+    assert [flow.ac_kwh for flow in flows] == pytest.approx([7 / 30, 8 / 30])
+    assert [flow.end_c for flow in flows] == pytest.approx([40 + 7 / 3, 45])
+
+
 def test_before_observation_time_retains_state_without_backdated_heat_or_losses():
     """The first seven minutes predate the observation boundary. Only the final eight minutes cool."""
     current = work(
