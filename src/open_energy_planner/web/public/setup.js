@@ -807,6 +807,12 @@ async function refreshSourceNames(signal) {
         await load(false, false, signal);
         return state.catalogue.data;
     }
+    adoptSourceMetadata(state, panelsChanged);
+    return state.catalogue.data;
+}
+
+/** Install read-only metadata without replacing saved settings or the user's drafts. */
+function adoptSourceMetadata(state, panelsChanged) {
     config.catalogue = state.catalogue;
     config.devices = state.devices;
     config.panel_settings = state.panel_settings;
@@ -815,7 +821,6 @@ async function refreshSourceNames(signal) {
     refreshOptionNames(state.catalogue.data.entities);
     refreshSourceLabels(state.catalogue.data.entities);
     layout.refreshNames(config);
-    return state.catalogue.data;
 }
 
 function refreshEditorOwnership(panelSettings, panelsChanged) {
@@ -856,8 +861,8 @@ function missingEnergyFields(hints) {
     return missing;
 }
 
-/** Apply confirmed connection and household values to the editor. */
-function loadConnectionFields(catalogue, hints) {
+/** Apply the read-only grid sensor selections from the accepted Energy catalogue. */
+function loadGridSensorFields(hints) {
     for (const [id, kind, selected] of [
         [
             "grid",
@@ -878,6 +883,11 @@ function loadConnectionFields(catalogue, hints) {
     $("grid-invert").checked =
         false;
     $("grid-invert").disabled = true;
+}
+
+/** Apply confirmed connection and household values to the editor. */
+function loadConnectionFields(catalogue, hints) {
+    loadGridSensorFields(hints);
     $("import").value = config.installation
         ? config.installation.import_limit_w / 1000
         : "";
@@ -894,6 +904,14 @@ function loadConnectionFields(catalogue, hints) {
     useHomeAssistantTimezone(catalogue.data.timezone);
 }
 
+/** Match legacy batteries by their existing sensors only when no Energy meter was saved. */
+function matchesSavedBattery(battery, hint) {
+    const {energy_entity, soc_entity, power_entity} = hint;
+    if (battery.energy_entity === energy_entity) return true;
+    if (battery.energy_entity) return false;
+    return Boolean((soc_entity && battery.soc_entity === soc_entity) || (power_entity && battery.power_entity === power_entity));
+}
+
 /** Match current Energy devices to saved editors without letting a saved battery match twice. */
 function loadDetectedDevices(hints) {
     const savedSolar = config.solar?.sources || [];
@@ -904,9 +922,7 @@ function loadDetectedDevices(hints) {
         addSolar(source);
     const savedBatteries = config.installation?.batteries || [], usedBatteries = new Set();
     const detectedBatteries = hints.batteries.map((hint) => {
-        const { energy_entity, soc_entity, power_entity } = hint;
-        const saved = savedBatteries.find((battery) => !usedBatteries.has(battery) &&
-            (battery.energy_entity === energy_entity || (!battery.energy_entity && ((soc_entity && battery.soc_entity === soc_entity) || (power_entity && battery.power_entity === power_entity)))));
+        const saved = savedBatteries.find(battery => !usedBatteries.has(battery) && matchesSavedBattery(battery, hint));
         if (saved) usedBatteries.add(saved);
         return { ...saved, ...hint, power_inverted: false };
     });
@@ -934,32 +950,46 @@ async function load(refresh = false, discard = false, signal) {
     else refreshStrategy(false, signal);
     refreshPriceSources();
     const catalogue = config.catalogue;
-    if (
-        catalogue.refresh_pending ||
-        catalogue.stale ||
-        !catalogue.data ||
-        catalogue.data.suggestions.energy_status !== "ready"
-    ) {
+    const waiting = waitingForCatalogue(catalogue);
+    if (waiting) {
         $("connect").hidden = true;
-        $("wizard").hidden = true;
-        status(
-            !catalogue.data || catalogue.stale
-                ? "Waiting for Home Assistant. Install the integration through HACS, then approve its matching connection request here. Check local discovery networking if no request appears."
-                : catalogue.refresh_pending
-                  ? "Refreshing Home Assistant configuration. Waiting for the integration to upload current sensors and Energy settings."
-                  : catalogue.data.suggestions.energy_status === "missing"
-                    ? "Configure the Home Assistant Energy dashboard first: Settings > Dashboards > Energy. Add grid import and any solar, grid export and battery charge/discharge meters."
-                    : "The Home Assistant Energy dashboard is incomplete or unsupported. Check all energy meters and units, include grid export when solar or storage is present, and use a complete electricity balance (up to 16 meter channels).",
-        );
-        layout.loaded(config, false, discard);
-        showStep(layout.area >= 4 ? layout.area : -1);
+        showUnavailableInstallation(waiting, discard);
         clearTimeout(discoveryTimer);
         discoveryTimer = setTimeout(
-            () => load().catch((error) => status(error.message)),
+            () => load().catch(error => status(error.message)),
             5000,
         );
         return;
     }
+    loadConfirmedInstallation(catalogue, discard);
+}
+
+/** Explain why the Energy source catalogue cannot yet be used. */
+function waitingForCatalogue(catalogue) {
+    if (!catalogue.data || catalogue.stale) {
+        return "Waiting for Home Assistant. Install the integration through HACS, then approve its matching connection request here. Check local discovery networking if no request appears.";
+    }
+    if (catalogue.refresh_pending) {
+        return "Refreshing Home Assistant configuration. Waiting for the integration to upload current sensors and Energy settings.";
+    }
+    const energyStatus = catalogue.data.suggestions.energy_status;
+    if (energyStatus === "ready") return null;
+    if (energyStatus === "missing") {
+        return "Configure the Home Assistant Energy dashboard first: Settings > Dashboards > Energy. Add grid import and any solar, grid export and battery charge/discharge meters.";
+    }
+    return "The Home Assistant Energy dashboard is incomplete or unsupported. Check all energy meters and units, include grid export when solar or storage is present, and use a complete electricity balance (up to 16 meter channels).";
+}
+
+/** Hide an unusable editor while keeping the setup and strategy areas available. */
+function showUnavailableInstallation(message, discard) {
+    $("wizard").hidden = true;
+    status(message);
+    layout.loaded(config, false, discard);
+    showStep(layout.area >= 4 ? layout.area : -1);
+}
+
+/** Rebuild physical editors and their saved baseline from one confirmed configuration. */
+function loadConfirmedInstallation(catalogue, discard) {
     clearTimeout(discoveryTimer);
     solarRows.splice(0);
     batteryRows.splice(0);
@@ -968,10 +998,10 @@ async function load(refresh = false, discard = false, signal) {
     const hints = catalogue.data.suggestions;
     const missing = missingEnergyFields(hints);
     if (missing.length) {
-        $("wizard").hidden = true;
-        status(`Complete Settings > Dashboards > Energy in Home Assistant: ${missing.join(": ")}: These settings are read-only here. Refresh after correcting them.`);
-        layout.loaded(config, false, discard);
-        showStep(layout.area >= 4 ? layout.area : -1);
+        showUnavailableInstallation(
+            `Complete Settings > Dashboards > Energy in Home Assistant: ${missing.join(": ")}: These settings are read-only here. Refresh after correcting them.`,
+            discard,
+        );
         return;
     }
     loadConnectionFields(catalogue, hints);
