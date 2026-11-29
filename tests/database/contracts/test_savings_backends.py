@@ -135,6 +135,8 @@ def test_recovery_receipt_commits_frames_and_both_cursors_atomically(settlement,
         ("overlap", "gaps or overlaps"),
         ("before", "outside requested coverage"),
         ("after", "outside requested coverage"),
+        ("unknown_channel", "channels do not match"),
+        ("negative_energy", "Invalid settlement energy"),
     ],
 )
 def test_sparse_capture_rejects_invalid_scan_or_frame_boundaries_atomically(
@@ -159,8 +161,12 @@ def test_sparse_capture_rejects_invalid_scan_or_frame_boundaries_atomically(
         captured *= 2
     elif damage == "before":
         captured = [frame(start=start - timedelta(minutes=15)).record()]
-    else:
+    elif damage == "after":
         captured = [frame(start=end).record()]
+    elif damage == "unknown_channel":
+        captured[0]["channels"]["sensor.unrequested"] = 0
+    else:
+        captured[0]["channels"]["sensor.import"] = -0.01
     pending = {
         "version": "invalid",
         "start": start.isoformat(),
