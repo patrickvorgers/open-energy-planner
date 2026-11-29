@@ -11,6 +11,37 @@ from open_energy_planner.home_assistant.catalogue import HACatalogue
 from tests.ha_contract.support.metadata import setup_metadata
 
 
+def test_prepared_pages_keep_their_order_and_digest_across_two_digit_indexes(monkeypatch):
+    """Count encoded bytes and retain the same detached snapshot after crossing a page index boundary."""
+    from custom_components.open_energy_planner import catalogue_transfer as producer
+
+    budget = 512
+    monkeypatch.setattr(producer, "CATALOGUE_PAGE_BYTES", budget)
+    entities = [{"entity_id": f"sensor.source_{index}", "name": "É" * 35} for index in range(12)]
+    body = {"entities": entities, "areas": []}
+    original = deepcopy(body)
+
+    prepared = producer.prepare_catalogue(body)
+    revision = hashlib.sha256(
+        json.dumps(original, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+    assert body == original
+    assert prepared.snapshot == original
+    assert prepared.snapshot is not body
+    assert prepared.revision == revision
+    assert len(prepared.pages) == 14
+    assert prepared.pages[0]["header"] == {"entities": [], "areas": []}
+    assert [item for page in prepared.pages[1:-1] for item in page["items"]] == original["entities"]
+    assert [page["transfer"]["index"] for page in prepared.pages] == list(range(14))
+    assert [page["transfer"]["complete"] for page in prepared.pages] == [False] * 13 + [True]
+    assert all(page["transfer"]["revision"] == revision for page in prepared.pages)
+    assert all(len(json.dumps(page).encode()) <= budget for page in prepared.pages)
+
+    entities[0]["name"] = "Changed source"
+    assert prepared.snapshot == original
+
+
 def test_http_discovery_publishes_only_complete_valid_membership(tmp_path):
     """Real HTTP fragments cannot change visible sources or Energy consumers until final validation."""
     import asyncio

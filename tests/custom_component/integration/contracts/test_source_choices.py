@@ -12,6 +12,27 @@ from custom_components.open_energy_planner.client import AuthenticationError
 from tests.custom_component.support.chain import TOKEN, configure_energy, running_chain
 
 
+@pytest.mark.parametrize(
+    "second,reason",
+    [
+        ({"scope": "thermal", "id": "short"}, "Invalid source choice requests"),
+        ({"scope": "ev", "id": "b" * 32}, "Duplicate source choice requests"),
+        ({"scope": "thermal", "id": "a" * 32}, "Duplicate source choice requests"),
+    ],
+)
+def test_malformed_chooser_batch_retains_request_attempts(second, reason):
+    """Admit the whole request batch before changing state or beginning discovery."""
+    from types import SimpleNamespace
+
+    from custom_components.open_energy_planner.source_choices import refresh_choices
+
+    coordinator = SimpleNamespace(choice_requests={"previous-request"})
+    with pytest.raises(ValueError, match=reason):
+        asyncio.run(refresh_choices(coordinator, [{"scope": "ev", "id": "a" * 32}, second]))
+
+    assert coordinator.choice_requests == {"previous-request"}
+
+
 @pytest.mark.parametrize("scope", ["ev", "thermal"])
 def test_source_choices_survive_an_observation_upload_timeout(monkeypatch, scope):
     """Vehicle and plug choices complete even when unrelated measurement upload fails."""

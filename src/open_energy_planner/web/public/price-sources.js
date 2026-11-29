@@ -177,61 +177,80 @@ function renderForecastComparisons(prices) {
         text("p", reasons[row.usage_reason] || "Waiting for prices", item);
         if (row.reason && row.reason !== row.usage_reason) text("p", `Automatic assessment: ${reasons[row.reason] || row.reason}`, item);
         if (row.challenger) text("p", `Challenger: ${name(row.challenger)}: ${row.streak}/${prices.selection_policy?.consecutive_days ?? "?"} daily assessments`, item);
-        const comparisons = row.comparisons || [{primary_source: row.primary_source, alternative_source: row.alternative_source, ...row}];
-        const detail = document.createElement("details"); text("summary", "Forecast quality: Matched original predictions", detail);
-        detail.open = expanded[container.children.length] || false;
-        for (const pair of comparisons) {
-            const group = document.createElement("dl"); group.className = "settings-summary";
-            for (const [title, value] of [
-                [name(pair.primary_source) || "Primary", pair.primary_mae == null ? "Not yet measured" : `${money(pair.primary_mae * CENTS_PER_EURO)} ct/kWh MAE`],
-                [name(pair.alternative_source) || "Alternative", pair.alternative_mae == null ? "Not yet measured" : `${money(pair.alternative_mae * CENTS_PER_EURO)} ct/kWh MAE`],
-                ["Matched hours", pair.matched_hours ?? 0], ["Settled days", pair.settled_days ?? 0],
-                ["Assessed", pair.assessed_on ? `${pair.assessed_on} UTC` : "Not yet assessed"],
-            ]) { const entry = document.createElement("div"); text("dt", title, entry); text("dd", String(value), entry); group.append(entry); }
-            detail.append(group);
-        }
-        item.append(detail);
+        item.append(renderMatchedPredictions(row, expanded[container.children.length] || false));
         if (row.selection_issue) text("p", "Forecast comparison storage unavailable: The preference may be defaulted after restart", item);
         container.append(item);
     }
 }
 
+function renderMatchedPredictions(row, open) {
+    const comparisons = row.comparisons || [{
+        primary_source: row.primary_source, alternative_source: row.alternative_source, ...row,
+    }];
+    const detail = document.createElement("details");
+    text("summary", "Forecast quality: Matched original predictions", detail);
+    detail.open = open;
+    for (const pair of comparisons) {
+        const group = text("dl", "", detail);
+        group.className = "settings-summary";
+        for (const [title, value] of [
+            [name(pair.primary_source) || "Primary", formatComparisonError(pair.primary_mae)],
+            [name(pair.alternative_source) || "Alternative", formatComparisonError(pair.alternative_mae)],
+            ["Matched hours", pair.matched_hours ?? 0],
+            ["Settled days", pair.settled_days ?? 0],
+            ["Assessed", pair.assessed_on ? `${pair.assessed_on} UTC` : "Not yet assessed"],
+        ]) {
+            const entry = text("div", "", group);
+            text("dt", title, entry);
+            text("dd", String(value), entry);
+        }
+    }
+    return detail;
+}
+
+function formatComparisonError(mae) {
+    return mae == null ? "Not yet measured" : `${money(mae * CENTS_PER_EURO)} ct/kWh MAE`;
+}
+
 function renderForecastProvenance(prices) {
     const provenance = document.getElementById("price-source-provenance");
-    if (provenance) {
-        const expandedSources = new Set([...provenance.querySelectorAll("details[open]")].map(detail => detail.dataset.source));
-        provenance.replaceChildren();
-        text("p", "Available forecasts can fill unpublished hours. Actual use is shown in the horizon blocks below.", provenance);
-        const sources = text("ul", "", provenance);
-        sources.className = "price-source-status";
-        const sourceStatuses = new Map((prices.source_status || []).map(source => [source.source_id, source]));
-        const sourceIds = new Set([...(prices.source_preferences?.available_sources || []), ...sourceStatuses.keys()]);
-        if (!sourceIds.size) text("p", "No forecast source status available.", provenance);
-        for (const sourceId of sourceIds) {
-            const source = sourceStatuses.get(sourceId) || {source_id: sourceId, available: false};
-            const item = text("li", "", sources);
-            const identity = text("div", "", item);
-            text("strong", name(source.source_id), identity);
-            text("small", source.available ? "Available" : "Unavailable", identity);
-            const dates = text("dl", "", item);
-            for (const [label, value] of [
-                ["Forecast issued", source.issued_at ? when(source.issued_at) : "Not known"],
-                ["Last forecast interval ends", source.covered_until ? when(source.covered_until) : "Not known"],
-            ]) {
-                const field = text("div", "", dates);
-                text("dt", label, field);
-                text("dd", value, field);
-            }
-            const details = text("details", "", item);
-            details.dataset.source = source.source_id;
-            details.open = expandedSources.has(source.source_id);
-            text("summary", "Details", details).setAttribute("aria-label", `Details: ${name(source.source_id)}`);
-            text("p", `Received: ${source.received_at ? when(source.received_at) : "Not known"}`, details);
-            text("p", "Received shows when the forecast was imported. The last interval does not guarantee uninterrupted coverage.", details);
-            if (!source.issued_at) text("p", "No forecast issue time is available from this source.", details);
-        }
-        for (const [source, issue] of Object.entries(prices.issues || {})) text("p", `${name(source)}: ${issue}`, provenance);
+    if (!provenance) return;
+    const expandedSources = new Set([...provenance.querySelectorAll("details[open]")].map(detail => detail.dataset.source));
+    provenance.replaceChildren();
+    text("p", "Available forecasts can fill unpublished hours. Actual use is shown in the horizon blocks below.", provenance);
+    const sources = text("ul", "", provenance);
+    sources.className = "price-source-status";
+    const sourceStatuses = new Map((prices.source_status || []).map(source => [source.source_id, source]));
+    const sourceIds = new Set([...(prices.source_preferences?.available_sources || []), ...sourceStatuses.keys()]);
+    if (!sourceIds.size) text("p", "No forecast source status available.", provenance);
+    for (const sourceId of sourceIds) {
+        const source = sourceStatuses.get(sourceId) || {source_id: sourceId, available: false};
+        renderForecastSource(source, sources, expandedSources.has(source.source_id));
     }
+    for (const [source, issue] of Object.entries(prices.issues || {})) text("p", `${name(source)}: ${issue}`, provenance);
+}
+
+function renderForecastSource(source, sources, open) {
+    const item = text("li", "", sources);
+    const identity = text("div", "", item);
+    text("strong", name(source.source_id), identity);
+    text("small", source.available ? "Available" : "Unavailable", identity);
+    const dates = text("dl", "", item);
+    for (const [label, value] of [
+        ["Forecast issued", source.issued_at ? when(source.issued_at) : "Not known"],
+        ["Last forecast interval ends", source.covered_until ? when(source.covered_until) : "Not known"],
+    ]) {
+        const field = text("div", "", dates);
+        text("dt", label, field);
+        text("dd", value, field);
+    }
+    const details = text("details", "", item);
+    details.dataset.source = source.source_id;
+    details.open = open;
+    text("summary", "Details", details).setAttribute("aria-label", `Details: ${name(source.source_id)}`);
+    text("p", `Received: ${source.received_at ? when(source.received_at) : "Not known"}`, details);
+    text("p", "Received shows when the forecast was imported. The last interval does not guarantee uninterrupted coverage.", details);
+    if (!source.issued_at) text("p", "No forecast issue time is available from this source.", details);
 }
 
 function renderQuality(prices) {

@@ -1,7 +1,9 @@
 """Index conservative immutable-document references beside their owning database writes."""
 
+import json
 import re
 from datetime import UTC, datetime
+from itertools import batched
 
 from sqlalchemy import select
 
@@ -10,6 +12,7 @@ from .schema import DOCUMENT_LINKS, DOCUMENT_METADATA
 REFERENCE_PATTERN = re.compile(r"(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])")
 DOCUMENT_OWNER = "document"
 VALUE_OWNER = "value"
+VALUE_REFERENCE_BATCH_ROWS = 128
 EXPIRING_KINDS = (
     "forecast",
     "consumer-forecast",
@@ -81,6 +84,19 @@ def inline_native_weights(value):
     return False
 
 
+def _link_rows(owner_kind, owner_namespace, owner_name, value):
+    """Build distinct outgoing rows in deterministic reference order."""
+    return (
+        {
+            "owner_kind": owner_kind,
+            "owner_namespace": owner_namespace,
+            "owner_name": owner_name,
+            "target_hash": reference,
+        }
+        for reference in sorted(reference_hashes(value))
+    )
+
+
 def _replace_links(connection, owner_kind, owner_namespace, owner_name, value):
     """Replace one validated owner's outgoing references in its already-open transaction."""
     connection.execute(
@@ -90,20 +106,9 @@ def _replace_links(connection, owner_kind, owner_namespace, owner_name, value):
             DOCUMENT_LINKS.c.owner_name == owner_name,
         )
     )
-    references = reference_hashes(value)
-    if references:
-        connection.execute(
-            DOCUMENT_LINKS.insert(),
-            [
-                {
-                    "owner_kind": owner_kind,
-                    "owner_namespace": owner_namespace,
-                    "owner_name": owner_name,
-                    "target_hash": reference,
-                }
-                for reference in sorted(references)
-            ],
-        )
+    rows = list(_link_rows(owner_kind, owner_namespace, owner_name, value))
+    if rows:
+        connection.execute(DOCUMENT_LINKS.insert(), rows)
 
 
 def index_document(connection, namespace, name, value, now=None):
@@ -133,6 +138,30 @@ def index_document(connection, namespace, name, value, now=None):
 def index_value(connection, digest, value):
     """Protect document references held by one shared original-plan JSON leaf."""
     _replace_links(connection, VALUE_OWNER, "", digest, value)
+
+
+def index_plan_values(connection, values):
+    """Replace links for distinct (digest, canonical JSON) leaves inside plan publication.
+
+    Clear old auxiliary rows even for owners without outgoing references. Bound
+    owner deletions and replacement inserts independently. Published leaves and
+    links commit or roll back together in the caller's writer transaction.
+    """
+    for owners in batched(values, VALUE_REFERENCE_BATCH_ROWS):
+        connection.execute(
+            DOCUMENT_LINKS.delete().where(
+                DOCUMENT_LINKS.c.owner_kind == VALUE_OWNER,
+                DOCUMENT_LINKS.c.owner_namespace == "",
+                DOCUMENT_LINKS.c.owner_name.in_([digest for digest, _payload in owners]),
+            )
+        )
+        links = (
+            row
+            for digest, payload in owners
+            for row in _link_rows(VALUE_OWNER, "", digest, json.loads(payload))
+        )
+        for rows in batched(links, VALUE_REFERENCE_BATCH_ROWS):
+            connection.execute(DOCUMENT_LINKS.insert(), list(rows))
 
 
 def forget_document(connection, namespace, name):
