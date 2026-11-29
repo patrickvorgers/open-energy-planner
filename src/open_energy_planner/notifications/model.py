@@ -8,6 +8,23 @@ from enum import StrEnum
 MAX_NOTIFICATION_LIFETIME_MINUTES = 2**53 - 1
 
 
+def _non_blank_text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _validate_recovery_action(label, path):
+    if (label is None) != (path is None):
+        raise ValueError("A recovery action needs both label and destination")
+    if path is not None and (
+        not _non_blank_text(label)
+        or not isinstance(path, str)
+        or not path.startswith("/")
+        or path.startswith("//")
+        or "\\" in path
+    ):
+        raise ValueError("A recovery action must stay in the current installation")
+
+
 class Severity(StrEnum):
     """Describe importance independently of which operations a problem blocks."""
 
@@ -35,22 +52,10 @@ class NoticeText:
 
     def __post_init__(self):
         """Reject invalid provider output before it can replace last-known evidence."""
-        if any(
-            not isinstance(value, str) or not value.strip() for value in (self.title, self.message)
-        ):
+        if not all(map(_non_blank_text, (self.title, self.message))):
             raise ValueError("A notification needs a title and explanation")
         object.__setattr__(self, "level", Severity(self.level))
-        if (self.action_label is None) != (self.action_path is None):
-            raise ValueError("A recovery action needs both label and destination")
-        if self.action_path is not None and (
-            not isinstance(self.action_label, str)
-            or not self.action_label.strip()
-            or not isinstance(self.action_path, str)
-            or not self.action_path.startswith("/")
-            or self.action_path.startswith("//")
-            or "\\" in self.action_path
-        ):
-            raise ValueError("A recovery action must stay in the current installation")
+        _validate_recovery_action(self.action_label, self.action_path)
 
 
 @dataclass(frozen=True)
@@ -76,15 +81,16 @@ class Notification:
 
     def __post_init__(self):
         """Validate the module-to-collector boundary without interpreting domain codes."""
-        if any(not isinstance(value, str) or not value.strip() for value in (self.key, self.code)):
+        if not all(map(_non_blank_text, (self.key, self.code))):
             raise ValueError("A notification needs a stable key and cause code")
         if not isinstance(self.text, NoticeText):
             raise TypeError("A notification needs validated presentation text")
         object.__setattr__(self, "state", Lifecycle(self.state))
-        if not isinstance(self.blocks, tuple) or any(
-            not isinstance(operation, str) or not operation.strip() for operation in self.blocks
-        ):
+        if not isinstance(self.blocks, tuple) or not all(map(_non_blank_text, self.blocks)):
             raise ValueError("Blocked operations must be explicit identifiers")
+        self._validate_optional_evidence()
+
+    def _validate_optional_evidence(self):
         if self.since is not None and (
             not isinstance(self.since, datetime) or self.since.utcoffset() is None
         ):
