@@ -328,6 +328,15 @@ def add_comment(subject, body, key, client):
     return result
 
 
+def _quota_retry_time(wait, created):
+    """Convert the observed retry interval to the same bounded absolute time."""
+    amount = int(wait[1])
+    seconds = amount * {"second": 1, "minute": 60, "hour": 3600}[wait[2].rstrip("s")]
+    if not 0 < seconds <= REQUEST_TIMEOUT.total_seconds():
+        raise VerificationError("Invalid provider retry interval")
+    return created + timedelta(seconds=seconds)
+
+
 def quota_reply(body, created):
     """Recognize observed CodeRabbit availability sentences, never inferring quota from errors."""
     available = (
@@ -341,11 +350,7 @@ def quota_reply(body, created):
     if limited and not available:
         if not wait:
             return "limited", None
-        amount = int(wait[1])
-        seconds = amount * {"second": 1, "minute": 60, "hour": 3600}[wait[2].rstrip("s")]
-        if not 0 < seconds <= REQUEST_TIMEOUT.total_seconds():
-            raise VerificationError("Invalid provider retry interval")
-        return "limited", created + timedelta(seconds=seconds)
+        return "limited", _quota_retry_time(wait, created)
     if (
         available
         or limited
@@ -415,32 +420,37 @@ def provider_command_comment(row):
     return not is_bot(row, GITHUB_ACTIONS_BOT_LOGIN) and re.search(PROVIDER_COMMAND, row["body"])
 
 
-def require_recovery_feedback(state, comments, published):
-    """Allow a new authenticated same-head progress summary after an already published command."""
-    if feedback_digest(comments) == state["feedback_digest"]:
-        return
+def _codex_progress_after_receipt(state, comments, published):
+    """Identify an authenticated same-head progress publication with no reported findings."""
     codex = codex_review_state(comments, state["head"])
     if (
-        codex
-        and codex.get("status") in ("in_progress", "running")
-        and all(
-            value is None or value is False
+        not codex
+        or codex.get("status") not in ("in_progress", "running")
+        or any(
+            value is not None and value is not False
             for value in (codex.get("has_any_findings"), codex.get("has_unresolved_findings"))
         )
     ):
-        progress = [
-            row
-            for row in comments
-            if row["id"] > published["id"]
-            and provider_comment(row, "chatgpt-codex-connector[bot]", CODEX_BOT_ID, CODEX_APP_ID)
-            and row["body"].startswith("<!-- codex-pull-request-review-summary -->\n")
-            and instant(row["created_at"]) >= instant(published["created_at"])
-        ]
-        if (
-            len(progress) == 1
-            and feedback_digest([row for row in comments if row["id"] != progress[0]["id"]])
-            == state["feedback_digest"]
-        ):
+        return None
+    progress = [
+        row
+        for row in comments
+        if row["id"] > published["id"]
+        and provider_comment(row, "chatgpt-codex-connector[bot]", CODEX_BOT_ID, CODEX_APP_ID)
+        and row["body"].startswith("<!-- codex-pull-request-review-summary -->\n")
+        and instant(row["created_at"]) >= instant(published["created_at"])
+    ]
+    return progress[0] if len(progress) == 1 else None
+
+
+def require_recovery_feedback(state, comments, published):
+    """Accept unchanged evidence or one authenticated progress update after publication."""
+    if feedback_digest(comments) == state["feedback_digest"]:
+        return
+    progress = _codex_progress_after_receipt(state, comments, published)
+    if progress is not None:
+        previous_comments = [row for row in comments if row["id"] != progress["id"]]
+        if feedback_digest(previous_comments) == state["feedback_digest"]:
             return
     raise VerificationError("Provider feedback changed during Codex recovery")
 
@@ -922,20 +932,19 @@ def start_request(repository, number, command, client, now, publisher=None):
     return state
 
 
+def _is_receipt_publisher(row, state):
+    """Match the original command account or the explicitly supported legacy owner."""
+    if "publisher_id" in state:
+        return github_user(row.get("user")) and row["user"].get("id") == state["publisher_id"]
+    return is_bot(row, GITHUB_ACTIONS_BOT_LOGIN) and row["user"].get("id") == GITHUB_ACTIONS_BOT_ID
+
+
 def _recover_command_receipt(state, comments):
     """Accept one authenticated publication receipt and revalidate special fallback evidence."""
     matches = [
         row
         for row in comments
-        if (
-            (github_user(row.get("user")) and row["user"].get("id") == state["publisher_id"])
-            if "publisher_id" in state
-            else (
-                is_bot(row, GITHUB_ACTIONS_BOT_LOGIN)
-                and row["user"].get("id") == GITHUB_ACTIONS_BOT_ID
-            )
-        )
-        and command_marker(state) in row["body"].splitlines()
+        if _is_receipt_publisher(row, state) and command_marker(state) in row["body"].splitlines()
     ]
     if len(matches) != 1:
         return None
