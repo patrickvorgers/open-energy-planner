@@ -132,16 +132,10 @@ function evidenceCards(parent, cards) {
         target.append(article);
     }
 }
-/** Describe partial coverage and one planned result per device for the displayed quarter. */
-function balanceNotes(bar, id, axisTime) {
-    const notes = bar.coveredStart !== bar.start || bar.coveredEnd !== bar.end
+/** Explain when a quarter shows the mean of only the covered portion. */
+function balanceNotes(bar, axisTime) {
+    return bar.coveredStart !== bar.start || bar.coveredEnd !== bar.end
         ? [`Partial quarter: Mean power covers ${axisTime(bar.coveredStart)} to ${axisTime(bar.coveredEnd)} only.`] : [];
-    if (id !== "plan-chart") return notes;
-    for (const {kind, name, energy, text, stored} of planningQuarters.get(bar.start)?.commands || []) {
-        if (kind === "appliance") notes.push(`${name}: ${number(energy)} kWh scheduled in this quarter`);
-        else notes.push(`${name}: ${text}${Number.isFinite(stored) ? `: Planned stored energy at end: ${number(stored)} kWh` : ""}`);
-    }
-    return notes;
 }
 /** Display one visible dataset with its original swatch and unit. */
 function tooltipItemRow(item) {
@@ -225,8 +219,10 @@ function renderTooltip({chart: instance, tooltip}, node, balance = false, balanc
     node.classList.toggle("chart-tooltip-balance", groupedBalance);
     const sections = tooltipSections(items, totalItems, groupedBalance, tooltip.balanceItems);
     node.append(sections);
-    const notes = [...(interval ? balanceNotes(interval, instance.canvas.id, when) : tooltip.afterBody)];
-    if (totalItems.length) notes.push("Totals include all flows, including hidden series. Supply is positive. Use is negative.");
+    const notes = [...(interval ? balanceNotes(interval, when) : tooltip.afterBody)];
+    if (totalItems.length && !(interval && instance.canvas.id === "plan-chart")) {
+        notes.push("Totals include all flows, including hidden series. Supply is positive. Use is negative.");
+    }
     if (notes.length) {
         const explanation = document.createElement("p"); explanation.className = "chart-tooltip-explanation";
         explanation.textContent = notes.join("\n"); node.append(explanation);
@@ -649,7 +645,7 @@ function chartTooltipNotes(items, {id, balance, axisTime, priceHoverTime}) {
     if (balance && items.length) {
         const bar = items.find(item => item.raw.start != null)?.raw;
         if (!bar) return [];
-        return balanceNotes(bar, id, axisTime);
+        return balanceNotes(bar, axisTime);
     }
     if (!items.length || ["forecast-chart", "reference-chart", "self-consumption-chart"].includes(id)) return "";
     const step = inspectSteps.find((step) => step.start <= items[0].parsed.x && items[0].parsed.x < step.end);
@@ -1505,25 +1501,23 @@ function intervalGridTotals(flow) {
     return {imported, exported};
 }
 
-/** Add solar commands and corresponding inspector cards in their declared order. */
-function appendIntervalSolarEvidence(plan, step, command, inverterGroups, {commands, deviceValues}) {
+/** Add solar control inspector cards in their declared order. */
+function appendIntervalSolarEvidence(plan, step, command, inverterGroups, deviceValues) {
     for (const [index, [source]] of (step.pv_sources || []).entries()) {
         const enabled = command?.devices?.[source]?.enabled;
         const name = plan.comparison_names?.[source] || `Solar ${index + 1}`;
         const production = enabled === false ? "Curtailment requested" : enabled === true ? "Production allowed" : "Fixed production";
-        commands.push({kind: "solar", id: source, name, text: production});
         const inverter = plan.input_snapshot?.problem?.pv_sources?.find((unit) => unit.source_id === source)?.inverter_id;
         deviceValues.push(intervalCard(name, [["Solar production", production]], inverterGroups.get(inverter)));
     }
 }
 
 /** Add battery commands, stored energy, and attributed routes for one inspected interval. */
-function appendIntervalBatteryEvidence({plan, flow, command, intervalIndex, batteryLabels, identities, inverterGroups}, {commands, deviceValues, batteryFlowValues}) {
+function appendIntervalBatteryEvidence({plan, flow, command, intervalIndex, batteryLabels, identities, inverterGroups}, {deviceValues, batteryFlowValues}) {
     for (const [index, battery] of (flow.batteries || []).entries()) {
         const name = batteryLabels.get(battery.device_id) || `Battery ${index + 1}`;
         const target = command?.devices?.[battery.device_id];
         const text = target?.mode === "follow_grid_target" ? "Zero on the meter (local regulation)" : target?.power_w != null ? `${Math.round(target.power_w)} W fixed power (+ discharge)` : "No command";
-        commands.push({kind: "battery", id: battery.device_id, name, text, stored: battery.end_kwh});
         const inverter = identities.find((unit) => unit.device_id === battery.device_id)?.inverter_id;
         deviceValues.push(intervalCard(name, [["Control", text], ["Stored energy", battery.end_kwh, "kWh"]], inverterGroups.get(inverter)));
         const attribution = plan.battery_flow_attribution?.[intervalIndex]?.[battery.device_id];
@@ -1594,21 +1588,20 @@ function originalIntervalEvidence(plan, step, index, context) {
     const {imported, exported} = intervalGridTotals(flow);
     const command = plan.steps.find((entry) => new Date(entry.start) <= new Date(step.start) && new Date(entry.end) > new Date(step.start));
     const {time, end, prices, tariff, rates} = appendOriginalIntervalPrices(plan, step, index, command, context);
-    const commands = [], deviceValues = [], applianceValues = [], batteryFlowValues = [];
+    const deviceValues = [], applianceValues = [], batteryFlowValues = [];
     for (const task of plan.appliance_schedule || []) {
         const energy = task.interval_kwh[index];
         if (energy > 0) {
             const name = plan.comparison_names?.[task.entity_id] || "Appliance";
-            commands.push({kind: "appliance", id: task.entity_id, name, energy});
             applianceValues.push(intervalCard(name, [["Energy in this interval", energy, "kWh"], ["Cycle starts", when(task.start)], ["Cycle ends", when(task.end)]]));
         }
     }
     appendIntervalBatteryEvidence(
         {plan, flow, command, intervalIndex: index, batteryLabels, identities, inverterGroups},
-        {commands, deviceValues, batteryFlowValues}
+        {deviceValues, batteryFlowValues}
     );
-    appendIntervalSolarEvidence(plan, step, command, inverterGroups, {commands, deviceValues});
-    return {start: time, end, commands,
+    appendIntervalSolarEvidence(plan, step, command, inverterGroups, deviceValues);
+    return {start: time, end,
         gridImport: imported, gridExport: exported, currency,
         ...rates,
         priceStatus: tariff ? `${tariff.price_kind === "published" ? "Published market rate" : tariff.price_kind === "forecast" ? "Forecast market rate" : "Market rate provenance unclassified"}: Native ${tariff.native_resolution_minutes}-minute resolution` : "Market provenance unavailable",

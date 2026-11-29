@@ -4,6 +4,7 @@ import asyncio
 from datetime import timedelta
 from types import MappingProxyType
 
+import pytest
 from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import entity_registry as er
 
@@ -37,6 +38,37 @@ def test_thermal_chooser_projects_registry_areas_and_climate_metadata():
             )
             assert row["area_id"] == hall.id
             assert {"state", "current_temperature", "temperature"}.isdisjoint(row)
+
+    asyncio.run(scenario())
+
+
+def test_water_heater_source_uses_ha_temperature_metadata_without_state_values():
+    """The chooser and catalogue agree on the water heater's temperature descriptor."""
+
+    async def scenario():
+        """Use real HA state and configured units without exposing water temperature."""
+        async with running_chain(live=True, fixture_devices=False) as (hass, *_):
+            heater = "water_heater.synthetic"
+            hass.states.async_set(
+                heater,
+                "electric",
+                {
+                    "unit_of_measurement": "W",
+                    "device_class": "power",
+                    "current_temperature": 43,
+                },
+            )
+            snapshot = await catalogue.setup_catalogue(
+                hass, selected={heater}, include_history=False
+            )
+            choices = await catalogue.source_choices(hass, "thermal")
+            configured = next(row for row in snapshot["entities"] if row["entity_id"] == heater)
+            offered = next(row for row in choices["entities"] if row["entity_id"] == heater)
+
+            assert offered == configured
+            assert offered["unit"] == str(hass.config.units.temperature_unit)
+            assert offered["device_class"] == "temperature"
+            assert {"state", "temperature", "current_temperature"}.isdisjoint(offered)
 
     asyncio.run(scenario())
 
@@ -181,6 +213,47 @@ def test_generation_change_during_capture_requires_repair_and_close_detaches(mon
                 await hass.async_block_till_done()
                 assert discovery.generation == generation
                 assert await discovery.capture(force=True) is None
+            finally:
+                discovery.close()
+
+    asyncio.run(scenario())
+
+
+def test_failed_incremental_catalogue_capture_retains_accepted_sources_then_repairs(monkeypatch):
+    """Keep the last accepted source metadata while an incremental read fails."""
+
+    async def scenario():
+        """Trigger a real metadata change and fail its first incremental discovery read."""
+        async with running_chain(live=True, fixture_devices=False) as (hass, entry, *_):
+            entry.runtime_data.plan_watch_task.cancel()
+            entity = "sensor.synthetic_catalogue_source"
+            hass.states.async_set(entity, "1", {"unit_of_measurement": "W"})
+            discovery = CatalogueDiscovery(hass)
+            discovery.configure([entity])
+            try:
+                accepted = await discovery.capture()
+                discovery.acknowledge(accepted)
+                assert discovery.healthy
+
+                hass.states.async_set(entity, "1", {"unit_of_measurement": "kW"})
+                await hass.async_block_till_done()
+
+                async def unavailable(*_args, **_kwargs):
+                    """Fail the incremental snapshot without changing the accepted catalogue."""
+                    raise OSError("Synthetic registry read failure")
+
+                with monkeypatch.context() as temporary:
+                    temporary.setattr(discovery, "_refresh_catalogue", unavailable)
+                    with pytest.raises(OSError, match="Synthetic registry read failure"):
+                        await discovery.capture()
+                assert discovery.accepted is accepted
+                assert accepted["entities"][0]["unit"] == "W"
+                assert not discovery.healthy
+
+                repaired = await discovery.capture()
+                assert repaired["entities"][0]["unit"] == "kW"
+                discovery.acknowledge(repaired)
+                assert discovery.healthy
             finally:
                 discovery.close()
 

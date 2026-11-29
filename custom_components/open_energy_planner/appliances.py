@@ -145,45 +145,10 @@ def register_services(hass):
 
     async def handle(call):
         """Validate device ownership and forward typed operations over the existing authenticated client."""
-        device = dr.async_get(hass).async_get(call.data["device_id"])
-        if device is None:
-            raise HomeAssistantError("Unknown OEP appliance")
-        coordinator = entity = None
-        for entry in hass.config_entries.async_entries(DOMAIN):
-            current = getattr(entry, "runtime_data", None)
-            if not current:
-                continue
-            for row in current.consumer_forecasts.get("options", []):
-                if (
-                    DOMAIN,
-                    projection_id(entry) + "_" + consumer_identity(row["entity_id"]),
-                ) in device.identifiers:
-                    coordinator, entity = current, row["entity_id"]
-        if coordinator is None:
-            raise HomeAssistantError("Choose an Energy-owned OEP consumer device")
+        coordinator, entity = _service_owner(hass, call.data["device_id"])
         try:
             if call.service == "appliance_context":
-                await coordinator.sync()
-                row = next(
-                    (
-                        item
-                        for item in coordinator.appliances.get("devices", [])
-                        if item["entity_id"] == entity
-                    ),
-                    None,
-                )
-                task = row.get("task") if row else None
-                attempt = task.get("attempt") if task else None
-                if not attempt:
-                    raise ValueError("No matching execution attempt")
-                return {
-                    "entity_id": entity,
-                    "task_id": task["id"],
-                    "attempt_id": attempt["id"],
-                    "status": attempt["status"],
-                    "started_at": attempt.get("started_at"),
-                    "issued_at": attempt["issued_at"],
-                }
+                return await _attempt_context(coordinator, entity)
             body = {key: value for key, value in call.data.items() if key != "device_id"}
             body["entity_id"] = entity
             operation = {
@@ -198,93 +163,13 @@ def register_services(hass):
                 body.setdefault("at", dt_util.utcnow().isoformat())
                 body.setdefault("cancelled", False)
             if operation == "cycles":
-                start, end = timestamp(body["started_at"]), timestamp(body["completed_at"])
-                if not timedelta(0) < end - start <= timedelta(hours=MAX_CYCLE_HISTORY_HOURS):
-                    raise ValueError("Completed cycle range is invalid")
-                await get_instance(hass).async_block_till_done()
-                states = await get_instance(hass).async_add_executor_job(
-                    partial(
-                        get_significant_states,
-                        hass,
-                        start,
-                        end + timedelta(seconds=1),
-                        [entity],
-                        significant_changes_only=False,
-                    )
+                body["points"], body["synthetic"] = await _completed_cycle_evidence(
+                    hass, entity, body
                 )
-                readings = states.get(entity, [])
-                points = []
-                for state in readings:
-                    unit = state.attributes.get("unit_of_measurement")
-                    if unit not in ENERGY_UNIT_FACTORS or state.state in ("unknown", "unavailable"):
-                        raise ValueError("Fine cumulative cycle readings are unavailable")
-                    amount = float(state.state) * ENERGY_UNIT_FACTORS[unit]
-                    if not isfinite(amount):
-                        raise ValueError("Invalid cumulative cycle reading")
-                    points.append({"at": max(start, state.last_updated).isoformat(), "kwh": amount})
-                # The real current state supplies an end observation only when it was actually updated there.
-                current = hass.states.get(entity)
-                if (
-                    current
-                    and current.last_updated >= end
-                    and current.attributes.get("unit_of_measurement") in ENERGY_UNIT_FACTORS
-                ):
-                    points.append(
-                        {
-                            "at": current.last_updated.isoformat(),
-                            "kwh": float(current.state)
-                            * ENERGY_UNIT_FACTORS[current.attributes["unit_of_measurement"]],
-                        }
-                    )
-                points = list({point["at"]: point for point in points}.values())
-                points.sort(key=lambda point: timestamp(point["at"]))
-                if (
-                    len(points) < 2
-                    or timestamp(points[0]["at"]) > start
-                    or timestamp(points[-1]["at"]) < end
-                    or any(
-                        (timestamp(right["at"]) - timestamp(left["at"])).total_seconds()
-                        > MAX_CYCLE_READING_GAP_SECONDS
-                        for left, right in pairwise(points)
-                    )
-                ):
-                    fine = await get_instance(hass).async_add_executor_job(
-                        partial(
-                            statistics_during_period,
-                            hass,
-                            start - timedelta(minutes=FINE_STATISTIC_MINUTES),
-                            end,
-                            {entity},
-                            "5minute",
-                            {"energy": "kWh"},
-                            {"state"},
-                        )
-                    )
-                    points = [
-                        {
-                            "at": (
-                                dt_util.utc_from_timestamp(row["start"])
-                                + timedelta(minutes=FINE_STATISTIC_MINUTES)
-                            ).isoformat(),
-                            "kwh": row["state"],
-                        }
-                        for row in fine.get(entity, [])
-                        if row.get("state") is not None
-                    ]
-                body["points"] = points
-                body["synthetic"] = bool(current and current.attributes.get("synthetic"))
             result = await coordinator.client.request("POST", "/v1/appliances/" + operation, body)
             await coordinator.sync()
             if operation == "claim":
-                claimed = result.get("result") if isinstance(result, dict) else None
-                if (
-                    not isinstance(claimed, dict)
-                    or claimed.get("authorized") is not True
-                    or claimed.get("task_id") != body["task_id"]
-                    or claimed.get("attempt_id") != body["attempt_id"]
-                    or timestamp(claimed.get("expires_at")) <= dt_util.utcnow()
-                ):
-                    raise ValueError("Start claim is invalid or expired")
+                _validate_claim(result, body)
             return result
         except (ValueError, KeyError, TypeError) as error:
             raise HomeAssistantError(str(error)) from None
@@ -323,6 +208,139 @@ def register_services(hass):
         )
 
 
+def _service_owner(hass, device_id):
+    """Resolve only an Energy-owned virtual device to its current integration entry and sensor."""
+    device = dr.async_get(hass).async_get(device_id)
+    if device is None:
+        raise HomeAssistantError("Unknown OEP appliance")
+    coordinator = entity = None
+    for entry in hass.config_entries.async_entries(DOMAIN):
+        current = getattr(entry, "runtime_data", None)
+        if not current:
+            continue
+        for row in current.consumer_forecasts.get("options", []):
+            if (
+                DOMAIN,
+                projection_id(entry) + "_" + consumer_identity(row["entity_id"]),
+            ) in device.identifiers:
+                coordinator, entity = current, row["entity_id"]
+    if coordinator is None:
+        raise HomeAssistantError("Choose an Energy-owned OEP consumer device")
+    return coordinator, entity
+
+
+async def _attempt_context(coordinator, entity):
+    """Return the current execution identity only after refreshing the accepted task projection."""
+    await coordinator.sync()
+    row = next(
+        (item for item in coordinator.appliances.get("devices", []) if item["entity_id"] == entity),
+        None,
+    )
+    task = row.get("task") if row else None
+    attempt = task.get("attempt") if task else None
+    if not attempt:
+        raise ValueError("No matching execution attempt")
+    return {
+        "entity_id": entity,
+        "task_id": task["id"],
+        "attempt_id": attempt["id"],
+        "status": attempt["status"],
+        "started_at": attempt.get("started_at"),
+        "issued_at": attempt["issued_at"],
+    }
+
+
+async def _completed_cycle_evidence(hass, entity, body):
+    """Read the completed cycle from Recorder, falling back to available fine statistics."""
+    start, end = timestamp(body["started_at"]), timestamp(body["completed_at"])
+    if not timedelta(0) < end - start <= timedelta(hours=MAX_CYCLE_HISTORY_HOURS):
+        raise ValueError("Completed cycle range is invalid")
+    await get_instance(hass).async_block_till_done()
+    states = await get_instance(hass).async_add_executor_job(
+        partial(
+            get_significant_states,
+            hass,
+            start,
+            end + timedelta(seconds=1),
+            [entity],
+            significant_changes_only=False,
+        )
+    )
+    readings = states.get(entity, [])
+    points = []
+    for state in readings:
+        unit = state.attributes.get("unit_of_measurement")
+        if unit not in ENERGY_UNIT_FACTORS or state.state in ("unknown", "unavailable"):
+            raise ValueError("Fine cumulative cycle readings are unavailable")
+        amount = float(state.state) * ENERGY_UNIT_FACTORS[unit]
+        if not isfinite(amount):
+            raise ValueError("Invalid cumulative cycle reading")
+        points.append({"at": max(start, state.last_updated).isoformat(), "kwh": amount})
+    # The real current state supplies an end observation only when it was actually updated there.
+    current = hass.states.get(entity)
+    if (
+        current
+        and current.last_updated >= end
+        and current.attributes.get("unit_of_measurement") in ENERGY_UNIT_FACTORS
+    ):
+        points.append(
+            {
+                "at": current.last_updated.isoformat(),
+                "kwh": float(current.state)
+                * ENERGY_UNIT_FACTORS[current.attributes["unit_of_measurement"]],
+            }
+        )
+    points = list({point["at"]: point for point in points}.values())
+    points.sort(key=lambda point: timestamp(point["at"]))
+    if (
+        len(points) < 2
+        or timestamp(points[0]["at"]) > start
+        or timestamp(points[-1]["at"]) < end
+        or any(
+            (timestamp(right["at"]) - timestamp(left["at"])).total_seconds()
+            > MAX_CYCLE_READING_GAP_SECONDS
+            for left, right in pairwise(points)
+        )
+    ):
+        fine = await get_instance(hass).async_add_executor_job(
+            partial(
+                statistics_during_period,
+                hass,
+                start - timedelta(minutes=FINE_STATISTIC_MINUTES),
+                end,
+                {entity},
+                "5minute",
+                {"energy": "kWh"},
+                {"state"},
+            )
+        )
+        points = [
+            {
+                "at": (
+                    dt_util.utc_from_timestamp(row["start"])
+                    + timedelta(minutes=FINE_STATISTIC_MINUTES)
+                ).isoformat(),
+                "kwh": row["state"],
+            }
+            for row in fine.get(entity, [])
+            if row.get("state") is not None
+        ]
+    return points, bool(current and current.attributes.get("synthetic"))
+
+
+def _validate_claim(result, body):
+    """Require the returned lease to authorize this exact still-current request."""
+    claimed = result.get("result") if isinstance(result, dict) else None
+    if (
+        not isinstance(claimed, dict)
+        or claimed.get("authorized") is not True
+        or claimed.get("task_id") != body["task_id"]
+        or claimed.get("attempt_id") != body["attempt_id"]
+        or timestamp(claimed.get("expires_at")) <= dt_util.utcnow()
+    ):
+        raise ValueError("Start claim is invalid or expired")
+
+
 def _validate_cycle_profile(profile, reason):
     """Require a bounded optional cycle profile and validate its duration."""
     if profile is not None and (
@@ -345,46 +363,56 @@ def _validate_task(row):
     """Validate accepted work and its correlated start request before any HA event."""
     task = row.get("task")
     if task is not None:
+        _validate_accepted_task(task)
+    request = row.get("request")
+    if request:
+        _validate_start_request(request, task)
+
+
+def _validate_accepted_task(task):
+    """Check the accepted work and its optional correlated execution attempt."""
+    if (
+        not isinstance(task, dict)
+        or task.get("status") not in TASK_STATUSES
+        or not isinstance(task.get("id"), str)
+        or not 1 <= len(task["id"]) <= MAX_CORRELATION_LENGTH
+    ):
+        raise ValueError("Invalid appliance status")
+    _validate_cycle_profile(task.get("profile"), "Invalid accepted cycle profile")
+    timestamp(task["deadline"])
+    if task.get("scheduled_start"):
+        timestamp(task["scheduled_start"])
+    attempt = task.get("attempt")
+    if task["status"] in ("requested", "running", "start_not_confirmed") and attempt is None:
+        raise ValueError("Execution status requires its correlated attempt")
+    if attempt is not None:
         if (
-            not isinstance(task, dict)
-            or task.get("status") not in TASK_STATUSES
-            or not isinstance(task.get("id"), str)
-            or not 1 <= len(task["id"]) <= MAX_CORRELATION_LENGTH
+            not isinstance(attempt, dict)
+            or not isinstance(attempt.get("id"), str)
+            or not 1 <= len(attempt["id"]) <= MAX_CORRELATION_LENGTH
         ):
-            raise ValueError("Invalid appliance status")
-        _validate_cycle_profile(task.get("profile"), "Invalid accepted cycle profile")
-        timestamp(task["deadline"])
-        if task.get("scheduled_start"):
-            timestamp(task["scheduled_start"])
-        attempt = task.get("attempt")
-        if task["status"] in ("requested", "running", "start_not_confirmed") and attempt is None:
-            raise ValueError("Execution status requires its correlated attempt")
-        if attempt is not None:
-            if (
-                not isinstance(attempt, dict)
-                or not isinstance(attempt.get("id"), str)
-                or not 1 <= len(attempt["id"]) <= MAX_CORRELATION_LENGTH
-            ):
-                raise ValueError("Invalid appliance attempt")
-            timestamp(attempt["expires_at"])
-    if row.get("request"):
-        request = row["request"]
-        if not isinstance(request, dict):
-            raise ValueError("Invalid start request")
-        timestamp(request["expires_at"])
-        if any(
-            not isinstance(request.get(key), str)
-            or not 1 <= len(request[key]) <= MAX_CORRELATION_LENGTH
-            for key in ("task_id", "attempt_id")
-        ):
-            raise ValueError("Invalid appliance request identity")
-        if (
-            not task
-            or not task.get("attempt")
-            or request["task_id"] != task["id"]
-            or request["attempt_id"] != task["attempt"]["id"]
-        ):
-            raise ValueError("Start request does not match its task")
+            raise ValueError("Invalid appliance attempt")
+        timestamp(attempt["expires_at"])
+
+
+def _validate_start_request(request, task):
+    """Admit a request only when its task, attempt and expiration are explicit and consistent."""
+    if not isinstance(request, dict):
+        raise ValueError("Invalid start request")  # noqa: TRY004 - Preserve the existing ValueError validation contract.
+    timestamp(request["expires_at"])
+    if any(
+        not isinstance(request.get(key), str)
+        or not 1 <= len(request[key]) <= MAX_CORRELATION_LENGTH
+        for key in ("task_id", "attempt_id")
+    ):
+        raise ValueError("Invalid appliance request identity")
+    if (
+        not task
+        or not task.get("attempt")
+        or request["task_id"] != task["id"]
+        or request["attempt_id"] != task["attempt"]["id"]
+    ):
+        raise ValueError("Start request does not match its task")
 
 
 def receive(coordinator, value):
@@ -397,8 +425,17 @@ def receive(coordinator, value):
     previous = getattr(coordinator, "appliances", {})
     old = {row["entity_id"]: row for row in previous.get("devices", [])}
     known = {item["entity_id"] for item in coordinator.consumer_forecasts.get("options", [])}
+    rows = _validated_appliances(value.get("devices", []), known)
+    # Validate the entire optional document before publishing any event.
+    for row in rows:
+        _publish_task_events(coordinator, row, old.get(row["entity_id"], {}))
+    coordinator.appliances = {**value, "devices": rows}
+
+
+def _validated_appliances(devices, known):
+    """Validate the complete projection and retain only current Energy appliances."""
     rows, seen = [], set()
-    for row in value.get("devices", []):
+    for row in devices:
         if not isinstance(row, dict) or not isinstance(row.get("entity_id"), str):
             raise TypeError("Invalid Energy appliance")
         if row["entity_id"] not in known:
@@ -418,69 +455,64 @@ def receive(coordinator, value):
             timestamp(row["finish_before"])
         _validate_task(row)
         rows.append(row)
-    # Validate the entire optional document before publishing any event.
-    for row in rows:
-        task = row.get("task")
-        identity = consumer_identity(row["entity_id"])
-        device = dr.async_get(coordinator.hass).async_get_device_by_identifier(
-            (DOMAIN, projection_id(coordinator.entry) + "_" + identity), coordinator.entry.entry_id
+    return rows
+
+
+def _publish_task_events(coordinator, row, before):
+    """Publish accepted task transitions and unexpired start requests for one appliance."""
+    task = row.get("task")
+    identity = consumer_identity(row["entity_id"])
+    device = dr.async_get(coordinator.hass).async_get_device_by_identifier(
+        (DOMAIN, projection_id(coordinator.entry) + "_" + identity), coordinator.entry.entry_id
+    )
+    previous_task = before.get("task")
+    if (
+        device
+        and task
+        and task["status"] == "cancelled"
+        and previous_task
+        and previous_task["id"] == task["id"]
+        and previous_task["status"] != "cancelled"
+    ):
+        coordinator.hass.bus.async_fire(
+            DOMAIN + "_appliance_cancelled",
+            {
+                "device_id": device.id,
+                "task_id": task["id"],
+                "attempt_id": (task.get("attempt") or {}).get("id"),
+                "previous_status": previous_task["status"],
+            },
         )
-        before = old.get(row["entity_id"], {})
-        previous_task = before.get("task")
-        if (
-            device
-            and task
-            and task["status"] == "cancelled"
-            and previous_task
-            and previous_task["id"] == task["id"]
-            and previous_task["status"] != "cancelled"
-        ):
-            coordinator.hass.bus.async_fire(
-                DOMAIN + "_appliance_cancelled",
-                {
-                    "device_id": device.id,
-                    "task_id": task["id"],
-                    "attempt_id": (task.get("attempt") or {}).get("id"),
-                    "previous_status": previous_task["status"],
-                },
-            )
-        if (
-            device
-            and row.get("request")
-            and dt_util.utcnow() < timestamp(row["request"]["expires_at"])
-        ):
-            coordinator.hass.bus.async_fire(
-                DOMAIN + "_appliance_request", {"device_id": device.id, **row["request"]}
-            )
-        if (
-            device
-            and task
-            and task["status"] == "start_not_confirmed"
-            and (before.get("task") or {}).get("status") != "start_not_confirmed"
-        ):
-            persistent_notification.async_create(
-                coordinator.hass,
-                "The appliance start was not confirmed. Verify physical execution or confirm cancellation before retrying.",
-                title="Open Energy Planner: Start not confirmed",
-                notification_id=DOMAIN + ".appliance." + identity,
-            )
-            coordinator.hass.bus.async_fire(
-                DOMAIN + "_appliance_expired",
-                {
-                    "device_id": device.id,
-                    "task_id": task["id"],
-                    "attempt_id": task["attempt"]["id"],
-                },
-            )
-        if (
-            (before.get("task") or {}).get("status") == "start_not_confirmed"
-            and task
-            and task["status"] != "start_not_confirmed"
-        ):
-            persistent_notification.async_dismiss(
-                coordinator.hass, DOMAIN + ".appliance." + identity
-            )
-    coordinator.appliances = {**value, "devices": rows}
+    if device and row.get("request") and dt_util.utcnow() < timestamp(row["request"]["expires_at"]):
+        coordinator.hass.bus.async_fire(
+            DOMAIN + "_appliance_request", {"device_id": device.id, **row["request"]}
+        )
+    if (
+        device
+        and task
+        and task["status"] == "start_not_confirmed"
+        and (before.get("task") or {}).get("status") != "start_not_confirmed"
+    ):
+        persistent_notification.async_create(
+            coordinator.hass,
+            "The appliance start was not confirmed. Verify physical execution or confirm cancellation before retrying.",
+            title="Open Energy Planner: Start not confirmed",
+            notification_id=DOMAIN + ".appliance." + identity,
+        )
+        coordinator.hass.bus.async_fire(
+            DOMAIN + "_appliance_expired",
+            {
+                "device_id": device.id,
+                "task_id": task["id"],
+                "attempt_id": task["attempt"]["id"],
+            },
+        )
+    if (
+        (before.get("task") or {}).get("status") == "start_not_confirmed"
+        and task
+        and task["status"] != "start_not_confirmed"
+    ):
+        persistent_notification.async_dismiss(coordinator.hass, DOMAIN + ".appliance." + identity)
 
 
 class ApplianceSensor(ConsumerSensor):
