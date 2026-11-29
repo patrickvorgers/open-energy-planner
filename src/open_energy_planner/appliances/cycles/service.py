@@ -524,6 +524,11 @@ class ApplianceService:
         run = settings["observed_run"]
         self._observed_profile(settings, task, run, previous_run, rows, raw_power)
 
+        self._intercept_unconfirmed_task(task)
+
+    @staticmethod
+    def _intercept_unconfirmed_task(task):
+        """Block another start for observed work without fabricating authenticated feedback."""
         if (
             task
             and task["status"] in OPEN_STATUSES
@@ -549,29 +554,46 @@ class ApplianceService:
 
     def _observed_profile(self, settings, task, run, previous_run, rows, raw_power):
         """Keep accepted profiles frozen and refine only the current observed program."""
-        open_task = task and task["status"] in OPEN_STATUSES
-        use_frozen_task = open_task and (
+        frozen_task = self._frozen_observed_task(settings, task)
+        if self._same_observed_run(settings, run, previous_run):
+            self._carry_observed_profile(run, previous_run, frozen_task)
+        else:
+            self._seed_observed_profile(run, settings, frozen_task)
+        self._recognize_observed_profile(settings, run, rows, raw_power)
+
+    @staticmethod
+    def _frozen_observed_task(settings, task):
+        """Use frozen profiles only when a task's program or execution evidence makes them authoritative."""
+        if not task or task["status"] not in OPEN_STATUSES:
+            return None
+        if (
             settings.get("learn_additional_profile")
             or task.get("program")
             or task.get("additional_profile")
             or (task.get("attempt") and task["attempt"]["status"] != "not_started")
-        )
-        same_run = self._same_observed_run(settings, run, previous_run)
-        if same_run:
-            for key in ("profile", "additional_profile", "program"):
-                if key in previous_run:
-                    run[key] = previous_run[key]
-            if use_frozen_task and not run.get("program"):
-                run["profile"] = deepcopy(task["profile"])
-        else:
-            source = task if use_frozen_task else settings
-            if use_frozen_task:
-                run["profile"] = deepcopy(task["profile"])
-            if source.get("program"):
-                run["program"] = source["program"]
-            elif source.get("additional_profile") and run.get("profile"):
-                run["additional_profile"] = deepcopy(source["additional_profile"])
-        self._recognize_observed_profile(settings, run, rows, raw_power)
+        ):
+            return task
+        return None
+
+    @staticmethod
+    def _carry_observed_profile(run, previous_run, frozen_task):
+        """Keep the recognized program during a continuation of the same measured run."""
+        for key in ("profile", "additional_profile", "program"):
+            if key in previous_run:
+                run[key] = previous_run[key]
+        if frozen_task and not run.get("program"):
+            run["profile"] = deepcopy(frozen_task["profile"])
+
+    @staticmethod
+    def _seed_observed_profile(run, settings, frozen_task):
+        """Start from exact accepted work when available, otherwise use the current learned settings."""
+        source = frozen_task if frozen_task is not None else settings
+        if frozen_task:
+            run["profile"] = deepcopy(frozen_task["profile"])
+        if source.get("program"):
+            run["program"] = source["program"]
+        elif source.get("additional_profile") and run.get("profile"):
+            run["additional_profile"] = deepcopy(source["additional_profile"])
 
     def _recognize_observed_profile(self, settings, run, rows, raw_power):
         """Install a recognized program only when additional-profile learning is enabled."""
