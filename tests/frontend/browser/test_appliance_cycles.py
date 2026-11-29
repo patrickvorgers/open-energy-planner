@@ -6,7 +6,18 @@ from urllib.parse import quote
 import pytest
 from playwright.sync_api import expect
 
+from tests.app.appliance.conftest import service as appliance_service_fixture
+from tests.app.appliance.support import (
+    ENTITY,
+    NOW,
+    POWER,
+    complete_running_readings,
+    readings,
+    running_readings,
+)
 from tests.frontend.browser.helpers import TOKEN
+
+cycle_service = appliance_service_fixture
 
 
 @pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
@@ -511,3 +522,59 @@ def test_cycle_rows_follow_installation_timezone_and_capture_compact_history(rev
     page.screenshot(
         path=f"results/ci/cycle-compact-{page.viewport_size['width']}.png", full_page=True
     )
+
+
+@pytest.mark.parametrize(
+    "app_page", [{"width": 1280, "height": 1000}, {"width": 390, "height": 844}], indirect=True
+)
+def test_committed_cycle_execution_status_reaches_insights(app_page, cycle_service):
+    """Render the real read projection as a due appliance starts and finishes."""
+    page, url = app_page
+    page.clock.install(time=NOW)
+    page.clock.pause_at(NOW)
+    start = NOW - timedelta(hours=1)
+    cycle_service.learn_history(ENTITY, POWER, readings(cycles=1), False, start)
+    cycle_service.configure(ENTITY, True)
+    task = cycle_service.submit(ENTITY, "ready", start, NOW + timedelta(hours=4), start)
+    plan = {
+        "plan_id": "washer",
+        "valid_until": (NOW + timedelta(hours=3)).isoformat(),
+        "appliance_schedule": [{"task_id": task["id"], "start": start.isoformat()}],
+    }
+    cycle_service.accept_plan(plan)
+    cycle_service.tick(start, True, plan)
+    data = cycle_service.read_view().document(start, True, plan)
+    attempt = data["devices"][0]["request"]["attempt_id"]
+    assert cycle_service.claim(ENTITY, task["id"], attempt, start, True, plan)["authorized"]
+    page.route("**/v1/appliances", lambda route: route.fulfill(json=data))
+    page.route(
+        "**/v1/consumers?view=settings",
+        lambda route: route.fulfill(
+            json={
+                "selected": [{"entity_id": ENTITY}],
+                "charging_meters": [],
+                "thermal_meters": [],
+            }
+        ),
+    )
+    page.goto(url + "/appliance-cycles")
+    authenticate(page, url)
+    activity = page.locator("#cycle-in-progress")
+    expect(activity).to_have_count(0)
+
+    cycle_service.learn_history(ENTITY, POWER, running_readings(), False, NOW)
+    data = cycle_service.read_view().document(NOW, True, plan)
+    assert data["devices"][0]["request"] is None
+    with page.expect_response("**/v1/appliances"):
+        page.clock.fast_forward(300000)
+    expect(activity).to_contain_text("Cycle in progress")
+    expect(activity).to_contain_text("Pending starts are blocked.")
+
+    finished = NOW + timedelta(minutes=90)
+    cycle_service.learn_history(ENTITY, POWER, complete_running_readings(), False, finished)
+    data = cycle_service.read_view().document(finished, True, plan)
+    assert data["devices"][0]["request"] is None
+    with page.expect_response("**/v1/appliances"):
+        page.clock.fast_forward(300000)
+    expect(activity).to_have_count(0)
+    expect(page.locator("#detected-cycles > li").first).to_contain_text("Completed:")
