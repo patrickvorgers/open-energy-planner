@@ -119,6 +119,85 @@ def _verified_merge(client, root, head, event):
     return merged_sha, tree
 
 
+def _job_completed_for_attempt(job, run_id, attempt, head):
+    """Match a completed successful job to the exact verified run attempt and source."""
+    return (
+        job.get("status") == "completed"
+        and job.get("conclusion") == "success"
+        and job.get("run_id") == run_id
+        and job.get("run_attempt") == attempt
+        and job.get("head_sha") == head
+    )
+
+
+def _quality_job(jobs, run_id, attempt, head, tree):
+    """Require one quality job with successful package steps and the tested source tree."""
+    quality = [job for job in jobs if job.get("name") == QUALITY_JOB]
+    require(len(quality) == 1, "Missing original quality job")
+    quality = quality[0]
+    steps = quality.get("steps", [])
+
+    def succeeded(name):
+        """Require a unique completed successful step rather than a name or aggregate result."""
+        matching = [step for step in steps if step.get("name") == name]
+        return (
+            len(matching) == 1
+            and matching[0].get("status") == "completed"
+            and matching[0].get("conclusion") == "success"
+        )
+
+    full_suite = succeeded(FULL_SUITE_STEP)
+    selected_suite = succeeded("Selected native and integration suites")
+    tree_steps = [step for step in steps if step.get("name") == TREE_STEP_PREFIX + tree]
+    require(
+        _job_completed_for_attempt(quality, run_id, attempt, head)
+        and full_suite != selected_suite
+        and all(
+            succeeded(name)
+            for name in (
+                "Capture the checked-out source tree",
+                "Build matched private installation bundle",
+                "Preserve matched installation artifacts",
+            )
+        )
+        and len(tree_steps) == 1
+        and tree_steps[0].get("status") == "completed"
+        # Focused CI intentionally skips the full-only marker after validating its committed package.
+        and tree_steps[0].get("conclusion")
+        in ({"success"} if full_suite else {"success", "skipped"}),
+        "Actual selected suites, packaged source or merged tested tree did not pass this attempt",
+    )
+    return quality
+
+
+def _require_candidate_admission(jobs, run_id, attempt, head):
+    """Require the PR candidate admission job from the same attempt as quality validation."""
+    admission = [job for job in jobs if job.get("name") == "Candidate and pre-build checks"]
+    require(
+        len(admission) == 1 and _job_completed_for_attempt(admission[0], run_id, attempt, head),
+        "Candidate admission did not pass",
+    )
+
+
+def _original_bundle(artifacts, quality, run_id, head, archive_digest):
+    """Require the exact original build artifact from the verified quality job."""
+    bundles = [item for item in artifacts if item.get("name") == BUNDLE_ARTIFACT]
+    require(len(bundles) == 1, "Missing original installation bundle")
+    artifact = bundles[0]
+    require(
+        artifact.get("expired") is False
+        and timestamp(artifact.get("expires_at")) > datetime.now(UTC)
+        and timestamp(quality.get("started_at"))
+        <= timestamp(artifact.get("created_at"))
+        <= timestamp(quality.get("completed_at"))
+        and artifact.get("workflow_run", {}).get("id") == run_id
+        and artifact.get("workflow_run", {}).get("head_sha") == head
+        and artifact.get("digest") == "sha256:" + archive_digest,
+        "Bundle differs from the original unexpired CI artifact",
+    )
+    return artifact
+
+
 def evidence(client, run_id, archive_digest):
     """Bind a successful original run and artifact to a verified merge that remains on main."""
     root = f"repos/{REPOSITORY}"
@@ -149,73 +228,13 @@ def evidence(client, run_id, archive_digest):
         ),
         "jobs",
     )
-    quality = [job for job in jobs if job.get("name") == QUALITY_JOB]
-    require(len(quality) == 1, "Missing original quality job")
-    quality = quality[0]
-    steps = quality.get("steps", [])
-
-    def succeeded(name):
-        """Require a unique completed successful step rather than a name or aggregate result."""
-        matching = [step for step in steps if step.get("name") == name]
-        return (
-            len(matching) == 1
-            and matching[0].get("status") == "completed"
-            and matching[0].get("conclusion") == "success"
-        )
-
-    full_suite = succeeded(FULL_SUITE_STEP)
-    selected_suite = succeeded("Selected native and integration suites")
-    tree_steps = [step for step in steps if step.get("name") == TREE_STEP_PREFIX + tree]
-    require(
-        quality.get("status") == "completed"
-        and quality.get("conclusion") == "success"
-        and quality.get("run_id") == run_id
-        and quality.get("run_attempt") == attempt
-        and quality.get("head_sha") == head
-        and full_suite != selected_suite
-        and all(
-            succeeded(name)
-            for name in (
-                "Capture the checked-out source tree",
-                "Build matched private installation bundle",
-                "Preserve matched installation artifacts",
-            )
-        )
-        and len(tree_steps) == 1
-        and tree_steps[0].get("status") == "completed"
-        # Focused CI intentionally skips the full-only marker after validating its committed package.
-        and tree_steps[0].get("conclusion")
-        in ({"success"} if full_suite else {"success", "skipped"}),
-        "Actual selected suites, packaged source or merged tested tree did not pass this attempt",
-    )
+    quality = _quality_job(jobs, run_id, attempt, head, tree)
     if run["event"] == "pull_request":
-        admission = [job for job in jobs if job.get("name") == "Candidate and pre-build checks"]
-        require(
-            len(admission) == 1
-            and admission[0].get("status") == "completed"
-            and admission[0].get("conclusion") == "success"
-            and admission[0].get("run_id") == run_id
-            and admission[0].get("run_attempt") == attempt
-            and admission[0].get("head_sha") == head,
-            "Candidate admission did not pass",
-        )
+        _require_candidate_admission(jobs, run_id, attempt, head)
     artifacts = complete_rows(
         client.get(f"{root}/actions/runs/{run_id}/artifacts?per_page={API_PAGE_SIZE}"), "artifacts"
     )
-    bundles = [item for item in artifacts if item.get("name") == BUNDLE_ARTIFACT]
-    require(len(bundles) == 1, "Missing original installation bundle")
-    artifact = bundles[0]
-    require(
-        artifact.get("expired") is False
-        and timestamp(artifact.get("expires_at")) > datetime.now(UTC)
-        and timestamp(quality.get("started_at"))
-        <= timestamp(artifact.get("created_at"))
-        <= timestamp(quality.get("completed_at"))
-        and artifact.get("workflow_run", {}).get("id") == run_id
-        and artifact.get("workflow_run", {}).get("head_sha") == head
-        and artifact.get("digest") == "sha256:" + archive_digest,
-        "Bundle differs from the original unexpired CI artifact",
-    )
+    artifact = _original_bundle(artifacts, quality, run_id, head, archive_digest)
     refreshed = client.get(f"{root}/actions/runs/{run_id}")
     require(
         all(
@@ -244,6 +263,39 @@ def evidence(client, run_id, archive_digest):
     }
 
 
+def _unsafe_archive_part(part):
+    """Reject names that escape staging, alias other paths, or resolve to Windows devices."""
+    return (
+        part in {".", ".."}
+        or ":" in part
+        or part != part.rstrip(" .")
+        or any(ord(character) < 32 for character in part)
+        or part.split(".")[0].upper()
+        in {
+            "CON",
+            "PRN",
+            "AUX",
+            "NUL",
+            *(f"COM{number}" for number in range(1, 10)),
+            *(f"LPT{number}" for number in range(1, 10)),
+        }
+    )
+
+
+def _archive_name(name):
+    """Require a canonical relative path before skipping directories or reading a member."""
+    path = PurePosixPath(name)
+    require(
+        name
+        and "\\" not in name
+        and not path.is_absolute()
+        and path.as_posix() == name.rstrip("/")
+        and not any(_unsafe_archive_part(part) for part in path.parts),
+        "Unsafe archive path",
+    )
+    return path.as_posix()
+
+
 def archive_files(data, *, tar=False):
     """Read bounded regular files only, rejecting traversal, links and duplicate destinations."""
     require(len(data) <= MAX_ARCHIVE_BYTES, "Archive exceeds compressed size limit")
@@ -259,30 +311,7 @@ def archive_files(data, *, tar=False):
         require(len(members) <= MAX_ARCHIVE_FILES, "Too many archive members")
         for member in members:
             name = member.name if tar else member.filename
-            path = PurePosixPath(name)
-            require(
-                name
-                and "\\" not in name
-                and not path.is_absolute()
-                and path.as_posix() == name.rstrip("/")
-                and not any(
-                    part in {".", ".."}
-                    or ":" in part
-                    or part != part.rstrip(" .")
-                    or any(ord(character) < 32 for character in part)
-                    or part.split(".")[0].upper()
-                    in {
-                        "CON",
-                        "PRN",
-                        "AUX",
-                        "NUL",
-                        *(f"COM{number}" for number in range(1, 10)),
-                        *(f"LPT{number}" for number in range(1, 10)),
-                    }
-                    for part in path.parts
-                ),
-                "Unsafe archive path",
-            )
+            filename = _archive_name(name)
             if member.isdir() if tar else member.is_dir():
                 continue
             require(
@@ -291,13 +320,12 @@ def archive_files(data, *, tar=False):
                 else (member.external_attr >> 16) & 0o170000 in {0, 0o100000},
                 "Archive links or special files are not allowed",
             )
-            require(path.as_posix().casefold() not in destinations, "Duplicate archive file")
-            destinations.add(path.as_posix().casefold())
+            destination = filename.casefold()
+            require(destination not in destinations, "Duplicate archive file")
+            destinations.add(destination)
             total += member.size if tar else member.file_size
             require(total <= MAX_UNPACKED_BYTES, "Archive exceeds unpacked size limit")
-            files[path.as_posix()] = (
-                archive.extractfile(member).read() if tar else archive.read(member)
-            )
+            files[filename] = archive.extractfile(member).read() if tar else archive.read(member)
     require(
         not any(
             parent.as_posix().casefold() in destinations
@@ -504,6 +532,52 @@ def load(root):
     return validate_cache(root, root / ".local/dev/bundle")
 
 
+def _verify_staged_sources(directory, files):
+    """Require unpacked package files to match the staged file names and bytes."""
+    actual = {
+        path.relative_to(directory).as_posix()
+        for path in directory.rglob("*")
+        if path.is_file()
+        and path.relative_to(directory).as_posix() not in {"archive.zip", "receipt.json"}
+        and "__pycache__" not in path.parts
+        and path.suffix != ".pyc"
+    }
+    require(actual == set(files), "CI source files were added or removed")
+    require(
+        all(
+            not (directory / name).is_symlink() and (directory / name).read_bytes() == value
+            for name, value in files.items()
+        ),
+        "CI source files changed",
+    )
+
+
+def _verify_checkout_sources(root, receipt):
+    """Verify the development controller against the original merged source receipt."""
+    require(
+        isinstance(receipt.get("source_files"), dict) and bool(receipt["source_files"]),
+        "Missing verified controller source receipt",
+    )
+    for name in CONTROLLER_DIRECTORIES:
+        expected = {path for path in receipt["source_files"] if path.startswith(name + "/")}
+        actual = {
+            path.relative_to(root).as_posix()
+            for path in (root / name).rglob("*")
+            if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc"
+        }
+        require(actual == expected, "Controller or simulator source files were added or removed")
+    require(
+        all(
+            (root / name).resolve().is_relative_to(root.resolve())
+            and (root / name).is_file()
+            and not (root / name).is_symlink()
+            and hashlib.sha256((root / name).read_bytes()).hexdigest() == digest
+            for name, digest in receipt["source_files"].items()
+        ),
+        "Checkout differs from the verified merged controller and simulator",
+    )
+
+
 def validate_cache(root, directory):
     """Validate staged and published caches identically, before replacing any accepted package."""
     require_no_links(directory)
@@ -531,42 +605,6 @@ def validate_cache(root, directory):
     require(hashlib.sha256(data).hexdigest() == receipt["digest"], "Cached CI archive changed")
     manifest, files = unpack(data)
     require(manifest["build"] == receipt["build"], "Cached CI identity changed")
-    actual = {
-        path.relative_to(directory).as_posix()
-        for path in directory.rglob("*")
-        if path.is_file()
-        and path.relative_to(directory).as_posix() not in {"archive.zip", "receipt.json"}
-        and "__pycache__" not in path.parts
-        and path.suffix != ".pyc"
-    }
-    require(actual == set(files), "CI source files were added or removed")
-    require(
-        all(
-            not (directory / name).is_symlink() and (directory / name).read_bytes() == value
-            for name, value in files.items()
-        ),
-        "CI source files changed",
-    )
-    require(
-        isinstance(receipt.get("source_files"), dict) and bool(receipt["source_files"]),
-        "Missing verified controller source receipt",
-    )
-    for name in CONTROLLER_DIRECTORIES:
-        expected = {path for path in receipt["source_files"] if path.startswith(name + "/")}
-        actual = {
-            path.relative_to(root).as_posix()
-            for path in (root / name).rglob("*")
-            if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc"
-        }
-        require(actual == expected, "Controller or simulator source files were added or removed")
-    require(
-        all(
-            (root / name).resolve().is_relative_to(root.resolve())
-            and (root / name).is_file()
-            and not (root / name).is_symlink()
-            and hashlib.sha256((root / name).read_bytes()).hexdigest() == digest
-            for name, digest in receipt["source_files"].items()
-        ),
-        "Checkout differs from the verified merged controller and simulator",
-    )
+    _verify_staged_sources(directory, files)
+    _verify_checkout_sources(root, receipt)
     return manifest, directory

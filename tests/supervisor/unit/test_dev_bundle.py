@@ -246,6 +246,23 @@ def test_full_suite_cannot_skip_its_tree_validation(evidence):
         dev_bundle.evidence(evidence, 40969348570, "e" * 64)
 
 
+@pytest.mark.parametrize(
+    ("job_index", "reason"),
+    [
+        (0, "Actual selected suites"),
+        (1, "Candidate admission did not pass"),
+    ],
+)
+def test_failed_attempt_jobs_stop_before_artifact_read(evidence, job_index, reason):
+    """Require the verified quality and candidate jobs before loading artifact evidence."""
+    jobs = next(value for key, value in evidence.documents.items() if "/attempts/" in key)
+    jobs["jobs"][job_index]["conclusion"] = "failure"
+    artifact_path = next(key for key in evidence.documents if "/artifacts?" in key)
+    del evidence.documents[artifact_path]
+    with pytest.raises(VerificationError, match=reason):
+        dev_bundle.evidence(evidence, 40969348570, "e" * 64)
+
+
 def test_run_changed_during_verification_is_rejected(evidence):
     """Starting a new attempt while evidence is read invalidates the original admission."""
     original_get = evidence.get
@@ -362,6 +379,20 @@ def test_archive_links_collisions_and_size_limits_are_rejected(monkeypatch):
         dev_bundle.archive_files(zipped({"file": b"two"}))
 
 
+def test_tar_directories_are_skipped_and_regular_files_are_read():
+    """Read a signed package format with explicit directory entries without materializing them."""
+    output = io.BytesIO()
+    with tarfile.open(fileobj=output, mode="w:gz") as archive:
+        directory = tarfile.TarInfo("app")
+        directory.type = tarfile.DIRTYPE
+        archive.addfile(directory)
+        file = tarfile.TarInfo("app/Dockerfile")
+        payload = b"FROM scratch\n"
+        file.size = len(payload)
+        archive.addfile(file, io.BytesIO(payload))
+    assert dev_bundle.archive_files(output.getvalue(), tar=True) == {"app/Dockerfile": payload}
+
+
 def test_paired_payload_identity_and_checksum_validation():
     """The manifest binds real app and integration identities and both nested payloads."""
     data = package()
@@ -452,9 +483,18 @@ def staged(tmp_path, monkeypatch, evidence):
 
 
 @pytest.mark.parametrize(
-    "changed", ["payload", "archive", "controller", "controller_added", "added", "removed"]
+    ("changed", "reason"),
+    [
+        ("payload", "CI source files changed"),
+        ("archive", "Cached CI archive changed"),
+        ("controller", "Checkout differs from the verified merged controller"),
+        ("controller_added", "Controller or simulator source files were added or removed"),
+        ("added", "CI source files were added or removed"),
+        ("removed", "CI source files were added or removed"),
+        ("missing_checkout_receipt", "Missing verified controller source receipt"),
+    ],
 )
-def test_warm_cache_rejects_changed_sources(staged, changed):
+def test_warm_cache_rejects_changed_sources(staged, changed, reason):
     """Restarting cannot silently turn a numbered installation into a source overlay."""
     root, _bundle, _client = staged
     manifest, directory = dev_bundle.load(root)
@@ -464,6 +504,11 @@ def test_warm_cache_rejects_changed_sources(staged, changed):
     elif changed == "controller_added":
         (root / "script").mkdir()
         (root / "script/extra.py").write_text("unmerged controller\n")
+    elif changed == "missing_checkout_receipt":
+        path = directory / "receipt.json"
+        receipt = json.loads(path.read_text())
+        del receipt["source_files"]
+        path.write_text(json.dumps(receipt))
     elif changed == "added":
         (directory / "integration/extra.py").write_text("extra\n")
     elif changed == "removed":
@@ -471,7 +516,7 @@ def test_warm_cache_rejects_changed_sources(staged, changed):
     else:
         path = directory / ("archive.zip" if changed == "archive" else "integration/__init__.py")
         path.write_bytes(b"changed")
-    with pytest.raises(VerificationError):
+    with pytest.raises(VerificationError, match=reason):
         dev_bundle.load(root)
 
 
