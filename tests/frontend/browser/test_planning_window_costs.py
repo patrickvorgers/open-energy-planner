@@ -160,11 +160,38 @@ def test_live_remaining_period_and_linked_original_period_are_distinct(
     now = START + timedelta(minutes=elapsed_minutes)
     remaining_start = START + timedelta(minutes=elapsed_minutes // 15 * 15)
     identity = open_plan(page, url, now=now, linked=linked)
-    expected = period_response(
-        page, url, identity, START if linked else remaining_start, START + timedelta(hours=48)
-    )
+    window_start = START if linked else remaining_start
+    window_end = START + timedelta(hours=48)
+    expected = period_response(page, url, identity, window_start, window_end)
     assert_amounts(page, expected)
     expect(page.locator('[data-hours="0"]')).to_have_text("Full period")
+
+    chart_ids = [
+        "plan-chart",
+        "self-consumption-chart",
+        "reference-chart",
+        "forecast-chart",
+        "energy-chart",
+        "price-chart",
+    ]
+    page.wait_for_function(
+        "ids => ids.every(id => Chart.getChart(id)?.data.datasets.length)", arg=chart_ids
+    )
+    wait_for_product_reads(page)
+    snapshot = """ids => ids.map(id => {
+        const chart = Chart.getChart(id);
+        return {
+            bounds: [chart.scales.x.min, chart.scales.x.max],
+            edges: chart.data.datasets.map(({data}) => [data.length, data[0], data.at(-1)]),
+        };
+    })"""
+    full = page.evaluate(snapshot, chart_ids)
+    start_ms = int(window_start.timestamp() * 1000)
+    assert all(item["bounds"] == [start_ms, int(window_end.timestamp() * 1000)] for item in full)
+    page.get_by_role("button", name="Next 6 hours", exact=True).click()
+    shorter = page.evaluate(snapshot, chart_ids)
+    assert all(item["bounds"] == [start_ms, start_ms + 6 * 60 * 60 * 1000] for item in shorter)
+    assert [item["edges"] for item in shorter] == [item["edges"] for item in full]
 
 
 @pytest.mark.parametrize("app_site", ["documentation"], indirect=True)

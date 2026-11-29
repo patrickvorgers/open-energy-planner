@@ -864,15 +864,24 @@ function createOverviewTooltip(id) {
     return {tooltip, daySummary, hideTooltip, tooltipEvents};
 }
 
-/** Convert the original line or interval evidence into one Chart.js dataset. */
-function overviewDataset(entry, index, id, unit) {
+/** Keep timed points, segment breaks, and interval coverage from the source series. */
+function overviewPoints(entry) {
     const values = [];
     for (const segment of entry.segments || [entry.points || []]) {
         if (values.length) values.push({x: segment[0][0], y: null});
         values.push(...segment.map(([x, y, priceKind]) => ({x, y, priceKind})));
     }
     if (entry.intervals) values.push(...entry.intervals.map(({start, end, value, coveredStart, coveredEnd}) => ({x: (start + end) / 2, y: value, start, end, coveredStart, coveredEnd})));
+    return values;
+}
+
+/** Convert the projected evidence and presentation settings into one Chart.js dataset. */
+function overviewDataset(entry, index, id, unit) {
+    const values = overviewPoints(entry);
     const color = entry.color || palette[index % palette.length];
+    const {borderColor, borderWidth, borderSkipped} = entry.outlineColor
+        ? {borderColor: entry.outlineColor, borderWidth: ({raw}) => raw?.y ? {top: 1, bottom: 1} : 0, borderSkipped: false}
+        : {borderColor: color, borderWidth: entry.type === "bar" ? 0 : 2, borderSkipped: undefined};
     return {
         label: entry.name,
         data: values,
@@ -884,10 +893,10 @@ function overviewDataset(entry, index, id, unit) {
         tooltipGroup: entry.tooltipGroup,
         deviceState: entry.deviceState,
         swatchColor: color,
-        borderColor: entry.outlineColor || color,
+        borderColor,
         backgroundColor: deviceFill(color, entry.deviceState),
-        borderWidth: entry.outlineColor ? ({raw}) => raw?.y ? {top: 1, bottom: 1} : 0 : entry.type === "bar" ? 0 : 2,
-        borderSkipped: entry.outlineColor ? false : undefined,
+        borderWidth,
+        borderSkipped,
         borderDash: entry.reference ? [6, 4] : [],
         segment: {borderDash: ({p0}) => p0.raw.priceKind === "forecast" ? FORECAST_PRICE_DASH : undefined},
         pointRadius: 0,
@@ -981,6 +990,26 @@ function chart(id, series, {utcDays = false, calendarDates = false, unit = "", m
 function showPlanningDayHeadings(id) {
     return id !== "price-chart" || !priceInputPlanId;
 }
+/** Give the standalone price preview its own coverage when no plan is linked. */
+function pricePreviewBounds(currentQuarter) {
+    const start = currentPriceWindow ? Math.max(currentPriceWindow.start, currentQuarter) : undefined;
+    const end = currentPriceWindow ? Math.max(currentPriceWindow.end, start + QUARTER_MILLISECONDS) : undefined;
+    return [start, planningHours && start != null ? start + planningHours * MILLISECONDS_PER_HOUR : end];
+}
+
+/** Use the admitted plan window or, before it exists, the original chart bar edges. */
+function planChartBounds(instance, start, end) {
+    const bars = instance.data.datasets.find(dataset => dataset.type === "bar")?.data;
+    const fullEnd = end == null ? bars?.at(-1)?.end : Math.max(
+        Math.ceil(end / QUARTER_MILLISECONDS) * QUARTER_MILLISECONDS,
+        start + QUARTER_MILLISECONDS
+    );
+    return [
+        start ?? bars?.[0]?.start,
+        planningHours && start != null ? start + planningHours * MILLISECONDS_PER_HOUR : fullEnd
+    ];
+}
+
 /**
  * Set shared axes without changing frozen data: the latest plan starts at the
  * current quarter, including after its last interval. Historical advice starts at its original containing quarter.
@@ -995,17 +1024,11 @@ function applyRange() {
     const currentPlan = !selectedLinkedPlan && $("plan-version").selectedIndex === 0 && first <= now;
     const start = first == null ? undefined : currentPlan ? currentQuarter : Math.floor(first / QUARTER_MILLISECONDS) * QUARTER_MILLISECONDS;
     for (const [id, instance] of charts) {
-        if (id === "price-chart" && !priceInputPlanId) {
-            const priceStart = currentPriceWindow ? Math.max(currentPriceWindow.start, currentQuarter) : undefined;
-            const priceEnd = currentPriceWindow ? Math.max(currentPriceWindow.end, priceStart + QUARTER_MILLISECONDS) : undefined;
-            instance.options.scales.x.min = priceStart;
-            instance.options.scales.x.max = planningHours && priceStart != null ? priceStart + planningHours * MILLISECONDS_PER_HOUR : priceEnd;
-            continue;
-        }
-        const bars = instance.data.datasets.find((dataset) => dataset.type === "bar")?.data;
-        const fullEnd = end == null ? bars?.at(-1)?.end : Math.max(Math.ceil(end / QUARTER_MILLISECONDS) * QUARTER_MILLISECONDS, start + QUARTER_MILLISECONDS);
-        instance.options.scales.x.min = start ?? bars?.[0]?.start;
-        instance.options.scales.x.max = planningHours && start != null ? start + planningHours * MILLISECONDS_PER_HOUR : fullEnd;
+        const [minimum, maximum] = id === "price-chart" && !priceInputPlanId
+            ? pricePreviewBounds(currentQuarter)
+            : planChartBounds(instance, start, end);
+        instance.options.scales.x.min = minimum;
+        instance.options.scales.x.max = maximum;
     }
     // Set all windows and rounding visibility before computing the shared comparison axes.
     for (const instance of charts.values()) syncChartLegends.get(instance)?.(instance);
