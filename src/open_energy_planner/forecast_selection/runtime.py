@@ -69,17 +69,7 @@ def variants(installation, demand, solar, contract, strategy, counter_version=No
                 "algorithm": solar.candidate.model if solar.candidate else "pvwatts-calibrated-v2",
             }
         )
-    inverters = {row.inverter_id: row for row in solar.configuration.inverters}
-    blocker = (
-        "Available PV needs uncurtailed, independent production evidence"
-        if any(
-            source.can_curtail or inverters[source.inverter_id].hybrid
-            for source in solar.configuration.sources
-        )
-        else None
-    )
-    if demand.candidate and demand.candidate.excluded_devices:
-        blocker = "Controlled-load realization is required for model comparison"
+    blocker = _comparison_eligibility(demand.candidate, solar.configuration)
     return [
         {
             **row,
@@ -95,6 +85,22 @@ def variants(installation, demand, solar, contract, strategy, counter_version=No
         }
         for row in rows
     ]
+
+
+def _comparison_eligibility(demand_candidate, solar_configuration):
+    """Require evidence that separates household demand and independently observable PV."""
+    inverters = {row.inverter_id: row for row in solar_configuration.inverters}
+    blocker = (
+        "Available PV needs uncurtailed, independent production evidence"
+        if any(
+            source.can_curtail or inverters[source.inverter_id].hybrid
+            for source in solar_configuration.sources
+        )
+        else None
+    )
+    if demand_candidate and demand_candidate.excluded_devices:
+        blocker = "Controlled-load realization is required for model comparison"
+    return blocker
 
 
 class ModelSelection:
@@ -146,47 +152,7 @@ class ModelSelection:
                 windows, original["strategy"]
             )
             preferences[identity] = preferred
-            pending = (
-                self.store.read("capture", family["pending"]) if family.get("pending") else None
-            )
-            rows.append(
-                {
-                    "family_id": identity,
-                    "scope": choice["scope"],
-                    "label": original.get("comparison_names", {}).get(
-                        choice.get("source_id"), choice["label"]
-                    ),
-                    "currency": original["currency"],
-                    "preferred": "learned" if preferred else "baseline",
-                    "completed_windows": len(windows),
-                    "required_windows": MIN_DECISION_EVALUATION_WINDOWS,
-                    "pending_until": pending["end"] if pending else None,
-                    "status": "training_history_required"
-                    if choice["candidate"] is None
-                    else "learned_preferred"
-                    if preferred
-                    else "collecting_decision_evidence"
-                    if len(windows) < MIN_DECISION_EVALUATION_WINDOWS
-                    else "no_consistent_decision_benefit",
-                    "issue": choice["eligibility_issue"] or family.get("issue"),
-                    "evaluated_at": windows[-1]["evaluated_at"] if windows else None,
-                    "windows": [
-                        {
-                            "start": window["start"],
-                            "end": window["end"],
-                            "evaluated_at": window["evaluated_at"],
-                            **{
-                                scenario: {
-                                    key: window[scenario][key]
-                                    for key in ("economic_cost", "corrected_import_kwh")
-                                }
-                                for scenario in COMPARISON_SCENARIOS
-                            },
-                        }
-                        for window in windows
-                    ],
-                }
-            )
+            rows.append(self._comparison_row(original, choice, family, windows, preferred))
         previous_preferences = self.preferences
         self.rows, self.preferences, self.issue = rows, preferences, None
         for row in rows:
@@ -200,6 +166,48 @@ class ModelSelection:
                 )
                 _LOGGER.debug("Forecast model family: %s.", identity)
 
+    def _comparison_row(self, original, choice, family, windows, preferred):
+        """Describe a family using only its retained comparison evidence."""
+        pending = self.store.read("capture", family["pending"]) if family.get("pending") else None
+        if choice["candidate"] is None:
+            status = "training_history_required"
+        elif preferred:
+            status = "learned_preferred"
+        elif len(windows) < MIN_DECISION_EVALUATION_WINDOWS:
+            status = "collecting_decision_evidence"
+        else:
+            status = "no_consistent_decision_benefit"
+        return {
+            "family_id": choice["family_id"],
+            "scope": choice["scope"],
+            "label": original.get("comparison_names", {}).get(
+                choice.get("source_id"), choice["label"]
+            ),
+            "currency": original["currency"],
+            "preferred": "learned" if preferred else "baseline",
+            "completed_windows": len(windows),
+            "required_windows": MIN_DECISION_EVALUATION_WINDOWS,
+            "pending_until": pending["end"] if pending else None,
+            "status": status,
+            "issue": choice["eligibility_issue"] or family.get("issue"),
+            "evaluated_at": windows[-1]["evaluated_at"] if windows else None,
+            "windows": [
+                {
+                    "start": window["start"],
+                    "end": window["end"],
+                    "evaluated_at": window["evaluated_at"],
+                    **{
+                        scenario: {
+                            key: window[scenario][key]
+                            for key in ("economic_cost", "corrected_import_kwh")
+                        }
+                        for scenario in COMPARISON_SCENARIOS
+                    },
+                }
+                for window in windows
+            ],
+        }
+
     def _advance(self, original, choice, family, now):
         """Retain successful comparisons, retry incomplete evidence and bound failed-window waiting."""
         identity = choice["family_id"]
@@ -207,104 +215,100 @@ class ModelSelection:
         if family.get("retry_after") and now < datetime.fromisoformat(family["retry_after"]):
             return False
         if pending:
-            capture = self.store.read("capture", pending)
-            start, end = (datetime.fromisoformat(capture[key]) for key in ("start", "end"))
-            if now < end:
-                return False
-            archived = self.plans.get_plan(capture["original_plan_id"])
-            counter_versions = {
-                row["counter_version"]
-                for row in archived["input_snapshot"].get("bonus_evidence", ())
-            }
-            if len(counter_versions) > 1:
-                raise ValueError("Opening bonus evidence has inconsistent versions")
-            seeds = (
-                self.counters.load(next(iter(counter_versions))).seeds if counter_versions else ()
-            )
-            with self._comparison(
-                {
-                    "operation": "evaluate",
-                    "capture": capture,
-                    "original": archived,
-                    "records": self.settlements.frames(
-                        start, end=end, limit=MAX_REALIZATION_FRAMES + 1
-                    ),
-                    "market_rows": self.settlements.published(
-                        start, end, original["market_area"], original["currency"]
-                    ),
-                    "contract": self.contracts.load(capture["contract_version"]),
-                    "seeds": seeds,
-                }
-            ) as result:
-                if result["status"] == "pending" and now < end + timedelta(
-                    hours=EVIDENCE_WAIT_HOURS
-                ):
-                    family["issue"] = result["issue"]
-                    family["retry_after"] = (
-                        now + timedelta(minutes=FAILED_CAPTURE_RETRY_MINUTES)
-                    ).isoformat()
-                    self.store.commit(identity, family)
-                    return True
-                evaluation = {
-                    "capture": pending,
-                    "evaluated_at": now.isoformat(),
-                    "family_id": identity,
-                }
-                if result["status"] == "ok":
-                    evaluation.update(result["value"])
-                    family["windows"] = (family["windows"] + [version(evaluation)])[
-                        -MIN_DECISION_EVALUATION_WINDOWS:
-                    ]
-                    family["issue"] = None
-                else:
-                    result["status"] = "failed"
-                    evaluation["issue"] = result["issue"]
-                    family["issue"] = result["issue"]
-                    family["last_failure"] = version(evaluation)
-                family["pending"] = None
-                family["retry_after"] = None
-                self.store.commit(identity, family, evaluation=evaluation)
-                return True
-        if family.get("retry_after") and now < datetime.fromisoformat(family["retry_after"]):
+            return self._evaluate_pending(original, identity, family, pending, now)
+        return self._capture_next(original, choice, family, now)
+
+    def _evaluate_pending(self, original, identity, family, pending, now):
+        """Settle one retained comparison or schedule a retry for unfinished evidence."""
+        capture = self.store.read("capture", pending)
+        start, end = (datetime.fromisoformat(capture[key]) for key in ("start", "end"))
+        if now < end:
             return False
+        archived = self.plans.get_plan(capture["original_plan_id"])
+        counter_versions = {
+            row["counter_version"] for row in archived["input_snapshot"].get("bonus_evidence", ())
+        }
+        if len(counter_versions) > 1:
+            raise ValueError("Opening bonus evidence has inconsistent versions")
+        seeds = self.counters.load(next(iter(counter_versions))).seeds if counter_versions else ()
+        with self._comparison(
+            {
+                "operation": "evaluate",
+                "capture": capture,
+                "original": archived,
+                "records": self.settlements.frames(
+                    start, end=end, limit=MAX_REALIZATION_FRAMES + 1
+                ),
+                "market_rows": self.settlements.published(
+                    start, end, original["market_area"], original["currency"]
+                ),
+                "contract": self.contracts.load(capture["contract_version"]),
+                "seeds": seeds,
+            }
+        ) as result:
+            if result["status"] == "pending" and now < end + timedelta(hours=EVIDENCE_WAIT_HOURS):
+                return self._defer_comparison(identity, family, now, result["issue"])
+            evaluation = {
+                "capture": pending,
+                "evaluated_at": now.isoformat(),
+                "family_id": identity,
+            }
+            if result["status"] == "ok":
+                evaluation.update(result["value"])
+                family["windows"] = (family["windows"] + [version(evaluation)])[
+                    -MIN_DECISION_EVALUATION_WINDOWS:
+                ]
+                family["issue"] = None
+            else:
+                result["status"] = "failed"
+                evaluation["issue"] = result["issue"]
+                family["issue"] = result["issue"]
+                family["last_failure"] = version(evaluation)
+            family["pending"] = None
+            family["retry_after"] = None
+            self.store.commit(identity, family, evaluation=evaluation)
+            return True
+
+    def _capture_next(self, original, choice, family, now):
+        """Retain a new matched capture only for an eligible full planning window."""
+        identity = choice["family_id"]
         controlled = original.get("input_snapshot", {}).get("problem", {})
         if (
             controlled.get("ev_work")
             or controlled.get("appliances")
             or controlled.get("thermal_work")
         ):
-            family["issue"] = "Controlled-load realization is required for new model comparisons"
-            family["retry_after"] = (
-                now + timedelta(minutes=FAILED_CAPTURE_RETRY_MINUTES)
-            ).isoformat()
-            self.store.commit(identity, family)
-            return True
+            return self._defer_comparison(
+                identity,
+                family,
+                now,
+                "Controlled-load realization is required for new model comparisons",
+            )
         if now >= datetime.fromisoformat(original["valid_until"]):
             return False
         last = original["input_snapshot"]["problem"]["intervals"][-1]
         end = datetime.fromisoformat(last["start"]) + timedelta(hours=last["duration_h"])
         start = quarter(now) + SETTLEMENT_INTERVAL
         if end - start < timedelta(hours=MIN_DECISION_WINDOW_HOURS):
-            family["issue"] = "A full-horizon plan is required for model comparison"
-            family["retry_after"] = (
-                now + timedelta(minutes=FAILED_CAPTURE_RETRY_MINUTES)
-            ).isoformat()
-            self.store.commit(identity, family)
-            return True
+            return self._defer_comparison(
+                identity, family, now, "A full-horizon plan is required for model comparison"
+            )
         with self._comparison(
             {"operation": "capture", "original": original, "variant": choice, "now": now}
         ) as result:
             if result["status"] != "ok":
-                family["issue"] = result["issue"]
-                family["retry_after"] = (
-                    now + timedelta(minutes=FAILED_CAPTURE_RETRY_MINUTES)
-                ).isoformat()
-                self.store.commit(identity, family)
-                return True
+                return self._defer_comparison(identity, family, now, result["issue"])
             capture = result["value"]
             family.update(pending=version(capture), issue=None, retry_after=None)
             self.store.commit(identity, family, capture=capture)
             return True
+
+    def _defer_comparison(self, identity, family, now, issue):
+        """Keep the current family evidence and persist the next retry."""
+        family["issue"] = issue
+        family["retry_after"] = (now + timedelta(minutes=FAILED_CAPTURE_RETRY_MINUTES)).isoformat()
+        self.store.commit(identity, family)
+        return True
 
     @contextmanager
     def _comparison(self, payload):
@@ -319,7 +323,7 @@ class ModelSelection:
         if self.events is None:
             yield self._execute(payload)
             return
-        from ..activities.events import Health, Outcome
+        from ..activities.events import Health
 
         subject = payload.get("variant") or payload.get("capture") or {}
         names = payload["original"].get("comparison_names", {})
@@ -345,38 +349,36 @@ class ModelSelection:
                     "Comparison evidence could not be accepted. Baseline models remain active.",
                 )
                 raise
-            interrupted = self.stop.is_set()
-            usable = result["status"] == "ok" and not interrupted
-            pending = result["status"] == "pending" and not interrupted
-            self.events.finish_thread(
-                identity,
-                Outcome.INTERRUPTED
-                if interrupted
-                else Outcome.COMPLETED
-                if usable
-                else Outcome.SKIPPED
-                if pending
-                else Outcome.FAILED,
-                "Forecast comparison evidence is available."
-                if usable
-                else "Comparison evidence is pending. Baseline models remain active."
-                if pending
-                else "No new usable comparison evidence. Baseline models remain active.",
-                usable=usable,
+            self._report_comparison_result(identity, result["status"])
+
+    def _report_comparison_result(self, identity, status):
+        """Publish the final outcome after the caller has finished retaining evidence."""
+        from ..activities.events import Health, Outcome
+
+        if self.stop.is_set():
+            outcome = Outcome.INTERRUPTED
+        else:
+            outcome = {"ok": Outcome.COMPLETED, "pending": Outcome.SKIPPED}.get(
+                status, Outcome.FAILED
             )
-            self.events.availability_thread(
-                "models",
-                Health.AVAILABLE
-                if usable
-                else Health.UNKNOWN
-                if pending or interrupted
-                else Health.DEGRADED,
-                "Comparison evidence is available."
-                if usable
-                else "Waiting for comparison evidence. Baseline models remain active."
-                if pending or interrupted
-                else "Baseline models remain active without new comparison evidence.",
-            )
+        if outcome == Outcome.COMPLETED:
+            detail = "Forecast comparison evidence is available."
+            health = Health.AVAILABLE
+            availability = "Comparison evidence is available."
+        elif outcome == Outcome.SKIPPED:
+            detail = "Comparison evidence is pending. Baseline models remain active."
+            health = Health.UNKNOWN
+            availability = "Waiting for comparison evidence. Baseline models remain active."
+        else:
+            detail = "No new usable comparison evidence. Baseline models remain active."
+            if outcome == Outcome.INTERRUPTED:
+                health = Health.UNKNOWN
+                availability = "Waiting for comparison evidence. Baseline models remain active."
+            else:
+                health = Health.DEGRADED
+                availability = "Baseline models remain active without new comparison evidence."
+        self.events.finish_thread(identity, outcome, detail, usable=outcome == Outcome.COMPLETED)
+        self.events.availability_thread("models", health, availability)
 
     def _execute(self, payload):
         """Translate bounded process failure into explicit absent selection evidence, never a fabricated score."""

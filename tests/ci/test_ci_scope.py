@@ -103,6 +103,23 @@ def git_diff(monkeypatch):
     return changes
 
 
+def test_malformed_record_preserves_prior_routes_without_classifying_later_files(git_diff):
+    """Retain the original raw-diff order and stop at an unsupported record."""
+    git_diff.extend(
+        (
+            raw_change("docs/first.md"),
+            raw_change("src/open_energy_planner/planning.py", status="T"),
+            raw_change("docs/later.md"),
+        )
+    )
+    reasons = []
+    assert select_profile(BASE, TESTED, reasons=reasons) == "full"
+    assert reasons == [
+        ("documentation", "docs/first.md"),
+        ("full", "Unsupported file mode or change status"),
+    ]
+
+
 @pytest.mark.parametrize(
     "path",
     [
