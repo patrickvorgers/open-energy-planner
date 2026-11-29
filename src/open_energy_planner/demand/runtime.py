@@ -553,7 +553,12 @@ class DemandRuntime:
     def _compare_ridge_candidate(
         self, fitted, configuration, samples, temperatures, project, learned_preferred
     ):
-        """Retain the original ridge issue and any separately evaluated research comparison."""
+        """Project the ridge candidate and choose a model using available decision evidence.
+
+        Return the selected model, original ridge model, candidate forecast,
+        status and optional research comparison. The injected scorer can change
+        the selection when its comparison uses the same temperature features.
+        """
         baseline = fitted["baseline"]
         selected, ridge, candidate, comparison = baseline, None, None, None
         status = "insufficient_training_history"
@@ -688,7 +693,11 @@ class DemandRuntime:
             self.store.archive_components(baseline_forecast, composite, consumer_result)
 
     def _archive_quality_candidates(self, forecast, baseline_forecast, candidate, separated):
-        """Store immutable alternatives under the original forecast issue and model identities."""
+        """Write a create-once manifest of alternative forecast versions and models.
+
+        Use the original forecast version as the key. Keep the baseline
+        reference and omit the ridge candidate when demand is separated.
+        """
         candidates_path = "quality-candidates-" + forecast.version + ".json"
         if not self.store.documents.exists(candidates_path):
             self.store.documents.write(

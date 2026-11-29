@@ -273,8 +273,9 @@ def predict(
     """Integrate bounded within-hour rate estimates, preserving hourly energy and known-at chronology.
 
     Hourly model means remain authoritative. A limited linear slope estimates
-    quarter timing. It is not measured or learned sub-hour precision. No model
-    request precedes the forecast window or requires weather outside it.
+    quarter timing. It is not measured or learned sub-hour precision. Evaluate
+    each clock hour overlapping the forecast grid, including the containing
+    hour of a partial first interval, with weather known at issue time.
     """
     weather = {item.start: item.celsius for item in temperatures if item.known_at <= now}
     grid = horizon(now) if grid is None else grid
