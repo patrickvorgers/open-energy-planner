@@ -157,16 +157,7 @@ class ForecastSelection:
             for source in published
             for target, price in hourly((source,)).items()
         )
-        candidates = {
-            source_item.source_id: source_item
-            for source_item in paired
-            if source_item.market_area == self.area
-            and source_item.currency == "EUR"
-            and source_item.expires_at is not None
-            and source_item.expires_at > now
-            and source_item.received_at == now
-            and all(point_item.kind == PriceKind.FORECAST for point_item in source_item.points)
-        }
+        candidates = self._forecast_cohort(paired, now)
         pairs = self._matched_pairs(candidates, published, now)
         day = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
         return self.store.update(
@@ -177,6 +168,19 @@ class ForecastSelection:
             day - timedelta(days=MAE_WINDOW_DAYS),
             self.decide,
         )
+
+    def _forecast_cohort(self, paired, now):
+        """Admit only unexpired forecasts received in this comparison round."""
+        return {
+            source_item.source_id: source_item
+            for source_item in paired
+            if source_item.market_area == self.area
+            and source_item.currency == "EUR"
+            and source_item.expires_at is not None
+            and source_item.expires_at > now
+            and source_item.received_at == now
+            and all(point_item.kind == PriceKind.FORECAST for point_item in source_item.points)
+        }
 
     def _matched_pairs(self, candidates, published, now):
         """Archive only complete, original paired hours with no published overlap."""
