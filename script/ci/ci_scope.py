@@ -268,6 +268,50 @@ def _import_dependencies(node, package, path, dynamic_names, builtin_import_name
     return None
 
 
+def _dynamic_import_names(nodes):
+    """Recognize both built-in and aliased dynamic loaders in the parsed source."""
+    aliases = {
+        (alias.asname or alias.name, alias.name)
+        for node in nodes
+        if isinstance(node, ast.ImportFrom)
+        for alias in node.names
+        if (node.module, alias.name) in {("importlib", "import_module"), ("builtins", "__import__")}
+    }
+    dynamic_names = {"__import__", "import_module"} | {name for name, _ in aliases}
+    builtin_names = {"__import__"} | {name for name, origin in aliases if origin == "__import__"}
+    return dynamic_names, builtin_names
+
+
+def _indirect_loader(node, dynamic_names, direct_calls):
+    """A reference outside a direct call can load a helper through another name."""
+    if id(node) in direct_calls:
+        return False
+    if isinstance(node, ast.Name):
+        return isinstance(node.ctx, ast.Load) and node.id in dynamic_names
+    if isinstance(node, ast.Attribute):
+        return isinstance(node.ctx, ast.Load) and node.attr in {"import_module", "__import__"}
+    return False
+
+
+def _unclassified_test_declaration(node):
+    """Unresolved plugin and wildcard declarations may affect any test suite."""
+    if isinstance(node, ast.Name):
+        return node.id == "pytest_plugins" and isinstance(node.ctx, ast.Store)
+    if isinstance(node, ast.alias):
+        return node.name == "*" or (node.asname or node.name.split(".")[0]) == "pytest_plugins"
+    return False
+
+
+def _matching_test_modules(names, test_modules):
+    """Include known ancestor packages as well as an exact imported test module."""
+    for name in names:
+        parts = name.split(".")
+        for index in range(1, len(parts) + 1):
+            prefix = ".".join(parts[:index])
+            if prefix in test_modules:
+                yield test_modules[prefix]
+
+
 def _source_test_dependencies(path, source, test_modules):
     """Resolve one parsed source and detect conservative coverage requirements."""
     module = path.removesuffix(".py").replace("/", ".")
@@ -278,48 +322,19 @@ def _source_test_dependencies(path, source, test_modules):
     )
     dependencies = set()
     has_dynamic_imports = False
-    tree = ast.parse(source, filename=path)
-    import_aliases = {
-        (alias.asname or alias.name, alias.name)
-        for node in ast.walk(tree)
-        if isinstance(node, ast.ImportFrom)
-        for alias in node.names
-        if (node.module, alias.name) in {("importlib", "import_module"), ("builtins", "__import__")}
-    }
-    dynamic_names = {"__import__", "import_module"} | {name for name, _ in import_aliases}
-    builtin_import_names = {"__import__"} | {
-        name for name, original in import_aliases if original == "__import__"
-    }
-    direct_calls = {id(node.func) for node in ast.walk(tree) if isinstance(node, ast.Call)}
-    for node in ast.walk(tree):
-        if id(node) not in direct_calls and (
-            isinstance(node, ast.Name)
-            and isinstance(node.ctx, ast.Load)
-            and node.id in dynamic_names
-            or isinstance(node, ast.Attribute)
-            and isinstance(node.ctx, ast.Load)
-            and node.attr in {"import_module", "__import__"}
-        ):
+    nodes = tuple(ast.walk(ast.parse(source, filename=path)))
+    dynamic_names, builtin_names = _dynamic_import_names(nodes)
+    direct_calls = {id(node.func) for node in nodes if isinstance(node, ast.Call)}
+    for node in nodes:
+        if _indirect_loader(node, dynamic_names, direct_calls):
             has_dynamic_imports = True
-        if (
-            isinstance(node, ast.Name)
-            and node.id == "pytest_plugins"
-            and isinstance(node.ctx, ast.Store)
-            or isinstance(node, ast.alias)
-            and (node.name == "*" or (node.asname or node.name.split(".")[0]) == "pytest_plugins")
-        ):
+        if _unclassified_test_declaration(node):
             raise ValueError("Unclassified pytest plugin or wildcard declarations require full CI")
-        names = _import_dependencies(node, package, path, dynamic_names, builtin_import_names)
+        names = _import_dependencies(node, package, path, dynamic_names, builtin_names)
         if names is None:
             has_dynamic_imports = True
             continue
-        for name in names:
-            parts = name.split(".")
-            dependencies.update(
-                test_modules[prefix]
-                for index in range(1, len(parts) + 1)
-                if (prefix := ".".join(parts[:index])) in test_modules
-            )
+        dependencies.update(_matching_test_modules(names, test_modules))
     return dependencies, has_dynamic_imports
 
 
@@ -566,13 +581,67 @@ def setup_python_reference_only(old_blob, new_blob, root):
     return normalized[0] == normalized[1] and normalized[0][1] == 1
 
 
-def _select_functional_profile(base, tested, root=".", *, reasons=None, fallback=None):
-    """Union checks for every changed path. Uncertainty and special modes require full CI.
+class _UncertainDiff(ValueError):
+    """Keep an exact diagnostic for a diff intentionally routed to full CI."""
 
-    CI compares the PR base with its checked-out merge commit, not just the last
-    push. Rename detection is disabled so both old and new paths must qualify.
-    Trees also permit isolated regression fixtures without creating commits.
-    """
+
+def _changed_path_profiles(output, root):
+    """Validate raw diff records in order and yield each path's functional owner."""
+    fields = output.split(b"\0")
+    if not output or fields.pop() != b"" or len(fields) % 2:
+        raise _UncertainDiff("Empty or malformed complete PR diff")
+    for metadata, raw_path in zip(fields[::2], fields[1::2], strict=True):
+        old_mode, new_mode, old_blob, new_blob, status = metadata.split()
+        if (
+            old_mode.removeprefix(b":") not in REGULAR_FILE_MODES
+            or new_mode not in REGULAR_FILE_MODES
+            or status not in (b"A", b"M", b"D")
+        ):
+            raise _UncertainDiff("Unsupported file mode or change status")
+        path = PurePosixPath(raw_path.decode("utf-8"))
+        profile = path_profile(path)
+        if (
+            str(path) == CHECKS_WORKFLOW
+            and status == b"M"
+            and setup_python_reference_only(old_blob, new_blob, root)
+        ):
+            profile = "ci"
+        # Additions and deletions in the flat app root have no proven owner.
+        if status != b"M" and name_is_shared_root(path):
+            profile = "full"
+        yield path, profile
+
+
+def _changed_test_consumers(base, tested, root, changed_helpers):
+    """Retain static ownership and conservative consumer coverage on both trees."""
+    static_by_helper = {helper: set() for helper in changed_helpers}
+    consumers = set()
+    for revision in (base, tested):
+        scenarios_for = test_consumer_graph(immutable_test_sources(revision, root))
+        for helper, static_consumers in static_by_helper.items():
+            static_consumers.update(scenarios_for(helper, include_dynamic=False))
+            consumers.update(scenarios_for(helper))
+    if any(not owned for owned in static_by_helper.values()):
+        raise _UncertainDiff("Changed test helper has no statically known scenario consumers")
+    return sorted(consumers)
+
+
+def _required_suite_profile(required):
+    """Choose the narrowest supported profile containing the full suite union."""
+    # Native checks already execute the CI policy tests.
+    if "native" in required:
+        required.discard("ci")
+    if not required:
+        return "documentation"
+    if required == {"ci"}:
+        return "ci"
+    if not required <= ATOMIC_SUITES:
+        return next((profile for profile, suites in PROFILES.items() if required <= suites), "full")
+    return focused_profile(*required)
+
+
+def _select_functional_profile(base, tested, root=".", *, reasons=None, fallback=None):
+    """Union required checks for immutable input, defaulting to full CI on uncertainty."""
     if reasons is None:
         reasons = []
 
@@ -589,32 +658,9 @@ def _select_functional_profile(base, tested, root=".", *, reasons=None, fallback
     ):
         return full("Invalid or unavailable immutable comparison revisions")
     try:
-        output = raw_changes(base, tested, root)
-        fields = output.split(b"\0")
-        if not output or fields.pop() != b"" or len(fields) % 2:
-            return full("Empty or malformed complete PR diff")
         required = set()
         changed_helpers = set()
-        for metadata, raw_path in zip(fields[::2], fields[1::2], strict=True):
-            old_mode, new_mode, old_blob, new_blob, status = metadata.split()
-            if (
-                old_mode.removeprefix(b":") not in REGULAR_FILE_MODES
-                or new_mode not in REGULAR_FILE_MODES
-                or status not in (b"A", b"M", b"D")
-            ):
-                return full("Unsupported file mode or change status")
-            path = PurePosixPath(raw_path.decode("utf-8"))
-            profile = path_profile(path)
-            if (
-                str(path) == CHECKS_WORKFLOW
-                and status == b"M"
-                and setup_python_reference_only(old_blob, new_blob, root)
-            ):
-                profile = "ci"
-            # Unknown flat modules have no owner. Known directories inherit their
-            # contract for additions and deletions as well as modifications.
-            if status != b"M" and name_is_shared_root(path):
-                profile = "full"
+        for path, profile in _changed_path_profiles(raw_changes(base, tested, root), root):
             reasons.append((profile, str(path)))
             required.update(selected_suites(profile))
             if path.parts[0] == "tests" and path.suffix == ".py":
@@ -622,41 +668,17 @@ def _select_functional_profile(base, tested, root=".", *, reasons=None, fallback
         if any(route == "full" for route, _ in reasons):
             return "full"
         if changed_helpers:
-            static_consumers_by_helper = {helper: set() for helper in changed_helpers}
-            consumers = set()
-            for revision in (base, tested):
-                sources = immutable_test_sources(revision, root)
-                scenarios_for = test_consumer_graph(sources)
-                for helper, static_consumers in static_consumers_by_helper.items():
-                    static_consumers.update(scenarios_for(helper, include_dynamic=False))
-                    consumers.update(scenarios_for(helper))
-            if any(not consumers for consumers in static_consumers_by_helper.values()):
-                return full("Changed test helper has no statically known scenario consumers")
-            for consumer in sorted(consumers):
+            for consumer in _changed_test_consumers(base, tested, root, changed_helpers):
                 profile = path_profile(PurePosixPath(consumer))
                 reasons.append((profile, "Test helper consumer: " + consumer))
                 if profile == "full":
                     return "full"
                 required.update(selected_suites(profile))
-    except (
-        OSError,
-        SubprocessError,
-        UnicodeError,
-        ValueError,
-        SyntaxError,
-    ):
+    except _UncertainDiff as error:
+        return full(str(error))
+    except (OSError, SubprocessError, UnicodeError, ValueError, SyntaxError):
         return full("Unreadable or malformed complete PR diff")
-    # Native checks already execute the CI policy tests. A mixed PR does not
-    # need a second CI-only invocation or a broader integration profile.
-    if "native" in required:
-        required.discard("ci")
-    if not required:
-        return "documentation"
-    if required == {"ci"}:
-        return "ci"
-    if not required <= ATOMIC_SUITES:
-        return next((profile for profile, suites in PROFILES.items() if required <= suites), "full")
-    return focused_profile(*required)
+    return _required_suite_profile(required)
 
 
 def performance_queries_path(path):
