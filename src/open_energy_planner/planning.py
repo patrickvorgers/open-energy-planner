@@ -304,34 +304,7 @@ class PlanningService:
             snapshot = fallback or snapshot
             if result.status not in (Status.OPTIMAL, Status.FEASIBLE) or result.plan is None:
                 return PlanningOutcome(None, result.stop_reason, result)
-            costs = await asyncio.to_thread(self.validator, snapshot.problem, result.plan)
-            metrics = await asyncio.to_thread(evaluate_consumption, snapshot.problem, result.plan)
-            if snapshot.strategy == Strategy.CONSUMPTION and (
-                result.consumption_optimum_kwh is None
-                or not isfinite(result.consumption_optimum_kwh)
-                or result.consumption_optimum_kwh < 0
-                or abs(metrics.corrected_import_kwh - result.consumption_optimum_kwh)
-                > CONSUMPTION_PRIORITY_TOLERANCE_KWH + CONSUMPTION_VALIDATION_TOLERANCE_KWH
-            ):
-                return PlanningOutcome(None, "consumption_objective_rejected", result)
-            now = self.clock()
-            if not snapshot.current_at(now):
-                return PlanningOutcome(None, "input_expired_during_solve", result)
-            document = await asyncio.to_thread(CommandMapper().build, snapshot, result, costs, now)
-            if not snapshot.current_at(self.clock()):
-                return PlanningOutcome(None, "input_expired_during_solve", result)
-            if snapshot.strategy == Strategy.CONSUMPTION:
-                document["consumption_objective"] = {
-                    **asdict(metrics),
-                    "corrected_import_kwh": metrics.corrected_import_kwh,
-                    "proven_optimum_kwh": result.consumption_optimum_kwh,
-                    "tolerance_kwh": CONSUMPTION_PRIORITY_TOLERANCE_KWH,
-                    "terminal_method": "initial_stock_grid_replacement",
-                }
-            if fallback is not None:
-                document["ev_control_deferred"] = True
-                return PlanningOutcome(document, EV_CONTROL_DEFERRED, result, fallback)
-            return PlanningOutcome(document, "validated", result)
+            return await self._validate_and_map(snapshot, result, fallback)
         except ValueError as error:
             _LOGGER.warning(
                 "Calculated plan failed validation (%s). No partial plan will be published. Check the input and solver diagnostics.",
@@ -353,6 +326,45 @@ class PlanningService:
             return PlanningOutcome(
                 None, EV_SERVICE_UNPROVEN if fallback is not None else "candidate_rejected", result
             )
+
+    async def _validate_and_map(self, snapshot, result, fallback):
+        """Independently validate the candidate, then map commands while the inputs remain current."""
+        costs = await asyncio.to_thread(self.validator, snapshot.problem, result.plan)
+        metrics = await asyncio.to_thread(evaluate_consumption, snapshot.problem, result.plan)
+        if snapshot.strategy == Strategy.CONSUMPTION and _consumption_proof_rejected(
+            result, metrics
+        ):
+            return PlanningOutcome(None, "consumption_objective_rejected", result)
+        now = self.clock()
+        if not snapshot.current_at(now):
+            return PlanningOutcome(None, "input_expired_during_solve", result)
+        document = await asyncio.to_thread(CommandMapper().build, snapshot, result, costs, now)
+        if not snapshot.current_at(self.clock()):
+            return PlanningOutcome(None, "input_expired_during_solve", result)
+        if snapshot.strategy == Strategy.CONSUMPTION:
+            document["consumption_objective"] = {
+                **asdict(metrics),
+                "corrected_import_kwh": metrics.corrected_import_kwh,
+                "proven_optimum_kwh": result.consumption_optimum_kwh,
+                "tolerance_kwh": CONSUMPTION_PRIORITY_TOLERANCE_KWH,
+                "terminal_method": "initial_stock_grid_replacement",
+            }
+        if fallback is not None:
+            document["ev_control_deferred"] = True
+            return PlanningOutcome(document, EV_CONTROL_DEFERRED, result, fallback)
+        return PlanningOutcome(document, "validated", result)
+
+
+def _consumption_proof_rejected(result, metrics):
+    """Check the independent corrected import against the proved consumption objective."""
+    optimum = result.consumption_optimum_kwh
+    return (
+        optimum is None
+        or not isfinite(optimum)
+        or optimum < 0
+        or abs(metrics.corrected_import_kwh - optimum)
+        > CONSUMPTION_PRIORITY_TOLERANCE_KWH + CONSUMPTION_VALIDATION_TOLERANCE_KWH
+    )
 
 
 class PublicationSuperseded(Exception):
@@ -399,6 +411,45 @@ def battery_dispatch_available(document, original, current):
                 return False
         before = ends
     return True
+
+
+def _ev_dispatch_rejection(document, original_problem, original_ev, current):
+    """Check remaining authorized EV charge against current session capacity.
+
+    Prorate each interval's stored kWh to its overlap with the window from the
+    current measurement to plan expiry. Reject missing sessions with
+    `ev_session_unavailable` and insufficient room with `ev_capacity_unavailable`.
+    Return None if all sessions can accept the remaining charge.
+    """
+    current_ev = {work.session_id: work for work in getattr(current.problem, "ev_work", ())}
+    until = datetime.fromisoformat(document["valid_until"])
+    for work in original_ev:
+        fresh = current_ev.get(work.session_id)
+        if fresh is None:
+            return "ev_session_unavailable"
+        charge = sum(
+            row["stored_kwh"]
+            * max(
+                0,
+                (
+                    min(interval.start + timedelta(hours=interval.duration_h), until)
+                    - max(interval.start, current.measured_at)
+                ).total_seconds(),
+            )
+            / timedelta(hours=interval.duration_h).total_seconds()
+            for interval, flow in zip(
+                original_problem.intervals, document["expected_flows"], strict=True
+            )
+            for row in flow.get("ev", [])
+            if row["session_id"] == work.session_id
+        )
+        if (
+            charge
+            > fresh.capacity_kwh * (FULL_SOC_PERCENT - fresh.initial_soc) / FULL_SOC_PERCENT
+            + DEFAULT_VALIDATION_TOLERANCE
+        ):
+            return "ev_capacity_unavailable"
+    return None
 
 
 class PlanningCoordinator:
@@ -552,35 +603,7 @@ class PlanningCoordinator:
             for work in getattr(original.problem, "thermal_work", ())
         ):
             return "thermal_dispatch_window_elapsed"
-        current_ev = {work.session_id: work for work in getattr(current.problem, "ev_work", ())}
-        until = datetime.fromisoformat(document["valid_until"])
-        for work in original_ev:
-            fresh = current_ev.get(work.session_id)
-            if fresh is None:
-                return "ev_session_unavailable"
-            charge = sum(
-                row["stored_kwh"]
-                * max(
-                    0,
-                    (
-                        min(interval.start + timedelta(hours=interval.duration_h), until)
-                        - max(interval.start, current.measured_at)
-                    ).total_seconds(),
-                )
-                / timedelta(hours=interval.duration_h).total_seconds()
-                for interval, flow in zip(
-                    original.problem.intervals, document["expected_flows"], strict=True
-                )
-                for row in flow.get("ev", [])
-                if row["session_id"] == work.session_id
-            )
-            if (
-                charge
-                > fresh.capacity_kwh * (FULL_SOC_PERCENT - fresh.initial_soc) / FULL_SOC_PERCENT
-                + DEFAULT_VALIDATION_TOLERANCE
-            ):
-                return "ev_capacity_unavailable"
-        return None
+        return _ev_dispatch_rejection(document, original.problem, original_ev, current)
 
     async def _run(self):
         """Drain coalesced inputs until the active round settles or the coordinator closes."""

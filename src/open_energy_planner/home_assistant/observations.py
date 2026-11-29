@@ -137,6 +137,33 @@ def capture_deadline(spec: SourceSpec, report: ObservationReport):
     )
 
 
+def _current_forecast_intervals(basis, revision, now):
+    """Require a matching, current forecast horizon and remove its elapsed energy."""
+    if basis is None:
+        raise InputsUnavailable("forecast_or_prices_unavailable")
+    if (
+        basis.config_revision != revision
+        or not basis.forecast_version
+        or not basis.price_version
+        or basis.valid_until <= now
+    ):
+        raise InputsUnavailable("forecast_or_prices_invalid")
+    intervals = tuple(
+        step
+        for step in basis.problem.intervals
+        if step.start + timedelta(hours=step.duration_h) > now
+    )
+    if not intervals or intervals[0].start > now:
+        raise InputsUnavailable("forecast_or_prices_have_no_current_coverage")
+    first = intervals[0]
+    if first.start < now:
+        intervals = (
+            slice_interval(first, now, first.start + timedelta(hours=first.duration_h)),
+            *intervals[1:],
+        )
+    return intervals
+
+
 class SnapshotAssembler:
     """Combine validated current observations with independent future forecasts and prices."""
 
@@ -169,29 +196,7 @@ class SnapshotAssembler:
         ages and future-input validity, retaining the original observation evidence.
         """
         until = self.expiry(configuration, report, now)
-        if basis is None:
-            raise InputsUnavailable("forecast_or_prices_unavailable")
-        if (
-            basis.config_revision != configuration.revision
-            or not basis.forecast_version
-            or not basis.price_version
-            or basis.valid_until <= now
-        ):
-            raise InputsUnavailable("forecast_or_prices_invalid")
-        problem = basis.problem
-        intervals = tuple(
-            step
-            for step in problem.intervals
-            if step.start + timedelta(hours=step.duration_h) > now
-        )
-        if not intervals or intervals[0].start > now:
-            raise InputsUnavailable("forecast_or_prices_have_no_current_coverage")
-        first = intervals[0]
-        if first.start < now:
-            intervals = (
-                slice_interval(first, now, first.start + timedelta(hours=first.duration_h)),
-                *intervals[1:],
-            )
+        intervals = _current_forecast_intervals(basis, configuration.revision, now)
         until = min(until, basis.valid_until)
         return InputSnapshot(
             snapshot_id=str(uuid4()),
@@ -200,7 +205,7 @@ class SnapshotAssembler:
             measurement_version=report.version,
             forecast_version=basis.forecast_version,
             price_version=basis.price_version,
-            problem=replace(problem, intervals=intervals),
+            problem=replace(basis.problem, intervals=intervals),
             source="home_assistant",
             maximum_input_age_s=(until - report.captured_at).total_seconds(),
             measurement_evidence=report.readings,
