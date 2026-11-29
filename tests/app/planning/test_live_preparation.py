@@ -5,6 +5,7 @@ import threading
 from dataclasses import replace
 from datetime import timedelta
 from types import SimpleNamespace
+from unittest.mock import Mock, call
 
 import pytest
 
@@ -92,3 +93,126 @@ def test_preparation_keeps_loop_free_and_drains_repeated_cancellation_before_unl
         assert bool(invalidated) is (expire and not close)
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    "seconds,force,busy,admitted",
+    [
+        (59, False, False, True),
+        (60, False, False, False),
+        (60, True, False, True),
+        (59, True, True, False),
+    ],
+)
+def test_prepared_ev_session_respects_submission_window_and_authority_order(
+    seconds, force, busy, admitted
+):
+    """A prepared session is latched while late or busy and recorded only after coordinator submission."""
+    config = configuration()
+    clock = [NOW]
+    events = Mock()
+    events.execution_deviated.return_value = False
+    events.unsubmitted_sessions.return_value = {}
+    planner = SimpleNamespace(
+        submit=events.submit, closed=False, busy=False, published=None, active=None, reason=None
+    )
+    ev = SimpleNamespace(
+        issue=None,
+        execution_deviated=events.execution_deviated,
+        unsubmitted_sessions=events.unsubmitted_sessions,
+        record_submitted_sessions=events.record_submitted_sessions,
+        accept_execution_deviations=events.accept_execution_deviations,
+    )
+
+    def current_basis(*_args, **_kwargs):
+        """Keep forecast versions stable so only the EV session schedules the next round."""
+        return basis(config)
+
+    live = LiveInputs(
+        planner, Mock(), SimpleNamespace(current=current_basis), clock=lambda: clock[0], ev=ev
+    )
+    live.configuration = config
+    live.receive(parse_report(report_body(now=NOW), config, NOW))
+    previous = live.current_snapshot
+    events.reset_mock()
+
+    boundary = NOW + timedelta(minutes=5)
+    clock[0] = boundary + timedelta(seconds=seconds)
+    live.report = parse_report(report_body(now=clock[0]), config, clock[0])
+    planner.active = previous
+    planner.reason = "stale_input"
+    published = {"plan_id": "previous"}
+    planner.published = (previous, published)
+    planner.busy = busy
+    sessions = {"session": "synthetic-ev"}
+    events.unsubmitted_sessions.return_value = sessions
+
+    def submit(snapshot):
+        """Observe coordinator state at the actual promotion point."""
+        assert live.current_snapshot is snapshot
+        assert live.last_submission == clock[0]
+        assert not live.replan_requested
+
+    events.submit.side_effect = submit
+    asyncio.run(live.refresh_async(force=force, boundary=boundary))
+
+    snapshot = live.current_snapshot
+    assert snapshot.measured_at == clock[0]
+    assert previous.measured_at == NOW
+    expected = [
+        call.execution_deviated(published, clock[0]),
+        call.unsubmitted_sessions(snapshot.problem, previous.snapshot_id),
+    ]
+    if admitted:
+        expected.extend(
+            [
+                call.submit(snapshot),
+                call.record_submitted_sessions(
+                    sessions, snapshot.snapshot_id, previous.snapshot_id
+                ),
+                call.accept_execution_deviations(clock[0]),
+            ]
+        )
+    assert events.mock_calls == expected
+    assert live.replan_requested is (not admitted)
+    assert live.last_submission == (clock[0] if admitted else NOW)
+
+
+def test_prepared_forecasts_expire_before_submission_while_measurements_remain_fresh():
+    """Reaching the captured forecast deadline revokes plan authority even if HA input is current."""
+    config = configuration()
+    clock = [NOW]
+    valid_until = NOW + timedelta(seconds=1)
+    events = Mock()
+    planner = SimpleNamespace(
+        submit=events.submit, invalidate=events.invalidate, closed=False, busy=False
+    )
+
+    def current_basis(*_args, **_kwargs):
+        """Capture a forecast that is valid at preparation start and expires during the work."""
+        return replace(basis(config), valid_until=valid_until)
+
+    live = LiveInputs(
+        planner, events, SimpleNamespace(current=current_basis), clock=lambda: clock[0]
+    )
+    live.configuration = config
+    live.report = parse_report(report_body(now=NOW), config, NOW)
+    live.command_authority_changed = events.command_authority_changed
+    live.last_submission = NOW - timedelta(minutes=5)
+
+    def prepare(snapshot, _now):
+        """Advance the test clock to the deadline after the original snapshot has been captured."""
+        clock[0] = valid_until
+        return snapshot
+
+    live.prepare_snapshot = prepare
+    asyncio.run(live.refresh_async(force=True))
+
+    assert live.current_snapshot is None
+    assert live.replan_requested
+    assert live.last_submission == NOW - timedelta(minutes=5)
+    assert events.mock_calls == [
+        call.invalidate("forecast_or_prices_invalid"),
+        call.invalidate_plan(),
+        call.command_authority_changed(),
+    ]
