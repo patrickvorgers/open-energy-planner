@@ -699,6 +699,21 @@ def _require_command_feedback(
     return credit_evidence
 
 
+def _publication_snapshot(repository, number, state, client):
+    """Reconfirm the current revision and evidence after persisting an outbox intent."""
+    _, final_checks = require_revision(repository, number, state, client)
+    require_resolved_threads(repository, number, client)
+    if provider_active(final_checks):
+        raise VerificationError("A provider started before command publication")
+    final_comments = comments_for(repository, number, client)
+    final_codex = codex_review_state(final_comments, state["head"])
+    if final_codex and final_codex.get("status") != "completed":
+        raise VerificationError("Codex started before command publication")
+    if feedback_digest(final_comments) != state["feedback_digest"]:
+        raise VerificationError("Provider feedback changed before command publication")
+    return final_checks, final_comments
+
+
 def send_command(
     repository,
     number,
@@ -765,16 +780,7 @@ def send_command(
     if credit_evidence is not None:
         state["greptile_credit"] = credit_evidence
     save_state(state, subject, client)
-    _, final_checks = require_revision(repository, number, state, client)
-    require_resolved_threads(repository, number, client)
-    if provider_active(final_checks):
-        raise VerificationError("A provider started before command publication")
-    final_comments = comments_for(repository, number, client)
-    final_codex = codex_review_state(final_comments, state["head"])
-    if final_codex and final_codex.get("status") != "completed":
-        raise VerificationError("Codex started before command publication")
-    if feedback_digest(final_comments) != state["feedback_digest"]:
-        raise VerificationError("Provider feedback changed before command publication")
+    final_checks, final_comments = _publication_snapshot(repository, number, state, client)
     if credit_evidence is not None:
         require_credit_evidence(credit_evidence, final_comments)
         if greptile_completed_check(final_checks):
@@ -1177,20 +1183,39 @@ def _advance_terminal_provider(
         )
 
 
+def _matches_frozen_draft(repository, current, state, client):
+    """Confirm the draft and live base still match the original request."""
+    return (
+        current.get("state") == "open"
+        and current.get("draft") is True
+        and current.get("head", {}).get("sha") == state["head"]
+        and current.get("base", {}).get("sha") == state["base"]
+        and client.get(f"repos/{repository}/git/ref/heads/main").get("object", {}).get("sha")
+        == state["base"]
+    )
+
+
+def _fresh_provider_feedback(state, comments):
+    """Keep subsequent replies scoped to one request and reject competing commands."""
+    fresh = [
+        row
+        for row in comments
+        if row["id"] > state["command"] and instant(row["created_at"]) >= instant(state["sent"])
+    ]
+    if any(provider_command_comment(row) for row in fresh):
+        raise VerificationError(
+            "Another provider command makes this request ambiguous. Inspect the PR"
+        )
+    return fresh
+
+
 def advance(repository, number, state, comments, client, now, publisher=None):
     """Resume one request using fresh provider metadata, without interpreting findings as failures."""
     if state["phase"] in TERMINAL:
         return
     current = client.get(f"repos/{repository}/pulls/{number}")
     subject = current["node_id"]
-    if (
-        current.get("state") != "open"
-        or current.get("draft") is not True
-        or current.get("head", {}).get("sha") != state["head"]
-        or current.get("base", {}).get("sha") != state["base"]
-        or client.get(f"repos/{repository}/git/ref/heads/main").get("object", {}).get("sha")
-        != state["base"]
-    ):
+    if not _matches_frozen_draft(repository, current, state, client):
         state.update(
             phase="superseded",
             message="The frozen Draft or main changed. Request review of the updated revision explicitly.",
@@ -1211,15 +1236,7 @@ def advance(repository, number, state, comments, client, now, publisher=None):
         record_publication(state, published["id"], published["created_at"], subject, client)
     if state["phase"] == "coderabbit" and now - instant(state["sent"]) > REVIEW_TIMEOUT:
         return block_request(state, subject, client, category="coderabbit")
-    fresh = [
-        row
-        for row in comments
-        if row["id"] > state["command"] and instant(row["created_at"]) >= instant(state["sent"])
-    ]
-    if any(provider_command_comment(row) for row in fresh):
-        raise VerificationError(
-            "Another provider command makes this request ambiguous. Inspect the PR"
-        )
+    fresh = _fresh_provider_feedback(state, comments)
     if state["phase"] == "waiting":
         if state["resume"] is None:
             return block_request(state, subject, client, category="retry")
