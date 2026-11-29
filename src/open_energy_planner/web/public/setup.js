@@ -4,7 +4,7 @@ import {sessionResponse} from "./settings-actions.js";
 import {InstallationLayout} from "./installation-layout.js";
 import {PriceSourceSettings} from "./price-sources.js";
 import {sourceRefresh} from "./source-refresh.js";
-import {azimuthLabel, DIRECTION_CHOICES, editableSolarPanels, DEFAULT_PANEL_TILT_DEGREES} from "./solar-geometry.js";
+import {azimuthLabel, DIRECTION_CHOICES, editableSolarPanels, solarGeometryForSave} from "./solar-geometry.js";
 // The browser collects settings. Domain validation, storage and planning stay in the app.
 const $ = (id) => document.getElementById(id);
 const MAX_PANEL_NAME_LENGTH = 200;
@@ -20,14 +20,30 @@ let strategyRequestVersion = 0;
 let strategyPendingRequest = null;
 let configurationGeneration = 0;
 let pendingSolarSources = [];
-/** Include precise drafts and import provenance even when their visible controls are unchanged. */
-const installationValues = () => [[...$("wizard").elements]
-    .filter((control) => control.id !== "strategy" && !control.hasAttribute("data-view-control") && ["INPUT", "SELECT", "TEXTAREA"].includes(control.tagName))
-    .map((control) => [control.id || control.name || control.dataset.field || "", control.type, control.type === "checkbox" ? control.checked : control.dataset.originalPanelName ?? control.dataset.precisePercentage ?? control.value]),
-    solarRows.map(editor => [editor.old.entity_id, (editor.old.ha_imports || []).map(provider => [
+/** Capture only persisted installation fields, including values hidden by display formatting. */
+function installationControlValues(controls) {
+    return [...controls]
+        .filter(control => control.id !== "strategy" && !control.hasAttribute("data-view-control") && ["INPUT", "SELECT", "TEXTAREA"].includes(control.tagName))
+        .map(control => [
+            control.id || control.name || control.dataset.field || "",
+            control.type,
+            control.type === "checkbox" ? control.checked : control.dataset.originalPanelName ?? control.dataset.precisePercentage ?? control.value,
+        ]);
+}
+
+/** Include provider provenance even when the visible geometry has not changed. */
+function solarImportValues(source) {
+    const imports = (source.ha_imports || []).map(provider => [
         provider.adapter, provider.entry_id, provider.inverter_limit_w ?? null,
         provider.panels.map(panel => [panel.panel_id, panel.capacity_w, panel.azimuth, panel.tilt, panel.name || ""]),
-    ])])];
+    ]);
+    return [source.entity_id, imports];
+}
+
+const installationValues = () => [
+    installationControlValues($("wizard").elements),
+    solarRows.map(editor => solarImportValues(editor.old)),
+];
 /** Imported Energy members need confirmation even when their prefilled controls have not changed. */
 const installationDirty = () => installationReady && (pendingSolarSources.length > 0 || JSON.stringify(installationValues()) !== installationBaseline);
 // Keep category snapshots precise so pending navigation consent cannot discard a newer draft.
@@ -310,6 +326,16 @@ function solarOwnershipMessage(state, capacity) {
         : "Waiting for complete Home Assistant panel settings. No panel geometry has been assumed.";
 }
 
+/** Accept changed provider geometry only for an unsaved source still following Home Assistant. */
+function changedSolarProposal(state, followDraftGeometry, savedSource, source, geometry) {
+    if (state.state !== "following" || !followDraftGeometry || savedSource) return null;
+    const proposal = suggestedSolarSource(source.entity_id);
+    if (!proposal.panels?.length) return null;
+    const currentImports = source.ha_imports || [];
+    if (!currentImports.length && [...geometry.querySelectorAll("[data-key]")].some(control => control.value !== "")) return null;
+    return JSON.stringify(currentImports) === JSON.stringify(proposal.ha_imports) ? null : proposal;
+}
+
 /** Keep eligible, unsaved HA-owned drafts in sync without replacing manual or saved geometry. */
 function bindSolarGeometryOwnership(geometry, editor) {
     const ownership = config.panel_settings?.[editor.old.entity_id] || {managed: true, state: "unavailable"};
@@ -325,11 +351,8 @@ function bindSolarGeometryOwnership(geometry, editor) {
             followDraftGeometry = false;
             if (!savedSource && editor.old.ha_imports?.length) editor.old = {...editor.old, ha_imports: []};
         }
-        const proposal = state.state === "following" && followDraftGeometry && !savedSource
-            ? suggestedSolarSource(editor.old.entity_id) : null;
-        const emptyGeometry = [...geometry.querySelectorAll("[data-key]")].every(control => control.value === "");
-        if (proposal?.panels?.length && (editor.old.ha_imports?.length || emptyGeometry)
-            && JSON.stringify(editor.old.ha_imports || []) !== JSON.stringify(proposal.ha_imports)) {
+        const proposal = changedSolarProposal(state, followDraftGeometry, savedSource, editor.old, geometry);
+        if (proposal) {
             editor.old = {...editor.old, ...proposal};
             renderSolarGeometry(geometry, node, proposal.panels);
         }
@@ -644,8 +667,7 @@ function solarDefinition({node, old}, inverters) {
     }
     const originalPanels = editableSolarPanels(old);
     const panels = panelDefinitions(node, originalPanels);
-    if (!panels.length) throw new Error("Add at least one panel group for this production meter.");
-    const unchangedManual = !old.panels?.length && JSON.stringify(panels) === JSON.stringify(originalPanels);
+    const geometry = solarGeometryForSave(old, originalPanels, panels);
     const savedWatts = config.solar?.inverters.find(inverter => inverter.inverter_id === old.inverter_id)?.ac_limit_w;
     registerConverter(inverters, {
         inverter_id: draft.inverter_id,
@@ -658,10 +680,7 @@ function solarDefinition({node, old}, inverters) {
         source_id: old.source_id,
         entity_id: draft.entity_id,
         inverter_id: draft.inverter_id,
-        capacity_w: unchangedManual ? old.capacity_w : panels.reduce((total, panel) => total + panel.capacity_w, 0),
-        orientation: old.orientation || "south",
-        tilt: old.tilt ?? DEFAULT_PANEL_TILT_DEGREES,
-        panels: unchangedManual ? [] : panels,
+        ...geometry,
         can_curtail: draft.can_curtail,
         forecast_source: draft.forecast_source,
         learning_start: learningStart(draft.learning_start, old.learning_start),
@@ -797,20 +816,22 @@ function showStep(value) {
 }
 /** Validate an installation area before locking controls and reveal its invalid field. */
 function validateVisible(area = step) {
-    for (const input of document
-        .querySelector(`[data-step="${area}"]`)
-        .querySelectorAll("input,select"))
-        if (!input.checkValidity()) {
-            if (area !== step) showStep(area);
-            const container = area === 1 ? "solar-rows" : area === 2 ? "battery-rows" : null;
-            if (container) {
-                const selector = area === 1 ? "installation-solar" : "installation-battery";
-                $(selector).value = String([...$(container).children].findIndex(row => row.contains(input)));
-                layout.selectDevice(selector, container);
-            }
-            input.reportValidity(); return false;
-        }
-    return true;
+    const inputs = document.querySelector(`[data-step="${area}"]`).querySelectorAll("input,select");
+    const invalid = [...inputs].find(input => !input.checkValidity());
+    if (!invalid) return true;
+    if (area !== step) showStep(area);
+    revealInvalidSource(area, invalid);
+    invalid.reportValidity();
+    return false;
+}
+
+/** Reveal the selected solar or battery draft before the browser reports invalid input. */
+function revealInvalidSource(area, input) {
+    const container = area === 1 ? "solar-rows" : area === 2 ? "battery-rows" : null;
+    if (!container) return;
+    const selector = area === 1 ? "installation-solar" : "installation-battery";
+    $(selector).value = String([...$(container).children].findIndex(row => row.contains(input)));
+    layout.selectDevice(selector, container);
 }
 const PRICE_STATUS_REFRESH_MS = 30000;
 const CENTS_PER_EURO = 100;

@@ -1721,7 +1721,9 @@ def test_installation_design_reveals_invalid_unselected_source_before_advancing(
     page.get_by_role("button", name="Continue", exact=True).click()
     expect(page.locator("#installation-solar")).to_have_value("1")
     second = page.locator("#solar-rows > fieldset").nth(1)
-    expect(second.get_by_label("Panel capacity (kWp)", exact=True)).to_be_visible()
+    capacity = second.get_by_label("Panel capacity (kWp)", exact=True)
+    expect(capacity).to_be_visible()
+    expect(capacity).to_be_focused()
     assert read_settings(page, url)["installation"] is None
     expect(page.get_by_role("button", name="Save installation", exact=True)).to_be_hidden()
     second.get_by_label("Panel capacity (kWp)", exact=True).fill("2")

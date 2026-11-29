@@ -513,6 +513,10 @@ def test_unrelated_save_preserves_panel_watts_and_configuration_version(
     assert read_settings(page, url)["solar"] == original
     if "\n" in panel_name or "\r" in panel_name:
         installation_area(page, 1, edit=True)
+        shortcut = groups.first.get_by_label("Direction shortcut", exact=True)
+        expect(shortcut).to_have_value("180")
+        shortcut.select_option("")
+        expect(page.locator("#installation-save-state")).not_to_contain_text("Unsaved changes")
         groups.first.get_by_label("Panel group name", exact=True).fill("Forecastroof")
         expect(page.locator("#installation-save-state")).to_contain_text("Unsaved changes")
         page.get_by_role("button", name="Save installation", exact=True).click()
