@@ -595,25 +595,31 @@ class SqlPlanRepository:
             )
             .where(PLANS.c.plan_id.in_(identities))
         )
-        versions = {}
         try:
             with self.engine.connect() as connection:
-                for row in connection.execute(query):
-                    version = None
-                    if row.field is not None:
-                        if row.payload is None:
-                            raise ValueError("Archive contract block missing")
-                        version = json.loads(decode_payload(row.payload))
-                        if digest(version) != row.value_ref:
-                            raise ValueError("Archive contract hash mismatch")
-                        if version is not None and not isinstance(version, str):
-                            raise ValueError("Archive contract version invalid")
-                    versions[row.plan_id] = version
+                versions = {
+                    row.plan_id: self._project_contract_version(row)
+                    for row in connection.execute(query)
+                }
         except SQLAlchemyError:
             raise OSError("Archive contract read failed") from None
         if versions.keys() != identities:
             raise ValueError("Archive plan missing")
         return versions
+
+    @staticmethod
+    def _project_contract_version(row):
+        """Read the optional contract version only after verifying its own identity."""
+        if row.field is None:
+            return None
+        if row.payload is None:
+            raise ValueError("Archive contract block missing")
+        version = json.loads(decode_payload(row.payload))
+        if digest(version) != row.value_ref:
+            raise ValueError("Archive contract hash mismatch")
+        if version is not None and not isinstance(version, str):
+            raise ValueError("Archive contract version invalid")
+        return version
 
     def get_context(self, plan_id):
         """Read a hash-verified historical calculation projection without presenting it as an original plan."""
@@ -661,48 +667,51 @@ class SqlPlanRepository:
             )
             .where(PLANS.c.plan_id.in_(identities))
         )
-        controlled, found, checked = set(), set(), set()
         try:
             with self.engine.connect() as connection:
-                for row in connection.execute(query):
-                    found.add(row.plan_id)
-                    if row.field is None:
-                        continue
-                    if row.payload is None:
-                        raise ValueError("Archive control block missing")
-                    if row.value_ref in checked:
-                        continue
-                    entities = json.loads(decode_payload(row.payload))
-                    if digest(entities) != row.value_ref:
-                        raise ValueError("Archive control hash mismatch")
-                    if not isinstance(entities, list) or any(
-                        not isinstance(entity, str) for entity in entities
-                    ):
-                        raise ValueError("Archive control list invalid")
-                    controlled.update(entities)
-                    checked.add(row.value_ref)
+                controlled, found = self._project_original_controls(connection.execute(query))
+            if found != identities:
+                with self.engine.connect() as connection:
+                    retained = select(PLAN_CONTEXTS).where(
+                        PLAN_CONTEXTS.c.plan_id.in_(identities - found)
+                    )
+                    for row in connection.execute(retained).mappings():
+                        controlled.update(
+                            self._read_control_list(row["controls"], row["controls_hash"])
+                        )
+                        found.add(row["plan_id"])
         except SQLAlchemyError:
             raise OSError("Archive control read failed") from None
         if found != identities:
-            try:
-                with self.engine.connect() as connection:
-                    for row in connection.execute(
-                        select(PLAN_CONTEXTS).where(PLAN_CONTEXTS.c.plan_id.in_(identities - found))
-                    ).mappings():
-                        entities = json.loads(decode_payload(row["controls"]))
-                        if digest(entities) != row["controls_hash"]:
-                            raise ValueError("Archive control hash mismatch")
-                        if not isinstance(entities, list) or any(
-                            not isinstance(entity, str) for entity in entities
-                        ):
-                            raise ValueError("Archive control list invalid")
-                        controlled.update(entities)
-                        found.add(row["plan_id"])
-            except SQLAlchemyError:
-                raise OSError("Archive control read failed") from None
-            if found != identities:
-                raise ValueError("Controlled-consumer publication evidence unavailable")
+            raise ValueError("Controlled-consumer publication evidence unavailable")
         return sorted(controlled)
+
+    @classmethod
+    def _project_original_controls(cls, rows):
+        """Verify each shared control list once and record every found original plan."""
+        controlled, found, checked = set(), set(), set()
+        for row in rows:
+            found.add(row.plan_id)
+            if row.field is None:
+                continue
+            if row.payload is None:
+                raise ValueError("Archive control block missing")
+            if row.value_ref not in checked:
+                controlled.update(cls._read_control_list(row.payload, row.value_ref))
+                checked.add(row.value_ref)
+        return controlled, found
+
+    @staticmethod
+    def _read_control_list(payload, reference):
+        """Require unchanged control evidence with a list of string entity identities."""
+        entities = json.loads(decode_payload(payload))
+        if digest(entities) != reference:
+            raise ValueError("Archive control hash mismatch")
+        if not isinstance(entities, list) or any(
+            not isinstance(entity, str) for entity in entities
+        ):
+            raise ValueError("Archive control list invalid")
+        return entities
 
     def day_plan(self, start, end):
         """Return the first original publication in a local-day window, matching the permanent daily anchor."""
