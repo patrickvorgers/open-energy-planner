@@ -806,7 +806,11 @@ class ThermalService:
         )
 
     def _assemble_thermal_work(self, rows, rooms, problem, weather, now, ready, timezone):
-        """Create thermal work and evidence using the same refined replacement intervals."""
+        """Build thermal work and matching provenance in the same device order.
+
+        Return None if any admitted room cannot use the refined replacement
+        intervals. The caller then restores the full household baseline.
+        """
         zone = ZoneInfo(timezone)
         works = [
             boiler_work(row, self.readings[row["id"]], problem.intervals, now, ready, zone)

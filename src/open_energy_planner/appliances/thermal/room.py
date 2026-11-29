@@ -111,7 +111,12 @@ def fit_room(indoor, outdoor, energy_history, now, *, full_load_power_w):
 
 
 def _fit_training_response(training, idle):
-    """Estimate passive loss from idle hours and electrical gain from the training window."""
+    """Fit passive loss per hour and electrical gain in degrees Celsius per kWh.
+
+    Return the loss, one-hour retention, gain and effective heating response.
+    Return None when the loss hits a search bound or the gain is nonfinite
+    or outside the accepted range.
+    """
     loss = min(
         LOSS_RATES_PER_HOUR,
         key=lambda candidate: sum(
