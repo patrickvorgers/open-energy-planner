@@ -74,6 +74,34 @@ def forecast_context(demand, solar, catalogue, original):
     return deepcopy(context)
 
 
+def _capture_day(previous, now, day, timezone):
+    """Freeze only a continuously observed transition and pre-midnight forecast references."""
+    start, end = day_window(day, timezone)
+    complete_capture = (
+        previous["at"] < start <= now
+        and (now - previous["at"]).total_seconds() <= MAX_CAPTURE_GAP_SECONDS
+    )
+    frozen = deepcopy(previous["context"]) if complete_capture else None
+    if frozen is not None:
+        for entries in frozen["input_snapshot"].values():
+            entries[:] = [
+                entry for entry in entries if datetime.fromisoformat(entry["issued_at"]) <= start
+            ]
+    record = {
+        "day": day,
+        "timezone": timezone,
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "captured_at": now.isoformat(),
+        "observed_at": previous["at"].isoformat(),
+        "context": frozen,
+        "capture_issue": None
+        if complete_capture
+        else "Midnight was not continuously observed. No daily forecast was recorded",
+    }
+    return {**record, "version": digest(record)}
+
+
 class DailyForecastArchive:
     """Own immutable midnight baselines independently of plan publication.
 
@@ -156,37 +184,13 @@ class DailyForecastArchive:
         previous = self.previous
         if previous is not None and now < previous["at"]:
             return
-        if previous is not None and previous["timezone"] == timezone:
-            previous_day = previous["at"].astimezone(zone).date().isoformat()
-            if previous_day != day:
-                start, end = day_window(day, timezone)
-                complete_capture = (
-                    previous["at"] < start <= now
-                    and (now - previous["at"]).total_seconds() <= MAX_CAPTURE_GAP_SECONDS
-                )
-                frozen = deepcopy(previous["context"]) if complete_capture else None
-                if frozen is not None:
-                    for entries in frozen["input_snapshot"].values():
-                        entries[:] = [
-                            entry
-                            for entry in entries
-                            if datetime.fromisoformat(entry["issued_at"]) <= start
-                        ]
-                record = {
-                    "day": day,
-                    "timezone": timezone,
-                    "start": start.isoformat(),
-                    "end": end.isoformat(),
-                    "captured_at": now.isoformat(),
-                    "observed_at": previous["at"].isoformat(),
-                    "context": frozen,
-                    "capture_issue": None
-                    if complete_capture
-                    else "Midnight was not continuously observed. No daily forecast was recorded",
-                }
-                record["version"] = digest(record)
-                self.pending = record
-                self._persist()
+        if (
+            previous is not None
+            and previous["timezone"] == timezone
+            and previous["at"].astimezone(zone).date().isoformat() != day
+        ):
+            self.pending = _capture_day(previous, now, day, timezone)
+            self._persist()
         self.previous = {"at": now, "timezone": timezone, "context": deepcopy(context)}
 
     def read(self, day, timezone):
