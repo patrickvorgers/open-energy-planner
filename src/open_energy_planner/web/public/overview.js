@@ -165,34 +165,37 @@ function tooltipTotalRow(flows, name, dayTotals) {
     return line;
 }
 
+/** Retain a category heading and the total of every flow even if some rows are hidden. */
+function tooltipSection(name, items, flows, dayTotals) {
+    const section = document.createElement("section"), table = document.createElement("table");
+    if (name) {
+        const heading = document.createElement("h4");
+        heading.textContent = name; section.append(heading);
+        if (name === "Battery state") section.className = "chart-tooltip-state";
+    }
+    for (const item of items) table.append(tooltipItemRow(item));
+    if (flows.length) table.append(tooltipTotalRow(flows, name, dayTotals));
+    section.append(table);
+    return section;
+}
+
 /** Render the visible rows and the totals of all flows separately. */
 function tooltipSections(items, totalItems, groupedBalance, dayTotals) {
-    const groups = groupedBalance ? ["Production", "Consumption", "Battery state"].map(name => [name, items.filter(item => item.dataset.tooltipGroup === name)]).filter(([name, items]) => items.length || totalItems.some(item => item.dataset.tooltipGroup === name)) : [[null, items]];
     const sections = document.createElement("div"); sections.className = groupedBalance ? "balance-tooltip-groups" : "";
-    for (const [name, items] of groups) {
-        const section = document.createElement("section"), table = document.createElement("table");
-        if (name) {
-            const heading = document.createElement("h4"); heading.textContent = name; section.append(heading);
-            if (name === "Battery state") section.className = "chart-tooltip-state";
-        }
-        for (const item of items) table.append(tooltipItemRow(item));
+    if (!groupedBalance) {
+        sections.append(tooltipSection(null, items, totalItems.filter(item => item.dataset.tooltipGroup === null), dayTotals));
+        return sections;
+    }
+    for (const name of ["Production", "Consumption", "Battery state"]) {
+        const visible = items.filter(item => item.dataset.tooltipGroup === name);
         const flows = totalItems.filter(item => item.dataset.tooltipGroup === name);
-        if (flows.length) table.append(tooltipTotalRow(flows, name, dayTotals));
-        section.append(table); sections.append(section);
+        if (visible.length || flows.length) sections.append(tooltipSection(name, visible, flows, dayTotals));
     }
     return sections;
 }
 
-/** Keep labels, right-aligned numbers and units in distinct columns without interpreting provider text as HTML. */
-function renderTooltip({chart: instance, tooltip}, node, balance = false, balanceTime = null) {
-    const batteryPlan = instance.canvas.id === "battery-plan-chart";
-    node.classList.remove("chart-tooltip-day", "chart-tooltip-linked"); node.style.maxHeight = "";
-    node.hidden = !tooltip.opacity || Boolean(instance.canvas.closest("[hidden]"));
-    if (node.hidden) return;
-    node.replaceChildren();
-    const {items: pointItems, interval} = balance
-        ? balanceTooltipData(instance, tooltip, balanceTime) : {items: tooltip.dataPoints, interval: null};
-    let items = [...pointItems];
+/** Render separate title and period lines without interpreting evidence as markup. */
+function tooltipHeading(node, tooltip, interval) {
     const title = document.createElement("p"); title.className = "chart-tooltip-title";
     title.textContent = interval ? `From ${when(interval.start)} to ${when(interval.end)}` : tooltip.title.join(" - "); node.append(title);
     if (tooltip.periodLabel) {
@@ -201,34 +204,60 @@ function renderTooltip({chart: instance, tooltip}, node, balance = false, balanc
         period.textContent = tooltip.periodLabel;
         node.append(period);
     }
-    if (interval) {
-        // Flow bars use midpoints. Attach only recorded start states, never interpolate a missing SoC.
-        instance.data.datasets.forEach((dataset, index) => {
-            if (dataset.tooltipGroup !== "Battery state" || !instance.isDatasetVisible(index)) return;
-            const point = dataset.data.find(point => point.x === (interval.coveredStart ?? interval.start) && point.y != null);
-            if (point && !items.some(item => item.dataset === dataset)) items.push({dataset: {...dataset, label: `${dataset.label} at start`}, parsed: point});
-        });
-    }
-    if (batteryPlan) items = items.filter(item => item.dataset.type !== "bar" || Math.abs(item.parsed.y) >= BATTERY_FLOW_DISPLAY_MIN);
-    // Totals retain original flows even when the legend or display threshold hides a series.
-    const totalItems = interval && !batteryPlan ? instance.data.datasets.filter(dataset => dataset.type === "bar").map(dataset => {
+}
+
+/** Attach only visible, recorded start states to a flow interval; never interpolate missing SoC. */
+function appendTooltipStartStates(instance, interval, items) {
+    instance.data.datasets.forEach((dataset, index) => {
+        if (dataset.tooltipGroup !== "Battery state" || !instance.isDatasetVisible(index)) return;
+        const point = dataset.data.find(point => point.x === (interval.coveredStart ?? interval.start) && point.y != null);
+        if (point && !items.some(item => item.dataset === dataset)) {
+            items.push({dataset: {...dataset, label: `${dataset.label} at start`}, parsed: point});
+        }
+    });
+}
+
+/** Totals retain all original flow bars even when the legend hides a series. */
+function intervalTooltipTotals(instance, interval) {
+    return instance.data.datasets.filter(dataset => dataset.type === "bar").map(dataset => {
         const point = dataset.data.find(point => point.start === interval.start && point.end === interval.end);
         return {dataset, parsed: {y: point?.y}};
-    }) : tooltip.balanceItems || [];
-    const groupedBalance = balance && !batteryPlan;
-    node.classList.toggle("chart-tooltip-balance", groupedBalance);
-    const sections = tooltipSections(items, totalItems, groupedBalance, tooltip.balanceItems);
-    node.append(sections);
+    });
+}
+
+/** Keep explanations specific to the selected flow interval and chart. */
+function appendTooltipNotes(node, {tooltip, interval, totalItems, chartId}) {
     const notes = [...(interval ? balanceNotes(interval, when) : tooltip.afterBody)];
-    if (totalItems.length && !(interval && instance.canvas.id === "plan-chart")) {
+    if (totalItems.length && !(interval && chartId === "plan-chart")) {
         notes.push("Totals include all flows, including hidden series. Supply is positive. Use is negative.");
     }
     if (notes.length) {
         const explanation = document.createElement("p"); explanation.className = "chart-tooltip-explanation";
         explanation.textContent = notes.join("\n"); node.append(explanation);
     }
+}
+
+/** Keep labels, right-aligned numbers and units in distinct columns without interpreting provider text as HTML. */
+function renderTooltip({chart: instance, tooltip}, node, balance = false, balanceTime = null) {
+    node.classList.remove("chart-tooltip-day", "chart-tooltip-linked"); node.style.maxHeight = "";
+    node.hidden = !tooltip.opacity || Boolean(instance.canvas.closest("[hidden]"));
+    if (node.hidden) return;
+    node.replaceChildren();
+    const batteryPlan = instance.canvas.id === "battery-plan-chart";
+    const {items: pointItems, interval} = balance
+        ? balanceTooltipData(instance, tooltip, balanceTime) : {items: tooltip.dataPoints, interval: null};
+    let items = [...pointItems];
+    tooltipHeading(node, tooltip, interval);
+    if (interval) appendTooltipStartStates(instance, interval, items);
+    if (batteryPlan) items = items.filter(item => item.dataset.type !== "bar" || Math.abs(item.parsed.y) >= BATTERY_FLOW_DISPLAY_MIN);
+    const totalItems = interval && !batteryPlan ? intervalTooltipTotals(instance, interval) : tooltip.balanceItems || [];
+    const groupedBalance = balance && !batteryPlan;
+    node.classList.toggle("chart-tooltip-balance", groupedBalance);
+    node.append(tooltipSections(items, totalItems, groupedBalance, tooltip.balanceItems));
+    appendTooltipNotes(node, {tooltip, interval, totalItems, chartId: instance.canvas.id});
     positionChartTooltip(node, instance.canvas, tooltip.caretX, tooltip.caretY);
 }
+
 /** Distinguish a selected balance interval from inspection of a single SoC point. */
 function balanceTooltipData(chart, {dataPoints, interval: pinnedInterval}, time) {
     const pointReadout = {items: dataPoints, interval: dataPoints.find(item => item.raw.start != null)?.raw};
@@ -370,6 +399,14 @@ function linkedChartInteraction(canvas, tooltip, hideTooltip, signal) {
         $("inspect-time").value = inspectSteps.indexOf(interval.firstStep);
         inspect();
     };
+    /** Repaint a changed price quarter even when Chart.js reports the same active points. */
+    const updateLinkedHover = (chart, event, inChartArea) => {
+        const interval = inChartArea ? intervalAt(chart, event.x) : null;
+        const changedPrice = canvas.id === "price-chart" && interval && interval !== linkedInterval;
+        const refreshPrice = changedPrice && !tooltip.hidden && !tooltip.classList.contains("chart-tooltip-linked");
+        selectLinkedInterval(interval);
+        if (refreshPrice) renderLinkedTooltip(chart, tooltip, interval, chart.tooltip.caretY, false);
+    };
     canvas.tabIndex = 0;
     canvas.addEventListener("keydown", event => {
         const chart = charts.get(canvas.id);
@@ -387,14 +424,7 @@ function linkedChartInteraction(canvas, tooltip, hideTooltip, signal) {
         id: "linkedPlanCursor",
         beforeEvent(chart, {event, inChartArea, replay}) {
             if (replay || !priceInputPlanId) return;
-            if (INTERVAL_POINTER_EVENTS.has(event.type)) {
-                const interval = inChartArea ? intervalAt(chart, event.x) : null;
-                // A new quarter can retain the same active price points and skip Chart.js's external callback.
-                const refreshPrice = canvas.id === "price-chart" && interval && interval !== linkedInterval
-                    && !tooltip.hidden && !tooltip.classList.contains("chart-tooltip-linked");
-                selectLinkedInterval(interval);
-                if (refreshPrice) renderLinkedTooltip(chart, tooltip, interval, chart.tooltip.caretY, false);
-            }
+            if (INTERVAL_POINTER_EVENTS.has(event.type)) updateLinkedHover(chart, event, inChartArea);
             if (event.type === "mouseout" && !tooltip.classList.contains("chart-tooltip-linked")) selectLinkedInterval(null);
         },
         afterEvent(chart, {event, inChartArea, replay}) {
@@ -440,6 +470,33 @@ function positionDayTooltip(tooltip, button) {
     tooltip.style.top = `${placeBelow ? bounds.bottom : bounds.top - tooltip.offsetHeight}px`;
     tooltip.style.left = `${Math.max(margin, Math.min(bounds.left + (bounds.width - tooltip.offsetWidth) / 2, innerWidth - tooltip.offsetWidth - margin))}px`;
 }
+
+/** Project a day's clipped energy in the original interval coverage and installation calendar. */
+function planningDayTotals(instance, series, {date, start, end}) {
+    const intervals = series.find(entry => entry.type === "bar" && entry.intervals.length)?.intervals;
+    if (!intervals) return null;
+    const from = Math.max(start, intervals[0].coveredStart ?? intervals[0].start);
+    const to = Math.min(end, intervals.at(-1).coveredEnd ?? intervals.at(-1).end);
+    if (to <= from) return null;
+    const balanceItems = series.flatMap((entry, index) => entry.type !== "bar" ? [] : [{
+        dataset: {...instance.data.datasets[index], unit: "kWh"}, datasetIndex: index, raw: {},
+        parsed: {y: balancePeriodEnergy(entry.intervals, from, to)}
+    }]);
+    const items = balanceItems.filter(item => instance.isDatasetVisible(item.datasetIndex));
+    return {from, to, items, balanceItems, ...planningDayCoverage(date, from, to, balanceItems)};
+}
+
+/** Explain truncated or incomplete daily totals without reinterpreting their projected energy. */
+function planningDayCoverage(date, from, to, balanceItems) {
+    const nextDayStart = calendarDayStart(nextDate(date));
+    const partial = from > calendarDayStart(date) || to < nextDayStart;
+    const endDay = to === nextDayStart ? " (next day)" : "";
+    const notes = [partial ? "Partial day. Totals cover only the shown planned period." : "Totals cover this complete calendar day."];
+    if (balanceItems.some(item => item.parsed.y == null)) notes.push("A dash means that energy is unavailable because interval evidence is missing or inconsistent.");
+    const periodLabel = partial ? `From ${calendarTime(from)} to ${calendarTime(to)}${endDay}.` : null;
+    return {notes, periodLabel};
+}
+
 /**
  * Attach inspection of signed daily kWh without changing archived plan inputs.
  * @param {Chart} instance Chart supplying current series visibility and canvas geometry.
@@ -469,28 +526,16 @@ function planningDayHeading(instance, series, tooltip, summary, heading, {date, 
     /** Read current visible flows and transfer the accessible description to this date only. */
     const show = () => {
         if (dismissed) return;
-        const intervals = series.find(entry => entry.type === "bar" && entry.intervals.length)?.intervals;
-        if (!intervals) return;
-        const from = Math.max(start, intervals[0].coveredStart ?? intervals[0].start);
-        const to = Math.min(end, intervals.at(-1).coveredEnd ?? intervals.at(-1).end);
-        if (to <= from) return;
-        const balanceItems = series.flatMap((entry, index) => entry.type !== "bar" ? [] : [{
-            dataset: {...instance.data.datasets[index], unit: "kWh"}, datasetIndex: index, raw: {},
-            parsed: {y: balancePeriodEnergy(entry.intervals, from, to)}
-        }]);
-        const items = balanceItems.filter(item => instance.isDatasetVisible(item.datasetIndex));
-        const nextDayStart = calendarDayStart(nextDate(date));
-        const partial = from > calendarDayStart(date) || to < nextDayStart;
-        const endDay = to === nextDayStart ? " (next day)" : "";
-        const notes = [partial ? "Partial day. Totals cover only the shown planned period." : "Totals cover this complete calendar day."];
-        if (balanceItems.some(item => item.parsed.y == null)) notes.push("A dash means that energy is unavailable because interval evidence is missing or inconsistent.");
+        const totals = planningDayTotals(instance, series, {date, start, end});
+        if (!totals) return;
+        const {from, to, items, balanceItems, notes, periodLabel} = totals;
         if (summary.owner !== button) {
             summary.owner?.removeAttribute("aria-describedby");
             summary.owner = button; summary.pinned = false;
         }
         const bounds = button.getBoundingClientRect(), canvas = instance.canvas.getBoundingClientRect();
         renderTooltip({chart: instance, tooltip: {opacity: 1, dataPoints: items, balanceItems, title: [`Expected energy totals: ${dateLabel(date)}`],
-            periodLabel: partial ? `From ${calendarTime(from)} to ${calendarTime(to)}${endDay}.` : null, afterBody: notes, caretX: bounds.left + bounds.width / 2 - canvas.left, caretY: bounds.bottom - canvas.top}}, tooltip, true);
+            periodLabel, afterBody: notes, caretX: bounds.left + bounds.width / 2 - canvas.left, caretY: bounds.bottom - canvas.top}}, tooltip, true);
         tooltip.classList.add("chart-tooltip-day");
         button.setAttribute("aria-describedby", tooltip.id);
         const scenario = {"plan-chart": "optimizer", "self-consumption-chart": "self_consumption"}[instance.canvas.id];
@@ -706,7 +751,7 @@ function createOverviewLegend(id, series, {preserveVisibility, signal, gridSteps
         for (const index of indexes) result.setDatasetVisibility(index, checked);
     }
     /** Keep rounding eligibility separate from the user's checkbox selection. */
-    function syncLegend(instance) {
+    function syncDeviceVisibility(instance) {
         const minimum = instance.options.scales.x.min ?? -Infinity;
         const maximum = instance.options.scales.x.max ?? Infinity;
         for (const {label, input, indexes, device} of legendEntries) {
@@ -714,6 +759,11 @@ function createOverviewLegend(id, series, {preserveVisibility, signal, gridSteps
             label.hidden = !eligibleDeviceBars(instance, indexes, minimum, maximum);
             for (const index of indexes) instance.setDatasetVisibility(index, input.checked && !label.hidden);
         }
+    }
+
+    /** Match all visible labels and bulk choices to the range and dataset state. */
+    function syncLegend(instance) {
+        syncDeviceVisibility(instance);
         if (deviceKey) deviceKey.hidden = !legendEntries.some(({label, device}) => device && !label.hidden);
         if (selectAll) {
             const eligible = legendEntries.filter(({label}) => !label.hidden);
@@ -722,21 +772,24 @@ function createOverviewLegend(id, series, {preserveVisibility, signal, gridSteps
         }
         chartKeys.forEach((item, index) => { item.hidden = !instance.isDatasetVisible(index); });
     }
-    /** Attach controls after Chart.js has created the datasets. */
-    function renderLegend(result) {
+    /** The bulk control applies only to series eligible in the current time range. */
+    function appendBulkLegendControl(result) {
+        if (!series.length) return;
+        selectAll = document.createElement("button");
+        selectAll.type = "button"; selectAll.className = "secondary";
+        selectAll.setAttribute("aria-controls", id);
+        selectAll.addEventListener("click", () => {
+            const eligible = legendEntries.filter(({label}) => !label.hidden);
+            const checked = !eligible.every(({input}) => input.checked);
+            for (const entry of eligible) setLegendVisibility(result, entry, checked);
+            applyRange();
+        });
+        seriesHost.append(selectAll);
+    }
+
+    /** Group controls by stable identity; labels can change without changing visibility choices. */
+    function appendLegendEntries(result) {
         const {datasets} = result.data;
-        if (series.length) {
-            selectAll = document.createElement("button");
-            selectAll.type = "button"; selectAll.className = "secondary";
-            selectAll.setAttribute("aria-controls", id);
-            selectAll.addEventListener("click", () => {
-                const eligible = legendEntries.filter(({label}) => !label.hidden);
-                const checked = !eligible.every(({input}) => input.checked);
-                for (const entry of eligible) setLegendVisibility(result, entry, checked);
-                applyRange();
-            });
-            seriesHost.append(selectAll);
-        }
         const legendGroups = new Map();
         series.forEach((s, index) => {
             const identity = s.legendId ?? index;
@@ -758,6 +811,10 @@ function createOverviewLegend(id, series, {preserveVisibility, signal, gridSteps
             label.append(input, swatch, document.createTextNode(s.legendName || s.name)); seriesHost.append(label);
             legendEntries.push(entry);
         }
+    }
+
+    /** Display visible series and the independently rendered Grid mode key. */
+    function appendLegendKeys(datasets) {
         const disclosure = legend.querySelector("details");
         for (const dataset of datasets) {
             const item = document.createElement("span"), swatch = document.createElement("span");
@@ -787,6 +844,13 @@ function createOverviewLegend(id, series, {preserveVisibility, signal, gridSteps
         if (!datasets.some((d) => d.data.length)) {
             const empty = document.createElement("p"); empty.textContent = "No covered data available."; legend.append(empty);
         }
+    }
+
+    /** Attach controls only after Chart.js has created the datasets. */
+    function renderLegend(result) {
+        appendBulkLegendControl(result);
+        appendLegendEntries(result);
+        appendLegendKeys(result.data.datasets);
     }
     return {planningLegend: planComparison, syncLegend, renderLegend};
 }
@@ -827,6 +891,27 @@ function overviewValueAxes({id, unit, minimum, balance, hasSoc, linked}) {
     };
 }
 
+/** Re-anchor a pinned quarter only while its chart still intersects the viewport. */
+function repositionLinkedTooltip(id, tooltip) {
+    if (!linkedInterval || !tooltip.classList.contains("chart-tooltip-linked") || tooltip.hidden) return false;
+    const chart = charts.get(id), bounds = chart.canvas.getBoundingClientRect();
+    if (!(bounds.bottom > 0 && bounds.top < innerHeight)) return false;
+    const time = (linkedInterval.start + linkedInterval.end) / 2;
+    positionChartTooltip(tooltip, chart.canvas, chart.scales.x.getPixelForValue(time), chart.chartArea.top);
+    return true;
+}
+
+/** Keep native focus scrolling from dismissing the visible date that owns a summary. */
+function repositionFocusedDaySummary(tooltip, owner, target) {
+    const bounds = owner?.getBoundingClientRect();
+    const movesOwner = target === document || target === window
+        || target instanceof Element && target.contains(owner);
+    if (!owner || owner !== document.activeElement || !movesOwner || tooltip.hidden) return false;
+    if (!(bounds.bottom > 0 && bounds.top < innerHeight && bounds.right > 0 && bounds.left < innerWidth)) return false;
+    positionDayTooltip(tooltip, owner);
+    return true;
+}
+
 /** Own one chart's tooltip, scroll positioning, and keyboard dismissal. */
 function createOverviewTooltip(id) {
     $(`${id}-tooltip`)?.remove();
@@ -845,21 +930,8 @@ function createOverviewTooltip(id) {
     }, {signal: tooltipEvents.signal});
     window.addEventListener("scroll", event => {
         if (event.target instanceof Node && tooltip.contains(event.target)) return;
-        if (linkedInterval && tooltip.classList.contains("chart-tooltip-linked") && !tooltip.hidden) {
-            const chart = charts.get(id), bounds = chart.canvas.getBoundingClientRect();
-            if (bounds.bottom > 0 && bounds.top < innerHeight) {
-                const time = (linkedInterval.start + linkedInterval.end) / 2;
-                positionChartTooltip(tooltip, chart.canvas, chart.scales.x.getPixelForValue(time), chart.chartArea.top);
-                return;
-            }
-        }
-        const owner = daySummary.owner, bounds = owner?.getBoundingClientRect();
-        const movesOwner = event.target === document || event.target === window
-            || event.target instanceof Element && event.target.contains(owner);
-        if (owner && owner === document.activeElement && movesOwner && !tooltip.hidden
-            && bounds.bottom > 0 && bounds.top < innerHeight && bounds.right > 0 && bounds.left < innerWidth) {
-            positionDayTooltip(tooltip, owner);
-        } else hideTooltip();
+        if (repositionLinkedTooltip(id, tooltip)) return;
+        if (!repositionFocusedDaySummary(tooltip, daySummary.owner, event.target)) hideTooltip();
     }, {capture: true, signal: tooltipEvents.signal});
     return {tooltip, daySummary, hideTooltip, tooltipEvents};
 }
@@ -906,6 +978,89 @@ function overviewDataset(entry, index, id, unit) {
     };
 }
 
+/** Own the mouse position and readout policy for a single chart instance. */
+function overviewChartInspection({id, balance, axisTime, tooltip, hideTooltip}) {
+    let balanceTime = null, priceHoverTime = null;
+    const batteryPlan = id === "battery-plan-chart";
+    const onHover = (event, _elements, instance) => {
+        if (id === "price-chart") priceHoverTime = instance.scales.x.getValueForPixel(event.x);
+        if (balance) {
+            const hits = instance.getElementsAtEventForMode(event, "nearest", {axis: "xy", intersect: true}, false);
+            balanceTime = id !== "plan-chart" && !batteryPlan && hits.some(hit => instance.data.datasets[hit.datasetIndex].tooltipGroup === "Battery state")
+                ? null : instance.scales.x.getValueForPixel(event.x);
+        }
+    };
+    const external = (context) => {
+        if (!context.tooltip.opacity && tooltip.classList.contains("chart-tooltip-linked")) return;
+        hideTooltip();
+        const time = balanceTime; balanceTime = null;
+        if (id === "price-chart" && priceInputPlanId) {
+            if (!context.tooltip.opacity) return;
+            const cursorTime = priceHoverTime ?? context.tooltip.dataPoints?.[0]?.parsed.x;
+            const quarter = linkedInterval ?? planningQuarterAt(cursorTime);
+            if (!quarter) return;
+            renderLinkedTooltip(context.chart, tooltip, quarter, context.tooltip.caretY, false);
+        } else renderTooltip(context, tooltip, balance, time);
+    };
+    const callbacks = {
+        title: (items) => !items.length ? "" : items[0].raw.start != null ? `From ${axisTime(items[0].raw.start)} to ${axisTime(items[0].raw.end)}` : axisTime(items[0].parsed.x),
+        label: (item) => `${item.dataset.label}: ${valueText(item.parsed.y, item.dataset.unit)} ${item.dataset.unit}`,
+        afterBody: items => chartTooltipNotes(items, {id, balance, axisTime, priceHoverTime})
+    };
+    return {onHover, readout: {enabled: false, external, callbacks}};
+}
+
+/** Install chart overlays in drawing order and dispose every listener with its owner. */
+function overviewPlugins({canvas, id, calendarDates, gridSteps, linked, syncLegend, tooltip, tooltipEvents, hideTooltip}) {
+    const plugins = [intervalWidths];
+    if (id === "price-chart") plugins.push(dailyPriceExtremes);
+    if (!calendarDates) plugins.push(calendarDays);
+    if (gridSteps) plugins.push(gridModeStrip(gridSteps, positionDayTooltip));
+    if (linked) plugins.push(linkedChartInteraction(canvas, tooltip, hideTooltip, tooltipEvents.signal));
+    plugins.push(
+        {id: "deviceLegend", beforeUpdate: syncLegend},
+        {id: "ownedTooltip", afterDestroy() { hideTooltip(); tooltipEvents.abort(); tooltip.remove(); }}
+    );
+    return plugins;
+}
+
+/** Choose calendar-day or installation-clock formatting independently of the axis layout. */
+function overviewAxisTime(utcDays, calendarDates) {
+    if (calendarDates) return value => dateLabel(localDate(value));
+    if (utcDays) return value => dateLabel(new Date(value).toISOString().slice(0, 10));
+    return value => when(value);
+}
+
+/** Use original interval ticks and the installation-local or explicit calendar labels. */
+function overviewTimeAxis({id, canvas, datasets, utcDays, calendarDates, axisTime}) {
+    return {type: "linear", offset: false, grid: {display: false}, display: id !== "plan-chart",
+        afterBuildTicks: utcDays ? undefined : scale => buildOverviewTimeTicks(scale, canvas, datasets, calendarDates),
+        ticks: {maxTicksLimit: MAX_TIME_AXIS_LABELS, maxRotation: 0, callback: value => utcDays || calendarDates ? axisTime(value) : calendarTime(value)},
+        title: {display: utcDays || calendarDates, text: "Calendar date"}};
+}
+
+/** Configure layout, axes and the chart's read-only input handlers. */
+function overviewChartOptions({
+    id, canvas, series, datasets, unit, minimum, balance, linked, hasSoc, gridSteps,
+    utcDays, calendarDates, axisTime, planningLegend, onHover, readout,
+    tooltip, daySummary, hideTooltip
+}) {
+    const onHeading = planningLegend ? (instance, heading, day) => {
+        hideTooltip();
+        planningDayHeading(instance, series, tooltip, daySummary, heading, day);
+    } : null;
+    return {
+        responsive: true, maintainAspectRatio: false, animation: false, parsing: false,
+        layout: {padding: {right: linked && !hasSoc ? LINKED_RIGHT_AXIS_PX : 0, bottom: gridSteps ? GRID_MODE_STRIP_HEIGHT_PX : 0}},
+        interaction: {mode: "nearest", axis: "x", intersect: false},
+        onHover,
+        plugins: {calendarDays: {utc: utcDays, showHeadings: showPlanningDayHeadings(id), onHeading}, valueAxisHeadroom: {group: null}, legend: {display: false}, tooltip: readout},
+        scales: {x: overviewTimeAxis({id, canvas, datasets, utcDays, calendarDates, axisTime}),
+            ...overviewValueAxes({id, unit, minimum, balance, hasSoc, linked})},
+        onClick: id === "energy-chart" ? (_event, elements) => inspectGridExchange(datasets, elements[0]) : undefined
+    };
+}
+
 /**
  * Render series into canvas id, destroying its previous chart, removing its tooltip
  * and rebuilding its accessible legend. Current-price series retain their visibility.
@@ -923,8 +1078,6 @@ function overviewDataset(entry, index, id, unit) {
  * without category-style end padding. Interval timestamps already determine bar widths.
  */
 function chart(id, series, {utcDays = false, calendarDates = false, unit = "", minimum = null, balance = false, preserveVisibility = false, deferRange = false, gridSteps = null} = {}) {
-    let balanceTime = null, priceHoverTime = null;
-    const batteryPlan = id === "battery-plan-chart";
     if (balance) series = quarterBalanceSeries(series);
     charts.get(id)?.destroy();
     const {tooltip, daySummary, hideTooltip, tooltipEvents} = createOverviewTooltip(id);
@@ -932,47 +1085,16 @@ function chart(id, series, {utcDays = false, calendarDates = false, unit = "", m
     const linked = isLinkedChart(id);
     const hasSoc = series.some(entry => entry.axis === "soc");
     const {planningLegend, syncLegend, renderLegend} = createOverviewLegend(id, series, {preserveVisibility, signal: tooltipEvents.signal, gridSteps, legend});
-    const axisTime = calendarDates ? value => dateLabel(localDate(value)) : utcDays ? (value) => dateLabel(new Date(value).toISOString().slice(0, 10)) : value => when(value);
+    const axisTime = overviewAxisTime(utcDays, calendarDates);
     const datasets = series.map((entry, index) => overviewDataset(entry, index, id, unit));
+    const {onHover, readout} = overviewChartInspection({id, balance, axisTime, tooltip, hideTooltip});
     const result = new Chart(canvas, {
-        type: "line", data: {datasets: planningLegend ? [] : datasets}, plugins: [intervalWidths, ...(id === "price-chart" ? [dailyPriceExtremes] : []), ...(calendarDates ? [] : [calendarDays]), ...(gridSteps ? [gridModeStrip(gridSteps, positionDayTooltip)] : []), ...(linked ? [linkedChartInteraction(canvas, tooltip, hideTooltip, tooltipEvents.signal)] : []), {
-            id: "deviceLegend",
-            beforeUpdate: syncLegend
-        }, {id: "ownedTooltip", afterDestroy() { hideTooltip(); tooltipEvents.abort(); tooltip.remove(); }}],
-        options: {responsive: true, maintainAspectRatio: false, animation: false, parsing: false,
-            layout: {padding: {right: linked && !hasSoc ? LINKED_RIGHT_AXIS_PX : 0, bottom: gridSteps ? GRID_MODE_STRIP_HEIGHT_PX : 0}},
-            interaction: {mode: "nearest", axis: "x", intersect: false},
-            onHover: (event, _elements, instance) => {
-                if (id === "price-chart") priceHoverTime = instance.scales.x.getValueForPixel(event.x);
-                if (balance) {
-                    const hits = instance.getElementsAtEventForMode(event, "nearest", {axis: "xy", intersect: true}, false);
-                    balanceTime = id !== "plan-chart" && !batteryPlan && hits.some(hit => instance.data.datasets[hit.datasetIndex].tooltipGroup === "Battery state")
-                        ? null : instance.scales.x.getValueForPixel(event.x);
-                }
-            },
-            plugins: {calendarDays: {utc: utcDays, showHeadings: showPlanningDayHeadings(id), onHeading: planningLegend ? (instance, heading, day) => { hideTooltip(); planningDayHeading(instance, series, tooltip, daySummary, heading, day); } : null}, valueAxisHeadroom: {group: null}, legend: {display: false}, tooltip: {enabled: false, external: (context) => {
-                if (!context.tooltip.opacity && tooltip.classList.contains("chart-tooltip-linked")) return;
-                hideTooltip();
-                const time = balanceTime; balanceTime = null;
-                if (id === "price-chart" && priceInputPlanId) {
-                    if (!context.tooltip.opacity) return;
-                    const cursorTime = priceHoverTime ?? context.tooltip.dataPoints?.[0]?.parsed.x;
-                    const quarter = linkedInterval ?? planningQuarterAt(cursorTime);
-                    if (!quarter) return;
-                    renderLinkedTooltip(context.chart, tooltip, quarter, context.tooltip.caretY, false);
-                } else renderTooltip(context, tooltip, balance, time);
-            }, callbacks: {
-                title: (items) => !items.length ? "" : items[0].raw.start != null ? `From ${axisTime(items[0].raw.start)} to ${axisTime(items[0].raw.end)}` : axisTime(items[0].parsed.x),
-                label: (item) => `${item.dataset.label}: ${valueText(item.parsed.y, item.dataset.unit)} ${item.dataset.unit}`,
-                afterBody: items => chartTooltipNotes(items, {id, balance, axisTime, priceHoverTime})
-            }}},
-            scales: {x: {type: "linear", offset: false, grid: {display: false}, display: id !== "plan-chart",
-                afterBuildTicks: utcDays ? undefined : (scale) => buildOverviewTimeTicks(scale, canvas, datasets, calendarDates),
-                ticks: {maxTicksLimit: MAX_TIME_AXIS_LABELS, maxRotation: 0, callback: (value) => utcDays || calendarDates ? axisTime(value) : calendarTime(value)},
-                title: {display: utcDays || calendarDates, text: "Calendar date"}},
-                ...overviewValueAxes({id, unit, minimum, balance, hasSoc, linked})},
-            onClick: id === "energy-chart" ? (_event, elements) => inspectGridExchange(datasets, elements[0]) : undefined
-        }
+        type: "line", data: {datasets: planningLegend ? [] : datasets}, plugins: overviewPlugins({canvas, id, calendarDates, gridSteps, linked, syncLegend, tooltip, tooltipEvents, hideTooltip}),
+        options: overviewChartOptions({
+            id, canvas, series, datasets, unit, minimum, balance, linked, hasSoc, gridSteps,
+            utcDays, calendarDates, axisTime, planningLegend, onHover, readout,
+            tooltip, daySummary, hideTooltip
+        })
     });
     // Complete scenario data before the owner applies one shared range for this batch.
     if (planningLegend) {
