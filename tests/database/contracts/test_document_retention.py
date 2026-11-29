@@ -154,6 +154,20 @@ def test_corrupt_legacy_document_rolls_back_the_whole_backfill_batch(settlement)
         "not-a-progress-record",
         {"stage": "unknown", "after": None},
         {"stage": "complete", "after": "bad"},
+        {"stage": "documents", "after": ["solar", ""]},
+        {"stage": "values", "after": "g" * 64},
+        {
+            "stage": "complete",
+            "after": ["not-expiring", "2026-03-30T12:00:00.000000+00:00", "solar", "future.json"],
+        },
+        {
+            "stage": "complete",
+            "after": ["forecast", "2026-03-30T12:00:00+00:00", "solar", "future.json"],
+        },
+        {
+            "stage": "complete",
+            "after": ["forecast", "2026-03-30T12:00:00.000000+01:00", "solar", "future.json"],
+        },
     ],
 )
 def test_corrupt_progress_cannot_enable_expiry(settlement, progress):
@@ -329,6 +343,8 @@ def test_expiry_cursor_resumes_across_kinds_ages_and_namespaces(settlement):
         archived(demand, "forecast", identity, {"version": identity}, age_days=33)
     root = "quality-day-frozen.json"
     demand.write(root, {"references": protected})
+    next_name = archived(demand, "forecast", "a" * 64, {"kwh": 0.125}, age_days=33)
+    next_namespace = archived(solar, "forecast", "b" * 64, {"kwh": 0.125}, age_days=33)
     solar_name = archived(solar, "forecast", "c" * 64, {"kwh": 0.25}, age_days=32)
     other_kind = archived(demand, "model-parameters", "d" * 64, {"coefficient": 0.375})
     young = archived(demand, "forecast", "e" * 64, {"kwh": 0.5}, age_days=29)
@@ -337,7 +353,8 @@ def test_expiry_cursor_resumes_across_kinds_ages_and_namespaces(settlement):
     cursor = maintenance.read("archive-retention.json")["after"]
     assert cursor[0] == "forecast" and len(cursor) == 4
     reopened = SqlDocuments(engine, "savings")
-    assert maintain_documents(reopened, NOW) == 2
+    assert maintain_documents(reopened, NOW) == 4
+    assert not demand.exists(next_name) and not solar.exists(next_namespace)
     assert not solar.exists(solar_name) and not demand.exists(other_kind)
     assert demand.exists(young)
     assert all(demand.exists(f"forecast-{identity}.json") for identity in protected)
