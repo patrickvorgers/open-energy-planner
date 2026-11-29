@@ -378,12 +378,14 @@ def test_recorder_sql_failure_keeps_statistics_scan_and_next_appliance(monkeypat
             _,
         ):
             other = "sensor.next_energy"
-            scans, posts, raw_reads = [], [], []
+            steps, raw_reads = [], []
             native = appliance_raw_history.get_last_state_changes
 
             def failing(hass, count, identity):
                 """Raise the SQL adapter's genuine exception type from inside the physical executor."""
                 raw_reads.append(identity)
+                if identity != POWER:
+                    steps.append((identity, "raw"))
                 if identity == ENTITY:
                     raise OperationalError(
                         "private-sql-sentinel", {}, RuntimeError("private-driver-sentinel")
@@ -402,12 +404,13 @@ def test_recorder_sql_failure_keeps_statistics_scan_and_next_appliance(monkeypat
                     }
                 if path == "/v1/appliances":
                     return {"devices": []}
-                posts.append((path, body["entity_id"]))
+                if path == "/v1/appliances/history":
+                    steps.append((body["entity_id"], body["resolution"]))
                 return {}
 
             async def historical(_coordinator, _device, entity, *_arguments):
                 """Observe that raw degradation cannot bypass the existing bounded statistical scan owner."""
-                scans.append(entity)
+                steps.append((entity, "historical"))
                 return False
 
             monkeypatch.setattr(appliance_raw_history, "get_last_state_changes", failing)
@@ -421,10 +424,12 @@ def test_recorder_sql_failure_keeps_statistics_scan_and_next_appliance(monkeypat
                 appliance_observer_session="native-fixture",
             )
             await appliance_history.process(coordinator)
-            assert scans == [ENTITY, other]
+            assert steps == [
+                (entity, phase)
+                for entity in (ENTITY, other)
+                for phase in ("hour", "5minute", "raw", "historical")
+            ]
             assert raw_reads == [ENTITY, other, POWER]
-            assert posts.count(("/v1/appliances/history", ENTITY)) == 2
-            assert posts.count(("/v1/appliances/history", other)) == 2
             assert "private-sql-sentinel" not in caplog.text
             assert "private-driver-sentinel" not in caplog.text
 

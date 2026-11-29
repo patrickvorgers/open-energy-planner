@@ -397,8 +397,17 @@ def receive(coordinator, value):
     previous = getattr(coordinator, "appliances", {})
     old = {row["entity_id"]: row for row in previous.get("devices", [])}
     known = {item["entity_id"] for item in coordinator.consumer_forecasts.get("options", [])}
+    rows = _validated_appliances(value.get("devices", []), known)
+    # Validate the entire optional document before publishing any event.
+    for row in rows:
+        _publish_task_events(coordinator, row, old.get(row["entity_id"], {}))
+    coordinator.appliances = {**value, "devices": rows}
+
+
+def _validated_appliances(devices, known):
+    """Validate the complete projection and retain only current Energy appliances."""
     rows, seen = [], set()
-    for row in value.get("devices", []):
+    for row in devices:
         if not isinstance(row, dict) or not isinstance(row.get("entity_id"), str):
             raise TypeError("Invalid Energy appliance")
         if row["entity_id"] not in known:
@@ -418,69 +427,64 @@ def receive(coordinator, value):
             timestamp(row["finish_before"])
         _validate_task(row)
         rows.append(row)
-    # Validate the entire optional document before publishing any event.
-    for row in rows:
-        task = row.get("task")
-        identity = consumer_identity(row["entity_id"])
-        device = dr.async_get(coordinator.hass).async_get_device_by_identifier(
-            (DOMAIN, projection_id(coordinator.entry) + "_" + identity), coordinator.entry.entry_id
+    return rows
+
+
+def _publish_task_events(coordinator, row, before):
+    """Publish accepted task transitions and unexpired start requests for one appliance."""
+    task = row.get("task")
+    identity = consumer_identity(row["entity_id"])
+    device = dr.async_get(coordinator.hass).async_get_device_by_identifier(
+        (DOMAIN, projection_id(coordinator.entry) + "_" + identity), coordinator.entry.entry_id
+    )
+    previous_task = before.get("task")
+    if (
+        device
+        and task
+        and task["status"] == "cancelled"
+        and previous_task
+        and previous_task["id"] == task["id"]
+        and previous_task["status"] != "cancelled"
+    ):
+        coordinator.hass.bus.async_fire(
+            DOMAIN + "_appliance_cancelled",
+            {
+                "device_id": device.id,
+                "task_id": task["id"],
+                "attempt_id": (task.get("attempt") or {}).get("id"),
+                "previous_status": previous_task["status"],
+            },
         )
-        before = old.get(row["entity_id"], {})
-        previous_task = before.get("task")
-        if (
-            device
-            and task
-            and task["status"] == "cancelled"
-            and previous_task
-            and previous_task["id"] == task["id"]
-            and previous_task["status"] != "cancelled"
-        ):
-            coordinator.hass.bus.async_fire(
-                DOMAIN + "_appliance_cancelled",
-                {
-                    "device_id": device.id,
-                    "task_id": task["id"],
-                    "attempt_id": (task.get("attempt") or {}).get("id"),
-                    "previous_status": previous_task["status"],
-                },
-            )
-        if (
-            device
-            and row.get("request")
-            and dt_util.utcnow() < timestamp(row["request"]["expires_at"])
-        ):
-            coordinator.hass.bus.async_fire(
-                DOMAIN + "_appliance_request", {"device_id": device.id, **row["request"]}
-            )
-        if (
-            device
-            and task
-            and task["status"] == "start_not_confirmed"
-            and (before.get("task") or {}).get("status") != "start_not_confirmed"
-        ):
-            persistent_notification.async_create(
-                coordinator.hass,
-                "The appliance start was not confirmed. Verify physical execution or confirm cancellation before retrying.",
-                title="Open Energy Planner: Start not confirmed",
-                notification_id=DOMAIN + ".appliance." + identity,
-            )
-            coordinator.hass.bus.async_fire(
-                DOMAIN + "_appliance_expired",
-                {
-                    "device_id": device.id,
-                    "task_id": task["id"],
-                    "attempt_id": task["attempt"]["id"],
-                },
-            )
-        if (
-            (before.get("task") or {}).get("status") == "start_not_confirmed"
-            and task
-            and task["status"] != "start_not_confirmed"
-        ):
-            persistent_notification.async_dismiss(
-                coordinator.hass, DOMAIN + ".appliance." + identity
-            )
-    coordinator.appliances = {**value, "devices": rows}
+    if device and row.get("request") and dt_util.utcnow() < timestamp(row["request"]["expires_at"]):
+        coordinator.hass.bus.async_fire(
+            DOMAIN + "_appliance_request", {"device_id": device.id, **row["request"]}
+        )
+    if (
+        device
+        and task
+        and task["status"] == "start_not_confirmed"
+        and (before.get("task") or {}).get("status") != "start_not_confirmed"
+    ):
+        persistent_notification.async_create(
+            coordinator.hass,
+            "The appliance start was not confirmed. Verify physical execution or confirm cancellation before retrying.",
+            title="Open Energy Planner: Start not confirmed",
+            notification_id=DOMAIN + ".appliance." + identity,
+        )
+        coordinator.hass.bus.async_fire(
+            DOMAIN + "_appliance_expired",
+            {
+                "device_id": device.id,
+                "task_id": task["id"],
+                "attempt_id": task["attempt"]["id"],
+            },
+        )
+    if (
+        (before.get("task") or {}).get("status") == "start_not_confirmed"
+        and task
+        and task["status"] != "start_not_confirmed"
+    ):
+        persistent_notification.async_dismiss(coordinator.hass, DOMAIN + ".appliance." + identity)
 
 
 class ApplianceSensor(ConsumerSensor):
