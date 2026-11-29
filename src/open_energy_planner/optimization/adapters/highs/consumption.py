@@ -14,6 +14,30 @@ from ....installation.model import InstallationProblem
 from .recovery import set_time_budget
 
 
+def _prove_consumption(native, expression, deadline):
+    """Require a finite proved corrected-grid optimum within the remaining budget."""
+    remaining = deadline - perf_counter()
+    if remaining <= 0:
+        return None, "consumption_time_limit"
+    set_time_budget(native, remaining)
+    native.setObjective(expression)
+    if native.run() == highspy.HighsStatus.kError:
+        return None, "consumption_native_error"
+    status = native.getModelStatus()
+    if status != highspy.HighsModelStatus.kOptimal:
+        return None, "consumption_" + (
+            "time_limit"
+            if status == highspy.HighsModelStatus.kTimeLimit
+            else "infeasible"
+            if status == highspy.HighsModelStatus.kInfeasible
+            else "unproven"
+        )
+    optimum = native.getObjectiveValue()
+    if not isfinite(optimum):
+        return None, "consumption_invalid_objective"
+    return optimum, None
+
+
 def prioritize_consumption(model, problem: InstallationProblem, deadline):
     """Fix a proved kWh optimum within the shared budget. Never trade extra import for money.
 
@@ -42,25 +66,9 @@ def prioritize_consumption(model, problem: InstallationProblem, deadline):
     ):
         raise ValueError("Rejected consumption priority precision")
     try:
-        remaining = deadline - perf_counter()
-        if remaining <= 0:
-            return None, "consumption_time_limit"
-        set_time_budget(native, remaining)
-        native.setObjective(expression)
-        if native.run() == highspy.HighsStatus.kError:
-            return None, "consumption_native_error"
-        status = native.getModelStatus()
-        if status != highspy.HighsModelStatus.kOptimal:
-            return None, "consumption_" + (
-                "time_limit"
-                if status == highspy.HighsModelStatus.kTimeLimit
-                else "infeasible"
-                if status == highspy.HighsModelStatus.kInfeasible
-                else "unproven"
-            )
-        optimum = native.getObjectiveValue()
-        if not isfinite(optimum):
-            return None, "consumption_invalid_objective"
+        optimum, issue = _prove_consumption(native, expression, deadline)
+        if issue is not None:
+            return None, issue
         columns = list(native.getSolution().col_value)
         native.addConstr(expression <= max(0, optimum) + CONSUMPTION_PRIORITY_TOLERANCE_KWH)
     finally:

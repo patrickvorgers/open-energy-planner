@@ -240,6 +240,18 @@ def _recent_cycle_rows(records):
     ]
 
 
+def _set_profile_basis(settings, observed, explicit_only, fine):
+    """Give verified observed evidence priority when labelling the learned profile."""
+    if observed:
+        settings["profile_basis"] = ProfileBasis.OBSERVED
+    elif explicit_only:
+        settings["profile_basis"] = ProfileBasis.EXPLICIT
+    elif any(record.get("quality") == "recorder_state" for record in fine):
+        settings.pop("profile_basis", None)
+    else:
+        settings["profile_basis"] = ProfileBasis.STATISTICS
+
+
 def refine(settings, records):
     """Use all distinct cycles for energy and available fine cycles for the timing shape.
 
@@ -292,13 +304,6 @@ def refine(settings, records):
         "hourly_cycles": combined.samples - len(fine),
         "fine_cycles": len(fine),
     }
-    if observed:
-        settings["profile_basis"] = ProfileBasis.OBSERVED
-    elif explicit_only:
-        settings["profile_basis"] = ProfileBasis.EXPLICIT
-    elif any(record.get("quality") == "recorder_state" for record in fine):
-        settings.pop("profile_basis", None)
-    else:
-        settings["profile_basis"] = ProfileBasis.STATISTICS
+    _set_profile_basis(settings, observed, explicit_only, fine)
     _apply_program_profiles(settings, fine)
     settings["recent_cycles"] = _recent_cycle_rows(distinct)

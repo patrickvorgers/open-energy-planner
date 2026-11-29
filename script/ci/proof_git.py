@@ -177,17 +177,10 @@ def checkout_tree(expected_head=None):
     ).strip()
 
 
-def immutable_test_sources(revision, root):
-    """Read immutable blobs without candidate execution or archive attribute filtering."""
-    listing = subprocess.run(
-        ["git", "ls-tree", "-rz", sha(revision), "--", "tests"],
-        cwd=root,
-        capture_output=True,
-        check=True,
-        timeout=GIT_TIMEOUT_SECONDS,
-    )
+def _list_test_source_blobs(raw_listing):
+    """Identify Python test paths that refer to ordinary immutable Git blobs."""
     files = []
-    for record in listing.stdout.split(b"\0"):
+    for record in raw_listing.split(b"\0"):
         if not record:
             continue
         metadata, raw_path = record.split(b"\t", 1)
@@ -200,15 +193,12 @@ def immutable_test_sources(revision, root):
         files.append((path, blob))
     if not files:
         raise ValueError("No immutable test sources")
-    contents = subprocess.run(
-        ["git", "cat-file", "--batch"],
-        input=b"".join(blob + b"\n" for _, blob in files),
-        cwd=root,
-        capture_output=True,
-        check=True,
-        timeout=GIT_TIMEOUT_SECONDS,
-    )
-    stream = io.BytesIO(contents.stdout)
+    return files
+
+
+def _decode_test_source_blobs(raw_contents, files):
+    """Decode ordered blobs, failing closed on mismatched, truncated or extra data."""
+    stream = io.BytesIO(raw_contents)
     sources = {}
     for path, requested_blob in files:
         blob, kind, raw_size = stream.readline().split()
@@ -222,6 +212,27 @@ def immutable_test_sources(revision, root):
     if stream.read():
         raise ValueError("Unexpected trailing test source data")
     return sources
+
+
+def immutable_test_sources(revision, root):
+    """Read immutable blobs without candidate execution or archive attribute filtering."""
+    listing = subprocess.run(
+        ["git", "ls-tree", "-rz", sha(revision), "--", "tests"],
+        cwd=root,
+        capture_output=True,
+        check=True,
+        timeout=GIT_TIMEOUT_SECONDS,
+    )
+    files = _list_test_source_blobs(listing.stdout)
+    contents = subprocess.run(
+        ["git", "cat-file", "--batch"],
+        input=b"".join(blob + b"\n" for _, blob in files),
+        cwd=root,
+        capture_output=True,
+        check=True,
+        timeout=GIT_TIMEOUT_SECONDS,
+    )
+    return _decode_test_source_blobs(contents.stdout, files)
 
 
 def immutable_blob(blob, root="."):

@@ -44,6 +44,34 @@ def administration_token(directory):
     return value
 
 
+def _validate_wire_fields(body, fields, *, minimum_length):
+    """Require exactly the expected bounded string fields before checking credentials."""
+    if not isinstance(body, dict) or set(body) != fields:
+        raise web.HTTPBadRequest()
+    if any(
+        not isinstance(value, str) or not minimum_length <= len(value) <= MAX_PAIRING_FIELD_LENGTH
+        for value in body.values()
+    ):
+        raise web.HTTPBadRequest()
+
+
+def _validate_candidate(body):
+    """Apply the standalone request's identity, name and ASCII secret rules."""
+    if not isinstance(body, dict) or set(body) != {"peer_id", "name", "secret"}:
+        raise web.HTTPBadRequest()
+    if any(not isinstance(body[key_item], str) for key_item in body):
+        raise web.HTTPBadRequest()
+    if not body["secret"].isascii():
+        raise web.HTTPBadRequest()
+    if (
+        not MIN_SECRET_LENGTH <= len(body["secret"]) <= MAX_PAIRING_FIELD_LENGTH
+        or not 1 <= len(body["name"]) <= MAX_PEER_NAME_LENGTH
+    ):
+        raise web.HTTPBadRequest()
+    if not MIN_PEER_ID_LENGTH <= len(body["peer_id"]) <= MAX_PEER_NAME_LENGTH:
+        raise web.HTTPBadRequest()
+
+
 class Pairing:
     """Own bounded five-minute requests and one persistent HA peer, separately from planning."""
 
@@ -72,19 +100,7 @@ class Pairing:
         self.expire()
         if not self.fingerprint or self.peer or len(self.pending) >= MAX_PENDING_PAIRING_REQUESTS:
             raise web.HTTPConflict(text="Already paired or too many pending requests")
-        if not isinstance(body, dict) or set(body) != {"peer_id", "name", "secret"}:
-            raise web.HTTPBadRequest()
-        if any(not isinstance(body[key_item], str) for key_item in body):
-            raise web.HTTPBadRequest()
-        if not body["secret"].isascii():
-            raise web.HTTPBadRequest()
-        if (
-            not MIN_SECRET_LENGTH <= len(body["secret"]) <= MAX_PAIRING_FIELD_LENGTH
-            or not 1 <= len(body["name"]) <= MAX_PEER_NAME_LENGTH
-        ):
-            raise web.HTTPBadRequest()
-        if not MIN_PEER_ID_LENGTH <= len(body["peer_id"]) <= MAX_PEER_NAME_LENGTH:
-            raise web.HTTPBadRequest()
+        _validate_candidate(body)
         request_id = secrets.token_urlsafe(PAIRING_REQUEST_ID_ENTROPY_BYTES)
         self.pending = {
             key_item: value_item
@@ -158,15 +174,13 @@ class Pairing:
         os.replace(temporary, self.path)
 
     def claim(self, body):
-        """Return an approved credential only over pinned TLS to the holder of its request secret."""
+        """Return the approval state to the holder of a valid, unexpired request secret.
+
+        Include the stored peer token after approval. The client verifies the TLS
+        pin before contacting the pairing endpoint.
+        """
         self.expire()
-        if not isinstance(body, dict) or set(body) != {"request_id", "secret"}:
-            raise web.HTTPBadRequest()
-        if any(
-            not isinstance(value, str) or len(value) > MAX_PAIRING_FIELD_LENGTH
-            for value in body.values()
-        ):
-            raise web.HTTPBadRequest()
+        _validate_wire_fields(body, {"request_id", "secret"}, minimum_length=0)
         if not body["secret"].isascii():
             raise web.HTTPBadRequest()
         candidate = self.pending.get(body["request_id"])
@@ -187,13 +201,7 @@ class Pairing:
 
     async def supervisor_pair(self, body):
         """Bind the HA reached through the authenticated Supervisor bootstrap, without user consent steps."""
-        if not isinstance(body, dict) or set(body) != {"peer_id", "name", "secret"}:
-            raise web.HTTPBadRequest()
-        if any(
-            not isinstance(value, str) or not 1 <= len(value) <= MAX_PAIRING_FIELD_LENGTH
-            for value in body.values()
-        ):
-            raise web.HTTPBadRequest()
+        _validate_wire_fields(body, {"peer_id", "name", "secret"}, minimum_length=1)
         if not self.supervisor_secret or not hmac.compare_digest(
             body["secret"].encode("utf-8", "replace"), self.supervisor_secret.encode("utf-8")
         ):

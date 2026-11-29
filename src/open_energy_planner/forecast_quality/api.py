@@ -94,6 +94,33 @@ def capture_sources(plan, demand, solar, catalogue, ev, thermal=None):
         )
 
 
+async def _attach_satellite_radiation(series, archive, start, end, now):
+    """Add independent satellite evidence to eligible daily solar comparisons."""
+    for source in series:
+        location = source.pop("weather_location", None)
+        if source.get("scope") != "solar" or not location:
+            continue
+        original = source["radiation"]
+        forecast = {
+            datetime.fromisoformat(row["start"]): row["forecast_w_m2"] for row in original["rows"]
+        }
+        try:
+            satellite, issue = await archive.read(location, start, end, now)
+            source["radiation"] = radiation_view(
+                forecast,
+                satellite,
+                start,
+                end,
+                now,
+                issue=": ".join(filter(None, (original["issue"], issue))) or None,
+            )
+        except (OSError, KeyError, TypeError, ValueError):
+            source["radiation"] = {
+                **original,
+                "issue": "Satellite archive unavailable. Check application storage and refresh.",
+            }
+
+
 def register(
     app, plans, demand, solar, catalogue, lock, satellite_factory=None, *, weather_documents
 ):
@@ -340,31 +367,9 @@ def register(
         except (OSError, KeyError, TypeError, ValueError):
             raise web.HTTPServiceUnavailable(text="Daily forecast evidence unavailable") from None
         start, end = (datetime.fromisoformat(record[key]) for key in ("start", "end"))
-        now = datetime.now(UTC)
-        for source in result["series"]:
-            location = source.pop("weather_location", None)
-            if source.get("scope") != "solar" or not location:
-                continue
-            original = source["radiation"]
-            forecast = {
-                datetime.fromisoformat(row["start"]): row["forecast_w_m2"]
-                for row in original["rows"]
-            }
-            try:
-                satellite, issue = await radiation.read(location, start, end, now)
-                source["radiation"] = radiation_view(
-                    forecast,
-                    satellite,
-                    start,
-                    end,
-                    now,
-                    issue=": ".join(filter(None, (original["issue"], issue))) or None,
-                )
-            except (OSError, KeyError, TypeError, ValueError):
-                source["radiation"] = {
-                    **original,
-                    "issue": "Satellite archive unavailable. Check application storage and refresh.",
-                }
+        await _attach_satellite_radiation(
+            result["series"], radiation, start, end, datetime.now(UTC)
+        )
         return await response_with_models(result)
 
     app.router.add_post("/v1/forecast-quality/history", receive)

@@ -180,6 +180,20 @@ class HistoricalForecastAssessment:
     def __post_init__(self):
         """Validate exact periods, clocks and finite errors before deriving the automatic decision."""
         created = aware(self.created_at)
+        expected = self._expected_origins()
+        found, actual_hours = self._validated_window_coverage(expected, created)
+        scores = self._origin_scores()
+        status = self._assessment_status(found == expected, scores)
+        object.__setattr__(self, "created_at", created)
+        object.__setattr__(self, "status", status)
+        object.__setattr__(self, "per_origin", scores)
+        object.__setattr__(
+            self, "matched_pairs", sum(window.matched_hours for window in self.windows)
+        )
+        object.__setattr__(self, "unique_hours", len(actual_hours))
+
+    def _expected_origins(self):
+        """Validate the evidence identity and enumerate supported run and delay pairs."""
         if (
             self.policy != BACKTEST_POLICY
             or self.weather_policy != FORECAST_WEATHER_POLICY
@@ -198,11 +212,14 @@ class HistoricalForecastAssessment:
             or tuple(sorted(set(self.run_initializations))) != self.run_initializations
         ):
             raise ValueError("Invalid historical solar forecast origins")
-        expected = {
+        return {
             (instant, delay)
             for instant in self.run_initializations
             for delay in SIMULATION_DELAYS_HOURS
         }
+
+    def _validated_window_coverage(self, expected, created):
+        """Check unique matches and provenance clocks, then collect covered physical hours."""
         found, actual_hours = set(), set()
         for window in self.windows:
             key = window.initialized_at, window.origin_delay_hours
@@ -213,7 +230,10 @@ class HistoricalForecastAssessment:
                 != window.initialized_at + timedelta(hours=window.origin_delay_hours)
                 or window.end != window.origin + timedelta(hours=PLANNING_HORIZON_HOURS)
                 or window.matched_hours != PLANNING_HORIZON_HOURS
-                or not aware(window.training_end) <= aware(window.origin)
+            ):
+                raise ValueError("Invalid historical solar forecast window")
+            if (
+                not aware(window.training_end) <= aware(window.origin)
                 or not aware(window.training_end) <= aware(window.model_created_at) <= created
                 or aware(window.end) > created
             ):
@@ -225,6 +245,10 @@ class HistoricalForecastAssessment:
             actual_hours.update(
                 window.origin + index * HOUR for index in range(PLANNING_HORIZON_HOURS)
             )
+        return found, actual_hours
+
+    def _origin_scores(self):
+        """Average each origin delay's matched errors in the defined delay order."""
         scores = []
         for delay in SIMULATION_DELAYS_HOURS:
             windows = [window for window in self.windows if window.origin_delay_hours == delay]
@@ -239,8 +263,12 @@ class HistoricalForecastAssessment:
                         ),
                     )
                 )
+        return tuple(scores)
+
+    def _assessment_status(self, complete, scores):
+        """Require both model and service gains after all planned windows are accounted for."""
         eligible = (
-            found == expected
+            complete
             and self.issue is None
             and all(
                 score.baseline_mae_kwh - error
@@ -249,20 +277,13 @@ class HistoricalForecastAssessment:
                 for error in (score.model_mae_kwh, score.service_mae_kwh)
             )
         )
-        status = (
+        return (
             BacktestStatus.INSUFFICIENT_HISTORY
-            if found != expected or self.issue
+            if not complete or self.issue
             else BacktestStatus.ELIGIBLE
             if eligible
             else BacktestStatus.NOT_IMPROVED
         )
-        object.__setattr__(self, "created_at", created)
-        object.__setattr__(self, "status", status)
-        object.__setattr__(self, "per_origin", tuple(scores))
-        object.__setattr__(
-            self, "matched_pairs", sum(window.matched_hours for window in self.windows)
-        )
-        object.__setattr__(self, "unique_hours", len(actual_hours))
 
     @classmethod
     def restore(cls, body):

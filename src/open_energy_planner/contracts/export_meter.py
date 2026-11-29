@@ -53,24 +53,28 @@ def seed_reading(seed, meters):
     return fsum(meters[entity] for entity in components)
 
 
+def _validated_export_component(spec, reading, report, now):
+    """Require the configured physical meter and its current capture window."""
+    if (
+        not spec.required
+        or spec.quantity != "energy"
+        or reading is None
+        or reading.unit != "kWh"
+        or reading.entity_id != spec.entity_id
+    ):
+        raise ValueError("bonus_export_measurement_required")
+    if not report.captured_at <= now < capture_deadline(spec, report):
+        raise ValueError("bonus_export_measurement_expired")
+    return reading
+
+
 def export_reading(configuration, report, now):
     """Sum current captured kWh counters, retaining original component provenance for reset checks."""
     specs = export_sources(configuration)
     readings = {reading.key: reading for reading in report.readings} if report else {}
-    selected = []
-    for spec in specs:
-        reading = readings.get(spec.key)
-        if (
-            not spec.required
-            or spec.quantity != "energy"
-            or reading is None
-            or reading.unit != "kWh"
-            or reading.entity_id != spec.entity_id
-        ):
-            raise ValueError("bonus_export_measurement_required")
-        if not report.captured_at <= now < capture_deadline(spec, report):
-            raise ValueError("bonus_export_measurement_expired")
-        selected.append(reading)
+    selected = [
+        _validated_export_component(spec, readings.get(spec.key), report, now) for spec in specs
+    ]
     if not selected:
         raise ValueError("bonus_export_measurement_required")
     return replace(

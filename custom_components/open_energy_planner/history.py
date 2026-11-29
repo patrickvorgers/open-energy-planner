@@ -50,15 +50,18 @@ def _validate_range(start, end, discovery):
         raise ValueError("Invalid history request range")
 
 
+def usable_recorder_energy_sum(record):
+    """Recognize a Recorder cumulative energy counter in a supported source unit."""
+    return record[1]["has_sum"] and record[1]["unit_of_measurement"] in ("Wh", "kWh", "MWh")
+
+
 def _energy_metadata(hass, entities):
     """Fetch bounded batches of metadata and require supported cumulative energy."""
     metadata = {}
     for batch in channel_batches(entities):
         metadata.update(get_metadata(hass, statistic_ids=set(batch)))
     if any(
-        not metadata.get(item)
-        or not metadata[item][1]["has_sum"]
-        or metadata[item][1]["unit_of_measurement"] not in ("Wh", "kWh", "MWh")
+        not metadata.get(item) or not usable_recorder_energy_sum(metadata[item])
         for item in entities
     ):
         return None
@@ -214,6 +217,20 @@ def _meter_history(channels, metadata, entities, entity, chunk_basis):
     return {**evidence, "entity_id": entity, "unit": "kWh", "hours": _hour_values(rows)}
 
 
+def _read_history(hass, entity, entities, start, end, basis):
+    """Preserve the admission and response form for the requested Recorder history."""
+    metadata = _energy_metadata(hass, entities)
+    if metadata is None:
+        return {"error": "unsupported_statistics"}
+    if basis in ENERGY_DISCOVERY_BASES:
+        return _discover_history(hass, entity, start, end, metadata[entity], basis)
+    chunk = basis in ENERGY_CHUNK_BASES
+    channels = _hourly_channels(hass, entities, start, end, chunk)
+    if basis == "statistics_sum":
+        return _statistics_history(channels, metadata, entities)
+    return _meter_history(channels, metadata, entities, entity, basis if chunk else None)
+
+
 class HistoryBridge:
     """Read normalized hourly energy statistics only when the app requests missing evidence."""
 
@@ -223,6 +240,14 @@ class HistoryBridge:
         self.last_version = None
         self.retry_after = None
 
+    def _claim_request(self, request, now):
+        """Throttle repeated requests while allowing a new request version immediately."""
+        if self.last_version == request["version"] and self.retry_after and now < self.retry_after:
+            return False
+        self.last_version = request["version"]
+        self.retry_after = now + timedelta(minutes=HISTORY_RETRY_MINUTES)
+        return True
+
     async def capture(self, request):
         """Return compact kWh rows or an explicit failure, with a fifteen-minute retry delay.
 
@@ -230,10 +255,8 @@ class HistoryBridge:
         database connection details cross the local app boundary.
         """
         now = dt_util.utcnow()
-        if self.last_version == request["version"] and self.retry_after and now < self.retry_after:
+        if not self._claim_request(request, now):
             return None
-        self.last_version = request["version"]
-        self.retry_after = now + timedelta(minutes=HISTORY_RETRY_MINUTES)
         result = {"request_version": request["version"]}
         if "recorder" not in self.hass.config.components:
             return {**result, "error": "recorder_unavailable"}
@@ -248,16 +271,8 @@ class HistoryBridge:
         _validate_range(start, end, discovery)
 
         def read():
-            """Dispatch to the matching statistics projection inside Recorder's executor."""
-            metadata = _energy_metadata(self.hass, entities)
-            if metadata is None:
-                return {"error": "unsupported_statistics"}
-            if discovery:
-                return _discover_history(self.hass, entity, start, end, metadata[entity], basis)
-            channels = _hourly_channels(self.hass, entities, start, end, chunk)
-            if basis == "statistics_sum":
-                return _statistics_history(channels, metadata, entities)
-            return _meter_history(channels, metadata, entities, entity, basis if chunk else None)
+            """Evaluate the selected history request inside Recorder's executor."""
+            return _read_history(self.hass, entity, entities, start, end, basis)
 
         try:
             evidence = await asyncio.wait_for(
