@@ -80,6 +80,54 @@ def forecast(now=NOW):
     )
 
 
+def test_pending_published_day_still_allows_forecast_refresh(tmp_path):
+    """A missing published day and a successful forecast keep their independent retry schedules."""
+    today, tomorrow = date(2026, 10, 20), date(2026, 10, 21)
+    calls = []
+
+    class Market:
+        """Return today's final prices. Tomorrow becomes final at the second request."""
+
+        async def fetch_day(self, day, now):
+            calls.append(("published", day, now))
+            if day == tomorrow and now == local(14):
+                raise PricesUnavailable("published_prices_not_final")
+            return published(day, now)
+
+    class Predictor:
+        """Supply a usable forecast while the published provider waits."""
+
+        async def fetch(self, now):
+            calls.append(("forecast", now))
+            return forecast(now)
+
+    async def scenario():
+        service = PriceService("NL", Market(), Predictor(), make_store(tmp_path, PriceStore))
+        await service.refresh(local(14))
+        assert service.issues[f"published:{tomorrow.isoformat()}"] == "published_prices_not_final"
+        tomorrow_start = PublicationSchedule().bounds(tomorrow)[0]
+        before = next(
+            row for row in service.timeline(local(14)).entries if row.start == tomorrow_start
+        )
+        assert before.kind == PriceKind.FORECAST
+
+        await service.refresh(local(14, 29))
+        await service.refresh(local(14, 30))
+        assert calls == [
+            ("published", today, local(14)),
+            ("published", tomorrow, local(14)),
+            ("forecast", local(14)),
+            ("published", tomorrow, local(14, 30)),
+        ]
+        assert f"published:{tomorrow.isoformat()}" not in service.issues
+        after = next(
+            row for row in service.timeline(local(14, 30)).entries if row.start == tomorrow_start
+        )
+        assert after.kind == PriceKind.PUBLISHED
+
+    asyncio.run(scenario())
+
+
 def test_forecast_failure_logs_retry_and_recovery_without_poll_noise(tmp_path, caplog):
     """Repeated provider outages retain their cadence and private errors never reach normal logs."""
 
