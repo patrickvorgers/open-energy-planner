@@ -74,62 +74,76 @@ class HistoricalWeatherCache:
         if not self.store.documents.exists(pointer):
             return (), first - timedelta(days=1)
         try:
-            reference = self.store.documents.read(pointer)
-            receipt = self.store.documents.read(f"weather-cache-receipt-{reference}.json")
-            if not isinstance(receipt, dict) or version(receipt) != reference:
-                raise ValueError("Invalid historical weather cache receipt")
-            last = date.fromisoformat(receipt["query"]["params"]["end_date"])
-            query = self._query(url, params, first, last)
-            if receipt["query"] != query:
-                raise ValueError("Historical weather cache request mismatch")
-            data_ref = receipt["data_reference"]
-            manifest = self.store.documents.read(f"weather-cache-data-{data_ref}.json")
-            if (
-                manifest["entity_id"] is not None
-                or not isinstance(manifest["blocks"], list)
-                or not 1 <= len(manifest["blocks"]) <= MAX_MONTH_BLOCKS
-            ):
-                raise ValueError("Invalid historical weather cache manifest")
-            values = []
-            for block in manifest["blocks"]:
-                body = self.store.documents.read(f"block-{block['block']}.json")
-                if version(body) != block["block"] or body["entity_id"] is not None:
-                    raise ValueError("Invalid historical weather cache block")
-                if block["receipts"]:
-                    raise ValueError("Weather cache values contain receipt times")
-                values.extend(body["hours"])
-                if len(values) > MAX_MONTH_HOURS:
-                    raise ValueError("Historical weather cache range too large")
-            if version({"query": query, "hours": values}) != data_ref:
-                raise ValueError("Historical weather cache values mismatch")
-            requests = receipt["requests"]
-            if not isinstance(requests, list) or not 1 <= len(requests) <= MAX_MONTH_DAYS:
-                raise ValueError("Invalid historical weather cache requests")
-            stamps, cursor = [], first
-            for request in requests:
-                fetched_end = date.fromisoformat(request["query"]["params"]["end_date"])
-                if (
-                    request["query"] != self._query(url, params, cursor, fetched_end)
-                    or not cursor <= fetched_end <= last
-                ):
-                    raise ValueError("Historical weather cache fetch coverage mismatch")
-                stamp = aware(datetime.fromisoformat(request["received_at"]))
-                stamps.extend([stamp] * (((fetched_end - cursor).days + 1) * HOURS_PER_DAY))
-                cursor = fetched_end + timedelta(days=1)
-            if cursor != last + timedelta(days=1) or len(stamps) != len(values):
-                raise ValueError("Incomplete historical weather cache receipts")
-            rows = []
-            for index, value in enumerate(values):
-                rows.append(
-                    WeatherHour(
-                        **{**value, "start": datetime.fromisoformat(value["start"])},
-                        received_at=stamps[index],
-                    )
+            receipt, query, last = self._read_binding(pointer, url, params, first)
+            values = self._read_values(query, receipt["data_reference"])
+            stamps = self._read_receipt_times(
+                receipt["requests"], url, params, first, last, len(values)
+            )
+            rows = tuple(
+                WeatherHour(
+                    **{**value, "start": datetime.fromisoformat(value["start"])},
+                    received_at=stamp,
                 )
+                for value, stamp in zip(values, stamps, strict=True)
+            )
             self._complete(rows, first, last)
-            return tuple(rows), last
+            return rows, last
         except (KeyError, TypeError, IndexError, OverflowError) as error:
             raise ValueError("Invalid retained historical weather cache") from error
+
+    def _read_binding(self, pointer, url, params, first):
+        """Verify the stored receipt belongs to this provider, query and normalization contract."""
+        reference = self.store.documents.read(pointer)
+        receipt = self.store.documents.read(f"weather-cache-receipt-{reference}.json")
+        if not isinstance(receipt, dict) or version(receipt) != reference:
+            raise ValueError("Invalid historical weather cache receipt")
+        last = date.fromisoformat(receipt["query"]["params"]["end_date"])
+        query = self._query(url, params, first, last)
+        if receipt["query"] != query:
+            raise ValueError("Historical weather cache request mismatch")
+        return receipt, query, last
+
+    def _read_values(self, query, data_ref):
+        """Restore bounded immutable value blocks without reading provider receipt times."""
+        manifest = self.store.documents.read(f"weather-cache-data-{data_ref}.json")
+        if (
+            manifest["entity_id"] is not None
+            or not isinstance(manifest["blocks"], list)
+            or not 1 <= len(manifest["blocks"]) <= MAX_MONTH_BLOCKS
+        ):
+            raise ValueError("Invalid historical weather cache manifest")
+        values = []
+        for block in manifest["blocks"]:
+            body = self.store.documents.read(f"block-{block['block']}.json")
+            if version(body) != block["block"] or body["entity_id"] is not None:
+                raise ValueError("Invalid historical weather cache block")
+            if block["receipts"]:
+                raise ValueError("Weather cache values contain receipt times")
+            values.extend(body["hours"])
+            if len(values) > MAX_MONTH_HOURS:
+                raise ValueError("Historical weather cache range too large")
+        if version({"query": query, "hours": values}) != data_ref:
+            raise ValueError("Historical weather cache values mismatch")
+        return values
+
+    def _read_receipt_times(self, requests, url, params, first, last, value_count):
+        """Recover actual knowledge times by verifying contiguous provider receipt ranges."""
+        if not isinstance(requests, list) or not 1 <= len(requests) <= MAX_MONTH_DAYS:
+            raise ValueError("Invalid historical weather cache requests")
+        stamps, cursor = [], first
+        for request in requests:
+            fetched_end = date.fromisoformat(request["query"]["params"]["end_date"])
+            if (
+                request["query"] != self._query(url, params, cursor, fetched_end)
+                or not cursor <= fetched_end <= last
+            ):
+                raise ValueError("Historical weather cache fetch coverage mismatch")
+            stamp = aware(datetime.fromisoformat(request["received_at"]))
+            stamps.extend([stamp] * (((fetched_end - cursor).days + 1) * HOURS_PER_DAY))
+            cursor = fetched_end + timedelta(days=1)
+        if cursor != last + timedelta(days=1) or len(stamps) != value_count:
+            raise ValueError("Incomplete historical weather cache receipts")
+        return stamps
 
     def write(self, url, params, first, last, rows):
         """Atomically extend complete coverage without rewriting old values or receipt times.
