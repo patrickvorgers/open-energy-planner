@@ -62,34 +62,37 @@ def test_backend_preserves_pairs_and_daily_decisions_across_reopen(selection_sto
 
 
 def test_backend_rolls_back_evidence_when_assessment_fails(selection_store):
-    """An exception after evidence insertion rolls back actuals and decisions in the same transaction on every backend."""
+    """A later assessment failure rolls back truth, forecast pairs and earlier decisions."""
     adapter, area = selection_store
-    assert adapter.load(area) == {}
-    _, actuals = evidence()
+    selector = ForecastSelection(adapter, area, "primary", "alternative")
+    pairs, actuals = evidence()
+    successful_assessments = 0
 
-    def fail(_old, _score, _day):
-        """Simulate an application failure while the owned transaction is still open."""
-        raise ValueError("fixture assessment failure")
+    def fail_after_first(old, score, day):
+        """Allow the first decision write, then simulate a failure in the same transaction."""
+        nonlocal successful_assessments
+        if successful_assessments:
+            raise ValueError("fixture assessment failure")
+        successful_assessments += 1
+        return selector.decide(old, score, day)
 
     with pytest.raises(ValueError, match="fixture assessment failure"):
-        adapter.update(area, (), actuals, NOW, NOW - timedelta(days=30), fail)
+        adapter.update(
+            area, pairs[:1], actuals[1:], NOW, NOW - timedelta(days=30), fail_after_first
+        )
+    assert successful_assessments == 1
     with adapter.engine.connect() as connection:
-        assert (
-            connection.scalar(
-                select(func.count()).select_from(ACTUALS).where(ACTUALS.c.area == area)
+        for table in (ACTUALS, PAIRS, DECISIONS):
+            assert (
+                connection.scalar(
+                    select(func.count()).select_from(table).where(table.c.area == area)
+                )
+                == 0
             )
-            == 0
-        )
-        assert (
-            connection.scalar(
-                select(func.count()).select_from(DECISIONS).where(DECISIONS.c.area == area)
-            )
-            == 0
-        )
 
 
 def test_backend_never_pairs_known_actuals_or_overwrites_a_receipt(selection_store):
-    """Once truth is known a new pair is excluded. An existing cohort keeps its original forecast values."""
+    """Write truth before pairs and retain the first forecast even if truth is corrected later."""
     adapter, area = selection_store
     selector = ForecastSelection(adapter, area, "primary", "alternative")
     pairs, actuals = evidence()
@@ -97,11 +100,27 @@ def test_backend_never_pairs_known_actuals_or_overwrites_a_receipt(selection_sto
         area, pairs[:1], (), NOW - timedelta(days=8), NOW - timedelta(days=38), selector.decide
     )
     changed = ForecastPair(**{**vars(pairs[0]), "primary_price": 999})
-    adapter.update(area, (changed,), actuals[:2], NOW, NOW - timedelta(days=30), selector.decide)
-    adapter.update(area, pairs[1:2], (), NOW, NOW - timedelta(days=30), selector.decide)
+    decision = adapter.update(
+        area, (changed, pairs[1]), actuals[:2], NOW, NOW - timedelta(days=30), selector.decide
+    )
+
+    corrected = PublishedHour(actuals[0].target, 0.03, "d" * 64)
+    assert (
+        adapter.update(
+            area, pairs[1:2], (corrected,), NOW, NOW - timedelta(days=30), selector.decide
+        )
+        == decision
+    )
     with adapter.engine.connect() as connection:
         rows = connection.execute(select(PAIRS.c.primary_price).where(PAIRS.c.area == area)).all()
         assert rows == [(0.02,)]
+        price, version = connection.execute(
+            select(ACTUALS.c.price, ACTUALS.c.version).where(
+                ACTUALS.c.area == area, ACTUALS.c.target == corrected.target.isoformat()
+            )
+        ).one()
+        assert price == pytest.approx(0.03)
+        assert version == "d" * 64
 
 
 def test_backend_area_isolation_and_schema_reopen_preserve_history(selection_store):

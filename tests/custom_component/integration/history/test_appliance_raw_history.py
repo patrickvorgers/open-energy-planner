@@ -363,6 +363,43 @@ def test_collector_drops_a_row_bounded_frame_above_512_kib(monkeypatch):
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("paired_at_boundary", [False, True])
+def test_history_discovery_requires_paired_coverage_before_hourly_target(
+    monkeypatch, paired_at_boundary
+):
+    """Do not admit an older scan without paired data strictly before its target."""
+    now = datetime.fromisoformat("2026-11-29T12:15:00+00:00")
+    target = datetime.fromisoformat("2026-11-29T11:00:00+00:00")
+    statuses = []
+
+    async def capture(hass, entity, power, start, end, period, *, timeout_seconds):
+        """Provide only unpaired history or one paired observation at the excluded boundary."""
+        assert (entity, power, end, period) == (ENTITY, POWER, target, "day")
+        return [
+            {
+                "at": (target if paired_at_boundary else target - timedelta(days=1)).isoformat(),
+                "power_w": 100,
+                "kwh": 2 if paired_at_boundary else None,
+            }
+        ]
+
+    async def request(method, path, body):
+        """Collect source-bound status transitions before any historical transfer."""
+        assert (method, path) == ("POST", "/v1/appliances/history_scan")
+        assert (body["entity_id"], body["power_entity"]) == (ENTITY, POWER)
+        statuses.append((body["phase"], body["resolution"]))
+        return {}
+
+    monkeypatch.setattr(appliance_history, "capture_range", capture)
+    coordinator = SimpleNamespace(hass=None, client=SimpleNamespace(request=request), closed=False)
+
+    assert (
+        asyncio.run(appliance_history.historical(coordinator, {}, ENTITY, POWER, False, now))
+        is False
+    )
+    assert statuses == [("discovering", "hour"), ("unavailable", "hour")]
+
+
 def test_recorder_sql_failure_keeps_statistics_scan_and_next_appliance(monkeypatch, caplog):
     """An actual Recorder executor SQL failure stays local to raw capture and never leaks its private values."""
     caplog.set_level(
@@ -378,12 +415,14 @@ def test_recorder_sql_failure_keeps_statistics_scan_and_next_appliance(monkeypat
             _,
         ):
             other = "sensor.next_energy"
-            scans, posts, raw_reads = [], [], []
+            steps, raw_reads = [], []
             native = appliance_raw_history.get_last_state_changes
 
             def failing(hass, count, identity):
                 """Raise the SQL adapter's genuine exception type from inside the physical executor."""
                 raw_reads.append(identity)
+                if identity != POWER:
+                    steps.append((identity, "raw"))
                 if identity == ENTITY:
                     raise OperationalError(
                         "private-sql-sentinel", {}, RuntimeError("private-driver-sentinel")
@@ -402,12 +441,13 @@ def test_recorder_sql_failure_keeps_statistics_scan_and_next_appliance(monkeypat
                     }
                 if path == "/v1/appliances":
                     return {"devices": []}
-                posts.append((path, body["entity_id"]))
+                if path == "/v1/appliances/history":
+                    steps.append((body["entity_id"], body["resolution"]))
                 return {}
 
             async def historical(_coordinator, _device, entity, *_arguments):
                 """Observe that raw degradation cannot bypass the existing bounded statistical scan owner."""
-                scans.append(entity)
+                steps.append((entity, "historical"))
                 return False
 
             monkeypatch.setattr(appliance_raw_history, "get_last_state_changes", failing)
@@ -421,10 +461,12 @@ def test_recorder_sql_failure_keeps_statistics_scan_and_next_appliance(monkeypat
                 appliance_observer_session="native-fixture",
             )
             await appliance_history.process(coordinator)
-            assert scans == [ENTITY, other]
+            assert steps == [
+                (entity, phase)
+                for entity in (ENTITY, other)
+                for phase in ("hour", "5minute", "raw", "historical")
+            ]
             assert raw_reads == [ENTITY, other, POWER]
-            assert posts.count(("/v1/appliances/history", ENTITY)) == 2
-            assert posts.count(("/v1/appliances/history", other)) == 2
             assert "private-sql-sentinel" not in caplog.text
             assert "private-driver-sentinel" not in caplog.text
 
