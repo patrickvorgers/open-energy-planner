@@ -184,11 +184,20 @@ def test_reference_charges_from_both_converters_then_replays_stored_energy():
     assert [step["batteries"][0]["end_kwh"] for step in view["chart"]["expected_flows"]] == [3, 2.5]
 
 
-def test_legacy_replay_requires_the_retained_reference_outcomes():
-    """A changed historical reference outcome must produce an explicit gap, never plausible replacement bars."""
+@pytest.mark.parametrize(
+    "different_outcome",
+    [
+        {"import_kwh": 99},
+        {"export_kwh": 99},
+        {"stored": {"battery": 0.125}},
+        {"stored": {"different-battery": 1}},
+    ],
+)
+def test_legacy_replay_requires_the_retained_reference_outcomes(different_outcome):
+    """Archived grid and per-battery disagreements hide only the affected reference."""
     plan = plan_document(problem())
     reference = comparison(plan)
-    reference["reference"][0]["import_kwh"] = 99
+    reference["reference"][0].update(different_outcome)
     with pytest.raises(ValueError, match="cannot be reproduced"):
         scenario(plan, reference)
     assert "issue" in scenarios(plan, reference)["self_consumption"]

@@ -80,10 +80,14 @@ def comparison(plan, reference_start=None, *, without_battery=False):
         service_issue(plan, services) if services is not None else None
     )
     bonus, financial_issue = _reference_bonus(plan, reference, reference_start, financial_issue)
-    actual = plan["independent_costs"]
-    end_value = inventory(problem, stored)
-    ref_cost = purchase - sale - bonus + wear - (end_value - start_value)
-    ems_cost = actual["cash_cost"] - (actual["terminal_value"] - actual_start_value)
+    costs = _comparison_costs(
+        plan["independent_costs"],
+        (purchase, sale, wear),
+        bonus,
+        inventory(problem, stored) - start_value,
+        actual_start_value,
+        financial_issue,
+    )
     return {
         "policy": POLICY_VERSION,
         **(
@@ -94,17 +98,33 @@ def comparison(plan, reference_start=None, *, without_battery=False):
         "scenario": "without_battery" if without_battery else "self_consumption",
         "reference_start": reference_start,
         "reference": reference,
-        "financial_issue": financial_issue,
-        "expected_savings": None if financial_issue else ref_cost - ems_cost,
+        **costs,
+        "intervals": json.loads(
+            json.dumps(
+                [asdict(interval) for interval in problem.intervals],
+                default=lambda value: value.isoformat(),
+            )
+        ),
+    }
+
+
+def _comparison_costs(actual, replay_costs, bonus, inventory_change, actual_start_value, issue):
+    """Present original EMS costs even if equivalent reference service is unavailable."""
+    purchase, sale, wear = replay_costs
+    ref_cost = purchase - sale - bonus + wear - inventory_change
+    ems_cost = actual["cash_cost"] - (actual["terminal_value"] - actual_start_value)
+    return {
+        "financial_issue": issue,
+        "expected_savings": None if issue else ref_cost - ems_cost,
         "reference_costs": None
-        if financial_issue
+        if issue
         else {
             "purchase": purchase,
             "sale": sale,
             "bonus": bonus,
             "wear": wear,
             "electricity_cost": purchase - sale - bonus,
-            "inventory_change": end_value - start_value,
+            "inventory_change": inventory_change,
             "economic_cost": ref_cost,
         },
         "ems_costs": {
@@ -118,12 +138,6 @@ def comparison(plan, reference_start=None, *, without_battery=False):
             "inventory_change": actual["terminal_value"] - actual_start_value,
             "economic_cost": ems_cost,
         },
-        "intervals": json.loads(
-            json.dumps(
-                [asdict(interval) for interval in problem.intervals],
-                default=lambda value: value.isoformat(),
-            )
-        ),
     }
 
 

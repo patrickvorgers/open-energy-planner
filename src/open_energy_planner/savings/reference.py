@@ -15,21 +15,7 @@ def dispatch(problem, step, stored):
     counterfactual simulation, never a command or a second price optimizer.
     """
     inverters = {inverter.inverter_id: inverter for inverter in problem.inverters}
-    dc = {
-        key: fsum(
-            dict(step.pv_sources)[pv_source.source_id]
-            for pv_source in problem.pv_sources
-            if pv_source.inverter_id == key
-        )
-        for key in inverters
-    }
-    ac = {
-        key: min(
-            value * inverters[key].efficiency,
-            inverters[key].ac_limit_w * step.duration_h / WATTS_PER_KW,
-        )
-        for key, value in dc.items()
-    }
+    dc, ac = _initial_solar_supply(problem, step, inverters)
     surplus = fsum(ac.values()) - step.load_kwh
     states, wear = dict(stored), 0.0
     flows = {}
@@ -53,14 +39,7 @@ def dispatch(problem, step, stored):
                 unit, inv, step, dc, ac, surplus, room, charge_limit, charge
             )
         elif surplus < 0 and not charge:
-            conversion = unit.dc_efficiency * inv.efficiency
-            headroom = max(0, inv.ac_limit_w * step.duration_h / WATTS_PER_KW - ac[key])
-            discharge = min(
-                max(0, old - battery.minimum_kwh) * battery.discharge_efficiency,
-                battery.discharge_limit_w * step.duration_h / WATTS_PER_KW,
-                min(-surplus, headroom) / conversion,
-            )
-            supplied = discharge * conversion
+            discharge, supplied = _discharge_deficit(unit, inv, step, old, ac[key], surplus)
             ac[key] += supplied
             surplus += supplied
         states[unit.device_id] = (
@@ -92,6 +71,39 @@ def dispatch(problem, step, stored):
         ],
         "solar": _solar_production(problem, step, inverters, ac, flows),
     }
+
+
+def _initial_solar_supply(problem, step, inverters):
+    """Allocate available PV to converters and cap their initial AC output."""
+    dc = {
+        key: fsum(
+            dict(step.pv_sources)[pv_source.source_id]
+            for pv_source in problem.pv_sources
+            if pv_source.inverter_id == key
+        )
+        for key in inverters
+    }
+    ac = {
+        key: min(
+            value * inverters[key].efficiency,
+            inverters[key].ac_limit_w * step.duration_h / WATTS_PER_KW,
+        )
+        for key, value in dc.items()
+    }
+    return dc, ac
+
+
+def _discharge_deficit(unit, inverter, step, stored, ac_output, surplus):
+    """Cover the remaining household deficit within battery and converter limits."""
+    battery = unit.battery
+    conversion = unit.dc_efficiency * inverter.efficiency
+    headroom = max(0, inverter.ac_limit_w * step.duration_h / WATTS_PER_KW - ac_output)
+    discharge = min(
+        max(0, stored - battery.minimum_kwh) * battery.discharge_efficiency,
+        battery.discharge_limit_w * step.duration_h / WATTS_PER_KW,
+        min(-surplus, headroom) / conversion,
+    )
+    return discharge, discharge * conversion
 
 
 def _charge_surplus(unit, inv, step, dc, ac, surplus, room, charge_limit, charge):
