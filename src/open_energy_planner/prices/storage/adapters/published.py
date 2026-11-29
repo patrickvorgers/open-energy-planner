@@ -7,10 +7,14 @@ from open_energy_planner.storage.adapters.lifecycle.schema import PUBLISHED_EVEN
 
 
 def retain(connection, series):
-    """Upsert newer published corrections in the same transaction as the immutable source archive.
+    """Apply published corrections in the caller's transaction.
 
-    Original source versions remain in the price archive. Historical settlement
-    reads this current published projection and retains its exact source version.
+    Ignore strictly older receipts. At equal receipt times, later sources in
+    the supplied order take precedence. Emit a replay event for a new point or
+    a change in price or end time. A provenance-only change updates the projection.
+
+    Original versions remain in the price archive. Historical settlement reads
+    the current projection and retains its exact source version.
     """
     sequence = connection.scalar(select(func.max(PUBLISHED_EVENTS.c.sequence))) or 0
     for source in series:
