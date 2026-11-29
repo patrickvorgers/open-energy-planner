@@ -51,6 +51,17 @@ def decay_response(loss, duration):
     return exp(-exponent), -expm1(-exponent) / exponent
 
 
+def _complete_metered_hour(previous, start, earliest, now, indoor, weather):
+    """Require a full adjacent meter hour and the temperatures needed to learn from it."""
+    return (
+        start >= earliest
+        and previous + HOUR == start
+        and start + HOUR <= now
+        and start in weather
+        and all(stamp in indoor for stamp in (start, start + HOUR))
+    )
+
+
 def aligned_room_samples(indoor, outdoor, energy_history, now, maximum_hourly_kwh):
     """Join complete metered hours with indoor and outdoor readings and check the power bound."""
     weather = {row.start: row.celsius for row in outdoor}
@@ -58,13 +69,7 @@ def aligned_room_samples(indoor, outdoor, energy_history, now, maximum_hourly_kw
     samples = []
     for before, after in pairwise(energy_history.hours):
         start = after.start
-        if (
-            start < earliest
-            or before.start + HOUR != start
-            or start + HOUR > now
-            or start not in weather
-            or not all(stamp in indoor for stamp in (start, start + HOUR))
-        ):
+        if not _complete_metered_hour(before.start, start, earliest, now, indoor, weather):
             continue
         energy = after.total_kwh - before.total_kwh
         # Even an hour of continuous operation cannot exceed the configured input.
@@ -88,6 +93,25 @@ def fit_room(indoor, outdoor, energy_history, now, *, full_load_power_w):
     if idle is None:
         return None
 
+    fit = _fit_training_response(training, idle)
+    if fit is None:
+        return None
+    loss, retention, gain, heating_response = fit
+    holdout_error = _validated_holdout_error(held_out, retention, heating_response)
+    if holdout_error is None:
+        return None
+    return RoomModel(
+        loss,
+        gain,
+        full_load_power_w,
+        min(row[1] for row in training),
+        max(row[1] for row in training),
+        holdout_error,
+    )
+
+
+def _fit_training_response(training, idle):
+    """Estimate passive loss from idle hours and electrical gain from the training window."""
     loss = min(
         LOSS_RATES_PER_HOUR,
         key=lambda candidate: sum(
@@ -105,17 +129,7 @@ def fit_room(indoor, outdoor, energy_history, now, *, full_load_power_w):
         or not EFFECTIVE_GAIN_BOUNDS_C_PER_KWH[0] <= gain <= EFFECTIVE_GAIN_BOUNDS_C_PER_KWH[1]
     ):
         return None
-    holdout_error = _validated_holdout_error(held_out, retention, response * gain)
-    if holdout_error is None:
-        return None
-    return RoomModel(
-        loss,
-        gain,
-        full_load_power_w,
-        min(row[1] for row in training),
-        max(row[1] for row in training),
-        holdout_error,
-    )
+    return loss, retention, gain, response * gain
 
 
 def _usable_idle_hours(training, held_out):

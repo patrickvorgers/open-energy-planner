@@ -726,26 +726,34 @@ class ThermalService:
         outdoor = {row.start: row.celsius for row in demand.live_temperatures}
         intervals = refine(problem, ready).intervals
         candidates = []
-        for app in applications:
-            if app["kind"] != ApplicationKind.SPACE_HEATING or len(app["sources"]) != 1:
+        for configured_application in applications:
+            candidate = self._room_candidate(configured_application, exclusive_meters, demand, now)
+            if candidate is None:
                 continue
-            source = app["sources"][0]
-            meter = source["energy_entity"]
-            if not source["allow_scheduling"] or meter not in exclusive_meters:
-                continue
-            reading = self.fresh_climate(app["id"], now)
-            if not reading or not reading.get("heat_mode"):
-                continue
-            model = fit_room(
-                self.room_history.get(self.room_history_id(app), {}),
-                demand.temperatures,
-                self.consumers.histories.get(meter),
-                now,
-                full_load_power_w=source.get("full_load_power_w"),
-            )
-            if model and room_work(app, reading, model, outdoor, intervals, now, ready):
-                candidates.append((app, reading, model, meter))
+            application, reading, model, _meter = candidate
+            if room_work(application, reading, model, outdoor, intervals, now, ready):
+                candidates.append(candidate)
         return tuple(candidates), outdoor
+
+    def _room_candidate(self, application, exclusive_meters, demand, now):
+        """Require exclusive scheduled heating and fresh climate evidence before learning a room."""
+        if application["kind"] != ApplicationKind.SPACE_HEATING or len(application["sources"]) != 1:
+            return None
+        source = application["sources"][0]
+        meter = source["energy_entity"]
+        if not source["allow_scheduling"] or meter not in exclusive_meters:
+            return None
+        reading = self.fresh_climate(application["id"], now)
+        if not reading or not reading.get("heat_mode"):
+            return None
+        model = fit_room(
+            self.room_history.get(self.room_history_id(application), {}),
+            demand.temperatures,
+            self.consumers.histories.get(meter),
+            now,
+            full_load_power_w=source.get("full_load_power_w"),
+        )
+        return (application, reading, model, meter) if model else None
 
     def prepare(self, snapshot, demand, now, timezone):
         """Replace controlled baselines once, then attach quarter-refined heat balances and provenance."""
@@ -782,6 +790,23 @@ class ThermalService:
             return replace(prepared, thermal_revision=self.revision)
         self.issue = None
         problem = refine(prepared.problem, ready)
+        assembled = self._assemble_thermal_work(rows, rooms, problem, weather, now, ready, timezone)
+        if assembled is None:
+            # Keep the full forecast if refinement cannot preserve the calibrated load.
+            self.active_ids = self.active_rooms = ()
+            return replace(
+                self.ev.prepare(snapshot, demand, now, timezone), thermal_revision=self.revision
+            )
+        works, evidence = assembled
+        return replace(
+            prepared,
+            problem=replace(problem, thermal_work=tuple(works)),
+            thermal_revision=self.revision,
+            thermal_evidence=tuple(evidence),
+        )
+
+    def _assemble_thermal_work(self, rows, rooms, problem, weather, now, ready, timezone):
+        """Create thermal work and evidence using the same refined replacement intervals."""
         zone = ZoneInfo(timezone)
         works = [
             boiler_work(row, self.readings[row["id"]], problem.intervals, now, ready, zone)
@@ -798,11 +823,7 @@ class ThermalService:
         for app, reading, model, meter in rooms:
             work = room_work(app, reading, model, weather, problem.intervals, now, ready)
             if work is None:
-                # Keep the full forecast if refinement cannot preserve the calibrated load.
-                self.active_ids = self.active_rooms = ()
-                return replace(
-                    self.ev.prepare(snapshot, demand, now, timezone), thermal_revision=self.revision
-                )
+                return None
             works.append(work)
             evidence.append(
                 {
@@ -821,12 +842,7 @@ class ThermalService:
                     "model": asdict(model),
                 }
             )
-        return replace(
-            prepared,
-            problem=replace(problem, thermal_work=tuple(works)),
-            thermal_revision=self.revision,
-            thermal_evidence=tuple(evidence),
-        )
+        return works, evidence
 
     def document(self, now, catalogue=None, plan=None):
         """Project settings, actuals and original planned temperatures without claiming execution."""
