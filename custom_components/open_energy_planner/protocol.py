@@ -181,17 +181,7 @@ def device_commands(body):
             {"kind", "power_w"},
             {"kind", "power_w", "mode"},
         ):
-            power = value["power_w"]
-            mode = value.get("mode", "fixed_power")
-            if mode not in ("fixed_power", "follow_grid_target"):
-                raise ValueError("Invalid battery control mode")
-            if mode == "follow_grid_target" and power is not None:
-                raise ValueError("Grid following has no fixed battery target")
-            if mode == "fixed_power" and (
-                type(power) is not int or abs(power) > MAX_COMMAND_POWER_W
-            ):
-                raise ValueError("Battery target requires bounded whole watts")
-            result.append(DeviceCommand(identity, "battery", power_w=power, mode=mode))
+            result.append(_battery_target(identity, value))
         elif (
             value.get("kind") == "solar"
             and set(value) == {"kind", "enabled"}
@@ -204,35 +194,56 @@ def device_commands(body):
             "vehicle_id",
             "session_id",
         }:
-            power = value["power_w"]
-            if (
-                type(power) not in (int, float)
-                or not isfinite(power)
-                or not 0 <= power <= MAX_COMMAND_POWER_W
-            ):
-                raise ValueError("EV charging target requires bounded nonnegative watts")
-            result.append(
-                DeviceCommand(
-                    identity,
-                    "ev",
-                    power_w=power,
-                    vehicle_id=identifier(value["vehicle_id"]),
-                    session_id=identifier(value["session_id"]),
-                )
-            )
+            result.append(_ev_target(identity, value))
         elif value.get("kind") == "thermal" and set(value) == {"kind", "power_w"}:
-            power = value["power_w"]
-            if (
-                type(power) not in (int, float)
-                or not isfinite(power)
-                or not 0 <= power <= MAX_THERMAL_HEATER_W
-                or not float(power).is_integer()
-            ):
-                raise ValueError("Thermal target requires bounded whole nonnegative watts")
-            result.append(DeviceCommand(identity, "thermal", power_w=power))
+            result.append(_thermal_target(identity, value))
         else:
             raise ValueError("Invalid device capability target")
     return tuple(sorted(result, key=lambda device_command: device_command.device_id))
+
+
+def _battery_target(identity, value):
+    """Validate fixed whole watts or an explicit grid-following target without watts."""
+    power = value["power_w"]
+    mode = value.get("mode", "fixed_power")
+    if mode not in ("fixed_power", "follow_grid_target"):
+        raise ValueError("Invalid battery control mode")
+    if mode == "follow_grid_target" and power is not None:
+        raise ValueError("Grid following has no fixed battery target")
+    if mode == "fixed_power" and (type(power) is not int or abs(power) > MAX_COMMAND_POWER_W):
+        raise ValueError("Battery target requires bounded whole watts")
+    return DeviceCommand(identity, "battery", power_w=power, mode=mode)
+
+
+def _ev_target(identity, value):
+    """Validate a bounded EV charging target and its vehicle and session identifiers."""
+    power = value["power_w"]
+    if (
+        type(power) not in (int, float)
+        or not isfinite(power)
+        or not 0 <= power <= MAX_COMMAND_POWER_W
+    ):
+        raise ValueError("EV charging target requires bounded nonnegative watts")
+    return DeviceCommand(
+        identity,
+        "ev",
+        power_w=power,
+        vehicle_id=identifier(value["vehicle_id"]),
+        session_id=identifier(value["session_id"]),
+    )
+
+
+def _thermal_target(identity, value):
+    """Validate a bounded whole-watt heating target."""
+    power = value["power_w"]
+    if (
+        type(power) not in (int, float)
+        or not isfinite(power)
+        or not 0 <= power <= MAX_THERMAL_HEATER_W
+        or not float(power).is_integer()
+    ):
+        raise ValueError("Thermal target requires bounded whole nonnegative watts")
+    return DeviceCommand(identity, "thermal", power_w=power)
 
 
 @dataclass(frozen=True)
@@ -272,6 +283,19 @@ def validate_ev_context(context, steps):
         raise TypeError("Invalid EV execution membership")
     if rows:
         identifier(context["revision"])
+    by_point = _execution_points(rows)
+    if set(by_point) != devices:
+        raise ValueError("EV commands and session context disagree")
+    for step in steps:
+        for command in step.command.devices:
+            if command.kind != "ev":
+                continue
+            work = by_point[command.device_id]
+            _validate_ev_step_target(step, command, work)
+
+
+def _execution_points(rows):
+    """Validate EV work windows and require a unique point, vehicle and session for each row."""
     by_point = {}
     identities = {"vehicle_id": set(), "session_id": set()}
     for row in rows:
@@ -309,22 +333,20 @@ def validate_ev_context(context, steps):
             raise ValueError("Invalid EV execution power limits")
         if timestamp(row["ready_at"]) >= timestamp(row["deadline"]):
             raise ValueError("Invalid EV execution window")
-    if set(by_point) != devices:
-        raise ValueError("EV commands and session context disagree")
-    for step in steps:
-        for command in step.command.devices:
-            if command.kind != "ev":
-                continue
-            work = by_point[command.device_id]
-            if command.vehicle_id != work["vehicle_id"] or command.session_id != work["session_id"]:
-                raise ValueError("EV command identity changed")
-            if command.power_w and (
-                step.start < timestamp(work["ready_at"])
-                or step.end > timestamp(work["deadline"])
-                or not work["minimum_w"] <= command.power_w <= work["maximum_w"]
-                or (work["control"] == "on_off" and command.power_w != work["maximum_w"])
-            ):
-                raise ValueError("EV command exceeds its physical execution window or power")
+    return by_point
+
+
+def _validate_ev_step_target(step, command, work):
+    """Keep a step bound to the same EV work identity, charging window and power range."""
+    if command.vehicle_id != work["vehicle_id"] or command.session_id != work["session_id"]:
+        raise ValueError("EV command identity changed")
+    if command.power_w and (
+        step.start < timestamp(work["ready_at"])
+        or step.end > timestamp(work["deadline"])
+        or not work["minimum_w"] <= command.power_w <= work["maximum_w"]
+        or (work["control"] == "on_off" and command.power_w != work["maximum_w"])
+    ):
+        raise ValueError("EV command exceeds its physical execution window or power")
 
 
 def validate_thermal_context(context, steps):

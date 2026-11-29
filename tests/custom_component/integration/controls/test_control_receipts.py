@@ -246,6 +246,55 @@ def test_failed_app_pause_withdraws_then_restores_existing_commands(monkeypatch)
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("defect", ["battery_membership", "grid_follower"])
+def test_unconfigured_command_candidate_never_gets_acknowledged(monkeypatch, defect):
+    """Local capability checks reject a replacement before acknowledging it to the app."""
+    from copy import deepcopy
+    from unittest.mock import AsyncMock
+
+    async def scenario():
+        """Keep real app status and commands while changing the proposed capability evidence."""
+        async with running_chain() as (_hass, entry, _url, _root):
+            coordinator = entry.runtime_data
+            coordinator.plan_watch_task.cancel()
+            await asyncio.gather(coordinator.plan_watch_task, return_exceptions=True)
+            previous = coordinator.schedule.plan
+            await coordinator.client.enabled(True, "replace-plan-for-capability")
+            async with asyncio.timeout(3):
+                while (await coordinator.client.plan_status())["plan_id"] in (
+                    None,
+                    previous.plan_id,
+                ):
+                    await asyncio.sleep(0.01)
+            proposed_id = (await coordinator.client.plan_status())["plan_id"]
+            fetch = coordinator.client.plan
+
+            async def unsupported_capability(plan_id):
+                """Simulate independently reported installation capabilities forbidding the command."""
+                assert plan_id == proposed_id
+                reply = deepcopy(await fetch(plan_id))
+                battery = next(item for item in reply["devices"] if item["kind"] == "battery")
+                if defect == "battery_membership":
+                    battery["configured"] = False
+                else:
+                    battery["can_follow_grid"] = False
+                    for step in reply["plan"]["steps"]:
+                        step["grid_control_mode"] = "zero_grid"
+                        step["devices"][battery["id"]].update(
+                            mode="follow_grid_target", power_w=None
+                        )
+                return reply
+
+            acknowledge = AsyncMock(wraps=coordinator.client.acknowledge)
+            monkeypatch.setattr(coordinator.client, "plan", unsupported_capability)
+            monkeypatch.setattr(coordinator.client, "acknowledge", acknowledge)
+            assert not await coordinator.sync_plan()
+            acknowledge.assert_not_awaited()
+            assert coordinator.schedule.plan is previous
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("result", ["lost-reply", "pause", "missing-receipt"])
 def test_candidate_requires_current_authority_after_acknowledgement(monkeypatch, result):
     """Recover a recorded acknowledgement or reject commands withdrawn while its reply was in flight."""
