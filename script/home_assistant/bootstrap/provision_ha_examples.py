@@ -124,14 +124,61 @@ async def _provision_automation(request, journal, key, body):
     journal.complete(key)
 
 
+def _appliance_automation_keys(journal):
+    """Map each owned example appliance to its stable automation receipt."""
+    return {
+        source: "automation:" + source.removeprefix("sensor.oep_test_").removesuffix("_energy")
+        for source in journal.state["appliances"]
+    }
+
+
+async def _revalidate_appliances(app_request, journal, completed):
+    """Preserve user changes to the selected or shiftable example appliances."""
+    pending = {
+        source: key
+        for source, key in _appliance_automation_keys(journal).items()
+        if key not in completed
+    }
+    if not pending:
+        return
+    selected = {
+        selected_consumer["entity_id"]
+        for selected_consumer in (await app_request("GET", "/v1/consumers"))["selected"]
+    }
+    devices = {
+        appliance_device["entity_id"]: appliance_device
+        for appliance_device in (await app_request("GET", "/v1/appliances"))["devices"]
+    }
+    for source, key in pending.items():
+        if source not in selected or not devices.get(source, {}).get("shiftable"):
+            journal.complete(key)
+
+
+async def _revalidate_bindings(app_request, journal):
+    """Check current product bindings again before materializing pending automations."""
+    completed = journal.state["completed"]
+    await _revalidate_appliances(app_request, journal, completed)
+    if (
+        "owns:ev" in completed
+        and any(key not in completed for key in ("automation:wallbox-a", "automation:wallbox-b"))
+        and not unchanged_ev_configuration(
+            await app_request("GET", "/v1/ev"),
+            journal.state.get("ev_configuration"),
+            (await app_request("GET", "/v1/consumers"))["options"],
+        )
+    ):
+        journal.discard("owns:ev")
+    if "owns:thermal" in completed and "automation:boiler" not in completed:
+        current = await app_request("GET", "/v1/thermal")
+        if current["configuration"] != boiler_configuration():
+            journal.discard("owns:thermal")
+
+
 async def provision(session, url, request, journal_path, *, app_request):
     """Wait for normal virtual-device discovery and create missing automation instances once."""
     journal = ExampleJournal(journal_path)
     await _provision_sidebar(session, url, journal)
-    expected = {
-        "automation:" + source.removeprefix("sensor.oep_test_").removesuffix("_energy")
-        for source in journal.state["appliances"]
-    }
+    expected = set(_appliance_automation_keys(journal).values())
     if "owns:ev" in journal.state["completed"]:
         expected.update(("automation:wallbox-a", "automation:wallbox-b"))
     if "owns:thermal" in journal.state["completed"]:
@@ -141,40 +188,7 @@ async def provision(session, url, request, journal_path, *, app_request):
     for attempt in range(ENTITY_WAIT_ATTEMPTS):
         registry = await entity_registry(session, url)
         states = await request("GET", "/api/states")
-        completed = journal.state["completed"]
-        pending = {}
-        for source in journal.state["appliances"]:
-            key = "automation:" + source.removeprefix("sensor.oep_test_").removesuffix("_energy")
-            if key not in completed:
-                pending[source] = key
-        if pending:
-            selected = {
-                selected_consumer["entity_id"]
-                for selected_consumer in (await app_request("GET", "/v1/consumers"))["selected"]
-            }
-            devices = {
-                appliance_device["entity_id"]: appliance_device
-                for appliance_device in (await app_request("GET", "/v1/appliances"))["devices"]
-            }
-            for source, key in pending.items():
-                if source not in selected or not devices.get(source, {}).get("shiftable"):
-                    journal.complete(key)
-        if (
-            "owns:ev" in completed
-            and any(
-                key not in completed for key in ("automation:wallbox-a", "automation:wallbox-b")
-            )
-            and not unchanged_ev_configuration(
-                await app_request("GET", "/v1/ev"),
-                journal.state.get("ev_configuration"),
-                (await app_request("GET", "/v1/consumers"))["options"],
-            )
-        ):
-            journal.discard("owns:ev")
-        if "owns:thermal" in completed and "automation:boiler" not in completed:
-            current = await app_request("GET", "/v1/thermal")
-            if current["configuration"] != boiler_configuration():
-                journal.discard("owns:thermal")
+        await _revalidate_bindings(app_request, journal)
         try:
             definitions = automations(registry, states, journal)
             break

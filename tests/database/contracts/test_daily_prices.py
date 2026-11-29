@@ -5,13 +5,19 @@ from datetime import UTC, date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 import pytest
+from sqlalchemy import event, select
+from sqlalchemy.exc import SQLAlchemyError
 
 from open_energy_planner.prices.daily import DailyPrices
 from open_energy_planner.prices.model import PriceKind, PricePoint, PriceSeries
 from open_energy_planner.prices.service import PriceService, PublicationSchedule
 from open_energy_planner.prices.storage.adapters.store import PriceStore
 from open_energy_planner.storage.adapters.documents import SqlDocuments
-from open_energy_planner.storage.adapters.lifecycle.schema import SCHEMA
+from open_energy_planner.storage.adapters.lifecycle.schema import (
+    PUBLISHED_EVENTS,
+    PUBLISHED_PRICES,
+    SCHEMA,
+)
 
 
 def source(area, day, *, kind=PriceKind.PUBLISHED, flat=False):
@@ -231,3 +237,81 @@ def test_published_corrections_are_accepted_until_the_whole_installation_day_is_
     daily.update(service.daily_timeline(now), area, "Europe/London", now)
     final = daily.read(area, "Europe/London", now, end)[0]
     assert final["status"] == "final" and final["cheapest"] == revised["cheapest"]
+
+
+def test_published_projection_preserves_source_order_and_rolls_back_failed_correction(
+    selection_store,
+):
+    """Later receipts win, tied receipts follow source order, and a failed event rolls back the whole save."""
+    adapter, area = selection_store
+    engine = adapter.engine
+    SCHEMA.create_all(engine)
+    documents = SqlDocuments(engine, "prices")
+    prices = PriceStore(documents)
+    original = source(area, date(2026, 11, 17), flat=True)
+    first = original.points[0]
+    prices.save((original,))
+    count = len(original.points)
+    newer = replace(
+        original,
+        received_at=original.received_at + timedelta(hours=1),
+        points=(replace(first, value=0.21), *original.points[1:]),
+    )
+    older = replace(original, source_id="late-old", points=(replace(first, value=0.99),))
+    tied = replace(newer, source_id="same-time", points=(replace(first, value=0.31),))
+    prices.save((newer, older, tied))
+
+    def projection():
+        """Read exact settled provenance and monotone replay events from the committed database."""
+        with engine.connect() as connection:
+            rows = connection.execute(
+                select(PUBLISHED_PRICES)
+                .where(PUBLISHED_PRICES.c.area == area)
+                .order_by(PUBLISHED_PRICES.c.start)
+            ).all()
+            updates = connection.execute(
+                select(PUBLISHED_EVENTS)
+                .where(PUBLISHED_EVENTS.c.area == area)
+                .order_by(PUBLISHED_EVENTS.c.sequence)
+            ).all()
+            return rows, updates
+
+    rows, updates = projection()
+    assert len(rows) == count
+    assert (rows[0].price, rows[0].version) == (0.31, tied.version)
+    assert all(row.version == newer.version for row in rows[1:])
+    assert [row.sequence for row in updates] == list(
+        range(updates[0].sequence, updates[0].sequence + count + 2)
+    )
+    assert [row.version for row in updates] == [original.version] * count + [
+        newer.version,
+        tied.version,
+    ]
+    assert documents.read(f"{original.version}.json")["points"][0]["value"] == 0.1
+
+    failed = replace(
+        tied,
+        received_at=tied.received_at + timedelta(hours=1),
+        points=(replace(first, value=0.44),),
+    )
+
+    def refuse_event(_connection, _cursor, statement, _parameters, _context, _many):
+        """Interrupt the correction after its projection update but before the event can commit."""
+        sql = statement.lower().lstrip()
+        if sql.startswith("insert") and "oep_published_price_events" in sql:
+            raise SQLAlchemyError("Synthetic publication event write failure")
+
+    event.listen(engine, "before_cursor_execute", refuse_event)
+    try:
+        with pytest.raises(OSError, match="Document archive transaction failed"):
+            prices.save((failed,))
+    finally:
+        event.remove(engine, "before_cursor_execute", refuse_event)
+    assert projection() == (rows, updates)
+    assert not documents.exists(f"{failed.version}.json")
+    assert documents.read("current.json") == [newer.version, older.version, tied.version]
+    prices.save((failed,))
+    recovered_rows, recovered_updates = projection()
+    assert (recovered_rows[0].price, recovered_rows[0].version) == (0.44, failed.version)
+    assert recovered_updates[:-1] == updates
+    assert recovered_updates[-1].sequence == updates[-1].sequence + 1
