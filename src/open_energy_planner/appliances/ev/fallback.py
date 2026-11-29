@@ -31,7 +31,13 @@ def _charging_series(chargers, bounds, intervals, windows):
 
 
 def _uncontrolled_problem(problem, expected, retained, bounds):
-    """Restore forecast charge while reserving headroom for all permitted charging power."""
+    """Replace the EV load already included in each interval with its forecast.
+
+    Expected and retained loads are interval energy in kWh. Charger bounds are
+    maximum power in W. Reserve grid headroom from zero to maximum charger draw
+    across the whole horizon. Return None if either grid limit cannot cover
+    that reserve. The fallback removes controlled EV work and battery grid following.
+    """
     expected_w = [
         energy * WATTS_PER_KW / interval.duration_h
         for interval, energy in zip(problem.intervals, expected, strict=True)

@@ -414,7 +414,13 @@ def battery_dispatch_available(document, original, current):
 
 
 def _ev_dispatch_rejection(document, original_problem, original_ev, current):
-    """Check only the remaining authorized charge against each current session's capacity."""
+    """Check remaining authorized EV charge against current session capacity.
+
+    Prorate each interval's stored kWh to its overlap with the window from the
+    current measurement to plan expiry. Reject missing sessions with
+    `ev_session_unavailable` and insufficient room with `ev_capacity_unavailable`.
+    Return None if all sessions can accept the remaining charge.
+    """
     current_ev = {work.session_id: work for work in getattr(current.problem, "ev_work", ())}
     until = datetime.fromisoformat(document["valid_until"])
     for work in original_ev:

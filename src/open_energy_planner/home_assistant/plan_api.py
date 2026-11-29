@@ -15,7 +15,12 @@ NO_STORE = {"Cache-Control": "no-store"}
 
 
 def command_mode(repository, live):
-    """Capture the currently authorized committed plan and its measurement revision."""
+    """Read committed command state and the active configuration revision.
+
+    Use the demo revision when no live configuration exists. Return None for the
+    plan if it is missing, expired, or for another revision, or if control is
+    disabled or commands are suspended.
+    """
     state = repository.committed_control_state()
     plan = state["plan"]
     revision = live.configuration.revision if live and live.configuration else "demo-1"

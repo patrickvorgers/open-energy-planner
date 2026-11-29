@@ -90,7 +90,14 @@ _LOGGER = logging.getLogger(__name__)
 
 
 async def _record_calibration_observation(installation, live, report):
-    """Apply durable calibration changes and defer cancellation until the live capture is installed."""
+    """Persist calibration evidence when the ledger is healthy and calibration is enabled.
+
+    Invalidate the live plan only when the calibration command revision changes.
+
+    Returns:
+        A deferred cancellation to raise after the caller installs the live capture,
+        or None when no cancellation was received or the write was skipped.
+    """
     if installation.current is None or not any(
         battery.calibration_enabled for battery in installation.current.batteries
     ):
