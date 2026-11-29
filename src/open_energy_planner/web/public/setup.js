@@ -223,6 +223,126 @@ function suggestedSolarSource(entity_id) {
     const panels = structuredClone(suggestion.providers.flatMap(provider => provider.panels));
     return {entity_id, panels, capacity_w: panels.reduce((total, panel) => total + panel.capacity_w, 0), orientation: "south", ha_imports: structuredClone(suggestion.providers)};
 }
+/** Insert one exact plane without deriving any values from its display name. */
+function addSolarPanel(geometry, source, panel = {}) {
+    const group = document.createElement("div"), heading = document.createElement("h3");
+    group.className = "solar-panel";
+    group.dataset.panelId = panel.panel_id || identity("panel");
+    group.setAttribute("role", "group");
+    group.setAttribute("aria-label", `Panel group ${geometry.querySelectorAll(".solar-panel").length + 1}`);
+    heading.textContent = group.getAttribute("aria-label");
+    group.append(heading);
+    field(group, "Panel group name", "panel_name", panel.name || "");
+    const name = group.querySelector('[data-key="panel_name"]');
+    name.maxLength = MAX_PANEL_NAME_LENGTH;
+    // Native text inputs remove CR/LF. Keep the original until an explicit name edit.
+    name.dataset.originalPanelName = panel.name || "";
+    /** Keep the accessible group heading synchronized with its editable display name. */
+    const updateName = event => {
+        if (event) delete name.dataset.originalPanelName;
+        const value = name.dataset.originalPanelName ?? name.value;
+        const title = value.trim() ? value : `Panel group ${[...geometry.querySelectorAll(".solar-panel")].indexOf(group) + 1}`;
+        heading.textContent = title;
+        group.setAttribute("aria-label", title);
+    };
+    name.addEventListener("input", updateName);
+    field(group, "Panel capacity (kWp)", "panel_capacity", panel.capacity_w ? panel.capacity_w / 1000 : "", {type: "number", min: "0.001", required: true});
+    field(group, "Tilt (°)", "panel_tilt", panel.tilt ?? "", {type: "number", min: "0", max: "90", required: true});
+    const azimuth = field(group, "Azimuth (° clockwise from north)", "panel_azimuth", panel.azimuth ?? "", {type: "number", min: "0", max: "360", required: true});
+    const direction = field(group, "Direction shortcut", "panel_direction", "", {choices: DIRECTION_CHOICES});
+    direction.setAttribute("data-view-control", "");
+    /** A shortcut changes the exact input. Reading an arbitrary angle never rounds that input. */
+    const updateDirection = () => {
+        const value = azimuth.value === "" ? null : Number(azimuth.value);
+        direction.value = value !== null && DIRECTION_CHOICES.some(([key]) => key === String(value % 360)) ? String(value % 360) : "";
+        azimuth.closest("label").querySelector("small").textContent = azimuthLabel(value);
+    };
+    azimuth.addEventListener("input", updateDirection);
+    direction.addEventListener("change", () => {
+        if (direction.value === "") return;
+        azimuth.value = direction.value;
+        azimuth.dispatchEvent(new Event("input", {bubbles: true}));
+    });
+    updateDirection();
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "secondary";
+    remove.textContent = "Remove panel group";
+    remove.onclick = () => {
+        group.remove();
+        [...geometry.querySelectorAll(".solar-panel")].forEach((panelGroup, index) => {
+            const input = panelGroup.querySelector('[data-key="panel_name"]');
+            const name = input.dataset.originalPanelName ?? input.value;
+            panelGroup.setAttribute("aria-label", name.trim() ? name : `Panel group ${index + 1}`);
+            panelGroup.querySelector("h3").textContent = panelGroup.getAttribute("aria-label");
+        });
+        source.dispatchEvent(new Event("input", {bubbles: true}));
+    };
+    group.append(remove);
+    geometry.insertBefore(group, geometry.querySelector(":scope > button"));
+    updateName();
+}
+
+/** Use the same named plane editor for imported and manually configured geometry. */
+function renderSolarGeometry(geometry, source, panels) {
+    geometry.replaceChildren();
+    const explanation = document.createElement("p");
+    explanation.setAttribute("data-panel-ownership", "");
+    geometry.append(explanation);
+    for (const panel of panels) addSolarPanel(geometry, source, panel);
+    const add = document.createElement("button");
+    add.type = "button";
+    add.className = "secondary";
+    add.textContent = "Add panel group";
+    add.onclick = () => {
+        addSolarPanel(geometry, source);
+        source.dispatchEvent(new Event("input", {bubbles: true}));
+    };
+    geometry.append(add);
+}
+
+/** Explain the accepted source of geometry, including an unavailable linked provider. */
+function solarOwnershipMessage(state, capacity) {
+    if (!state.managed) return "Manual panel settings. No forecast configuration is linked in Home Assistant.";
+    if (state.state !== "unavailable") return "Managed by Home Assistant (Forecast.Solar). Panel settings are followed automatically. Edit them in Home Assistant.";
+    return capacity
+        ? "Home Assistant panel settings could not be refreshed. Last accepted settings are retained. Edit the source configuration in Home Assistant."
+        : "Waiting for complete Home Assistant panel settings. No panel geometry has been assumed.";
+}
+
+/** Keep eligible, unsaved HA-owned drafts in sync without replacing manual or saved geometry. */
+function bindSolarGeometryOwnership(geometry, editor) {
+    const ownership = config.panel_settings?.[editor.old.entity_id] || {managed: true, state: "unavailable"};
+    const {node, old} = editor;
+    let followDraftGeometry = ownership.managed;
+    renderSolarGeometry(geometry, node, ownership.managed && !old.capacity_w && !old.panels?.length
+        ? [{capacity_w: null, azimuth: null, tilt: null}]
+        : editableSolarPanels(old));
+    /** Populate unsaved HA-owned geometry on recovery without replacing manual or physical drafts. */
+    editor.updateOwnership = (state, changed = false) => {
+        const savedSource = config.solar?.sources.some(source => source.entity_id === editor.old.entity_id);
+        if (!state.managed) {
+            followDraftGeometry = false;
+            if (!savedSource && editor.old.ha_imports?.length) editor.old = {...editor.old, ha_imports: []};
+        }
+        const proposal = state.state === "following" && followDraftGeometry && !savedSource
+            ? suggestedSolarSource(editor.old.entity_id) : null;
+        const emptyGeometry = [...geometry.querySelectorAll("[data-key]")].every(control => control.value === "");
+        if (proposal?.panels?.length && (editor.old.ha_imports?.length || emptyGeometry)
+            && JSON.stringify(editor.old.ha_imports || []) !== JSON.stringify(proposal.ha_imports)) {
+            editor.old = {...editor.old, ...proposal};
+            renderSolarGeometry(geometry, node, proposal.panels);
+        }
+        changed ||= !savedSource && state.managed && !followDraftGeometry;
+        geometry.disabled = state.managed;
+        const explanation = solarOwnershipMessage(state, editor.old.capacity_w);
+        geometry.querySelector("[data-panel-ownership]").textContent = changed
+            ? explanation + " Home Assistant panel settings changed. Your draft is retained. Reload saved settings before saving."
+            : explanation;
+    };
+    editor.updateOwnership(ownership);
+}
+
 /** Build one detected PV editor with HA-owned geometry and independently editable converter settings. */
 function addSolar(old = {}) {
     old = { ...old, source_id: old.source_id || config.devices.find((d) => d.kind === "solar" && d.energy_entity === old.entity_id).id };
@@ -246,110 +366,7 @@ function addSolar(old = {}) {
     geometry.className = "solar-geometry";
     geometry.setAttribute("aria-label", "Panel geometry");
     node.append(geometry);
-    /** Insert one exact plane without deriving any values from its display name. */
-    const addPanel = (panel = {}) => {
-        const group = document.createElement("div"), heading = document.createElement("h3");
-        group.className = "solar-panel";
-        group.dataset.panelId = panel.panel_id || identity("panel");
-        group.setAttribute("role", "group");
-        group.setAttribute("aria-label", `Panel group ${geometry.querySelectorAll(".solar-panel").length + 1}`);
-        heading.textContent = group.getAttribute("aria-label");
-        group.append(heading);
-        field(group, "Panel group name", "panel_name", panel.name || "");
-        const name = group.querySelector('[data-key="panel_name"]');
-        name.maxLength = MAX_PANEL_NAME_LENGTH;
-        // Native text inputs remove CR/LF. Keep the original until an explicit name edit.
-        name.dataset.originalPanelName = panel.name || "";
-        /** Keep the accessible group heading synchronized with its editable display name. */
-        const updateName = event => {
-            if (event) delete name.dataset.originalPanelName;
-            const value = name.dataset.originalPanelName ?? name.value;
-            const title = value.trim() ? value : `Panel group ${[...geometry.querySelectorAll(".solar-panel")].indexOf(group) + 1}`;
-            heading.textContent = title;
-            group.setAttribute("aria-label", title);
-        };
-        name.addEventListener("input", updateName);
-        field(group, "Panel capacity (kWp)", "panel_capacity", panel.capacity_w ? panel.capacity_w / 1000 : "", {type: "number", min: "0.001", required: true});
-        field(group, "Tilt (°)", "panel_tilt", panel.tilt ?? "", {type: "number", min: "0", max: "90", required: true});
-        const azimuth = field(group, "Azimuth (° clockwise from north)", "panel_azimuth", panel.azimuth ?? "", {type: "number", min: "0", max: "360", required: true});
-        const direction = field(group, "Direction shortcut", "panel_direction", "", {choices: DIRECTION_CHOICES});
-        direction.setAttribute("data-view-control", "");
-        /** A shortcut changes the exact input. Reading an arbitrary angle never rounds that input. */
-        const updateDirection = () => {
-            const value = azimuth.value === "" ? null : Number(azimuth.value);
-            direction.value = value !== null && DIRECTION_CHOICES.some(([key]) => key === String(value % 360)) ? String(value % 360) : "";
-            azimuth.closest("label").querySelector("small").textContent = azimuthLabel(value);
-        };
-        azimuth.addEventListener("input", updateDirection);
-        direction.addEventListener("change", () => {
-            if (direction.value === "") return;
-            azimuth.value = direction.value;
-            azimuth.dispatchEvent(new Event("input", {bubbles: true}));
-        });
-        updateDirection();
-        const remove = document.createElement("button");
-        remove.type = "button";
-        remove.className = "secondary";
-        remove.textContent = "Remove panel group";
-        remove.onclick = () => {
-            group.remove();
-            [...geometry.querySelectorAll(".solar-panel")].forEach((panelGroup, index) => {
-                const input = panelGroup.querySelector('[data-key="panel_name"]');
-                const name = input.dataset.originalPanelName ?? input.value;
-                panelGroup.setAttribute("aria-label", name.trim() ? name : `Panel group ${index + 1}`);
-                panelGroup.querySelector("h3").textContent = panelGroup.getAttribute("aria-label");
-            });
-            node.dispatchEvent(new Event("input", {bubbles: true}));
-        };
-        group.append(remove);
-        geometry.insertBefore(group, geometry.querySelector(":scope > button"));
-        updateName();
-    };
-    /** Use the same named plane editor for imported and manually configured geometry. */
-    const renderGeometry = panels => {
-        geometry.replaceChildren();
-        const explanation = document.createElement("p");
-        explanation.setAttribute("data-panel-ownership", "");
-        geometry.append(explanation);
-        panels.forEach(addPanel);
-        const add = document.createElement("button");
-        add.type = "button";
-        add.className = "secondary";
-        add.textContent = "Add panel group";
-        add.onclick = () => { addPanel(); node.dispatchEvent(new Event("input", {bubbles: true})); };
-        geometry.append(add);
-    };
-    const ownership = config.panel_settings?.[old.entity_id] || {managed: true, state: "unavailable"};
-    let followDraftGeometry = ownership.managed;
-    renderGeometry(ownership.managed && !old.capacity_w && !old.panels?.length
-        ? [{capacity_w: null, azimuth: null, tilt: null}]
-        : editableSolarPanels(old));
-    /** Populate unsaved HA-owned geometry on recovery without replacing manual or physical drafts. */
-    editor.updateOwnership = (state, changed = false) => {
-        const savedSource = config.solar?.sources.some(source => source.entity_id === editor.old.entity_id);
-        if (!state.managed) {
-            followDraftGeometry = false;
-            if (!savedSource && editor.old.ha_imports?.length) editor.old = {...editor.old, ha_imports: []};
-        }
-        const proposal = state.state === "following" && followDraftGeometry && !savedSource
-            ? suggestedSolarSource(editor.old.entity_id) : null;
-        const emptyGeometry = [...geometry.querySelectorAll("[data-key]")].every(control => control.value === "");
-        if (proposal?.panels?.length && (editor.old.ha_imports?.length || emptyGeometry)
-            && JSON.stringify(editor.old.ha_imports || []) !== JSON.stringify(proposal.ha_imports)) {
-            editor.old = {...editor.old, ...proposal};
-            renderGeometry(proposal.panels);
-        }
-        changed ||= !savedSource && state.managed && !followDraftGeometry;
-        geometry.disabled = state.managed;
-        geometry.querySelector("[data-panel-ownership]").textContent = (state.managed
-            ? state.state === "unavailable"
-                ? editor.old.capacity_w ? "Home Assistant panel settings could not be refreshed. Last accepted settings are retained. Edit the source configuration in Home Assistant."
-                    : "Waiting for complete Home Assistant panel settings. No panel geometry has been assumed."
-                : "Managed by Home Assistant (Forecast.Solar). Panel settings are followed automatically. Edit them in Home Assistant."
-            : "Manual panel settings. No forecast configuration is linked in Home Assistant.")
-            + (changed ? " Home Assistant panel settings changed. Your draft is retained. Reload saved settings before saving." : "");
-    };
-    editor.updateOwnership(ownership);
+    bindSolarGeometryOwnership(geometry, editor);
     const converterDetails = document.createElement("details"), converterSummary = document.createElement("summary");
     converterSummary.textContent = "Shared inverter settings";
     converterDetails.append(converterSummary);

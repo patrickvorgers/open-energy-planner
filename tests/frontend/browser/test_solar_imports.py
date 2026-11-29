@@ -385,6 +385,9 @@ def test_first_unreadable_link_has_no_assumed_panel_geometry(app_page, recovered
     expect(angle).to_have_value("82")
     expect(angle).to_be_disabled()
     expect(rating).to_have_value("2.4")
+    ownership = source.locator("[data-panel-ownership]")
+    expect(ownership).to_contain_text("Managed by Home Assistant")
+    expect(ownership).not_to_contain_text("Your draft is retained")
     assert read_settings(page, url)["solar"] is None
     proposal["providers"][0]["panels"][0]["azimuth"] = 91
     assert page.request.post(
@@ -400,6 +403,7 @@ def test_first_unreadable_link_has_no_assumed_panel_geometry(app_page, recovered
         ).ok
         page.clock.fast_forward(31000)
         expect(angle).to_be_enabled()
+        expect(ownership).to_contain_text("Manual panel settings")
         angle.fill("123")
         expect(rating).to_have_value("2.4")
     page.get_by_role("button", name="Continue", exact=True).click()
