@@ -251,8 +251,7 @@ class PlannerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         """
         lock = self.hass.data.setdefault(f"{DOMAIN}_binding_lock", asyncio.Lock())
         async with lock:
-            manager = self.hass.config_entries
-            entries = manager.async_entries(DOMAIN, include_ignore=False)
+            entries = self.hass.config_entries.async_entries(DOMAIN, include_ignore=False)
             if reconnect_entry is not None and not _can_resume_binding(
                 reconnect_entry, entries, instance, data
             ):
@@ -267,42 +266,46 @@ class PlannerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             entry = reconnect_entry or next(
                 (item for item in entries if item.unique_id == instance), entries[0]
             )
-            replacing = entry.unique_id != instance
-            if not _can_replace_binding(entry, data, replacing):
-                return self.async_abort(reason="pairing_failed")
-            if not data.get("fingerprint") and entry.data.get("fingerprint"):
-                return self.async_abort(reason="already_configured")
-            data = _binding_projection(entry, data, replacing)
-            try:
-                if replacing or len(entries) > 1 or reconnect_entry is not None:
-                    # Verify the live app identity before resuming setup or withdrawing devices.
-                    await LocalClient(
-                        async_get_clientsession(self.hass),
-                        data["url"],
-                        data["token"],
-                        data.get("fingerprint"),
-                        expected_instance_id=instance,
-                    ).plan_status()
-                if replacing:
-                    loaded = await self._replace_entry(manager, entry, instance, data)
-                else:
-                    loaded = await self._update_entry(manager, entry, data)
-                if not loaded:
-                    return self.async_abort(reason="pairing_failed")
-                if not await self._retire_duplicate_entries(manager, entries, entry):
-                    return self.async_abort(reason="pairing_failed")
-                if "replacement_pending" in entry.data:
-                    completed = dict(entry.data)
-                    completed.pop("replacement_pending")
-                    manager.async_update_entry(entry, data=completed)
-            except (ClientError, TimeoutError, ValueError, HomeAssistantError, OSError):
-                logging.getLogger(__name__).debug("App connection update failed", exc_info=True)
-                return self.async_abort(reason="pairing_failed")
+            return await self._bind_existing(
+                entry, entries, instance, data, reconnecting=reconnect_entry is not None
+            )
+
+    async def _bind_existing(self, entry, entries, instance, data, *, reconnecting):
+        """Reconcile an existing binding while the caller holds the binding lock."""
+        replacing = entry.unique_id != instance
+        if not _can_replace_binding(entry, data, replacing):
+            return self.async_abort(reason="pairing_failed")
+        if not data.get("fingerprint") and entry.data.get("fingerprint"):
             return self.async_abort(reason="already_configured")
+        data = _binding_projection(entry, data, replacing)
+        manager = self.hass.config_entries
+        try:
+            if replacing or len(entries) > 1 or reconnecting:
+                await self._verify_binding(instance, data)
+            if replacing:
+                loaded = await self._replace_entry(manager, entry, instance, data)
+            else:
+                loaded = await self._update_entry(manager, entry, data)
+            if not loaded or not await self._complete_binding(manager, entries, entry):
+                return self.async_abort(reason="pairing_failed")
+        except (ClientError, TimeoutError, ValueError, HomeAssistantError, OSError):
+            logging.getLogger(__name__).debug("App connection update failed", exc_info=True)
+            return self.async_abort(reason="pairing_failed")
+        return self.async_abort(reason="already_configured")
+
+    async def _verify_binding(self, instance, data):
+        """Verify the live identity before resuming setup or withdrawing any devices."""
+        await LocalClient(
+            async_get_clientsession(self.hass),
+            data["url"],
+            data["token"],
+            data.get("fingerprint"),
+            expected_instance_id=instance,
+        ).plan_status()
 
     @staticmethod
-    async def _retire_duplicate_entries(manager, entries, entry):
-        """Remove obsolete entries only after the authoritative replacement is loaded."""
+    async def _complete_binding(manager, entries, entry):
+        """Retire obsolete entries before clearing the replacement retry marker."""
         if len(entries) > 1 and entry.state is not config_entries.ConfigEntryState.LOADED:
             return False
         for obsolete in entries:
@@ -311,6 +314,10 @@ class PlannerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             if not await manager.async_unload(obsolete.entry_id):
                 return False
             await manager.async_remove(obsolete.entry_id)
+        if "replacement_pending" in entry.data:
+            completed = dict(entry.data)
+            completed.pop("replacement_pending")
+            manager.async_update_entry(entry, data=completed)
         return True
 
     async def _replace_entry(self, manager, entry, instance, data):

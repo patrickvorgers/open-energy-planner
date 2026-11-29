@@ -626,6 +626,9 @@ def test_authenticated_app_replacement_reconciles_one_entry(mode, monkeypatch):
                 assert manager.async_entries(DOMAIN) == [entry]
                 assert registry.async_get(stale_device.id) is None
                 assert registry.async_get(current_device.id).name_by_user == "Previous EMS"
+                assert current_entities == {
+                    entity.id for entity in er.async_entries_for_config_entry(entities, entry_id)
+                }
                 return
 
             app = create_app(root / "replacement", TOKEN, source="home_assistant")
@@ -705,7 +708,25 @@ def test_authenticated_app_replacement_reconciles_one_entry(mode, monkeypatch):
                     async with asyncio.timeout(10):
                         while not pairing.pending:
                             await asyncio.sleep(0.01)
-                        await pairing.approve(pairing.summary()["pending"][0]["request_id"])
+                        consent = {"request_id": pairing.summary()["pending"][0]["request_id"]}
+                        async with ClientSession() as session:
+                            async with session.post(
+                                upstream + "/v1/pairing/approve", json=consent
+                            ) as response:
+                                assert response.status == 401
+                            assert (
+                                pairing.summary()["pending"][0]["request_id"]
+                                == consent["request_id"]
+                            )
+                            assert entry.unique_id == current_id
+                            assert registry.async_get(current_device.id)
+                            async with session.post(
+                                upstream + "/v1/pairing/approve",
+                                json=consent,
+                                headers={"Authorization": "Bearer " + TOKEN},
+                            ) as response:
+                                assert response.status == 200
+                                assert await response.json() == {"status": "paired"}
                         while any(
                             item["flow_id"] == result["flow_id"]
                             for item in manager.flow.async_progress()
