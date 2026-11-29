@@ -142,6 +142,89 @@ def comments_for(repository, number, client):
     return review_comments(repository, number, client)
 
 
+def _require_durable_counters(state):
+    """Validate the counters and fallback flags before using request or budget comparisons."""
+    if any(
+        type(state.get(field)) is not int or state[field] < 0
+        for field in (
+            "request",
+            "consumed",
+            "sequence",
+            "command",
+            "checks_after",
+            "queries",
+            "reviews",
+        )
+    ):
+        raise VerificationError("Invalid durable review state")
+    if type(state.get("kody_used")) is not bool or any(
+        type(state.get(field, False)) is not bool for field in ("greptile_used", "codex_used")
+    ):
+        raise VerificationError("Invalid durable review state")
+    if (
+        state["queries"] > MAX_QUOTA_QUERIES
+        or state["reviews"] > MAX_CODERABBIT_REQUESTS
+        or state["consumed"] < state["request"]
+    ):
+        raise VerificationError("Invalid durable review state")
+
+
+def _require_state_provenance(state):
+    """Validate stored feedback and publication identity when the state contains them."""
+    if "feedback_digest" in state and (
+        not isinstance(state["feedback_digest"], str)
+        or re.fullmatch(r"[0-9a-f]{64}", state["feedback_digest"]) is None
+    ):
+        raise VerificationError("Invalid durable review state")
+    if "publisher_id" in state and (
+        type(state["publisher_id"]) is not int or state["publisher_id"] <= 0
+    ):
+        raise VerificationError("Invalid durable review state")
+
+
+def _require_state_credit(state):
+    """Accept stored Greptile credit evidence only for a chronologically valid Codex fallback."""
+    if "greptile_credit" not in state:
+        return
+    evidence = state["greptile_credit"]
+    if (
+        state["target"] != "codex"
+        or not isinstance(evidence, list)
+        or len(evidence) != 3
+        or any(type(value) is not int or value <= 0 for value in evidence[:2])
+        or evidence[0] <= evidence[1]
+        or not isinstance(evidence[2], str)
+        or instant(evidence[2]) > instant(state["sent"])
+    ):
+        raise VerificationError("Invalid durable Greptile credit evidence")
+
+
+def _parse_durable_state(body):
+    """Decode an authenticated state envelope and retain the defaults for older receipts."""
+    raw, separator, _ = body[len(STATE_PREFIX) :].partition(" -->\n")
+    if not separator or len(raw) > 4000:
+        raise VerificationError("Invalid review state envelope")
+    state = json.loads(raw)
+    if (
+        not isinstance(state, dict)
+        or state.get("phase") not in PHASES
+        or state.get("target") not in {"quota", "coderabbit", "greptile", "kody", "codex"}
+    ):
+        raise VerificationError("Invalid durable review state")
+    _require_durable_counters(state)
+    _require_state_provenance(state)
+    state.setdefault("greptile_used", False)
+    state.setdefault("codex_used", False)
+    _require_state_credit(state)
+    sha(state["head"])
+    sha(state["base"])
+    for field in ("started", "sent"):
+        instant(state[field])
+    if state["resume"] is not None:
+        instant(state["resume"])
+    return state
+
+
 def read_state(comments):
     """Load the latest controller-owned state without trusting contributor-authored markers."""
     states = []
@@ -153,67 +236,7 @@ def read_state(comments):
             or comment["user"].get("id") != GITHUB_ACTIONS_BOT_ID
         ):
             continue
-        raw, separator, _ = comment["body"][len(STATE_PREFIX) :].partition(" -->\n")
-        if not separator or len(raw) > 4000:
-            raise VerificationError("Invalid review state envelope")
-        state = json.loads(raw)
-        if (
-            not isinstance(state, dict)
-            or state.get("phase") not in PHASES
-            or state.get("target") not in {"quota", "coderabbit", "greptile", "kody", "codex"}
-            or any(
-                type(state.get(field)) is not int or state[field] < 0
-                for field in (
-                    "request",
-                    "consumed",
-                    "sequence",
-                    "command",
-                    "checks_after",
-                    "queries",
-                    "reviews",
-                )
-            )
-            or type(state.get("kody_used")) is not bool
-            or any(
-                type(state.get(field, False)) is not bool
-                for field in ("greptile_used", "codex_used")
-            )
-            or state["queries"] > MAX_QUOTA_QUERIES
-            or state["reviews"] > MAX_CODERABBIT_REQUESTS
-            or state["consumed"] < state["request"]
-            or (
-                "feedback_digest" in state
-                and (
-                    not isinstance(state["feedback_digest"], str)
-                    or re.fullmatch(r"[0-9a-f]{64}", state["feedback_digest"]) is None
-                )
-            )
-            or (
-                "publisher_id" in state
-                and (type(state["publisher_id"]) is not int or state["publisher_id"] <= 0)
-            )
-        ):
-            raise VerificationError("Invalid durable review state")
-        state.setdefault("greptile_used", False)
-        state.setdefault("codex_used", False)
-        if "greptile_credit" in state:
-            evidence = state["greptile_credit"]
-            if (
-                state["target"] != "codex"
-                or not isinstance(evidence, list)
-                or len(evidence) != 3
-                or any(type(value) is not int or value <= 0 for value in evidence[:2])
-                or evidence[0] <= evidence[1]
-                or not isinstance(evidence[2], str)
-                or instant(evidence[2]) > instant(state["sent"])
-            ):
-                raise VerificationError("Invalid durable Greptile credit evidence")
-        sha(state["head"])
-        sha(state["base"])
-        for field in ("started", "sent"):
-            instant(state[field])
-        if state["resume"] is not None:
-            instant(state["resume"])
+        state = _parse_durable_state(comment["body"])
         state["node_id"] = comment["node_id"]
         states.append((comment["id"], state))
     return max(states, key=lambda item: item[0])[1] if states else None

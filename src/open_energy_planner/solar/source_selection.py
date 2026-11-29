@@ -354,24 +354,8 @@ def _source_models(source_id, baseline, candidate, ha):
     return models
 
 
-def _select_model(source, models, scores, control, now, *, enforce_ml_policy):
-    """Return an available model and its optional learning diagnostic.
-
-    PVWatts is required as the fallback when the preferred model is unavailable.
-    When the ML policy applies, a nonempty score set must include the matched
-    PVWatts and ML errors. Stale curtailment feedback takes precedence over an
-    ML diagnostic when PVWatts is selected.
-    """
-    preference = source.forecast_source
-    chosen = (
-        min(scores, key=scores.get)
-        if preference == ForecastSource.AUTOMATIC and scores
-        else ForecastSource.PVWATTS
-        if preference == ForecastSource.AUTOMATIC
-        else preference
-    )
-    if chosen not in models:
-        chosen = ForecastSource.PVWATTS
+def _apply_ml_gate(preference, chosen, scores, *, enforce_ml_policy):
+    """Fall back from ML when matched hourly errors do not meet its improvement threshold."""
     learning_issue = None
     if (
         chosen in (ForecastSource.PVWATTS, ForecastSource.ML)
@@ -400,6 +384,30 @@ def _select_model(source, models, scores, control, now, *, enforce_ml_policy):
             if chosen == ForecastSource.PVWATTS
             else None
         )
+    return chosen, learning_issue
+
+
+def _select_model(source, models, scores, control, now, *, enforce_ml_policy):
+    """Return an available model and its optional learning diagnostic.
+
+    PVWatts is required as the fallback when the preferred model is unavailable.
+    When the ML policy applies, a nonempty score set must include the matched
+    PVWatts and ML errors. Stale curtailment feedback takes precedence over an
+    ML diagnostic when PVWatts is selected.
+    """
+    preference = source.forecast_source
+    chosen = (
+        min(scores, key=scores.get)
+        if preference == ForecastSource.AUTOMATIC and scores
+        else ForecastSource.PVWATTS
+        if preference == ForecastSource.AUTOMATIC
+        else preference
+    )
+    if chosen not in models:
+        chosen = ForecastSource.PVWATTS
+    chosen, learning_issue = _apply_ml_gate(
+        preference, chosen, scores, enforce_ml_policy=enforce_ml_policy
+    )
     if (
         chosen == ForecastSource.PVWATTS
         and source.curtailment_entity_id
@@ -478,6 +486,38 @@ def _capture_context(configuration, baseline, candidate, now):
             "ml_version": candidate.version if candidate else None,
         },
     )
+
+
+def _apply_daily_total_guard(chosen, learning_issue, preference, cohorts, models):
+    """Keep PVWatts active when an automatic ML choice repeatedly underestimates production."""
+    daily_totals = _daily_total_comparison(
+        cohorts,
+        models,
+        automatic_ml=preference == ForecastSource.AUTOMATIC and chosen == ForecastSource.ML,
+    )
+    if daily_totals["ml_held"]:
+        chosen = ForecastSource.PVWATTS
+        learning_issue = (
+            "PVWatts is active because machine learning repeatedly underestimated daily production."
+        )
+    return chosen, learning_issue, daily_totals
+
+
+def _comparison_status(daily_totals, admission_basis, exclusions, history):
+    """Expose the matched days required by the selected source of admission evidence."""
+    comparison_days = daily_totals["days"][:MIN_ACCURACY_DAYS]
+    return {
+        "complete_days": len(comparison_days),
+        "required_days": 0
+        if admission_basis == "historical_forecast_backtest"
+        else MIN_ACCURACY_DAYS,
+        "admission_basis": admission_basis,
+        "comparison_days": comparison_days,
+        "hourly_comparison_required_days": MIN_ACCURACY_DAYS,
+        "comparison_exclusions": exclusions,
+        "daily_total_comparison": daily_totals,
+        "history_version": version(document(history)) if history else None,
+    }
 
 
 def choose_sources(
@@ -599,30 +639,15 @@ def choose_sources(
             now,
             enforce_ml_policy=source_id in (ml_policies or {}),
         )
-        daily_totals = _daily_total_comparison(
-            cohorts,
-            models,
-            automatic_ml=preference == ForecastSource.AUTOMATIC and chosen == ForecastSource.ML,
+        chosen, learning_issue, daily_totals = _apply_daily_total_guard(
+            chosen, learning_issue, preference, cohorts, models
         )
-        if daily_totals["ml_held"]:
-            chosen = ForecastSource.PVWATTS
-            learning_issue = "PVWatts is active because machine learning repeatedly underestimated daily production."
         selected[source_id] = (chosen, models[chosen])
-        comparison_days = daily_totals["days"][:MIN_ACCURACY_DAYS]
         statuses[source_id] = {
             "requested": preference,
             "active": chosen,
             "mae_kwh": scores,
-            "complete_days": len(comparison_days),
-            "required_days": 0
-            if admission_basis == "historical_forecast_backtest"
-            else MIN_ACCURACY_DAYS,
-            "admission_basis": admission_basis,
-            "comparison_days": comparison_days,
-            "hourly_comparison_required_days": MIN_ACCURACY_DAYS,
-            "comparison_exclusions": exclusions,
-            "daily_total_comparison": daily_totals,
-            "history_version": version(document(history)) if history else None,
+            **_comparison_status(daily_totals, admission_basis, exclusions, history),
             "issue": issue
             or learning_issue
             or (

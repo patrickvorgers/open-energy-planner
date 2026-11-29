@@ -74,6 +74,70 @@ class SolveDisposition:
         return cls(Status.ERROR, "ambiguous_or_native_error", False)
 
 
+def _prioritize_service(model, problem, deadline, options):
+    """Prove reserve and device priorities in order within the shared deadline."""
+    recovery_issue = prioritize_reserve(model, problem, deadline)
+    if recovery_issue:
+        status = {
+            "reserve_recovery_infeasible": Status.INFEASIBLE,
+            "reserve_recovery_native_error": Status.ERROR,
+            "reserve_recovery_invalid_objective": Status.ERROR,
+        }.get(recovery_issue, Status.NO_CANDIDATE)
+        return status, recovery_issue
+
+    from .thermal import prioritize_service as prioritize_thermal
+
+    thermal_issue = prioritize_thermal(model, problem, deadline)
+    if thermal_issue:
+        return Status.NO_CANDIDATE, thermal_issue
+
+    from .appliances import prioritize_tasks
+
+    appliance_issue = prioritize_tasks(model, problem, deadline)
+    if appliance_issue:
+        return Status.NO_CANDIDATE, appliance_issue
+
+    from .ev import prioritize_service as prioritize_ev
+
+    ev_issue = prioritize_ev(model, problem, deadline - options.ev_fallback_reserve_s)
+    if ev_issue:
+        return Status.NO_CANDIDATE, ev_issue
+    return None
+
+
+def _financial_result(
+    model, native, build_seconds, solve_seconds, consumption_optimum, progress, financial_started
+):
+    """Extract a proven or feasible candidate and the native bound without assuming optimality."""
+    info, solution = native.getInfo(), native.getSolution()
+    candidate = bool(
+        solution.value_valid
+        and info.primal_solution_status == highspy.SolutionStatus.kSolutionStatusFeasible
+    )
+    disposition = SolveDisposition.from_native(native.getModelStatus(), candidate)
+    bound = info.mip_dual_bound if info.mip_node_count >= 0 else None
+    bound = float(bound) if bound is not None and isfinite(bound) else None
+    plan = model.extract() if disposition.use_candidate else None
+    if disposition.status == Status.OPTIMAL and bound is None:
+        bound = float(native.getObjectiveValue())
+    if candidate:
+        progress.finish(
+            float(native.getObjectiveValue()), bound if bound is not None else float("nan")
+        )
+    return SolveResult(
+        disposition.status,
+        plan,
+        disposition.reason,
+        build_seconds,
+        solve_seconds,
+        bound,
+        consumption_optimum,
+        tuple(progress.samples),
+        financial_started,
+        progress.first_candidate_seconds,
+    )
+
+
 class HighsSolver:
     """Build and solve an isolated HiGHS model behind the domain solver port."""
 
@@ -136,57 +200,13 @@ class HighsSolver:
             build_seconds = perf_counter() - started
             solving = perf_counter()
             deadline = started + options.time_limit_s
-            recovery_issue = prioritize_reserve(model, problem, deadline)
-            if recovery_issue:
+            stopped = _prioritize_service(model, problem, deadline, options)
+            if stopped is not None:
+                status, reason = stopped
                 return SolveResult(
-                    {
-                        "reserve_recovery_infeasible": Status.INFEASIBLE,
-                        "reserve_recovery_native_error": Status.ERROR,
-                        "reserve_recovery_invalid_objective": Status.ERROR,
-                    }.get(recovery_issue, Status.NO_CANDIDATE),
-                    None,
-                    recovery_issue,
-                    build_seconds,
-                    perf_counter() - solving,
-                    None,
+                    status, None, reason, build_seconds, perf_counter() - solving, None
                 )
             consumption_optimum = None
-            from .thermal import prioritize_service as prioritize_thermal
-
-            thermal_issue = prioritize_thermal(model, problem, deadline)
-            if thermal_issue:
-                return SolveResult(
-                    Status.NO_CANDIDATE,
-                    None,
-                    thermal_issue,
-                    build_seconds,
-                    perf_counter() - solving,
-                    None,
-                )
-            from .appliances import prioritize_tasks
-
-            appliance_issue = prioritize_tasks(model, problem, deadline)
-            if appliance_issue:
-                return SolveResult(
-                    Status.NO_CANDIDATE,
-                    None,
-                    appliance_issue,
-                    build_seconds,
-                    perf_counter() - solving,
-                    None,
-                )
-            from .ev import prioritize_service
-
-            ev_issue = prioritize_service(model, problem, deadline - options.ev_fallback_reserve_s)
-            if ev_issue:
-                return SolveResult(
-                    Status.NO_CANDIDATE,
-                    None,
-                    ev_issue,
-                    build_seconds,
-                    perf_counter() - solving,
-                    None,
-                )
             if options.strategy == Strategy.CONSUMPTION:
                 consumption_optimum, issue = prioritize_consumption(model, problem, deadline)
                 if issue:
@@ -227,32 +247,14 @@ class HighsSolver:
                 return SolveResult(
                     Status.ERROR, None, "native_run_error", build_seconds, solve_seconds, None
                 )
-            info, solution = native.getInfo(), native.getSolution()
-            candidate = bool(
-                solution.value_valid
-                and info.primal_solution_status == highspy.SolutionStatus.kSolutionStatusFeasible
-            )
-            disposition = SolveDisposition.from_native(native.getModelStatus(), candidate)
-            bound = info.mip_dual_bound if info.mip_node_count >= 0 else None
-            bound = float(bound) if bound is not None and isfinite(bound) else None
-            plan = model.extract() if disposition.use_candidate else None
-            if disposition.status == Status.OPTIMAL and bound is None:
-                bound = float(native.getObjectiveValue())
-            if candidate:
-                progress.finish(
-                    float(native.getObjectiveValue()), bound if bound is not None else float("nan")
-                )
-            return SolveResult(
-                disposition.status,
-                plan,
-                disposition.reason,
+            return _financial_result(
+                model,
+                native,
                 build_seconds,
                 solve_seconds,
-                bound,
                 consumption_optimum,
-                tuple(progress.samples),
+                progress,
                 financial_started,
-                progress.first_candidate_seconds,
             )
         except (RuntimeError, ValueError, TypeError, IndexError, KeyError) as exc:
             # No partial candidate escapes build, native or extraction failures.

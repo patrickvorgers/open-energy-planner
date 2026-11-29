@@ -116,6 +116,8 @@ def test_saved_home_assistant_actions_keep_preferences_in_the_area_selector(app_
         expect(refresh).to_be_visible()
         with page.expect_response(lambda response: response.url.endswith("/v1/setup?refresh=1")):
             refresh.click()
+        # The initial refresh installs the poll after the response has been processed.
+        expect(page.locator("#status")).to_contain_text("Refreshing Home Assistant configuration")
         discover(page, url)
         page.clock.fast_forward(5100)
         expect(page.locator("#ha-installation-state")).to_have_text("Connected")

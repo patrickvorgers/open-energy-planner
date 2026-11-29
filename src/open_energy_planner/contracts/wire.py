@@ -336,28 +336,30 @@ def parse_counters(body, recorded_at):
     values = body.get("seeds")
     if not isinstance(values, list) or not 1 <= len(values) <= MAX_CONTRACT_RULE_ITEMS:
         raise ValueError("Expected 1-64 counter seeds")
-    seeds = []
-    for raw in values:
-        if not isinstance(raw, dict) or set(raw) - {"component_meters", "statistics"} != {
-            "rule_id",
-            "period_start",
-            "used_kwh",
-            "meter_kwh",
-            "entity_id",
-            "observed_at",
-        }:
-            raise ValueError("Invalid counter seed fields")
-        data = dict(raw)
-        if data.get("statistics") is not None:
-            from open_energy_planner.contracts.bonus_statistics import StatisticsBasis
+    return CounterBook(recorded_at, tuple(_parse_counter_seed(raw) for raw in values))
 
-            data["statistics"] = StatisticsBasis.parse(data["statistics"])
-        else:
-            data.pop("statistics", None)
-        for key in ("period_start", "observed_at"):
-            data[key] = datetime.fromisoformat(data[key])
-        seeds.append(CounterSeed(**data))
-    return CounterBook(recorded_at, tuple(seeds))
+
+def _parse_counter_seed(raw):
+    """Normalize a single legacy or statistics-backed seed after checking its fields."""
+    if not isinstance(raw, dict) or set(raw) - {"component_meters", "statistics"} != {
+        "rule_id",
+        "period_start",
+        "used_kwh",
+        "meter_kwh",
+        "entity_id",
+        "observed_at",
+    }:
+        raise ValueError("Invalid counter seed fields")
+    data = dict(raw)
+    if data.get("statistics") is not None:
+        from open_energy_planner.contracts.bonus_statistics import StatisticsBasis
+
+        data["statistics"] = StatisticsBasis.parse(data["statistics"])
+    else:
+        data.pop("statistics", None)
+    for key in ("period_start", "observed_at"):
+        data[key] = datetime.fromisoformat(data[key])
+    return CounterSeed(**data)
 
 
 def counter_document(book):

@@ -528,6 +528,68 @@ def register(
             headers={"Cache-Control": "no-store"},
         )
 
+    async def maintain_financial_archive(site, last_maintenance_failure):
+        """Thin plans and recompress recipes without losing committed daily results."""
+        try:
+            async with mutation_lock:
+                if site:
+                    cancelled = await complete_write(
+                        thin, plans, runtime.documents, datetime.now(UTC), site.timezone
+                    )
+                    if cancelled:
+                        raise cancelled
+                cancelled = await complete_write(recompress, runtime.documents)
+                if cancelled:
+                    raise cancelled
+            if last_maintenance_failure is not None:
+                _LOGGER.info(
+                    "Archive maintenance recovered. Bounded background processing continues."
+                )
+            last_maintenance_failure = None
+        except Exception as error:  # noqa: BLE001 - Isolate maintenance failures and log only sanitized traces.
+            if asyncio.current_task().cancelling():
+                raise asyncio.CancelledError from None
+            trace = failure_trace(error)
+            failure = type(error), trace
+            _LOGGER.log(
+                logging.ERROR if failure != last_maintenance_failure else logging.DEBUG,
+                "Archive maintenance failed (%s). Unprocessed records remain retained. Daily results and planning continue independently. Inspect storage diagnostics. Next check in %d seconds.\n%s",
+                type(error).__name__,
+                SAVINGS_WORKER_SECONDS,
+                trace if failure != last_maintenance_failure else "",
+            )
+            last_maintenance_failure = failure
+        return last_maintenance_failure
+
+    async def maintain_forecast_archive(last_document_failure):
+        """Maintain retained forecasts independently of financial or archive maintenance failures."""
+        try:
+            async with mutation_lock:
+                cancelled = await complete_write(
+                    maintain_documents, runtime.documents, datetime.now(UTC)
+                )
+                if cancelled:
+                    raise cancelled
+            if last_document_failure is not None:
+                _LOGGER.info(
+                    "Forecast archive maintenance recovered. Bounded processing continues."
+                )
+            last_document_failure = None
+        except Exception as error:  # noqa: BLE001 - Isolate maintenance failures and log only sanitized traces.
+            if asyncio.current_task().cancelling():
+                raise asyncio.CancelledError from None
+            trace = failure_trace(error)
+            failure = type(error), trace
+            _LOGGER.log(
+                logging.ERROR if failure != last_document_failure else logging.DEBUG,
+                "Forecast archive maintenance failed (%s). Unprocessed documents remain retained. Planning and financial results are unchanged. Inspect storage diagnostics. Next check in %d seconds.\n%s",
+                type(error).__name__,
+                SAVINGS_WORKER_SECONDS,
+                trace if failure != last_document_failure else "",
+            )
+            last_document_failure = failure
+        return last_document_failure
+
     async def worker():
         """Advance at most one day per round. Keep errors visible without stopping planning."""
         settlement_logger = BackgroundLog(_LOGGER, "Settlement processing")
@@ -591,60 +653,10 @@ def register(
                     retry_seconds=SAVINGS_WORKER_SECONDS,
                 )
             if financial_ready:
-                try:
-                    async with mutation_lock:
-                        if site:
-                            cancelled = await complete_write(
-                                thin, plans, runtime.documents, datetime.now(UTC), site.timezone
-                            )
-                            if cancelled:
-                                raise cancelled
-                        cancelled = await complete_write(recompress, runtime.documents)
-                        if cancelled:
-                            raise cancelled
-                    if last_maintenance_failure is not None:
-                        _LOGGER.info(
-                            "Archive maintenance recovered. Bounded background processing continues."
-                        )
-                    last_maintenance_failure = None
-                except Exception as error:  # noqa: BLE001 - Isolate maintenance failures and log only sanitized traces.
-                    if asyncio.current_task().cancelling():
-                        raise asyncio.CancelledError from None
-                    trace = failure_trace(error)
-                    failure = type(error), trace
-                    _LOGGER.log(
-                        logging.ERROR if failure != last_maintenance_failure else logging.DEBUG,
-                        "Archive maintenance failed (%s). Unprocessed records remain retained. Daily results and planning continue independently. Inspect storage diagnostics. Next check in %d seconds.\n%s",
-                        type(error).__name__,
-                        SAVINGS_WORKER_SECONDS,
-                        trace if failure != last_maintenance_failure else "",
-                    )
-                    last_maintenance_failure = failure
-            try:
-                async with mutation_lock:
-                    cancelled = await complete_write(
-                        maintain_documents, runtime.documents, datetime.now(UTC)
-                    )
-                    if cancelled:
-                        raise cancelled
-                if last_document_failure is not None:
-                    _LOGGER.info(
-                        "Forecast archive maintenance recovered. Bounded processing continues."
-                    )
-                last_document_failure = None
-            except Exception as error:  # noqa: BLE001 - Isolate maintenance failures and log only sanitized traces.
-                if asyncio.current_task().cancelling():
-                    raise asyncio.CancelledError from None
-                trace = failure_trace(error)
-                failure = type(error), trace
-                _LOGGER.log(
-                    logging.ERROR if failure != last_document_failure else logging.DEBUG,
-                    "Forecast archive maintenance failed (%s). Unprocessed documents remain retained. Planning and financial results are unchanged. Inspect storage diagnostics. Next check in %d seconds.\n%s",
-                    type(error).__name__,
-                    SAVINGS_WORKER_SECONDS,
-                    trace if failure != last_document_failure else "",
+                last_maintenance_failure = await maintain_financial_archive(
+                    site, last_maintenance_failure
                 )
-                last_document_failure = failure
+            last_document_failure = await maintain_forecast_archive(last_document_failure)
             await asyncio.sleep(SAVINGS_WORKER_SECONDS)
 
     async def evaluations(request):

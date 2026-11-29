@@ -66,22 +66,28 @@ class HistoryArchive:
         with self.documents.transaction():
             while day < end:
                 date = day.date().isoformat()
-                name = self._pointer(pending["configuration_version"], date)
-                old = self.documents.read(name) if self.documents.exists(name) else None
-                retained = self.documents.read(old["block"])["hours"] if old else []
-                rows = sorted(
-                    [row for row in retained if not start <= datetime.fromisoformat(row[0]) < end]
-                    + by_day.get(date, [])
+                self._write_day(
+                    pending, date, history.entity_id, by_day.get(date, []), start, end, now
                 )
-                block = {"entity_id": history.entity_id, "hours": rows}
-                block_name = "quality-block-" + digest(block) + ".json"
-                if not self.documents.exists(block_name):
-                    self.documents.write(block_name, block)
-                receipt = {"block": block_name, "received_at": now.isoformat(), "request": pending}
-                self.documents.write("quality-receipt-" + digest(receipt) + ".json", receipt)
-                self.documents.write(name, receipt)
                 day += DAY
         self.attempts[pending["configuration_version"]] = end, None
+
+    def _write_day(self, pending, date, entity_id, incoming, start, end, now):
+        """Write a replacement block and its pointers inside the admission transaction."""
+        name = self._pointer(pending["configuration_version"], date)
+        old = self.documents.read(name) if self.documents.exists(name) else None
+        retained = self.documents.read(old["block"])["hours"] if old else []
+        rows = sorted(
+            [row for row in retained if not start <= datetime.fromisoformat(row[0]) < end]
+            + incoming
+        )
+        block = {"entity_id": entity_id, "hours": rows}
+        block_name = "quality-block-" + digest(block) + ".json"
+        if not self.documents.exists(block_name):
+            self.documents.write(block_name, block)
+        receipt = {"block": block_name, "received_at": now.isoformat(), "request": pending}
+        self.documents.write("quality-receipt-" + digest(receipt) + ".json", receipt)
+        self.documents.write(name, receipt)
 
     def read(self, binding, start, end):
         """Read only requested days and contiguous cumulative endpoints. No interpolation or zero filling."""
@@ -100,13 +106,18 @@ class HistoryArchive:
                 instant = datetime.fromisoformat(instant)
                 if start - HOUR <= instant < end:
                     hours[instant] = total
-        deltas = {}
-        for left, right in pairwise(sorted(hours)):
-            if right - left == HOUR and hours[right] >= hours[left] and right >= start:
-                deltas[right] = hours[right] - hours[left]
-        return deltas, max(receipts) if receipts else None
+        return _contiguous_deltas(hours, start), max(receipts) if receipts else None
 
     @staticmethod
     def _pointer(version, day):
         """Address one bounded source/day without a global archive listing or unbounded index."""
         return "quality-history-" + version + "-" + day + ".json"
+
+
+def _contiguous_deltas(hours, start):
+    """Use adjacent cumulative endpoints without filling gaps or metering resets."""
+    deltas = {}
+    for left, right in pairwise(sorted(hours)):
+        if right - left == HOUR and hours[right] >= hours[left] and right >= start:
+            deltas[right] = hours[right] - hours[left]
+    return deltas

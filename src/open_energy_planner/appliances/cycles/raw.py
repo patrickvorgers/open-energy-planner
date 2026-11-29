@@ -20,6 +20,22 @@ MAX_RAW_BODY_BYTES = 512 * 1024
 MAX_RAW_WINDOW_SECONDS = (MAX_CYCLE_HOURS + 2) * 3600
 
 
+def _state_value(row, factors, *, energy):
+    """Normalize one finite original state or preserve a gap for invalid measurements."""
+    if not isinstance(row["state"], str) or len(row["state"]) > 64:
+        raise ValueError("Invalid original appliance state")
+    try:
+        value = float(row["state"]) * factors[row["unit"]]
+    except (TypeError, ValueError, KeyError, OverflowError):
+        value = None
+    maximum = MAX_ENERGY_COUNTER_KWH if energy else MAX_CYCLE_POWER_W
+    if value is not None and (
+        not isfinite(value) or abs(value) > maximum or not energy and value < 0
+    ):
+        value = None
+    return value
+
+
 def states(rows, end, *, energy=False):
     """Validate original ordered events and convert their individual recorded units once.
 
@@ -37,19 +53,23 @@ def states(rows, end, *, energy=False):
         at = instant(row["at"])
         if at > end or (result and at <= result[-1][0]):
             raise ValueError("Raw appliance states must retain ordered original timestamps")
-        if not isinstance(row["state"], str) or len(row["state"]) > 64:
-            raise ValueError("Invalid original appliance state")
-        try:
-            value = float(row["state"]) * factors[row["unit"]]
-        except (TypeError, ValueError, KeyError, OverflowError):
-            value = None
-        maximum = MAX_ENERGY_COUNTER_KWH if energy else MAX_CYCLE_POWER_W
-        if value is not None and (
-            not isfinite(value) or abs(value) > maximum or not energy and value < 0
-        ):
-            value = None
+        value = _state_value(row, factors, energy=energy)
         result.append((at, value))
     return result
+
+
+def _completed_profile(segments, started, last_active, synthetic):
+    """Use original overlapping phase edges only after evidence confirms conservation."""
+    parts = [
+        (max(started, left), min(last_active, right), value)
+        for left, right, value in segments
+        if left < last_active and right > started
+    ]
+    return CycleProfile(
+        tuple(value for _, _, value in parts),
+        evidence="synthetic" if synthetic else "measured",
+        phase_durations_seconds=tuple((right - left).total_seconds() for left, right, _ in parts),
+    )
 
 
 def _detect_completed_cycles(segments, conserved, *, synthetic):
@@ -85,18 +105,7 @@ def _detect_completed_cycles(segments, conserved, *, synthetic):
                     }
                     runs.append(candidate)
                     if conserved(started, last_active):
-                        parts = [
-                            (max(started, left), min(last_active, right), value)
-                            for left, right, value in segments
-                            if left < last_active and right > started
-                        ]
-                        learned = CycleProfile(
-                            tuple(value for _, _, value in parts),
-                            evidence="synthetic" if synthetic else "measured",
-                            phase_durations_seconds=tuple(
-                                (right - left).total_seconds() for left, right, _ in parts
-                            ),
-                        )
+                        learned = _completed_profile(segments, started, last_active, synthetic)
                         cycles.append(
                             {
                                 "started_at": started.isoformat(),
@@ -107,6 +116,40 @@ def _detect_completed_cycles(segments, conserved, *, synthetic):
                         candidate["profile"] = learned
                 started, active, last_active = None, 0.0, None
     return cycles, runs, started, active, quiet >= quiet_seconds and started is None
+
+
+def _fresh_report(body, field, end):
+    """Use only the separately reported HA timestamp as proof of fresh state coverage."""
+    reported = body.get(field)
+    return reported is not None and timedelta(0) <= end - instant(reported) <= timedelta(
+        seconds=2 * SAMPLE_SECONDS
+    )
+
+
+def _running_observation(body, started, active, counters, first, end, integrate, conserved):
+    """Admit current activity only with fresh reports and independent conserved energy."""
+    active_minimum = MIN_ACTIVE_SAMPLES * SAMPLE_SECONDS
+    running = None
+    if (
+        started is not None
+        and active >= active_minimum
+        and _fresh_report(body, "power_reported_at", end)
+        and _fresh_report(body, "energy_reported_at", end)
+    ):
+        energy_until = counters[-1][0] if counters else first
+        measured = integrate(started, energy_until) if energy_until >= started else None
+        if (
+            measured is not None
+            and end - energy_until <= timedelta(seconds=2 * SAMPLE_SECONDS)
+            and conserved(started, energy_until)
+        ):
+            running = {
+                "started_at": started.isoformat(),
+                "observed_until": energy_until.isoformat(),
+                "energy_kwh": measured,
+                "status": "observed",
+            }
+    return running
 
 
 def analyze(body):
@@ -127,14 +170,9 @@ def analyze(body):
     powers = states(body["power_states"], end)
     counters = states(body["energy_states"], end, energy=True)
 
-    def fresh(field):
-        """A carry-in timestamp is never a fresh report. Freshness has its own original HA provenance."""
-        reported = body.get(field)
-        return reported is not None and timedelta(0) <= end - instant(reported) <= timedelta(
-            seconds=2 * SAMPLE_SECONDS
-        )
-
-    power_end = end if fresh("power_reported_at") else powers[-1][0] if powers else first
+    power_end = (
+        end if _fresh_report(body, "power_reported_at", end) else powers[-1][0] if powers else first
+    )
     segments = [
         (max(at, first), min(until, power_end), value)
         for (at, value), until in zip(powers, [at for at, _ in powers[1:]] + [power_end])
@@ -171,27 +209,9 @@ def analyze(body):
     cycles, runs, started, active, quiet = _detect_completed_cycles(
         segments, conserved, synthetic=body["synthetic"]
     )
-    active_minimum = MIN_ACTIVE_SAMPLES * SAMPLE_SECONDS
-    running = None
-    if (
-        started is not None
-        and active >= active_minimum
-        and fresh("power_reported_at")
-        and fresh("energy_reported_at")
-    ):
-        energy_until = counters[-1][0] if counters else first
-        measured = integrate(started, energy_until) if energy_until >= started else None
-        if (
-            measured is not None
-            and end - energy_until <= timedelta(seconds=2 * SAMPLE_SECONDS)
-            and conserved(started, energy_until)
-        ):
-            running = {
-                "started_at": started.isoformat(),
-                "observed_until": energy_until.isoformat(),
-                "energy_kwh": measured,
-                "status": "observed",
-            }
+    running = _running_observation(
+        body, started, active, counters, first, end, integrate, conserved
+    )
     return {
         "cycles": cycles,
         "runs": runs,

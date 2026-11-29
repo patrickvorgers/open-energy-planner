@@ -568,100 +568,122 @@ function savedOrder(records, saved = [], key) {
 function watts(kilowatts, savedWatts) {
     return kilowatts === savedWatts / 1000 ? savedWatts : kilowatts * 1000;
 }
-function definitions() {
-    const inverters = new Map();
-    const insert = (i) => {
-        if (
-            inverters.has(i.inverter_id) &&
-            JSON.stringify(inverters.get(i.inverter_id)) !== JSON.stringify(i)
-        )
-            throw new Error(
-                "Sources sharing an inverter must use identical inverter settings.",
-            );
-        inverters.set(i.inverter_id, i);
-    };
-    const sources = solarRows.map(({ node, old }) => {
-        const v = values(node);
-        if (v.learning_start && v.learning_start > localDate()) throw new Error("Choose a learning start date no later than today in Home Assistant time.");
-        const originalPanels = editableSolarPanels(old);
-        const panels = [...node.querySelectorAll(".solar-panel")].map(group => {
-            const plane = values(group);
-            const original = originalPanels.find(panel => panel.panel_id === group.dataset.panelId);
-            const capacity_w = original && plane.panel_capacity === original.capacity_w / 1000 ? original.capacity_w : plane.panel_capacity * 1000;
-            return {panel_id: group.dataset.panelId, name: plane.panel_name, capacity_w, azimuth: plane.panel_azimuth, tilt: plane.panel_tilt};
-        });
-        if (!panels.length) throw new Error("Add at least one panel group for this production meter.");
-        const unchangedManual = !old.panels?.length && JSON.stringify(panels) === JSON.stringify(originalPanels);
-        const savedWatts = config.solar?.inverters.find(inverter => inverter.inverter_id === old.inverter_id)?.ac_limit_w;
-        insert({
-            inverter_id: v.inverter_id,
-            ac_limit_w: watts(v.rating, savedWatts),
-            efficiency: v.efficiency,
-            hybrid: v.hybrid,
-        });
+/** Register an inverter or reject conflicting settings for its ID. */
+function registerConverter(inverters, converter) {
+    const {inverter_id} = converter;
+    if (inverters.has(inverter_id) && JSON.stringify(inverters.get(inverter_id)) !== JSON.stringify(converter)) {
+        throw new Error("Sources sharing an inverter must use identical inverter settings.");
+    }
+    inverters.set(inverter_id, converter);
+}
+
+/** Serialize the panel controls without rounding an unchanged saved rating. */
+function panelDefinitions(node, originalPanels) {
+    return [...node.querySelectorAll(".solar-panel")].map(group => {
+        const plane = values(group);
+        const original = originalPanels.find(panel => panel.panel_id === group.dataset.panelId);
         return {
-            ...old,
-            source_id: old.source_id,
-            entity_id: v.entity_id,
-            inverter_id: v.inverter_id,
-            capacity_w: unchangedManual ? old.capacity_w : panels.reduce((total, panel) => total + panel.capacity_w, 0),
-            orientation: old.orientation || "south",
-            tilt: old.tilt ?? DEFAULT_PANEL_TILT_DEGREES,
-            panels: unchangedManual ? [] : panels,
-            can_curtail: v.can_curtail,
-            forecast_source: v.forecast_source,
-            learning_start: v.learning_start ? old.learning_start && localDate(old.learning_start) === v.learning_start ? old.learning_start : localInstant(v.learning_start) : null,
-            curtailment_entity_id: v.curtailment_entity_id || null,
-            // Preserve immutable legacy declarations. Feedback now owns admission.
-            unrestricted_history_start: old.unrestricted_history_start ?? null,
-            unrestricted_history_end: old.unrestricted_history_end ?? null,
+            panel_id: group.dataset.panelId,
+            name: plane.panel_name,
+            capacity_w: watts(plane.panel_capacity, original?.capacity_w),
+            azimuth: plane.panel_azimuth,
+            tilt: plane.panel_tilt,
         };
     });
+}
+
+/** Preserve an exact saved instant when the date control still shows its original HA day. */
+function learningStart(date, previous) {
+    if (!date) return null;
+    return previous && localDate(previous) === date ? previous : localInstant(date);
+}
+
+/** Build a solar source while preserving unchanged legacy panel definitions and learning instants. */
+function solarDefinition({node, old}, inverters) {
+    const draft = values(node);
+    if (draft.learning_start && draft.learning_start > localDate()) {
+        throw new Error("Choose a learning start date no later than today in Home Assistant time.");
+    }
+    const originalPanels = editableSolarPanels(old);
+    const panels = panelDefinitions(node, originalPanels);
+    if (!panels.length) throw new Error("Add at least one panel group for this production meter.");
+    const unchangedManual = !old.panels?.length && JSON.stringify(panels) === JSON.stringify(originalPanels);
+    const savedWatts = config.solar?.inverters.find(inverter => inverter.inverter_id === old.inverter_id)?.ac_limit_w;
+    registerConverter(inverters, {
+        inverter_id: draft.inverter_id,
+        ac_limit_w: watts(draft.rating, savedWatts),
+        efficiency: draft.efficiency,
+        hybrid: draft.hybrid,
+    });
+    return {
+        ...old,
+        source_id: old.source_id,
+        entity_id: draft.entity_id,
+        inverter_id: draft.inverter_id,
+        capacity_w: unchangedManual ? old.capacity_w : panels.reduce((total, panel) => total + panel.capacity_w, 0),
+        orientation: old.orientation || "south",
+        tilt: old.tilt ?? DEFAULT_PANEL_TILT_DEGREES,
+        panels: unchangedManual ? [] : panels,
+        can_curtail: draft.can_curtail,
+        forecast_source: draft.forecast_source,
+        learning_start: learningStart(draft.learning_start, old.learning_start),
+        curtailment_entity_id: draft.curtailment_entity_id || null,
+        // Preserve immutable legacy declarations. Feedback now owns admission.
+        unrestricted_history_start: old.unrestricted_history_start ?? null,
+        unrestricted_history_end: old.unrestricted_history_end ?? null,
+    };
+}
+
+/** Reuse the chosen hybrid converter or register a standalone battery inverter. */
+function batteryConverter(draft, old, inverters) {
+    if (draft.connection !== "standalone") {
+        const converter = inverters.get(draft.connection);
+        if (!converter?.hybrid) throw new Error("Choose an existing hybrid converter or an own inverter.");
+        return converter;
+    }
+    const saved = config.installation?.inverters.find(inverter => inverter.inverter_id === old.inverter_id);
+    const converter = {
+        inverter_id: old.inverter_id && !saved?.hybrid ? old.inverter_id : `inv_${old.device_id}`,
+        ac_limit_w: watts(draft.rating || Math.max(draft.charge, draft.discharge), saved?.ac_limit_w),
+        efficiency: draft.efficiency,
+        hybrid: false,
+    };
+    registerConverter(inverters, converter);
+    return converter;
+}
+
+function batteryDefinition(draft, old, converter) {
+    return {
+        ...old,
+        device_id: old.device_id,
+        energy_entity: draft.energy_entity,
+        charge_energy_entity: draft.charge_energy_entity,
+        inverter_id: converter.inverter_id,
+        soc_entity: draft.soc_entity,
+        power_entity: draft.power_entity,
+        power_inverted: draft.power_inverted,
+        can_follow_grid: draft.can_follow_grid,
+        capacity_kwh: draft.capacity_kwh,
+        charge_limit_w: watts(draft.charge, old.charge_limit_w),
+        discharge_limit_w: watts(draft.discharge, old.discharge_limit_w),
+        minimum_soc: draft.minimum_soc,
+        recover_reserve: draft.recover_reserve,
+        calibration_enabled: draft.calibration_enabled,
+        calibration_interval_days: draft.calibration_interval_days,
+        calibration_hold_hours: draft.calibration_hold_hours,
+        wear_cost_per_kwh: draft.wear_cost_per_kwh,
+    };
+}
+
+function definitions() {
+    const inverters = new Map();
+    const sources = solarRows.map(row => solarDefinition(row, inverters));
     const used = new Map();
-    const batteries = batteryRows.map(({ node, old }) => {
-        const v = values(node),
-            id = old.device_id;
-        let converter;
-        if (v.connection === "standalone") {
-            const saved = config.installation?.inverters.find(i => i.inverter_id === old.inverter_id);
-            converter = {
-                inverter_id:
-                    old.inverter_id && !saved?.hybrid
-                        ? old.inverter_id
-                        : `inv_${id}`,
-                ac_limit_w: watts(v.rating || Math.max(v.charge, v.discharge), saved?.ac_limit_w),
-                efficiency: v.efficiency,
-                hybrid: false,
-            };
-            insert(converter);
-        } else {
-            converter = inverters.get(v.connection);
-            if (!converter?.hybrid)
-                throw new Error(
-                    "Choose an existing hybrid converter or an own inverter.",
-                );
-        }
+    const batteries = batteryRows.map(({node, old}) => {
+        const draft = values(node);
+        const converter = batteryConverter(draft, old, inverters);
         used.set(converter.inverter_id, converter);
-        return {
-            ...old,
-            device_id: id,
-            energy_entity: v.energy_entity,
-            charge_energy_entity: v.charge_energy_entity,
-            inverter_id: converter.inverter_id,
-            soc_entity: v.soc_entity,
-            power_entity: v.power_entity,
-            power_inverted: v.power_inverted,
-            can_follow_grid: v.can_follow_grid,
-            capacity_kwh: v.capacity_kwh,
-            charge_limit_w: watts(v.charge, old.charge_limit_w),
-            discharge_limit_w: watts(v.discharge, old.discharge_limit_w),
-            minimum_soc: v.minimum_soc,
-            recover_reserve: v.recover_reserve,
-            calibration_enabled: v.calibration_enabled,
-            calibration_interval_days: v.calibration_interval_days,
-            calibration_hold_hours: v.calibration_hold_hours,
-            wear_cost_per_kwh: v.wear_cost_per_kwh,
-        };
+        return batteryDefinition(draft, old, converter);
     });
     const terms = config.catalogue.data.suggestions.terms;
     return {
@@ -804,26 +826,39 @@ async function refreshSourceNames(signal) {
     config.devices = state.devices;
     config.panel_settings = state.panel_settings;
     config.annual_estimate = state.annual_estimate;
+    refreshEditorOwnership(state.panel_settings, panelsChanged);
+    refreshOptionNames(state.catalogue.data.entities);
+    refreshSourceLabels(state.catalogue.data.entities);
+    layout.refreshNames(config);
+    return state.catalogue.data;
+}
+
+function refreshEditorOwnership(panelSettings, panelsChanged) {
     for (const editor of solarRows) {
-        const ownership = state.panel_settings?.[editor.old.entity_id];
+        const ownership = panelSettings?.[editor.old.entity_id];
         if (ownership) editor.updateOwnership(ownership, panelsChanged);
     }
+}
+
+function refreshOptionNames(entities) {
     const hybrids = solarRows.map(({node}) => values(node)).filter(source => source.hybrid);
     for (const select of document.querySelectorAll("#wizard select[data-key]")) {
         for (const option of select.options) {
             const converter = select.dataset.key === "connection" && hybrids.find(source => source.inverter_id === option.value);
             if (converter) { option.textContent = solarName(converter.entity_id); continue; }
-            const metadata = state.catalogue.data.entities.find(row => row.entity_id === option.value);
+            const metadata = entities.find(row => row.entity_id === option.value);
             if (metadata) option.textContent = `${sourceName(metadata, "Sensor")} (${option.value})`;
         }
     }
+}
+
+function refreshSourceLabels(entities) {
     for (const label of document.querySelectorAll("[data-source-entity]")) {
-        const metadata = state.catalogue.data.entities.find(row => row.entity_id === label.dataset.sourceEntity);
+        const metadata = entities.find(row => row.entity_id === label.dataset.sourceEntity);
         if (metadata) label.textContent = `${label.dataset.sourceTitle}: ${sourceName(metadata, "Sensor")} (${label.dataset.sourceEntity}): `;
     }
-    layout.refreshNames(config);
-    return state.catalogue.data;
 }
+
 /** Report the Energy fields which must be completed in Home Assistant. */
 function missingEnergyFields(hints) {
     const missing = [];
@@ -1095,6 +1130,17 @@ $("next").onclick = async () => {
     }
 };
 $("wizard").onsubmit = (event) => event.preventDefault();
+/** Adopt the saved installation response and reset the local comparison baseline. */
+function acceptSavedInstallation(result) {
+    config.demand = result.demand;
+    config.solar = result.solar;
+    config.installation = result.installation;
+    if (config.installation.export_limit_w === 0) delete $("export").dataset.previousLimit;
+    pendingSolarSources = [];
+    installationBaseline = JSON.stringify(installationValues());
+    return `Installation saved. Home Assistant will provision ${result.devices.length} virtual device(s).${result.warnings.length ? " Fixed PV may exceed the configured export limit. Check the Home Assistant notification." : ""}`;
+}
+
 $("save").onclick = async () => {
     if (busy || !layout.editing || (layout.wizard && ![3, 4, 5].includes(step))) return;
     if (step !== 4 && step !== 5 && !validateVisible(0)) return;
@@ -1115,14 +1161,7 @@ $("save").onclick = async () => {
         }
         let message = "Settings saved.";
         if (step !== 4 && (!layout.wizard || step === 3) && installationDirty()) {
-            const result = await api("/v1/setup", "PUT", definitions());
-            config.demand = result.demand;
-            config.solar = result.solar;
-            config.installation = result.installation;
-            if (config.installation.export_limit_w === 0) delete $("export").dataset.previousLimit;
-            pendingSolarSources = [];
-            installationBaseline = JSON.stringify(installationValues());
-            message = `Installation saved. Home Assistant will provision ${result.devices.length} virtual device(s).${result.warnings.length ? " Fixed PV may exceed the configured export limit. Check the Home Assistant notification." : ""}`;
+            message = acceptSavedInstallation(await api("/v1/setup", "PUT", definitions()));
         }
         if (requestedStrategy !== null && $("strategy").value !== requestedStrategy) {
             await api("/v1/strategy", "PUT", {strategy: $("strategy").value, expected_strategy: requestedStrategy});
@@ -1133,7 +1172,7 @@ $("save").onclick = async () => {
             saveState.update(layout.wizard ? "Planning strategy saved. Review the installation draft before saving its settings." : "Planning strategy saved. Installation draft retained without saving.");
             return;
         }
-        const savedArea = layout.wizard && step !== 4 ? 0 : step;
+        const savedArea = layout.wizard ? 0 : step;
         layout.saved(Boolean(config.installation?.version));
         showStep(savedArea);
         status(message); saveState.update(message);
