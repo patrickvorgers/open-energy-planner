@@ -11,6 +11,44 @@ from .model import POLICY_VERSION
 from .reference import dispatch
 
 
+def _replay_reference(problem, stored):
+    """Replay reference dispatch in chronological order and accumulate energy cash and wear."""
+    purchase = sale = wear = 0.0
+    reference = []
+    for step in problem.intervals:
+        flow = dispatch(problem, step, stored)
+        stored = flow["stored"]
+        purchase += flow["import_kwh"] * step.buy_price
+        sale += flow["export_kwh"] * step.sell_price
+        wear += flow["wear"]
+        reference.append({"start": step.start.isoformat(), "duration_h": step.duration_h, **flow})
+    return reference, stored, purchase, sale, wear
+
+
+def _reference_bonus(plan, reference, reference_start, financial_issue):
+    """Settle original export bonuses against the reference's own continuous counter when one exists."""
+    bonus = 0.0
+    for definition in plan["input_snapshot"]["problem"].get("export_bonuses", ()):
+        prepared = ExportBonus(
+            **{
+                **definition,
+                **{key: tuple(definition[key]) for key in ("rates", "caps_kwh", "periods")},
+                "prevent_battery_export": tuple(definition.get("prevent_battery_export", ())),
+            }
+        )
+        if reference_start["stored"] is not None:
+            key = prepared.rule_id + "|" + prepared.periods[0]
+            if key not in reference_start["counters"]:
+                financial_issue = "Continuous reference bonus state is missing"
+                continue
+            prepared = replace(prepared, initial_kwh=reference_start["counters"][key])
+        settled = settle(prepared, tuple(row["export_kwh"] for row in reference))
+        bonus += sum(
+            rate * volume for rate, volume in zip(prepared.rates, settled.quota_kwh, strict=True)
+        )
+    return bonus, financial_issue
+
+
 def comparison(plan, reference_start=None, *, without_battery=False):
     """Compare future strategies from the plan's measured stock and frozen inputs.
 
@@ -49,37 +87,11 @@ def comparison(plan, reference_start=None, *, without_battery=False):
         actual_problem,
         {unit.device_id: unit.battery.initial_kwh for unit in actual_problem.batteries},
     )
-    purchase = sale = wear = 0.0
-    reference = []
-    for step in problem.intervals:
-        flow = dispatch(problem, step, stored)
-        stored = flow["stored"]
-        purchase += flow["import_kwh"] * step.buy_price
-        sale += flow["export_kwh"] * step.sell_price
-        wear += flow["wear"]
-        reference.append({"start": step.start.isoformat(), "duration_h": step.duration_h, **flow})
-    bonus = 0.0
+    reference, stored, purchase, sale, wear = _replay_reference(problem, stored)
     financial_issue = reference_start.get("financial_issue") or (
         service_issue(plan, services) if services is not None else None
     )
-    for definition in plan["input_snapshot"]["problem"].get("export_bonuses", ()):
-        prepared = ExportBonus(
-            **{
-                **definition,
-                **{key: tuple(definition[key]) for key in ("rates", "caps_kwh", "periods")},
-                "prevent_battery_export": tuple(definition.get("prevent_battery_export", ())),
-            }
-        )
-        if reference_start["stored"] is not None:
-            key = prepared.rule_id + "|" + prepared.periods[0]
-            if key not in reference_start["counters"]:
-                financial_issue = "Continuous reference bonus state is missing"
-                continue
-            prepared = replace(prepared, initial_kwh=reference_start["counters"][key])
-        settled = settle(prepared, tuple(row["export_kwh"] for row in reference))
-        bonus += sum(
-            rate * volume for rate, volume in zip(prepared.rates, settled.quota_kwh, strict=True)
-        )
+    bonus, financial_issue = _reference_bonus(plan, reference, reference_start, financial_issue)
     actual = plan["independent_costs"]
     end_value = inventory(problem, stored)
     ref_cost = purchase - sale - bonus + wear - (end_value - start_value)

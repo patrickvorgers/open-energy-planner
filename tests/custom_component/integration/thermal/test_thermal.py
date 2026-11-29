@@ -243,7 +243,7 @@ def test_room_virtual_targets_stop_on_thermostat_override_or_shared_source(tmp_p
 
 @pytest.mark.parametrize("temperature,unit", [(40, "°C"), (104, "°F")])
 def test_temperature_units_and_freshness_use_ha_report_time(tmp_path, temperature, unit):
-    """Equal Celsius/Fahrenheit readings remain usable when unchanged. Future or unavailable states fail."""
+    """Convert valid reports and reject future, unavailable or misclassified sensors."""
 
     async def scenario():
         """Exercise real HA State objects without replacing their timestamps with model time."""
@@ -251,16 +251,38 @@ def test_temperature_units_and_freshness_use_ha_report_time(tmp_path, temperatur
         try:
             report(hass, temperature, unit)
             now = dt_util.utcnow()
+            older_power_report = now.replace(microsecond=0) - timedelta(minutes=5)
+            hass.states.async_set(
+                "sensor.boiler_power",
+                2,
+                {"device_class": "power", "unit_of_measurement": "kW"},
+                timestamp=older_power_report.timestamp(),
+            )
             row = device(now)
             measured = reading(hass, row, now)
             assert measured["temperature_c"] == pytest.approx(40)
             assert measured["power_w"] == 2000
+            assert measured["observed_at"] == older_power_report.isoformat()
             assert reading(hass, row, now + timedelta(hours=8))["temperature_c"] == pytest.approx(
                 40
             )
             assert reading(hass, row, now - timedelta(seconds=1)) is None
+            hass.states.async_set(
+                "sensor.boiler_temperature",
+                temperature,
+                {"device_class": "energy", "unit_of_measurement": unit},
+            )
+            assert reading(hass, row, dt_util.utcnow()) is None
+            report(hass, temperature, unit)
+            hass.states.async_set(
+                "sensor.boiler_power", 2, {"device_class": "current", "unit_of_measurement": "kW"}
+            )
+            assert reading(hass, row, dt_util.utcnow()) is None
             hass.states.async_set("sensor.boiler_power", "unavailable")
-            assert capture(coordinator(hass, row), {"devices": [row]}, now)["readings"] == []
+            capture_time = dt_util.utcnow()
+            assert (
+                capture(coordinator(hass, row), {"devices": [row]}, capture_time)["readings"] == []
+            )
         finally:
             await hass.async_stop()
 
@@ -285,8 +307,64 @@ def test_water_heater_current_temperature_uses_installation_units(tmp_path):
                 config=SimpleNamespace(units=SimpleNamespace(temperature_unit="°F")),
             )
             assert reading(source, row, dt_util.utcnow())["temperature_c"] == pytest.approx(40)
+            hass.states.async_set("water_heater.tank", "electric", {"current_temperature": True})
+            assert reading(source, row, dt_util.utcnow()) is None
             hass.states.async_set("water_heater.tank", "electric", {"temperature": 140})
             assert reading(source, row, dt_util.utcnow()) is None
+        finally:
+            await hass.async_stop()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("unit", "mode", "attributes", "valid"),
+    [
+        ("°F", "heat", {"current_temperature": 68, "temperature": 77}, True),
+        ("°F", "cool", {"current_temperature": 68, "temperature": 77}, True),
+        ("°F", "off", {"current_temperature": 68, "temperature": 77}, False),
+        ("K", "heat", {"current_temperature": 20, "temperature": 25}, False),
+        ("°C", "heat", {"current_temperature": 20}, False),
+        ("°C", "heat", {"current_temperature": True, "temperature": 25}, False),
+        ("°C", "heat", {"current_temperature": 20, "temperature": 51}, False),
+    ],
+)
+def test_capture_keeps_complete_climate_measurements_and_original_report(
+    tmp_path, unit, mode, attributes, valid
+):
+    """Convert both setpoints at the source and omit inactive, incomplete or invalid reports."""
+
+    async def scenario():
+        """Use actual HA states and vary the source values without requiring a thermostat."""
+        hass = HomeAssistant(str(tmp_path))
+        try:
+            observed = dt_util.utcnow().replace(microsecond=0)
+            hass.states.async_set("climate.hall", mode, attributes, timestamp=observed.timestamp())
+            source = SimpleNamespace(
+                hass=SimpleNamespace(
+                    states=hass.states,
+                    config=SimpleNamespace(units=SimpleNamespace(temperature_unit=unit)),
+                )
+            )
+            projection = {"climate_bindings": [{"id": "room", "climate_entity": "climate.hall"}]}
+            assert capture(source, projection, observed - timedelta(seconds=1))["climate"] == []
+            expected = (
+                [
+                    {
+                        "id": "room",
+                        "entity_id": "climate.hall",
+                        "observed_at": observed.isoformat(),
+                        "heat_mode": mode == "heat",
+                        "temperature_c": 20,
+                        "target_c": 25,
+                    }
+                ]
+                if valid
+                else []
+            )
+            assert (
+                capture(source, projection, observed + timedelta(seconds=1))["climate"] == expected
+            )
         finally:
             await hass.async_stop()
 

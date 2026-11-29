@@ -167,6 +167,19 @@ class ForecastSelection:
             and source_item.received_at == now
             and all(point_item.kind == PriceKind.FORECAST for point_item in source_item.points)
         }
+        pairs = self._matched_pairs(candidates, published, now)
+        day = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
+        return self.store.update(
+            self.area,
+            pairs,
+            actuals,
+            day,
+            day - timedelta(days=MAE_WINDOW_DAYS),
+            self.decide,
+        )
+
+    def _matched_pairs(self, candidates, published, now):
+        """Archive only complete, original paired hours with no published overlap."""
         pairs = []
         if self.primary in candidates and self.alternative in candidates:
             first, second = candidates[self.primary], candidates[self.alternative]
@@ -193,15 +206,7 @@ class ForecastSelection:
                         second.version,
                     )
                 )
-        day = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-        return self.store.update(
-            self.area,
-            tuple(pairs),
-            actuals,
-            day,
-            day - timedelta(days=MAE_WINDOW_DAYS),
-            self.decide,
-        )
+        return tuple(pairs)
 
     def decide(self, old: dict, score: ForecastScore, day: datetime) -> dict:
         """Apply both improvement thresholds for consecutive daily assessments. Ties retain preference."""

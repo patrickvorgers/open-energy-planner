@@ -53,6 +53,33 @@ def require_pr_history(repository, number, current, client):
     raise VerificationError("PR commit evidence exceeds the page limit")
 
 
+def _same_head_review_request(row, head):
+    """Recognize a linked request from a repository participant or the trusted controller."""
+    user = row.get("user")
+    trusted = isinstance(user, dict) and (
+        (
+            user.get("type") == "User"
+            and row.get("author_association") in {"OWNER", "MEMBER", "COLLABORATOR"}
+        )
+        or (
+            user.get("type") == "Bot"
+            and user.get("login") == GITHUB_ACTIONS_BOT_LOGIN
+            and user.get("id") == GITHUB_ACTIONS_BOT_ID
+        )
+    )
+    lines = [line.strip() for line in row["body"].splitlines()]
+    return trusted and any(
+        f"<!-- oep-{provider}-head:{head} -->" in lines
+        and any(line.lower() in commands for line in lines)
+        for provider, commands in (
+            ("coderabbit", {"@coderabbitai review"}),
+            ("kody", {"@kody start-review", "@kody review --force"}),
+            ("greptile", {"@greptileai review this draft"}),
+            ("codex", {"@codex review"}),
+        )
+    )
+
+
 def require_no_request(repository, number, head, client):
     """Reject an existing same-head reviewer command from a participant or the trusted controller."""
     seen = set()
@@ -71,29 +98,7 @@ def require_no_request(repository, number, head, client):
             ):
                 raise VerificationError("Incomplete or duplicate review-request history")
             seen.add(row["id"])
-            user = row.get("user")
-            trusted = isinstance(user, dict) and (
-                (
-                    user.get("type") == "User"
-                    and row.get("author_association") in {"OWNER", "MEMBER", "COLLABORATOR"}
-                )
-                or (
-                    user.get("type") == "Bot"
-                    and user.get("login") == GITHUB_ACTIONS_BOT_LOGIN
-                    and user.get("id") == GITHUB_ACTIONS_BOT_ID
-                )
-            )
-            lines = [line.strip() for line in row["body"].splitlines()]
-            if trusted and any(
-                f"<!-- oep-{provider}-head:{head} -->" in lines
-                and any(line.lower() in commands for line in lines)
-                for provider, commands in (
-                    ("coderabbit", {"@coderabbitai review"}),
-                    ("kody", {"@kody start-review", "@kody review --force"}),
-                    ("greptile", {"@greptileai review this draft"}),
-                    ("codex", {"@codex review"}),
-                )
-            ):
+            if _same_head_review_request(row, head):
                 raise VerificationError("A reviewer request already exists for this head")
         if len(rows) < 100:
             return
