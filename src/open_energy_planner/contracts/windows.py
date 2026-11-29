@@ -161,36 +161,42 @@ class BonusWindow:
                     )
                 )
             elif self.kind in ("clock", "monthly_schedule"):
-                clock = self.clock_on(day)
-                if clock is not None:
-                    closing_day = day + timedelta(days=clock.start_time > clock.end_time)
-                    for edge_day, value in ((day, clock.start_time), (closing_day, clock.end_time)):
-                        for fold in (0, 1):
-                            local = datetime.combine(
-                                edge_day, time.fromisoformat(value), zone
-                            ).replace(fold=fold)
-                            instant = local.astimezone(UTC)
-                            if instant.astimezone(zone).replace(tzinfo=None) == local.replace(
-                                tzinfo=None
-                            ):
-                                edges.add(instant)
+                edges.update(self._clock_edges(day, zone))
             day += timedelta(days=1)
         if self.kind in ("clock", "monthly_schedule"):
-            cursor = start
-            while cursor < end:
-                following = min(cursor + OFFSET_SCAN_STEP, end)
-                offset = cursor.astimezone(zone).utcoffset()
-                if following.astimezone(zone).utcoffset() != offset:
-                    lower, upper = cursor, following
-                    while upper - lower > TRANSITION_PRECISION:
-                        middle = lower + (upper - lower) // 2
-                        if middle.astimezone(zone).utcoffset() == offset:
-                            lower = middle
-                        else:
-                            upper = middle
-                    if self.contains(
-                        upper - TRANSITION_PRECISION, timezone=timezone, location=location
-                    ) != self.contains(upper, timezone=timezone, location=location):
-                        edges.add(upper)
-                cursor = following
+            edges.update(self._offset_transition_edges(start, end, zone, timezone, location))
         return tuple(sorted(edge for edge in edges if start < edge < end))
+
+    def _clock_edges(self, day, zone):
+        """Yield both folds for real local clock edges owned by this opening date."""
+        clock = self.clock_on(day)
+        if clock is not None:
+            closing_day = day + timedelta(days=clock.start_time > clock.end_time)
+            for edge_day, value in ((day, clock.start_time), (closing_day, clock.end_time)):
+                for fold in (0, 1):
+                    local = datetime.combine(edge_day, time.fromisoformat(value), zone).replace(
+                        fold=fold
+                    )
+                    instant = local.astimezone(UTC)
+                    if instant.astimezone(zone).replace(tzinfo=None) == local.replace(tzinfo=None):
+                        yield instant
+
+    def _offset_transition_edges(self, start, end, zone, timezone, location):
+        """Locate real offset changes that also change payment eligibility."""
+        cursor = start
+        while cursor < end:
+            following = min(cursor + OFFSET_SCAN_STEP, end)
+            offset = cursor.astimezone(zone).utcoffset()
+            if following.astimezone(zone).utcoffset() != offset:
+                lower, upper = cursor, following
+                while upper - lower > TRANSITION_PRECISION:
+                    middle = lower + (upper - lower) // 2
+                    if middle.astimezone(zone).utcoffset() == offset:
+                        lower = middle
+                    else:
+                        upper = middle
+                if self.contains(
+                    upper - TRANSITION_PRECISION, timezone=timezone, location=location
+                ) != self.contains(upper, timezone=timezone, location=location):
+                    yield upper
+            cursor = following
