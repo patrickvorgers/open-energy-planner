@@ -30,6 +30,31 @@ def _charging_series(chargers, bounds, intervals, windows):
     )
 
 
+def _uncontrolled_problem(problem, expected, retained, bounds):
+    """Restore forecast charge while reserving headroom for all permitted charging power."""
+    expected_w = [
+        energy * WATTS_PER_KW / interval.duration_h
+        for interval, energy in zip(problem.intervals, expected, strict=True)
+    ]
+    # One conservative pair of limits covers every interval, including zero charging.
+    import_limit = problem.grid_import_limit_w - (sum(bounds.values()) - min(expected_w))
+    export_limit = problem.grid_export_limit_w - max(expected_w)
+    if min(import_limit, export_limit) < 0:
+        return None
+    intervals = tuple(
+        replace(interval, load_kwh=interval.load_kwh + forecast - existing)
+        for interval, forecast, existing in zip(problem.intervals, expected, retained, strict=True)
+    )
+    return replace(
+        problem,
+        intervals=intervals,
+        grid_import_limit_w=import_limit,
+        grid_export_limit_w=export_limit,
+        batteries=tuple(replace(battery, can_follow_grid=False) for battery in problem.batteries),
+        ev_work=(),
+    )
+
+
 def uncontrolled_snapshot(snapshot):
     """Restore charging forecasts and reserve headroom for their zero-to-maximum power range."""
     problem = snapshot.problem
@@ -52,31 +77,12 @@ def uncontrolled_snapshot(snapshot):
         expected, retained = _charging_series(chargers, bounds, problem.intervals, windows)
     except ValueError:
         return None
-    expected_w = [
-        energy * WATTS_PER_KW / interval.duration_h
-        for interval, energy in zip(problem.intervals, expected, strict=True)
-    ]
-    # One conservative pair of limits covers every interval, including zero charging.
-    import_limit = problem.grid_import_limit_w - (sum(bounds.values()) - min(expected_w))
-    export_limit = problem.grid_export_limit_w - max(expected_w)
-    if min(import_limit, export_limit) < 0:
+    fallback_problem = _uncontrolled_problem(problem, expected, retained, bounds)
+    if fallback_problem is None:
         return None
-    intervals = tuple(
-        replace(interval, load_kwh=interval.load_kwh + forecast - existing)
-        for interval, forecast, existing in zip(problem.intervals, expected, retained, strict=True)
-    )
     return replace(
         snapshot,
-        problem=replace(
-            problem,
-            intervals=intervals,
-            grid_import_limit_w=import_limit,
-            grid_export_limit_w=export_limit,
-            batteries=tuple(
-                replace(battery, can_follow_grid=False) for battery in problem.batteries
-            ),
-            ev_work=(),
-        ),
+        problem=fallback_problem,
         ev_evidence=(),
         load_components=tuple(
             replace(component, steps=component.forecast_steps)
