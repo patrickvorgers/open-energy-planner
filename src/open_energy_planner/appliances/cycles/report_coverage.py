@@ -42,6 +42,18 @@ def _extends_window(previous, body, captured, reported):
     )
 
 
+def _report_status(body, captured, session):
+    """Validate the report clock and latest measurement independently of stored coverage."""
+    reported = instant(body["power_reported_at"]) if body.get("power_reported_at") else None
+    valid = (
+        session is not None
+        and reported is not None
+        and timedelta(0) <= captured - reported <= timedelta(seconds=MAX_REPORT_GAP_SECONDS)
+    )
+    valid = _usable_reported_power(body["power_states"]) and valid
+    return reported, valid
+
+
 def advance(previous, body, *, continuous):
     """Extend coverage only within one live observer session and ten-minute report/capture gaps.
 
@@ -61,13 +73,7 @@ def advance(previous, body, *, continuous):
         for window in previous.get("windows", [])
         if instant(window[1]) >= captured - timedelta(hours=RETENTION_HOURS)
     ]
-    reported = instant(body["power_reported_at"]) if body.get("power_reported_at") else None
-    valid = (
-        session is not None
-        and reported is not None
-        and timedelta(0) <= captured - reported <= timedelta(seconds=MAX_REPORT_GAP_SECONDS)
-    )
-    valid = _usable_reported_power(body["power_states"]) and valid
+    reported, valid = _report_status(body, captured, session)
     if valid:
         if continuous and windows and _extends_window(previous, body, captured, reported):
             windows[-1] = [windows[-1][0], max(instant(windows[-1][1]), reported).isoformat()]

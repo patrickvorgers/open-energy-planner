@@ -16,6 +16,35 @@ from open_energy_planner.history.model import (
 ARCHIVE_HASH_LENGTH = 64
 
 
+def _valid_hourly_origin(value, seed):
+    """Check legacy hourly coverage, cumulative sums and recorded evidence hashes."""
+    start = datetime.fromisoformat(value["history_start"])
+    end = datetime.fromisoformat(value["history_end"])
+    anchor = datetime.fromisoformat(value["anchor_hour"])
+    if (
+        start != seed.period_start
+        or end != seed.observed_at
+        or anchor != start - timedelta(hours=1)
+        or type(value["hourly_rows"]) is not int
+        or not 1 <= value["hourly_rows"] <= MAX_HISTORY_HOURS
+        or value["hourly_rows"] != (end - anchor).total_seconds() / SECONDS_PER_HOUR
+    ):
+        return False
+    EnergyHour(anchor, value["start_sum_kwh"], seed.meter_kwh)
+    EnergyHour(end - timedelta(hours=1), value["end_sum_kwh"], seed.meter_kwh)
+    if (
+        abs(value["end_sum_kwh"] - value["start_sum_kwh"] - seed.used_kwh)
+        > COMPONENT_METER_TOLERANCE_KWH
+    ):
+        return False
+    return not any(
+        not isinstance(value[key], str)
+        or len(value[key]) != ARCHIVE_HASH_LENGTH
+        or any(char not in "0123456789abcdef" for char in value[key])
+        for key in ("request_version", "history_digest")
+    )
+
+
 class CounterStore:
     """Reuse the atomic archive writer, with a separate document namespace and strict counter schema."""
 
@@ -70,33 +99,10 @@ class CounterStore:
                 if value.get("statistics") != seed.statistics.document():
                     return None
                 return value
-            if value["source"] == "home_assistant_history":
-                start = datetime.fromisoformat(value["history_start"])
-                end = datetime.fromisoformat(value["history_end"])
-                anchor = datetime.fromisoformat(value["anchor_hour"])
-                if (
-                    start != seed.period_start
-                    or end != seed.observed_at
-                    or anchor != start - timedelta(hours=1)
-                    or type(value["hourly_rows"]) is not int
-                    or not 1 <= value["hourly_rows"] <= MAX_HISTORY_HOURS
-                    or value["hourly_rows"] != (end - anchor).total_seconds() / SECONDS_PER_HOUR
-                ):
-                    return None
-                EnergyHour(anchor, value["start_sum_kwh"], seed.meter_kwh)
-                EnergyHour(end - timedelta(hours=1), value["end_sum_kwh"], seed.meter_kwh)
-                if (
-                    abs(value["end_sum_kwh"] - value["start_sum_kwh"] - seed.used_kwh)
-                    > COMPONENT_METER_TOLERANCE_KWH
-                ):
-                    return None
-                if any(
-                    not isinstance(value[key], str)
-                    or len(value[key]) != ARCHIVE_HASH_LENGTH
-                    or any(char not in "0123456789abcdef" for char in value[key])
-                    for key in ("request_version", "history_digest")
-                ):
-                    return None
+            if value["source"] == "home_assistant_history" and not _valid_hourly_origin(
+                value, seed
+            ):
+                return None
             return value
         except (OSError, ValueError, TypeError, KeyError):
             return None

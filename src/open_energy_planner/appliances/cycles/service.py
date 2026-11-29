@@ -511,7 +511,6 @@ class ApplianceService:
     ):
         """Admit recent running evidence and refine its remaining curve without changing accepted work."""
         from .observed import observe
-        from .programs import CycleProgram, recognize
 
         settings, task = data["devices"][entity], data["tasks"].get(entity)
         if processing_started is not None:
@@ -523,14 +522,22 @@ class ApplianceService:
         if not accepted_running:
             return
         run = settings["observed_run"]
-        open_task = task and task["status"] in OPEN_STATUSES
-        use_frozen_task = open_task and (
-            settings.get("learn_additional_profile")
-            or task.get("program")
-            or task.get("additional_profile")
-            or (task.get("attempt") and task["attempt"]["status"] != "not_started")
-        )
-        same_run = previous_run and (
+        self._observed_profile(settings, task, run, previous_run, rows, raw_power)
+
+        if (
+            task
+            and task["status"] in OPEN_STATUSES
+            and (
+                task["status"] == "execution_observed"
+                or not task.get("attempt")
+                or task["attempt"]["status"] not in ("started", "completed")
+            )
+        ):
+            task.update(status="execution_observed", scheduled_start=None, plan_id=None)
+
+    def _same_observed_run(self, settings, run, previous_run):
+        """Accept a bounded timestamp correction only during additional-profile learning."""
+        return previous_run and (
             run["started_at"] == previous_run["started_at"]
             or (
                 settings.get("learn_additional_profile")
@@ -539,6 +546,17 @@ class ApplianceService:
                 <= timedelta(seconds=SAMPLE_SECONDS)
             )
         )
+
+    def _observed_profile(self, settings, task, run, previous_run, rows, raw_power):
+        """Keep accepted profiles frozen and refine only the current observed program."""
+        open_task = task and task["status"] in OPEN_STATUSES
+        use_frozen_task = open_task and (
+            settings.get("learn_additional_profile")
+            or task.get("program")
+            or task.get("additional_profile")
+            or (task.get("attempt") and task["attempt"]["status"] != "not_started")
+        )
+        same_run = self._same_observed_run(settings, run, previous_run)
         if same_run:
             for key in ("profile", "additional_profile", "program"):
                 if key in previous_run:
@@ -553,6 +571,12 @@ class ApplianceService:
                 run["program"] = source["program"]
             elif source.get("additional_profile") and run.get("profile"):
                 run["additional_profile"] = deepcopy(source["additional_profile"])
+        self._recognize_observed_profile(settings, run, rows, raw_power)
+
+    def _recognize_observed_profile(self, settings, run, rows, raw_power):
+        """Install a recognized program only when additional-profile learning is enabled."""
+        from .programs import CycleProgram, recognize
+
         if settings.get("learn_additional_profile") and run.get("additional_profile"):
             program = recognize(run, rows, raw_power)
             if program:
@@ -560,17 +584,6 @@ class ApplianceService:
                 additional = run.pop("additional_profile")
                 if program == CycleProgram.ADDITIONAL:
                     run["profile"] = additional
-
-        if (
-            task
-            and task["status"] in OPEN_STATUSES
-            and (
-                task["status"] == "execution_observed"
-                or not task.get("attempt")
-                or task["attempt"]["status"] not in ("started", "completed")
-            )
-        ):
-            task.update(status="execution_observed", scheduled_start=None, plan_id=None)
 
     def _validate_raw_profile_projection(self, data, entity, candidate):
         """Check the refined profile against phase and encoded projection limits before installation."""
@@ -612,44 +625,13 @@ class ApplianceService:
         ):
             raise ValueError("Cycle profile exceeds bounded phase complexity")
 
-    def learn_raw_history(self, body, now, *, processing_started=None):
-        """Atomically retain original Recorder frames, conserved cycles and bounded current curves.
-
-        Capture-age validation uses the explicit UTC operation-entry now. Running
-        observation admission additionally includes monotonic elapsed executor,
-        archive and refinement work. Expiring running evidence cannot discard
-        the accepted curve or conserved training history. Direct callers start
-        timing here unless the HTTP owner supplied processing_started.
-        """
-        import json
-
+    def _collect_raw_records(self, data, records, body, result, coverage):
+        """Stage original frames and admit conserved runs before one atomic commit."""
         from .evidence import refine
-        from .raw import MAX_RAW_BODY_BYTES, analyze
-        from .report_coverage import advance, covers
+        from .report_coverage import covers
 
-        processing_started = monotonic() if processing_started is None else processing_started
         entity, power_entity = body["entity_id"], body["power_entity"]
-        self.member(entity)
-        if not power_entity or power_entity != self.source(entity):
-            raise ValueError("History must use the current Home Assistant Energy power sensor")
-        if len(json.dumps(body, allow_nan=False).encode()) > MAX_RAW_BODY_BYTES:
-            raise ValueError("Raw appliance history exceeds bounded response size")
-        end = instant(body["end"])
-        if not end <= now or now - end > timedelta(seconds=2 * SAMPLE_SECONDS):
-            raise ValueError("Raw appliance history capture is stale or future dated")
-        result = analyze(body)
-        self.sync_sources()
-        records, _, changed = self.collect_cycles(entity, power_entity, (), body["synthetic"])
-        data = deepcopy(self.state)
-        settings = data["devices"].setdefault(entity, {"shiftable": False})
-        pair = (entity, power_entity)
-        previous_capture = settings.get("report_coverage", {}).get("captured_at")
-        coverage = advance(
-            settings.get("report_coverage"), body, continuous=pair in self._report_pairs
-        )
-        settings["report_coverage"] = coverage
-        if changed:
-            refine(settings, list(records.values()))
+        settings = data["devices"][entity]
         extra = []
         frame = "appliance-state-history-" + digest(body) + ".json"
         for cycle in result["runs"]:
@@ -716,6 +698,12 @@ class ApplianceService:
             extra.append((key, record))
         if extra:
             extra.insert(0, (frame, body))
+        return records, extra
+
+    def _filter_raw_observations(self, result, coverage):
+        """Require continuous reports before interpreting recent running or completed motion."""
+        from .report_coverage import covers
+
         if result["running"] and not covers(
             coverage,
             instant(result["running"]["started_at"]) - timedelta(minutes=30),
@@ -732,6 +720,9 @@ class ApplianceService:
                 instant(cycle["completed_at"]) + timedelta(minutes=30),
             )
         ]
+
+    def _project_raw_history(self, settings, power_entity, body, result):
+        """Retain visible original curves and their exact admitted run boundaries."""
         settings["raw_history"] = {
             "power_entity": power_entity,
             "start": body["start"],
@@ -751,6 +742,49 @@ class ApplianceService:
         if result["running"]:
             settings["raw_history"]["cycle_completed_at"] = None
         settings["raw_history"]["curve_revision"] = digest(settings["raw_history"])
+
+    def learn_raw_history(self, body, now, *, processing_started=None):
+        """Atomically retain original Recorder frames, conserved cycles and bounded current curves.
+
+        Capture-age validation uses the explicit UTC operation-entry now. Running
+        observation admission additionally includes monotonic elapsed executor,
+        archive and refinement work. Expiring running evidence cannot discard
+        the accepted curve or conserved training history. Direct callers start
+        timing here unless the HTTP owner supplied processing_started.
+        """
+        import json
+
+        from .evidence import refine
+        from .raw import MAX_RAW_BODY_BYTES, analyze
+        from .report_coverage import advance
+
+        processing_started = monotonic() if processing_started is None else processing_started
+        entity, power_entity = body["entity_id"], body["power_entity"]
+        self.member(entity)
+        if not power_entity or power_entity != self.source(entity):
+            raise ValueError("History must use the current Home Assistant Energy power sensor")
+        if len(json.dumps(body, allow_nan=False).encode()) > MAX_RAW_BODY_BYTES:
+            raise ValueError("Raw appliance history exceeds bounded response size")
+        end = instant(body["end"])
+        if not end <= now or now - end > timedelta(seconds=2 * SAMPLE_SECONDS):
+            raise ValueError("Raw appliance history capture is stale or future dated")
+        result = analyze(body)
+        self.sync_sources()
+        records, _, changed = self.collect_cycles(entity, power_entity, (), body["synthetic"])
+        data = deepcopy(self.state)
+        settings = data["devices"].setdefault(entity, {"shiftable": False})
+        pair = (entity, power_entity)
+        previous_capture = settings.get("report_coverage", {}).get("captured_at")
+        coverage = advance(
+            settings.get("report_coverage"), body, continuous=pair in self._report_pairs
+        )
+        settings["report_coverage"] = coverage
+        if changed:
+            refine(settings, list(records.values()))
+        records, extra = self._collect_raw_records(data, records, body, result, coverage)
+        settings = data["devices"][entity]
+        self._filter_raw_observations(result, coverage)
+        self._project_raw_history(settings, power_entity, body, result)
         observed_until = instant(
             result["running"]["observed_until"] if result["running"] else result["observed_until"]
         )
