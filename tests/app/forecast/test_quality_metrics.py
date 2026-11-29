@@ -10,20 +10,32 @@ from open_energy_planner.forecast_quality.calculation.metrics import integral, s
 from tests.app.forecast.support.quality import START, prediction
 
 
-@pytest.mark.parametrize("condition", ["late", "future", "controlled", "clipped"])
-def test_ineligible_hours_never_enter_accuracy_metrics(condition):
-    """Late forecasts, unfinished hours, controlled loads and clipped PV can show values but never prove accuracy."""
+@pytest.mark.parametrize(
+    ("condition", "expected_issue"),
+    [
+        ("missing", "Original forecast does not cover this complete hour"),
+        ("late", "Forecast was issued after this hour started"),
+        ("future", "Completed-hour measurement unavailable"),
+        ("clipped", "Clipped AC production cannot establish available PV"),
+        ("controlled", "Controlled operation changes timing"),
+        ("hourly", "Other hourly evidence unavailable"),
+    ],
+)
+def test_ineligible_hours_never_enter_accuracy_metrics(condition, expected_issue):
+    """Structural exclusions take priority over declared issues and none enter an accuracy score."""
     forecast = prediction()
     now = START + timedelta(hours=4)
-    arguments = {}
-    if condition == "late":
-        forecast["issued_at"] = (START + timedelta(minutes=1)).isoformat()
-    elif condition == "future":
-        now = START + timedelta(minutes=59)
-    elif condition == "controlled":
-        arguments["issue"] = "Controlled operation changes timing"
-    else:
+    arguments = {"hourly_issues": {START: "Other hourly evidence unavailable"}}
+    if condition in {"missing", "late", "future", "clipped"}:
         arguments["maximum_comparable_kwh"] = 1
+    if condition in {"missing", "late"}:
+        forecast["issued_at"] = (START + timedelta(minutes=1)).isoformat()
+    if condition == "missing":
+        forecast["steps"] = []
+    if condition in {"missing", "late", "future"}:
+        now = START + timedelta(minutes=59)
+    if condition == "controlled":
+        arguments["issue"] = "Controlled operation changes timing"
     view = series(
         "source",
         "Source",
@@ -38,6 +50,7 @@ def test_ineligible_hours_never_enter_accuracy_metrics(condition):
     assert view["coverage"]["paired_hours"] == 0
     assert all(value is None for value in view["metrics"].values())
     assert view["rows"][0]["error_kwh"] is None
+    assert view["rows"][0]["evaluation_issue"] == expected_issue
 
 
 def test_original_projection_does_not_fill_forecast_gaps_or_overlaps():

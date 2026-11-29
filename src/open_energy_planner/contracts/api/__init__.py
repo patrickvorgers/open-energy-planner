@@ -346,64 +346,9 @@ class ContractAPI:
                 )
                 active = self.contracts.current.bonus_at(now)
                 row["active"] = active is not None and chosen.rule_id == active.rule_id
-                row["confirmation"] = None
-                seed = next(
-                    (
-                        item
-                        for item in (
-                            self.bonus_counters.current.seeds if self.bonus_counters.current else ()
-                        )
-                        if item.rule_id == chosen.rule_id
-                        and item.period_start.isoformat() == row["period_start"]
-                    ),
-                    None,
-                )
-                if (
-                    row["active"]
-                    and row["issue"] == "bonus_statistics_prefix_required"
-                    and seed
-                    and seed.statistics
-                    and seed.statistics.prefix_kwh is None
-                    and not seed.statistics.issue
-                    and self.live
-                    and self.live.configuration
-                ):
-                    row["confirmation"] = {
-                        "reference_version": seed.statistics.reference_version,
-                        "config_revision": self.live.configuration.revision,
-                    }
-                try:
-                    _reading, components = export_reading(
-                        self.live.configuration, self.live.report, now
-                    )
-                    row["meters"] = [
-                        {
-                            "entity_id": item.entity_id,
-                            "meter_kwh": item.value,
-                            "measured_at": item.observed_at.isoformat(),
-                        }
-                        for item in components
-                    ]
-                except (ValueError, AttributeError):
-                    row["meters"] = []
-                if row["opening"]:
-                    seed = next(
-                        seed
-                        for seed in self.bonus_counters.current.seeds
-                        if seed.rule_id == chosen.rule_id
-                        and seed.period_start.isoformat() == row["period_start"]
-                    )
-                    origin = await asyncio.to_thread(self.bonus_counters.provenance, seed)
-                    if origin:
-                        row["opening"].update(
-                            {key: value for key, value in origin.items() if key != "seed"}
-                        )
-                    row["opening"]["meters"] = [
-                        {"entity_id": entity, "meter_kwh": value}
-                        for entity, value in (
-                            seed.component_meters or ((seed.entity_id, seed.meter_kwh),)
-                        )
-                    ]
+                self._add_budget_confirmation(row, chosen)
+                self._add_budget_meters(row, now)
+                await self._add_budget_opening_evidence(row, chosen)
                 rows.append(row)
             try:
                 history_pending = (
@@ -424,6 +369,69 @@ class ContractAPI:
                     "history_pending": history_pending,
                 }
             )
+
+    def _add_budget_confirmation(self, row, chosen):
+        """Offer a confirmation only for the current opening with an unresolved prefix."""
+        row["confirmation"] = None
+        seed = next(
+            (
+                item
+                for item in (
+                    self.bonus_counters.current.seeds if self.bonus_counters.current else ()
+                )
+                if item.rule_id == chosen.rule_id
+                and item.period_start.isoformat() == row["period_start"]
+            ),
+            None,
+        )
+        if (
+            row["active"]
+            and row["issue"] == "bonus_statistics_prefix_required"
+            and seed
+            and seed.statistics
+            and seed.statistics.prefix_kwh is None
+            and not seed.statistics.issue
+            and self.live
+            and self.live.configuration
+        ):
+            row["confirmation"] = {
+                "reference_version": seed.statistics.reference_version,
+                "config_revision": self.live.configuration.revision,
+            }
+
+    def _add_budget_meters(self, row, now):
+        """Attach current physical export meters when their complete capture is valid."""
+        try:
+            _reading, components = export_reading(self.live.configuration, self.live.report, now)
+            row["meters"] = [
+                {
+                    "entity_id": item.entity_id,
+                    "meter_kwh": item.value,
+                    "measured_at": item.observed_at.isoformat(),
+                }
+                for item in components
+            ]
+        except (ValueError, AttributeError):
+            row["meters"] = []
+
+    async def _add_budget_opening_evidence(self, row, chosen):
+        """Read original provenance and expose the exact saved opening meter members."""
+        if row["opening"]:
+            seed = next(
+                seed
+                for seed in self.bonus_counters.current.seeds
+                if seed.rule_id == chosen.rule_id
+                and seed.period_start.isoformat() == row["period_start"]
+            )
+            origin = await asyncio.to_thread(self.bonus_counters.provenance, seed)
+            if origin:
+                row["opening"].update(
+                    {key: value for key, value in origin.items() if key != "seed"}
+                )
+            row["opening"]["meters"] = [
+                {"entity_id": entity, "meter_kwh": value}
+                for entity, value in (seed.component_meters or ((seed.entity_id, seed.meter_kwh),))
+            ]
 
     async def confirm_bonus_budget(self, request):
         """Confirm only the missing prefix bound to an immutable statistics reference."""

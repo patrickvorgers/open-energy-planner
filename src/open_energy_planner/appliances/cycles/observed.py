@@ -36,13 +36,23 @@ def observe(settings, rows, cycles, activity, power_entity, now, *, observed_unt
         }
         return True
     elif previous and previous["status"] not in ("complete", "idle"):
-        closed = any(start <= instant(previous["started_at"]) < end for start, end, _ in cycles)
-        settings["observed_run"] = {
-            **previous,
-            "observed_until": observed_until.isoformat(),
-            "status": "complete" if closed else "idle" if activity.get("quiet") else "uncertain",
-        }
+        settings["observed_run"] = _finish_observation(previous, cycles, activity, observed_until)
     return False
+
+
+def _finish_observation(previous, cycles, activity, observed_until):
+    """Close the prior observation with a matching completed cycle or quiet evidence.
+
+    The saved start must be a timezone-aware ISO timestamp and cycle endpoints
+    must be comparable to it. Invalid timestamps or incompatible endpoints may
+    raise. Without a matching cycle or quiet evidence, the observation is uncertain.
+    """
+    closed = any(start <= instant(previous["started_at"]) < end for start, end, _ in cycles)
+    return {
+        **previous,
+        "observed_until": observed_until.isoformat(),
+        "status": "complete" if closed else "idle" if activity.get("quiet") else "uncertain",
+    }
 
 
 def work(entity, run, now):

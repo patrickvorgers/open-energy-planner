@@ -56,46 +56,8 @@ class ForecastWeatherCache:
         if not self.store.documents.exists(pointer):
             return None
         try:
-            reference = self.store.documents.read(pointer)
-            if not isinstance(reference, str) or len(reference) != 64:
-                raise ValueError("Invalid frozen solar forecast pointer")
-            receipt = self.store.documents.read("forecast-weather-receipt-" + reference + ".json")
-            if (
-                not isinstance(receipt, dict)
-                or set(receipt) != RECEIPT_FIELDS
-                or version(receipt) != reference
-                or receipt["query"] != query
-            ):
-                raise ValueError("Invalid frozen solar forecast receipt")
-            data_reference = receipt["data_reference"]
-            manifest = self.store.documents.read(
-                "forecast-weather-data-" + data_reference + ".json"
-            )
-            if (
-                not isinstance(manifest, dict)
-                or set(manifest) != {"entity_id", "blocks"}
-                or manifest["entity_id"] is not None
-                or not isinstance(manifest["blocks"], list)
-                or not 1 <= len(manifest["blocks"]) <= MAX_RUN_BLOCKS
-            ):
-                raise ValueError("Invalid frozen solar forecast manifest")
-            values = []
-            for block in manifest["blocks"]:
-                body = self.store.documents.read("block-" + block["block"] + ".json")
-                if (
-                    not isinstance(body, dict)
-                    or set(body) != {"entity_id", "hours"}
-                    or version(body) != block["block"]
-                    or body["entity_id"] is not None
-                    or block["receipts"]
-                    or not isinstance(body["hours"], list)
-                ):
-                    raise ValueError("Invalid frozen solar forecast block")
-                values.extend(body["hours"])
-                if len(values) > MAX_FORECAST_RUN_HOURS:
-                    raise ValueError("Frozen solar forecast cache is too large")
-            if version({"query": query, "hours": values}) != data_reference:
-                raise ValueError("Frozen solar forecast values changed")
+            receipt = self._read_receipt(pointer, query)
+            values = self._read_values(query, receipt["data_reference"])
             received = datetime.fromisoformat(receipt["received_at"])
             rows = tuple(
                 WeatherHour(
@@ -122,6 +84,52 @@ class ForecastWeatherCache:
         except (KeyError, TypeError, IndexError, OverflowError, AttributeError) as error:
             raise ValueError("Invalid retained frozen solar forecast") from error
 
+    def _read_receipt(self, pointer, query):
+        """Verify the pointer, receipt hash and exact normalized query before loading values."""
+        reference = self.store.documents.read(pointer)
+        if not isinstance(reference, str) or len(reference) != 64:
+            raise ValueError("Invalid frozen solar forecast pointer")
+        receipt = self.store.documents.read("forecast-weather-receipt-" + reference + ".json")
+        if not isinstance(receipt, dict) or set(receipt) != RECEIPT_FIELDS:
+            raise ValueError("Invalid frozen solar forecast receipt")
+        if version(receipt) != reference or receipt["query"] != query:
+            raise ValueError("Invalid frozen solar forecast receipt")
+        return receipt
+
+    def _read_values(self, query, data_reference):
+        """Verify the bounded manifest and the digest of all stored hours in their original order."""
+        manifest = self.store.documents.read("forecast-weather-data-" + data_reference + ".json")
+        if not isinstance(manifest, dict) or set(manifest) != {"entity_id", "blocks"}:
+            raise ValueError("Invalid frozen solar forecast manifest")
+        if manifest["entity_id"] is not None:
+            raise ValueError("Invalid frozen solar forecast manifest")
+        blocks = manifest["blocks"]
+        if not isinstance(blocks, list) or not 1 <= len(blocks) <= MAX_RUN_BLOCKS:
+            raise ValueError("Invalid frozen solar forecast manifest")
+        values = []
+        for block in blocks:
+            values.extend(self._read_block(block))
+            if len(values) > MAX_FORECAST_RUN_HOURS:
+                raise ValueError("Frozen solar forecast cache is too large")
+        if version({"query": query, "hours": values}) != data_reference:
+            raise ValueError("Frozen solar forecast values changed")
+        return values
+
+    def _read_block(self, block):
+        """Require an immutable value block without entity ownership or observation receipts."""
+        body = self.store.documents.read("block-" + block["block"] + ".json")
+        if not isinstance(body, dict) or set(body) != {"entity_id", "hours"}:
+            raise ValueError("Invalid frozen solar forecast block")
+        if version(body) != block["block"]:
+            raise ValueError("Invalid frozen solar forecast block")
+        if (
+            body["entity_id"] is not None
+            or block["receipts"]
+            or not isinstance(body["hours"], list)
+        ):
+            raise ValueError("Invalid frozen solar forecast block")
+        return body["hours"]
+
     @staticmethod
     def _matches(query, run):
         """Reject source/model/time substitution even when its physical values happen to match."""
@@ -134,11 +142,17 @@ class ForecastWeatherCache:
             or query["initialized_at"] != run.initialized_at.isoformat()
             or query["location_version"] != run.location_version
             or query["policy"] != run.policy_version
-            or len(run.hours) != FORECAST_RUN_RESPONSE_HOURS - 1
-            or any(
-                row.start != run.initialized_at + index * HOUR
-                for index, row in enumerate(run.hours)
-            )
+        ):
+            raise ValueError("Frozen solar forecast request mismatch")
+        ForecastWeatherCache._require_original_hours(run)
+
+    @staticmethod
+    def _require_original_hours(run):
+        """Require the entire original timeline, beyond the requested simulation horizon."""
+        if len(run.hours) != FORECAST_RUN_RESPONSE_HOURS - 1:
+            raise ValueError("Frozen solar forecast request mismatch")
+        if any(
+            row.start != run.initialized_at + index * HOUR for index, row in enumerate(run.hours)
         ):
             raise ValueError("Frozen solar forecast request mismatch")
 

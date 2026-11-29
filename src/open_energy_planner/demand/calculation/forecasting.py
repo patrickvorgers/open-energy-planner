@@ -224,6 +224,41 @@ def live_forecast_grid(now, temperatures):
     )
 
 
+def _hourly_profile(grid, model, weather, recent):
+    """Evaluate each required hour once and limit slopes using adjacent known rates."""
+    final = grid[-1][0] + timedelta(hours=grid[-1][1])
+    hour = grid[0][0].replace(minute=0, second=0, microsecond=0)
+    rates = {}
+    while hour < final:
+        rates[hour] = model.predict(hour, temperature=weather.get(hour), recent=recent)
+        hour += timedelta(hours=1)
+    slopes = {}
+    for hour, rate in rates.items():
+        slopes[hour] = limited_slope(
+            rates.get(hour - timedelta(hours=1), rate),
+            rate,
+            rates.get(hour + timedelta(hours=1), rate),
+        )
+    return rates, slopes
+
+
+def _forecast_step(start, duration, rates, slopes):
+    """Integrate the piecewise hourly energy rate over one forecast interval."""
+    end = start + timedelta(hours=duration)
+    cursor, energy = start, 0.0
+    while cursor < end:
+        hour = cursor.replace(minute=0, second=0, microsecond=0)
+        stop = min(end, hour + timedelta(hours=1))
+        first_fraction = (cursor - hour).total_seconds() / SECONDS_PER_HOUR
+        last_fraction = (stop - hour).total_seconds() / SECONDS_PER_HOUR
+        energy += (
+            rates[hour] * (last_fraction - first_fraction)
+            + slopes[hour] * ((last_fraction - 0.5) ** 2 - (first_fraction - 0.5) ** 2) / 2
+        )
+        cursor = stop
+    return ForecastStep(start, duration, energy)
+
+
 def predict(
     configuration,
     samples,
@@ -238,39 +273,14 @@ def predict(
     """Integrate bounded within-hour rate estimates, preserving hourly energy and known-at chronology.
 
     Hourly model means remain authoritative. A limited linear slope estimates
-    quarter timing. It is not measured or learned sub-hour precision. No model
-    request precedes the forecast window or requires weather outside it.
+    quarter timing. It is not measured or learned sub-hour precision. Evaluate
+    each clock hour overlapping the forecast grid, including the containing
+    hour of a partial first interval, with weather known at issue time.
     """
     weather = {item.start: item.celsius for item in temperatures if item.known_at <= now}
     grid = horizon(now) if grid is None else grid
-    final = grid[-1][0] + timedelta(hours=grid[-1][1])
-    hour = grid[0][0].replace(minute=0, second=0, microsecond=0)
-    rates = {}
-    while hour < final:
-        rates[hour] = model.predict(hour, temperature=weather.get(hour), recent=recent)
-        hour += timedelta(hours=1)
-    slopes = {}
-    for hour, rate in rates.items():
-        slopes[hour] = limited_slope(
-            rates.get(hour - timedelta(hours=1), rate),
-            rate,
-            rates.get(hour + timedelta(hours=1), rate),
-        )
-    steps = []
-    for start, duration in grid:
-        end = start + timedelta(hours=duration)
-        cursor, energy = start, 0.0
-        while cursor < end:
-            hour = cursor.replace(minute=0, second=0, microsecond=0)
-            stop = min(end, hour + timedelta(hours=1))
-            first_fraction = (cursor - hour).total_seconds() / SECONDS_PER_HOUR
-            last_fraction = (stop - hour).total_seconds() / SECONDS_PER_HOUR
-            energy += (
-                rates[hour] * (last_fraction - first_fraction)
-                + slopes[hour] * ((last_fraction - 0.5) ** 2 - (first_fraction - 0.5) ** 2) / 2
-            )
-            cursor = stop
-        steps.append(ForecastStep(start, duration, energy))
+    rates, slopes = _hourly_profile(grid, model, weather, recent)
+    steps = tuple(_forecast_step(start, duration, rates, slopes) for start, duration in grid)
     residual_profile = model.residual_profile
     return DemandForecast(
         configuration.version,
@@ -282,7 +292,7 @@ def predict(
         ),
         now,
         model.model_id,
-        tuple(steps),
+        steps,
         tuple(item.device_id for item in configuration.exclusions) if residual_profile else (),
         (
             digest([(item.start, item.celsius, item.known_at) for item in temperatures])

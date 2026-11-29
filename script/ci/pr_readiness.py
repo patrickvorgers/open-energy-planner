@@ -42,6 +42,64 @@ mutation($id: ID!) {
 """
 
 
+def _formal_review_page(response, head, base):
+    """Require the frozen open revision and return its opinionated review page."""
+    if response.get("errors"):
+        raise VerificationError("Formal review evidence unavailable")
+    current = response["data"]["repository"]["pullRequest"]
+    if current["state"] != "OPEN" or current["headRefOid"] != head or current["baseRefOid"] != base:
+        raise VerificationError("PR changed during formal review verification")
+    decision = current["reviewDecision"]
+    if decision not in {None, "APPROVED", "REVIEW_REQUIRED", "CHANGES_REQUESTED"}:
+        raise VerificationError("Invalid formal review decision")
+    connection = current["latestOpinionatedReviews"]
+    rows, page, total = (
+        connection["nodes"],
+        connection["pageInfo"],
+        connection["totalCount"],
+    )
+    return decision, rows, page, total
+
+
+def _require_formal_actor(review, reviewers):
+    """Require one unambiguous GitHub User or Bot per opinionated review."""
+    author = review.get("author")
+    if (
+        not isinstance(author, dict)
+        or author.get("__typename") not in {"User", "Bot"}
+        or not isinstance(author.get("id"), str)
+        or not author["id"]
+        or author["id"] in reviewers
+        or not isinstance(author.get("login"), str)
+        or not author["login"]
+    ):
+        raise VerificationError("Missing or ambiguous formal reviewer identity")
+    reviewers.add(author["id"])
+
+
+def _require_valid_formal_reviewers(rows, seen, reviewers):
+    """Validate page rows and remember reviewed actors to reject ambiguous history."""
+    states = {"PENDING", "COMMENTED", "APPROVED", "CHANGES_REQUESTED", "DISMISSED"}
+    if not isinstance(rows, list) or len(rows) > 100:
+        raise VerificationError("Invalid formal review evidence")
+    for review in rows:
+        if (
+            not isinstance(review, dict)
+            or not isinstance(review.get("id"), str)
+            or not review["id"]
+            or review["id"] in seen
+            or review.get("state") not in states
+        ):
+            raise VerificationError("Invalid or duplicate formal review evidence")
+        seen.add(review["id"])
+        _require_formal_actor(review, reviewers)
+        if review["state"] == "CHANGES_REQUESTED":
+            raise VerificationError(
+                "Outstanding CHANGES_REQUESTED review. "
+                "Keep Draft and follow the individual review-disposition procedure"
+            )
+
+
 def require_clear_formal_reviews(repository, number, head, base, client):
     """Reject effective formal objections, independent of thread and provider completion.
 
@@ -56,7 +114,6 @@ def require_clear_formal_reviews(repository, number, head, base, client):
     seen = set()
     reviewers = set()
     expected_count = None
-    states = {"PENDING", "COMMENTED", "APPROVED", "CHANGES_REQUESTED", "DISMISSED"}
     for _ in range(MAX_THREAD_PAGES):
         response = client.post(
             "graphql",
@@ -66,24 +123,7 @@ def require_clear_formal_reviews(repository, number, head, base, client):
             },
         )
         try:
-            if response.get("errors"):
-                raise VerificationError("Formal review evidence unavailable")
-            current = response["data"]["repository"]["pullRequest"]
-            if (
-                current["state"] != "OPEN"
-                or current["headRefOid"] != head
-                or current["baseRefOid"] != base
-            ):
-                raise VerificationError("PR changed during formal review verification")
-            decision = current["reviewDecision"]
-            if decision not in {None, "APPROVED", "REVIEW_REQUIRED", "CHANGES_REQUESTED"}:
-                raise VerificationError("Invalid formal review decision")
-            connection = current["latestOpinionatedReviews"]
-            rows, page, total = (
-                connection["nodes"],
-                connection["pageInfo"],
-                connection["totalCount"],
-            )
+            decision, rows, page, total = _formal_review_page(response, head, base)
             if (
                 type(total) is not int
                 or total < 0
@@ -91,35 +131,7 @@ def require_clear_formal_reviews(repository, number, head, base, client):
             ):
                 raise VerificationError("Formal review count changed or is invalid")
             expected_count = total
-            if not isinstance(rows, list) or len(rows) > 100:
-                raise VerificationError("Invalid formal review evidence")
-            for review in rows:
-                if (
-                    not isinstance(review, dict)
-                    or not isinstance(review.get("id"), str)
-                    or not review["id"]
-                    or review["id"] in seen
-                    or review.get("state") not in states
-                ):
-                    raise VerificationError("Invalid or duplicate formal review evidence")
-                seen.add(review["id"])
-                author = review.get("author")
-                if (
-                    not isinstance(author, dict)
-                    or author.get("__typename") not in {"User", "Bot"}
-                    or not isinstance(author.get("id"), str)
-                    or not author["id"]
-                    or author["id"] in reviewers
-                    or not isinstance(author.get("login"), str)
-                    or not author["login"]
-                ):
-                    raise VerificationError("Missing or ambiguous formal reviewer identity")
-                reviewers.add(author["id"])
-                if review["state"] == "CHANGES_REQUESTED":
-                    raise VerificationError(
-                        "Outstanding CHANGES_REQUESTED review. "
-                        "Keep Draft and follow the individual review-disposition procedure"
-                    )
+            _require_valid_formal_reviewers(rows, seen, reviewers)
             if decision == "CHANGES_REQUESTED":
                 raise VerificationError("GitHub still reports CHANGES_REQUESTED")
             if page["hasNextPage"] is False:
