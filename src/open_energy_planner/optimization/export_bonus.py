@@ -31,6 +31,18 @@ class ExportBonus:
         """Require bounded immutable aligned arrays and nonnegative finite monetary/energy inputs."""
         if not isinstance(self.rule_id, str) or not 1 <= len(self.rule_id) <= MAX_BONUS_ID_LENGTH:
             raise ValueError("Invalid bonus rule identity")
+        self._validate_segment_arrays()
+        if any(
+            type(value) not in (int, float) or not isfinite(value) or value < 0
+            for value in (*self.rates, *self.caps_kwh, self.initial_kwh)
+        ):
+            raise ValueError("Bonus amounts must be finite and nonnegative")
+        self._validate_protection()
+        if not all(isinstance(key, str) and key for key in self.periods):
+            raise ValueError("Bonus periods must be explicit")
+
+    def _validate_segment_arrays(self):
+        """Keep the prepared rate, cap and period sequences immutable and aligned."""
         if not all(
             isinstance(values, tuple) for values in (self.rates, self.caps_kwh, self.periods)
         ):
@@ -39,19 +51,15 @@ class ExportBonus:
             self.caps_kwh
         ) == len(self.periods):
             raise ValueError("Bonus segment arrays disagree")
-        if any(
-            type(value) not in (int, float) or not isfinite(value) or value < 0
-            for value in (*self.rates, *self.caps_kwh, self.initial_kwh)
-        ):
-            raise ValueError("Bonus amounts must be finite and nonnegative")
+
+    def _validate_protection(self):
+        """Require one Boolean per billing segment whenever a protection mask is present."""
         if (
             not isinstance(self.prevent_battery_export, tuple)
             or (self.prevent_battery_export and len(self.prevent_battery_export) != len(self.rates))
             or any(type(value) is not bool for value in self.prevent_battery_export)
         ):
             raise ValueError("Battery export protection requires aligned booleans")
-        if not all(isinstance(key, str) and key for key in self.periods):
-            raise ValueError("Bonus periods must be explicit")
 
 
 @dataclass(frozen=True)
