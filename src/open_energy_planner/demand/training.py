@@ -214,15 +214,6 @@ def daily_models(
     now = aware(now)
     local = now.astimezone(ZoneInfo(configuration.timezone))
     day = local.date().isoformat()
-    cutoff = now.astimezone(UTC)
-    training, weather = _available_training_rows(
-        samples,
-        temperatures,
-        now,
-        cutoff,
-        retain_daily_fit=documents is not None,
-        weather_sensitive=weather_sensitive,
-    )
     use_weather_model = weather_sensitive and include_weather
     binding = digest(
         [
@@ -239,15 +230,24 @@ def daily_models(
         if documents is not None
         else (None, {})
     )
+    if state is not None and state["day"] == day and state["complete"]:
+        return previous
+
+    training, weather = _available_training_rows(
+        samples,
+        temperatures,
+        now,
+        now.astimezone(UTC),
+        retain_daily_fit=documents is not None,
+        weather_sensitive=weather_sensitive,
+    )
     input_version = digest(
         [
             [(sample.start, sample.residual_kwh) for sample in training],
             [(temperature.start, temperature.celsius) for temperature in weather],
         ]
     )
-    if state is not None and (
-        state["input_version"] == input_version or state["day"] == day and state["complete"]
-    ):
+    if state is not None and state["input_version"] == input_version:
         return previous
     models, complete, failed = _fit_models(
         documents,

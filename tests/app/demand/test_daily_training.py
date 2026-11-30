@@ -181,6 +181,38 @@ def test_restart_restores_all_three_native_free_model_archives(
     )
 
 
+def test_complete_daily_fit_skips_preparing_an_unused_cohort(demand_store, configuration):
+    """Forecast rebuilds read the durable fit without scanning hours it cannot train on again."""
+    samples = samples_before(NOW, hours=55 * 24)
+    weather = temperatures_for(samples, NOW)
+    options = {"weather_sensitive": True, "include_weather": False}
+    original = daily_models(
+        demand_store.documents, configuration, samples, NOW, temperatures=weather, **options
+    )
+    archived = pointer(demand_store.documents)
+    assert archived["complete"] is True
+    visits = {"samples": 0, "weather": 0}
+
+    def observed(rows, name):
+        """Count actual input iteration without replacing validation or fitting."""
+        for row in rows:
+            visits[name] += 1
+            yield row
+
+    later = NOW + timedelta(hours=1)
+    updated = daily_models(
+        demand_store.documents,
+        configuration,
+        observed((*samples, DemandHour(NOW, 1, 1)), "samples"),
+        later,
+        temperatures=observed(weather, "weather"),
+        **options,
+    )
+    assert updated == original
+    assert pointer(demand_store.documents) == archived
+    assert visits == {"samples": 0, "weather": 0}
+
+
 def test_new_day_reuses_unchanged_data_and_refits_only_new_completed_data(
     demand_store, configuration, fit_counts
 ):
