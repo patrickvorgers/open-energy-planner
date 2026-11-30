@@ -242,6 +242,39 @@ def test_live_cycle_activity_expires_after_one_fine_interval(delay_minutes, expe
         assert activity["running"]["energy_kwh"] == pytest.approx(1 / 3)
 
 
+@pytest.mark.parametrize("tail", ["quiet", "running", "unknown"])
+def test_cycle_boundaries_and_live_activity_use_the_same_continuity(tail):
+    """An internal pause stays in the completed cycle and a later partial run stays live."""
+    powers = [0] * 6 + [120, 0, 120, 120] + [0] * 6
+    powers += [180] * 3 if tail == "running" else [0] * 3
+    step = timedelta(minutes=5)
+    start = NOW - len(powers) * step
+    energy = 1.0
+    rows = []
+    for index, power in enumerate(powers):
+        energy += power / 12_000
+        rows.append({"at": (start + index * step).isoformat(), "power_w": power, "kwh": energy})
+    if tail == "unknown":
+        rows[-2]["power_w"] = None
+
+    activity = {}
+    [(started, completed, points)] = detect_cycles(rows, NOW, activity=activity)
+    assert started == start + 6 * step
+    assert completed == start + 10 * step
+    assert [point["at"] for point in points] == [row["at"] for row in rows[6:11]]
+    assert [point["kwh"] for point in points] == pytest.approx([1, 1.01, 1.01, 1.02, 1.03])
+    assert activity["quiet"] is (tail == "quiet")
+    if tail == "running":
+        assert activity["running"] == {
+            "started_at": rows[-3]["at"],
+            "observed_until": NOW.isoformat(),
+            "energy_kwh": pytest.approx(0.045),
+            "status": "observed",
+        }
+    else:
+        assert "running" not in activity
+
+
 def test_checkpoint_restart_overlap_and_empty_hours_never_duplicate_coverage(service):
     """A boundary-crossing run is admitted once after restart. Empty core hours count as examined, not usable."""
     start = NOW - timedelta(days=900)

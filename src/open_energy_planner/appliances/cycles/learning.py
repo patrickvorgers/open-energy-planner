@@ -227,6 +227,33 @@ def _continuous_sample(previous, at, power, energy, step):
     )
 
 
+def _scan_cycle_boundaries(checked, step, threshold, required_quiet, required_active):
+    """Track quiet boundaries, interruptions and the unfinished tail by sample index."""
+    _, first_power, first_energy = checked[0]
+    # Its measured power proves quiet; only its energy delta is unknown.
+    quiet = int(first_power is not None and first_power <= threshold and first_energy is not None)
+    active, start_index, last_active = 0, None, None
+    candidates = []
+    for index, (previous, (at, power, energy)) in enumerate(pairwise(checked), start=1):
+        if not _continuous_sample(previous, at, power, energy, step):
+            quiet, active, start_index, last_active = 0, 0, None, None
+            continue
+        if power > threshold:
+            if start_index is None and quiet >= required_quiet:
+                start_index, active = index, 0
+            if start_index is not None:
+                last_active, active = index, active + 1
+            quiet = 0
+            continue
+        quiet += 1
+        if start_index is None or quiet < required_quiet:
+            continue
+        if active >= required_active:
+            candidates.append((start_index, last_active))
+        start_index, active, last_active = None, 0, None
+    return candidates, (start_index, active, quiet)
+
+
 def detect_cycles(rows, now, *, sample_seconds=SAMPLE_SECONDS, activity=None):
     """Return complete ranges and cumulative kWh points, never fill missing samples.
 
@@ -260,34 +287,16 @@ def detect_cycles(rows, now, *, sample_seconds=SAMPLE_SECONDS, activity=None):
     step = timedelta(seconds=sample_seconds)
     required_quiet = ceil(QUIET_SAMPLES * SAMPLE_SECONDS / sample_seconds)
     required_active = ceil(MIN_ACTIVE_SAMPLES * SAMPLE_SECONDS / sample_seconds)
-    _, first_power, first_energy = checked[0]
-    # Its measured power proves quiet; only its energy delta is unknown.
-    quiet = int(first_power is not None and first_power <= threshold and first_energy is not None)
-    active, start_index, last_active = 0, None, None
+    candidates, (tail_start, tail_active, tail_quiet) = _scan_cycle_boundaries(
+        checked, step, threshold, required_quiet, required_active
+    )
     cycles = []
-    for index in range(1, len(checked)):
-        at, power, energy = checked[index]
-        previous = checked[index - 1]
-        if not _continuous_sample(previous, at, power, energy, step):
-            quiet, active, start_index, last_active = 0, 0, None, None
-            continue
-        if power > threshold:
-            if start_index is None and quiet >= required_quiet:
-                start_index, active = index, 0
-            if start_index is not None:
-                last_active, active = index, active + 1
-            quiet = 0
-            continue
-        quiet += 1
-        if start_index is None or quiet < required_quiet:
-            continue
-        if active >= required_active:
-            completed = _completed_cycle(checked, start_index, last_active, step)
-            if completed is not None:
-                cycles.append(completed)
-        start_index, active, last_active = None, 0, None
+    for start_index, last_active in candidates:
+        completed = _completed_cycle(checked, start_index, last_active, step)
+        if completed is not None:
+            cycles.append(completed)
     if activity is not None and sample_seconds == SAMPLE_SECONDS:
-        _record_live_activity(activity, checked, now, step, start_index, active, quiet)
+        _record_live_activity(activity, checked, now, step, tail_start, tail_active, tail_quiet)
     return cycles
 
 
