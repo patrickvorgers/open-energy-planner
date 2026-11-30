@@ -1186,50 +1186,47 @@ class PlanCoordinator:
         await asyncio.gather(*exchange_tasks, return_exceptions=True)
         self.catalogue_discovery.close()
         await self.market_prices.close()
-        if self.solar_feedback_task:
-            self.solar_feedback_task.cancel()
-            try:
-                await self.solar_feedback_task
-            except (
-                asyncio.CancelledError,
-                AuthenticationError,
-                ClientError,
-                InstallationMismatchError,
-                ReleaseMismatchError,
-                TimeoutError,
-            ):
-                pass
+        await self._cancel_optional_transfer(self.solar_feedback_task)
         pending_feedback_reads = tuple(self.solar_feedback_reads.values())
         for task in pending_feedback_reads:
             task.cancel()
         await asyncio.gather(*pending_feedback_reads, return_exceptions=True)
         if self.appliance_history_cancel:
             self.appliance_history_cancel()
-        if self.appliance_history_task:
-            self.appliance_history_task.cancel()
-            try:
-                await self.appliance_history_task
-            except (
-                asyncio.CancelledError,
-                AuthenticationError,
-                ClientError,
-                InstallationMismatchError,
-                ReleaseMismatchError,
-                TimeoutError,
-            ):
-                pass
-        if self.boundary_cancel:
-            self.boundary_cancel()
-        if self.service_cancel:
-            self.service_cancel()
-        if self.startup_cancel:
-            self.startup_cancel()
-        if self.shutdown_cancel:
-            self.shutdown_cancel()
-        if self.ev_cancel:
-            self.ev_cancel()
-        if self.thermal_cancel:
-            self.thermal_cancel()
+        await self._cancel_optional_transfer(self.appliance_history_task)
+        self._cancel_subscriptions()
         async with self.services_lock, self.observations_lock, self.lock:
             self.solar_forecast_bridge.close()
             await self.save()
+
+    @staticmethod
+    async def _cancel_optional_transfer(task):
+        """Drain optional work, accepting the known shutdown and connection outcomes."""
+        if not task:
+            return
+        task.cancel()
+        try:
+            await task
+        except (
+            asyncio.CancelledError,
+            AuthenticationError,
+            ClientError,
+            InstallationMismatchError,
+            ReleaseMismatchError,
+            TimeoutError,
+        ):
+            return
+
+    def _cancel_subscriptions(self):
+        """Release timers and source subscriptions before taking the final locks."""
+        for attribute in (
+            "boundary_cancel",
+            "service_cancel",
+            "startup_cancel",
+            "shutdown_cancel",
+            "ev_cancel",
+            "thermal_cancel",
+        ):
+            cancel = getattr(self, attribute)
+            if cancel:
+                cancel()
