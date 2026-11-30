@@ -359,6 +359,75 @@ def test_vehicle_curve_controls_fixed_power_and_exact_stop():
     assert active[0].duration_h * 3600 == pytest.approx(288)
 
 
+@pytest.mark.parametrize(
+    "missing_child,reason",
+    [
+        (0, "EV command group"),
+        (1, "EV interrupted command group"),
+        (2, "EV partial stop"),
+    ],
+)
+def test_fixed_ev_stop_spans_tariff_children_without_changing_the_command(missing_child, reason):
+    """A 288-second pulse spans three billing children and must remain continuous at 10 kW."""
+    from open_energy_planner.appliances.ev.validation import validate as validate_ev
+
+    deadline = START + timedelta(minutes=15)
+    active = work(maximum_w=10000, efficiency_stages=((2300, 75),), deadline=deadline)
+    satisfied = replace(
+        active, session_id="session-b", point_id="point-b", vehicle_id="car-b", target_soc=50
+    )
+    base = InstallationProblem(
+        (
+            Interval(START, 1 / 60, 0.05, 0),
+            Interval(START + timedelta(minutes=1), 2 / 60, 0.06, 0),
+            Interval(START + timedelta(minutes=3), 12 / 60, 0.07, 0),
+        ),
+        (),
+        (),
+        (),
+        10000,
+        11000,
+    )
+    inputs = refine(base, (active, satisfied))
+    plan = solve(inputs)
+    assert [step.duration_h * 3600 for step in inputs.intervals] == pytest.approx(
+        (60, 120, 108, 612)
+    )
+    assert [flow.ev[0].power_w for flow in plan.flows] == pytest.approx((10000, 10000, 10000, 0))
+    assert sum(flow.ev[0].stored_kwh for flow in plan.flows) == pytest.approx(0.6)
+    assert sum(flow.grid_import for flow in plan.flows) == pytest.approx(0.8)
+    assert plan.costs.cash_cost == pytest.approx(0.049333333333333)
+    assert all(
+        (flow.ev[1].power_w, flow.ev[1].ac_kwh, flow.ev[1].stored_kwh) == (0, 0, 0)
+        for flow in plan.flows
+    )
+
+    flows = list(plan.flows)
+    child = flows[missing_child]
+    off = replace(child.ev[0], power_w=0, ac_kwh=0, stored_kwh=0)
+    flows[missing_child] = replace(child, ev=(off, child.ev[1]))
+    with pytest.raises(ValueError, match=f"^{reason}$"):
+        validate_ev(inputs, replace(plan, flows=tuple(flows)), tolerance=1e-7)
+
+
+@pytest.mark.parametrize(
+    "ready,reason",
+    [(5, "EV active window is not exactly refined"), (0, "EV stop is not exactly refined")],
+)
+def test_native_model_requires_exact_refinement_of_ev_edges(ready, reason):
+    """Unrefined arrival and stop edges cannot silently emit an averaged command."""
+    from open_energy_planner.optimization.adapters.highs.installation import (
+        InstallationModelFactory,
+    )
+
+    session = work(
+        ready_at=START + timedelta(minutes=ready), deadline=START + timedelta(minutes=15)
+    )
+    unrefined = replace(problem((), prices=(0.1,), hours=0.25), ev_work=(session,))
+    with pytest.raises(ValueError, match=f"^{reason}$"):
+        InstallationModelFactory().build(unrefined)
+
+
 def test_vehicle_curve_interpolates_delivered_watts_in_variable_band():
     """At 4 kW, interpolate halfway from 1.4 to 5.4 kW and deliver 1.7 kWh in half an hour."""
     current = work(
