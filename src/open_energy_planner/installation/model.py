@@ -39,23 +39,22 @@ def _is_sensor_entity(entity):
 
 def _omit_default_battery_settings(battery):
     """Keep the persisted shape and identity of settings predating optional capabilities."""
-    for field in ("energy_entity", "charge_energy_entity"):
-        if battery[field] is None:
-            battery.pop(field)
-    for field in ("can_follow_grid", "recover_reserve"):
-        if not battery[field]:
-            battery.pop(field)
+    if battery["energy_entity"] is None:
+        del battery["energy_entity"]
+    if battery["charge_energy_entity"] is None:
+        del battery["charge_energy_entity"]
+    if not battery["can_follow_grid"]:
+        del battery["can_follow_grid"]
+    if not battery["recover_reserve"]:
+        del battery["recover_reserve"]
     if (
         not battery["calibration_enabled"]
         and battery["calibration_interval_days"] == DEFAULT_CALIBRATION_INTERVAL_DAYS
         and battery["calibration_hold_hours"] == DEFAULT_CALIBRATION_HOLD_HOURS
     ):
-        for field in (
-            "calibration_enabled",
-            "calibration_interval_days",
-            "calibration_hold_hours",
-        ):
-            battery.pop(field)
+        del battery["calibration_enabled"]
+        del battery["calibration_interval_days"]
+        del battery["calibration_hold_hours"]
 
 
 @dataclass(frozen=True)
