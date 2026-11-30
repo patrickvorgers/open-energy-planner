@@ -278,6 +278,33 @@ def test_unexpected_background_defects_keep_tracebacks_without_poll_spam(caplog)
     assert "Retrying in 5 seconds." in caplog.messages[0]
 
 
+def test_background_failure_retries_without_changing_the_origin_fingerprint(caplog):
+    """A changed delay is routine while a different origin is reported as a new defect."""
+    logger = logging.getLogger("open_energy_planner.background_test")
+    status = BackgroundLog(logger, "Forecast update")
+
+    def fail(first):
+        """Raise indistinguishable error text from two distinct locations."""
+        if first:
+            raise RuntimeError("controlled defect")
+        raise RuntimeError("controlled defect")
+
+    with caplog.at_level(logging.DEBUG, logger=logger.name):
+        for first, delay in ((True, 1), (True, 60), (False, None)):
+            try:
+                fail(first)
+            except RuntimeError:
+                status.exception("The previous forecast remains available.", retry_seconds=delay)
+    assert [record.levelno for record in caplog.records] == [
+        logging.ERROR,
+        logging.DEBUG,
+        logging.ERROR,
+    ]
+    assert "Retrying in 1 second." in caplog.messages[0]
+    assert "Retrying in 1 minute." in caplog.messages[1]
+    assert "Retrying" not in caplog.messages[2]
+
+
 def test_expected_waiting_is_informational_and_build_identity_is_logged(monkeypatch, caplog):
     """Normal waiting is not a warning, and numbered startup reports the actual packaged identity."""
     from open_energy_planner.build_info import BUILD_INFO
