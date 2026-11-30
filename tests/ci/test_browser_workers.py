@@ -21,9 +21,12 @@ EXPECTED_CAUSES = {
     "missing_worker": (FileNotFoundError, "browser-collected.json"),
     "inventory": (ValueError, "Browser worker inventories differ"),
     "partition": (ValueError, "Invalid browser worker 1 collection"),
-    # Both execution corruptions exercise the same combined metadata guard.
+    "collection_worker_type": (ValueError, "Invalid browser worker 1 collection"),
     "execution": (ValueError, "Browser worker 1 execution differs from collection"),
     "missing_phase": (ValueError, "Browser worker 1 execution differs from collection"),
+    "execution_worker_type": (ValueError, "Browser worker 1 execution differs from collection"),
+    "exit_code_type": (ValueError, "Browser worker 1 execution differs from collection"),
+    "junit_identity": (ValueError, "Browser worker 1 JUnit differs from executed identities"),
     "duplicate": (ValueError, "Duplicated browser execution identity"),
     "skip": (ValueError, "Unsuccessful browser execution"),
 }
@@ -148,6 +151,43 @@ def test_filtered_browser_run_allows_only_a_genuinely_empty_peer(tmp_path, actua
     ]
 
 
+@pytest.mark.parametrize("machine,workers", [(0, (0, 1)), (1, (2, 3))])
+def test_machine_reports_prove_only_their_assigned_workers(
+    tmp_path, actual_browser_reports, machine, workers
+):
+    """Each hosted machine can read its pair, while canonical evidence still needs both machines."""
+    for worker in workers:
+        shutil.copytree(
+            actual_browser_reports / f"browser-{worker}", tmp_path / f"browser-{worker}"
+        )
+    documents = browser_suites.execution_reports(tmp_path, machine=machine)
+    assert [browser_suites.case_identities(document) for document in documents] == [
+        [IDENTIFIERS[worker]] for worker in workers
+    ]
+    with pytest.raises(ValueError, match="Canonical browser evidence requires every machine"):
+        browser_suites.execution_reports(tmp_path, combined=True, machine=machine)
+    with pytest.raises(RuntimeError, match="Complete browser collection is not proven"):
+        browser_suites.execution_reports(tmp_path, combined=True)
+    assert not (tmp_path / "ui.xml").exists()
+
+
+def test_combined_report_requires_each_passing_worker_identity(tmp_path, actual_browser_reports):
+    """Even complete worker evidence cannot make an incomplete combined report count."""
+    output = tmp_path / "reports"
+    shutil.copytree(actual_browser_reports, output)
+    browser_suites.combine_reports(output)
+    path = output / "ui.xml"
+    tree = ElementTree.parse(path)
+    document = tree.getroot()
+    document.remove(document[-1])
+    tree.write(path)
+
+    assert len(browser_suites.execution_reports(output)) == 4
+    with pytest.raises(RuntimeError, match="Complete browser execution is not proven") as failure:
+        browser_suites.execution_reports(output, combined=True)
+    assert str(failure.value.__cause__) == "Combined browser JUnit differs from collection"
+
+
 @pytest.mark.parametrize("failed_phase", ["setup", "call", "teardown"])
 def test_actual_browser_phase_failure_prevents_completion(tmp_path, failed_phase):
     """Real fixture and assertion failures retain diagnostics and cannot publish a successful browser union."""
@@ -184,7 +224,7 @@ def test_actual_browser_phase_failure_prevents_completion(tmp_path, failed_phase
 
 @pytest.mark.parametrize(
     "corruption",
-    ["missing_worker", "inventory", "partition", "execution", "missing_phase", "duplicate", "skip"],
+    tuple(EXPECTED_CAUSES),
 )
 def test_browser_completion_rejects_partial_or_inconsistent_execution(
     tmp_path, actual_browser_reports, corruption
@@ -195,22 +235,28 @@ def test_browser_completion_rejects_partial_or_inconsistent_execution(
     worker = output / "browser-1"
     if corruption == "missing_worker":
         (worker / "browser-collected.json").unlink()
-    elif corruption in {"inventory", "partition"}:
+    elif corruption in {"inventory", "partition", "collection_worker_type"}:
         path = worker / "browser-collected.json"
         record = json.loads(path.read_text())
         if corruption == "inventory":
             record["all"] = IDENTIFIERS[:2]
             record["selected"] = [IDENTIFIERS[1]]
-        else:
+        elif corruption == "partition":
             record["selected"] = [IDENTIFIERS[0]]
+        else:
+            record["worker"] = True
         path.write_text(json.dumps(record))
-    elif corruption in {"execution", "missing_phase"}:
+    elif corruption in {"execution", "missing_phase", "execution_worker_type", "exit_code_type"}:
         path = worker / "browser-executed.json"
         record = json.loads(path.read_text())
         if corruption == "execution":
             record["selected"] = [IDENTIFIERS[0]]
-        else:
+        elif corruption == "missing_phase":
             del record["outcomes"][IDENTIFIERS[1]]["teardown"]
+        elif corruption == "execution_worker_type":
+            record["worker"] = True
+        else:
+            record["exit_code"] = False
         path.write_text(json.dumps(record))
     else:
         path = worker / "ui.xml"
@@ -218,6 +264,8 @@ def test_browser_completion_rejects_partial_or_inconsistent_execution(
         case = document.find(".//testcase")
         if corruption == "duplicate":
             document.getroot().append(ElementTree.fromstring(ElementTree.tostring(case)))
+        elif corruption == "junit_identity":
+            case.find("./properties/property[@name='oep_nodeid']").set("value", IDENTIFIERS[0])
         else:
             ElementTree.SubElement(case, "skipped")
         document.write(path)
