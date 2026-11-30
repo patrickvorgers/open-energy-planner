@@ -1,7 +1,7 @@
 """Responsive period costs from the real financial module, with stale-response and coverage guards."""
 
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -160,11 +160,52 @@ def test_live_remaining_period_and_linked_original_period_are_distinct(
     now = START + timedelta(minutes=elapsed_minutes)
     remaining_start = START + timedelta(minutes=elapsed_minutes // 15 * 15)
     identity = open_plan(page, url, now=now, linked=linked)
-    expected = period_response(
-        page, url, identity, START if linked else remaining_start, START + timedelta(hours=48)
-    )
+    window_start = START if linked else remaining_start
+    window_end = START + timedelta(hours=48)
+    expected = period_response(page, url, identity, window_start, window_end)
     assert_amounts(page, expected)
     expect(page.locator('[data-hours="0"]')).to_have_text("Full period")
+
+    chart_ids = [
+        "plan-chart",
+        "self-consumption-chart",
+        "reference-chart",
+        "forecast-chart",
+        "energy-chart",
+        "price-chart",
+    ]
+    page.wait_for_function(
+        "ids => ids.every(id => Chart.getChart(id)?.data.datasets.length)", arg=chart_ids
+    )
+    wait_for_product_reads(page)
+    snapshot = """ids => ids.map(id => {
+        const chart = Chart.getChart(id);
+        return {
+            bounds: [chart.scales.x.min, chart.scales.x.max],
+            edges: chart.data.datasets.map(({data}) => [data.length, data[0], data.at(-1)]),
+        };
+    })"""
+    full = page.evaluate(snapshot, chart_ids)
+    start_ms = int(window_start.timestamp() * 1000)
+    assert all(item["bounds"] == [start_ms, int(window_end.timestamp() * 1000)] for item in full)
+    endpoint = f"{url}/v1/plans/{identity}/comparison?start="
+    with page.expect_response(lambda response: response.url.startswith(endpoint)) as window_read:
+        page.get_by_role("button", name="Next 6 hours", exact=True).click()
+    response = window_read.value
+    assert response.ok
+    comparison = response.json()
+    period = comparison["period"]
+    assert comparison["valuation_basis"] == "original_plan"
+    assert datetime.fromisoformat(period["start"]) == window_start
+    assert datetime.fromisoformat(period["end"]) == window_start + timedelta(hours=6)
+    assert_amounts(page, comparison)
+
+    shorter = page.evaluate(snapshot, chart_ids)
+    period_bounds = [
+        int(datetime.fromisoformat(period[bound]).timestamp() * 1000) for bound in ("start", "end")
+    ]
+    assert all(item["bounds"] == period_bounds for item in shorter)
+    assert [item["edges"] for item in shorter] == [item["edges"] for item in full]
 
 
 @pytest.mark.parametrize("app_site", ["documentation"], indirect=True)
