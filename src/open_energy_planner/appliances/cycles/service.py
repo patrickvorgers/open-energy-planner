@@ -524,6 +524,11 @@ class ApplianceService:
         run = settings["observed_run"]
         self._observed_profile(settings, task, run, previous_run, rows, raw_power)
 
+        self._intercept_unconfirmed_task(task)
+
+    @staticmethod
+    def _intercept_unconfirmed_task(task):
+        """Block another start for observed work without fabricating authenticated feedback."""
         if (
             task
             and task["status"] in OPEN_STATUSES
@@ -549,29 +554,46 @@ class ApplianceService:
 
     def _observed_profile(self, settings, task, run, previous_run, rows, raw_power):
         """Keep accepted profiles frozen and refine only the current observed program."""
-        open_task = task and task["status"] in OPEN_STATUSES
-        use_frozen_task = open_task and (
+        frozen_task = self._frozen_observed_task(settings, task)
+        if self._same_observed_run(settings, run, previous_run):
+            self._carry_observed_profile(run, previous_run, frozen_task)
+        else:
+            self._seed_observed_profile(run, settings, frozen_task)
+        self._recognize_observed_profile(settings, run, rows, raw_power)
+
+    @staticmethod
+    def _frozen_observed_task(settings, task):
+        """Use frozen profiles only when a task's program or execution evidence makes them authoritative."""
+        if not task or task["status"] not in OPEN_STATUSES:
+            return None
+        if (
             settings.get("learn_additional_profile")
             or task.get("program")
             or task.get("additional_profile")
             or (task.get("attempt") and task["attempt"]["status"] != "not_started")
-        )
-        same_run = self._same_observed_run(settings, run, previous_run)
-        if same_run:
-            for key in ("profile", "additional_profile", "program"):
-                if key in previous_run:
-                    run[key] = previous_run[key]
-            if use_frozen_task and not run.get("program"):
-                run["profile"] = deepcopy(task["profile"])
-        else:
-            source = task if use_frozen_task else settings
-            if use_frozen_task:
-                run["profile"] = deepcopy(task["profile"])
-            if source.get("program"):
-                run["program"] = source["program"]
-            elif source.get("additional_profile") and run.get("profile"):
-                run["additional_profile"] = deepcopy(source["additional_profile"])
-        self._recognize_observed_profile(settings, run, rows, raw_power)
+        ):
+            return task
+        return None
+
+    @staticmethod
+    def _carry_observed_profile(run, previous_run, frozen_task):
+        """Keep the recognized program during a continuation of the same measured run."""
+        for key in ("profile", "additional_profile", "program"):
+            if key in previous_run:
+                run[key] = previous_run[key]
+        if frozen_task and not run.get("program"):
+            run["profile"] = deepcopy(frozen_task["profile"])
+
+    @staticmethod
+    def _seed_observed_profile(run, settings, frozen_task):
+        """Start from exact accepted work when available, otherwise use the current learned settings."""
+        source = frozen_task if frozen_task is not None else settings
+        if frozen_task:
+            run["profile"] = deepcopy(frozen_task["profile"])
+        if source.get("program"):
+            run["program"] = source["program"]
+        elif source.get("additional_profile") and run.get("profile"):
+            run["additional_profile"] = deepcopy(source["additional_profile"])
 
     def _recognize_observed_profile(self, settings, run, rows, raw_power):
         """Install a recognized program only when additional-profile learning is enabled."""
@@ -838,6 +860,21 @@ class ApplianceService:
         task = self.state["tasks"].get(entity)
         if not settings.get("shiftable") or (task and task["status"] in OPEN_STATUSES):
             raise ValueError("Enable shifting and resolve the open task before editing")
+        parsed, zone = self._parse_deadline_field(field, value, time_zone)
+        data = deepcopy(self.state)
+        changed = data["devices"][entity]
+        if settings.get("finish_before"):
+            previous = instant(settings["finish_before"]).astimezone(zone)
+            changed.setdefault("finish_date", previous.date().isoformat())
+            changed.setdefault("finish_time", previous.time().isoformat())
+        changed["finish_" + field] = parsed.isoformat()
+        changed["finish_time_zone"] = time_zone
+        changed["finish_before"] = self._resolve_deadline_fields(changed, zone, now)
+        self.commit(data)
+
+    @staticmethod
+    def _parse_deadline_field(field, value, time_zone):
+        """Decode local input without guessing an offset or accepting an unknown zone."""
         if (
             field not in ("date", "time")
             or not isinstance(value, str)
@@ -851,30 +888,26 @@ class ApplianceService:
         parsed = date.fromisoformat(value) if field == "date" else time.fromisoformat(value)
         if field == "time" and parsed.tzinfo is not None:
             raise ValueError("Use local time without an offset")
-        data = deepcopy(self.state)
-        changed = data["devices"][entity]
-        if settings.get("finish_before"):
-            previous = instant(settings["finish_before"]).astimezone(zone)
-            changed.setdefault("finish_date", previous.date().isoformat())
-            changed.setdefault("finish_time", previous.time().isoformat())
-        changed["finish_" + field] = parsed.isoformat()
-        changed["finish_time_zone"] = time_zone
-        changed["finish_before"] = None
-        if changed.get("finish_date") and changed.get("finish_time"):
-            local = datetime.combine(
-                date.fromisoformat(changed["finish_date"]),
-                time.fromisoformat(changed["finish_time"]),
-                zone,
-            )
-            # A repeated clock hour selects the first future occurrence. Nonexistent local times remain incomplete.
-            for fold in (0, 1):
-                candidate = local.replace(fold=fold).astimezone(UTC)
-                if candidate.astimezone(zone).replace(tzinfo=None) == local.replace(
-                    tzinfo=None
-                ) and now < candidate <= now + timedelta(days=MAX_TASK_WINDOW_DAYS):
-                    changed["finish_before"] = candidate.isoformat()
-                    break
-        self.commit(data)
+        return parsed, zone
+
+    @staticmethod
+    def _resolve_deadline_fields(settings, zone, now):
+        """Select the first in-range occurrence of a complete local date and time."""
+        if not settings.get("finish_date") or not settings.get("finish_time"):
+            return None
+        local = datetime.combine(
+            date.fromisoformat(settings["finish_date"]),
+            time.fromisoformat(settings["finish_time"]),
+            zone,
+        )
+        # Repeated hours may have two candidates. Spring gaps have no round-tripping candidate.
+        for fold in (0, 1):
+            candidate = local.replace(fold=fold).astimezone(UTC)
+            if candidate.astimezone(zone).replace(tzinfo=None) == local.replace(
+                tzinfo=None
+            ) and now < candidate <= now + timedelta(days=MAX_TASK_WINDOW_DAYS):
+                return candidate.isoformat()
+        return None
 
     def record_cycle(self, entity, cycle_id, started_at, completed_at, points, *, synthetic=False):
         """Learn one explicitly completed measured cycle once. Never treat an idle pause as completion."""
@@ -919,44 +952,16 @@ class ApplianceService:
         from .programs import CycleProgram
 
         self.member(entity)
-        if program is not None:
-            try:
-                program = CycleProgram(program)
-            except ValueError as error:
-                raise ValueError("Choose the default or additional program") from error
-        if not isinstance(request_id, str) or not 1 <= len(request_id) <= MAX_CORRELATION_LENGTH:
-            raise ValueError("A stable readiness request identity is required")
-        request_key = "appliance-request-" + digest([entity, request_id]) + ".json"
-        request = {
-            "entity_id": entity,
-            "request_id": request_id,
-            "ready_at": ready_at.isoformat(),
-            "deadline": deadline.isoformat(),
-            **({"program": program} if program else {}),
-        }
+        request_key, request = self._readiness_request(
+            entity, request_id, ready_at, deadline, program
+        )
+        program = request.get("program")
         if self.documents.exists(request_key):
             saved = self.documents.read(request_key)
             if saved["request"] != request:
                 raise ValueError("Readiness identity reused with different times or program")
             return self.documents.read("appliance-task-" + saved["task_id"] + ".json")
-        settings = self.state["devices"].get(entity, {})
-        if not settings.get("shiftable") or not settings.get("profile"):
-            raise ValueError(
-                "Enable shifting and wait for automatic learning or save a manual cycle profile first"
-            )
-        if (
-            ready_at > deadline
-            or deadline <= now
-            or deadline - now > timedelta(days=MAX_TASK_WINDOW_DAYS)
-        ):
-            raise ValueError("Finish-before deadline must be in the next seven days")
-        if self.observed(entity):
-            raise ValueError(
-                "Appliance activity is unresolved. Wait for quiet measurements before submitting readiness"
-            )
-        old = self.state["tasks"].get(entity)
-        if old and old["status"] in OPEN_STATUSES:
-            raise ValueError("This appliance already has an unresolved task")
+        settings = self._validate_new_readiness(entity, ready_at, deadline, now)
         additional = settings.get("additional_profile")
         if program == CycleProgram.ADDITIONAL and not additional:
             raise ValueError("No additional program has been learned for this appliance")
@@ -976,6 +981,50 @@ class ApplianceService:
         data["tasks"][entity] = task
         self.commit(data, extra=((request_key, {"request": request, "task_id": task["id"]}),))
         return task
+
+    @staticmethod
+    def _readiness_request(entity, request_id, ready_at, deadline, program):
+        """Normalize the caller's request before checking the durable idempotency identity."""
+        from .programs import CycleProgram
+
+        if program is not None:
+            try:
+                program = CycleProgram(program)
+            except ValueError as error:
+                raise ValueError("Choose the default or additional program") from error
+        if not isinstance(request_id, str) or not 1 <= len(request_id) <= MAX_CORRELATION_LENGTH:
+            raise ValueError("A stable readiness request identity is required")
+        request_key = "appliance-request-" + digest([entity, request_id]) + ".json"
+        request = {
+            "entity_id": entity,
+            "request_id": request_id,
+            "ready_at": ready_at.isoformat(),
+            "deadline": deadline.isoformat(),
+            **({"program": program} if program else {}),
+        }
+        return request_key, request
+
+    def _validate_new_readiness(self, entity, ready_at, deadline, now):
+        """Check a new request against current permissions, activity and unresolved work."""
+        settings = self.state["devices"].get(entity, {})
+        if not settings.get("shiftable") or not settings.get("profile"):
+            raise ValueError(
+                "Enable shifting and wait for automatic learning or save a manual cycle profile first"
+            )
+        if (
+            ready_at > deadline
+            or deadline <= now
+            or deadline - now > timedelta(days=MAX_TASK_WINDOW_DAYS)
+        ):
+            raise ValueError("Finish-before deadline must be in the next seven days")
+        if self.observed(entity):
+            raise ValueError(
+                "Appliance activity is unresolved. Wait for quiet measurements before submitting readiness"
+            )
+        old = self.state["tasks"].get(entity)
+        if old and old["status"] in OPEN_STATUSES:
+            raise ValueError("This appliance already has an unresolved task")
+        return settings
 
     def _collect_planning_work(self, intervals, now, excluded_entities):
         """Collect open tasks and observed cycles with feasible origins in planning order."""
@@ -1388,24 +1437,27 @@ class ApplianceService:
                 continue
             if task["status"] not in OPEN_STATUSES:
                 continue
-            row = rows.get(task["id"])
-            if task["attempt"] and task["attempt"]["status"] != "not_started":
-                if row:
-                    task["plan_id"] = document["plan_id"]
-                continue
-            if row:
-                task.update(
-                    status="scheduled", scheduled_start=row["start"], plan_id=document["plan_id"]
-                )
-            else:
-                task.update(
-                    status="forecast_not_ready"
-                    if self.issue or task["entity_id"] in self._phase_limited_entities
-                    else "deadline_not_achievable",
-                    scheduled_start=None,
-                    plan_id=None,
-                )
+            self._apply_schedule(task, rows.get(task["id"]), document)
         self.commit(data)
+
+    def _apply_schedule(self, task, row, document):
+        """Carry active attempts unchanged and update only the validated plan association."""
+        if task["attempt"] and task["attempt"]["status"] != "not_started":
+            if row:
+                task["plan_id"] = document["plan_id"]
+            return
+        if row:
+            task.update(
+                status="scheduled", scheduled_start=row["start"], plan_id=document["plan_id"]
+            )
+        else:
+            task.update(
+                status="forecast_not_ready"
+                if self.issue or task["entity_id"] in self._phase_limited_entities
+                else "deadline_not_achievable",
+                scheduled_start=None,
+                plan_id=None,
+            )
 
     @staticmethod
     def _expire_start_attempt(task, now):
@@ -1427,49 +1479,70 @@ class ApplianceService:
             if task["status"] == "cancelled":
                 continue
             self._expire_start_attempt(task, now)
-            if (
-                self.observed(entity)
-                or task["status"] != "scheduled"
-                or not enabled
-                or not plan
-                or self.issue
-            ):
-                continue
-            try:
-                self.member(entity)
-            except ValueError:
-                continue
-            start = instant(task["scheduled_start"])
-            if (
-                task["plan_id"] != plan["plan_id"]
-                or now >= instant(plan["valid_until"])
-                or now < start
-            ):
-                continue
-            latest = instant(task["deadline"]) - timedelta(
-                seconds=profile(task["profile"]).duration_seconds + DURATION_ALLOWANCE_SECONDS
-            )
-            expires = min(
-                now + timedelta(seconds=CONFIRMATION_SECONDS), latest, instant(plan["valid_until"])
-            )
-            if now >= expires:
-                task.update(status="deadline_not_achievable", scheduled_start=None)
-                continue
-            attempt = {
-                "id": str(uuid4()),
-                "status": "requested",
-                "start": start.isoformat(),
-                "expires_at": expires.isoformat(),
-                "issued_at": now.isoformat(),
-            }
-            task.update(attempt=attempt, status="requested")
+            schedule = self._due_start(entity, task, now, enabled, plan)
+            if schedule is not None:
+                self._issue_start_attempt(task, now, *schedule)
         self.commit(data)
+
+    def _due_start(self, entity, task, now, enabled, plan):
+        """Admit a due schedule only from the current valid plan and eligible sensor binding."""
+        if (
+            self.observed(entity)
+            or task["status"] != "scheduled"
+            or not enabled
+            or not plan
+            or self.issue
+        ):
+            return None
+        try:
+            self.member(entity)
+        except ValueError:
+            return None
+        start = instant(task["scheduled_start"])
+        if task["plan_id"] != plan["plan_id"]:
+            return None
+        valid_until = instant(plan["valid_until"])
+        if now >= valid_until or now < start:
+            return None
+        return start, valid_until
+
+    @staticmethod
+    def _issue_start_attempt(task, now, start, plan_valid_until):
+        """Respect the physical finish deadline and cap the lease by plan validity."""
+        latest = instant(task["deadline"]) - timedelta(
+            seconds=profile(task["profile"]).duration_seconds + DURATION_ALLOWANCE_SECONDS
+        )
+        expires = min(now + timedelta(seconds=CONFIRMATION_SECONDS), latest, plan_valid_until)
+        if now >= expires:
+            task.update(status="deadline_not_achievable", scheduled_start=None)
+            return
+        attempt = {
+            "id": str(uuid4()),
+            "status": "requested",
+            "start": start.isoformat(),
+            "expires_at": expires.isoformat(),
+            "issued_at": now.isoformat(),
+        }
+        task.update(attempt=attempt, status="requested")
 
     def claim(self, entity, task_id, attempt_id, now, enabled, plan):
         """Claim once and return the effective lease deadline for admission after response delivery."""
         task = self.match(entity, task_id, attempt_id)
-        attempt = task["attempt"]
         self.member(entity)
+        expires_at = self._claim_deadline(entity, task, now, enabled, plan)
+        data = deepcopy(self.state)
+        data["tasks"][entity]["attempt"]["status"] = "claimed"
+        self.commit(data)
+        return {
+            "authorized": True,
+            "task_id": task_id,
+            "attempt_id": attempt_id,
+            "expires_at": expires_at.isoformat(),
+        }
+
+    def _claim_deadline(self, entity, task, now, enabled, plan):
+        """Validate the single-use command against both leases without mutating its authority."""
+        attempt = task["attempt"]
         if not plan:
             raise ValueError("Start request expired, superseded, paused or already claimed")
         expires_at = min(instant(plan["valid_until"]), instant(attempt["expires_at"]))
@@ -1483,15 +1556,7 @@ class ApplianceService:
             or attempt["status"] != "requested"
         ):
             raise ValueError("Start request expired, superseded, paused or already claimed")
-        data = deepcopy(self.state)
-        data["tasks"][entity]["attempt"]["status"] = "claimed"
-        self.commit(data)
-        return {
-            "authorized": True,
-            "task_id": task_id,
-            "attempt_id": attempt_id,
-            "expires_at": expires_at.isoformat(),
-        }
+        return expires_at
 
     def cancel_task(self, entity, task_id):
         """Withdraw planning at any stage. Retain physical evidence and leave equipment decisions to HA."""
@@ -1529,10 +1594,7 @@ class ApplianceService:
             raise ValueError("Invalid task/attempt identity")
         task = self.state["tasks"].get(entity)
         if archived and (not task or task["id"] != task_id):
-            key = "appliance-task-" + task_id + ".json"
-            task = self.documents.read(key) if self.documents.exists(key) else None
-            if task and (task.get("entity_id") != entity or task.get("status") != "cancelled"):
-                task = None
+            task = self._cancelled_task_archive(entity, task_id)
         if (
             not task
             or task["id"] != task_id
@@ -1540,6 +1602,14 @@ class ApplianceService:
             or task["attempt"]["id"] != attempt_id
         ):
             raise ValueError("Unknown or stale appliance task/attempt")
+        return task
+
+    def _cancelled_task_archive(self, entity, task_id):
+        """Return a superseded task only when the exact owner and cancelled status match."""
+        key = "appliance-task-" + task_id + ".json"
+        task = self.documents.read(key) if self.documents.exists(key) else None
+        if task and (task.get("entity_id") != entity or task.get("status") != "cancelled"):
+            task = None
         return task
 
     def feedback(self, entity, task_id, attempt_id, event, at, now, *, cancelled=False):
@@ -1552,7 +1622,6 @@ class ApplianceService:
         may therefore differ from current planning work.
         """
         task = self.match(entity, task_id, attempt_id, archived=True)
-        attempt = task["attempt"]
         evidence = {
             "attempt_id": attempt_id,
             "event": event,
@@ -1561,6 +1630,21 @@ class ApplianceService:
         }
         if evidence in task["events"]:
             return task
+        self._validate_feedback(task, event, at, now, cancelled)
+        data = deepcopy(self.state)
+        historical = self.state["tasks"].get(entity, {}).get("id") != task_id
+        changed = deepcopy(task) if historical else data["tasks"][entity]
+        self._apply_feedback(changed, evidence, task["status"])
+        if historical:
+            self._commit_archived_feedback(task_id, evidence, changed)
+        else:
+            self.commit(data)
+        return changed
+
+    @staticmethod
+    def _validate_feedback(task, event, at, now, cancelled):
+        """Allow only chronological, bounded and compatible physical transitions."""
+        attempt = task["attempt"]
         if event not in ("started", "not_started", "completed") or type(cancelled) is not bool:
             raise ValueError("Unsupported execution feedback")
         if at > now + timedelta(seconds=1) or at < instant(attempt["issued_at"]):
@@ -1576,30 +1660,31 @@ class ApplianceService:
             raise ValueError("Confirm that this attempt cannot execute later")
         if event == "completed" and (status != "started" or at < instant(attempt["started_at"])):
             raise ValueError("Completion requires confirmed actual start")
-        data = deepcopy(self.state)
-        historical = self.state["tasks"].get(entity, {}).get("id") != task_id
-        changed = deepcopy(task) if historical else data["tasks"][entity]
+
+    @staticmethod
+    def _apply_feedback(changed, evidence, previous_status):
+        """Record accepted outcomes while retaining an existing observation or cancellation fence."""
+        event = evidence["event"]
         changed["events"].append(evidence)
         changed["attempt"]["status"] = event
         if event == "started":
-            changed["attempt"]["started_at"] = at.isoformat()
+            changed["attempt"]["started_at"] = evidence["at"]
             changed["status"] = "running"
         elif event == "completed":
-            changed["attempt"]["completed_at"] = at.isoformat()
+            changed["attempt"]["completed_at"] = evidence["at"]
             changed["status"] = "completed"
         else:
             changed.update(status="pending", scheduled_start=None, plan_id=None)
-        if task["status"] in ("cancelled", "execution_observed"):
-            changed["status"] = task["status"]
-        if historical:
-            with self.documents.transaction():
-                self.documents.write(
-                    "appliance-feedback-" + digest([task_id, evidence]) + ".json", changed
-                )
-                self.documents.write("appliance-task-" + task_id + ".json", changed)
-        else:
-            self.commit(data)
-        return changed
+        if previous_status in ("cancelled", "execution_observed"):
+            changed["status"] = previous_status
+
+    def _commit_archived_feedback(self, task_id, evidence, changed):
+        """Commit the historical projection and immutable evidence in the same transaction."""
+        with self.documents.transaction():
+            self.documents.write(
+                "appliance-feedback-" + digest([task_id, evidence]) + ".json", changed
+            )
+            self.documents.write("appliance-task-" + task_id + ".json", changed)
 
     def document(self, now=None, enabled=False, plan=None, *, raw_entity=None):
         """Expose current work and learned profile evidence. Archived transitions remain in the database."""
@@ -1662,53 +1747,12 @@ class ApplianceView:
 
     def revision(self, *, include_observation_progress):
         """Keep observation progress out of frozen planning identity."""
-        return digest(
-            [
-                {
-                    entity: {
-                        key: (
-                            {
-                                field: detail
-                                for field, detail in value.items()
-                                if field not in ("observed_until", "energy_kwh")
-                            }
-                            if key == "observed_run"
-                            and not include_observation_progress
-                            and isinstance(value, dict)
-                            else value
-                        )
-                        for key, value in settings.items()
-                        if key
-                        not in (
-                            "finish_before",
-                            "finish_date",
-                            "finish_time",
-                            "finish_time_zone",
-                            "learning_history",
-                            "history_import",
-                            "fine_import",
-                            "raw_history",
-                            "report_coverage",
-                        )
-                        and not key.startswith("hourly_")
-                    }
-                    for entity, settings in self.state["devices"].items()
-                },
-                [
-                    {
-                        key: task[key]
-                        for key in ("id", "entity_id", "ready_at", "deadline", "profile")
-                    }
-                    | {
-                        "status": task["status"]
-                        if task["attempt"] or task["status"] not in OPEN_STATUSES
-                        else "waiting",
-                        "attempt": task["attempt"],
-                    }
-                    for task in self.state["tasks"].values()
-                ],
-            ]
-        )
+        devices = {
+            entity: _fingerprint_settings(settings, include_observation_progress)
+            for entity, settings in self.state["devices"].items()
+        }
+        tasks = [_fingerprint_task(task) for task in self.state["tasks"].values()]
+        return digest([devices, tasks])
 
     def member(self, entity):
         """Require a selected, still Energy-owned, disjoint measured device."""
@@ -1729,47 +1773,19 @@ class ApplianceView:
         for entity, settings in state["devices"].items():
             if entity not in active or raw_entity is not None and entity != raw_entity:
                 continue
-            projection = settings
-            if settings.get("raw_history", {}).get("power_entity") not in (
-                None,
-                appliance_source(self.options, entity),
-            ):
-                projection = {key: value for key, value in settings.items() if key != "raw_history"}
-            elif entity != raw_entity and settings.get("raw_history"):
-                projection = {
-                    **settings,
-                    "raw_history": {
-                        key: value
-                        for key, value in settings["raw_history"].items()
-                        if key not in ("power_curve", "energy_curve")
-                    },
-                }
+            power_entity = appliance_source(self.options, entity)
+            settings_projection = _raw_history_projection(
+                settings, power_entity, include_curves=entity == raw_entity
+            )
             task = state["tasks"].get(entity)
-            attempt = task["attempt"] if task else None
-            request = None
-            if (
-                not self.issue
-                and not observed_run(self.state, self.options, entity)
-                and now
-                and enabled
-                and plan
-                and attempt
-                and attempt["status"] == "requested"
-                and task["status"] != "execution_observed"
-                and task["plan_id"] == plan["plan_id"]
-                and now < min(instant(attempt["expires_at"]), instant(plan["valid_until"]))
-            ):
-                request = {
-                    "task_id": task["id"],
-                    "attempt_id": attempt["id"],
-                    "expires_at": attempt["expires_at"],
-                }
+            request = self._start_request(entity, task, now, enabled, plan)
+            profile_kind, learning_status = _learning_labels(settings, power_entity)
             devices.append(
                 {
                     "entity_id": entity,
                     "name": names.get(entity, entity),
-                    **projection,
-                    "power_entity": appliance_source(self.options, entity),
+                    **settings_projection,
+                    "power_entity": power_entity,
                     "planning_issue": "This cycle cannot currently be scheduled. Its measured curve is retained and ordinary consumption forecasts remain in use."
                     if entity in self.phase_limited_entities
                     else None,
@@ -1778,20 +1794,8 @@ class ApplianceView:
                     "learning_half_life_days": RECENCY_HALF_LIFE_DAYS
                     if "learning_weight" in settings or "hourly_weight" in settings
                     else None,
-                    "profile_kind": "Manual"
-                    if settings.get("profile", {}).get("evidence") == "manual"
-                    else "Historical estimate"
-                    if settings.get("profile", {}).get("evidence") == "hourly_estimate"
-                    else "Learned"
-                    if settings.get("profile")
-                    else None,
-                    "learning_status": "missing_power_sensor"
-                    if not appliance_source(self.options, entity)
-                    else "ready"
-                    if settings.get("learned_profile", {}).get("samples", 0) >= MIN_COMPLETE_CYCLES
-                    else "provisional"
-                    if settings.get("profile", {}).get("evidence") == "hourly_estimate"
-                    else "waiting_for_complete_cycles",
+                    "profile_kind": profile_kind,
+                    "learning_status": learning_status,
                     "task": task,
                     "request": request,
                 }
@@ -1801,3 +1805,96 @@ class ApplianceView:
             "issue": self.issue,
             "devices": devices,
         }
+
+    def _start_request(self, entity, task, now, enabled, plan):
+        """Expose the original request only while both the plan and attempt authorize it."""
+        attempt = task["attempt"] if task else None
+        if (
+            not self.issue
+            and not observed_run(self.state, self.options, entity)
+            and now
+            and enabled
+            and plan
+            and attempt
+            and attempt["status"] == "requested"
+            and task["status"] != "execution_observed"
+            and task["plan_id"] == plan["plan_id"]
+            and now < min(instant(attempt["expires_at"]), instant(plan["valid_until"]))
+        ):
+            return {
+                "task_id": task["id"],
+                "attempt_id": attempt["id"],
+                "expires_at": attempt["expires_at"],
+            }
+        return None
+
+
+def _fingerprint_settings(settings, include_observation_progress):
+    """Normalize device settings for API and planner identities without raw progress."""
+    relevant = {}
+    for key, value in settings.items():
+        if key in (
+            "finish_before",
+            "finish_date",
+            "finish_time",
+            "finish_time_zone",
+            *PROGRESS_FIELDS,
+        ) or key.startswith("hourly_"):
+            continue
+        if key == "observed_run" and not include_observation_progress and isinstance(value, dict):
+            value = {
+                field: detail
+                for field, detail in value.items()
+                if field not in ("observed_until", "energy_kwh")
+            }
+        relevant[key] = value
+    return relevant
+
+
+def _fingerprint_task(task):
+    """Keep waiting schedule updates equivalent until an attempt or terminal state changes."""
+    return {key: task[key] for key in ("id", "entity_id", "ready_at", "deadline", "profile")} | {
+        "status": task["status"]
+        if task["attempt"] or task["status"] not in OPEN_STATUSES
+        else "waiting",
+        "attempt": task["attempt"],
+    }
+
+
+def _raw_history_projection(settings, power_entity, *, include_curves):
+    """Show current-source raw evidence with full curves only for the selected detail."""
+    history = settings.get("raw_history", {})
+    if history.get("power_entity") not in (None, power_entity):
+        return {key: value for key, value in settings.items() if key != "raw_history"}
+    if include_curves or not history:
+        return settings
+    return {
+        **settings,
+        "raw_history": {
+            key: value
+            for key, value in history.items()
+            if key not in ("power_curve", "energy_curve")
+        },
+    }
+
+
+def _learning_labels(settings, power_entity):
+    """Describe the effective cycle profile and separately report automatic learning readiness."""
+    effective = settings.get("profile", {})
+    evidence = effective.get("evidence")
+    if evidence == "manual":
+        kind = "Manual"
+    elif evidence == "hourly_estimate":
+        kind = "Historical estimate"
+    else:
+        kind = "Learned" if effective else None
+
+    if not power_entity:
+        status = "missing_power_sensor"
+    elif settings.get("learned_profile", {}).get("samples", 0) >= MIN_COMPLETE_CYCLES:
+        status = "ready"
+    elif evidence == "hourly_estimate":
+        status = "provisional"
+    else:
+        status = "waiting_for_complete_cycles"
+    return kind, status
