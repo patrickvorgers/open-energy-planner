@@ -7,6 +7,7 @@ from decimal import Decimal
 import pytest
 
 from open_energy_planner.contracts.bonus import BonusRule, CounterBook, CounterSeed
+from open_energy_planner.contracts.bonus_history import BonusHistory
 from open_energy_planner.contracts.bonus_statistics import StatisticReference, StatisticsBasis
 from open_energy_planner.contracts.calculation.condition import (
     ComparisonCondition,
@@ -231,6 +232,25 @@ def test_unusable_counter_evidence_blocks_bonus_planning(tmp_path, fault):
     source.counters = lambda: book
     with pytest.raises(InputsUnavailable, match="bonus_"):
         source.current(config, NOW, report=report)
+
+
+def test_partial_meter_set_is_never_admitted_for_history_or_planning(tmp_path):
+    """Reject the entire export group when one configured meter is optional."""
+    configuration, report, book = measured_inputs()
+    optional = replace(
+        configuration.bindings[1],
+        key="grid.export_energy.aux",
+        entity_id="sensor.aux_export",
+        required=False,
+    )
+    configuration = replace(configuration, bindings=(*configuration.bindings, optional))
+    rules = replace(contract(), bonuses=(rule(),))
+
+    assert BonusHistory().request(rules, configuration, book, NOW) is None
+    source = input_source(tmp_path, rules=rules)
+    source.counters = lambda: book
+    with pytest.raises(InputsUnavailable, match="bonus_export_measurement_required"):
+        source.current(configuration, NOW, report=report)
 
 
 @pytest.mark.parametrize("with_seed", [False, True])
