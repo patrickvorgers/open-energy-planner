@@ -71,8 +71,13 @@ class CatalogueDiscovery:
             and not self._closed
             and self.body is self.accepted
             and self.body is not None
-            and not (self._full or self._energy or self._header or self._history or self._entities)
+            and not self._full
+            and not self._incremental_changes_pending()
         )
+
+    def _incremental_changes_pending(self):
+        """Recognize pending projections both before capture and before confirmation."""
+        return bool(self._entities or self._energy or self._header or self._history)
 
     async def start(self):
         """Subscribe before initial reads and share only one HA-lifetime Energy forwarder."""
@@ -315,18 +320,7 @@ class CatalogueDiscovery:
                 for identity in names.keys() | self._names.keys()
                 if names.get(identity) != self._names.get(identity)
             )
-        for identity in dirty:
-            if identity not in active:
-                entities.pop(identity, None)
-                continue
-            state = self.hass.states.get(identity)
-            if state is None:
-                state = State(identity, STATE_UNKNOWN)
-            projected = catalogue.catalogue_entity(self.hass, state, names) if state else None
-            if projected is None:
-                entities.pop(identity, None)
-            else:
-                entities[identity] = projected
+        self._update_catalogue_entities(entities, active, names, dirty)
         return {
             "entities": catalogue.ordered_entities(self.hass, entities.values(), suggestions)
             if dirty or energy
@@ -339,6 +333,21 @@ class CatalogueDiscovery:
             "country": self.hass.config.country,
             **({"areas": previous["areas"]} if "areas" in previous else {}),
         }
+
+    def _update_catalogue_entities(self, entities, active, names, dirty):
+        """Reproject changed rows and remove IDs that left the active source set."""
+        for identity in dirty:
+            if identity not in active:
+                entities.pop(identity, None)
+                continue
+            state = self.hass.states.get(identity)
+            if state is None:
+                state = State(identity, STATE_UNKNOWN)
+            projected = catalogue.catalogue_entity(self.hass, state, names) if state else None
+            if projected is None:
+                entities.pop(identity, None)
+            else:
+                entities[identity] = projected
 
     def _index_catalogue(self, manager, body):
         """Replace the device, integration and forecast indexes used by registry events."""
@@ -374,7 +383,7 @@ class CatalogueDiscovery:
             return None
         now = now or dt_util.utcnow()
         full = force or self._full or self.body is None
-        if not full and not (self._entities or self._energy or self._header or self._history):
+        if not full and not self._incremental_changes_pending():
             return None
         generation = self.generation
         dirty, energy, history = self._entities, self._energy, self._history
