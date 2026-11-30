@@ -1,7 +1,7 @@
 """Verify real HA entities, command freshness, controls and safe state transitions."""
 
 import asyncio
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
@@ -1488,7 +1488,81 @@ def test_consumer_forecast_projection_is_estimated_and_expires(duration_hours, m
         validate(document)
 
 
-@pytest.mark.parametrize("malformed_field", ["status", "power_entity", "duration_h"])
+def test_consumer_forecast_accepts_half_open_intervals_across_dst_fallback():
+    """A backward clock label still advances in elapsed time with explicit offsets."""
+    from custom_components.open_energy_planner.consumer_sensors import validate
+
+    source = "sensor.test_consumer"
+    document = {
+        "selected": [{"entity_id": source, "weather_sensitive": False}],
+        "result": {
+            "status": "active",
+            "devices": [
+                {
+                    "entity_id": source,
+                    "forecast": {
+                        "issued_at": "2026-10-25T02:30:00+02:00",
+                        "model": "weekday-profile-v1",
+                        "unit": "kWh",
+                        "steps": [
+                            {
+                                "start": "2026-10-25T02:45:00+02:00",
+                                "duration_h": 0.25,
+                                "kwh": 0.125,
+                            },
+                            {"start": "2026-10-25T02:00:00+01:00", "duration_h": 0.5, "kwh": 0.25},
+                        ],
+                    },
+                }
+            ],
+        },
+    }
+    assert validate(document) is document
+
+
+def _corrupt_consumer_projection(document, fault):
+    """Change one independent part of the authenticated optional forecast fixture."""
+    if fault == "status":
+        document["result"]["status"] = True
+        return
+    if fault == "power_entity":
+        document["options"][0]["power_entity"] = "binary_sensor.power"
+        return
+    device = document["result"]["devices"][0]
+    if fault == "wrong_source":
+        device["entity_id"] = "sensor.other_consumer"
+        return
+
+    rows = device["forecast"]["steps"]
+    if fault == "duration_h":
+        rows[0]["duration_h"] = True
+    elif fault == "reordered":
+        rows.reverse()
+    elif fault == "invalid_start":
+        rows[1]["start"] = "2026-10-25T02:00:00"
+    else:
+        start = datetime.fromisoformat(rows[0]["start"])
+        if fault == "overlapping":
+            start += timedelta(minutes=30)
+        else:
+            assert fault == "same_instant_other_offset"
+            start = start.astimezone(timezone(timedelta(hours=1)))
+        rows[1]["start"] = start.isoformat()
+
+
+@pytest.mark.parametrize(
+    "malformed_field",
+    [
+        "status",
+        "power_entity",
+        "duration_h",
+        "wrong_source",
+        "reordered",
+        "overlapping",
+        "same_instant_other_offset",
+        "invalid_start",
+    ],
+)
 def test_invalid_optional_consumer_projection_keeps_valid_plan(monkeypatch, malformed_field):
     """Malformed read-only forecast metadata cannot revoke or block the independent active command plan."""
     from copy import deepcopy
@@ -1502,7 +1576,8 @@ def test_invalid_optional_consumer_projection_keeps_valid_plan(monkeypatch, malf
             original = coordinator.client.service_requests
             plan_id = coordinator.schedule.plan.plan_id
             source = "sensor.test_consumer"
-            now = dt_util.utcnow().isoformat()
+            now = dt_util.utcnow()
+            later = now + timedelta(hours=2)
             healthy = {
                 "options": [{"entity_id": source, "name": "Test consumer"}],
                 "selected": [{"entity_id": source, "weather_sensitive": False}],
@@ -1512,10 +1587,13 @@ def test_invalid_optional_consumer_projection_keeps_valid_plan(monkeypatch, malf
                         {
                             "entity_id": source,
                             "forecast": {
-                                "issued_at": now,
+                                "issued_at": now.isoformat(),
                                 "model": "weekday-profile-v1",
                                 "unit": "kWh",
-                                "steps": [{"start": now, "duration_h": 1, "kwh": 0.25}],
+                                "steps": [
+                                    {"start": now.isoformat(), "duration_h": 1, "kwh": 0.25},
+                                    {"start": later.isoformat(), "duration_h": 0.5, "kwh": 0.125},
+                                ],
                             },
                         }
                     ],
@@ -1549,14 +1627,7 @@ def test_invalid_optional_consumer_projection_keeps_valid_plan(monkeypatch, malf
             assert float(initial["power"].state) == 250
 
             consumer_document = deepcopy(healthy)
-            if malformed_field == "status":
-                consumer_document["result"]["status"] = True
-            elif malformed_field == "power_entity":
-                consumer_document["options"][0]["power_entity"] = "binary_sensor.power"
-            else:
-                consumer_document["result"]["devices"][0]["forecast"]["steps"][0]["duration_h"] = (
-                    True
-                )
+            _corrupt_consumer_projection(consumer_document, malformed_field)
             assert await read_consumer_sensors() == {}
             assert coordinator.consumer_forecasts == {}
 
@@ -1566,7 +1637,7 @@ def test_invalid_optional_consumer_projection_keeps_valid_plan(monkeypatch, malf
                 name: state.entity_id for name, state in initial.items()
             }
             assert recovered["status"].state == "active"
-            assert float(recovered["energy"].state) == 0.25
+            assert float(recovered["energy"].state) == 0.375
 
     asyncio.run(scenario())
 
