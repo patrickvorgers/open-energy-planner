@@ -122,6 +122,16 @@ def test_device_sample_and_ha_report_timestamps_are_validated_independently():
     assert invalid.readings == ()
     assert invalid.issues[0].reason == "invalid_timestamp"
 
+    sample["last_updated"] = NOW.isoformat()
+    sample["last_reported"] = None
+    missing_report = StateNormalizer().normalize([sample], [binding], NOW)
+    assert missing_report.issues[0].reason == "invalid_timestamp"
+    del sample["last_reported"]
+    fallback = StateNormalizer().normalize([sample], [binding], NOW)
+    assert fallback.readings[0].reported_at == NOW
+    assert fallback.readings[0].observed_at == batch.readings[0].observed_at
+    assert fallback.readings[0].timestamp_kind == "device_sample"
+
 
 @pytest.mark.parametrize("value", ["-1", "101"])
 def test_soc_range(value):
@@ -185,10 +195,17 @@ def test_unchanged_available_ha_values_keep_original_times_and_remain_usable(qua
     assert batch.readings[0].reported_at == NOW - timedelta(hours=8)
 
 
-@pytest.mark.parametrize("payload", [{}, [None], [state(), state()]])
-def test_malformed_or_ambiguous_payload_rejected(payload):
+@pytest.mark.parametrize(
+    "payload,reason",
+    [
+        ({}, "invalid_state_response"),
+        ([None], "invalid_state_response"),
+        ([state(), state()], "duplicate_entity"),
+    ],
+)
+def test_malformed_or_ambiguous_payload_rejected(payload, reason):
     """Corrupt state records or duplicate identities. Reject the malformed capture instead of guessing a source."""
-    with pytest.raises(SourceReadError):
+    with pytest.raises(SourceReadError, match=f"^{reason}$"):
         StateNormalizer().normalize(payload, [BINDING], NOW)
 
 
@@ -230,6 +247,12 @@ def test_invalid_source_configuration(changes):
     """Supply invalid binding fields. Require validation failure before readings are interpreted."""
     with pytest.raises(ValueError):
         replace(BINDING, **changes)
+
+
+def test_source_identity_failure_precedes_quantity_direction_and_age():
+    """Reject an invalid meter link before interpreting the remainder of its binding."""
+    with pytest.raises(ValueError, match="^An explicit key and sensor entity ID are required$"):
+        replace(BINDING, key=" ", quantity="power", multiplier=0, maximum_age_s=0)
 
 
 @pytest.mark.parametrize("attribute", [[], ["sampled_at"], {}, 12, True, "", " "])

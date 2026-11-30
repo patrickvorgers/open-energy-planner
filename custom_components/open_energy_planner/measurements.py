@@ -9,6 +9,17 @@ from math import isfinite
 MAX_READING_AGE_SECONDS = 300
 
 
+def _validate_source_identity(key, entity_id):
+    """Require a named binding and an explicit Home Assistant sensor identity."""
+    if (
+        not isinstance(key, str)
+        or not key.strip()
+        or not isinstance(entity_id, str)
+        or not re.fullmatch(r"sensor\.[a-z0-9_]+", entity_id)
+    ):
+        raise ValueError("An explicit key and sensor entity ID are required")
+
+
 def _validate_maximum_age(maximum_age_s):
     """Require a positive finite age representable in seconds."""
     try:
@@ -43,13 +54,7 @@ class SourceBinding:
 
     def __post_init__(self):
         """Validate sensor identity, quantity, sign, positive freshness and optional timestamp key."""
-        if (
-            not isinstance(self.key, str)
-            or not self.key.strip()
-            or not isinstance(self.entity_id, str)
-            or not re.fullmatch(r"sensor\.[a-z0-9_]+", self.entity_id)
-        ):
-            raise ValueError("An explicit key and sensor entity ID are required")
+        _validate_source_identity(self.key, self.entity_id)
         if not isinstance(self.quantity, Quantity) or type(self.required) is not bool:
             raise ValueError("Invalid quantity or required flag")
         if type(self.multiplier) is not int or self.multiplier not in (-1, 1):
