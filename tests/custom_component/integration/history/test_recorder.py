@@ -1171,36 +1171,46 @@ def test_settlement_bridge_captures_ac_energy_without_historical_soc(monkeypatch
 
             monkeypatch.setattr(bridge_module, "statistics_during_period", statistics)
             hass.states.async_set("sensor.soc", soc, {"unit_of_measurement": "%"})
-            report = await bridge_module.SettlementBridge(hass).capture(
-                {
-                    "version": "measured-ac-without-soc",
-                    "start": start.isoformat(),
-                    "end": (start + timedelta(minutes=30)).isoformat(),
-                    "bindings": {
-                        "terms": [
-                            {"entity_id": entity, "sign": -1 if entity == "sensor.charge" else 1}
-                            for entity in entities
-                        ],
-                        "solar": [],
-                        "imports": ["sensor.import"],
-                        "exports": [],
-                        "batteries": [
-                            {
-                                "device_id": "battery",
-                                "soc_entity": "sensor.soc",
-                                "energy_entity": "sensor.discharge",
-                                "charge_energy_entity": "sensor.charge",
-                            }
-                        ],
-                    },
-                }
-            )
+            request = {
+                "version": "measured-ac-without-soc",
+                "start": start.isoformat(),
+                "end": (start + timedelta(minutes=30)).isoformat(),
+                "bindings": {
+                    "terms": [
+                        {"entity_id": entity, "sign": -1 if entity == "sensor.charge" else 1}
+                        for entity in entities
+                    ],
+                    "solar": [],
+                    "imports": ["sensor.import"],
+                    "exports": [],
+                    "batteries": [
+                        {
+                            "device_id": "battery",
+                            "soc_entity": "sensor.soc",
+                            "energy_entity": "sensor.discharge",
+                            "charge_energy_entity": "sensor.charge",
+                        }
+                    ],
+                },
+            }
+            report = await bridge_module.SettlementBridge(hass).capture(request)
             assert len(report["frames"]) == 2
             assert report["scanned_until"] == (start + timedelta(minutes=30)).isoformat()
             for row in report["frames"]:
                 assert row["battery_start"] == row["battery_end"] == {}
                 assert row["quality"] == "recorded"
                 assert row["channels"] == pytest.approx({entity: 0.30 for entity in entities})
+
+            first_only = {
+                **report,
+                "frames": report["frames"][:1],
+                "scanned_until": (start + timedelta(minutes=15)).isoformat(),
+            }
+            monkeypatch.setattr(
+                bridge_module, "MAX_SETTLEMENT_REPORT_BYTES", len(json.dumps(first_only).encode())
+            )
+            limited = await bridge_module.SettlementBridge(hass).capture(request)
+            assert limited == first_only
 
     asyncio.run(scenario())
 

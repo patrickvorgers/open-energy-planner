@@ -375,6 +375,13 @@ def test_price_and_contract_boundary_inside_current_quarter_blocks_approximation
     assert [step.pv_kwh for step in steps] == pytest.approx([0.07, 0.08, 0])
     assert [step.pv_sources[0][0] for step in steps] == ["pv", "pv", "pv"]
     assert [step.pv_sources[0][1] for step in steps] == pytest.approx([0.07, 0.08, 0])
+    assert [
+        (tariff.start, tariff.end, tariff.period_index) for tariff in result.tariff_evidence
+    ] == [
+        (NOW, NOW + timedelta(minutes=7), 0),
+        (NOW + timedelta(minutes=7), NOW + timedelta(minutes=15), 1),
+        (NOW + timedelta(minutes=15), NOW + timedelta(minutes=30), 1),
+    ]
 
 
 def test_invalid_later_tariff_stops_terminal_evidence_without_blocking_commands(tmp_path):

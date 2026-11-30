@@ -108,12 +108,55 @@ def _validate_reported_coverage(frames, start, end, scanned, now, *, sparse):
     ):
         raise ValueError("Settlement batch has gaps or overlaps")
     # Only request edges may split a quarter when physical configuration changes.
-    if (scanned != end and scanned != quarter(scanned)) or any(
-        (frame.start != start and frame.start != quarter(frame.start))
-        or (frame.end != end and frame.end != quarter(frame.end))
+    if not _is_capture_boundary(scanned, end) or any(
+        not _is_capture_boundary(frame.start, start) or not _is_capture_boundary(frame.end, end)
         for frame in frames
     ):
         raise ValueError("Settlement frame does not end on a requested quarter boundary")
+
+
+def _is_capture_boundary(instant, request_edge):
+    """Only an explicitly requested edge may fall between UTC quarters."""
+    return instant == request_edge or instant == quarter(instant)
+
+
+def _market_identity(original):
+    """Return the same historical billing identity captured at a plan activation."""
+    return (
+        {key: original[key] for key in ("currency", "market_area") if key in original}
+        if original
+        else None
+    )
+
+
+def _validate_meter_bindings(bindings, body, frames):
+    """Require the submitted roles and channels to match the requested Energy configuration."""
+    terms = {energy_term["entity_id"]: energy_term["sign"] for energy_term in bindings["terms"]}
+    for kind, sign in (("imports", 1), ("exports", -1)):
+        ids = body[kind]
+        if (
+            not isinstance(ids, list)
+            or len(ids) != len(set(ids))
+            or any(terms.get(device_id) != sign for device_id in ids)
+            or (kind in bindings and set(ids) != set(bindings[kind]))
+        ):
+            raise ValueError("Grid settlement meters do not match Energy configuration")
+    if not body["imports"]:
+        raise ValueError("Grid import measurement is required")
+    allowed = (
+        set(terms)
+        | {solar_flow["entity_id"] for solar_flow in bindings["solar"]}
+        | {battery["energy_entity"] for battery in bindings["batteries"]}
+    )
+    batteries = {battery["device_id"] for battery in bindings["batteries"]}
+    for frame in frames:
+        if (
+            set(frame.channels) != allowed
+            or set(frame.meter_start) - allowed
+            or not set(frame.battery_start) <= batteries
+            or not set(frame.battery_end) <= batteries
+        ):
+            raise ValueError("Settlement channels do not match requested Energy bindings")
 
 
 def capture_start(instant):
@@ -138,6 +181,25 @@ class SavingsRuntime:
         """Request at most one day after first publication. Wait for completed Recorder statistics."""
         if settings is None or solar is None or demand is None:
             return None
+        window = self._capture_window(now, location)
+        if window is None:
+            return None
+        start, end = window
+        bindings = {
+            "terms": [asdict(energy_term) for energy_term in demand.terms],
+            "solar": [asdict(source) for source in solar.sources],
+            "batteries": [asdict(battery) for battery in settings.batteries],
+        }
+        bindings, market_identity = self._capture_context(start, bindings)
+        end = self._capture_end(start, end, bindings, market_identity)
+        request = {"start": start.isoformat(), "end": end.isoformat(), "bindings": bindings}
+        if market_identity:
+            request["market_identity"] = market_identity
+        request["version"] = version(request)
+        return request
+
+    def _capture_window(self, now, location):
+        """Choose the next forward window, or a recoverable gap after catching up."""
         first = self.store.first_activation()
         if first is None:
             return None
@@ -149,15 +211,11 @@ class SavingsRuntime:
             start + SETTLEMENT_INTERVAL * MAX_BATCH_INTERVALS,
         )
         if start >= end:
-            recovery = self._missing_capture(now, location)
-            if recovery is None:
-                return None
-            start, end = recovery
-        bindings = {
-            "terms": [asdict(energy_term) for energy_term in demand.terms],
-            "solar": [asdict(source) for source in solar.sources],
-            "batteries": [asdict(battery) for battery in settings.batteries],
-        }
+            return self._missing_capture(now, location)
+        return start, end
+
+    def _capture_context(self, start, bindings):
+        """Borrow the exact historical bindings and market from one cached plan context."""
         plan_id = self.store.context_plan(start)
         market_identity = None
         if plan_id:
@@ -165,13 +223,13 @@ class SavingsRuntime:
             if cached_plan != plan_id:
                 original = self.plans.get_context(plan_id)
                 historical_bindings = original.get("comparison_bindings") if original else None
-                market_identity = (
-                    {key: original[key] for key in ("currency", "market_area") if key in original}
-                    if original
-                    else None
-                )
+                market_identity = _market_identity(original)
                 self._request_bindings = plan_id, historical_bindings, market_identity
             bindings = historical_bindings or bindings
+        return bindings, market_identity
+
+    def _capture_end(self, start, end, bindings, market_identity):
+        """Cut off a request before any change of physical bindings or billing market."""
         changed = self.store.next_configuration(start, end, bindings)
         if changed:
             end = datetime.fromisoformat(changed)
@@ -181,19 +239,11 @@ class SavingsRuntime:
             if boundary <= start or not activation["plan_id"]:
                 continue
             original = self.plans.get_context(activation["plan_id"])
-            identity = (
-                {key: original[key] for key in ("currency", "market_area") if key in original}
-                if original
-                else None
-            )
+            identity = _market_identity(original)
             if identity != market_identity:
                 end = boundary
                 break
-        request = {"start": start.isoformat(), "end": end.isoformat(), "bindings": bindings}
-        if market_identity:
-            request["market_identity"] = market_identity
-        request["version"] = version(request)
-        return request
+        return end
 
     def _missing_capture(self, now, location):
         """Rotate bounded recovery reads after acknowledged attempts, including empty replies.
@@ -314,35 +364,7 @@ class SavingsRuntime:
         advance. The caller serializes ingestion with other settlement mutations.
         """
         frames, start, scanned = _settlement_frames(pending, body, now)
-        terms = {
-            energy_term["entity_id"]: energy_term["sign"]
-            for energy_term in pending["bindings"]["terms"]
-        }
-        for kind, sign in (("imports", 1), ("exports", -1)):
-            ids = body[kind]
-            if (
-                not isinstance(ids, list)
-                or len(ids) != len(set(ids))
-                or any(terms.get(device_id) != sign for device_id in ids)
-                or (kind in pending["bindings"] and set(ids) != set(pending["bindings"][kind]))
-            ):
-                raise ValueError("Grid settlement meters do not match Energy configuration")
-        if not body["imports"]:
-            raise ValueError("Grid import measurement is required")
-        allowed = (
-            set(terms)
-            | {solar_flow["entity_id"] for solar_flow in pending["bindings"]["solar"]}
-            | {battery["energy_entity"] for battery in pending["bindings"]["batteries"]}
-        )
-        batteries = {battery["device_id"] for battery in pending["bindings"]["batteries"]}
-        for frame in frames:
-            if (
-                set(frame.channels) != allowed
-                or set(frame.meter_start) - allowed
-                or not set(frame.battery_start) <= batteries
-                or not set(frame.battery_end) <= batteries
-            ):
-                raise ValueError("Settlement channels do not match requested Energy bindings")
+        _validate_meter_bindings(pending["bindings"], body, frames)
         context = json.loads(
             json.dumps(
                 {
