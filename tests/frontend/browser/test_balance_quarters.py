@@ -112,3 +112,39 @@ def test_partial_opening_and_dst_instants_keep_absolute_quarters(quarter_page, o
             "value": 6,
         }
     ]
+
+
+@pytest.mark.parametrize(("gap_ms", "expected"), [(1, 2 - 2 / 900000), (2, None)])
+def test_quarter_coverage_accepts_only_existing_one_millisecond_roundoff(
+    quarter_page, gap_ms, expected
+):
+    """One millisecond can be rounded across the quarter. A larger gap is unavailable."""
+    rows = [
+        {"start": 0, "end": 540000, "value": 2},
+        {"start": 540000 + gap_ms, "end": 900000, "value": 2},
+    ]
+    bar = project(quarter_page, rows)["result"][0]["intervals"][0]
+    assert bar["coveredStart"] == 0
+    assert bar["coveredEnd"] == 900000
+    assert bar["value"] == (pytest.approx(expected) if expected is not None else None)
+
+
+@pytest.mark.parametrize("right_energy", [1.8, None])
+def test_household_expectation_preserves_archived_submillisecond_edges(quarter_page, right_energy):
+    """Half a millisecond from a second step contributes its own original energy rate."""
+    result = quarter_page.evaluate(
+        """async (rightEnergy) => {
+        const {householdForecastEnergy} = await import('/balance.js');
+        const steps = [
+            {start:'2026-10-27T12:00:00.000000Z', duration_h:0.25, kwh:0.9},
+            {start:'2026-10-27T12:15:00.000000Z', duration_h:0.25, kwh:rightEnergy}
+        ];
+        return householdForecastEnergy({input_snapshot:{load_components:[{forecast_steps:steps}]}},
+            {start:'2026-10-27T12:00:00.000500Z', duration_h:0.25});
+    }""",
+        right_energy,
+    )
+    if right_energy is None:
+        assert result is None
+    else:
+        assert result == pytest.approx(0.9000005, rel=0, abs=1e-10)

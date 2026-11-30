@@ -1171,36 +1171,46 @@ def test_settlement_bridge_captures_ac_energy_without_historical_soc(monkeypatch
 
             monkeypatch.setattr(bridge_module, "statistics_during_period", statistics)
             hass.states.async_set("sensor.soc", soc, {"unit_of_measurement": "%"})
-            report = await bridge_module.SettlementBridge(hass).capture(
-                {
-                    "version": "measured-ac-without-soc",
-                    "start": start.isoformat(),
-                    "end": (start + timedelta(minutes=30)).isoformat(),
-                    "bindings": {
-                        "terms": [
-                            {"entity_id": entity, "sign": -1 if entity == "sensor.charge" else 1}
-                            for entity in entities
-                        ],
-                        "solar": [],
-                        "imports": ["sensor.import"],
-                        "exports": [],
-                        "batteries": [
-                            {
-                                "device_id": "battery",
-                                "soc_entity": "sensor.soc",
-                                "energy_entity": "sensor.discharge",
-                                "charge_energy_entity": "sensor.charge",
-                            }
-                        ],
-                    },
-                }
-            )
+            request = {
+                "version": "measured-ac-without-soc",
+                "start": start.isoformat(),
+                "end": (start + timedelta(minutes=30)).isoformat(),
+                "bindings": {
+                    "terms": [
+                        {"entity_id": entity, "sign": -1 if entity == "sensor.charge" else 1}
+                        for entity in entities
+                    ],
+                    "solar": [],
+                    "imports": ["sensor.import"],
+                    "exports": [],
+                    "batteries": [
+                        {
+                            "device_id": "battery",
+                            "soc_entity": "sensor.soc",
+                            "energy_entity": "sensor.discharge",
+                            "charge_energy_entity": "sensor.charge",
+                        }
+                    ],
+                },
+            }
+            report = await bridge_module.SettlementBridge(hass).capture(request)
             assert len(report["frames"]) == 2
             assert report["scanned_until"] == (start + timedelta(minutes=30)).isoformat()
             for row in report["frames"]:
                 assert row["battery_start"] == row["battery_end"] == {}
                 assert row["quality"] == "recorded"
                 assert row["channels"] == pytest.approx({entity: 0.30 for entity in entities})
+
+            first_only = {
+                **report,
+                "frames": report["frames"][:1],
+                "scanned_until": (start + timedelta(minutes=15)).isoformat(),
+            }
+            monkeypatch.setattr(
+                bridge_module, "MAX_SETTLEMENT_REPORT_BYTES", len(json.dumps(first_only).encode())
+            )
+            limited = await bridge_module.SettlementBridge(hass).capture(request)
+            assert limited == first_only
 
     asyncio.run(scenario())
 
@@ -1926,5 +1936,35 @@ def test_background_connection_fault_is_consumed_once_without_poisoning_recovery
             monkeypatch.setattr(coordinator.client, "request", original)
             await appliance_history.synchronize(coordinator)
             await coordinator.appliance_history_task
+
+    asyncio.run(scenario())
+
+
+def test_malformed_appliance_history_response_does_not_block_integration_unload(monkeypatch):
+    """Unload a real config entry after the optional history task receives an invalid reply."""
+    from homeassistant.config_entries import ConfigEntryState
+
+    from custom_components.open_energy_planner import appliance_history, client
+
+    async def scenario():
+        """Limit the response fault to the appliance history task."""
+        async with running_chain(fixture_devices=False) as (hass, entry, _, _):
+            coordinator = entry.runtime_data
+            if coordinator.appliance_history_task:
+                await coordinator.appliance_history_task
+            read_response = client._read_response_object
+
+            async def invalid_history_response(response, path):
+                """Reject only the same response type the normal client decoder validates."""
+                if path == "/v1/appliances":
+                    raise ValueError("Invalid app response")
+                return await read_response(response, path)
+
+            monkeypatch.setattr(client, "_read_response_object", invalid_history_response)
+            await appliance_history.synchronize(coordinator)
+            await asyncio.wait([coordinator.appliance_history_task])
+
+            assert await hass.config_entries.async_unload(entry.entry_id)
+            assert entry.state is ConfigEntryState.NOT_LOADED
 
     asyncio.run(scenario())

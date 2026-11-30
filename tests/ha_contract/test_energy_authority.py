@@ -86,6 +86,47 @@ def energy_installation():
     return metadata, settings
 
 
+@pytest.mark.parametrize("primary", ["sensor.export2", None])
+def test_ready_catalogue_preserves_primary_export_meter_order(tmp_path, primary):
+    """Reject a contradictory primary meter without replacing the usable setup snapshot."""
+
+    async def scenario():
+        """Publish and verify the same valid installation before and after a bad HA update."""
+        token = "synthetic-primary-export-only-0123456789"
+        headers = {"Authorization": "Bearer " + token}
+        metadata, settings = energy_installation()
+        setup = {
+            "installation": settings,
+            "solar": {"sources": [], "inverters": []},
+            "demand": {
+                "annual_kwh": 3500,
+                "timezone": "Europe/Amsterdam",
+                "terms": metadata["suggestions"]["terms"],
+                "exclusions": [],
+            },
+        }
+        inconsistent = deepcopy(metadata)
+        inconsistent["suggestions"]["grid_export"] = primary
+
+        async with TestClient(
+            TestServer(create_app(tmp_path, token, source="home_assistant")), headers=headers
+        ) as client:
+            response = await client.post("/v1/ha/catalogue", json=metadata)
+            assert response.status == 200, await response.text()
+            response = await client.post("/v1/setup/preview", json=setup)
+            assert response.status == 200, await response.text()
+
+            response = await client.post("/v1/ha/catalogue", json=inconsistent)
+            assert response.status == 400, await response.text()
+            response = await client.get("/v1/setup")
+            assert response.status == 200, await response.text()
+            assert (await response.json())["catalogue"]["data"] == metadata
+            response = await client.post("/v1/setup/preview", json=setup)
+            assert response.status == 200, await response.text()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize(
     "field,value",
     [
@@ -165,6 +206,37 @@ def test_ready_catalogue_cannot_omit_authoritative_fields(missing):
         HACatalogue().receive(metadata, datetime.now(UTC))
 
 
+@pytest.mark.parametrize("role", ["imports", "exports"])
+def test_catalogue_rejects_repeated_settlement_meter_without_replacing_valid_roles(tmp_path, role):
+    """Reject duplicates before they can become settlement bindings in a published plan."""
+
+    async def scenario():
+        """Publish through the authenticated catalogue endpoint and read the retained setup."""
+        token = "energy-authority-test-0123456789"
+        headers = {"Authorization": "Bearer " + token}
+        metadata, _settings = energy_installation()
+        invalid = deepcopy(metadata)
+        meters = invalid["suggestions"]["settlement"][role]
+        meters.append(meters[0])
+
+        async with TestClient(
+            TestServer(create_app(tmp_path, token, source="home_assistant"))
+        ) as client:
+            response = await client.post("/v1/ha/catalogue", json=metadata, headers=headers)
+            assert response.status == 200, await response.text()
+            response = await client.post("/v1/ha/catalogue", json=invalid, headers=headers)
+            assert response.status == 400, await response.text()
+            response = await client.get("/v1/setup", headers=headers)
+            assert response.status == 200, await response.text()
+            setup = await response.json()
+            assert (
+                setup["catalogue"]["data"]["suggestions"]["settlement"]
+                == metadata["suggestions"]["settlement"]
+            )
+
+    asyncio.run(scenario())
+
+
 def test_energy_changes_reconcile_settings_and_reject_api_overrides(tmp_path):
     """A new HA capacity/SoC archives new settings automatically. Direct edits fail and original definitions survive."""
 
@@ -220,6 +292,102 @@ def test_energy_changes_reconcile_settings_and_reject_api_overrides(tmp_path):
             assert (
                 await client.post("/v1/setup/preview", json=setup, headers=headers)
             ).status == 400
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("fault", ["identity", "disagreement", "nonhybrid"])
+def test_setup_and_edit_reject_the_same_physical_link_conflicts(tmp_path, fault):
+    """Both authenticated settings paths reject the same topology and keep the saved version."""
+
+    async def scenario():
+        """Exercise first-run preview and save, then edit against the saved photovoltaic configuration."""
+        token = "energy-authority-test-0123456789"
+        headers = {"Authorization": "Bearer " + token}
+        metadata, settings = energy_installation()
+        metadata["entities"].append({**metadata["entities"][1], "entity_id": "sensor.roof"})
+        metadata["suggestions"]["terms"].append({"entity_id": "sensor.roof", "sign": 1})
+        metadata["suggestions"].update(
+            solar=True,
+            solar_sources=["sensor.roof"],
+            solar_configurations=[
+                {
+                    "entity_id": "sensor.roof",
+                    "providers": [],
+                    "issue": "solar_configuration_not_available",
+                }
+            ],
+        )
+        solar_converter = {**settings["inverters"][0], "inverter_id": "roof-converter"}
+        definitions = {
+            "installation": {**settings, "expected_version": None},
+            "solar": {
+                "expected_version": None,
+                "sources": [
+                    {
+                        "source_id": "roof",
+                        "entity_id": "sensor.roof",
+                        "inverter_id": solar_converter["inverter_id"],
+                        "orientation": "south",
+                        "capacity_w": 2000,
+                    }
+                ],
+                "inverters": [solar_converter],
+            },
+            "demand": {
+                "expected_version": None,
+                "annual_kwh": 3500,
+                "timezone": "Europe/Amsterdam",
+                "terms": metadata["suggestions"]["terms"],
+                "exclusions": [],
+            },
+        }
+        invalid = deepcopy(definitions["installation"])
+        if fault == "identity":
+            invalid["batteries"][0]["device_id"] = "roof"
+        else:
+            invalid["batteries"][0]["inverter_id"] = solar_converter["inverter_id"]
+            invalid["inverters"] = [solar_converter.copy()]
+            if fault == "disagreement":
+                invalid["inverters"][0]["ac_limit_w"] += 100
+
+        async with TestClient(
+            TestServer(create_app(tmp_path, token, source="home_assistant"))
+        ) as client:
+            response = await client.post("/v1/ha/catalogue", json=metadata, headers=headers)
+            assert response.status == 200, await response.text()
+            proposal = {**definitions, "installation": invalid}
+            for method, endpoint in (("POST", "/v1/setup/preview"), ("PUT", "/v1/setup")):
+                response = await client.request(method, endpoint, json=proposal, headers=headers)
+                assert response.status == 400
+                assert (
+                    await response.text()
+                    == "Invalid setup: check units, ratings and shared inverter links"
+                )
+            state = await (await client.get("/v1/setup", headers=headers)).json()
+            assert all(state[name] is None for name in definitions)
+
+            saved = await client.put("/v1/setup", json=definitions, headers=headers)
+            assert saved.status == 200, await saved.text()
+            original = (await saved.json())["installation"]
+            invalid["expected_version"] = original["version"]
+            for method, endpoint, message in (
+                (
+                    "POST",
+                    "/v1/installation/preview",
+                    "Invalid installation settings or converter links",
+                ),
+                (
+                    "PUT",
+                    "/v1/installation",
+                    "Installation must match Energy sources and converter links",
+                ),
+            ):
+                response = await client.request(method, endpoint, json=invalid, headers=headers)
+                assert response.status == 400
+                assert await response.text() == message
+            state = await (await client.get("/v1/setup", headers=headers)).json()
+            assert state["installation"] == original
 
     asyncio.run(scenario())
 

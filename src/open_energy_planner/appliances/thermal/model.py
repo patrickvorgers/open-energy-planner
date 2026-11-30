@@ -71,6 +71,22 @@ class ThermalWork:
             or len(self.device_id) > MAX_THERMAL_STORE_ID_LENGTH
         ):
             raise ValueError("Invalid thermal store identity")
+        self._validate_dispatch_boundary()
+        number(self.maximum_c, *THERMAL_CONFIGURATION_BOUNDS["maximum_c"])
+        number(self.initial_c, 0, self.maximum_c)
+        number(self.minimum_c, 0, self.maximum_c)
+        number(self.terminal_c, self.minimum_c, self.maximum_c)
+        number(self.ambient_c, 0, min(THERMAL_CONFIGURATION_BOUNDS["ambient_c"][1], self.maximum_c))
+        number(self.capacity_kwh_per_c, *THERMAL_HEAT_CAPACITY_BOUNDS_KWH_PER_C)
+        number(self.loss_w_per_c, *THERMAL_CONFIGURATION_BOUNDS["loss_w_per_c"])
+        number(self.heater_w, *THERMAL_CONFIGURATION_BOUNDS["heater_w"])
+        number(self.efficiency, MIN_THERMAL_CONVERSION_EFFICIENCY, 1)
+        if self.heater_w != round(self.heater_w):
+            raise ValueError("Thermal heater ratings require whole watts")
+        self._validate_forecast_profiles()
+
+    def _validate_dispatch_boundary(self):
+        """Check chronological state and whether proven running heat can continue."""
         if not isinstance(self.ready_at, datetime) or self.ready_at.utcoffset() is None:
             raise ValueError("Thermal dispatch needs an aware timestamp")
         if self.state_at is not None and (
@@ -85,17 +101,9 @@ class ThermalWork:
             raise ValueError(
                 "Continuing heat requires a current state and immediate dispatch boundary"
             )
-        number(self.maximum_c, *THERMAL_CONFIGURATION_BOUNDS["maximum_c"])
-        number(self.initial_c, 0, self.maximum_c)
-        number(self.minimum_c, 0, self.maximum_c)
-        number(self.terminal_c, self.minimum_c, self.maximum_c)
-        number(self.ambient_c, 0, min(THERMAL_CONFIGURATION_BOUNDS["ambient_c"][1], self.maximum_c))
-        number(self.capacity_kwh_per_c, *THERMAL_HEAT_CAPACITY_BOUNDS_KWH_PER_C)
-        number(self.loss_w_per_c, *THERMAL_CONFIGURATION_BOUNDS["loss_w_per_c"])
-        number(self.heater_w, *THERMAL_CONFIGURATION_BOUNDS["heater_w"])
-        number(self.efficiency, MIN_THERMAL_CONVERSION_EFFICIENCY, 1)
-        if self.heater_w != round(self.heater_w):
-            raise ValueError("Thermal heater ratings require whole watts")
+
+    def _validate_forecast_profiles(self):
+        """Require immutable, physically bounded per-interval demand and ambient data."""
         if not isinstance(self.demand_kwh, tuple):
             raise TypeError("Thermal demand must be immutable")
         for demand in self.demand_kwh:

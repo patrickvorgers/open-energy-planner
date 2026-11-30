@@ -112,6 +112,10 @@ class DemandConfiguration:
             not isinstance(excluded_load, ExcludedLoad) for excluded_load in self.exclusions
         ):
             raise ValueError("Expected bounded separately planned loads")
+        self._validate_channel_ownership()
+
+    def _validate_channel_ownership(self):
+        """Require an incoming AC term and keep meter and device ownership disjoint."""
         if self.terms and not any(term.sign == 1 for term in self.terms):
             raise ValueError("An incoming energy channel is required")
         if not self.terms and self.exclusions:

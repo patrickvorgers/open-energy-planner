@@ -389,6 +389,111 @@ function contractFact(parent, label, value) {
 const budgetDrafts = new Map();
 let budgetReadVersion = 0, budgetConfirmationPending = false, budgetTimer = null;
 
+/** Bind the opening control to the exact reference returned by this budget read. */
+function addBudgetConfirmation(panel, budget, contractVersion, refresh) {
+    const anchor = budget.confirmation;
+    const used = field(panel, "Export before reference (kWh)", "", `Enter only export from ${when(budget.period_start)} until ${when(budget.statistics.reference_at)}. Export after this reference is already measured by Home Assistant statistics.sum.`);
+    used.type = "number"; used.min = "0"; used.step = "any";
+    used.setAttribute("form", "bonus-budget-actions");
+    const draftKey = JSON.stringify({rule_id: budget.rule_id, ...anchor});
+    used.value = budgetDrafts.get(draftKey) ?? "";
+    used.oninput = () => budgetDrafts.set(draftKey, used.value);
+    const confirm = document.createElement("button"); confirm.type = "button"; confirm.textContent = "Confirm opening volume";
+    confirm.setAttribute("form", "bonus-budget-actions");
+    confirm.onclick = async () => {
+        if (budgetConfirmationPending) return;
+        if (!used.value.trim() || !used.validity.valid) {
+            find("budget-status").textContent = "Enter a nonnegative confirmed used volume.";
+            used.focus();
+            return;
+        }
+        confirm.disabled = true;
+        budgetConfirmationPending = true;
+        ++budgetReadVersion;
+        refresh.disabled = true;
+        try {
+            await api("v1/contracts/budgets", "POST", {rule_id: budget.rule_id, used_kwh: Number(used.value), contract_version: contractVersion, ...anchor});
+            budgetDrafts.delete(draftKey);
+            panel.remove();
+            budgetConfirmationPending = false;
+            void refreshNotifications(undefined, true);
+            const followUpReadVersion = budgetReadVersion + 1;
+            if (!(await budgets()) && budgetReadVersion === followUpReadVersion) find("budget-status").textContent = `Opening volume saved. ${find("budget-status").textContent}`;
+        } catch (error) {
+            budgetConfirmationPending = false;
+            const recoveryReadVersion = budgetReadVersion + 1;
+            const reloaded = await budgets();
+            if (budgetReadVersion === recoveryReadVersion) find("budget-status").textContent = reloaded ? error.message : `${error.message}. ${find("budget-status").textContent}`;
+            confirm.disabled = false;
+        }
+    };
+    panel.append(confirm);
+}
+
+/** Render original opening evidence separately from the current budget totals. */
+function appendBudgetOpening(panel, budget) {
+    const opening = budget.opening;
+    const details = document.createElement("details"), summary = document.createElement("summary"); summary.textContent = "Opening evidence and grid export meters"; details.append(summary);
+    const openingFacts = document.createElement("dl"); openingFacts.className = "settings-summary";
+    if (opening) {
+        const origins = {home_assistant_history: "Automatically derived from Home Assistant history", manual_confirmation: "Manually confirmed", unknown: "Origin unknown"};
+        contractFact(openingFacts, "Export before reference", opening.used_kwh == null ? "Confirmation required" : `${money(opening.used_kwh)} kWh`);
+        contractFact(openingFacts, "Opening as of", when(opening.measured_at));
+        contractFact(openingFacts, "Opening origin", origins[opening.source] || origins.unknown);
+        contractFact(openingFacts, "Export since opening", `${money(budget.export_since_opening_kwh)} kWh`);
+    }
+    details.append(openingFacts);
+    if (opening) {
+        const explanation = document.createElement("p");
+        explanation.textContent = budget.statistics ? `Annual export uses Home Assistant long-term statistics.sum. The reference endpoint is ${when(budget.statistics.reference_at)}. Only export before that endpoint needs manual confirmation when the period boundary is missing. Physical meter resets do not reset statistics.sum.` : "Historical opening evidence is retained with its original calculation basis.";
+        details.append(explanation);
+        const calculation = document.createElement("p"); calculation.hidden = budget.used_kwh == null; calculation.textContent = `Total used = opening ${money(opening.used_kwh)} + measured export since opening ${money(budget.export_since_opening_kwh)} = ${money(budget.used_kwh)} kWh.`; details.append(calculation);
+        if (opening.recorded_at) { const recorded = document.createElement("p"); recorded.textContent = `Origin recorded: ${when(opening.recorded_at)}`; details.append(recorded); }
+        if (opening.history_digest) { const digest = document.createElement("p"); digest.textContent = `History digest: ${opening.history_digest}`; digest.className = "evidence-reference"; details.append(digest); }
+    }
+    if (budget.statistics) {
+        for (const series of budget.statistics.series) {
+            contractFact(openingFacts, series.statistic_id, `Reference sum: ${money(series.reference_sum)} kWh: Latest sum: ${money(series.latest_sum)} kWh`);
+        }
+        contractFact(openingFacts, "Statistics measured through", when(budget.statistics.latest_at));
+    }
+    for (const meter of budget.meters || []) {
+        const item = document.createElement("p"), before = opening?.meters?.find(value => value.entity_id === meter.entity_id);
+        item.textContent = `${meter.entity_id}: ${money(meter.meter_kwh)} kWh at ${when(meter.measured_at)}` + (before ? `: Opening meter ${money(before.meter_kwh)} kWh` : ""); details.append(item);
+    }
+    const initialization = document.createElement("details"), initializationTitle = document.createElement("summary"), initializationText = document.createElement("p");
+    initializationTitle.textContent = "How is the starting value set?";
+    initializationText.textContent = "For every export meter, the annual boundary sum is subtracted from the latest completed Home Assistant statistics sum. When the boundary is missing, enter only the total exported between the annual period start and the displayed reference endpoint. The measured sum difference after that reference is added automatically. Enter zero only if that missing period had no export. Each annual period gets its own reference.";
+    initialization.append(initializationTitle, initializationText); panel.append(initialization, details);
+}
+
+/** Render one active budget without owning its refresh lifecycle. */
+function renderBudgetPanel(budget, contractVersion, refresh) {
+    const panel = document.createElement("div"), facts = document.createElement("dl"); facts.className = "settings-summary";
+    const period = document.createElement("p"); period.className = "budget-period";
+    period.textContent = `Current annual period: ${budget.period_start ? dateLabel(budget.period_start) : "Unavailable"}`; panel.append(period);
+    const remaining = document.createElement("p"); remaining.className = "budget-remaining";
+    const amount = document.createElement("strong"), unit = document.createElement("small"); amount.textContent = money(budget.remaining_kwh); unit.textContent = " kWh remaining this annual period"; remaining.append(amount, unit); panel.append(remaining);
+    if (budget.used_kwh != null && budget.cap_kwh > 0) {
+        const meter = document.createElement("meter"); meter.min = 0; meter.max = budget.cap_kwh; meter.value = Math.min(budget.used_kwh, budget.cap_kwh); meter.setAttribute("aria-label", "Export counted towards annual cap"); panel.append(meter);
+    }
+    contractFact(facts, "Counter since", budget.period_start ? when(budget.period_start) : "Unavailable");
+    contractFact(facts, "Annual cap", `${money(budget.cap_kwh)} kWh`);
+    contractFact(facts, "Used export", budget.used_kwh == null ? "Unavailable" : `${money(budget.used_kwh)} kWh`);
+    contractFact(facts, "Measured through", budget.measured_at ? when(budget.measured_at) : "Unavailable");
+    panel.append(facts);
+    appendBudgetOpening(panel, budget);
+    if (budget.issue) {
+        const issue = document.createElement("p"); issue.setAttribute("role", "status");
+        const guidance = budget.confirmation ? "Enter the export before the validated reference below. Export after that reference is already measured." : "Opening confirmation needs a validated history reference first. Check the selected grid export meters and Home Assistant statistics for missing hours or corrected readings. Other contract settings remain editable. Refresh reads the latest result and does not repair statistics.";
+        issue.textContent = `Budget unavailable: ${optionLabel(budget.issue)}. ${guidance}`; panel.append(issue);
+        if (budget.confirmation) {
+            addBudgetConfirmation(panel, budget, contractVersion, refresh);
+        }
+    }
+    return panel;
+}
+
 /** Follow pending saved-rule history, preserving drafts and reporting read success for confirmation recovery. */
 async function budgets(refreshed = false) {
     clearTimeout(budgetTimer);
@@ -408,98 +513,7 @@ async function budgets(refreshed = false) {
             const inactive = document.createElement("p"); inactive.className = "settings-tag"; inactive.textContent = "Inactive"; find("bonus-budgets").append(inactive);
         }
         for (const budget of active) {
-            const panel = document.createElement("div"), facts = document.createElement("dl"); facts.className = "settings-summary";
-            const period = document.createElement("p"); period.className = "budget-period";
-            period.textContent = `Current annual period: ${budget.period_start ? dateLabel(budget.period_start) : "Unavailable"}`; panel.append(period);
-            const remaining = document.createElement("p"); remaining.className = "budget-remaining";
-            const amount = document.createElement("strong"), unit = document.createElement("small"); amount.textContent = money(budget.remaining_kwh); unit.textContent = " kWh remaining this annual period"; remaining.append(amount, unit); panel.append(remaining);
-            if (budget.used_kwh != null && budget.cap_kwh > 0) {
-                const meter = document.createElement("meter"); meter.min = 0; meter.max = budget.cap_kwh; meter.value = Math.min(budget.used_kwh, budget.cap_kwh); meter.setAttribute("aria-label", "Export counted towards annual cap"); panel.append(meter);
-            }
-            contractFact(facts, "Counter since", budget.period_start ? when(budget.period_start) : "Unavailable");
-            contractFact(facts, "Annual cap", `${money(budget.cap_kwh)} kWh`);
-            const opening = budget.opening;
-
-            contractFact(facts, "Used export", budget.used_kwh == null ? "Unavailable" : `${money(budget.used_kwh)} kWh`);
-            contractFact(facts, "Measured through", budget.measured_at ? when(budget.measured_at) : "Unavailable");
-            panel.append(facts);
-            const details = document.createElement("details"), summary = document.createElement("summary"); summary.textContent = "Opening evidence and grid export meters"; details.append(summary);
-            const openingFacts = document.createElement("dl"); openingFacts.className = "settings-summary";
-            if (opening) {
-                const origins = {home_assistant_history: "Automatically derived from Home Assistant history", manual_confirmation: "Manually confirmed", unknown: "Origin unknown"};
-                contractFact(openingFacts, "Export before reference", opening.used_kwh == null ? "Confirmation required" : `${money(opening.used_kwh)} kWh`);
-                contractFact(openingFacts, "Opening as of", when(opening.measured_at));
-                contractFact(openingFacts, "Opening origin", origins[opening.source] || origins.unknown);
-                contractFact(openingFacts, "Export since opening", `${money(budget.export_since_opening_kwh)} kWh`);
-            }
-            details.append(openingFacts);
-            if (opening) {
-                const explanation = document.createElement("p");
-                explanation.textContent = budget.statistics ? `Annual export uses Home Assistant long-term statistics.sum. The reference endpoint is ${when(budget.statistics.reference_at)}. Only export before that endpoint needs manual confirmation when the period boundary is missing. Physical meter resets do not reset statistics.sum.` : "Historical opening evidence is retained with its original calculation basis.";
-                details.append(explanation);
-                const calculation = document.createElement("p"); calculation.hidden = budget.used_kwh == null; calculation.textContent = `Total used = opening ${money(opening.used_kwh)} + measured export since opening ${money(budget.export_since_opening_kwh)} = ${money(budget.used_kwh)} kWh.`; details.append(calculation);
-                if (opening.recorded_at) { const recorded = document.createElement("p"); recorded.textContent = `Origin recorded: ${when(opening.recorded_at)}`; details.append(recorded); }
-                if (opening.history_digest) { const digest = document.createElement("p"); digest.textContent = `History digest: ${opening.history_digest}`; digest.className = "evidence-reference"; details.append(digest); }
-            }
-            if (budget.statistics) {
-                for (const series of budget.statistics.series) {
-                    contractFact(openingFacts, series.statistic_id, `Reference sum: ${money(series.reference_sum)} kWh: Latest sum: ${money(series.latest_sum)} kWh`);
-                }
-                contractFact(openingFacts, "Statistics measured through", when(budget.statistics.latest_at));
-            }
-            for (const meter of budget.meters || []) {
-                const item = document.createElement("p"), before = opening?.meters?.find(value => value.entity_id === meter.entity_id);
-                item.textContent = `${meter.entity_id}: ${money(meter.meter_kwh)} kWh at ${when(meter.measured_at)}` + (before ? `: Opening meter ${money(before.meter_kwh)} kWh` : ""); details.append(item);
-            }
-            const initialization = document.createElement("details"), initializationTitle = document.createElement("summary"), initializationText = document.createElement("p");
-            initializationTitle.textContent = "How is the starting value set?";
-            initializationText.textContent = "For every export meter, the annual boundary sum is subtracted from the latest completed Home Assistant statistics sum. When the boundary is missing, enter only the total exported between the annual period start and the displayed reference endpoint. The measured sum difference after that reference is added automatically. Enter zero only if that missing period had no export. Each annual period gets its own reference.";
-            initialization.append(initializationTitle, initializationText); panel.append(initialization, details);
-            if (budget.issue) {
-                const issue = document.createElement("p"); issue.setAttribute("role", "status");
-                const guidance = budget.confirmation ? "Enter the export before the validated reference below. Export after that reference is already measured." : "Opening confirmation needs a validated history reference first. Check the selected grid export meters and Home Assistant statistics for missing hours or corrected readings. Other contract settings remain editable. Refresh reads the latest result and does not repair statistics.";
-                issue.textContent = `Budget unavailable: ${optionLabel(budget.issue)}. ${guidance}`; panel.append(issue);
-                if (budget.confirmation) {
-                    const anchor = budget.confirmation;
-                    const used = field(panel, "Export before reference (kWh)", "", `Enter only export from ${when(budget.period_start)} until ${when(budget.statistics.reference_at)}. Export after this reference is already measured by Home Assistant statistics.sum.`);
-                    used.type = "number"; used.min = "0"; used.step = "any";
-                    used.setAttribute("form", "bonus-budget-actions");
-                    const draftKey = JSON.stringify({rule_id: budget.rule_id, ...anchor});
-                    used.value = budgetDrafts.get(draftKey) ?? "";
-                    used.oninput = () => budgetDrafts.set(draftKey, used.value);
-                    const confirm = document.createElement("button"); confirm.type = "button"; confirm.textContent = "Confirm opening volume";
-                    confirm.setAttribute("form", "bonus-budget-actions");
-                    confirm.onclick = async () => {
-                        if (budgetConfirmationPending) return;
-                        if (!used.value.trim() || !used.validity.valid) {
-                            find("budget-status").textContent = "Enter a nonnegative confirmed used volume.";
-                            used.focus();
-                            return;
-                        }
-                        confirm.disabled = true;
-                        budgetConfirmationPending = true;
-                        ++budgetReadVersion;
-                        refresh.disabled = true;
-                        try {
-                            await api("v1/contracts/budgets", "POST", {rule_id: budget.rule_id, used_kwh: Number(used.value), contract_version: result.contract_version, ...anchor});
-                            budgetDrafts.delete(draftKey);
-                            panel.remove();
-                            budgetConfirmationPending = false;
-                            void refreshNotifications(undefined, true);
-                            const followUpReadVersion = budgetReadVersion + 1;
-                            if (!(await budgets()) && budgetReadVersion === followUpReadVersion) find("budget-status").textContent = `Opening volume saved. ${find("budget-status").textContent}`;
-                        } catch (error) {
-                            budgetConfirmationPending = false;
-                            const recoveryReadVersion = budgetReadVersion + 1;
-                            const reloaded = await budgets();
-                            if (budgetReadVersion === recoveryReadVersion) find("budget-status").textContent = reloaded ? error.message : `${error.message}. ${find("budget-status").textContent}`;
-                            confirm.disabled = false;
-                        }
-                    };
-                    panel.append(confirm);
-                }
-            }
-            find("bonus-budgets").append(panel);
+            find("bonus-budgets").append(renderBudgetPanel(budget, result.contract_version, refresh));
         }
         if (result.history_pending) {
             find("budget-status").textContent = "Reading Home Assistant history for the saved bonus. The budget updates automatically when it arrives.";

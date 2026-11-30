@@ -67,22 +67,10 @@ def uncontrolled_snapshot(snapshot):
     if not problem.ev_work or not snapshot.ev_power_bounds:
         return None
     bounds = dict(snapshot.ev_power_bounds)
-    chargers = [
-        component for component in snapshot.load_components if component.entity_id in bounds
-    ]
-    if (
-        len(chargers) != len(bounds)
-        or {component.entity_id for component in chargers} != bounds.keys()
-    ):
+    evidence = _uncontrolled_charging(snapshot.load_components, bounds, problem.intervals)
+    if evidence is None:
         return None
-    windows = tuple(
-        (interval.start, interval.start + timedelta(hours=interval.duration_h))
-        for interval in problem.intervals
-    )
-    try:
-        expected, retained = _charging_series(chargers, bounds, problem.intervals, windows)
-    except ValueError:
-        return None
+    expected, retained = evidence
     fallback_problem = _uncontrolled_problem(problem, expected, retained, bounds)
     if fallback_problem is None:
         return None
@@ -97,3 +85,21 @@ def uncontrolled_snapshot(snapshot):
             for component in snapshot.load_components
         ),
     )
+
+
+def _uncontrolled_charging(components, bounds, intervals):
+    """Require one complete, bounded original and retained series for every charger."""
+    chargers = [component for component in components if component.entity_id in bounds]
+    if (
+        len(chargers) != len(bounds)
+        or {component.entity_id for component in chargers} != bounds.keys()
+    ):
+        return None
+    windows = tuple(
+        (interval.start, interval.start + timedelta(hours=interval.duration_h))
+        for interval in intervals
+    )
+    try:
+        return _charging_series(chargers, bounds, intervals, windows)
+    except ValueError:
+        return None
