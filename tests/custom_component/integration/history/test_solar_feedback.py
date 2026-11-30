@@ -26,6 +26,101 @@ async def record_feedback(hass, entity, at, state, sample):
     return observed
 
 
+def test_recorder_capture_advances_only_its_authenticated_feedback_receipt():
+    """Place real Recorder transitions on the current app cursor and read its persisted receipt."""
+    from contextlib import closing
+    from dataclasses import replace
+    from datetime import datetime
+
+    from aiohttp import ClientSession
+
+    from custom_components.open_energy_planner.solar_feedback import capture
+    from open_energy_planner.solar.curtailment import load_feedback
+    from open_energy_planner.solar.wire import configuration_document
+    from open_energy_planner.storage.adapters.documents import SqlDocuments
+    from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
+    from tests.app.solar.support import plant
+    from tests.custom_component.support.chain import TOKEN
+    from tests.ha_contract.support.metadata import setup_metadata
+
+    async def scenario():
+        async with (
+            running_chain(live=True, recorder=True) as (hass, _entry, url, root),
+            ClientSession(headers={"Authorization": "Bearer " + TOKEN}) as session,
+        ):
+            entity = "binary_sensor.synthetic_receipt"
+            definition = plant()
+            definition = replace(
+                definition,
+                sources=(replace(definition.sources[0], curtailment_entity_id=entity),),
+            )
+            body = configuration_document(definition)
+            body.pop("version")
+            meter = definition.sources[0].entity_id
+            metadata = setup_metadata()
+            metadata["entities"].append(
+                {
+                    "entity_id": meter,
+                    "name": "Synthetic PV",
+                    "device_id": "synthetic-pv",
+                    "unit": "kWh",
+                    "device_class": "energy",
+                    "state_class": "total_increasing",
+                }
+            )
+            metadata["suggestions"].update(
+                solar=True,
+                solar_sources=[meter],
+                terms=[{"entity_id": "sensor.import", "sign": 1}, {"entity_id": meter, "sign": 1}],
+                solar_configurations=[
+                    {
+                        "entity_id": meter,
+                        "providers": [],
+                        "issue": "solar_configuration_not_available",
+                    }
+                ],
+            )
+            async with session.post(url + "/v1/ha/catalogue", json=metadata) as reply:
+                assert reply.status == 200, await reply.text()
+            async with session.put(url + "/v1/solar", json=body) as reply:
+                assert reply.status == 200, await reply.text()
+                request = (await reply.json())["feedback_requests"][0]
+
+            start = datetime.fromisoformat(request["start"])
+            known = start + timedelta(minutes=30)
+            conflict = start + timedelta(hours=1)
+            stable = start + timedelta(hours=2)
+            await record_feedback(hass, entity, known, "on", 0)
+            await record_feedback(hass, entity, conflict, "off", 1)
+            await record_feedback(hass, entity, conflict, "on", 2)
+            await record_feedback(hass, entity, stable, "off", 3)
+            report = await capture(hass, request)
+            expected = ((start, None), (known, True), (conflict, None), (stable, False))
+            assert report["feedback"]["readings"] == [
+                [instant.isoformat(), value] for instant, value in expected
+            ]
+            async with session.post(url + "/v1/solar/feedback", json=report) as reply:
+                assert reply.status == 200, await reply.text()
+                accepted = await reply.json()
+            assert accepted["feedback_requests"][0]["start"] == report["feedback"]["checked_until"]
+
+            def persisted_feedback():
+                """Read the actual app receipt without using the adapter response as storage."""
+                with closing(SqlPlanRepository(root / "app")) as repository:
+                    documents = SqlDocuments(repository.engine, "solar")
+                    return load_feedback(documents, entity, dt_util.utcnow())
+
+            stored = await hass.async_add_executor_job(persisted_feedback)
+            assert stored.entity_id == entity
+            assert stored.checked_until == datetime.fromisoformat(
+                report["feedback"]["checked_until"]
+            )
+            assert stored.observations == expected
+            assert not stored.unrestricted(conflict, stable)
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize(
     "mode", ["complete", "purged", "continuous", "purged_empty", "first_valid"]
 )

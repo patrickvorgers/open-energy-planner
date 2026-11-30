@@ -102,16 +102,8 @@ def recorder_observations(hass, start, end, entity):
     return states, covered
 
 
-async def capture(hass, request, *, pending_reads=None):
-    """Read one indexed sensor history increment, preserving actual observation timestamps."""
-    start, end = (datetime.fromisoformat(request[key]) for key in ("start", "end"))
-    entity = request["entity_id"]
-    if (
-        not entity.startswith(("binary_sensor.", "sensor."))
-        or not 0 < (end - start).total_seconds() <= MAX_FEEDBACK_RANGE_DAYS * 24 * 3600
-    ):
-        raise ValueError("Invalid curtailment feedback request")
-
+async def _read_recorder_feedback(hass, start, end, entity, pending_reads):
+    """Own the native read until completion, even when the caller's deadline expires."""
     pending_reads = pending_reads if pending_reads is not None else {}
     if entity in pending_reads and not pending_reads[entity].done():
         raise RuntimeError("Solar feedback Recorder read is still running")
@@ -139,11 +131,11 @@ async def capture(hass, request, *, pending_reads=None):
         )
         pending_reads[entity] = query
         query.add_done_callback(completed)
-        states, covered = await asyncio.shield(query)
-    observations = list(states.get(entity, ()))
-    current = hass.states.get(entity)
-    if current is not None:
-        observations.append(current)
+        return await asyncio.shield(query)
+
+
+def _normalize_readings(observations, start, end, covered):
+    """Preserve unknown coverage and resume at the first observation outside the page."""
     readings = {}
     for state in observations:
         at = state.last_updated
@@ -158,6 +150,25 @@ async def capture(hass, request, *, pending_reads=None):
     if len(ordered) > MAX_FEEDBACK_READINGS:
         end = ordered[MAX_FEEDBACK_READINGS][0]
         ordered = ordered[:MAX_FEEDBACK_READINGS]
+    return ordered, end
+
+
+async def capture(hass, request, *, pending_reads=None):
+    """Read one indexed sensor history increment, preserving actual observation timestamps."""
+    start, end = (datetime.fromisoformat(request[key]) for key in ("start", "end"))
+    entity = request["entity_id"]
+    if (
+        not entity.startswith(("binary_sensor.", "sensor."))
+        or not 0 < (end - start).total_seconds() <= MAX_FEEDBACK_RANGE_DAYS * 24 * 3600
+    ):
+        raise ValueError("Invalid curtailment feedback request")
+
+    states, covered = await _read_recorder_feedback(hass, start, end, entity, pending_reads)
+    observations = list(states.get(entity, ()))
+    current = hass.states.get(entity)
+    if current is not None:
+        observations.append(current)
+    ordered, end = _normalize_readings(observations, start, end, covered)
     return {
         "configuration_version": request["configuration_version"],
         "start": request["start"],
