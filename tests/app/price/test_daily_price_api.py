@@ -13,6 +13,10 @@ from aiohttp.test_utils import TestClient, TestServer
 from sqlalchemy import select
 
 from open_energy_planner.app import create_app
+from open_energy_planner.contracts.planning_basis import ContractBasisSource
+from open_energy_planner.contracts.wire import parse_contract
+from open_energy_planner.optimization.adapters.highs import HighsSolver
+from open_energy_planner.optimization.domain import Battery
 from open_energy_planner.prices.adapters.home_assistant import AutomaticPublishedPrices
 from open_energy_planner.prices.adapters.nord_pool import NordPoolPrices
 from open_energy_planner.prices.daily import DailyPrices
@@ -22,8 +26,12 @@ from open_energy_planner.prices.service import PriceService
 from open_energy_planner.prices.storage.adapters.store import PriceStore
 from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle.schema import PUBLISHED_EVENTS, PUBLISHED_PRICES
+from tests.app.contract.support.settings import settings
+from tests.app.contract.test_contract_app import CachedFuture
+from tests.app.installation.support.problems import installation_problem
 from tests.app.price.test_prices import published
 from tests.ha_contract.support.metadata import setup_metadata
+from tests.ha_contract.test_observation_inputs import configuration
 
 TOKEN = "local-daily-price-test-0123456789abcdef"
 
@@ -353,6 +361,7 @@ def test_official_delivery_day_reaches_retained_ranking_api(
             assert len(accepted.points) == hours and accepted.points[0].value == -0.05
             assert_committed_publication(service.store.documents.engine, accepted)
             assert service.store.load() == (accepted,)
+            assert_published_prices_reach_planning(service.store, accepted, now)
         assert len(days) == 1
         result = days[0]
         assert (result["day"], result["status"], result["currency"]) == (
@@ -375,6 +384,25 @@ def test_official_delivery_day_reaches_retained_ranking_api(
         ]
 
     asyncio.run(scenario())
+
+
+def assert_published_prices_reach_planning(store, accepted, now):
+    """Solve with the same durable market revision that supplies the day ranking."""
+    restored = PriceService("NL", None, None, store)
+    future = CachedFuture(now)
+    future.problem = installation_problem(future.problem.intervals, battery=Battery(1, 0.5))
+    rules = parse_contract(settings(), now - timedelta(hours=1))
+    basis = ContractBasisSource(future, lambda: restored, lambda: rules).current(
+        configuration(), now
+    )
+
+    assert [step.buy_price for step in basis.problem.intervals] == pytest.approx([0.0605, 0.0605])
+    assert {entry.source_version for entry in basis.tariff_evidence} == {accepted.version}
+    (valuation,) = basis.problem.terminal_valuations
+    assert valuation.price_basis == "post_horizon_prices"
+    assert valuation.rate > 0
+    assert {entry.source_version for entry in valuation.tariff_evidence} == {accepted.version}
+    assert len(HighsSolver().solve(basis.problem).plan.flows) == 2
 
 
 def assert_committed_publication(engine, source):
