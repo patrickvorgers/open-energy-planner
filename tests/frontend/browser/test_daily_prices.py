@@ -300,3 +300,92 @@ def test_hovering_the_peer_chart_dismisses_a_different_pinned_interval(app_page)
     expect(page.locator("#plan-chart-tooltip")).to_contain_text("Total production")
     expect(reading).to_contain_text("Total production")
     expect(reading).not_to_contain_text("Revenue")
+
+
+@pytest.mark.parametrize("app_site", ["prices_daily"], indirect=True)
+@pytest.mark.parametrize(
+    "day,count,status", [("2026-03-29", 92, "final"), ("2026-10-25", 100, "provisional")]
+)
+def test_preview_renders_dst_quarters_and_keeps_unknown_rates(app_page, day, count, status):
+    """The price view keeps the whole backend ranking and exact interval gaps on DST days."""
+    page, url = app_page
+    zone = ZoneInfo("Europe/Amsterdam")
+    start = datetime.fromisoformat(day).replace(tzinfo=zone).astimezone(UTC)
+    now = start + timedelta(hours=12)
+    end = start + timedelta(minutes=15 * count)
+    assert end.astimezone(zone).date() == date.fromisoformat(day) + timedelta(days=1)
+    page.clock.set_fixed_time(now)
+    discover(page, url, timezone="Europe/Amsterdam")
+    missing = count // 2
+    rows = []
+    for index in range(count):
+        first = start + timedelta(minutes=15 * index)
+        last = first + timedelta(minutes=15)
+        rows.append(
+            {
+                "start": first.isoformat(),
+                "end": last.isoformat(),
+                "price_kind": "published" if status == "final" or index < missing else "forecast",
+                "market_price": 0.1 if index != missing else None,
+                "buy_price": 0.25 if index != missing else None,
+                "sell_price": 0.05,
+                "total_export_price": None,
+                "bonus_issue": "fixture_missing_basis",
+            }
+        )
+    chosen = {"cheapest": rows[6:18], "most_expensive": rows[-12:]}
+    selection = {
+        "day": day,
+        "status": status,
+        "currency": "EUR",
+        "quarters": rows,
+        **{kind: [row["start"] for row in quarters] for kind, quarters in chosen.items()},
+    }
+    page.route(
+        "**/v1/plans?*", lambda route: route.fulfill(json={"plans": [], "next_before": None})
+    )
+    page.route(
+        "**/v1/prices/inputs",
+        lambda route: route.fulfill(
+            json={
+                "as_of": now.isoformat(),
+                "currency": "EUR",
+                "has_bonus": True,
+                "intervals": rows,
+            }
+        ),
+    )
+    page.route("**/v1/prices/daily?*", lambda route: route.fulfill(json={"days": [selection]}))
+    page.goto(url + "/overview")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    expect(page.locator("#current-price-status")).to_contain_text("Missing values remain gaps")
+    expected_state = (
+        "Final selections are retained"
+        if status == "final"
+        else "Provisional selections can change"
+    )
+    expect(page.locator("#price-daily-status")).to_contain_text(expected_state)
+    canvas = page.locator("#price-chart")
+    marks = canvas.evaluate("canvas => Chart.getChart(canvas).dailyPriceQuarters")
+    expected = [
+        {
+            "start": datetime.fromisoformat(row["start"]).timestamp() * 1000,
+            "end": datetime.fromisoformat(row["end"]).timestamp() * 1000,
+            "extreme": kind,
+            "status": status,
+        }
+        for kind, quarters in chosen.items()
+        for row in quarters
+    ]
+    assert marks == expected
+    data = canvas.evaluate(
+        "canvas => Chart.getChart(canvas).data.datasets.map(series => series.data)"
+    )
+    assert [len(series) for series in data] == [count * 2] * 4
+    assert [point["y"] for point in data[0][missing * 2 : missing * 2 + 2]] == [None, None]
+    assert [point["y"] for point in data[1][missing * 2 : missing * 2 + 2]] == [None, None]
+    assert all(point["y"] is None for point in data[3])
+    assert data[0][-1]["priceKind"] == ("published" if status == "final" else "forecast")
+    page.get_by_role("button", name="Next 6 hours", exact=True).click()
+    assert canvas.evaluate("canvas => Chart.getChart(canvas).dailyPriceQuarters") == expected
