@@ -32,6 +32,32 @@ MAX_DEVICE_POWER_W = 10000000.0
 MAX_EXPORT_BONUSES = 8
 
 
+def _is_sensor_entity(entity):
+    """Recognize the exact sensor ID form used for explicit measurement bindings."""
+    return isinstance(entity, str) and re.fullmatch(r"sensor\.[a-z0-9_]+", entity) is not None
+
+
+def _omit_default_battery_settings(battery):
+    """Keep the persisted shape and identity of settings predating optional capabilities."""
+    for field in ("energy_entity", "charge_energy_entity"):
+        if battery[field] is None:
+            battery.pop(field)
+    for field in ("can_follow_grid", "recover_reserve"):
+        if not battery[field]:
+            battery.pop(field)
+    if (
+        not battery["calibration_enabled"]
+        and battery["calibration_interval_days"] == DEFAULT_CALIBRATION_INTERVAL_DAYS
+        and battery["calibration_hold_hours"] == DEFAULT_CALIBRATION_HOLD_HOURS
+    ):
+        for field in (
+            "calibration_enabled",
+            "calibration_interval_days",
+            "calibration_hold_hours",
+        ):
+            battery.pop(field)
+
+
 @dataclass(frozen=True)
 class InstalledBattery:
     """Define terminal ratings, sensors and converter connection for one battery.
@@ -78,10 +104,7 @@ class InstalledBattery:
     def _validate_measurement_bindings(self):
         """Require distinct Energy meter roles and actual sensor bindings."""
         for energy_entity in (self.energy_entity, self.charge_energy_entity):
-            if energy_entity is not None and (
-                not isinstance(energy_entity, str)
-                or not re.fullmatch(r"sensor\.[a-z0-9_]+", energy_entity)
-            ):
+            if energy_entity is not None and not _is_sensor_entity(energy_entity):
                 raise ValueError("Battery Energy association requires a sensor")
         if (
             self.charge_energy_entity is not None
@@ -89,7 +112,7 @@ class InstalledBattery:
         ):
             raise ValueError("Battery charge and discharge meters must differ")
         for entity in (self.soc_entity, self.power_entity):
-            if not isinstance(entity, str) or not re.fullmatch(r"sensor\.[a-z0-9_]+", entity):
+            if not _is_sensor_entity(entity):
                 raise ValueError("Battery measurements require sensors")
 
     def _normalize_ratings(self):
@@ -166,14 +189,18 @@ class Installation:
             raise TypeError("Grid inversion must be boolean")
         if not isinstance(self.inverters, tuple) or not isinstance(self.batteries, tuple):
             raise TypeError("Installation collections must be immutable")
-        ids = {inverter_item.inverter_id: inverter_item for inverter_item in self.inverters}
-        if len(ids) != len(self.inverters) or len(
+        inverter_ids = {inverter.inverter_id for inverter in self.inverters}
+        if len(inverter_ids) != len(self.inverters) or len(
             {battery_item.device_id for battery_item in self.batteries}
         ) != len(self.batteries):
             raise ValueError("Duplicate installation identity")
+        self._validate_measurement_roles(inverter_ids)
+
+    def _validate_measurement_roles(self, inverter_ids):
+        """Join grid and battery measurements after the topology identities are known."""
         entities = self._grid_measurement_entities()
         for battery in self.batteries:
-            if battery.inverter_id not in ids:
+            if battery.inverter_id not in inverter_ids:
                 raise ValueError("Battery inverter reference missing")
             entities.extend((battery.soc_entity, battery.power_entity))
         if len(set(entities)) != len(entities):
@@ -183,14 +210,10 @@ class Installation:
         """Validate the remaining grid bindings and return the distinct roles to compare."""
         if not isinstance(self.additional_grid_power_entities, tuple):
             raise TypeError("Invalid additional grid power sensors")
-        if any(
-            not isinstance(entity, str) or not re.fullmatch(r"sensor\.[a-z0-9_]+", entity)
-            for entity in self.additional_grid_power_entities
-        ):
+        if not all(map(_is_sensor_entity, self.additional_grid_power_entities)):
             raise ValueError("Grid measurements require sensors")
-        if not isinstance(self.additional_grid_export_entities, tuple) or any(
-            not isinstance(entity, str) or not re.fullmatch(r"sensor\.[a-z0-9_]+", entity)
-            for entity in self.additional_grid_export_entities
+        if not isinstance(self.additional_grid_export_entities, tuple) or not all(
+            map(_is_sensor_entity, self.additional_grid_export_entities)
         ):
             raise ValueError("Invalid additional grid export sensors")
         if self.additional_grid_export_entities and self.grid_export_entity is None:
@@ -201,9 +224,7 @@ class Installation:
             *self.additional_grid_export_entities,
         ]
         if self.grid_export_entity is not None:
-            if not isinstance(self.grid_export_entity, str) or not re.fullmatch(
-                r"sensor\.[a-z0-9_]+", self.grid_export_entity
-            ):
+            if not _is_sensor_entity(self.grid_export_entity):
                 raise ValueError("Grid export requires an energy sensor")
             entities.append(self.grid_export_entity)
         return entities
@@ -223,25 +244,7 @@ class Installation:
         if not data["additional_grid_power_entities"]:
             data.pop("additional_grid_power_entities")
         for battery in data["batteries"]:
-            if battery["energy_entity"] is None:
-                battery.pop("energy_entity")
-            if battery["charge_energy_entity"] is None:
-                battery.pop("charge_energy_entity")
-            if not battery["can_follow_grid"]:
-                battery.pop("can_follow_grid")
-            if not battery["recover_reserve"]:
-                battery.pop("recover_reserve")
-            if (
-                not battery["calibration_enabled"]
-                and battery["calibration_interval_days"] == DEFAULT_CALIBRATION_INTERVAL_DAYS
-                and battery["calibration_hold_hours"] == DEFAULT_CALIBRATION_HOLD_HOURS
-            ):
-                for key in (
-                    "calibration_enabled",
-                    "calibration_interval_days",
-                    "calibration_hold_hours",
-                ):
-                    battery.pop(key)
+            _omit_default_battery_settings(battery)
         return data
 
 

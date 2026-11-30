@@ -358,19 +358,22 @@ def _validate_installed_batteries(batteries, hints):
             None,
         )
         if hint is not None and "capacity_kwh" in hint:
-            for key in BATTERY_ENERGY_FIELDS:
-                if hint.get(key) is None:
-                    raise ValueError(
-                        f"Configure battery {key} in the Home Assistant Energy dashboard"
-                    )
-                if getattr(battery, key) != hint[key]:
-                    raise ValueError(
-                        "Battery meters, SoC, power and capacity are managed in the Home Assistant Energy dashboard"
-                    )
-            if battery.power_inverted:
-                raise ValueError(
-                    "Battery power direction is managed in the Home Assistant Energy dashboard"
-                )
+            _validate_energy_owned_battery(battery, hint)
+
+
+def _validate_energy_owned_battery(battery, hint):
+    """Reject absent or changed Energy-owned fields before checking power direction."""
+    for key in BATTERY_ENERGY_FIELDS:
+        if hint.get(key) is None:
+            raise ValueError(f"Configure battery {key} in the Home Assistant Energy dashboard")
+        if getattr(battery, key) != hint[key]:
+            raise ValueError(
+                "Battery meters, SoC, power and capacity are managed in the Home Assistant Energy dashboard"
+            )
+    if battery.power_inverted:
+        raise ValueError(
+            "Battery power direction is managed in the Home Assistant Energy dashboard"
+        )
 
 
 class HACatalogue:
