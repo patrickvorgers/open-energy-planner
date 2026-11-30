@@ -69,15 +69,7 @@ class BonusCompiler:
         """
         if not prices:
             return ()
-        edges, unknown_windows = set(), set()
-        for rule in contract.bonuses:
-            if rule.effective_from >= prices[-1].end:
-                continue
-            edges.add(rule.effective_from)
-            try:
-                edges.update(rule.boundaries(prices[0].start, prices[-1].end, location=location))
-            except (ValueError, TypeError, KeyError):
-                unknown_windows.add(rule.effective_from)
+        edges, unknown_windows = _preview_windows(contract.bonuses, prices, location)
         result = []
         for price in prices:
             boundaries = sorted(
@@ -87,33 +79,18 @@ class BonusCompiler:
                     *(edge for edge in edges if price.start < edge < price.end),
                 }
             )
-            for start, end in pairwise(boundaries):
-                middle = start + (end - start) / 2
-                chosen = contract.bonus_at(middle)
-                rate, issue = 0.0, None
-                if chosen:
-                    try:
-                        rate = chosen.extra_rate(price.market_price, middle, location=location)
-                    except (ValueError, TypeError, KeyError, OverflowError):
-                        rate = None
-                        issue = (
-                            "bonus_window_unavailable"
-                            if chosen.effective_from in unknown_windows
-                            else "bonus_rate_unavailable"
-                        )
-                result.append(PriceInput(replace(price, start=start, end=end), rate, issue))
+            result.extend(
+                _preview_segment(
+                    contract, replace(price, start=start, end=end), unknown_windows, location
+                )
+                for start, end in pairwise(boundaries)
+            )
         return tuple(result)
 
     def current_evidence(self, contract, now, book, configuration, report, *, identities=None):
         """Validate actual counter continuity once for planning and the read-only budget view."""
-        families = {
-            identity: versions
-            for identity, versions in self.families(contract).items()
-            if (identities is None or identity in identities)
-            and versions[0].effective_from <= now
-            and (versions[0].contract_start is None or versions[0].contract_start <= now)
-        }
-        if not families:
+        policies = tuple(_started_policies(self.families(contract), now, identities))
+        if not policies:
             return ()
         if book is None or book.recorded_at > now:
             raise ValueError("bonus_counter_baseline_required")
@@ -122,28 +99,10 @@ class BonusCompiler:
             raise ValueError("bonus_export_measurement_required")
         source_identity = export_identity(spec.entity_id for spec in specs)
         seeds = {(seed.rule_id, seed.period_start): seed for seed in book.seeds}
-        evidence = []
-        for identity, versions in families.items():
-            policy = versions[0]
-            period_start = policy.period_start(now)
-            seed = seeds.get((identity, period_start))
-            if seed is None or seed.entity_id != source_identity or seed.statistics is None:
-                raise ValueError("bonus_counter_baseline_required")
-            basis = seed.statistics
-            evidence.append(
-                BonusEvidence(
-                    identity,
-                    book.version,
-                    period_start,
-                    basis.used(now),
-                    basis.prefix_kwh or 0,
-                    sum(item.reference_sum for item in basis.series),
-                    sum(item.latest_sum for item in basis.series),
-                    basis.latest_at,
-                    seed.entity_id,
-                )
-            )
-        return tuple(evidence)
+        return tuple(
+            _project_counter_evidence(policy, now, book.version, seeds, source_identity)
+            for policy in policies
+        )
 
     def compile(self, contract, intervals, prices, now, book, configuration, report):
         """Use all-grid-export annual counters and per-segment extra rates without mutating actual state."""
@@ -176,6 +135,74 @@ class BonusCompiler:
                 )
             )
         return tuple(compiled), tuple(evidence)
+
+
+def _preview_windows(rules, prices, location):
+    """Collect segment edges and identify revisions with unavailable window evidence."""
+    start, end = prices[0].start, prices[-1].end
+    edges, unknown_windows = set(), set()
+    for rule in rules:
+        if rule.effective_from >= end:
+            continue
+        edges.add(rule.effective_from)
+        try:
+            edges.update(rule.boundaries(start, end, location=location))
+        except (ValueError, TypeError, KeyError):
+            unknown_windows.add(rule.effective_from)
+    return edges, unknown_windows
+
+
+def _preview_segment(contract, tariff, unknown_windows, location):
+    """Keep the known tariff while distinguishing an unavailable window from an invalid rate."""
+    middle = tariff.start + (tariff.end - tariff.start) / 2
+    chosen = contract.bonus_at(middle)
+    if chosen is None:
+        return PriceInput(tariff, 0.0, None)
+    try:
+        rate = chosen.extra_rate(tariff.market_price, middle, location=location)
+    except (ValueError, TypeError, KeyError, OverflowError):
+        issue = (
+            "bonus_window_unavailable"
+            if chosen.effective_from in unknown_windows
+            else "bonus_rate_unavailable"
+        )
+        return PriceInput(tariff, None, issue)
+    return PriceInput(tariff, rate, None)
+
+
+def _started_policies(families, now, identities):
+    """Yield the opening rule of each requested family that has reached both start dates."""
+    for identity, versions in families.items():
+        if identities is not None and identity not in identities:
+            continue
+        policy = versions[0]
+        if policy.effective_from > now:
+            continue
+        if policy.contract_start is not None and policy.contract_start > now:
+            continue
+        yield policy
+
+
+def _project_counter_evidence(policy, now, counter_version, seeds, source_identity):
+    """Require a confirmed statistics seed for this policy, period and meter identity."""
+    period_start = policy.period_start(now)
+    seed = seeds.get((policy.rule_id, period_start))
+    if seed is None or seed.entity_id != source_identity:
+        raise ValueError("bonus_counter_baseline_required")
+    if seed.statistics is None:
+        raise ValueError("bonus_counter_baseline_required")
+    basis = seed.statistics
+    return BonusEvidence(
+        policy.rule_id,
+        counter_version,
+        period_start,
+        basis.used(now),
+        basis.prefix_kwh or 0,
+        sum(item.reference_sum for item in basis.series),
+        sum(item.latest_sum for item in basis.series),
+        basis.latest_at,
+        seed.entity_id,
+    )
 
 
 def _prepare_bonus_family(identity, policy, intervals, segments, initial, location):
