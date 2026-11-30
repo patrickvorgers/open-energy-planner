@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from bisect import bisect_right
 from collections.abc import Iterable
 from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, timedelta
@@ -121,6 +122,20 @@ class PriceSeries:
         body.pop("received_at")
         return hashlib.sha256(json.dumps(body, default=str, sort_keys=True).encode()).hexdigest()
 
+    @cached_property
+    def _point_ends(self):
+        """Index ordered native intervals once per immutable source response."""
+        return tuple(point.end for point in self.points)
+
+    def overlapping_points(self, start, end):
+        """Yield native intervals intersecting an aware half-open delivery range."""
+        first = bisect_right(self._point_ends, start)
+        for index in range(first, len(self.points)):
+            point = self.points[index]
+            if point.start >= end:
+                break
+            yield point
+
 
 class PricesUnavailable(ValueError):
     """A bounded source/readiness failure. No replacement price is invented."""
@@ -207,11 +222,10 @@ def _composition_boundaries(sources, start, end, market_area, currency, as_of):
             raise ValueError("Price area/currency mismatch")
         if source.expires_at is not None and source.expires_at <= as_of:
             continue
-        for point in source.points:
-            if point.start < end and point.end > start:
-                left, right = max(start, point.start), min(end, point.end)
-                boundaries.update((left, right))
-                starts.setdefault(left, []).append((source_index, point, source))
+        for point in source.overlapping_points(start, end):
+            left, right = max(start, point.start), min(end, point.end)
+            boundaries.update((left, right))
+            starts.setdefault(left, []).append((source_index, point, source))
     return sorted(boundaries), starts
 
 
