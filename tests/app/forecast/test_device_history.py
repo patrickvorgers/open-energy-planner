@@ -352,7 +352,12 @@ def test_replay_retains_unloaded_weather_days_and_admits_only_current_evidence(
 ):
     """Reopening a partial weather cohort must not discard or use unseen predictions."""
     from open_energy_planner.forecast_selection import device_history
+    from open_energy_planner.storage.adapters.documents import SqlDocuments
+    from open_energy_planner.storage.series import SeriesArchive
+    from open_energy_planner.weather.provider import forecast_weather_query
+    from open_energy_planner.weather.run_cache import ForecastWeatherCache
     from tests.app.forecast.support.weather_learning import CONFIGURATION, START, history
+    from tests.app.solar.support import SITE
 
     now = START + timedelta(days=90)
     samples, observations = history(90 * 24)
@@ -367,7 +372,7 @@ def test_replay_retains_unloaded_weather_days_and_admits_only_current_evidence(
         return ForecastWeatherRun(
             initialized_at=initial,
             received_at=now,
-            location_version="a" * 64,
+            location_version=forecast_weather_query(SITE, initial)["location_version"],
             hours=tuple(
                 WeatherHour(initial + timedelta(hours=hour), 0, 0, 0, temperature, 0, now)
                 for hour in range(95)
@@ -385,16 +390,21 @@ def test_replay_retains_unloaded_weather_days_and_admits_only_current_evidence(
             documents, CONFIGURATION, samples, observations, windows, models, (), now=captured_at
         )
 
+    def frozen_cache(documents):
+        """Use the same weather and demand archives on a single SQLite engine."""
+        return ForecastWeatherCache(SeriesArchive(SqlDocuments(documents.engine, "weather")))
+
+    def query(run):
+        return forecast_weather_query(SITE, run.initialized_at)
+
     documents = make_store(tmp_path, DemandStore).documents
+    cache = frozen_cache(documents)
+    for run in (older, newer):
+        cache.write(query(run), run)
     initial = score(documents, full)
     assert {row["day"] for row in initial} == {older_day.isoformat(), newer_day.isoformat()}
     saved = documents.read(path)
     documents.engine.dispose()
-
-    reopened = make_store(tmp_path, DemandStore).documents
-    partial = replay_days(now, CONFIGURATION.timezone, (newer,))
-    assert [row["day"] for row in score(reopened, partial)] == [newer_day.isoformat()]
-    assert reopened.read(path) == saved
 
     native = device_history.daily_models
     fits = []
@@ -405,7 +415,18 @@ def test_replay_retains_unloaded_weather_days_and_admits_only_current_evidence(
         return native(documents, configuration, rows, cutoff, **kwargs)
 
     monkeypatch.setattr(device_history, "daily_models", capture_fit)
-    assert score(reopened, full) == initial
+
+    reopened = make_store(tmp_path, DemandStore).documents
+    cache = frozen_cache(reopened)
+    restored_newer = cache.read(query(newer))
+    assert restored_newer.version == newer.version
+    partial = replay_days(now, CONFIGURATION.timezone, (restored_newer,))
+    assert [row["day"] for row in score(reopened, partial)] == [newer_day.isoformat()]
+    assert reopened.read(path) == saved
+    restored_older = cache.read(query(older))
+    assert restored_older.version == older.version
+    restored_full = replay_days(now, CONFIGURATION.timezone, (restored_older, restored_newer))
+    assert score(reopened, restored_full) == initial
     assert fits == []
 
     corrected = original(29, delay=6, temperature=9)
