@@ -714,6 +714,37 @@ def _publication_snapshot(repository, number, state, client):
     return final_checks, final_comments
 
 
+def _require_fallback_publication(
+    repository,
+    number,
+    state,
+    client,
+    snapshot,
+    prior_evidence,
+    credit_evidence,
+    availability_reply,
+):
+    """Revalidate fallback evidence against the snapshot taken after saving the intent."""
+    final_checks, final_comments = snapshot
+    previous_sent, previous_command, previous_checks, paused_codex = prior_evidence
+    if credit_evidence is None and not paused_codex:
+        return
+    if credit_evidence is not None:
+        require_credit_evidence(credit_evidence, final_comments)
+        if greptile_completed_check(final_checks):
+            raise VerificationError("Greptile review publication is still possible")
+    if paused_codex:
+        require_paused_greptile_fallback(final_checks, previous_checks, availability_reply)
+        if any(
+            row["id"] > previous_command and provider_command_comment(row) for row in final_comments
+        ):
+            raise VerificationError("Another provider command makes this request ambiguous")
+    require_no_unclassified_feedback(
+        repository, number, {**state, "sent": previous_sent}, final_comments, client
+    )
+    require_clear_formal_reviews(repository, number, state["head"], state["base"], client)
+
+
 def send_command(
     repository,
     number,
@@ -733,12 +764,8 @@ def send_command(
     if provider_active(checks):
         raise VerificationError("A provider is still working on this revision")
     comments = comments_for(repository, number, client)
-    previous_sent, previous_command, previous_checks = (
-        state["sent"],
-        state["command"],
-        state["checks_after"],
-    )
     paused_codex = target == "codex" and state["phase"] in {"quota", "coderabbit"}
+    prior_evidence = state["sent"], state["command"], state["checks_after"], paused_codex
     if paused_codex and (
         greptile_fallback_target() != "codex"
         or state["greptile_used"]
@@ -781,22 +808,16 @@ def send_command(
         state["greptile_credit"] = credit_evidence
     save_state(state, subject, client)
     final_checks, final_comments = _publication_snapshot(repository, number, state, client)
-    if credit_evidence is not None:
-        require_credit_evidence(credit_evidence, final_comments)
-        if greptile_completed_check(final_checks):
-            raise VerificationError("Greptile review publication is still possible")
-    if credit_evidence is not None or paused_codex:
-        if paused_codex:
-            require_paused_greptile_fallback(final_checks, previous_checks, availability_reply)
-            if any(
-                row["id"] > previous_command and provider_command_comment(row)
-                for row in final_comments
-            ):
-                raise VerificationError("Another provider command makes this request ambiguous")
-        require_no_unclassified_feedback(
-            repository, number, {**state, "sent": previous_sent}, final_comments, client
-        )
-        require_clear_formal_reviews(repository, number, state["head"], state["base"], client)
+    _require_fallback_publication(
+        repository,
+        number,
+        state,
+        client,
+        (final_checks, final_comments),
+        prior_evidence,
+        credit_evidence,
+        availability_reply,
+    )
     if target == "kody" and kody_request_command(final_checks) != kody_command:
         raise VerificationError("Kody request evidence changed before publication")
     require_original_requester(repository, number, state, client)
