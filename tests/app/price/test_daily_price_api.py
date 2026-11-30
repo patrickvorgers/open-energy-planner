@@ -234,7 +234,9 @@ def test_daily_refresh_withdraws_forecast_that_expires_during_provider_wait(tmp_
 
 @pytest.mark.parametrize("day,hours", [(date(2026, 3, 29), 23), (date(2026, 10, 25), 25)])
 @pytest.mark.parametrize("transport", ["direct", "home_assistant"])
-def test_official_delivery_day_reaches_retained_ranking_api(tmp_path, day, hours, transport):
+def test_official_delivery_day_reaches_retained_ranking_api(
+    tmp_path, monkeypatch, day, hours, transport
+):
     """The admitted EUR delivery day keeps its DST bounds, negative rate and exact ranks on HTTP."""
 
     async def scenario():
@@ -245,6 +247,20 @@ def test_official_delivery_day_reaches_retained_ranking_api(tmp_path, day, hours
         end = datetime.combine(day + timedelta(days=1), datetime.min.time(), zone).astimezone(UTC)
         assert end - start == timedelta(hours=hours)
         now = start + timedelta(hours=2)
+
+        class DeliveryClock(datetime):
+            """Use one delivery clock across the actual worker and HA report endpoint."""
+
+            @classmethod
+            def now(cls, timezone=None):
+                """Return the fixed instant in the clock consumer’s requested timezone."""
+                return now.astimezone(timezone)
+
+        monkeypatch.setattr("open_energy_planner.app.datetime", DeliveryClock)
+        monkeypatch.setattr(
+            "open_energy_planner.home_assistant.market_prices.datetime", DeliveryClock
+        )
+        monkeypatch.setattr("open_energy_planner.app.PRICE_SCHEDULE_POLL_SECONDS", 0.01)
         hour_rows = [
             {
                 "start": (start + timedelta(hours=index)).isoformat(),
@@ -278,39 +294,24 @@ def test_official_delivery_day_reaches_retained_ranking_api(tmp_path, day, hours
         client = AsyncMock()
         client.get.side_effect = portal_day
 
+        source = AutomaticPublishedPrices("NL", NordPoolPrices(client, "NL"))
+        available = transport == "home_assistant"
+        discovery = {
+            "market_area": "NL",
+            "currency": "EUR",
+            "available": available,
+            "reason": "ready" if available else "not_loaded",
+            "responses": [],
+        }
+        source.receive(discovery, now)
+        service = None
+
         @asynccontextmanager
         async def factory(engine):
-            """Route either source into the same stored market and ranking documents."""
+            """Install an empty price service and leave delivery and ranking to the worker."""
+            nonlocal service
             documents = SqlDocuments(engine, "prices")
-            source = AutomaticPublishedPrices("NL", NordPoolPrices(client, "NL"))
-            available = transport == "home_assistant"
-            discovery = {
-                "market_area": "NL",
-                "currency": "EUR",
-                "available": available,
-                "reason": "ready" if available else "not_loaded",
-                "responses": [],
-            }
-            source.receive(discovery, now)
-            store = PriceStore(documents)
-            service = PriceService("NL", source, None, store)
-            await service.refresh(now)
-            if available:
-                requested = next(
-                    row for row in source.request(now)["days"] if row["date"] == day.isoformat()
-                )
-                source.receive(
-                    {**discovery, "responses": [{**requested, "data": {"NL": hour_rows}}]}, now
-                )
-                service.attempts.clear()
-                await service.refresh(now)
-                client.get.assert_not_awaited()
-            assert service.complete(day)
-            [accepted] = service.series
-            assert len(accepted.points) == hours and accepted.points[0].value == -0.05
-            assert_committed_publication(engine, accepted)
-            assert store.load() == (accepted,)
-            DailyPrices(documents).update(service.daily_timeline(now), "NL", timezone, now)
+            service = PriceService("NL", source, None, PriceStore(documents))
             yield service
 
         app = create_app(tmp_path, TOKEN, source="home_assistant", price_factory=factory)
@@ -320,13 +321,38 @@ def test_official_delivery_day_reaches_retained_ranking_api(tmp_path, day, hours
                 "/v1/ha/catalogue", json={**setup_metadata(), "timezone": timezone}, headers=headers
             )
             assert catalog.status == 200
-            response = await session.get(
-                "/v1/prices/daily",
-                headers=headers,
-                params={"start": start.isoformat(), "end": end.isoformat()},
-            )
-            assert response.status == 200
-            days = (await response.json())["days"]
+            async with asyncio.timeout(5):
+                if available:
+                    while not (requests := source.request(now)["days"]):
+                        await asyncio.sleep(0.01)
+                    requested = next(row for row in requests if row["date"] == day.isoformat())
+                    response = await session.post(
+                        "/v1/ha/market-prices",
+                        headers=headers,
+                        json={**discovery, "responses": [{**requested, "data": {"NL": hour_rows}}]},
+                    )
+                    assert response.status == 200
+                    assert await response.json() == {"accepted": True}
+                while True:
+                    response = await session.get(
+                        "/v1/prices/daily",
+                        headers=headers,
+                        params={"start": start.isoformat(), "end": end.isoformat()},
+                    )
+                    assert response.status == 200
+                    days = (await response.json())["days"]
+                    if days and days[0]["status"] == "final":
+                        break
+                    await asyncio.sleep(0.01)
+            if available:
+                client.get.assert_not_awaited()
+            else:
+                client.get.assert_awaited_once()
+            assert service.complete(day)
+            [accepted] = service.series
+            assert len(accepted.points) == hours and accepted.points[0].value == -0.05
+            assert_committed_publication(service.store.documents.engine, accepted)
+            assert service.store.load() == (accepted,)
         assert len(days) == 1
         result = days[0]
         assert (result["day"], result["status"], result["currency"]) == (
