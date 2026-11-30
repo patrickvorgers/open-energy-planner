@@ -1345,8 +1345,20 @@ def test_multi_device_zero_grid_modes_keep_power_enabled_but_inapplicable():
                 "sensor", DOMAIN, f"{entry.entry_id}_unit_fixed_power"
             )
             assert hass.states.get(fixed_id).state == "500"
-            coordinator.schedule.pause(now + timedelta(seconds=32))
-            coordinator.refresh(now + timedelta(seconds=32))
+            stale_at = now + timedelta(seconds=32)
+            coordinator.schedule.max_age_seconds = 32
+            coordinator.refresh(stale_at)
+            assert find(hass, "open_energy_planner_status").state == "stale"
+            assert find(hass, "grid_power_target").state == "unavailable"
+            assert hass.states.get(ids["power"]).state == "unavailable"
+            assert hass.states.get(ids["mode"]).state == "unavailable"
+
+            coordinator.refresh(coordinator.schedule.plan.valid_until)
+            assert find(hass, "open_energy_planner_status").state == "expired"
+
+            coordinator.schedule.pause(stale_at)
+            coordinator.refresh(coordinator.schedule.plan.valid_until)
+            assert find(hass, "open_energy_planner_status").state == "paused"
             assert hass.states.get(ids["power"]).state == "unavailable"
             assert hass.states.get(ids["mode"]).state == "unavailable"
             assert find(hass, "grid_control_mode").state == "unavailable"
