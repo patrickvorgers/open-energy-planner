@@ -141,6 +141,38 @@ def test_bad_document_does_not_replace_good_plan(mutation):
     assert not isinstance(failure.value, RevokedPlan)
 
 
+@pytest.mark.parametrize(
+    "target,reason",
+    [
+        (
+            {"kind": "battery", "power_w": 100, "mode": "unsupported"},
+            "Invalid battery control mode",
+        ),
+        ({"kind": "solar", "enabled": 0}, "Invalid device capability target"),
+        (
+            {"kind": "ev", "power_w": -1, "vehicle_id": None, "session_id": None},
+            "EV charging target requires bounded nonnegative watts",
+        ),
+        (
+            {"kind": "thermal", "power_w": 1.5},
+            "Thermal target requires bounded whole nonnegative watts",
+        ),
+    ],
+)
+def test_invalid_device_target_does_not_replace_the_accepted_schedule(target, reason):
+    """Check command shape and bounds before a malformed plan can replace active commands."""
+    schedule = Schedule()
+    accepted = command_plan(NOW)
+    schedule.accept(accepted, NOW)
+    proposed = command_plan(NOW + timedelta(seconds=1))
+    proposed["steps"][0]["devices"]["probe"] = target
+
+    with pytest.raises(ValueError, match=reason):
+        schedule.accept(proposed, NOW + timedelta(seconds=1))
+    assert schedule.document == accepted
+    assert schedule.project(NOW + timedelta(seconds=1)).command.devices[0].power_w == -1000
+
+
 def test_duplicate_id_is_idempotent_but_modified_id_is_rejected():
     """Replay an identical ID/document harmlessly. Reject the same ID with changed command contents."""
     schedule_item = Schedule()
