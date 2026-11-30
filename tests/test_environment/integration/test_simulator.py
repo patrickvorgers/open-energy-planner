@@ -43,6 +43,75 @@ def test_simulated_ev_rejects_nonfinite_service_values(value):
         finite_number(value)
 
 
+def test_provisioned_dishwasher_action_updates_the_live_grid_meter(tmp_path):
+    """Charge a provisioner-owned synthetic cycle to the same fixture grid meters."""
+    from script.provisioning.automations import _appliance_automations
+    from script.provisioning.device_examples import ExampleJournal, configure
+    from test_environment.oep_test_fixture.dishwasher import DATA_KEY, setup_dishwasher
+    from test_environment.oep_test_fixture.grid import prepare_grid, quarter_start
+    from test_environment.oep_test_fixture.profiles import DURATION_SECONDS
+    from tests.provisioning.unit.test_device_examples import NOW, ProductBoundary
+
+    async def scenario():
+        """Use the generated service with real Home Assistant and its synthetic energy sensors."""
+        boundary = ProductBoundary()
+        journal = ExampleJournal(tmp_path / "examples.json")
+        await configure(boundary.request, journal, NOW)
+
+        async with running_chain(live=True, recorder=True) as (hass, entry, _url, _root):
+            await setup_dishwasher(hass, entry)
+            fixture = hass.data[DATA_KEY]
+            source = fixture["ids"]["energy"]
+            assert boundary.devices[source]["shiftable"]
+            assert source in journal.state["appliances"]
+
+            owned = tuple(journal.state["appliances"])
+            rows = [
+                {
+                    "entity_id": entity + "_task",
+                    "unique_id": entity + "_task_status",
+                    "device_id": entity,
+                }
+                for entity in owned
+            ]
+            states = [
+                {"entity_id": entity + "_task", "attributes": {"source_entity": entity}}
+                for entity in owned
+            ]
+            blueprint = dict(_appliance_automations(rows, states, journal))["automation:dishwasher"]
+            action = blueprint["use_blueprint"]["input"]["start_action"][0]["action"]
+            domain, service = action.split(".")
+            assert (domain, service) == ("oep_test_fixture", "dishwasher_start")
+
+            start = quarter_start(dt_util.utcnow())
+            quarter = timedelta(minutes=15)
+            roles = {"fixture_import": "grid_import", "fixture_export": "grid_export"}
+            publish = await prepare_grid(
+                hass,
+                entry,
+                roles,
+                dict.fromkeys(roles, 1),
+                dict.fromkeys(roles, 100),
+                start,
+                lambda _at: {"fixture_import": 0, "fixture_export": 0.25},
+            )
+            assert publish(start + quarter) == {"fixture_import": 100, "fixture_export": 100.25}
+
+            await hass.services.async_call(domain, service, {}, blocking=True)
+            await hass.services.async_call(
+                domain, "dishwasher_advance", {"seconds": DURATION_SECONDS}, blocking=True
+            )
+            assert fixture["starts"] == 1
+            assert fixture["data"]["status"] == "completed"
+            assert fixture["data"]["total_kwh"] - fixture["initial_kwh"] == pytest.approx(0.83)
+            assert publish(start + 2 * quarter) == pytest.approx(
+                {"fixture_import": 100.58, "fixture_export": 100.25}
+            )
+            await hass.async_block_till_done()
+
+    asyncio.run(scenario())
+
+
 def test_seeded_lab_without_schema_marker_preserves_energy_configuration(monkeypatch):
     """An already-seeded lab preserves Energy membership and counter history while joining imported sums to the native origin."""
     from copy import deepcopy
