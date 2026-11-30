@@ -475,6 +475,45 @@ def test_interrupted_publication_rolls_back_new_weights_and_pointer(
     assert pointer(demand_store.documents) == before
 
 
+def test_component_rejects_overlapping_restored_weather_exclusions(
+    tmp_path, demand_store, configuration, fit_counts
+):
+    """An overlapping coverage report cannot be reused as a complete daily fit."""
+    samples = samples_before(NOW, hours=42 * 24)
+    temperatures = temperatures_for(samples, NOW)
+    missing = samples[48].start
+    temperatures = tuple(hour for hour in temperatures if hour.start != missing)
+    forecast = component(
+        configuration, samples, temperatures, NOW, True, documents=demand_store.documents
+    )
+
+    reopened = SqlDocuments(demand_store.documents.engine, "demand")
+    restored = component(configuration, samples, temperatures, NOW, True, documents=reopened)
+    assert restored == forecast
+    assert [learner.call_count for learner in fit_counts] == [1, 1, 1]
+
+    name = next(
+        name for name in list_documents(tmp_path, "demand") if name.startswith("active-training-")
+    )
+    document = reopened.read(name)
+    weather = document["models"]["weather"]
+    warmup, *remaining = weather["excluded_periods"]
+    start, end, reason = warmup
+    assert remaining
+    first, last = datetime.fromisoformat(start), datetime.fromisoformat(end)
+    midpoint = first + (last - first) / 2
+    same_half = [start, midpoint.isoformat(), reason]
+    weather["excluded_periods"] = [same_half, same_half, *remaining]
+    del document["checksum"]
+    document["checksum"] = digest(document)
+    reopened.write(name, document)
+
+    with pytest.raises(ValueError, match="Invalid weather model training exclusion"):
+        component(configuration, samples, temperatures, NOW, True, documents=reopened)
+    assert [learner.call_count for learner in fit_counts] == [1, 1, 1]
+    assert reopened.read(name) == document
+
+
 def test_future_active_fit_is_rejected_with_a_valid_checksum(
     tmp_path, demand_store, configuration, fit_counts
 ):
