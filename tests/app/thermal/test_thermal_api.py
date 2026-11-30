@@ -279,37 +279,7 @@ def test_shared_heat_source_keeps_one_weather_forecast_and_configured_boiler(tmp
                 {"entity_id": quatt, "weather_sensitive": True},
             ]
             assert consumers["thermal_meters"] == [attic, "sensor.boiler_energy", airco, quatt]
-            duplicate = deepcopy(body)
-            duplicate["expected_version"] = saved["configuration_version"]
-            duplicate["configuration"]["applications"][1]["area_id"] = "living"
-            async with client.post(url + "/v1/thermal/configuration", json=duplicate) as response:
-                assert response.status == 400
-                assert "only one space heating application" in (await response.text())
-            invalid_power = deepcopy(body)
-            invalid_power["expected_version"] = saved["configuration_version"]
-            invalid_power["configuration"]["applications"][0]["sources"][0]["full_load_power_w"] = (
-                1200.5
-            )
-            async with client.post(
-                url + "/v1/thermal/configuration", json=invalid_power
-            ) as response:
-                assert response.status == 400
-                assert "Heater power requires whole watts" in (await response.text())
-            invalid_binding = deepcopy(body)
-            invalid_binding["expected_version"] = saved["configuration_version"]
-            candidate = invalid_binding["configuration"]["applications"][0]
-            candidate["area_id"] = "missing-area"
-            candidate["climate_entity"] = "climate.missing"
-            for error in (
-                "Select an available Home Assistant area",
-                "Select an available Home Assistant climate entity",
-            ):
-                async with client.post(
-                    url + "/v1/thermal/configuration", json=invalid_binding
-                ) as response:
-                    assert response.status == 400
-                    assert await response.text() == error
-                candidate["area_id"] = "living"
+            await assert_invalid_room_settings(client, url, body, saved["configuration_version"])
             for target, reporting_age in ((20, timedelta(minutes=30)), (21.5, timedelta())):
                 now = datetime.now(UTC)
                 observed_at = (now - reporting_age).isoformat()
@@ -367,6 +337,35 @@ def test_shared_heat_source_keeps_one_weather_forecast_and_configured_boiler(tmp
             assert attic not in {source["entity_id"] for source in remaining["selected"]}
 
     asyncio.run(scenario())
+
+
+async def assert_invalid_room_settings(client, url, body, version):
+    """Reject duplicate areas, fractional power, and absent bindings in order."""
+    duplicate = deepcopy(body)
+    duplicate["expected_version"] = version
+    duplicate["configuration"]["applications"][1]["area_id"] = "living"
+    async with client.post(url + "/v1/thermal/configuration", json=duplicate) as response:
+        assert response.status == 400
+        assert "only one space heating application" in (await response.text())
+    invalid_power = deepcopy(body)
+    invalid_power["expected_version"] = version
+    invalid_power["configuration"]["applications"][0]["sources"][0]["full_load_power_w"] = 1200.5
+    async with client.post(url + "/v1/thermal/configuration", json=invalid_power) as response:
+        assert response.status == 400
+        assert "Heater power requires whole watts" in (await response.text())
+    invalid_binding = deepcopy(body)
+    invalid_binding["expected_version"] = version
+    candidate = invalid_binding["configuration"]["applications"][0]
+    candidate["area_id"] = "missing-area"
+    candidate["climate_entity"] = "climate.missing"
+    for error in (
+        "Select an available Home Assistant area",
+        "Select an available Home Assistant climate entity",
+    ):
+        async with client.post(url + "/v1/thermal/configuration", json=invalid_binding) as response:
+            assert response.status == 400
+            assert await response.text() == error
+        candidate["area_id"] = "living"
 
 
 def test_shared_source_attribution_uses_only_complete_agreeing_mode_reports():
