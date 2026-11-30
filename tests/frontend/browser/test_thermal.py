@@ -245,7 +245,7 @@ def test_space_heating_area_controls_source_filter_and_preserves_boiler(thermal_
 
 
 def test_shared_heat_source_shows_actual_attribution_window(thermal_page):
-    """Only a capped mode archive replaces the usual period with its retained start time."""
+    """Prefer the saved mode name and disclose the actual period of shared-source attribution."""
     page, state = thermal_page
     document = state["document"]
     meter = "sensor.boiler_energy"
@@ -260,14 +260,20 @@ def test_shared_heat_source_shows_actual_attribution_window(thermal_page):
     ]
     attribution = {"applications_kwh": {"primary": 4}, "unknown_kwh": 1}
     document["mode_attribution"] = {meter: attribution}
+    document["source_modes"] = {meter: {"application_id": "utility"}}
+    document["applications"] = [{"id": "utility", "name": "Saved utility tank"}]
     page.reload()
     page.locator("#thermal-store-select").select_option("primary")
+    expect(page.get_by_text("Saved utility tank", exact=True)).to_be_visible()
     expect(page.get_by_text("Last 30 days", exact=True)).to_be_visible()
 
+    document["applications"].clear()
     attribution["retained_from"] = "2026-11-25T08:00:00+00:00"
     page.reload()
     page.locator("#thermal-store-select").select_option("primary")
-    expect(page.get_by_text("Attribution period", exact=True)).to_be_visible()
+    source = page.locator("#thermal-summary .thermal-heat-source")
+    expect(source.get_by_text("Utility tank", exact=True)).to_be_visible()
+    expect(source.get_by_text("Attribution period", exact=True)).to_be_visible()
     expect(page.get_by_text(re.compile(r"^Since .*9:00"))).to_be_visible()
     expect(page.get_by_text("4 kWh", exact=True)).to_be_visible()
     expect(page.get_by_text("1 kWh", exact=True)).to_be_visible()

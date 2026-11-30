@@ -82,9 +82,8 @@ function sourceSelect(parent, store, key, label, help, choices) {
 /** Offer eligible catalogue entities with their device context to distinguish similar sensors. */
 function metadata(predicate) { return (current?.catalogue?.entities || []).filter(predicate).map(source => [source.entity_id, `${sourceName(source, "Sensor")}: ${source.name} (${source.entity_id})`]); }
 
-/** Show a selected store without discarding edits made to any other store. */
-function renderEditor() {
-    const profileOpen = find("thermal-demand-profile")?.open ?? false;
+/** Refresh choices without replacing a selection still present in the draft. */
+function refreshStoreSelector() {
     const selector = find("thermal-store-select"); selector.replaceChildren();
     const entries = [...draft.stores, ...(draft.applications || [])];
     for (const store of entries) {
@@ -92,6 +91,58 @@ function renderEditor() {
     }
     if (!selected()) selectedId = entries[0]?.id || null;
     selector.value = selectedId || "";
+}
+
+function isBoilerTemperatureSensor(source) {
+    const sensor = source.entity_id.startsWith("sensor.") || source.entity_id.startsWith("water_heater.");
+    return sensor && source.device_class === "temperature" && ["°C", "°F"].includes(source.unit);
+}
+
+function isBoilerPowerSensor(source) {
+    return source.entity_id.startsWith("sensor.") && source.device_class === "power" && ["W", "kW"].includes(source.unit);
+}
+
+/** Resolve the saved and draft boiler meters against current Home Assistant choices. */
+function renderBoilerSources(editor, store) {
+    const sources = node("div"); sources.className = "settings-fields"; sources.append(node("h3", "Home Assistant sources"));
+    const assignedSources = assignedEnergySources(energySources);
+    const savedMeter = current.configuration.stores.find(saved => saved.id === store.id)?.energy_entity;
+    const meter = sourceSelect(sources, store, "energy_entity", "Boiler consumption meter", "Choose its Home Assistant Energy meter. Individual history is requested automatically. Heating commands wait until the separate consumption baseline is available. Planned heating replaces that baseline.", (current.energy_consumers || []).filter(source => source.entity_id === store.energy_entity || source.entity_id === savedMeter || !assignedSources.has(source.entity_id)).map(source => [source.entity_id, source.name]));
+    meter.onchange = () => { if (meter.value === store.energy_entity) return; store.energy_entity = meter.value; store.power_entity = current.energy_consumers.find(source => source.entity_id === meter.value)?.power_entity || ""; retainInputs(renderEditor); saveState.update(); queueMicrotask(syncEditor); };
+    sourceSelect(sources, store, "temperature_entity", "Measured water temperature", "Use a temperature sensor or water heater reporting °C or °F. Home Assistant report time determines freshness.", metadata(isBoilerTemperatureSensor));
+    sourceSelect(sources, store, "power_entity", "Measured heater power", "Use the boiler's own electrical power sensor in W or kW.", metadata(isBoilerPowerSensor));
+    editor.append(sources);
+}
+
+/** Rebuild hourly inputs while restoring the previous disclosure state. */
+function renderBoilerDemandProfile(editor, store, profileOpen) {
+    const profile = node("details"); profile.id = "thermal-demand-profile"; profile.open = profileOpen; profile.append(node("summary", "Expected hot-water heat demand by hour"), node("p", "Enter expected thermal kWh drawn during each local clock hour. These declared rates are assumptions, not measured hot-water use. At least one hour must be positive before enabling planning."));
+    const hours = node("div"); hours.className = "workspace-grid";
+    store.draw_profile_kwh.forEach((energy, hour) => {
+        const label = node("label", `${String(hour).padStart(2, "0")}:00 to ${String(hour + 1).padStart(2, "0")}:00 (thermal kWh)`), input = node("input"); input.type = "number"; input.min = 0; input.max = 100; input.step = "any"; input.required = true; input.dataset.hour = String(hour); input.value = energy ?? "";
+        input.oninput = () => { store.draw_profile_kwh[hour] = input.value !== "" && input.validity.valid ? Number(input.value) : null; saveState.update(); }; label.append(input); hours.append(label);
+    });
+    profile.append(hours); editor.append(profile);
+}
+
+function renderBoilerEditor(editor, store, profileOpen) {
+    renderBoilerSources(editor, store);
+    const enabledLabel = node("label"), enabled = node("input"); enabled.type = "checkbox"; enabled.dataset.field = "enabled"; enabled.checked = store.enabled; enabled.onchange = () => { store.enabled = enabled.checked; saveState.update(); }; enabledLabel.append(enabled, node("span", "Allow heating schedules")); editor.append(enabledLabel);
+    const physics = node("div"); physics.className = "settings-fields"; physics.append(node("h3", "Boiler and limits"));
+    numberInput(physics, store, "volume_litres", "Water volume (litres)", "Declare the tank volume. The first model treats the water as one uniform temperature.", {min: 0.1});
+    numberInput(physics, store, "heater_w", "Electrical heating power (kW)", "Fixed on/off electrical power. 1 kW equals 1,000 W. This first version is for a resistive electric heater.", {min: 0.001, max: 30, scale: 1000, step: 0.001});
+    numberInput(physics, store, "minimum_c", "Minimum comfort temperature (°C)", "Your required comfort level. Unachievable comfort is reported explicitly.", {max: 120, temperature: true});
+    numberInput(physics, store, "maximum_c", "Maximum planning temperature (°C)", "Choose a bound appropriate to the boiler. Its own thermostat and physical protection remain authoritative.", {max: 120, temperature: true});
+    numberInput(physics, store, "ambient_c", "Tank surroundings temperature (°C)", "The temperature around the insulated tank. This non-freezing water model supports 0 to 60 °C, no higher than the maximum planning temperature.", {min: 0, max: 60, temperature: true});
+    numberInput(physics, store, "loss_w_per_c", "Heat-loss coefficient (W/°C)", "Declare the tank's heat loss per degree of difference from its surroundings. This is a model assumption, not a measured value.", {max: 1000});
+    editor.append(physics);
+    renderBoilerDemandProfile(editor, store, profileOpen);
+}
+
+/** Show a selected store without discarding edits made to any other store. */
+function renderEditor() {
+    const profileOpen = find("thermal-demand-profile")?.open ?? false;
+    refreshStoreSelector();
     const store = selected(), editor = find("thermal-editor"); editor.replaceChildren();
     find("add-thermal-source")?.remove();
     find("thermal-empty").hidden = Boolean(store); find("thermal-detail").hidden = !store;
@@ -107,30 +158,7 @@ function renderEditor() {
         syncEditor();
         return;
     }
-    const sources = node("div"); sources.className = "settings-fields"; sources.append(node("h3", "Home Assistant sources"));
-    const assignedSources = assignedEnergySources(energySources);
-    const savedMeter = current.configuration.stores.find(saved => saved.id === store.id)?.energy_entity;
-    const meter = sourceSelect(sources, store, "energy_entity", "Boiler consumption meter", "Choose its Home Assistant Energy meter. Individual history is requested automatically. Heating commands wait until the separate consumption baseline is available. Planned heating replaces that baseline.", (current.energy_consumers || []).filter(source => source.entity_id === store.energy_entity || source.entity_id === savedMeter || !assignedSources.has(source.entity_id)).map(source => [source.entity_id, source.name]));
-    meter.onchange = () => { if (meter.value === store.energy_entity) return; store.energy_entity = meter.value; store.power_entity = current.energy_consumers.find(source => source.entity_id === meter.value)?.power_entity || ""; retainInputs(renderEditor); saveState.update(); queueMicrotask(syncEditor); };
-    sourceSelect(sources, store, "temperature_entity", "Measured water temperature", "Use a temperature sensor or water heater reporting °C or °F. Home Assistant report time determines freshness.", metadata(source => (source.entity_id.startsWith("sensor.") || source.entity_id.startsWith("water_heater.")) && source.device_class === "temperature" && ["°C", "°F"].includes(source.unit)));
-    sourceSelect(sources, store, "power_entity", "Measured heater power", "Use the boiler's own electrical power sensor in W or kW.", metadata(source => source.entity_id.startsWith("sensor.") && source.device_class === "power" && ["W", "kW"].includes(source.unit)));
-    editor.append(sources);
-    const enabledLabel = node("label"), enabled = node("input"); enabled.type = "checkbox"; enabled.dataset.field = "enabled"; enabled.checked = store.enabled; enabled.onchange = () => { store.enabled = enabled.checked; saveState.update(); }; enabledLabel.append(enabled, node("span", "Allow heating schedules")); editor.append(enabledLabel);
-    const physics = node("div"); physics.className = "settings-fields"; physics.append(node("h3", "Boiler and limits"));
-    numberInput(physics, store, "volume_litres", "Water volume (litres)", "Declare the tank volume. The first model treats the water as one uniform temperature.", {min: 0.1});
-    numberInput(physics, store, "heater_w", "Electrical heating power (kW)", "Fixed on/off electrical power. 1 kW equals 1,000 W. This first version is for a resistive electric heater.", {min: 0.001, max: 30, scale: 1000, step: 0.001});
-    numberInput(physics, store, "minimum_c", "Minimum comfort temperature (°C)", "Your required comfort level. Unachievable comfort is reported explicitly.", {max: 120, temperature: true});
-    numberInput(physics, store, "maximum_c", "Maximum planning temperature (°C)", "Choose a bound appropriate to the boiler. Its own thermostat and physical protection remain authoritative.", {max: 120, temperature: true});
-    numberInput(physics, store, "ambient_c", "Tank surroundings temperature (°C)", "The temperature around the insulated tank. This non-freezing water model supports 0 to 60 °C, no higher than the maximum planning temperature.", {min: 0, max: 60, temperature: true});
-    numberInput(physics, store, "loss_w_per_c", "Heat-loss coefficient (W/°C)", "Declare the tank's heat loss per degree of difference from its surroundings. This is a model assumption, not a measured value.", {max: 1000});
-    editor.append(physics);
-    const profile = node("details"); profile.id = "thermal-demand-profile"; profile.open = profileOpen; profile.append(node("summary", "Expected hot-water heat demand by hour"), node("p", "Enter expected thermal kWh drawn during each local clock hour. These declared rates are assumptions, not measured hot-water use. At least one hour must be positive before enabling planning."));
-    const hours = node("div"); hours.className = "workspace-grid";
-    store.draw_profile_kwh.forEach((energy, hour) => {
-        const label = node("label", `${String(hour).padStart(2, "0")}:00 to ${String(hour + 1).padStart(2, "0")}:00 (thermal kWh)`), input = node("input"); input.type = "number"; input.min = 0; input.max = 100; input.step = "any"; input.required = true; input.dataset.hour = String(hour); input.value = energy ?? "";
-        input.oninput = () => { store.draw_profile_kwh[hour] = input.value !== "" && input.validity.valid ? Number(input.value) : null; saveState.update(); }; label.append(input); hours.append(label);
-    });
-    profile.append(hours); editor.append(profile);
+    renderBoilerEditor(editor, store, profileOpen);
     renderSummary(store);
     syncEditor();
 }
