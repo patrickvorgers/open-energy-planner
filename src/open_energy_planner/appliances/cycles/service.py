@@ -496,29 +496,21 @@ class ApplianceService:
 
     def _stage_sampled_cycle(self, pair, cycle, records, rows, hourly, synthetic):
         """Prepare one valid, distinct sampled cycle without writing or changing the cache."""
-        from .evidence import measured
-
         entity, power_entity = pair
         started, completed, points = cycle
-        statistical = None
+        statistics = None
         if not hourly and rows is not None:
             from .learning import statistics_profile
 
             try:
-                statistical = statistics_profile(
-                    rows, started, completed, points, synthetic=synthetic
-                )
+                profile = statistics_profile(rows, started, completed, points, synthetic=synthetic)
             except ValueError:
                 return None
-        identity = digest(
-            [
-                entity,
-                power_entity,
-                started.isoformat(),
-                completed.isoformat(),
-                *([asdict(statistical)] if statistical else []),
-            ]
-        )
+            statistics = asdict(profile)
+        parts = [entity, power_entity, started.isoformat(), completed.isoformat()]
+        if statistics is not None:
+            parts.append(statistics)
+        identity = digest(parts)
         # Resolution is part of archive identity even when both time ranges agree.
         prefix = "appliance-hourly-" if hourly else "appliance-detected-"
         record_key = prefix + identity
@@ -532,19 +524,30 @@ class ApplianceService:
             "completed_at": completed.isoformat(),
             "points": points,
             "synthetic": synthetic,
-            **({"quality": "hourly_estimate"} if hourly else {}),
-            **(
-                {
-                    "quality": "five_minute_statistics",
-                    "profile": asdict(statistical),
-                    "mean_power": [
-                        row for row in rows if started <= instant(row["at"]) < completed
-                    ],
-                }
-                if statistical
-                else {}
-            ),
+            **self._sampled_archive_metadata(cycle, hourly, rows, statistics),
         }
+        cached = self._cache_sampled_profile(body, hourly)
+        return (record_key, cached, body) if cached is not None else None
+
+    @staticmethod
+    def _sampled_archive_metadata(cycle, hourly, rows, statistics):
+        """Keep the original resolution and bounded statistics with the sampled archive."""
+        if hourly:
+            return {"quality": "hourly_estimate"}
+        if statistics is None:
+            return {}
+        started, completed, _points = cycle
+        return {
+            "quality": "five_minute_statistics",
+            "profile": statistics,
+            "mean_power": [row for row in rows if started <= instant(row["at"]) < completed],
+        }
+
+    @staticmethod
+    def _cache_sampled_profile(body, hourly):
+        """Keep the decoded profile in memory and write only the archive's original evidence."""
+        from .evidence import measured
+
         cached = dict(body)
         try:
             learned = measured(cached)
@@ -552,7 +555,18 @@ class ApplianceService:
             return None
         if not hourly:
             body["energy_kwh"] = learned.energy_kwh
-        return record_key, cached, body
+        return cached
+
+    def _require_sampled_history_source(self, entity, power_entity, synthetic):
+        """Require sampled measurements from the appliance's currently linked power sensor."""
+        self.member(entity)
+        if type(synthetic) is not bool or not power_entity or power_entity != self.source(entity):
+            raise ValueError("History must use the current Home Assistant Energy power sensor")
+
+    def _commit_sampled_history(self, data, pair, records, extra):
+        """Commit the archive and state before allowing the associated cache to advance."""
+        self.commit(data, extra=extra)
+        self._cycle_records[pair] = records
 
     def learn_history(
         self,
@@ -579,9 +593,7 @@ class ApplianceService:
         from .learning import HOURLY_SAMPLE_SECONDS
 
         processing_started = monotonic() if processing_started is None else processing_started
-        self.member(entity)
-        if type(synthetic) is not bool or not power_entity or power_entity != self.source(entity):
-            raise ValueError("History must use the current Home Assistant Energy power sensor")
+        self._require_sampled_history_source(entity, power_entity, synthetic)
         activity = {}
         cycles = detect_cycles(rows, now, sample_seconds=sample_seconds, activity=activity)
         self.sync_sources()
@@ -613,8 +625,7 @@ class ApplianceService:
         settings[
             "hourly_history" if sample_seconds == HOURLY_SAMPLE_SECONDS else "learning_history"
         ] = summary
-        self.commit(data, extra=extra)
-        self._cycle_records[(entity, power_entity)] = records
+        self._commit_sampled_history(data, (entity, power_entity), records, extra)
 
     def observe_history(
         self,
