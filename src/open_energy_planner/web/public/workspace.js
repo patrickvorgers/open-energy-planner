@@ -49,13 +49,21 @@ function contentLoaded() {
 frame.addEventListener("load", contentLoaded);
 frame.addEventListener("oep-view-change", loaded);
 
-document.addEventListener("click", event => {
+/** Select only ordinary app links addressed to the workspace. */
+function workspaceLink(event) {
     const link = event.target.closest("a[href]");
-    if (!link || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-    if (!link.closest(".sidebar") && link.target !== frame.name) return;
-    if (link.hasAttribute("download") || (link.target && link.target !== "_self" && link.target !== frame.name)) return;
+    if (!link || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return null;
+    if (!link.closest(".sidebar") && link.target !== frame.name) return null;
+    if (link.hasAttribute("download") || (link.target && link.target !== "_self" && link.target !== frame.name)) return null;
     const href = link.href, target = new URL(href);
-    if (target.origin !== base.origin || !target.pathname.startsWith(base.pathname)) return;
+    if (target.origin !== base.origin || !target.pathname.startsWith(base.pathname)) return null;
+    return {link, href, target};
+}
+
+document.addEventListener("click", event => {
+    const destination = workspaceLink(event);
+    if (!destination) return;
+    const {link, href, target} = destination;
     event.preventDefault();
     target.searchParams.set("embedded", "1");
     const current = frame.contentDocument?.URL;
