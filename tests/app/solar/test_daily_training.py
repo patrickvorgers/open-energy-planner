@@ -93,6 +93,11 @@ def test_incomplete_attempt_retries_only_when_admitted_inputs_change(tmp_path, s
     _store, learner, arguments, original = training_case(tmp_path, status)
     assert learner.prepare(*arguments, NOW + timedelta(minutes=15))[0] == original
     history = arguments[3]
+    open_day = replace(history, hours=(*history.hours, EnergyHour(NOW, 49, 49)))
+    assert (
+        learner.prepare(*arguments[:3], open_day, *arguments[4:], NOW + timedelta(minutes=30))[0]
+        == original
+    )
     changed = replace(history, hours=(*history.hours, EnergyHour(NOW - timedelta(days=1), 49, 49)))
     assert (
         learner.prepare(*arguments[:3], changed, *arguments[4:], NOW + timedelta(minutes=30))[0]
@@ -241,6 +246,8 @@ def test_inadequate_new_attempt_preserves_usable_model_after_restart(tmp_path):
         ("binding", "different-source"),
         ("validation_end", []),
         ("validation_end", "2026-08-20T00:00:00"),
+        ("validation_end", "2026-08-20T00:00:00Z"),
+        ("validation_end", "2026-08-20T00:00:00+01:00"),
         ("validation_end", "2026-08-20T01:00:00+00:00"),
         ("validation_end", "2026-08-21T00:00:00+00:00"),
     ],
