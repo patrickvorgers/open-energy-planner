@@ -178,15 +178,22 @@ def _validate_energy_grid(hints):
         ):
             raise ValueError("Invalid grid power suggestions")
     if "settlement" in hints:
-        roles = hints["settlement"]
-        terms = {energy_term["entity_id"]: energy_term["sign"] for energy_term in hints["terms"]}
-        if not isinstance(roles, dict) or set(roles) != {"imports", "exports"}:
-            raise ValueError("Invalid grid settlement roles")
-        for key, sign in (("imports", 1), ("exports", -1)):
-            if not isinstance(roles[key], list) or any(
-                terms.get(entity_item) != sign for entity_item in roles[key]
-            ):
-                raise ValueError("Invalid grid settlement bindings")
+        _validate_grid_settlement(hints["terms"], hints["settlement"])
+
+
+def _validate_grid_settlement(energy_terms, roles):
+    """Require distinct settlement meters with the matching sign in the Energy balance."""
+    if not isinstance(roles, dict) or set(roles) != {"imports", "exports"}:
+        raise ValueError("Invalid grid settlement roles")
+    terms = {term["entity_id"]: term["sign"] for term in energy_terms}
+    for role, sign in (("imports", 1), ("exports", -1)):
+        meters = roles[role]
+        if (
+            not isinstance(meters, list)
+            or any(not isinstance(meter, str) or terms.get(meter) != sign for meter in meters)
+            or len(set(meters)) != len(meters)
+        ):
+            raise ValueError("Invalid grid settlement bindings")
 
 
 def _validate_battery_suggestion(battery):
