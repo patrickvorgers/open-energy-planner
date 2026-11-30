@@ -232,6 +232,12 @@ def test_invalid_source_configuration(changes):
         replace(BINDING, **changes)
 
 
+def test_source_identity_failure_precedes_quantity_direction_and_age():
+    """Reject an invalid meter link before interpreting the remainder of its binding."""
+    with pytest.raises(ValueError, match="^An explicit key and sensor entity ID are required$"):
+        replace(BINDING, key=" ", quantity="power", multiplier=0, maximum_age_s=0)
+
+
 @pytest.mark.parametrize("attribute", [[], ["sampled_at"], {}, 12, True, "", " "])
 def test_timestamp_attribute_must_be_a_nonempty_string(attribute):
     """Select an invalid device timestamp key. Reject configuration rather than falling back silently."""
