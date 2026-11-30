@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import threading
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, closing
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
@@ -566,6 +566,44 @@ def test_live_replan_waits_for_publication_save_before_invalidating(
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("field", ["captured_at", "observed_at", "reported_at"])
+def test_naive_observation_timestamp_is_rejected_before_using_host_timezone(
+    tmp_path, monkeypatch, field
+):
+    """Reject an invalid timestamp without applying the host timezone or replacing live evidence."""
+    from open_energy_planner.home_assistant import observation_wire
+
+    class LocalTimeUnavailable(datetime):
+        """Model the host conversion error when a naive timestamp is outside its local clock range."""
+
+        def astimezone(self, tz=None):
+            """Normalize explicit offsets but reject resolving naive input through the host."""
+            if self.utcoffset() is None:
+                raise OSError(22, "Synthetic local time is out of range")
+            return super().astimezone(tz)
+
+    async def scenario():
+        """Confirm the real HTTP contract retains the acknowledged measurement on rejection."""
+        monkeypatch.setattr(observation_wire, "datetime", LocalTimeUnavailable)
+        async with running_app(tmp_path) as (session, url):
+            configured = (await configure(session, url))["measurement_config"]
+            accepted = await send(session, url, configured)
+            selected = replace(configuration(), revision=configured["revision"])
+            body = report_body(selected, now=datetime.now(UTC))
+            owner = body if field == "captured_at" else body["readings"][0]
+            owner[field] = "1969-12-31T23:00:00"
+            async with session.post(url + "/v1/observations", json=body) as response:
+                assert response.status == 400
+                assert await response.text() == "Invalid observation report"
+            async with session.get(url + "/v1/snapshot") as response:
+                assert response.status == 200
+                current = await response.json()
+            assert current["observations"] == accepted["observations"]
+            assert current["measurement_config"] == configured
+
+    asyncio.run(scenario())
+
+
 def test_real_measurements_reach_solver_preserved_plan_and_known_fault_revokes_it(tmp_path):
     """Forward measured SoC into real optimization. Retain evidence, then revoke commands on a known required-source fault."""
 
@@ -655,6 +693,77 @@ def test_changed_sources_revoke_commands_and_stale_config_writes_are_rejected(tm
             )
             async with session.post(url + "/v1/observations", json=bad) as response:
                 assert response.status == 400
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("primary_role", "quantity"),
+    [("grid.power", "power"), ("grid.export_energy", "energy")],
+)
+def test_source_save_rejects_a_repeated_physical_grid_meter(tmp_path, primary_role, quantity):
+    """Reject ambiguous roles and leave an acknowledged selection intact."""
+
+    async def scenario():
+        bindings = [
+            {"key": "grid.power", "entity_id": "sensor.grid", "quantity": "power"},
+            {"key": "grid.export_energy", "entity_id": "sensor.export", "quantity": "energy"},
+            {
+                "key": f"{primary_role}.additional",
+                "entity_id": "sensor.additional",
+                "quantity": quantity,
+            },
+        ]
+        primary_entity = next(
+            binding["entity_id"] for binding in bindings if binding["key"] == primary_role
+        )
+        async with running_app(tmp_path) as (session, url):
+            async with session.put(url + "/v1/sources", json={"bindings": bindings}) as response:
+                assert response.status == 200, await response.text()
+                saved = (await response.json())["measurement_config"]
+            repeated = [*bindings[:-1], {**bindings[-1], "entity_id": primary_entity}]
+            async with session.put(
+                url + "/v1/sources",
+                json={"bindings": repeated, "expected_revision": saved["revision"]},
+            ) as response:
+                assert response.status == 400, await response.text()
+            async with session.get(url + "/v1/snapshot") as response:
+                current = await response.json()
+            assert current["measurement_config"] == saved
+        assert read_state(tmp_path)["measurement_config"] == saved
+
+    asyncio.run(scenario())
+
+
+def test_restart_keeps_stored_ambiguous_grid_meters_inactive_until_replaced(tmp_path):
+    """Allow startup and a corrected selection without trusting ambiguous archived roles."""
+
+    async def scenario():
+        clean = configuration(battery=False)
+        repeated = replace(
+            clean,
+            bindings=(*clean.bindings, replace(clean.bindings[0], key="grid.power.additional")),
+        )
+        with closing(SqlPlanRepository(tmp_path)) as repository:
+            repository.store_sources(repeated)
+
+        async with running_app(tmp_path, FutureSource()) as (session, url):
+            async with session.get(url + "/v1/snapshot") as response:
+                assert response.status == 200, await response.text()
+                state = await response.json()
+            assert state["measurement_config"] is None
+            assert state["plan"] is None
+            assert read_state(tmp_path)["measurement_config"] == configuration_document(repeated)
+            async with session.post(
+                url + "/v1/observations", json=report_body(repeated, now=datetime.now(UTC))
+            ) as response:
+                assert response.status == 409, await response.text()
+            restored = await configure(session, url)
+            corrected = restored["measurement_config"]
+            assert corrected["revision"] != repeated.revision
+            await send(session, url, corrected)
+            assert (await wait_ready(session, url))["plan"] is not None
+        assert read_state(tmp_path)["measurement_config"] == corrected
 
     asyncio.run(scenario())
 
