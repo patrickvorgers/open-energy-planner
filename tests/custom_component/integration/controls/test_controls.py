@@ -482,13 +482,44 @@ def test_ev_native_controls_explicit_identity_blueprint_and_local_withdrawal(
             coordinator.refresh()
             await hass.async_block_till_done()
             assert hass.states.get(permission).state == "on"
+            assert hass.states.get(power).state == "2000"
+            coordinator.service_cancel()
+            coordinator.service_cancel = None
+            coordinator.plan_watch_task.cancel()
+            await asyncio.gather(coordinator.plan_watch_task, return_exceptions=True)
+            installed_plan = coordinator.schedule.plan
+            vehicle = next(car for car in coordinator.ev["vehicles"] if car["id"] == OTHER_CAR)
+            anchored_at = datetime.fromisoformat(vehicle["actual"]["observed_at"])
+            old_sample = (anchored_at - timedelta(seconds=1)).isoformat()
+            soc_entity = fixture["cars"][1]["soc"]
+            for value in ("unavailable", "95"):
+                hass.states.async_set(
+                    soc_entity, value, {"unit_of_measurement": "%", "Last updated": old_sample}
+                )
+                await hass.async_block_till_done()
+                assert hass.states.get(permission).state == "on"
+                assert hass.states.get(power).state == "2000"
+            await hass.services.async_call(
+                "oep_test_fixture", "ev_soc", {"vehicle": 0, "soc": 95}, blocking=True
+            )
+            await hass.async_block_till_done()
+            assert hass.states.get(permission).state == "on"
             await hass.services.async_call(
                 "oep_test_fixture", "ev_soc", {"vehicle": 1, "soc": 85}, blocking=True
             )
-            coordinator.refresh()
             await hass.async_block_till_done()
             assert hass.states.get(permission).state == "off"
+            assert hass.states.get(power).state == "0"
             assert fixture["data"]["points"][0]["power_w"] == 0
+            assert coordinator.schedule.plan is installed_plan
+            assert coordinator.ev_sessions[POINT]["session_id"] == nonce
+            for value in ("unavailable", "50"):
+                hass.states.async_set(
+                    soc_entity, value, {"unit_of_measurement": "%", "Last updated": old_sample}
+                )
+                await hass.async_block_till_done()
+                assert hass.states.get(permission).state == "off"
+                assert hass.states.get(power).state == "0"
             await hass.services.async_call(
                 "oep_test_fixture", "ev_soc", {"vehicle": 1, "soc": 50}, blocking=True
             )

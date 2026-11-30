@@ -245,6 +245,34 @@ class PlanCoordinator:
             self.projection = replace(
                 self.projection, command=replace(self.projection.command, devices=targets)
             )
+        self._publish_projection(previous)
+        if self.boundary_cancel:
+            self.boundary_cancel()
+            self.boundary_cancel = None
+        boundary = self.schedule.next_boundary(now)
+        if boundary:
+            self.boundary_cancel = async_track_point_in_utc_time(self.hass, self.refresh, boundary)
+        self.watch_thermal()
+
+    @callback
+    def withdraw_ev_commands(self, point_ids):
+        """Withdraw only the selected EV grants without projecting new commands."""
+        previous = self.projection
+        command = previous.command
+        if command is None:
+            return
+        devices = tuple(
+            replace(target, power_w=None)
+            if target.kind == "ev" and target.device_id in point_ids
+            else target
+            for target in command.devices
+        )
+        self.projection = replace(previous, command=replace(command, devices=devices))
+        self._publish_projection(previous)
+
+    @callback
+    def _publish_projection(self, previous):
+        """Update native entities and emit a command event when the projection changed."""
         # All entity properties read this one immutable projection before any write.
         for listener in tuple(self.listeners):
             listener()
@@ -271,13 +299,6 @@ class PlanCoordinator:
                     "plan_id": self.schedule.plan.plan_id if self.schedule.plan else None,
                 },
             )
-        if self.boundary_cancel:
-            self.boundary_cancel()
-            self.boundary_cancel = None
-        boundary = self.schedule.next_boundary(now)
-        if boundary:
-            self.boundary_cancel = async_track_point_in_utc_time(self.hass, self.refresh, boundary)
-        self.watch_thermal()
 
     @callback
     def watch_thermal(self):
@@ -1013,11 +1034,11 @@ class PlanCoordinator:
             return False
         if "ev" not in data:
             return True
-        from .ev import capture, watch_connections
+        from .ev import capture, watch_inputs
 
         if not self._accept_service_ev_projection(data["ev"]):
             return True
-        watch_connections(self)
+        watch_inputs(self)
         if not (self.ev["vehicles"] or self.ev["points"]):
             return True
         reply = await self.client.request(
