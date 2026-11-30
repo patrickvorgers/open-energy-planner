@@ -259,28 +259,33 @@ class SolarConfiguration:
             if len(set(values)) != len(values):
                 raise ValueError("Duplicated solar source or measurement")
 
-    @property
+    @cached_property
     def version(self):
         """Bind output, learned parameters and history requests to exact source definitions."""
         body = asdict(self)
         for source in body["sources"]:
-            for group in (source, *source["ha_imports"]):
-                for panel in group["panels"]:
-                    if not panel["name"]:
-                        panel.pop("name")
-            for field in (
-                "panels",
-                "ha_imports",
-                "unrestricted_history_start",
-                "unrestricted_history_end",
-                "learning_start",
-                "curtailment_entity_id",
-            ):
-                if not source[field]:
-                    source.pop(field)
-            if source["forecast_source"] == ForecastSource.AUTOMATIC:
-                source.pop("forecast_source")
+            _omit_default_source_version_fields(source)
         return version(body)
+
+
+def _omit_default_source_version_fields(source):
+    """Preserve the canonical identity of configurations saved before optional fields."""
+    for group in (source, *source["ha_imports"]):
+        for panel in group["panels"]:
+            if not panel["name"]:
+                panel.pop("name")
+    for field in (
+        "panels",
+        "ha_imports",
+        "unrestricted_history_start",
+        "unrestricted_history_end",
+        "learning_start",
+        "curtailment_entity_id",
+    ):
+        if not source[field]:
+            source.pop(field)
+    if source["forecast_source"] == ForecastSource.AUTOMATIC:
+        source.pop("forecast_source")
 
 
 @dataclass(frozen=True)

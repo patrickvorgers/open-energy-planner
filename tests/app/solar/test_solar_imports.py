@@ -18,7 +18,7 @@ from open_energy_planner.solar.calculation.model import (
 from open_energy_planner.solar.calculation.predictor import PVWattsPredictor
 from open_energy_planner.solar.storage import SolarStore
 from open_energy_planner.solar.wire import document, parse_configuration
-from tests.app.solar.support import SITE, plant, weather
+from tests.app.solar.support import SITE, START, plant, weather
 from tests.database.support.archive import make_store
 
 
@@ -154,6 +154,44 @@ def test_unnamed_planes_keep_archived_versions_and_names_preserve_accuracy_famil
     )
     assert family(configuration, named, SITE) == family(configuration, source, SITE)
     assert replace(configuration, sources=(named,)).version != configuration.version
+
+
+def test_feedback_requests_reuse_the_exact_solar_configuration_identity(tmp_path, monkeypatch):
+    """Fingerprint all configured feedback requests once and refresh after an actual edit."""
+    from open_energy_planner.solar.calculation import model
+    from open_energy_planner.solar.runtime import SolarRuntime
+
+    base = plant(count=2)
+    configuration = replace(
+        base,
+        sources=tuple(
+            replace(source, curtailment_entity_id=f"binary_sensor.curtail_{index}")
+            for index, source in enumerate(base.sources)
+        ),
+    )
+    edits = []
+
+    def count_hash(body):
+        """Record real identity computation without changing the digest implementation."""
+        edits.append(body)
+        return version(body)
+
+    monkeypatch.setattr(model, "version", count_hash)
+    runtime = SolarRuntime(make_store(tmp_path, SolarStore))
+    runtime.configure(configuration)
+    first = runtime.feedback_requests(START)
+    assert len(first) == 2
+    assert runtime.feedback_requests(START) == first
+    assert {request["configuration_version"] for request in first} == {configuration.version}
+    assert len(edits) == 1
+
+    changed_source = replace(configuration.sources[0], forecast_source="ha")
+    changed = replace(configuration, sources=(changed_source, configuration.sources[1]))
+    runtime.configure(changed)
+    revised = runtime.feedback_requests(START)
+    assert revised == [dict(request, configuration_version=changed.version) for request in first]
+    assert changed.version != configuration.version
+    assert len(edits) == 2
 
 
 @pytest.mark.parametrize("name", [None, 42, "x" * 201])
