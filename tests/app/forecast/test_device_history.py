@@ -210,6 +210,7 @@ def test_replay_preserves_original_weather_and_cannot_fit_held_out_energy(
                 ((day, origin, run),),
                 models,
                 (),
+                now=now,
             )
     assert caplog.text.count("Device forecast history replay failed") == 1
 
@@ -222,6 +223,7 @@ def test_replay_preserves_original_weather_and_cannot_fit_held_out_energy(
         ((day, origin, run),),
         models,
         (),
+        now=now,
     )
     assert "Device forecast history replay recovered" in caplog.text
     assert window["source"] == "historical_replay"
@@ -247,6 +249,7 @@ def test_replay_preserves_original_weather_and_cannot_fit_held_out_energy(
             ((day, origin, run),),
             models,
             (),
+            now=now,
         ) == (window,)
     with monkeypatch.context() as cached:
         cached.setattr(RidgeDemandModel, "fit", temporarily_unavailable)
@@ -258,6 +261,7 @@ def test_replay_preserves_original_weather_and_cannot_fit_held_out_energy(
             ((day, origin, run),),
             models,
             (),
+            now=now,
         )
     assert updated["forecast_version"] == window["forecast_version"]
     assert updated["actual_version"] != window["actual_version"]
@@ -269,6 +273,7 @@ def test_replay_preserves_original_weather_and_cannot_fit_held_out_energy(
         ((day, origin, run),),
         models,
         (day.isoformat(),),
+        now=now,
     )
 
 
@@ -290,7 +295,7 @@ def test_replay_replaces_incomplete_measured_day_with_complete_weekend(tmp_path)
     )
     models = daily_models(None, configuration, samples, now, weather_sensitive=False)
     archive = make_store(tmp_path, DemandStore).documents
-    (result,) = replay_scores(archive, configuration, samples, (), windows, models, ())
+    (result,) = replay_scores(archive, configuration, samples, (), windows, models, (), now=now)
     assert result["day"] == complete.isoformat() and result["hours"] == 24
 
 
@@ -319,11 +324,19 @@ def test_replay_persists_completed_day_before_stopping_and_checks_archive_on_res
             return False
 
     (completed,) = replay_scores(
-        archive, configuration, samples, (), windows, models, (), stopping=after_first_commit
+        archive,
+        configuration,
+        samples,
+        (),
+        windows,
+        models,
+        (),
+        stopping=after_first_commit,
+        now=now,
     )
     assert archive.read(path)["replays"][completed["day"]]["score"] == completed
 
-    resumed = replay_scores(archive, configuration, samples, (), windows, models, ())
+    resumed = replay_scores(archive, configuration, samples, (), windows, models, (), now=now)
     assert [result["day"] for result in resumed] == [first.isoformat(), second.isoformat()]
     assert completed in resumed
 
@@ -331,4 +344,85 @@ def test_replay_persists_completed_day_before_stopping_and_checks_archive_on_res
     envelope["replays"][completed["day"]]["origin"] = "changed without a new checksum"
     archive.write(path, envelope)
     with pytest.raises(ValueError, match="^Invalid archived device replay checksum or coverage$"):
-        replay_scores(archive, configuration, samples, (), windows, models, ())
+        replay_scores(archive, configuration, samples, (), windows, models, (), now=now)
+
+
+def test_replay_retains_unloaded_weather_days_and_admits_only_current_evidence(
+    tmp_path, monkeypatch
+):
+    """Reopening a partial weather cohort must not discard or use unseen predictions."""
+    from open_energy_planner.forecast_selection import device_history
+    from tests.app.forecast.support.weather_learning import CONFIGURATION, START, history
+
+    now = START + timedelta(days=90)
+    samples, observations = history(90 * 24)
+    models = daily_models(
+        None, CONFIGURATION, samples, now, temperatures=observations, weather_sensitive=True
+    )
+    assert set(models) == {"baseline", "ridge", "weather"}
+
+    def original(days_ago, *, delay=0, temperature=6):
+        """Build a complete original forecast independent of held-out observations."""
+        initial = now - timedelta(days=days_ago) + timedelta(hours=delay)
+        return ForecastWeatherRun(
+            initialized_at=initial,
+            received_at=now,
+            location_version="a" * 64,
+            hours=tuple(
+                WeatherHour(initial + timedelta(hours=hour), 0, 0, 0, temperature, 0, now)
+                for hour in range(95)
+            ),
+        )
+
+    older, newer = original(29), original(8)
+    full = replay_days(now, CONFIGURATION.timezone, (older, newer))
+    (older_day, older_origin, _), (newer_day, _, _) = full
+    path = f"device-replay-{replay_family(CONFIGURATION, models)}.json"
+
+    def score(documents, windows, captured_at=now):
+        """Execute the regular historical learner against the admitted windows."""
+        return replay_scores(
+            documents, CONFIGURATION, samples, observations, windows, models, (), now=captured_at
+        )
+
+    documents = make_store(tmp_path, DemandStore).documents
+    initial = score(documents, full)
+    assert {row["day"] for row in initial} == {older_day.isoformat(), newer_day.isoformat()}
+    saved = documents.read(path)
+    documents.engine.dispose()
+
+    reopened = make_store(tmp_path, DemandStore).documents
+    partial = replay_days(now, CONFIGURATION.timezone, (newer,))
+    assert [row["day"] for row in score(reopened, partial)] == [newer_day.isoformat()]
+    assert reopened.read(path) == saved
+
+    native = device_history.daily_models
+    fits = []
+
+    def capture_fit(documents, configuration, rows, cutoff, **kwargs):
+        """Count genuinely evaluated replay windows while running the same learner."""
+        fits.append(cutoff)
+        return native(documents, configuration, rows, cutoff, **kwargs)
+
+    monkeypatch.setattr(device_history, "daily_models", capture_fit)
+    assert score(reopened, full) == initial
+    assert fits == []
+
+    corrected = original(29, delay=6, temperature=9)
+    updated = replay_days(now, CONFIGURATION.timezone, (older, newer, corrected))
+    assert updated[0][0] == older_day and updated[0][2] is corrected
+    assert score(reopened, updated) != initial
+    assert fits == [older_origin + timedelta(hours=6)]
+    refreshed = reopened.read(path)
+    assert refreshed["replays"][older_day.isoformat()]["weather_run"] == corrected.version
+    assert refreshed["replays"][newer_day.isoformat()] == saved["replays"][newer_day.isoformat()]
+
+    last_retained = datetime.combine(older_day + timedelta(days=364), datetime.min.time(), UTC)
+    assert [row["day"] for row in score(reopened, partial, last_retained)] == [
+        newer_day.isoformat()
+    ]
+    assert reopened.read(path) == refreshed
+    expired = last_retained + timedelta(days=1)
+    assert [row["day"] for row in score(reopened, updated, expired)] == [newer_day.isoformat()]
+    assert set(reopened.read(path)["replays"]) == {newer_day.isoformat()}
+    assert fits == [older_origin + timedelta(hours=6)]

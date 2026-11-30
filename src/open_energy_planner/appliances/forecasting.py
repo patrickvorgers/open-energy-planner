@@ -618,12 +618,16 @@ def _predict_component_candidates(predict_model, fitted, weather, samples, now, 
     return models, forecasts
 
 
-def _queue_component_replay(replay_jobs, family, learner, replay, excluded_dates, selection):
+def _queue_component_replay(
+    replay_jobs, family, learner, replay, excluded_dates, selection, *, now
+):
     """Keep original live days out of the next background replay job."""
     original_days = {
         window["day"] for window in selection["windows"] if window.get("source") == "live"
     }
-    replay_jobs.append((family, learner, partial(replay, (*excluded_dates, *original_days))))
+    replay_jobs.append(
+        (family, learner, partial(replay, (*excluded_dates, *original_days), now=now))
+    )
 
 
 def _component_selection_identity(configuration, boundary, models):
@@ -736,6 +740,7 @@ def component(
             ),
             excluded_dates,
             selection,
+            now=now,
         )
     chosen = selection["selected"]
     selection["selected_model"] = models[chosen].model_id
