@@ -12,6 +12,8 @@ from zoneinfo import ZoneInfo
 import pytest
 from playwright.sync_api import expect
 
+from tests.app.appliance.support import NOW as LEARNING_FIXTURE_NOW
+from tests.app.appliance.support import readings
 from tests.frontend.browser.helpers import (
     TOKEN,
     assert_floating_save_bar,
@@ -1317,6 +1319,282 @@ def test_appliance_settings_lock_writes_reload_and_open_cycle_removal(app_page):
     page.get_by_role("button", name="Remove appliance…", exact=True).click()
     expect(page.locator("#save-state")).to_contain_text("Resolve this appliance's open cycle")
     expect(permission).to_be_disabled()
+
+
+def test_appliance_settings_refreshes_the_open_cycle_removal_guard(app_page):
+    """A newly scheduled cycle blocks a confirmation already open in Appliance settings."""
+    page, url = app_page
+    page.clock.install()
+    source = {
+        "entity_id": "sensor.washer",
+        "name": "Washer",
+        "power_entity": "sensor.washer_power",
+    }
+    device = {
+        **source,
+        "shiftable": True,
+        "task": None,
+        "learning_status": "collecting",
+    }
+    state = {"devices": [device], "issue": None, "revision": "first"}
+    writes = []
+
+    def settings(route):
+        if route.request.method == "PUT":
+            first_write(route)
+            return
+        route.fulfill(
+            json={
+                "version": "fixture",
+                "thermal_meters": [],
+                "charging_meters": [],
+                "selected": [{"entity_id": source["entity_id"], "weather_sensitive": False}],
+                "options": [source],
+            }
+        )
+
+    def first_write(route):
+        writes.append(route.request.method)
+        route.fulfill(
+            status=409, json={"error": "Appliance settings changed. Reload before saving"}
+        )
+
+    page.route("**/v1/appliances", lambda route: route.fulfill(json=state))
+    page.route("**/v1/appliances/device", first_write)
+    page.route("**/v1/consumers{,?view=settings}", settings)
+    page.goto(url + "/appliance-settings")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    membership = page.locator("#appliance-membership")
+    expect(membership).to_have_text("Added")
+    remove = page.get_by_role("button", name="Remove appliance…", exact=True)
+    page.locator("#appliance-more summary").click()
+    remove.click()
+    confirmation = page.get_by_role("alertdialog", name="Remove appliance?", exact=True)
+    expect(confirmation).to_be_visible()
+
+    device.update(task={"status": "scheduled"}, learning_status="ready")
+    state["revision"] = "scheduled"
+    page.clock.fast_forward(11000)
+    expect(page.locator("#appliance-evidence")).to_contain_text("Automatic learning: Ready")
+    confirmation.get_by_role("button", name="Remove appliance", exact=True).click()
+    expect(membership).to_have_text("Open cycle")
+    expect(page.locator("#save-state")).to_contain_text("Resolve this appliance's open cycle")
+    assert writes == []
+
+    page.get_by_role("button", name="Edit appliance settings", exact=True).click()
+    permission = page.get_by_label("Allow shifting complete cycles", exact=True)
+    expect(permission).to_be_disabled()
+    device["task"] = {"status": "completed"}
+    state["revision"] = "completed"
+    page.clock.fast_forward(11000)
+    expect(membership).to_have_text("Added")
+    expect(permission).to_be_enabled()
+    page.locator("#discard-settings").click()
+    page.locator("#appliance-more summary").click()
+    remove.click()
+    expect(confirmation).to_be_visible()
+
+
+@pytest.mark.parametrize("dirty", [False, True], ids=["clean-editor", "retained-draft"])
+def test_appliance_settings_poll_reconciles_only_clean_editors(app_page, dirty):
+    """Use one confirmed appliance revision for clean edits while protecting unsaved changes."""
+    page, url = app_page
+    page.clock.install()
+    source = {
+        "entity_id": "sensor.washer",
+        "name": "Washer",
+        "power_entity": "sensor.washer_power",
+    }
+    device = {
+        **source,
+        "shiftable": False,
+        "manual_profile": {"duration_minutes": 35, "energy_kwh": 0.5},
+    }
+    state = {"devices": [device], "revision": "initial"}
+    consumers = {
+        "version": "consumer",
+        "thermal_meters": [],
+        "charging_meters": [],
+        "selected": [{"entity_id": source["entity_id"], "weather_sensitive": False}],
+        "options": [source],
+    }
+
+    def configure(route):
+        """Accept writes against the current revision only."""
+        body = route.request.post_data_json
+        if body["expected_version"] != state["revision"]:
+            route.fulfill(status=409)
+            return
+        device.update({key: body[key] for key in ("shiftable",) if key in body})
+        state["revision"] = "saved"
+        route.fulfill(json={"appliances": state})
+
+    page.route("**/v1/appliances", lambda route: route.fulfill(json=state))
+    page.route("**/v1/consumers?view=settings", lambda route: route.fulfill(json=consumers))
+    page.route("**/v1/appliances/{device,manual_profile}", configure)
+    page.goto(url + "/appliance-settings")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    page.get_by_role("button", name="Edit appliance settings", exact=True).click()
+    permission = page.get_by_label("Allow shifting complete cycles", exact=True)
+    duration = page.get_by_label("Duration (minutes)", exact=True)
+    energy = page.get_by_label("Energy consumption (kWh)", exact=True)
+    additional = page.get_by_label("Learn one additional cycle profile", exact=True)
+    if dirty:
+        duration.fill("40")
+
+    state["revision"] = "current"
+    device.update(
+        shiftable=True,
+        manual_profile={"duration_minutes": 50, "energy_kwh": 0.8},
+        learn_additional_profile=True,
+        learning_status="ready",
+    )
+    page.clock.fast_forward(11000)
+    expect(page.locator("#appliance-evidence")).to_contain_text("Automatic learning: Ready")
+    expect(duration).to_have_value("40" if dirty else "50")
+    expect(energy).to_have_value("0.5" if dirty else "0.8")
+    if dirty:
+        expect(permission).not_to_be_checked()
+        expect(additional).not_to_be_checked()
+    else:
+        expect(permission).to_be_checked()
+        expect(additional).to_be_checked()
+        expect(page.locator("#appliance-save-bar")).to_have_attribute("data-save-state", "saved")
+        permission.uncheck()
+
+    path = "/v1/appliances/manual_profile" if dirty else "/v1/appliances/device"
+    with page.expect_response(
+        lambda response: response.request.method == "POST" and response.url.endswith(path)
+    ) as write:
+        page.get_by_role("button", name="Save appliance settings", exact=True).click()
+    assert write.value.status == (409 if dirty else 200)
+    assert write.value.request.post_data_json["expected_version"] == (
+        "initial" if dirty else "current"
+    )
+    if dirty:
+        expect(duration).to_have_value("40")
+        expect(page.locator("#appliance-save-bar")).to_have_attribute("data-save-state", "dirty")
+    else:
+        expect(page.locator("#appliance-save-bar")).to_have_attribute("data-save-state", "saved")
+        expect(permission).not_to_be_checked()
+
+
+def test_appliance_settings_releases_removal_after_a_learned_task_is_cancelled(app_page):
+    """A real learned task guards an already-open dialog until the task settles."""
+    page, url = app_page
+    page.clock.install()
+    headers = {"Authorization": "Bearer " + TOKEN}
+    entity, power = "sensor.washer_energy", "sensor.washer_power"
+    catalogue = discover(page, url, publish=False)
+    for identity, kind, unit, state_class in (
+        (entity, "energy", "kWh", "total_increasing"),
+        (power, "power", "W", "measurement"),
+    ):
+        catalogue["entities"].append(
+            {
+                "entity_id": identity,
+                "name": "Washer" if identity == entity else "Washer power",
+                "unit": unit,
+                "device_class": kind,
+                "state_class": state_class,
+                "device_id": "",
+            }
+        )
+    catalogue["suggestions"]["consumers"] = [
+        {"entity_id": entity, "upstream": None, "power_entity": power},
+    ]
+    assert page.request.post(url + "/v1/ha/catalogue", headers=headers, data=catalogue).ok
+    consumers = page.request.get(url + "/v1/consumers?view=settings", headers=headers).json()
+    assert page.request.put(
+        url + "/v1/consumers",
+        headers=headers,
+        data={
+            "expected_version": consumers["version"],
+            "selected": [{"entity_id": entity, "weather_sensitive": False}],
+        },
+    ).ok
+
+    def post(operation, data):
+        response = page.request.post(
+            f"{url}/v1/appliances/{operation}", headers=headers, data={"entity_id": entity, **data}
+        )
+        assert response.ok, (response.status, response.text())
+        return response.json()
+
+    post("device", {"shiftable": True})
+    page.goto(url + "/appliance-settings")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    membership = page.locator("#appliance-membership")
+    expect(membership).to_have_text("Added")
+    remove = page.get_by_role("button", name="Remove appliance…", exact=True)
+    page.locator("#appliance-more summary").click()
+    remove.click()
+    confirmation = page.get_by_role("alertdialog", name="Remove appliance?", exact=True)
+    expect(confirmation).to_be_visible()
+
+    writes = []
+
+    def track(request):
+        if request.method in {"POST", "PUT"}:
+            route = request.url.removeprefix(url)
+            if route.startswith(("/v1/appliances/device", "/v1/consumers")):
+                writes.append(route)
+
+    page.on("request", track)
+    now = datetime.now(UTC)
+    interval_start = now.replace(minute=now.minute // 5 * 5, second=0, microsecond=0)
+    shift = interval_start - LEARNING_FIXTURE_NOW
+    rows = [
+        {**row, "at": (datetime.fromisoformat(row["at"]) + shift).isoformat()}
+        for row in readings(cycles=1)[6:33]
+    ]
+    [device] = post(
+        "history",
+        {
+            "power_entity": power,
+            "rows": rows,
+            "synthetic": True,
+        },
+    )["appliances"]["devices"]
+    task = post(
+        "tasks",
+        {
+            "request_id": "browser-learned-cycle",
+            "ready_at": (now + timedelta(minutes=30)).isoformat(),
+            "deadline": (now + timedelta(hours=4)).isoformat(),
+        },
+    )["result"]
+    assert task["profile"] == device["profile"]
+
+    page.clock.fast_forward(11000)
+    expect(page.locator("#appliance-evidence")).to_contain_text("Automatic learning: Ready")
+    confirmation.get_by_role("button", name="Remove appliance", exact=True).click()
+    expect(membership).to_have_text("Open cycle")
+    expect(page.locator("#save-state")).to_contain_text("Resolve this appliance's open cycle")
+    assert writes == []
+
+    settled = post("cancel", {"task_id": task["id"]})["appliances"]
+    page.clock.fast_forward(11000)
+    expect(membership).to_have_text("Added")
+    page.locator("#appliance-more summary").click()
+    remove.click()
+    expect(confirmation).to_be_visible()
+    with page.expect_response(
+        lambda response: (
+            response.request.method == "POST" and response.url.endswith("/v1/appliances/device")
+        )
+    ) as permission_write:
+        confirmation.get_by_role("button", name="Remove appliance", exact=True).click()
+    assert permission_write.value.status == 200
+    assert permission_write.value.request.post_data_json["expected_version"] == settled["revision"]
+    expect(page.locator("#appliance-empty")).to_be_visible()
+    expect(page.locator("#save-state")).to_contain_text("All changes saved")
+    persisted = page.request.get(url + "/v1/consumers", headers=headers).json()
+    assert all(item["entity_id"] != entity for item in persisted["selected"])
+    assert writes == ["/v1/appliances/device", "/v1/consumers"]
 
 
 def test_removing_appliance_revokes_shifting_before_source_removal(app_page):

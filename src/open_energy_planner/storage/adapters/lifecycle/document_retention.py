@@ -43,30 +43,32 @@ def _progress(documents):
     ):
         raise ValueError("Invalid document retention progress")
     cursor = progress["after"]
-    if cursor is not None:
-        if progress["stage"] == "values":
-            valid = isinstance(cursor, str) and REFERENCE_PATTERN.fullmatch(cursor)
-        elif progress["stage"] == "complete":
-            valid = (
-                isinstance(cursor, list)
-                and len(cursor) == 4
-                and all(isinstance(part, str) and part for part in cursor)
-                and cursor[0] in EXPIRING_KINDS
-            )
-            if valid:
-                try:
-                    valid = utc_stamp(datetime.fromisoformat(cursor[1])) == cursor[1]
-                except ValueError:
-                    valid = False
-        else:
-            valid = (
-                isinstance(cursor, list)
-                and len(cursor) == 2
-                and all(isinstance(part, str) and part for part in cursor)
-            )
-        if not valid:
-            raise ValueError("Invalid document retention cursor")
+    if cursor is not None and not _valid_cursor(progress["stage"], cursor):
+        raise ValueError("Invalid document retention cursor")
     return progress
+
+
+def _cursor_parts(cursor, count):
+    """Recognize a persisted lexical tuple without accepting empty key fields."""
+    return (
+        isinstance(cursor, list)
+        and len(cursor) == count
+        and all(isinstance(part, str) and part for part in cursor)
+    )
+
+
+def _valid_cursor(stage, cursor):
+    """Check each phase's continuation key, including the expiry index's fixed UTC format."""
+    if stage == "documents":
+        return _cursor_parts(cursor, 2)
+    if stage == "values":
+        return isinstance(cursor, str) and bool(REFERENCE_PATTERN.fullmatch(cursor))
+    if not _cursor_parts(cursor, 4) or cursor[0] not in EXPIRING_KINDS:
+        return False
+    try:
+        return utc_stamp(datetime.fromisoformat(cursor[1])) == cursor[1]
+    except ValueError:
+        return False
 
 
 def _backfill(connection, progress, now):
@@ -172,31 +174,32 @@ def _old_family(connection, namespace, identity, cutoff):
     return rows if all(row["created_at"] < cutoff for row in rows) else []
 
 
-def _expire(connection, progress, now):
-    """Seek one indexed kind/age range at a time, inspecting at most 128 candidate rows per tick."""
-    cutoff = utc_stamp(now.astimezone(UTC) - timedelta(days=DOCUMENT_RETENTION_DAYS))
-    cursor = progress["after"]
-    kinds = sorted(EXPIRING_KINDS)
+def _expiry_seek_ranges(kind, cursor):
+    """Resume via scalar index ranges in lexical order within the cursor's kind."""
+    if cursor is None or kind != cursor[0]:
+        return ((),)
+    age, namespace, name = cursor[1:]
+    return (
+        (
+            DOCUMENT_METADATA.c.created_at == age,
+            DOCUMENT_METADATA.c.namespace == namespace,
+            DOCUMENT_METADATA.c.name > name,
+        ),
+        (DOCUMENT_METADATA.c.created_at == age, DOCUMENT_METADATA.c.namespace > namespace),
+        (DOCUMENT_METADATA.c.created_at > age,),
+    )
+
+
+def _expiry_candidates(connection, cursor, cutoff):
+    """Seek at most one bounded page in indexed kind, age, namespace and name order."""
     rows = []
-    for kind in kinds:
+    for kind in sorted(EXPIRING_KINDS):
         if cursor is not None and kind < cursor[0]:
             continue
         query = select(DOCUMENT_METADATA).where(
             DOCUMENT_METADATA.c.kind == kind, DOCUMENT_METADATA.c.created_at < cutoff
         )
-        ranges = [()]
-        if cursor is not None and kind == cursor[0]:
-            age, namespace, name = cursor[1:]
-            ranges = [
-                (
-                    DOCUMENT_METADATA.c.created_at == age,
-                    DOCUMENT_METADATA.c.namespace == namespace,
-                    DOCUMENT_METADATA.c.name > name,
-                ),
-                (DOCUMENT_METADATA.c.created_at == age, DOCUMENT_METADATA.c.namespace > namespace),
-                (DOCUMENT_METADATA.c.created_at > age,),
-            ]
-        for bounds in ranges:
+        for bounds in _expiry_seek_ranges(kind, cursor):
             rows.extend(
                 connection.execute(
                     query.where(*bounds)
@@ -214,6 +217,14 @@ def _expire(connection, progress, now):
                 break
         if len(rows) == DOCUMENT_RETENTION_BATCH_ROWS:
             break
+    return rows
+
+
+def _expire(connection, progress, now):
+    """Delete whole, old, unreferenced families and publish only the completed cursor."""
+    cutoff = utc_stamp(now.astimezone(UTC) - timedelta(days=DOCUMENT_RETENTION_DAYS))
+    cursor = progress["after"]
+    rows = _expiry_candidates(connection, cursor, cutoff)
     removed = 0
     for row in rows:
         family = _old_family(connection, row["namespace"], row["identity"], cutoff)
