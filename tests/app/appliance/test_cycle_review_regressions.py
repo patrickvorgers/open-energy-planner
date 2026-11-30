@@ -448,3 +448,69 @@ def test_failed_source_withdrawal_keeps_state_and_cache_until_explicit_only_rebu
     assert profile(service.state["devices"][ENTITY]["profile"]).energy_kwh == pytest.approx(3)
     restored = ApplianceService(service.documents, service.consumers)
     assert restored.state == json.loads(json.dumps(service.state))
+
+
+def test_relink_clears_stale_progress_without_withdrawing_current_source_evidence(service):
+    """Clear old source progress while retained learning and cached current evidence remain usable."""
+    service.learn_history(ENTITY, POWER, one_kwh_readings(), False, NOW)
+    original_profile = deepcopy(service.state["devices"][ENTITY]["profile"])
+    original_cache = deepcopy(service._cycle_records)
+    data = deepcopy(service.state)
+    settings = data["devices"][ENTITY]
+    previous_source = "sensor.previous_power"
+    settings["fine_import"] = {"power_entity": previous_source}
+    settings["observed_run"] = {"power_entity": previous_source}
+    settings["raw_history"] = {"power_entity": previous_source}
+    settings["report_coverage"] = {"power_entity": previous_source}
+    settings["history_import"] = {"power_entity": previous_source}
+    settings["hourly_weight"] = 7
+    service.commit(data)
+
+    service.sync_sources()
+
+    settings = service.state["devices"][ENTITY]
+    assert {
+        "fine_import",
+        "observed_run",
+        "raw_history",
+        "report_coverage",
+        "history_import",
+        "hourly_weight",
+    }.isdisjoint(settings)
+    assert settings["learning_source"] == POWER
+    assert settings["profile"] == original_profile
+    assert service._cycle_records == original_cache
+    assert len(list(service.documents.iter_prefix("appliance-detected-"))) == 1
+
+
+def test_fine_archive_cannot_cover_missing_hourly_evidence_after_restart(service, monkeypatch):
+    """A retained fine sample cannot stand in for a missing hourly sample during cold hydration."""
+    from tests.app.appliance.support import hourly_rows
+
+    service.learn_history(ENTITY, POWER, one_kwh_readings(), False, NOW)
+    service.learn_history(
+        ENTITY,
+        POWER,
+        hourly_rows(NOW - timedelta(days=10), [0, 0, 1000, 0, 0]),
+        False,
+        NOW,
+        sample_seconds=3600,
+    )
+    restarted = ApplianceService(service.documents, service.consumers)
+    before = deepcopy(restarted.state)
+    original_iter = restarted.documents.iter_prefix
+
+    def hide_hourly_archive(prefix):
+        """Expose complete fine evidence but omit the hourly sample backing the durable model."""
+        if prefix != "appliance-hourly-":
+            yield from original_iter(prefix)
+
+    monkeypatch.setattr(restarted.documents, "iter_prefix", hide_hourly_archive)
+    with pytest.raises(ValueError, match="Archived cycle evidence is incomplete"):
+        restarted.learn_history(ENTITY, POWER, [], False, NOW)
+    assert restarted.state == before
+    assert not restarted._cycle_records
+    monkeypatch.setattr(restarted.documents, "iter_prefix", original_iter)
+    restarted.learn_history(ENTITY, POWER, [], False, NOW)
+    assert restarted.state["devices"][ENTITY]["hourly_profile"]["samples"] == 1
+    assert restarted.state["devices"][ENTITY]["learned_profile"]["samples"] == 1

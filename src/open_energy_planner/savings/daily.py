@@ -135,36 +135,13 @@ def _record_frame(scenarios, paired, matched_components, frame, accepted, missin
 
 def _market_check(store, plans, start, end):
     """Validate a frame's market, reading historical plan metadata only when needed."""
-    activations = None
-    markets = {}
+    historical_market = _historical_market_lookup(store, plans, start, end)
 
     def check(context, frame_start, contract):
         """Reject unresolved or mismatched market identities before billing."""
-        nonlocal activations
         market = context.get("market_identity")
         if market is None:
-            if activations is None:
-                activations = [
-                    (start, store.context_plan(start)),
-                    *(
-                        (datetime.fromisoformat(item["activated_at"]), item["plan_id"])
-                        for item in store.activations(start, end)
-                        if item["plan_id"] and datetime.fromisoformat(item["activated_at"]) > start
-                    ),
-                ]
-            identity = next(
-                (plan_id for instant, plan_id in reversed(activations) if instant <= frame_start),
-                None,
-            )
-            if identity not in markets:
-                original = plans.get_context(identity) if identity else None
-                markets[identity] = (
-                    {key: original[key] for key in ("currency", "market_area") if key in original}
-                    if original
-                    else {}
-                )
-            market = markets[identity]
-
+            market = historical_market(frame_start)
         if not all(key in market for key in ("currency", "market_area")):
             raise PendingSettlement("Historical market identity is unresolved")
         if any(
@@ -174,6 +151,72 @@ def _market_check(store, plans, start, end):
             raise PendingSettlement("Historical market identity changed")
 
     return check
+
+
+def _historical_market_lookup(store, plans, start, end):
+    """Reuse the first bounded activation read and each original plan's market metadata."""
+    activations = None
+    markets = {}
+
+    def lookup(frame_start):
+        """Find the active archived plan without guessing its market from prices."""
+        nonlocal activations
+        if activations is None:
+            activations = [
+                (start, store.context_plan(start)),
+                *(
+                    (datetime.fromisoformat(item["activated_at"]), item["plan_id"])
+                    for item in store.activations(start, end)
+                    if item["plan_id"] and datetime.fromisoformat(item["activated_at"]) > start
+                ),
+            ]
+        identity = next(
+            (plan_id for instant, plan_id in reversed(activations) if instant <= frame_start),
+            None,
+        )
+        if identity not in markets:
+            original = plans.get_context(identity) if identity else None
+            markets[identity] = (
+                {key: original[key] for key in ("currency", "market_area") if key in original}
+                if original
+                else {}
+            )
+        return markets[identity]
+
+    return lookup
+
+
+def _measured_rows(store, cursor, end):
+    """Page original rows in chronological order and reject overlaps before billing."""
+    while cursor < end:
+        rows = store.frames(cursor, end=end)
+        if not rows:
+            break
+        for row in rows:
+            frame = parse_frame(row["frame"])
+            if frame.start < cursor or frame.end > end:
+                raise ValueError("Daily settlement frames overlap calendar boundaries")
+            yield frame, row
+            cursor = frame.end
+
+
+def _finalize_report(report, day, timezone, upgrade, previous, now):
+    """Apply calendar finality and hash durable evidence independently of evaluation times."""
+    report["finalizes_after"] = max(
+        finalization_time(day.isoformat(), timezone),
+        finalization_time(upgrade["day"], timezone),
+    ).isoformat()
+    report["finalized_at"] = (
+        now.isoformat()
+        if (
+            now >= datetime.fromisoformat(report["finalizes_after"])
+            and (previous is None or previous["finalized_at"] is not None)
+        )
+        else None
+    )
+    report["evidence_version"] = version(
+        {key: value for key, value in report.items() if key not in ("evaluated_at", "finalized_at")}
+    )
 
 
 class DailySavings:
@@ -214,6 +257,22 @@ class DailySavings:
         timezone = location.timezone
         zone = ZoneInfo(timezone)
         today = now.astimezone(zone).date()
+        progress, upgrade = self._daily_progress(timezone, today)
+        initial = capture_start(datetime.fromisoformat(first))
+        day = self._settlement_day(progress, initial, zone, today)
+        if day >= today:
+            return None
+        start, _end = day_window(day.isoformat(), timezone)
+        previous = self.store.day(before=start, latest=True)
+        if previous and previous["end"] != start.isoformat():
+            raise ValueError("Daily savings calendar continuity is unavailable")
+        report = self.calculate(day.isoformat(), timezone, contract, now, initial)
+        _finalize_report(report, day, timezone, upgrade, previous, now)
+        self._publish_day(day, _end, report)
+        return report
+
+    def _daily_progress(self, timezone, today):
+        """Prepare the chronological cursor and freeze the original local calendar."""
         progress = (
             self.documents.read("daily-progress.json")
             if self.documents.exists("daily-progress.json")
@@ -231,37 +290,7 @@ class DailySavings:
             self.documents.write(
                 "daily-upgrade.json", {"day": today.isoformat(), "timezone": timezone}
             )
-        upgrade = self.documents.read("daily-upgrade.json")
-        initial = capture_start(datetime.fromisoformat(first))
-        day = self._settlement_day(progress, initial, zone, today)
-        if day >= today:
-            return None
-        start, _end = day_window(day.isoformat(), timezone)
-        previous = self.store.day(before=start, latest=True)
-        if previous and previous["end"] != start.isoformat():
-            raise ValueError("Daily savings calendar continuity is unavailable")
-        report = self.calculate(day.isoformat(), timezone, contract, now, initial)
-        report["finalizes_after"] = max(
-            finalization_time(day.isoformat(), timezone),
-            finalization_time(upgrade["day"], timezone),
-        ).isoformat()
-        report["finalized_at"] = (
-            now.isoformat()
-            if (
-                now >= datetime.fromisoformat(report["finalizes_after"])
-                and (previous is None or previous["finalized_at"] is not None)
-            )
-            else None
-        )
-        report["evidence_version"] = version(
-            {
-                key: value
-                for key, value in report.items()
-                if key not in ("evaluated_at", "finalized_at")
-            }
-        )
-        self._publish_day(day, _end, report)
-        return report
+        return progress, self.documents.read("daily-upgrade.json")
 
     def _settlement_day(self, progress, initial, zone, today):
         """Follow the checkpoint and revisit the oldest provisional day once caught up."""
@@ -343,29 +372,20 @@ class DailySavings:
         }
         price_versions = set()
         check_market = _market_check(self.store, self.runtime.plans, start, end)
-        while cursor < end:
-            rows = self.store.frames(cursor, end=end)
-            if not rows:
-                break
-            for row in rows:
-                frame = parse_frame(row["frame"])
-                if frame.start < cursor or frame.end > end:
-                    raise ValueError("Daily settlement frames overlap calendar boundaries")
-                if frame.start > cursor:
-                    _record_missing_interval(scenarios, cursor, frame.start, MISSING_MEASUREMENTS)
-                accepted, missing_reasons = self._price_frame(
-                    contract,
-                    frame,
-                    row["context"],
-                    market_rows,
-                    check_market,
-                    energy,
-                    price_versions,
-                )
-                _record_frame(
-                    scenarios, paired, matched_components, frame, accepted, missing_reasons
-                )
-                cursor = frame.end
+        for frame, row in _measured_rows(self.store, cursor, end):
+            if frame.start > cursor:
+                _record_missing_interval(scenarios, cursor, frame.start, MISSING_MEASUREMENTS)
+            accepted, missing_reasons = self._price_frame(
+                contract,
+                frame,
+                row["context"],
+                market_rows,
+                check_market,
+                energy,
+                price_versions,
+            )
+            _record_frame(scenarios, paired, matched_components, frame, accepted, missing_reasons)
+            cursor = frame.end
         if cursor < end:
             _record_missing_interval(scenarios, cursor, end, MISSING_MEASUREMENTS)
         expected = (end - start).total_seconds()
@@ -481,20 +501,24 @@ class DailySavings:
         return PENDING_SETTLEMENT_MESSAGES.get(issue, MISSING_ACCOUNT)
 
 
-def add_energy(totals, frame, bindings):
-    """Retain measured energy independently of monetary coverage. Each metric keeps its own missing-data coverage."""
+def _measured_energy_terms(bindings):
+    """Translate each configured metric into validated signed energy terms."""
     if not isinstance(bindings, dict) or any(
         not isinstance(bindings[name], list) for name in ("imports", "exports", "terms", "solar")
     ):
         raise ValueError("Invalid measured energy bindings")
-    members = {
+    return {
         "grid_import": [EnergyTerm(identity, 1) for identity in bindings["imports"]],
         "grid_export": [EnergyTerm(identity, 1) for identity in bindings["exports"]],
         "household": [EnergyTerm(**term) for term in bindings["terms"]],
         "solar_ac": [EnergyTerm(source["entity_id"], 1) for source in bindings["solar"]],
     }
+
+
+def _measured_energy_amounts(frame, bindings):
+    """Admit all usable metrics for a frame before any total is updated."""
     amounts = {}
-    for key, terms in members.items():
+    for key, terms in _measured_energy_terms(bindings).items():
         if len({term.entity_id for term in terms}) != len(terms):
             raise ValueError("Duplicate measured energy bindings")
         if key == "solar_ac" and any(
@@ -506,7 +530,12 @@ def add_energy(totals, frame, bindings):
             if amount < 0:
                 continue
             amounts[key] = amount
-    for key, amount in amounts.items():
+    return amounts
+
+
+def add_energy(totals, frame, bindings):
+    """Retain measured energy independently of monetary coverage. Each metric keeps its own missing-data coverage."""
+    for key, amount in _measured_energy_amounts(frame, bindings).items():
         metric = totals[key]
         metric["kwh"] = fsum((metric["kwh"] or 0.0, amount))
         metric["coverage_seconds"] += (frame.end - frame.start).total_seconds()

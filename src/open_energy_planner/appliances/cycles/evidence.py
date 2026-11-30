@@ -139,6 +139,20 @@ def representative_hourly_profile(records):
     return replace(profile, power_w=powers)
 
 
+def _merge_nonoverlapping_ranges(coarse, fine):
+    """Keep distinct coarse evidence only where a finer run does not cover it."""
+    fine_starts = [instant(record["started_at"]) for record in fine]
+
+    def overlaps_fine(record):
+        """Find a finer view with a bounded lookup instead of comparing every historical pair."""
+        previous = bisect_left(fine_starts, instant(record["completed_at"])) - 1
+        return previous >= 0 and instant(fine[previous]["completed_at"]) > instant(
+            record["started_at"]
+        )
+
+    return fine + [record for record in coarse if not overlaps_fine(record)]
+
+
 def _reconcile_cycle_ranges(records):
     """Retain separate resolution summaries and select independent evidence for the model."""
     fine = [record for record in records if record.get("quality") != "hourly_estimate"]
@@ -155,18 +169,7 @@ def _reconcile_cycle_ranges(records):
             or record.get("quality") == "explicit_completion"
         ]
     fine = distinct_ranges(fine)
-    fine_starts = [instant(record["started_at"]) for record in fine]
-
-    def overlaps_fine(record):
-        """Find a finer view with a bounded lookup instead of comparing every historical pair."""
-        previous = bisect_left(fine_starts, instant(record["completed_at"])) - 1
-        return previous >= 0 and instant(fine[previous]["completed_at"]) > instant(
-            record["started_at"]
-        )
-
-    distinct = (
-        fine if observed else fine + [record for record in coarse if not overlaps_fine(record)]
-    )
+    distinct = fine if observed else _merge_nonoverlapping_ranges(coarse, fine)
     explicit_only = bool(fine) and all(
         record.get("quality") == "explicit_completion" for record in fine
     )
@@ -252,6 +255,18 @@ def _set_profile_basis(settings, observed, explicit_only, fine):
         settings["profile_basis"] = ProfileBasis.STATISTICS
 
 
+def _record_hourly_learning(settings, coarse, hourly, hourly_weight):
+    """Retain the independent hourly estimate and the range it represents."""
+    if hourly:
+        settings.update(
+            hourly_profile=asdict(hourly),
+            hourly_weight=hourly_weight,
+            hourly_first_start=min((record["started_at"] for record in coarse), key=instant),
+            hourly_last_end=max((record["completed_at"] for record in coarse), key=instant),
+            hourly_synthetic=any(record["synthetic"] for record in coarse),
+        )
+
+
 def refine(settings, records):
     """Use all distinct cycles for energy and available fine cycles for the timing shape.
 
@@ -279,14 +294,7 @@ def refine(settings, records):
     else:
         combined = representative_hourly_profile(coarse)
         settings["hourly_profile_policy"] = HOURLY_PROFILE_POLICY
-    if hourly:
-        settings.update(
-            hourly_profile=asdict(hourly),
-            hourly_weight=hourly_weight,
-            hourly_first_start=min((record["started_at"] for record in coarse), key=instant),
-            hourly_last_end=max((record["completed_at"] for record in coarse), key=instant),
-            hourly_synthetic=any(record["synthetic"] for record in coarse),
-        )
+    _record_hourly_learning(settings, coarse, hourly, hourly_weight)
     if fine_profile:
         settings.update(
             learned_profile=asdict(fine_profile),

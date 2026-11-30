@@ -62,6 +62,13 @@ def test_period_requires_auth_and_bounds_without_replanning(tmp_path):
                     headers=headers,
                 ) as response:
                     assert response.status == 400
+                async with client.get(
+                    url + "/v1/savings",
+                    params={"revision": "a" * 64},
+                    headers=headers,
+                ) as response:
+                    assert response.status == 404
+                    assert await response.text() == "Evaluation version not found"
                 async with client.get(url + "/v1/snapshot", headers=headers) as response:
                     assert (await response.json())["plan"] == before
                 async with client.get(url + "/overview") as response:
@@ -116,10 +123,11 @@ def test_price_fetch_is_free_but_retention_waits_for_financial_publication(tmp_p
     from open_energy_planner.prices.service import PriceService
     from open_energy_planner.prices.storage.adapters.store import PriceStore
     from open_energy_planner.savings.daily import DailySavings
+    from open_energy_planner.savings.repricing import PlanValuations
     from open_energy_planner.storage.adapters.documents import SqlDocuments
     from tests.app.price.test_prices import published
 
-    entered, release, published_finance, saving = Event(), Event(), Event(), Event()
+    entered, release, published_finance, repriced, saving = (Event() for _ in range(5))
 
     def financial_publication(self, *_args):
         """Hold the worker's publication barrier until concurrent source and control-path checks finish."""
@@ -127,6 +135,16 @@ def test_price_fetch_is_free_but_retention_waits_for_financial_publication(tmp_p
         assert release.wait(10)
         published_finance.set()
 
+    repricing = PlanValuations.process
+
+    def reprice(*arguments):
+        """Repricing remains behind measured settlement and before deferred market writes."""
+        assert published_finance.is_set()
+        result = repricing(*arguments)
+        repriced.set()
+        return result
+
+    monkeypatch.setattr(PlanValuations, "process", reprice)
     monkeypatch.setattr(DailySavings, "process", financial_publication)
 
     async def scenario():
@@ -151,7 +169,7 @@ def test_price_fetch_is_free_but_retention_waits_for_financial_publication(tmp_p
             def ordered_save(rows):
                 """Detect persistence before financial publication even if the database itself would serialize writes."""
                 saving.set()
-                assert published_finance.is_set()
+                assert repriced.is_set()
                 return save(rows)
 
             async def observed_accept(candidate, day=None):
