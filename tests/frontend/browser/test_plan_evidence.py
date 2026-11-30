@@ -1718,11 +1718,12 @@ def test_planning_listing_failure_only_updates_the_current_overview(
             route.fallback()
         else:
             held.append(route)
+            page.locator("body").evaluate("body => body.dataset.heldPlanListing = 'true'")
 
     page.route("**/v1/plans?limit=20", hold_first_listing)
     refresh = page.get_by_role("button", name="Refresh overview", exact=True)
-    with page.expect_request("**/v1/plans?limit=20"):
-        refresh.click()
+    refresh.click()
+    expect(page.locator("body")).to_have_attribute("data-held-plan-listing", "true")
     assert len(held) == 1
     status = page.locator("#overview-status")
     if view_after_request == "savings":
