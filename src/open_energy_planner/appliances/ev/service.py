@@ -92,14 +92,40 @@ class EVService:
     def commit(self, state, selected=None, telemetry=None):
         """Commit intent and current telemetry atomically without archiving every sensor refresh."""
         if state == self.state:
-            with self.documents.transaction():
-                if selected is not None and tuple(selected) != self.consumers.selected:
-                    self.consumers.save(tuple(selected), self.consumers.version)
-                if telemetry is not None and telemetry != self.telemetry:
-                    self.documents.write(TELEMETRY_KEY, telemetry)
-            if telemetry is not None:
-                self.telemetry = telemetry
+            self._commit_unchanged_state(selected, telemetry)
             return
+        snapshot, changed = self._configuration_archive(state)
+        revision = digest(snapshot)
+        transaction = (
+            self.documents.transaction()
+            if selected is None
+            else self.consumers.saving_selection(
+                tuple(selected), self.consumers.version, self.documents
+            )
+        )
+        with transaction:
+            self._write_request_versions(changed, snapshot["request_changes"])
+            self.documents.write("ev-state-" + revision + ".json", snapshot)
+            self.documents.write(STATE_KEY, snapshot)
+            if telemetry is not None and telemetry != self.telemetry:
+                self.documents.write(TELEMETRY_KEY, telemetry)
+        self.state = state
+        self.archive_revision = revision
+        if telemetry is not None:
+            self.telemetry = telemetry
+
+    def _commit_unchanged_state(self, selected, telemetry):
+        """Keep existing intent history when only selection or observed telemetry changes."""
+        with self.documents.transaction():
+            if selected is not None and tuple(selected) != self.consumers.selected:
+                self.consumers.save(tuple(selected), self.consumers.version)
+            if telemetry is not None and telemetry != self.telemetry:
+                self.documents.write(TELEMETRY_KEY, telemetry)
+        if telemetry is not None:
+            self.telemetry = telemetry
+
+    def _configuration_archive(self, state):
+        """Build the immutable revision with active requests and pointers to changed requests."""
         changed = {
             request_id: record
             for request_id, record in state["requests"].items()
@@ -116,29 +142,16 @@ class EVService:
             },
             "previous_revision": self.archive_revision,
         }
-        revision = digest(snapshot)
-        transaction = (
-            self.documents.transaction()
-            if selected is None
-            else self.consumers.saving_selection(
-                tuple(selected), self.consumers.version, self.documents
+        return snapshot, changed
+
+    def _write_request_versions(self, changed, versions):
+        """Persist the original request evidence and its latest pointer in the same transaction."""
+        for request_id, record in changed.items():
+            self.documents.write(
+                REQUEST_VERSION_PREFIX + versions[request_id] + ".json",
+                record,
             )
-        )
-        with transaction:
-            for request_id, record in changed.items():
-                self.documents.write(
-                    REQUEST_VERSION_PREFIX + snapshot["request_changes"][request_id] + ".json",
-                    record,
-                )
-                self.documents.write(REQUEST_CURRENT_PREFIX + request_id + ".json", record)
-            self.documents.write("ev-state-" + revision + ".json", snapshot)
-            self.documents.write(STATE_KEY, snapshot)
-            if telemetry is not None and telemetry != self.telemetry:
-                self.documents.write(TELEMETRY_KEY, telemetry)
-        self.state = state
-        self.archive_revision = revision
-        if telemetry is not None:
-            self.telemetry = telemetry
+            self.documents.write(REQUEST_CURRENT_PREFIX + request_id + ".json", record)
 
     @property
     def revision(self):
