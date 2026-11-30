@@ -11,7 +11,6 @@ from open_energy_planner.forecast_selection.calculation.accuracy import MAX_ACCU
 from open_energy_planner.storage.adapters.lifecycle import sqlalchemy as repository_module
 from open_energy_planner.storage.adapters.lifecycle.schema import ACTIVATIONS
 from tests.app.demand.test_demand import config
-from tests.database.contracts.test_plan_archive_backends import plan
 from tests.database.support.archive import make_store
 
 
@@ -41,8 +40,11 @@ def test_control_days_bulk_read_preserves_publication_boundaries(tmp_path, monke
     def publish(at, sensor, *, enabled=True):
         """Publish or disable a real stored plan, preserving its immutable control leaf."""
         PublicationClock.instant = at
-        document = plan("controlled-" + sensor)
-        document["forecast_quality_controlled"] = [sensor]
+        document = {
+            "plan_id": "controlled-" + sensor,
+            "generated_at": (start - timedelta(days=101)).isoformat(),
+            "forecast_quality_controlled": [sensor],
+        }
         repository.state.update(plan=document, enabled=enabled)
         repository.save()
 
