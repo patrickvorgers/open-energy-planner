@@ -401,6 +401,9 @@ def test_transfer_progress_reports_real_copy_and_verification_counts(route):
         overwrite_target=True,
         progress=lambda phase, done, total: progress.append((phase, done, total)),
     )
+    transition = next(index for index, entry in enumerate(progress) if entry[0] == "verifying")
+    assert {entry[0] for entry in progress[:transition]} == {"copying"}
+    assert {entry[0] for entry in progress[transition:]} == {"verifying"}
     for phase in ("copying", "verifying"):
         rows = [entry for entry in progress if entry[0] == phase]
         assert rows[0][1] == 0

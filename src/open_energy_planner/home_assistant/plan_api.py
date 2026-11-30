@@ -32,6 +32,14 @@ def command_mode(repository, live):
     return state, revision, plan if expires_at > datetime.now(UTC) else None
 
 
+def _require_current_plan(repository, live, plan_id, conflict_text):
+    """Read the committed authority and reject a mismatched or inactive requested plan."""
+    state, _revision, current = command_mode(repository, live)
+    if current is None or current["plan_id"] != plan_id:
+        raise web.HTTPConflict(text=conflict_text)
+    return state, current
+
+
 def register(app, repository, planner, live, lock, command_context):
     """Register the app-owned read side of Home Assistant's command protocol."""
 
@@ -72,9 +80,9 @@ def register(app, repository, planner, live, lock, command_context):
         """Project one immutable command revision and reject a superseded read."""
         requested_id = request.query.get("plan_id")
         async with timed_lock(request, "plan_capture_wait", lock):
-            state, _revision, current = command_mode(repository, live)
-            if current is None or current["plan_id"] != requested_id:
-                raise web.HTTPConflict(text="The requested plan is no longer active")
+            state, current = _require_current_plan(
+                repository, live, requested_id, "The requested plan is no longer active"
+            )
             context = command_context()
         with phase(request, "plan_projection"):
 
@@ -89,11 +97,32 @@ def register(app, repository, planner, live, lock, command_context):
                 )
 
             document = await asyncio.to_thread(render)
-        _state, _revision, latest = command_mode(repository, live)
-        if latest is None or latest["plan_id"] != requested_id:
-            raise web.HTTPConflict(text="The requested plan is no longer active")
+        _require_current_plan(
+            repository, live, requested_id, "The requested plan is no longer active"
+        )
         return web.Response(text=document, content_type="application/json", headers=NO_STORE)
 
     app.router.add_get("/v1/ha/plan-status", status)
     app.router.add_get("/v1/ha/plan", plan)
     app.router.add_get("/v1/ha/measurement-config", measurement_config)
+
+
+def register_acknowledgement(app, repository, live, lock, save_state):
+    """Register the durable acceptance receipt under the shared app state lock."""
+
+    async def acknowledge(request):
+        """Record acceptance only for the current plan ID. Reject stale acknowledgements."""
+        body = await request.json()
+        if not isinstance(body, dict):
+            raise web.HTTPBadRequest(text="Invalid acknowledgement")
+        async with lock:
+            plan_id = body.get("plan_id")
+            state, _current = _require_current_plan(
+                repository, live, plan_id, "Acknowledgement refers to an inactive plan"
+            )
+            if state["acknowledged_plan"] != plan_id:
+                repository.state["acknowledged_plan"] = plan_id
+                await save_state()
+        return web.json_response({"accepted": True})
+
+    app.router.add_post("/v1/ack", acknowledge)

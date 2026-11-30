@@ -47,8 +47,12 @@ def test_additional_profile_requires_opt_in_and_distinguishable_evidence(service
         service.configure_additional_profile(ENTITY, True, "outdated")
     service.configure_additional_profile(ENTITY, True, service.revision)
     after = service.document()["devices"][0]
-    assert restore_profile(after["profile"]).duration_seconds == 90 * 60
-    assert restore_profile(after["additional_profile"]).duration_seconds == 180 * 60
+    default = restore_profile(after["profile"])
+    additional = restore_profile(after["additional_profile"])
+    assert default.duration_seconds == 90 * 60
+    assert additional.duration_seconds == 180 * 60
+    assert default.energy_kwh == pytest.approx(0.525)
+    assert additional.energy_kwh == pytest.approx(2.5625)
     assert after["additional_profile"]["samples"] == after["profile"]["samples"] == 3
 
     service.configure(ENTITY, True)

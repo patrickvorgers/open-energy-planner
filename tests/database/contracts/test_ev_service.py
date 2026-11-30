@@ -685,6 +685,8 @@ def test_small_ha_clock_skew_is_fresh_but_never_extends_maximum_report_age(servi
     "fault, reason",
     [
         ("future_soc", "SoC provenance is invalid"),
+        ("future_reported_soc", "SoC provenance is invalid"),
+        ("field_precedence", "EV report membership mismatch"),
         ("unknown_soc", "Unknown SoC cannot have a claimed measurement timestamp"),
         ("unbound_recognition", "Invalid vehicle recognition evidence"),
     ],
@@ -700,6 +702,11 @@ def test_invalid_vehicle_evidence_leaves_accepted_report_and_telemetry_intact(
     car = invalid["vehicles"][0]
     if fault == "future_soc":
         car["observed_at"] = (later + timedelta(seconds=6)).isoformat()
+    elif fault == "future_reported_soc":
+        car["reported_at"] = (later + timedelta(seconds=6)).isoformat()
+    elif fault == "field_precedence":
+        car["soc"] = None
+        invalid["points"] = []
     elif fault == "unknown_soc":
         car["soc"] = None
     else:
@@ -712,6 +719,8 @@ def test_invalid_vehicle_evidence_leaves_accepted_report_and_telemetry_intact(
     with pytest.raises(ValueError, match=reason):
         service.receive(invalid, later)
     assert (service.report, service.telemetry, service.state) == before
+    reloaded = EVService(service.documents, service.consumers, service.appliances)
+    assert (reloaded.telemetry, reloaded.state) == before[1:]
 
 
 def test_removing_energy_consumer_withdraws_ev_work_without_deleting_history(service):

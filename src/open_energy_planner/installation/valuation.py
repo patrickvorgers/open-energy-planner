@@ -94,6 +94,30 @@ def derive(problem, future_tariffs=()):
         ValueError: Later coverage is nonpositive, noncontiguous from the horizon
             end, extends beyond 24 hours, or produces invalid valuation evidence.
     """
+    samples, window_start, window_end, basis = _valuation_samples(problem, future_tariffs)
+    opportunities = _discharge_opportunities(problem, samples)
+    valuations = []
+    for unit in problem.batteries:
+        amounts = opportunities[unit.device_id]
+        volume = fsum(amount for amount, _ in amounts)
+        average = fsum(amount * rate for amount, rate in amounts) / volume if volume else 0
+        valuations.append(
+            TerminalValuation(
+                unit.device_id,
+                unit.battery.minimum_kwh,
+                min(volume, unit.battery.capacity_kwh - unit.battery.minimum_kwh),
+                average,
+                window_start,
+                window_end,
+                basis,
+                tuple(future_tariffs),
+            )
+        )
+    return tuple(valuations)
+
+
+def _valuation_samples(problem, future_tariffs):
+    """Build the trailing physical profile and apply contiguous later tariffs when available."""
     from .model import slice_interval
 
     end = problem.intervals[-1].start + timedelta(hours=problem.intervals[-1].duration_h)
@@ -136,39 +160,15 @@ def derive(problem, future_tariffs=()):
     else:
         samples = template
         window_start, window_end, basis = begin, end, "trailing_window_proxy"
+    return samples, window_start, window_end, basis
+
+
+def _discharge_opportunities(problem, samples):
+    """Accumulate positive later-use value after sharing converter and connection limits."""
     inverters = {inverter.inverter_id: inverter for inverter in problem.inverters}
     opportunities = {battery_item.device_id: [] for battery_item in problem.batteries}
     for step in samples:
-        pv_dc = {
-            key: fsum(
-                dict(step.pv_sources)[pv_source.source_id]
-                for pv_source in problem.pv_sources
-                if pv_source.inverter_id == key
-            )
-            for key in inverters
-        }
-        pv_ac = {
-            key: min(pv_dc[key] * inv.efficiency, inv.ac_limit_w * step.duration_h / WATTS_PER_KW)
-            for key, inv in inverters.items()
-        }
-        limits = {
-            battery_item.device_id: battery_item.battery.discharge_limit_w
-            * step.duration_h
-            / WATTS_PER_KW
-            * battery_item.dc_efficiency
-            * inverters[battery_item.inverter_id].efficiency
-            for battery_item in problem.batteries
-        }
-        for key, inv in inverters.items():
-            local = [
-                battery_item
-                for battery_item in problem.batteries
-                if battery_item.inverter_id == key
-            ]
-            total = fsum(limits[local_battery_entry.device_id] for local_battery_entry in local)
-            headroom = max(0, inv.ac_limit_w * step.duration_h / WATTS_PER_KW - pv_ac[key])
-            for local_battery in local:
-                limits[local_battery.device_id] *= min(1, headroom / total) if total else 0
+        pv_ac, limits = _available_discharge(problem, step, inverters)
         residual = step.load_kwh - fsum(pv_ac.values())
         budget = (
             min(residual, problem.grid_import_limit_w * step.duration_h / WATTS_PER_KW)
@@ -189,21 +189,43 @@ def derive(problem, future_tariffs=()):
             amount = limits[unit.device_id] * share / efficiency
             if rate > MIN_POSITIVE_VALUE_OR_VOLUME and amount > MIN_POSITIVE_VALUE_OR_VOLUME:
                 opportunities[unit.device_id].append((amount, rate))
-    valuations = []
-    for unit in problem.batteries:
-        amounts = opportunities[unit.device_id]
-        volume = fsum(amount for amount, _ in amounts)
-        average = fsum(amount * rate for amount, rate in amounts) / volume if volume else 0
-        valuations.append(
-            TerminalValuation(
-                unit.device_id,
-                unit.battery.minimum_kwh,
-                min(volume, unit.battery.capacity_kwh - unit.battery.minimum_kwh),
-                average,
-                window_start,
-                window_end,
-                basis,
-                tuple(future_tariffs),
-            )
+    return opportunities
+
+
+def _available_discharge(problem, step, inverters):
+    """Reserve converter headroom for PV and apportion the remainder across batteries."""
+    pv_by_source = dict(step.pv_sources)
+    pv_dc = {
+        inverter_id: fsum(
+            pv_by_source[pv_source.source_id]
+            for pv_source in problem.pv_sources
+            if pv_source.inverter_id == inverter_id
         )
-    return tuple(valuations)
+        for inverter_id in inverters
+    }
+    pv_ac = {
+        inverter_id: min(
+            pv_dc[inverter_id] * inverter.efficiency,
+            inverter.ac_limit_w * step.duration_h / WATTS_PER_KW,
+        )
+        for inverter_id, inverter in inverters.items()
+    }
+    limits = {
+        battery_item.device_id: battery_item.battery.discharge_limit_w
+        * step.duration_h
+        / WATTS_PER_KW
+        * battery_item.dc_efficiency
+        * inverters[battery_item.inverter_id].efficiency
+        for battery_item in problem.batteries
+    }
+    for inverter_id, inverter in inverters.items():
+        local = [
+            battery_item
+            for battery_item in problem.batteries
+            if battery_item.inverter_id == inverter_id
+        ]
+        total = fsum(limits[local_battery_entry.device_id] for local_battery_entry in local)
+        headroom = max(0, inverter.ac_limit_w * step.duration_h / WATTS_PER_KW - pv_ac[inverter_id])
+        for local_battery in local:
+            limits[local_battery.device_id] *= min(1, headroom / total) if total else 0
+    return pv_ac, limits

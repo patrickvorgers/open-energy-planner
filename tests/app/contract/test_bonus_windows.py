@@ -43,15 +43,29 @@ def test_opening_month_owns_overnight_tail(instant, expected):
 
 
 @pytest.mark.parametrize(
-    "start,opening,closing,expected_hours",
+    "start,opening,closing,expected_hours,expected_edges",
     [
-        ("2026-03-29T00:00:00+00:00", "02:15", "03:15", 0.25),
-        ("2026-10-25T00:00:00+00:00", "02:15", "02:45", 1),
-        ("2026-10-25T00:00:00+00:00", "02:15", "03:15", 1.75),
-        ("2026-10-25T00:00:00+00:00", "01:00", "04:00", 3),
+        ("2026-03-29T00:00:00+00:00", "02:15", "03:15", 0.25, ("01:00", "01:15")),
+        (
+            "2026-10-25T00:00:00+00:00",
+            "02:15",
+            "02:45",
+            1,
+            ("00:15", "00:45", "01:15", "01:45"),
+        ),
+        (
+            "2026-10-25T00:00:00+00:00",
+            "02:15",
+            "03:15",
+            1.75,
+            ("00:15", "01:00", "01:15", "02:15"),
+        ),
+        ("2026-10-25T00:00:00+00:00", "01:00", "04:00", 3, ("03:00",)),
     ],
 )
-def test_clock_and_monthly_have_identical_real_dst_payment(start, opening, closing, expected_hours):
+def test_clock_and_monthly_have_identical_real_dst_payment(
+    start, opening, closing, expected_hours, expected_edges
+):
     """Literal real-hour totals include autumn repetitions and exclude the missing spring hour."""
     start = datetime.fromisoformat(start)
     end = start + timedelta(hours=4)
@@ -60,7 +74,12 @@ def test_clock_and_monthly_have_identical_real_dst_payment(start, opening, closi
         "monthly_schedule", monthly_schedule=(ClockWindow(opening, closing),) * 12
     )
     for window in (clock, scheduled):
-        edges = (start, *window.boundaries(start, end, timezone="Europe/Amsterdam"), end)
+        boundaries = window.boundaries(start, end, timezone="Europe/Amsterdam")
+        assert boundaries == tuple(
+            datetime.fromisoformat(f"{start.date()}T{clock_edge}:00+00:00")
+            for clock_edge in expected_edges
+        )
+        edges = (start, *boundaries, end)
         paid_hours = sum(
             (right - left).total_seconds() / 3600
             for left, right in pairwise(edges)
@@ -129,12 +148,19 @@ def monthly_body():
 
 def test_monthly_wire_round_trip_preserves_exact_immutable_schedule():
     """API serialization retains disabled months, rule identity and the complete version hash."""
-    original = parse_contract(monthly_body(), NOW)
+    body = monthly_body()
+    body["bonuses"][0]["price_condition"] = {
+        "expression": "market + 0.01",
+        "operator": "less_than_or_equal",
+        "threshold": "0.0300",
+    }
+    original = parse_contract(body, NOW)
     document = contract_document(original)
     assert (
         document["bonuses"][0]["monthly_schedule"]
         == monthly_body()["bonuses"][0]["monthly_schedule"]
     )
+    assert document["bonuses"][0]["price_condition"] == body["bonuses"][0]["price_condition"]
     for key in ("status", "version", "preview", "bonus_preview", "recorded_at"):
         document.pop(key)
     assert parse_contract(document, NOW) == original

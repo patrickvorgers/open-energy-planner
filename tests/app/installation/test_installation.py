@@ -5,7 +5,13 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 
-from open_energy_planner.installation.model import BatteryState, InstallationProblem, PVUnit
+from open_energy_planner.installation.model import (
+    BatteryState,
+    Installation,
+    InstallationProblem,
+    InstalledBattery,
+    PVUnit,
+)
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.adapters.highs import HighsSolver
 from open_energy_planner.optimization.domain import Battery, Interval, SolveOptions, Status
@@ -129,6 +135,45 @@ def test_installation_problem_preserves_validation_precedence(earlier, later, er
     with pytest.raises(error_type) as error:
         replace(problem(), **earlier, **later)
 
+    assert str(error.value) == message
+
+
+@pytest.mark.parametrize(
+    ("changes", "error_type", "message"),
+    [
+        (
+            {"inverters": [], "additional_grid_power_entities": ["sensor.other"]},
+            TypeError,
+            "Installation collections must be immutable",
+        ),
+        (
+            {"additional_grid_power_entities": ["sensor.other"]},
+            TypeError,
+            "Invalid additional grid power sensors",
+        ),
+        (
+            {"additional_grid_export_entities": ("sensor.extra",)},
+            ValueError,
+            "Grid export requires its first cumulative meter",
+        ),
+        (
+            {"inverters": ()},
+            ValueError,
+            "Battery inverter reference missing",
+        ),
+        ({}, ValueError, "Measurement roles must be disjoint"),
+    ],
+)
+def test_installation_settings_keep_topology_and_measurement_rejection_order(
+    changes, error_type, message
+):
+    """Keep independent topology and meter-role checks in their established rejection order."""
+    battery = InstalledBattery("battery", "inverter", "sensor.soc", "sensor.power", 2, 3000, 3000)
+    settings = Installation(
+        "sensor.grid", 4000, 4000, (SolarInverter("inverter", 3000),), (battery,)
+    )
+    with pytest.raises(error_type) as error:
+        replace(settings, grid_power_entity="sensor.power", **changes)
     assert str(error.value) == message
 
 

@@ -108,6 +108,27 @@ def test_publication_distinguishes_configuration_and_device_work(field, reason):
     )
 
 
+def test_ev_capacity_reservation_change_precedes_candidate_input_mismatch():
+    """The frozen conservative EV reservation still depends on the original EV intent."""
+    original = replace(
+        capture(NOW, 0.5),
+        ev_revision="original-reservation",
+        ev_power_bounds=(("sensor.synthetic_charge_point", 7000),),
+    )
+    assert not original.problem.ev_work
+    document = {"input_snapshot_id": "different-snapshot"}
+    coordinator = PlanningCoordinator(service(), None)
+    coordinator.active = original
+
+    assert (
+        coordinator.publication_rejection(
+            document, NOW, replace(original, ev_revision="superseding-reservation")
+        )
+        == "planning_work_changed"
+    )
+    assert coordinator.publication_rejection(document, NOW, original) == "candidate_input_mismatch"
+
+
 def test_planning_activity_captures_the_actual_calculation_horizon(tmp_path):
     """A real successful calculation publishes its captured interval range on every activity update."""
     from open_energy_planner.activities.events import Events
