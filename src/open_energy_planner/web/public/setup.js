@@ -14,6 +14,7 @@ const DEFAULT_CALIBRATION_HOLD_HOURS = 3;
 let token = "", ingressSession = false,
     config,
     step = 0,
+    wizardAdvanceGeneration = 0,
     busy = false,
     discoveryTimer;
 let requestedStrategy = null, installationBaseline = null, installationReady = false;
@@ -739,6 +740,7 @@ function showStep(value) {
     $("next").hidden = step === 3;
     saveState.update();
     layout.show(step);
+    ++wizardAdvanceGeneration;
 }
 /** Validate an installation area before locking controls and reveal its invalid field. */
 function validateVisible(area = step) {
@@ -1127,21 +1129,29 @@ $("discard-installation").onclick = () => refreshInstallation(true);
 $("back").onclick = () => {
     if (!busy) showStep(step - 1);
 };
+/** Check the current stage and the connection details before asking the app for review. */
+function canAdvanceWizard() {
+    if (busy || !validateVisible()) return false;
+    return step !== 2 || validateVisible(0);
+}
+
 $("next").onclick = async () => {
-    if (busy || !validateVisible() || (step === 2 && !validateVisible(0))) return;
+    if (!canAdvanceWizard()) return;
+    const from = step, generation = ++wizardAdvanceGeneration;
     try {
-        if (step === 2) {
+        if (from === 2) {
             const summary = await api(
                 "/v1/setup/preview",
                 "POST",
                 definitions(),
             );
+            if (generation !== wizardAdvanceGeneration) return;
             $("review").textContent =
                 `${summary.solar_sources} solar source(s), ${summary.batteries} battery/batteries, ${summary.annual_kwh} kWh annual household consumption.`;
         }
-        showStep(step + 1);
+        showStep(from + 1);
     } catch (error) {
-        status(error.message);
+        if (generation === wizardAdvanceGeneration) status(error.message);
     }
 };
 $("wizard").onsubmit = (event) => event.preventDefault();

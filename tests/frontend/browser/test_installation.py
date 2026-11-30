@@ -1153,6 +1153,48 @@ def test_installation_failed_save_retains_draft_and_retries(app_page):
     assert saved["installation"]["version"] and saved["solar"]["version"]
 
 
+@pytest.mark.parametrize("outcome", ["success", "failure"])
+def test_wizard_preview_cannot_override_back_navigation(app_page, outcome):
+    """A pending review reply cannot move the user away from the chosen earlier wizard stage."""
+    page, url = app_page
+    discover(page, url)
+    connect(page)
+    grid(page)
+    forward = page.get_by_role("button", name="Continue", exact=True)
+    forward.click()
+    expect(page.get_by_role("heading", name="Batteries", exact=True)).to_be_visible()
+
+    preview_path = "**/v1/setup/preview"
+    held = []
+
+    def hold_preview(route):
+        """Keep the real request pending while the user clicks Back."""
+        held.append(route)
+
+    page.route(preview_path, hold_preview)
+    with page.expect_request(preview_path):
+        forward.click()
+    page.get_by_role("button", name="Back", exact=True).click()
+    solar = page.locator('[data-step="1"]')
+    expect(solar).to_be_visible()
+    if outcome == "success":
+        response = held[0].fetch()
+        assert response.ok
+        held[0].fulfill(response=response)
+    else:
+        held[0].fulfill(status=409, body="Outdated installation preview")
+    wait_for_product_reads(page)
+    expect(solar).to_be_visible()
+    expect(page.locator("#status")).not_to_contain_text("Outdated installation preview")
+
+    page.unroute(preview_path, hold_preview)
+    forward.click()
+    expect(page.get_by_role("heading", name="Batteries", exact=True)).to_be_visible()
+    forward.click()
+    expect(page.locator('[data-step="3"]')).to_be_visible()
+    assert read_settings(page, url)["installation"] is None
+
+
 def test_grid_only_app_wizard_keeps_optional_devices_absent(app_page):
     """Saving Energy-configured/grid-only setup creates no PV/battery sources, is responsive and can be reopened without changing its version."""
     page, url = app_page
