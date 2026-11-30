@@ -129,19 +129,7 @@ def window_summary(plan, scenarios, start, end):
     histories. No optimization, live prices, measurements or persistence is used.
     Missing scenario evidence stays unavailable independently of other scenarios.
     """
-    if (
-        not isinstance(start, datetime)
-        or not isinstance(end, datetime)
-        or start.utcoffset() is None
-        or end.utcoffset() is None
-        or start >= end
-    ):
-        raise ValueError("Choose an increasing, timezone-aware planning period")
-    intervals = plan["input_snapshot"]["problem"]["intervals"]
-    first = datetime.fromisoformat(intervals[0]["start"])
-    last = intervals[-1]
-    final = datetime.fromisoformat(last["start"]) + timedelta(hours=last["duration_h"])
-    start, end = max(start, first), min(end, final)
+    start, end = _covered_window(plan, start, end)
     result = {
         "period": None
         if start >= end
@@ -161,24 +149,7 @@ def window_summary(plan, scenarios, start, end):
             )
             continue
         try:
-            problem = physical_context(plan)
-            initial = {unit.device_id: unit.battery.initial_kwh for unit in problem.batteries}
-            reference_start = None
-            if name == "optimizer":
-                rows = _optimizer_rows(plan, problem)
-            else:
-                reference = scenarios[name]["comparison"]
-                if reference.get("financial_issue"):
-                    raise ValueError(WINDOW_COST_ISSUE)
-                rows = reference["reference"]
-                reference_start = reference["reference_start"]
-                initial = (
-                    reference_start["stored"] if reference_start["stored"] is not None else initial
-                )
-                if name == "without_battery":
-                    problem = replace(problem, batteries=(), terminal_valuations=())
-                    initial = {}
-            entry["costs"] = _costs(plan, problem, rows, initial, start, end, reference_start)
+            entry["costs"] = _scenario_costs(plan, scenarios, name, start, end)
         except (ValueError, KeyError, TypeError, OverflowError):
             entry["issue"] = WINDOW_COST_ISSUE
     baseline = result["scenarios"]["without_battery"].get("costs")
@@ -189,3 +160,40 @@ def window_summary(plan, scenarios, start, end):
             baseline["economic_cost"] - costs["economic_cost"] if baseline and costs else None
         )
     return result
+
+
+def _covered_window(plan, start, end):
+    """Validate aware bounds and intersect them with the retained plan intervals."""
+    if (
+        not isinstance(start, datetime)
+        or not isinstance(end, datetime)
+        or start.utcoffset() is None
+        or end.utcoffset() is None
+        or start >= end
+    ):
+        raise ValueError("Choose an increasing, timezone-aware planning period")
+    intervals = plan["input_snapshot"]["problem"]["intervals"]
+    first = datetime.fromisoformat(intervals[0]["start"])
+    last = intervals[-1]
+    final = datetime.fromisoformat(last["start"]) + timedelta(hours=last["duration_h"])
+    return max(start, first), min(end, final)
+
+
+def _scenario_costs(plan, scenarios, name, start, end):
+    """Choose that strategy's frozen energy rows and initial valuation stock."""
+    problem = physical_context(plan)
+    initial = {unit.device_id: unit.battery.initial_kwh for unit in problem.batteries}
+    reference_start = None
+    if name == "optimizer":
+        rows = _optimizer_rows(plan, problem)
+    else:
+        reference = scenarios[name]["comparison"]
+        if reference.get("financial_issue"):
+            raise ValueError(WINDOW_COST_ISSUE)
+        rows = reference["reference"]
+        reference_start = reference["reference_start"]
+        initial = reference_start["stored"] if reference_start["stored"] is not None else initial
+        if name == "without_battery":
+            problem = replace(problem, batteries=(), terminal_valuations=())
+            initial = {}
+    return _costs(plan, problem, rows, initial, start, end, reference_start)
