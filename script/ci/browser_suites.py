@@ -37,29 +37,30 @@ def worker_directory(directory, worker):
     return Path(directory) / f"browser-{worker}"
 
 
+def _worker_collection(directory, worker):
+    """Read one sorted inventory with the exact partition assigned to its worker."""
+    record = json.loads(
+        (worker_directory(directory, worker) / "browser-collected.json").read_text(encoding="utf-8")
+    )
+    if (
+        not isinstance(record, dict)
+        or type(record.get("worker")) is not int
+        or record.get("worker") != worker
+        or not isinstance(record.get("all"), list)
+        or record.get("selected") != partition(record["all"], worker)
+        or record["all"] != sorted(record["all"])
+    ):
+        raise ValueError(f"Invalid browser worker {worker} collection")
+    return record
+
+
 def collections(directory, *, machine=None):
     """Verify all worker inventories or one hosted machine's assigned pair.
 
     Whole-suite completion omits the machine argument and requires every worker.
     """
-    records = []
     try:
-        for worker in machine_workers(machine):
-            record = json.loads(
-                (worker_directory(directory, worker) / "browser-collected.json").read_text(
-                    encoding="utf-8"
-                )
-            )
-            if (
-                not isinstance(record, dict)
-                or type(record.get("worker")) is not int
-                or record.get("worker") != worker
-                or not isinstance(record.get("all"), list)
-                or record.get("selected") != partition(record["all"], worker)
-                or record["all"] != sorted(record["all"])
-            ):
-                raise ValueError(f"Invalid browser worker {worker} collection")
-            records.append(record)
+        records = [_worker_collection(directory, worker) for worker in machine_workers(machine)]
         if any(record["all"] != records[0]["all"] for record in records):
             raise ValueError("Browser worker inventories differ")
         return records
