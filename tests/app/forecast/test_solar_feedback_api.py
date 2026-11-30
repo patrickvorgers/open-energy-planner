@@ -321,9 +321,13 @@ def test_plan_feedback_partial_hours_and_complete_day_rule_over_http(tmp_path):
             response = await client.get("/v1/forecast-quality/days/2026-06-15", headers=headers)
             assert response.status == 200
             daily = (await response.json())["series"][0]
-            assert daily["daily"]["error_kwh"] is None
-            assert all(value is None for value in daily["metrics"].values())
-            assert daily["daily"]["evaluation_issue"]
+            for candidate in (daily, *daily["alternatives"]):
+                assert candidate["daily"]["measured_kwh"] == pytest.approx(9.65)
+                assert candidate["daily"]["error_kwh"] is None
+                assert all(value is None for value in candidate["metrics"].values())
+                assert candidate["daily"]["evaluation_issue"] == (
+                    "Curtailment feedback does not establish unrestricted production for this hour"
+                )
 
     asyncio.run(scenario())
 
