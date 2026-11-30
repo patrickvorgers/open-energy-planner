@@ -41,6 +41,34 @@ def test_confirmation_requires_explicit_consent_and_restores_focus(app_page, dis
     assert page.evaluate("window.confirmationWrites") == 0
 
 
+@pytest.mark.parametrize("opener_change", ["removed", "disabled"])
+def test_confirmation_restores_focus_to_heading_when_opener_is_gone(app_page, opener_change):
+    """When opening control is gone or disabled, keep keyboard focus within content."""
+    page, url = app_page
+    page.goto(url + "/appliance-settings/ev")
+    page.evaluate("""async () => {
+        const {confirmAction} = await import('/setup/confirmation.js');
+        const opener = document.createElement('button');
+        opener.textContent = 'Synthetic removal';
+        document.querySelector('main').append(opener);
+        opener.onclick = () => confirmAction({
+            title:'Remove synthetic device?', message:'Source and history are retained.',
+            confirmLabel:'Remove device'
+        });
+    }""")
+    opener = page.get_by_role("button", name="Synthetic removal", exact=True)
+    opener.click()
+    dialog = page.get_by_role("alertdialog", name="Remove synthetic device?", exact=True)
+    expect(dialog).to_be_visible()
+    opener.evaluate(
+        "(element, change) => { if (change === 'removed') element.remove(); else element.disabled = true; }",
+        opener_change,
+    )
+    dialog.get_by_role("button", name="Cancel", exact=True).click()
+    expect(dialog).to_have_count(0)
+    expect(page.locator("main h1")).to_be_focused()
+
+
 def test_confirmation_escapes_names_and_rejects_overlapping_requests(app_page):
     """Concurrent callers cannot inherit consent, and hostile names stay readable literal text."""
     page, url = app_page
