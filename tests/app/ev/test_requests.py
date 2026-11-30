@@ -263,6 +263,25 @@ def test_late_receipt_uses_original_completion_window_and_connection(
     assert state == before
 
 
+@pytest.mark.parametrize("capture_offset", [-1, 0])
+def test_meter_completion_starts_at_the_original_readiness_boundary(capture_offset):
+    """An estimate reaches the target only from the first admitted instant of this request."""
+    state, body = create()
+    received = NOW + timedelta(minutes=1)
+    observation = report(NOW + timedelta(seconds=capture_offset))
+    observation["vehicles"][0]["soc_basis"] = "estimated_from_meter"
+
+    advanced = advance_requests(state, observation, received)
+
+    if capture_offset < 0:
+        assert advanced is state
+    else:
+        completed = advanced["requests"][body["request_id"]]
+        assert completed["status"] == "completed"
+        assert completed["updated_at"] == NOW.isoformat()
+        assert completed["completion_soc_basis"] == "estimated_from_meter"
+
+
 def test_one_sync_keeps_all_expired_request_transitions():
     """One update expires both due requests and retains the original state until publication."""
     deadline = NOW + timedelta(hours=2)
