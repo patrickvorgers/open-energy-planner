@@ -45,7 +45,6 @@ function settings(consumers, specializedMeters, devices) {
         const permissionLabel = node("label"), permissionText = node("span", "Allow shifting complete cycles");
         permissionLabel.className = "settings-switch"; permissionText.append(node("small", "Allow a complete cycle to be scheduled before its deadline.")); permissionLabel.append(permission, permissionText); card.append(permissionLabel);
         weather.setAttribute("aria-label", "Consumption depends on outdoor temperature"); permission.setAttribute("aria-label", "Allow shifting complete cycles");
-        permission.onchange = () => { if (permission.checked === Boolean(appliance?.shiftable)) pending.delete(device.entity_id); else pending.set(device.entity_id, permission.checked); saveState.update(""); };
         const additional = node("input");
         additional.type = "checkbox"; additional.name = device.entity_id + "_additional_profile";
         additional.checked = Boolean(appliance?.learn_additional_profile); additional.disabled = !enabled.checked;
@@ -71,7 +70,9 @@ function settings(consumers, specializedMeters, devices) {
             input.oninput = () => saveState.update("");
         }
         if (device.upstream) card.append(node("small", `Included in ${device.upstream}`));
-        find("settings-devices").append(card); consumerChoices.set(device.entity_id, {enabled, weather, permission, additional, duration, energy, card, device, appliance, evidence: appliance, openCycle: enabled.disabled});
+        const inputs = {enabled, weather, permission, additional, duration, energy, card, device, appliance, evidence: appliance, openCycle: enabled.disabled};
+        permission.onchange = () => { if (permission.checked === Boolean(inputs.appliance?.shiftable)) pending.delete(device.entity_id); else pending.set(device.entity_id, permission.checked); saveState.update(""); };
+        find("settings-devices").append(card); consumerChoices.set(device.entity_id, inputs);
     }
 }
 /** Load confirmed settings under the edit lock. Call only on connection, successful save or explicit refresh/discard. */
@@ -103,6 +104,7 @@ find("appliance-settings").onsubmit = async (event) => {
     if ([...pending].some(([id, enabled]) => enabled && !selected.some(item => item.entity_id === id))) { saveState.update("Add the device before enabling cycle shifting."); return; }
     const manualChanges = [...consumerChoices].filter(([, inputs]) => inputs.enabled.checked && (inputs.duration.value !== String(inputs.appliance?.manual_profile?.duration_minutes ?? "") || inputs.energy.value !== String(inputs.appliance?.manual_profile?.energy_kwh ?? "")));
     if (manualChanges.some(([, inputs]) => !inputs.duration.value || !inputs.energy.value)) { saveState.update("Enter both duration and energy for a manual profile."); return; }
+    evidenceEpoch += 1;
     saveState.begin(); syncEditor();
     try {
         for (const [entity_id, shiftable] of pending) if (!shiftable) { const response = await api("v1/appliances/device", {entity_id, shiftable, expected_version: applianceVersion}); applianceVersion = response.appliances.revision; pending.delete(entity_id); }
@@ -171,19 +173,37 @@ function showEvidence() {
     evidence.append(node("p", selected?.device.power_entity ? (appliance?.learning_status === "ready" ? "Automatic learning: Ready" : appliance?.learning_status === "provisional" ? "Automatic learning: Provisional hourly profile: Collecting fine cycles" : "Automatic learning: Waiting for sufficient power history and one complete cycle") : "Automatic learning: Power sensor missing in Home Assistant Energy"));
     syncEditor();
 }
-/** Refresh cycle locks from accepted evidence while retaining the configuration draft and its version. */
-function applyApplianceEvidence(devices) {
+/** Update confirmed appliance fields in place without rebuilding controls or dialogs. */
+function reconcileApplianceSettings(inputs, device) {
+    inputs.appliance = device;
+    inputs.permission.checked = Boolean(device?.shiftable);
+    inputs.additional.checked = Boolean(device?.learn_additional_profile);
+    const duration = String(device?.manual_profile?.duration_minutes ?? "");
+    const energy = String(device?.manual_profile?.energy_kwh ?? "");
+    if (inputs.duration.value !== duration) inputs.duration.value = duration;
+    if (inputs.energy.value !== energy) inputs.energy.value = energy;
+}
+
+/** Refresh cycle locks, adopting a newer configuration and its version only with no unsaved edits. */
+function applyApplianceEvidence({devices, revision}) {
+    const reconcile = !saveState.dirty && typeof revision === "string" && revision !== "";
     for (const inputs of consumerChoices.values()) {
         const device = devices.find(item => item.entity_id === inputs.device.entity_id);
         inputs.evidence = device;
+        if (reconcile) reconcileApplianceSettings(inputs, device);
         if (!device) continue;
         inputs.openCycle = hasOpenCycle(device.task);
         inputs.enabled.disabled = inputs.openCycle;
         inputs.permission.disabled = inputs.openCycle || !inputs.enabled.checked;
     }
+    if (reconcile) {
+        applianceVersion = revision;
+        pending.clear();
+        if (saveState.dirty) saveState.loaded();
+    }
     showEvidence();
 }
-/** Poll evidence only, retaining previous evidence on failure and the version protecting an unsaved draft. */
+/** Retain previous evidence on failure and the version protecting an unsaved draft. */
 async function refreshEvidence() {
     const epoch = evidenceEpoch;
     if (!saveState.ready || saveState.busy || document.hidden || evidenceRefreshing) return;
@@ -191,7 +211,7 @@ async function refreshEvidence() {
     try {
         const data = await api("v1/appliances");
         if (epoch !== evidenceEpoch || saveState.busy) return;
-        applyApplianceEvidence(data.devices);
+        applyApplianceEvidence(data);
     } catch {
         const evidence = find("appliance-evidence");
         if (epoch === evidenceEpoch && !saveState.busy && !evidence.querySelector("[data-refresh-failed]")) {
