@@ -7,16 +7,14 @@ from uuid import UUID, uuid5
 from zoneinfo import ZoneInfo
 
 from open_energy_planner.appliances.cycles.model import instant
-from open_energy_planner.appliances.ev.configuration import configuration, identity
+from open_energy_planner.appliances.ev.configuration import configuration
 from open_energy_planner.appliances.ev.model import (
     AC_EFFICIENCY_DEFAULTS,
     EV_ENERGY_TOLERANCE_KWH,
     EV_LOSS_PROFILE_VERSION,
     MAX_EFFICIENCY_STAGES,
-    MAX_EV_POWER_W,
     VEHICLE_LOSS_PROFILE_VERSION,
     EVWork,
-    number,
     refine,
     vehicle_efficiency_stages,
 )
@@ -25,6 +23,12 @@ from open_energy_planner.appliances.ev.notifications import (
     EV_METER_MISSING,
     EXECUTION_DEVIATION_ADVICE,
     forecast_boundary_issue,
+)
+from open_energy_planner.appliances.ev.observations import (
+    CLOCK_SKEW_SECONDS,
+    REPORT_MAX_AGE_SECONDS,
+    observation_configuration_version,
+    validate_observation_report,
 )
 from open_energy_planner.appliances.ev.recognition import recognition_evidence, recognize
 from open_energy_planner.appliances.ev.requests import (
@@ -43,7 +47,6 @@ from open_energy_planner.appliances.ev.telemetry import (
     update_telemetry,
     vehicle_estimates,
 )
-from open_energy_planner.core.units import FULL_SOC_PERCENT
 from open_energy_planner.demand.calculation.model import digest
 from open_energy_planner.home_assistant.names import source_names, vehicle_source_names
 from open_energy_planner.optimization.adapters.process.worker import DEFAULT_WORKER_TIMEOUT_SECONDS
@@ -51,8 +54,6 @@ from open_energy_planner.optimization.adapters.process.worker import DEFAULT_WOR
 STATE_KEY = "ev-state.json"
 REQUEST_CURRENT_PREFIX = "ev-request-current-"
 REQUEST_VERSION_PREFIX = "ev-request-version-"
-REPORT_MAX_AGE_SECONDS = 120
-CLOCK_SKEW_SECONDS = 5
 HA_HANDOVER_SECONDS = 5
 EV_DISPATCH_LEAD_SECONDS = DEFAULT_WORKER_TIMEOUT_SECONDS + HA_HANDOVER_SECONDS
 EV_POWER_DEVIATION_W = 500
@@ -188,120 +189,9 @@ class EVService:
         self.power_deviations.clear()
         self.issue = None
 
-    def _validate_vehicle_readings(self, rows, at):
-        """Require configured provenance before applying SoC or recognition evidence."""
-        for row in rows:
-            if row["soc"] is not None:
-                number(row["soc"], 0, FULL_SOC_PERCENT)
-                observed = instant(row["observed_at"])
-                reported = instant(row["reported_at"])
-                configured = next(car for car in self.state["vehicles"] if car["id"] == row["id"])
-                attribute = row.get(
-                    "source_timestamp_attribute", configured.get("soc_timestamp_attribute")
-                )
-                kinds = (
-                    ("device_sample",)
-                    if configured.get("soc_timestamp_attribute")
-                    else ("device_sample", "ha_report", "ha_state")
-                )
-                if (
-                    row["timestamp_kind"] not in kinds
-                    or (
-                        row["timestamp_kind"] == "device_sample"
-                        and (
-                            not isinstance(attribute, str)
-                            or not attribute
-                            or len(attribute) > 64
-                            or not attribute.isprintable()
-                            or configured.get("soc_timestamp_attribute") not in (None, attribute)
-                        )
-                    )
-                    or observed > at + timedelta(seconds=CLOCK_SKEW_SECONDS)
-                    or reported > at + timedelta(seconds=CLOCK_SKEW_SECONDS)
-                ):
-                    raise ValueError(
-                        "Vehicle SoC provenance is invalid or its timestamp is in the future"
-                    )
-            elif any(
-                row.get(key) is not None
-                for key in (
-                    "observed_at",
-                    "reported_at",
-                    "timestamp_kind",
-                    "source_timestamp_attribute",
-                )
-            ):
-                raise ValueError("Unknown SoC cannot have a claimed measurement timestamp")
-            for field in ("connected", "charging", "home"):
-                status = row.get(field)
-                if status is None:
-                    continue
-                if (
-                    not isinstance(status, dict)
-                    or set(status) != {"value", "observed_at", "reported_at", "timestamp_kind"}
-                    or type(status["value"]) is not bool
-                    or status["timestamp_kind"] not in ("device_sample", "ha_report", "ha_state")
-                    or instant(status["observed_at"]) > at + timedelta(seconds=CLOCK_SKEW_SECONDS)
-                    or instant(status["reported_at"]) > at + timedelta(seconds=CLOCK_SKEW_SECONDS)
-                    or not next(
-                        car for car in self.state["vehicles"] if car["id"] == row["id"]
-                    ).get(
-                        {
-                            "connected": "connected_entity",
-                            "charging": "charging_entity",
-                            "home": "location_entity",
-                        }[field]
-                    )
-                ):
-                    raise ValueError("Invalid vehicle recognition evidence")
-
     def receive(self, body, now, timezone=None):
         """Accept bounded current HA readings with exact configured provenance and explicit unknowns."""
-        if not isinstance(body, dict) or set(body) != {
-            "configuration_version",
-            "at",
-            "vehicles",
-            "points",
-        }:
-            raise ValueError("Invalid EV observation report")
-        if body["configuration_version"] != self.configuration_version:
-            raise ValueError("EV configuration changed. Refresh before reporting")
-        at = instant(body["at"])
-        if not -CLOCK_SKEW_SECONDS <= (now - at).total_seconds() < REPORT_MAX_AGE_SECONDS:
-            raise ValueError("EV report is stale or from the future")
-        if self.report and at <= instant(self.report["at"]):
-            raise ValueError("EV reports must advance chronologically")
-        for kind, fields in (
-            ("vehicles", {"id", "soc", "observed_at", "reported_at", "timestamp_kind"}),
-            ("points", {"id", "session_id", "connected", "power_w"}),
-        ):
-            rows = body[kind]
-            expected = {row["id"] for row in self.state[kind]}
-            if not isinstance(rows, list) or len(rows) != len(expected):
-                raise ValueError("EV report membership mismatch")
-            optional = (
-                {"connected", "charging", "home", "source_timestamp_attribute"}
-                if kind == "vehicles"
-                else {"energy_kwh", "energy_observed_at"}
-            )
-            if any(not isinstance(row, dict) or set(row) - optional != fields for row in rows):
-                raise ValueError("Invalid EV reading fields")
-            if {row["id"] for row in rows} != expected:
-                raise ValueError("EV reading identity mismatch")
-        self._validate_vehicle_readings(body["vehicles"], at)
-        for row in body["points"]:
-            identity(row["session_id"])
-            if row["connected"] is not None and type(row["connected"]) is not bool:
-                raise ValueError("Connection must be explicitly true, false or unknown")
-            if row["power_w"] is not None:
-                number(row["power_w"], 0, MAX_EV_POWER_W)
-            if row.get("energy_kwh") is not None:
-                number(row["energy_kwh"], 0, float("inf"))
-            if row.get("energy_observed_at") is not None and (
-                row.get("energy_kwh") is None
-                or instant(row["energy_observed_at"]) > at + timedelta(seconds=CLOCK_SKEW_SECONDS)
-            ):
-                raise ValueError("Invalid EV meter provenance")
+        at = validate_observation_report(body, self.state, self.report, now)
         state = deepcopy(self.state)
         completion_state = {**state, "assignments": recognize(state, body, at)}
         state["assignments"] = recognize(state, body, now)
@@ -344,7 +234,7 @@ class EVService:
     @property
     def configuration_version(self):
         """Correlate HA capture with configuration while allowing separate native intent controls."""
-        return digest({key: self.state[key] for key in ("vehicles", "points")})
+        return observation_configuration_version(self.state)
 
     def assign(self, point_id, vehicle_id, session_id, now):
         """Bind one explicitly identified car to the current connection only. Never infer the car."""

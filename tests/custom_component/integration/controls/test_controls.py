@@ -1471,27 +1471,85 @@ def test_consumer_forecast_projection_is_estimated_and_expires(duration_hours, m
         validate(document)
 
 
-def test_invalid_optional_consumer_projection_keeps_valid_plan(monkeypatch):
+@pytest.mark.parametrize("malformed_field", ["status", "power_entity", "duration_h"])
+def test_invalid_optional_consumer_projection_keeps_valid_plan(monkeypatch, malformed_field):
     """Malformed read-only forecast metadata cannot revoke or block the independent active command plan."""
+    from copy import deepcopy
+
+    from homeassistant.helpers import entity_registry as er
 
     async def scenario():
-        """Corrupt only the optional extension of a real synchronized local app response."""
-        async with running_chain() as (_hass, entry, _url, _root):
+        """Publish, withdraw and recover a forecast through actual coordinator service refreshes."""
+        async with running_chain() as (hass, entry, _url, _root):
             coordinator = entry.runtime_data
             original = coordinator.client.service_requests
             plan_id = coordinator.schedule.plan.plan_id
+            source = "sensor.test_consumer"
+            now = dt_util.utcnow().isoformat()
+            healthy = {
+                "options": [{"entity_id": source, "name": "Test consumer"}],
+                "selected": [{"entity_id": source, "weather_sensitive": False}],
+                "result": {
+                    "status": "active",
+                    "devices": [
+                        {
+                            "entity_id": source,
+                            "forecast": {
+                                "issued_at": now,
+                                "model": "weekday-profile-v1",
+                                "unit": "kWh",
+                                "steps": [{"start": now, "duration_h": 1, "kwh": 0.25}],
+                            },
+                        }
+                    ],
+                },
+            }
+            consumer_document = healthy
 
-            async def malformed():
-                """Keep the normal plan envelope while injecting an invalid optional forecast field."""
+            async def service_requests():
+                """Keep the real service envelope and replace only the optional forecast."""
                 data = await original()
-                data["consumers"] = {"result": {"status": True}}
+                data["consumers"] = deepcopy(consumer_document)
                 return data
 
-            monkeypatch.setattr(coordinator.client, "service_requests", malformed)
-            await coordinator.sync()
+            async def read_consumer_sensors():
+                """Read the resulting HA registrations and confirm independent command authority."""
+                await coordinator.sync()
+                await hass.async_block_till_done()
+                assert coordinator.schedule.plan.plan_id == plan_id
+                assert coordinator.projection.command is not None
+                registry = er.async_get(hass)
+                return {
+                    item.unique_id.rsplit("_", 1)[-1]: hass.states.get(item.entity_id)
+                    for item in er.async_entries_for_config_entry(registry, entry.entry_id)
+                    if "_consumer_" in item.unique_id
+                }
+
+            monkeypatch.setattr(coordinator.client, "service_requests", service_requests)
+            initial = await read_consumer_sensors()
+            assert set(initial) == {"power", "energy", "status"}
+            assert initial["status"].state == "active"
+            assert float(initial["power"].state) == 250
+
+            consumer_document = deepcopy(healthy)
+            if malformed_field == "status":
+                consumer_document["result"]["status"] = True
+            elif malformed_field == "power_entity":
+                consumer_document["options"][0]["power_entity"] = "binary_sensor.power"
+            else:
+                consumer_document["result"]["devices"][0]["forecast"]["steps"][0]["duration_h"] = (
+                    True
+                )
+            assert await read_consumer_sensors() == {}
             assert coordinator.consumer_forecasts == {}
-            assert coordinator.schedule.plan.plan_id == plan_id
-            assert coordinator.projection.command is not None
+
+            consumer_document = healthy
+            recovered = await read_consumer_sensors()
+            assert {name: state.entity_id for name, state in recovered.items()} == {
+                name: state.entity_id for name, state in initial.items()
+            }
+            assert recovered["status"].state == "active"
+            assert float(recovered["energy"].state) == 0.25
 
     asyncio.run(scenario())
 
