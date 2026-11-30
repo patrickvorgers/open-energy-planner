@@ -16,6 +16,24 @@ from open_energy_planner.history.model import (
 ARCHIVE_HASH_LENGTH = 64
 
 
+def _is_archive_hash(value):
+    """Recognize the canonical lowercase identity used by counter archives and origins."""
+    return (
+        isinstance(value, str)
+        and len(value) == ARCHIVE_HASH_LENGTH
+        and all(character in "0123456789abcdef" for character in value)
+    )
+
+
+def _hourly_count_matches(count, anchor, end):
+    """Require a bounded whole count from the preceding-hour anchor through the last endpoint."""
+    return (
+        type(count) is int
+        and 1 <= count <= MAX_HISTORY_HOURS
+        and count == (end - anchor).total_seconds() / SECONDS_PER_HOUR
+    )
+
+
 def _valid_hourly_origin(value, seed):
     """Check legacy hourly coverage, cumulative sums and recorded evidence hashes."""
     start = datetime.fromisoformat(value["history_start"])
@@ -25,10 +43,9 @@ def _valid_hourly_origin(value, seed):
         start != seed.period_start
         or end != seed.observed_at
         or anchor != start - timedelta(hours=1)
-        or type(value["hourly_rows"]) is not int
-        or not 1 <= value["hourly_rows"] <= MAX_HISTORY_HOURS
-        or value["hourly_rows"] != (end - anchor).total_seconds() / SECONDS_PER_HOUR
     ):
+        return False
+    if not _hourly_count_matches(value["hourly_rows"], anchor, end):
         return False
     EnergyHour(anchor, value["start_sum_kwh"], seed.meter_kwh)
     EnergyHour(end - timedelta(hours=1), value["end_sum_kwh"], seed.meter_kwh)
@@ -37,12 +54,22 @@ def _valid_hourly_origin(value, seed):
         > COMPONENT_METER_TOLERANCE_KWH
     ):
         return False
-    return not any(
-        not isinstance(value[key], str)
-        or len(value[key]) != ARCHIVE_HASH_LENGTH
-        or any(char not in "0123456789abcdef" for char in value[key])
-        for key in ("request_version", "history_digest")
-    )
+    return all(_is_archive_hash(value[key]) for key in ("request_version", "history_digest"))
+
+
+def _matches_saved_origin(value, identity, seed):
+    """Check origin ownership, time and the evidence appropriate to the retained seed."""
+    if value["seed"] != identity or value["source"] not in (
+        "home_assistant_history",
+        "manual_confirmation",
+    ):
+        return False
+    recorded = datetime.fromisoformat(value["recorded_at"])
+    if recorded.utcoffset() is None or recorded < seed.observed_at:
+        return False
+    if seed.statistics:
+        return value.get("statistics") == seed.statistics.document()
+    return value["source"] != "home_assistant_history" or _valid_hourly_origin(value, seed)
 
 
 class CounterStore:
@@ -61,11 +88,7 @@ class CounterStore:
 
     def load(self, version):
         """Validate a referenced seed archive and its exact content hash."""
-        if (
-            not isinstance(version, str)
-            or len(version) != ARCHIVE_HASH_LENGTH
-            or any(char not in "0123456789abcdef" for char in version)
-        ):
+        if not _is_archive_hash(version):
             raise ValueError("Invalid counter reference")
         body = self.documents.read(f"{version}.json")
         if not isinstance(body, dict):
@@ -87,23 +110,7 @@ class CounterStore:
             if not self.documents.exists(name):
                 return None
             value = self.documents.read(name)
-            if value["seed"] != identity or value["source"] not in (
-                "home_assistant_history",
-                "manual_confirmation",
-            ):
-                return None
-            recorded = datetime.fromisoformat(value["recorded_at"])
-            if recorded.utcoffset() is None or recorded < seed.observed_at:
-                return None
-            if seed.statistics:
-                if value.get("statistics") != seed.statistics.document():
-                    return None
-                return value
-            if value["source"] == "home_assistant_history" and not _valid_hourly_origin(
-                value, seed
-            ):
-                return None
-            return value
+            return value if _matches_saved_origin(value, identity, seed) else None
         except (OSError, ValueError, TypeError, KeyError):
             return None
 
