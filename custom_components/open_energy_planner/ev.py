@@ -443,9 +443,8 @@ def _request_is_current(coordinator, request, now):
     )
 
 
-def command(coordinator, point):
-    """Gate a current plan by the same car/session and current local SoC/connection, including outages."""
-    projection = coordinator.projection
+def _connected_target(coordinator, point, projection):
+    """Match the published target to a currently connected local session without a pending write."""
     local = coordinator.ev_sessions.get(point["id"], {})
     state = coordinator.hass.states.get(point["connected_entity"])
     if (
@@ -456,7 +455,12 @@ def command(coordinator, point):
         or local.get("connected") is not True
     ):
         return None
-    target = _session_target(projection.command.devices, point, local.get("session_id"))
+    return _session_target(projection.command.devices, point, local.get("session_id"))
+
+
+def command(coordinator, point):
+    """Gate a current plan by the same car/session and current local SoC/connection, including outages."""
+    target = _connected_target(coordinator, point, coordinator.projection)
     if target is None:
         return None
     vehicle = next(
