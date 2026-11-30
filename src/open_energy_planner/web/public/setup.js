@@ -1055,6 +1055,7 @@ function pairingAction(label, path, payload) {
     return button;
 }
 
+/** Replace the pairing controls and update visibility from the received HA pairing state. */
 function renderPairing(state) {
     const container = $("pairing-candidates");
     container.replaceChildren();
@@ -1077,6 +1078,7 @@ function renderPairing(state) {
     }
 }
 
+/** Refresh optional pairing status without blocking setup or losing the current controls. */
 async function refreshPairing() {
     if ((!token && !ingressSession) || pairingBusy) return;
     const readStatus = $("pairing-read-status");
