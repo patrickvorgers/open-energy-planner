@@ -358,28 +358,8 @@ def _validate_json(model_json):
         learner = body["learner"]
         model = learner["gradient_booster"]["model"]
         trees = model["trees"]
-        if (
-            body["version"] != [3, 4, 1]
-            or any(type(value) is not int for value in body["version"])
-            or learner["feature_names"] != list(FEATURE_NAMES)
-            or learner["feature_types"] != []
-            or learner["attributes"] != {}
-            or learner["gradient_booster"]["name"] != "gbtree"
-            or learner["objective"]["name"] != "reg:squarederror"
-            or learner["learner_model_param"]["num_feature"] != str(len(FEATURE_NAMES))
-            or learner["learner_model_param"]["num_class"] != "0"
-            or learner["learner_model_param"]["num_target"] != "1"
-            or not 1 <= len(trees) <= TREE_ROUNDS
-            or model["gbtree_model_param"]
-            != {"num_parallel_tree": "1", "num_trees": str(len(trees))}
-            or model["iteration_indptr"] != list(range(len(trees) + 1))
-            or model["tree_info"] != [0] * len(trees)
-            or any(
-                type(value) is not int for value in model["tree_info"] + model["iteration_indptr"]
-            )
-            or any(model["cats"].values())
-        ):
-            raise ValueError("Unsupported solar model structure")
+        _validate_learner_header(body, learner)
+        _validate_ensemble(model, trees)
         base = json.loads(learner["learner_model_param"]["base_score"])
         if not isinstance(base, list) or len(base) != 1:
             raise ValueError("Invalid solar model base score")
@@ -388,6 +368,36 @@ def _validate_json(model_json):
             _validate_tree(tree, tree_index)
     except (AttributeError, KeyError, TypeError, OverflowError, RecursionError) as error:
         raise ValueError("Invalid solar model archive") from error
+
+
+def _validate_learner_header(body, learner):
+    """Require the saved library, feature schema and compatible regression objective."""
+    if (
+        body["version"] != [3, 4, 1]
+        or any(type(value) is not int for value in body["version"])
+        or learner["feature_names"] != list(FEATURE_NAMES)
+        or learner["feature_types"] != []
+        or learner["attributes"] != {}
+        or learner["gradient_booster"]["name"] != "gbtree"
+        or learner["objective"]["name"] != "reg:squarederror"
+        or learner["learner_model_param"]["num_feature"] != str(len(FEATURE_NAMES))
+        or learner["learner_model_param"]["num_class"] != "0"
+        or learner["learner_model_param"]["num_target"] != "1"
+    ):
+        raise ValueError("Unsupported solar model structure")
+
+
+def _validate_ensemble(model, trees):
+    """Require bounded scalar trees, with exactly one numeric tree per round."""
+    if (
+        not 1 <= len(trees) <= TREE_ROUNDS
+        or model["gbtree_model_param"] != {"num_parallel_tree": "1", "num_trees": str(len(trees))}
+        or model["iteration_indptr"] != list(range(len(trees) + 1))
+        or model["tree_info"] != [0] * len(trees)
+        or any(type(value) is not int for value in model["tree_info"] + model["iteration_indptr"])
+        or any(model["cats"].values())
+    ):
+        raise ValueError("Unsupported solar model structure")
 
 
 @lru_cache(maxsize=16)
