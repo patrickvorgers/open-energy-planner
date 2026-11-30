@@ -111,6 +111,25 @@ SIMULATION_FIELDS = (
 )
 
 
+def _overview_bounds(query, now):
+    """Parse an aware, quarter-aligned Savings period, defaulting to today in UTC."""
+    start = datetime.fromisoformat(
+        query.get("start", quarter(now).replace(hour=0, minute=0).isoformat())
+    )
+    end = datetime.fromisoformat(
+        query.get("end", (quarter(now).replace(hour=0, minute=0) + timedelta(days=1)).isoformat())
+    )
+    if (
+        start.utcoffset() is None
+        or end.utcoffset() is None
+        or end <= start
+        or start != quarter(start)
+        or end != quarter(end)
+    ):
+        raise ValueError
+    return start, end
+
+
 def initial_plan_view(plan):
     """Project first-chart inputs without changing or retransmitting the full archived evidence."""
     result = {field: plan[field] for field in PLAN_VIEW_FIELDS if field in plan}
@@ -304,70 +323,63 @@ def register(
                 ) from None
         return web.json_response({"accepted": True})
 
+    async def daily_overview(start, end, now):
+        """Add current labels and the local completed-day calendar to measured totals."""
+        result = await asyncio.to_thread(daily.overview, start, end)
+        site = location()
+        if site:
+            first = await asyncio.to_thread(runtime.store.first_activation)
+            yesterday = now.astimezone(ZoneInfo(site.timezone)).date() - timedelta(days=1)
+            first_day = (
+                datetime.fromisoformat(first).astimezone(ZoneInfo(site.timezone)).date()
+                if first
+                else None
+            )
+            completed = first_day is not None and first_day <= yesterday
+            result["calendar"] = {
+                "has_completed_days": completed,
+                "min_day": first_day.isoformat() if completed else None,
+                "max_day": yesterday.isoformat() if completed else None,
+            }
+        current_names = energy_source_names(catalogue.value)
+        for day in result["days"]:
+            day["device_names"] = {
+                **day.get("device_names", {}),
+                **{
+                    identity: current_names[entity]
+                    for identity, entity in day.get("display_sources", {}).items()
+                    if entity in current_names
+                },
+            }
+        return result
+
+    async def archived_overview(start, end, revision):
+        """Read a historical evaluation and reuse labels per archived plan."""
+        result = await asyncio.to_thread(runtime.overview, start, end, revision)
+        plan_names = {}
+        for interval in result["intervals"]:
+            plan_id = interval.get("plan_id")
+            if plan_id and plan_id not in plan_names:
+                original = await asyncio.to_thread(plans.get_context, plan_id)
+                plan_names[plan_id] = (display_plan(original, catalogue.value) or {}).get(
+                    "comparison_names", {}
+                )
+            interval["device_names"] = {
+                **interval.get("device_names", {}),
+                **plan_names.get(plan_id, {}),
+            }
+        return result
+
     async def overview(request):
         """Read one explicitly bounded period without computing or resetting comparison state."""
         try:
             now = datetime.now(UTC)
-            start = datetime.fromisoformat(
-                request.query.get("start", quarter(now).replace(hour=0, minute=0).isoformat())
-            )
-            end = datetime.fromisoformat(
-                request.query.get(
-                    "end", (quarter(now).replace(hour=0, minute=0) + timedelta(days=1)).isoformat()
-                )
-            )
-            if (
-                start.utcoffset() is None
-                or end.utcoffset() is None
-                or end <= start
-                or start != quarter(start)
-                or end != quarter(end)
-            ):
-                raise ValueError
-            use_daily = not request.query.get("revision")
-            if use_daily:
-                result = await asyncio.to_thread(daily.overview, start, end)
-                site = location()
-                if site:
-                    first = await asyncio.to_thread(runtime.store.first_activation)
-                    yesterday = now.astimezone(ZoneInfo(site.timezone)).date() - timedelta(days=1)
-                    first_day = (
-                        datetime.fromisoformat(first).astimezone(ZoneInfo(site.timezone)).date()
-                        if first
-                        else None
-                    )
-                    completed = first_day is not None and first_day <= yesterday
-                    result["calendar"] = {
-                        "has_completed_days": completed,
-                        "min_day": first_day.isoformat() if completed else None,
-                        "max_day": yesterday.isoformat() if completed else None,
-                    }
-                current_names = energy_source_names(catalogue.value)
-                for day in result["days"]:
-                    day["device_names"] = {
-                        **day.get("device_names", {}),
-                        **{
-                            identity: current_names[entity]
-                            for identity, entity in day.get("display_sources", {}).items()
-                            if entity in current_names
-                        },
-                    }
-                return web.json_response(result, headers={"Cache-Control": "no-store"})
-            result = await asyncio.to_thread(
-                runtime.overview, start, end, request.query.get("revision")
-            )
-            plan_names = {}
-            for interval in result["intervals"]:
-                plan_id = interval.get("plan_id")
-                if plan_id and plan_id not in plan_names:
-                    original = await asyncio.to_thread(plans.get_context, plan_id)
-                    plan_names[plan_id] = (display_plan(original, catalogue.value) or {}).get(
-                        "comparison_names", {}
-                    )
-                interval["device_names"] = {
-                    **interval.get("device_names", {}),
-                    **plan_names.get(plan_id, {}),
-                }
+            start, end = _overview_bounds(request.query, now)
+            revision = request.query.get("revision")
+            if revision:
+                result = await archived_overview(start, end, revision)
+            else:
+                result = await daily_overview(start, end, now)
         except FileNotFoundError:
             raise web.HTTPNotFound(text="Evaluation version not found") from None
         except OSError:
@@ -590,6 +602,42 @@ def register(
             last_document_failure = failure
         return last_document_failure
 
+    async def financial_round():
+        """Capture configuration, then serialize one settlement day and its repricing."""
+        async with lock:
+            contract, book, site = contracts.current, counters.current, location()
+        async with mutation_lock:
+            cancelled = await complete_write(daily.process, contract, datetime.now(UTC), site)
+            if cancelled:
+                raise cancelled
+            cancelled = await complete_write(valuations.process, contract, book, datetime.now(UTC))
+            if cancelled:
+                raise cancelled
+        return site
+
+    def report_settlement_state(last_state, settlement_logger):
+        """Report actual changes in settlement state without repeating identical alerts."""
+        state = runtime.issue, runtime.attention
+        if state != last_state:
+            if runtime.issue:
+                _LOGGER.log(
+                    logging.WARNING if runtime.attention else logging.INFO,
+                    "Settlement %s: %s. Planning continues independently. Next check in %d seconds.",
+                    "needs attention" if runtime.attention else "waiting",
+                    runtime.issue,
+                    SAVINGS_WORKER_SECONDS,
+                )
+            elif last_state is not None and last_state[0] is not None:
+                _LOGGER.info(
+                    "Settlement evidence is usable again. Chronological processing continues."
+                )
+            last_state = state
+        if runtime.issue is None:
+            settlement_logger.success(
+                "Measured settlement processing is running independently of planning."
+            )
+        return last_state
+
     async def worker():
         """Advance at most one day per round. Keep errors visible without stopping planning."""
         settlement_logger = BackgroundLog(_LOGGER, "Settlement processing")
@@ -599,39 +647,9 @@ def register(
         while True:
             financial_ready = False
             try:
-                async with lock:
-                    contract, book, site = contracts.current, counters.current, location()
-                async with mutation_lock:
-                    cancelled = await complete_write(
-                        daily.process, contract, datetime.now(UTC), site
-                    )
-                    if cancelled:
-                        raise cancelled
-                    cancelled = await complete_write(
-                        valuations.process, contract, book, datetime.now(UTC)
-                    )
-                    if cancelled:
-                        raise cancelled
+                site = await financial_round()
                 financial_ready = True
-                state = runtime.issue, runtime.attention
-                if state != last_state:
-                    if runtime.issue:
-                        _LOGGER.log(
-                            logging.WARNING if runtime.attention else logging.INFO,
-                            "Settlement %s: %s. Planning continues independently. Next check in %d seconds.",
-                            "needs attention" if runtime.attention else "waiting",
-                            runtime.issue,
-                            SAVINGS_WORKER_SECONDS,
-                        )
-                    elif last_state is not None and last_state[0] is not None:
-                        _LOGGER.info(
-                            "Settlement evidence is usable again. Chronological processing continues."
-                        )
-                    last_state = state
-                if runtime.issue is None:
-                    settlement_logger.success(
-                        "Measured settlement processing is running independently of planning."
-                    )
+                last_state = report_settlement_state(last_state, settlement_logger)
             except SavingsPrerequisiteMissing as error:
                 runtime.issue, runtime.attention = error.issue, True
                 if last_state != (runtime.issue, runtime.attention):
