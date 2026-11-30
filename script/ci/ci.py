@@ -230,12 +230,8 @@ try:
     if database_selected:
         targets.append("db-tests")
     if arguments.lane:
-        targets = [
-            target
-            for target in targets
-            if target != "native"
-            or arguments.lane in {"native", "databases", "performance-queries"}
-        ]
+        if "native" not in parallel.lane_images(profile, arguments.lane):
+            targets.remove("native")
         if arguments.lane == "supervisor":
             targets = []
     if arguments.prebuilt and targets:
@@ -253,9 +249,42 @@ try:
     elif arguments.lane and not documentation_only:
         if arguments.lane == "browser":
             run_browser()
+        elif arguments.lane in parallel.DATABASE_CONTRACT_LANES:
+            backend = parallel.DATABASE_CONTRACT_LANES[arguments.lane]
+            service = parallel.DATABASE_SERVICES[backend]
+            if service:
+                run("up", "--detach", "--wait", service)
+            for suite in sorted(database_suites):
+                run(
+                    "run",
+                    "--rm",
+                    "db-tests",
+                    "-m",
+                    "script.ci.pytest_suites",
+                    "database-contracts",
+                    "-p",
+                    "tests.database.support.contract_shard",
+                    "--contract-backend",
+                    backend,
+                    f"--junitxml=results/ci/{suite}.xml",
+                    suite=suite,
+                )
         elif arguments.lane in {"databases", "performance-queries"}:
             run("up", "--detach", "--wait", "postgres-test", "mariadb-test", "mysql-test")
-            run_database_suites()
+            if arguments.lane == "databases":
+                for suite in sorted(database_suites):
+                    run(
+                        "run",
+                        "--rm",
+                        "db-tests",
+                        "-m",
+                        "script.ci.pytest_suites",
+                        "database-migrations",
+                        f"--junitxml=results/ci/{suite}.xml",
+                        suite=suite,
+                    )
+            else:
+                run_database_suites()
         elif arguments.lane == "native":
             if focused:
                 run("run", "--rm", "native", "script/ci/check_native.py", "--ci-only", suite="ci")
@@ -267,6 +296,7 @@ try:
                     else ()
                 )
                 run("run", "--rm", "native", *native_arguments, suite="native")
+        elif arguments.lane == "ha":
             run_ha_contracts()
             run_ha_suites()
     elif documentation_only:

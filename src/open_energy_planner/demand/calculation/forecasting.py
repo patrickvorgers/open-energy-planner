@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import partial
 from math import cos, pi, sin
 from statistics import mean
 from zoneinfo import ZoneInfo
@@ -259,6 +260,21 @@ def _forecast_step(start, duration, rates, slopes):
     return ForecastStep(start, duration, energy)
 
 
+def prepare_prediction(configuration, samples, now, *, grid=None, weather_version=None):
+    """Bind one measured history identity for the model variants of a forecast issue."""
+    training_version = digest(
+        [(sample.start, sample.total_kwh, sample.residual_kwh) for sample in samples]
+    )
+    return partial(
+        _predict_from_history_version,
+        configuration,
+        training_version,
+        now,
+        grid=grid,
+        weather_version=weather_version,
+    )
+
+
 def predict(
     configuration,
     samples,
@@ -277,6 +293,24 @@ def predict(
     each clock hour overlapping the forecast grid, including the containing
     hour of a partial first interval, with weather known at issue time.
     """
+    project = prepare_prediction(
+        configuration, samples, now, grid=grid, weather_version=weather_version
+    )
+    return project(model, temperatures=temperatures, recent=recent)
+
+
+def _predict_from_history_version(
+    configuration,
+    training_version,
+    now,
+    model,
+    *,
+    grid,
+    weather_version,
+    temperatures=(),
+    recent=None,
+):
+    """Project one model using the issue's measured history and its own weather inputs."""
     weather = {item.start: item.celsius for item in temperatures if item.known_at <= now}
     grid = horizon(now) if grid is None else grid
     rates, slopes = _hourly_profile(grid, model, weather, recent)
@@ -284,12 +318,7 @@ def predict(
     residual_profile = model.residual_profile
     return DemandForecast(
         configuration.version,
-        digest(
-            [
-                (sample_item.start, sample_item.total_kwh, sample_item.residual_kwh)
-                for sample_item in samples
-            ]
-        ),
+        training_version,
         now,
         model.model_id,
         steps,

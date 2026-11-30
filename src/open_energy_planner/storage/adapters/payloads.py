@@ -42,17 +42,19 @@ def decode_payload(payload: str) -> str:
         if not payload.startswith(COMPRESSED_PREFIX) or len(payload) > MAX_COMPRESSED_JSON_BYTES:
             raise ValueError
         compressed = base64.b64decode(payload[len(COMPRESSED_PREFIX) :], validate=True)
-        inflater = zlib.decompressobj(wbits=31)
-        original = inflater.decompress(compressed, MAX_COMPRESSED_JSON_BYTES + 1)
-        if (
-            len(original) > MAX_COMPRESSED_JSON_BYTES
-            or not inflater.eof
-            or inflater.unused_data
-            or inflater.unconsumed_tail
-        ):
-            raise ValueError
-        return original.decode("utf-8")
+        return _inflate_single_member(compressed).decode("utf-8")
     except (ValueError, UnicodeError, binascii.Error, zlib.error):
         raise ValueError(
             "Stored JSON compression is invalid or exceeds its decoding bound"
         ) from None
+
+
+def _inflate_single_member(compressed: bytes) -> bytes:
+    """Read one complete gzip member within the archive's uncompressed byte bound."""
+    inflater = zlib.decompressobj(wbits=31)
+    original = inflater.decompress(compressed, MAX_COMPRESSED_JSON_BYTES + 1)
+    if len(original) > MAX_COMPRESSED_JSON_BYTES:
+        raise ValueError
+    if not inflater.eof or inflater.unused_data or inflater.unconsumed_tail:
+        raise ValueError
+    return original

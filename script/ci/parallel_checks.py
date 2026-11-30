@@ -7,6 +7,7 @@ import os
 import shutil
 import subprocess
 from pathlib import Path
+from xml.etree import ElementTree
 
 from script.ci import check_suite_completion as completion
 from script.ci.browser_suites import (
@@ -17,23 +18,44 @@ from script.ci.browser_suites import (
     machine_workers,
     worker_directory,
 )
-from script.ci.ci_groups import FUNCTIONAL_DATABASE_SUITES, selected_suites
+from script.ci.ci_groups import selected_suites
 from script.ci.proof_git import checkout_tree
 
-LANES = ("native", "browser", "databases", "performance-queries", "supervisor")
+DATABASE_SERVICES = {
+    "sqlite": None,
+    "postgresql": "postgres-test",
+    "mariadb": "mariadb-test",
+    "mysql": "mysql-test",
+}
+DATABASE_CONTRACT_LANES = {
+    f"database-contracts-{backend}": backend for backend in DATABASE_SERVICES
+}
+LANES = (
+    "native",
+    "ha",
+    "browser",
+    *DATABASE_CONTRACT_LANES,
+    "databases",
+    "performance-queries",
+    "supervisor",
+)
 PREPARED = Path(".local/ci-prepared")
 LANE_REPORTS = Path(".local/ci-lanes")
 
 
 def lane_suites(profile):
-    """Assign every required suite exactly once, retaining legacy HA and documentation coverage."""
+    """Assign every selected workload to its isolated hosted runner."""
     required = completion.required_suites(profile)
     groups = {
         "browser": required & {"browser"},
-        "databases": required & set(FUNCTIONAL_DATABASE_SUITES),
+        "ha": {suite for suite in required if suite == "ha" or suite.startswith("ha-")}
+        | (required & {"provisioning"}),
+        "databases": required & {"databases", "database-migrations"},
         "performance-queries": required & {"performance-queries"},
         "supervisor": required & {"supervisor"},
     }
+    contracts = required & {"databases", "database-contracts"}
+    groups.update(dict.fromkeys(DATABASE_CONTRACT_LANES, contracts))
     groups["native"] = required - set().union(*groups.values())
     return {lane: groups[lane] for lane in LANES if groups[lane]}
 
@@ -47,10 +69,10 @@ def lane_images(profile, lane):
         return []
     if lane == "browser":
         return ["ui-tests"]
-    if lane in {"databases", "performance-queries"}:
+    if lane != "ha":
         return ["native"]
-    images = ["native"]
-    if "ha" in suites or any(suite.startswith("ha-") for suite in suites):
+    images = ["native"] if "provisioning" in suites else []
+    if suites - {"provisioning"}:
         images.append("ha-tests")
     if suites & {"ha", "ha-controls", "ha-solver", "provisioning"}:
         images.append("app")
@@ -58,7 +80,7 @@ def lane_images(profile, lane):
 
 
 def machine_matrix(profile):
-    """Expand only a selected browser lane into two machines without changing suite selection."""
+    """Expand the browser lane across its machines without changing suite selection."""
     machines = []
     for lane in lane_suites(profile):
         indices = range(BROWSER_MACHINES) if lane == "browser" else (None,)
@@ -201,10 +223,39 @@ def write_lane_completion(profile, lane, completed, *, browser_machine=None):
     path.write_text(json.dumps(document, indent=2), encoding="utf-8")
 
 
+def _copy_lane_reports(source, destination, split_reports, database_reports):
+    """Keep unique artifacts and defer merging database JUnit fragments."""
+    for path in source.rglob("*"):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(source)
+        target = destination / relative
+        if path.is_symlink() or target.exists():
+            raise RuntimeError("Duplicate or unsafe parallel report path")
+        if relative in split_reports:
+            database_reports.setdefault(target, []).append(path)
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, target)
+
+
+def _write_database_reports(database_reports):
+    """Merge independently validated fragments into the canonical suite reports."""
+    for target, fragments in database_reports.items():
+        if target.exists():
+            raise RuntimeError("Duplicate database report path")
+        merged = ElementTree.Element("testsuites")
+        for path in fragments:
+            fragment = ElementTree.parse(path).getroot()
+            merged.extend([fragment] if fragment.tag == "testsuite" else list(fragment))
+        ElementTree.ElementTree(merged).write(target, encoding="utf-8", xml_declaration=True)
+
+
 def join_reports(profile, directory):
     """Reject missing, duplicate or foreign lanes, then require the original whole-profile proof."""
     completion.REPORT.unlink(missing_ok=True)
     plan = read_plan(profile)
+    database_reports = {}
     expected_identity = identity(profile)
     required = lane_suites(profile)
     machines = machine_matrix(profile)
@@ -260,14 +311,12 @@ def join_reports(profile, directory):
         actual_reports = {path.relative_to(source) for path in source.rglob("*.xml")}
         if actual_reports != allowed_reports:
             raise RuntimeError("Unexpected or missing lane test reports")
-        for path in source.rglob("*"):
-            if path.is_file():
-                target = destination / path.relative_to(source)
-                if target.exists() or path.is_symlink():
-                    raise RuntimeError("Duplicate or unsafe parallel report path")
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(path, target)
+        split_reports = (
+            allowed_reports if lane in DATABASE_CONTRACT_LANES or lane == "databases" else set()
+        )
+        _copy_lane_reports(source, destination, split_reports, database_reports)
         completed.update(suites)
+    _write_database_reports(database_reports)
     if "browser" in completed:
         combine_reports(destination)
     for path in (PREPARED / "preflight").rglob("*"):

@@ -49,7 +49,10 @@ out of model selection until a score matches all its current measured hours.
 The background worker recalculates that score from the stored predictions. It
 refits the predictions if their earlier training data, forecast weather, model
 identity or replay method changed. Compatible results are retained inside the
-historical lookback even when a day drops out of the selected sample.
+historical lookback even when a day drops out of the selected sample. A replay
+score contributes only while its original forecast run and simulated origin
+still match that day. An unavailable or superseded run leaves the day out until
+matching evidence is ready. Scores for other days remain usable.
 
 Device selection minimizes absolute hourly error across all the comparable
 hours. Daily energy error breaks hourly ties, and the weekday profile wins

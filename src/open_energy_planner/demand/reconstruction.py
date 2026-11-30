@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import timedelta
+from itertools import pairwise
 
 from open_energy_planner.demand.calculation.model import DemandHour
 
@@ -73,32 +74,43 @@ class DemandReconstructor:
             history = next((item for item in histories if item.entity_id == entity), None)
             if history is None:
                 return ReconstructionResult()
-            values = {}
-            for previous, current in zip(history.hours, history.hours[1:]):
-                if current.start + timedelta(hours=1) > before:
-                    continue
-                delta = current.total_kwh - previous.total_kwh
-                if delta < 0:
-                    values.pop(previous.start, None)
-                elif current.start - previous.start == timedelta(hours=1):
-                    values[current.start] = delta
-            channels[entity] = values
-        complete = set.intersection(*(set(channel) for channel in channels.values()))
-        result = []
-        corrected_hours = rejected_hours = 0
-        household_tolerance = len(configuration.terms) * METER_ROUNDING_ALLOWANCE_KWH
-        residual_tolerance = len(configuration.entities) * METER_ROUNDING_ALLOWANCE_KWH
-        for start in sorted(complete):
-            total = sum(term.sign * channels[term.entity_id][start] for term in configuration.terms)
-            excluded = sum(channels[term.entity_id][start] for term in configuration.exclusions)
-            residual = total - excluded
-            if (
-                total < -household_tolerance - BALANCE_NUMERICAL_TOLERANCE_KWH
-                or residual < -residual_tolerance - BALANCE_NUMERICAL_TOLERANCE_KWH
-            ):
-                rejected_hours += 1
-                continue
-            corrected_hours += int(total < 0 or residual < 0)
-            total = max(0.0, total)
-            result.append(DemandHour(start, total, max(0.0, residual)))
-        return ReconstructionResult(tuple(result), corrected_hours, rejected_hours)
+            channels[entity] = _meter_deltas(history.hours, before)
+        return _reconstruct_balances(configuration, channels)
+
+
+def _meter_deltas(hours, before):
+    """Use only completed adjacent statistics sums. A decrease also invalidates its high endpoint."""
+    hour = timedelta(hours=1)
+    values = {}
+    for previous, current in pairwise(hours):
+        if current.start + hour > before:
+            continue
+        delta = current.total_kwh - previous.total_kwh
+        if delta < 0:
+            values.pop(previous.start, None)
+        elif current.start - previous.start == hour:
+            values[current.start] = delta
+    return values
+
+
+def _reconstruct_balances(configuration, channels):
+    """Assess AC balance and exclusions where every required channel supplied evidence."""
+    complete = set.intersection(*(set(channel) for channel in channels.values()))
+    result = []
+    corrected_hours = rejected_hours = 0
+    household_tolerance = len(configuration.terms) * METER_ROUNDING_ALLOWANCE_KWH
+    residual_tolerance = len(configuration.entities) * METER_ROUNDING_ALLOWANCE_KWH
+    for start in sorted(complete):
+        total = sum(term.sign * channels[term.entity_id][start] for term in configuration.terms)
+        excluded = sum(channels[term.entity_id][start] for term in configuration.exclusions)
+        residual = total - excluded
+        if (
+            total < -household_tolerance - BALANCE_NUMERICAL_TOLERANCE_KWH
+            or residual < -residual_tolerance - BALANCE_NUMERICAL_TOLERANCE_KWH
+        ):
+            rejected_hours += 1
+            continue
+        corrected_hours += int(total < 0 or residual < 0)
+        total = max(0.0, total)
+        result.append(DemandHour(start, total, max(0.0, residual)))
+    return ReconstructionResult(tuple(result), corrected_hours, rejected_hours)

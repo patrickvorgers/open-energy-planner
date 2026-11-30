@@ -15,6 +15,39 @@ ENERGY_TOLERANCE_KWH = 1e-7
 MAX_VIEW_HOURS = 168
 
 
+def _read_candidate_records(documents, original_version, *, with_source_models):
+    """Read a candidate set once and require each archived version to match its reference."""
+    path = "quality-candidates-" + original_version + ".json"
+    try:
+        references = documents.read(path)["forecasts"]
+    except FileNotFoundError:
+        return ()
+    records = []
+    for reference in references:
+        candidate_version = reference if isinstance(reference, str) else reference["version"]
+        candidate = documents.read("forecast-" + candidate_version + ".json")["forecast"]
+        if candidate["version"] != candidate_version:
+            raise ValueError("Forecast quality candidate reference mismatch")
+        models = {}
+        if with_source_models:
+            try:
+                models = documents.read("quality-source-models-" + candidate_version + ".json")
+            except FileNotFoundError:
+                pass
+            if not isinstance(models, dict):
+                raise ValueError("Invalid forecast quality candidate source models")
+        records.append((candidate, models))
+    return tuple(records)
+
+
+def _available_solar_candidates(documents, original_version):
+    """Keep the original solar issue available if its shared candidates cannot be read."""
+    try:
+        return _read_candidate_records(documents, original_version, with_source_models=True)
+    except (OSError, KeyError, TypeError, ValueError):
+        return ()
+
+
 def alternatives(
     documents,
     original,
@@ -30,21 +63,17 @@ def alternatives(
     field=None,
     maximum=None,
     hourly_issues=None,
+    retained_candidates=None,
 ):
-    """Resolve same-issue archived candidates on the original measurement boundary."""
-    path = "quality-candidates-" + original["version"] + ".json"
-    if not documents.exists(path):
-        return []
+    """Project same-issue retained candidates on one source's original measurement boundary."""
+    if retained_candidates is None:
+        retained_candidates = _read_candidate_records(
+            documents, original["version"], with_source_models=bool(field)
+        )
     result = []
-    for reference in documents.read(path)["forecasts"]:
-        candidate_version = reference if isinstance(reference, str) else reference["version"]
-        candidate = documents.read("forecast-" + candidate_version + ".json")["forecast"]
-        models_path = "quality-source-models-" + candidate_version + ".json"
-        if field and documents.exists(models_path):
-            candidate = {
-                **candidate,
-                "model": documents.read(models_path).get(identity, candidate["model"]),
-            }
+    for candidate, models in retained_candidates:
+        if models:
+            candidate = {**candidate, "model": models.get(identity, candidate["model"])}
         if (
             candidate["configuration_version"] != original["configuration_version"]
             or candidate["issued_at"] != original["issued_at"]
@@ -333,6 +362,7 @@ def _solar_source_evidence(
     forecast,
     configuration,
     source_models,
+    retained_candidates,
     inverters,
     meter_readings,
     feedback_by_source,
@@ -397,6 +427,7 @@ def _solar_source_evidence(
         receipt=receipt,
         field=field,
         hourly_issues=hourly_issues,
+        retained_candidates=retained_candidates,
     )
     row["scope"] = "solar"
     row["weather_location"] = forecast.get("location")
@@ -435,10 +466,15 @@ def _append_solar_evidence(
             )
             inverters = {row["inverter_id"]: row for row in configuration["inverters"]}
             meter_readings = {}
+            retained_candidates = None
             for source in configuration["sources"]:
                 identity = source["source_id"]
                 if identity not in entry["source_ids"]:
                     continue
+                if retained_candidates is None:
+                    retained_candidates = _available_solar_candidates(
+                        solar_documents, forecast["version"]
+                    )
                 row = _solar_source_evidence(
                     source,
                     plan,
@@ -451,6 +487,7 @@ def _append_solar_evidence(
                     forecast,
                     configuration,
                     source_models,
+                    retained_candidates,
                     inverters,
                     meter_readings,
                     feedback_by_source,

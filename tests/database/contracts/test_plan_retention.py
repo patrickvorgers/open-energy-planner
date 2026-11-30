@@ -146,6 +146,70 @@ def test_existing_plain_json_is_recompressed_without_changing_its_value(settleme
     assert docs.read("old-large.json")["history"] == ["synthetic-unchanged"] * 1500
 
 
+def test_recompression_resumes_composite_cursor_and_preserves_existing_formats(
+    settlement, monkeypatch
+):
+    """One-row passes advance both cursor keys, preserving raw JSON and old compressed bytes."""
+    import base64
+    import gzip
+
+    from open_energy_planner.storage.adapters.documents import SqlDocuments
+    from open_energy_planner.storage.adapters.lifecycle import retention
+    from open_energy_planner.storage.adapters.lifecycle.schema import SCHEMA
+    from open_energy_planner.storage.adapters.payloads import COMPRESSED_PREFIX
+
+    _runtime, _store, docs, engine, _plans = settlement
+    monkeypatch.setattr(retention, "COMPRESSION_BATCH_ROWS", 1)
+    payload = '{"kwh":-0.30000000000000004,"note":"' + "Zón " * 1200 + '"}'
+    older_envelope = COMPRESSED_PREFIX + base64.b64encode(
+        gzip.compress(payload.encode("utf-8"), mtime=15)
+    ).decode("ascii")
+    identities = [("archive-a", "first"), ("archive-a", "second"), ("archive-b", "first")]
+    with engine.begin() as connection:
+        connection.execute(
+            DOCUMENTS.insert(),
+            [
+                {"namespace": namespace, "name": name, "payload": payload}
+                for namespace, name in identities
+            ]
+            + [{"namespace": "archive-a", "name": "earlier", "payload": older_envelope}],
+        )
+    completed = [
+        table.name
+        for table in SCHEMA.sorted_tables
+        if table is not DOCUMENTS and "payload" in table.c
+    ]
+    docs.write("compression.json", {"table": DOCUMENTS.name, "after": None, "completed": completed})
+
+    for namespace, name in identities:
+        reopened = SqlDocuments(engine, "savings")
+        assert recompress(reopened) == 1
+        assert reopened.read("compression.json") == {
+            "table": DOCUMENTS.name,
+            "after": [namespace, name],
+            "completed": completed,
+        }
+    assert recompress(SqlDocuments(engine, "savings")) == 0
+    assert docs.read("compression.json") == {
+        "table": None,
+        "after": None,
+        "completed": [*completed, DOCUMENTS.name],
+    }
+    assert recompress(SqlDocuments(engine, "savings")) == 0
+
+    with engine.connect() as connection:
+        stored = {
+            (row.namespace, row.name): row.payload
+            for row in connection.execute(
+                DOCUMENTS.select().where(DOCUMENTS.c.namespace != "savings")
+            )
+        }
+    assert stored[("archive-a", "earlier")] == older_envelope
+    for identity in [*identities, ("archive-a", "earlier")]:
+        assert stored[identity].startswith(COMPRESSED_PREFIX)
+        assert decode_payload(stored[identity]) == payload
+
+
 def test_compression_cannot_overwrite_a_newer_case_only_document_change(settlement, monkeypatch):
     """A competing OLD to old update survives compression on case-insensitive database defaults too."""
     from open_energy_planner.storage.adapters.lifecycle import retention

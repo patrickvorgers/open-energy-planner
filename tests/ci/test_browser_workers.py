@@ -16,7 +16,7 @@ from script.ci.pytest_suites import pytest_arguments
 from tests.ci.browser_evidence import observe_browser_boundary
 
 ROOT = Path(__file__).resolve().parents[2]
-IDENTIFIERS = [f"tests/frontend/browser/test_cases.py::test_case[{index}]" for index in range(4)]
+IDENTIFIERS = [f"tests/frontend/browser/test_cases.py::test_case[{index}]" for index in range(6)]
 EXPECTED_CAUSES = {
     "missing_worker": (FileNotFoundError, "browser-collected.json"),
     "inventory": (ValueError, "Browser worker inventories differ"),
@@ -38,7 +38,7 @@ def worker_artifact_sentinels(tmp_path):
     directory = tmp_path / "results/ci"
     paths = [directory / "ui.xml"] + [
         directory / f"browser-{worker}" / name
-        for worker in (0, 1, 2, 3)
+        for worker in (0, 1, 2, 3, 4, 5)
         for name in ("browser-collected.json", "browser-executed.json", "ui.xml")
     ]
     expected = {}
@@ -55,7 +55,7 @@ def test_worker_argument_construction_preserves_existing_parent_evidence(
 ):
     """Inspecting any worker command cannot remove or rewrite any parent proof file."""
     directory, expected = worker_artifact_sentinels
-    for worker in (0, 1, 2, 3):
+    for worker in (0, 1, 2, 3, 4, 5):
         check_browser.worker_arguments(directory, worker, collect_only=collect_only)
     assert {path: path.read_bytes() for path in expected} == expected
 
@@ -64,7 +64,7 @@ def test_worker_argument_construction_preserves_existing_parent_evidence(
 def test_worker_argument_construction_does_not_create_directories(tmp_path, collect_only):
     """Constructing commands for an unused output path leaves the filesystem unchanged."""
     directory = tmp_path / "not-created"
-    for worker in (0, 1, 2, 3):
+    for worker in (0, 1, 2, 3, 4, 5):
         check_browser.worker_arguments(directory, worker, collect_only=collect_only)
     assert not directory.exists()
 
@@ -81,7 +81,7 @@ def test_mock_browser_boundary_preserves_parent_evidence(
     )
     observe_browser_boundary(monkeypatch)
     check_browser.run_workers(["docker", "compose"])
-    assert len(calls) == 4
+    assert len(calls) == 6
     assert {path: path.read_bytes() for path in expected} == expected
 
 
@@ -91,7 +91,10 @@ def pytest_child(project, worker, *, collect_only, arguments=()):
         [
             sys.executable,
             *pytest_arguments(
-                "browser", worker=worker, collect_only=collect_only, arguments=arguments
+                "browser",
+                worker=worker,
+                collect_only=collect_only,
+                arguments=("--rootdir=.", *arguments),
             ),
         ],
         cwd=project,
@@ -107,13 +110,13 @@ def actual_browser_reports(tmp_path_factory):
     """Collect and execute real pytest children with independent files and the production partition plugin."""
     directory = tmp_path_factory.mktemp("browser-workers")
     output = directory / "reports"
-    for worker in (0, 1, 2, 3):
+    for worker in (0, 1, 2, 3, 4, 5):
         project = directory / f"worker-{worker}"
         source = project / "tests/frontend/browser/test_cases.py"
         source.parent.mkdir(parents=True)
         source.write_text(
-            "import pytest\n@pytest.mark.parametrize('value',[0,1,2,3])\n"
-            "def test_case(value):\n    assert value in (0,1,2,3)\n",
+            "import pytest\n@pytest.mark.parametrize('value',[0,1,2,3,4,5])\n"
+            "def test_case(value):\n    assert value in (0,1,2,3,4,5)\n",
             encoding="utf-8",
         )
         for collect_only in (True, False):
@@ -130,19 +133,21 @@ def test_real_browser_workers_execute_exactly_their_collected_cases(actual_brows
     assert [record["selected"] for record in records] == [[identity] for identity in IDENTIFIERS]
     browser_suites.combine_reports(actual_browser_reports)
     browser_suites.execution_reports(actual_browser_reports, combined=True)
-    assert len(ElementTree.parse(actual_browser_reports / "ui.xml").findall(".//testcase")) == 4
+    assert len(ElementTree.parse(actual_browser_reports / "ui.xml").findall(".//testcase")) == 6
 
 
 def test_filtered_browser_run_allows_only_a_genuinely_empty_peer(tmp_path, actual_browser_reports):
     """Actual pytest filtering keeps the same complete selected identity and proves an empty worker with exit five."""
     output = tmp_path / "reports"
-    for worker in (0, 1, 2, 3):
+    for worker in (0, 1, 2, 3, 4, 5):
         project = tmp_path / f"worker-{worker}"
         shutil.copytree(
             actual_browser_reports.parent / f"worker-{worker}" / "tests", project / "tests"
         )
         for collect_only in (True, False):
-            result = pytest_child(project, worker, collect_only=collect_only, arguments=("-k", "0"))
+            result = pytest_child(
+                project, worker, collect_only=collect_only, arguments=("-k", "test_case[0]")
+            )
             assert result.returncode == (0 if worker == 0 else 5), result.stdout + result.stderr
         shutil.copytree(project / "results/ci", output / f"browser-{worker}")
     browser_suites.combine_reports(output)
@@ -206,7 +211,7 @@ def test_actual_browser_phase_failure_prevents_completion(tmp_path, failed_phase
         encoding="utf-8",
     )
     output = tmp_path / "reports"
-    for worker in (0, 1, 2, 3):
+    for worker in (0, 1, 2, 3, 4, 5):
         collected = pytest_child(project, worker, collect_only=True)
         assert collected.returncode == (0 if worker == 0 else 5), (
             collected.stdout + collected.stderr
@@ -280,7 +285,7 @@ def test_browser_completion_rejects_partial_or_inconsistent_execution(
         assert str(cause) == expected_message
 
 
-@pytest.mark.parametrize("failed_worker", [None, 0, 1, 2, 3])
+@pytest.mark.parametrize("failed_worker", [None, 0, 1, 2, 3, 4, 5])
 def test_browser_workers_overlap_and_join_before_failure_or_combination(
     tmp_path, actual_browser_reports, monkeypatch, failed_worker
 ):
@@ -288,8 +293,8 @@ def test_browser_workers_overlap_and_join_before_failure_or_combination(
     monkeypatch.chdir(tmp_path)
     shutil.copytree(actual_browser_reports, tmp_path / "results/ci")
     (tmp_path / "results/ci/ui.xml").write_bytes(b"stale canonical report")
-    started = [Event() for _ in range(4)]
-    finished = [Event() for _ in range(4)]
+    started = [Event() for _ in range(6)]
+    finished = [Event() for _ in range(6)]
 
     def run(command, **options):
         """Observe the actual private mount and shared worker selection while returning retained execution evidence."""

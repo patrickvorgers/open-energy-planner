@@ -3,6 +3,7 @@
 from dataclasses import replace
 from datetime import UTC, date, datetime
 from importlib.metadata import version as distribution_version
+from itertools import batched
 from re import fullmatch
 from zoneinfo import ZoneInfo
 
@@ -28,6 +29,7 @@ RETRYABLE_TRAINING = frozenset(
     }
 )
 MAX_CACHED_TRAINING_RESULTS = 16
+EVIDENCE_REVISIONS_PER_QUERY = 128
 
 
 def restore_result(store, reference, binding):
@@ -62,10 +64,19 @@ class DailySolarTraining:
 
     def revision(self, entity):
         """Read one compact durable evidence generation without scanning retained source history."""
-        name = "training-evidence-" + version(entity) + ".json"
+        name = self._revision_name(entity)
         if not self.store.documents.exists(name):
             return 0
-        value = self.store.documents.read(name)
+        return self._validated_revision(entity, self.store.documents.read(name))
+
+    @staticmethod
+    def _revision_name(entity):
+        """Bind generation storage to one physical measurement entity."""
+        return "training-evidence-" + version(entity) + ".json"
+
+    @staticmethod
+    def _validated_revision(entity, value):
+        """Accept only the exact generation record for this measurement entity."""
         if (
             not isinstance(value, dict)
             or set(value) != {"entity_id", "revision"}
@@ -94,14 +105,24 @@ class DailySolarTraining:
 
     def revisions(self, entities):
         """Snapshot configured entity generations while their caller still owns the write transaction."""
-        return {entity: self.revision(entity) for entity in sorted(set(entities))}
+        revisions = {}
+        for batch in batched(sorted(set(entities)), EVIDENCE_REVISIONS_PER_QUERY):
+            names = {entity: self._revision_name(entity) for entity in batch}
+            saved = self.store.documents.read_many(names.values())
+            revisions.update(
+                {
+                    entity: self._validated_revision(entity, saved[name]) if name in saved else 0
+                    for entity, name in names.items()
+                }
+            )
+        return revisions
 
     def invalidate(self, entities):
         """Revoke both current weights and usable fallback after destructive evidence changes."""
         with self.store.transaction():
             for entity in sorted(set(entities)):
                 self.store.documents.write(
-                    "training-evidence-" + version(entity) + ".json",
+                    self._revision_name(entity),
                     {"entity_id": entity, "revision": self.revision(entity) + 1},
                 )
 
