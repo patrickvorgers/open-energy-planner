@@ -144,6 +144,52 @@ def test_app_confirms_discovered_home_assistant_once_without_copying_credentials
     )
 
 
+@pytest.mark.parametrize("outage", ["delayed", "unavailable", "timeout"])
+def test_standalone_setup_remains_ready_during_pairing_read_failure(app_page, outage):
+    """Keep valid installation settings visible while optional pairing status retries."""
+    page, url = app_page
+    discover(page, url)
+    page.clock.install()
+    pending = []
+    reads = []
+
+    def pairing(route):
+        reads.append(route.request.method)
+        if len(reads) == 1:
+            if outage in ("delayed", "timeout"):
+                pending.append(route)
+            else:
+                route.fulfill(status=503)
+            return
+        route.fulfill(
+            json={
+                "supervisor_managed": False,
+                "paired": True,
+                "peer_name": "Browser pairing fixture",
+                "pending": [],
+            }
+        )
+
+    page.route("**/v1/pairing", pairing)
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    with page.expect_request("**/v1/pairing"):
+        page.get_by_role("button", name="Connect", exact=True).click()
+    expect(page.locator("#wizard")).to_be_visible()
+    expect(page.locator("#connect")).to_be_hidden()
+    expect(page.locator("#status")).to_contain_text("Home Assistant Energy configuration is ready")
+    if outage == "delayed":
+        pending[0].fulfill(status=503)
+    pairing_status = page.locator("#pairing-read-status")
+    expect(pairing_status).to_have_text(
+        "Home Assistant pairing status unavailable. Retrying automatically.", timeout=6500
+    )
+    expect(page.locator("#status")).to_contain_text("Home Assistant Energy configuration is ready")
+    page.clock.fast_forward(4000)
+    expect(page.get_by_text("Connected to Browser pairing fixture.", exact=True)).to_be_visible()
+    expect(pairing_status).to_be_hidden()
+    assert len(reads) >= 2 and set(reads) == {"GET"}
+
+
 def test_app_wizard_recovers_authentication_and_retries_configuration(app_page):
     """Wrong tokens are rejected. A setup network failure retains all edits for a safe retry."""
     page, url = app_page

@@ -11,6 +11,7 @@ const $ = (id) => document.getElementById(id);
 const MAX_PANEL_NAME_LENGTH = 200;
 const DEFAULT_CALIBRATION_INTERVAL_DAYS = 14;
 const DEFAULT_CALIBRATION_HOLD_HOURS = 3;
+const PAIRING_STATUS_TIMEOUT_MILLISECONDS = 5000;
 let token = "", ingressSession = false,
     config,
     step = 0,
@@ -1029,9 +1030,9 @@ $("connect").onsubmit = async (event) => {
     event.preventDefault();
     token = $("token").value;
     try {
-        await refreshPairing();
         await load();
         $("token").value = "";
+        refreshPairing();
     } catch (error) {
         status(error.message);
     }
@@ -1078,16 +1079,24 @@ function renderPairing(state) {
 
 async function refreshPairing() {
     if ((!token && !ingressSession) || pairingBusy) return;
+    const readStatus = $("pairing-read-status");
     pairingBusy = true;
     try {
-        const state = await api("/v1/pairing");
+        const signal = AbortSignal.timeout(PAIRING_STATUS_TIMEOUT_MILLISECONDS);
+        const state = await api("/v1/pairing", "GET", undefined, signal);
         const view = JSON.stringify(state);
-        if (view === pairingView) return;
-        pairingView = view;
-        renderPairing(state);
+        if (view !== pairingView) {
+            renderPairing(state);
+            pairingView = view;
+        }
+        readStatus.textContent = "";
+        readStatus.hidden = true;
+    } catch {
+        readStatus.textContent = "Home Assistant pairing status unavailable. Retrying automatically.";
+        readStatus.hidden = false;
     } finally { pairingBusy = false; }
 }
-setInterval(() => refreshPairing().catch((error) => status(error.message)), 3000);
+setInterval(refreshPairing, 3000);
 /** Refresh read-only data or explicitly discard a draft. Failed reads retain the existing editor. */
 const refreshDraftSources = sourceRefresh(
     (path, body, signal) => api(path, body === undefined ? "GET" : "POST", body, signal), null,
@@ -1234,7 +1243,7 @@ async function initializeIngress() {
         ingressSession = true;
         $("connect").hidden = true;
         await load();
-        await refreshPairing();
+        refreshPairing();
     } catch (error) {
         status("Waiting for the Home Assistant app connection: " + error.message);
     }
