@@ -221,7 +221,6 @@ def _continuous_sample(previous, at, power, energy, step):
     return not (
         power is None
         or energy is None
-        or previous is None
         or previous[2] is None
         or at - previous[0] != step
         or energy < previous[2]
@@ -261,10 +260,14 @@ def detect_cycles(rows, now, *, sample_seconds=SAMPLE_SECONDS, activity=None):
     step = timedelta(seconds=sample_seconds)
     required_quiet = ceil(QUIET_SAMPLES * SAMPLE_SECONDS / sample_seconds)
     required_active = ceil(MIN_ACTIVE_SAMPLES * SAMPLE_SECONDS / sample_seconds)
-    quiet, active, start_index, last_active = 0, 0, None, None
+    _, first_power, first_energy = checked[0]
+    # Its measured power proves quiet; only its energy delta is unknown.
+    quiet = int(first_power is not None and first_power <= threshold and first_energy is not None)
+    active, start_index, last_active = 0, None, None
     cycles = []
-    for index, (at, power, energy) in enumerate(checked):
-        previous = checked[index - 1] if index else None
+    for index in range(1, len(checked)):
+        at, power, energy = checked[index]
+        previous = checked[index - 1]
         if not _continuous_sample(previous, at, power, energy, step):
             quiet, active, start_index, last_active = 0, 0, None, None
             continue
@@ -283,7 +286,7 @@ def detect_cycles(rows, now, *, sample_seconds=SAMPLE_SECONDS, activity=None):
             if completed is not None:
                 cycles.append(completed)
         start_index, active, last_active = None, 0, None
-    if activity is not None and checked and sample_seconds == SAMPLE_SECONDS:
+    if activity is not None and sample_seconds == SAMPLE_SECONDS:
         _record_live_activity(activity, checked, now, step, start_index, active, quiet)
     return cycles
 
