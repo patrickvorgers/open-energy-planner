@@ -304,6 +304,12 @@ def _validate_tree(tree, tree_index):
         }
     ):
         raise ValueError("Unsupported solar tree parameters")
+    _validate_node_arrays(tree, count)
+    _validate_tree_links(tree, count)
+
+
+def _validate_node_arrays(tree, count):
+    """Require finite node quantities and the supported numeric split representation."""
     for array_name in (
         "base_weights",
         "default_left",
@@ -346,7 +352,6 @@ def _validate_tree(tree, tree_index):
     ):
         if any(type(value) is not int for value in tree[array_name]):
             raise ValueError("Invalid solar tree index")
-    _validate_tree_links(tree, count)
 
 
 def _validate_json(model_json):
