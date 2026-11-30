@@ -1,11 +1,13 @@
 """Select solar forecasts using frozen matched daily accuracy, independently of prices."""
 
+from bisect import bisect_right
 from dataclasses import asdict
 from datetime import datetime, timedelta
 from math import fsum
 from zoneinfo import ZoneInfo
 
 from open_energy_planner.core.calendar import day_window
+from open_energy_planner.core.units import SECONDS_PER_HOUR
 from open_energy_planner.forecast_quality.calculation.metrics import integral
 from open_energy_planner.forecast_selection.calculation.accuracy import (
     MAX_ACCURACY_LOOKBACK_DAYS,
@@ -47,73 +49,88 @@ MIN_UNDERESTIMATED_DAYS = 5
 MIN_UNDERESTIMATION_SHARE = 0.15
 
 
+def _provider_energy(steps, ends, start, end):
+    """Integrate native HA energy only where the target is fully covered.
+
+    Provider intake guarantees that intervals are ordered and do not overlap.
+    """
+    cursor, total = start, 0.0
+    for index in range(bisect_right(ends, start), len(steps)):
+        step = steps[index]
+        if step.start >= end:
+            break
+        left, right = max(start, step.start), min(end, ends[index])
+        if left != cursor:
+            return None
+        total += step.kwh * (right - left).total_seconds() / (SECONDS_PER_HOUR * step.duration_h)
+        cursor = right
+    return total if cursor == end else None
+
+
+def _project_ha_source(source, inverter, providers, targets):
+    """Project every complete target up to the earliest provider end."""
+    indexed_providers = tuple(
+        (
+            provider.steps,
+            tuple(step.start + timedelta(hours=step.duration_h) for step in provider.steps),
+        )
+        for provider in providers
+    )
+    common_end = min(ends[-1] for _steps, ends in indexed_providers)
+    energies = []
+    for start, duration_h in targets:
+        end = start + timedelta(hours=duration_h)
+        if end > common_end:
+            break
+        amounts = [_provider_energy(steps, ends, start, end) for steps, ends in indexed_providers]
+        if any(amount is None for amount in amounts):
+            return (), "Home Assistant forecast coverage is incomplete"
+        ac_kwh = fsum(amounts)
+        if ac_kwh > inverter.ac_limit_w / 1000 * duration_h:
+            return (), "HA forecast exceeds the configured inverter rating"
+        energies.append(
+            SolarEnergy(source.source_id, start, duration_h, ac_kwh / inverter.efficiency, ac_kwh)
+        )
+    if not energies:
+        return (), "Home Assistant forecast coverage is incomplete"
+    return tuple(energies), None
+
+
 def ha_energies(configuration, baseline, predictions, now):
     """Project independent pure-PV AC candidates without spending a shared converter budget.
 
-    Dividing metered AC by declared efficiency is a standalone-equivalent DC
-    input. It does not claim to recover clipped panel DC or hybrid battery routes.
-    Shared AC limits apply after model selection, not to these comparison candidates.
-    Missing provider coverage remains absent. No provider extends another's tail.
+    Dividing metered AC by declared efficiency gives a standalone-equivalent DC
+    input. This does not recover clipped panel DC or hybrid battery routes.
+    Shared AC limits apply after model selection. Missing coverage remains absent.
     """
     result, issues = {}, {}
     inverters = {row.inverter_id: row for row in configuration.inverters}
     for source in configuration.sources:
         providers = predictions.get(source.entity_id, ())
-        issue = None
-        if source.measurement_boundary != "ac":
-            issue = "HA production forecasts need an AC production meter"
+        source_id = source.source_id
         if not providers:
-            issue = "Waiting for a supported Home Assistant solar forecast"
-        elif not all(provider.fresh(now) for provider in providers):
-            issue = "Waiting for an observed successful Home Assistant solar forecast refresh"
-        if issue:
-            issues[source.source_id] = issue
+            issues[source_id] = "Waiting for a supported Home Assistant solar forecast"
             continue
-        steps = [
-            [{**asdict(step), "start": step.start.isoformat()} for step in provider.steps]
-            for provider in providers
-        ]
-        common_end = min(
-            provider.steps[-1].start + timedelta(hours=provider.steps[-1].duration_h)
-            for provider in providers
-        )
-        energies = []
-        targets = (
-            (
-                (row.start, row.duration_h)
-                for row in baseline.energies
-                if row.source_id == source.source_id
+        if not all(provider.fresh(now) for provider in providers):
+            issues[source_id] = (
+                "Waiting for an observed successful Home Assistant solar forecast refresh"
             )
+            continue
+        if source.measurement_boundary != "ac":
+            issues[source_id] = "HA production forecasts need an AC production meter"
+            continue
+        targets = (
+            ((row.start, row.duration_h) for row in baseline.energies if row.source_id == source_id)
             if baseline
             else horizon(now)
         )
-        for start, duration_h in targets:
-            if start + timedelta(hours=duration_h) > common_end:
-                break
-            amounts = [integral(rows, start, start + timedelta(hours=duration_h)) for rows in steps]
-            if any(value is None for value in amounts):
-                issues[source.source_id] = "Home Assistant forecast coverage is incomplete"
-                energies = []
-                break
-            ac_kwh = fsum(amounts)
-            limit = inverters[source.inverter_id].ac_limit_w / 1000 * duration_h
-            if ac_kwh > limit:
-                issues[source.source_id] = "HA forecast exceeds the configured inverter rating"
-                energies = []
-                break
-            energies.append(
-                SolarEnergy(
-                    source.source_id,
-                    start,
-                    duration_h,
-                    ac_kwh / inverters[source.inverter_id].efficiency,
-                    ac_kwh,
-                )
-            )
-        if energies:
-            result[source.source_id] = tuple(energies)
-        elif source.source_id not in issues:
-            issues[source.source_id] = "Home Assistant forecast coverage is incomplete"
+        energies, issue = _project_ha_source(
+            source, inverters[source.inverter_id], providers, targets
+        )
+        if issue:
+            issues[source_id] = issue
+        else:
+            result[source_id] = energies
     return result, issues
 
 
