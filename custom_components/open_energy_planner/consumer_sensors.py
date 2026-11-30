@@ -59,25 +59,30 @@ def _validate_selection(options, selected):
     if not isinstance(options, list) or not isinstance(selected, list):
         raise TypeError("Invalid consumer selection")
     for item in (*options, *selected):
-        if (
-            not isinstance(item, dict)
-            or not isinstance(item.get("entity_id"), str)
-            or not item["entity_id"].startswith("sensor.")
-            or len(item["entity_id"]) > MAX_METADATA_TEXT_LENGTH
-        ):
+        if not isinstance(item, dict) or not _valid_meter_identity(item.get("entity_id")):
             raise ValueError("Invalid consumer meter")
+    _validate_options(options)
+    if any(type(item.get("weather_sensitive")) is not bool for item in selected):
+        raise ValueError("Invalid consumer weather setting")
+
+
+def _valid_meter_identity(value):
+    """Require a bounded Home Assistant sensor identity for every consumer meter."""
+    return (
+        isinstance(value, str)
+        and value.startswith("sensor.")
+        and len(value) <= MAX_METADATA_TEXT_LENGTH
+    )
+
+
+def _validate_options(options):
+    """Check the labels and optional power meters supplied by Energy discovery."""
     for item in options:
         if not isinstance(item.get("name"), str) or len(item["name"]) > MAX_METADATA_TEXT_LENGTH:
             raise ValueError("Invalid consumer name")
         power_entity = item.get("power_entity")
-        if power_entity is not None and (
-            not isinstance(power_entity, str)
-            or not power_entity.startswith("sensor.")
-            or len(power_entity) > MAX_METADATA_TEXT_LENGTH
-        ):
+        if power_entity is not None and not _valid_meter_identity(power_entity):
             raise ValueError("Invalid consumer power sensor")
-    if any(type(item.get("weather_sensitive")) is not bool for item in selected):
-        raise ValueError("Invalid consumer weather setting")
 
 
 def _validate_records(records, selected_ids):
@@ -100,7 +105,7 @@ def _validate_records(records, selected_ids):
 
 
 def _validate_forecast(forecast):
-    """Bound forecast metadata, time validity and every interval's quantities."""
+    """Bound forecast metadata and keep an explicit deadline at or after its issue."""
     if (
         not isinstance(forecast, dict)
         or not isinstance(forecast.get("model"), str)
@@ -112,9 +117,14 @@ def _validate_forecast(forecast):
     issued_at = timestamp(forecast["issued_at"])
     if "valid_until" in forecast and timestamp(forecast["valid_until"]) < issued_at:
         raise ValueError("Consumer forecast deadline precedes issue")
-    if len(forecast["steps"]) > MAX_STEPS:
+    _validate_steps(forecast["steps"])
+
+
+def _validate_steps(steps):
+    """Require bounded native intervals and finite, nonnegative energy."""
+    if len(steps) > MAX_STEPS:
         raise ValueError("Too many forecast steps")
-    for step in forecast["steps"]:
+    for step in steps:
         timestamp(step["start"])
         if (
             any(
@@ -125,6 +135,17 @@ def _validate_forecast(forecast):
             or step["duration_h"] not in SUPPORTED_DURATIONS_HOURS
         ):
             raise ValueError("Invalid consumer forecast quantity")
+
+
+def _selected_consumer_sensors(document):
+    """Derive the sensor identities only for selected meters still in the Energy catalogue."""
+    names = {item["entity_id"]: item["name"] for item in document.get("options", [])}
+    return names, {
+        (item["entity_id"], key)
+        for item in document.get("selected", [])
+        if item["entity_id"] in names
+        for key in ("power", "energy", "status")
+    }
 
 
 class ConsumerSensor(PlannerEntity, SensorEntity):
@@ -264,14 +285,7 @@ def register_consumers(hass, entry, async_add_entities):
     @callback
     def update():
         """Add only currently selected, still Energy-owned consumers."""
-        document = coordinator.consumer_forecasts
-        names = {item["entity_id"]: item["name"] for item in document.get("options", [])}
-        desired = {
-            (item["entity_id"], key)
-            for item in document.get("selected", [])
-            if item["entity_id"] in names
-            for key in ("power", "energy", "status")
-        }
+        names, desired = _selected_consumer_sensors(coordinator.consumer_forecasts)
         for key, entity in list(entities.items()):
             if key not in desired and key not in pending:
                 pending.add(key)
