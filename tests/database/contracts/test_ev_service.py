@@ -732,6 +732,8 @@ def test_small_ha_clock_skew_is_fresh_but_never_extends_maximum_report_age(servi
     [
         ("future_soc", "SoC provenance is invalid"),
         ("future_reported_soc", "SoC provenance is invalid"),
+        ("ha_report_attribute", "SoC provenance is invalid"),
+        ("ha_state_attribute", "SoC provenance is invalid"),
         ("field_precedence", "EV report membership mismatch"),
         ("unknown_soc", "Unknown SoC cannot have a claimed measurement timestamp"),
         ("unbound_recognition", "Invalid vehicle recognition evidence"),
@@ -750,6 +752,10 @@ def test_invalid_vehicle_evidence_leaves_accepted_report_and_telemetry_intact(
         car["observed_at"] = (later + timedelta(seconds=6)).isoformat()
     elif fault == "future_reported_soc":
         car["reported_at"] = (later + timedelta(seconds=6)).isoformat()
+    elif fault == "ha_report_attribute":
+        car.update(soc=60, source_timestamp_attribute="sampled_at")
+    elif fault == "ha_state_attribute":
+        car.update(soc=60, timestamp_kind="ha_state", source_timestamp_attribute={"claimed": True})
     elif fault == "field_precedence":
         car["soc"] = None
         invalid["points"] = []
