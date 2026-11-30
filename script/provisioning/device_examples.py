@@ -329,9 +329,15 @@ async def _wait_for_fixture(request, required):
 
 async def _configure_appliances(request, journal, profiles, consumers, now):
     """Seed permitted profiles and upgrade only unchanged, provisioner-owned examples."""
-    completed = journal.state["completed"]
     available = {row["entity_id"] for row in consumers["selected"]}
     power_bindings = {row["entity_id"]: row.get("power_entity") for row in consumers["options"]}
+    await _seed_appliances(request, journal, profiles, available, power_bindings, now)
+    await _upgrade_appliances(request, journal, profiles, available, power_bindings, now)
+
+
+async def _seed_appliances(request, journal, profiles, available, power_bindings, now):
+    """Create and train only the simulator devices this journal owns."""
+    completed = journal.state["completed"]
     for name, example in profiles.items():
         key, entity = "appliance:" + name, f"sensor.oep_test_{name}_energy"
         if key in completed:
@@ -375,6 +381,11 @@ async def _configure_appliances(request, journal, profiles, consumers, now):
                 )
             await request("POST", "/v1/appliances/history", evidence)
         journal.complete(key)
+
+
+async def _upgrade_appliances(request, journal, profiles, available, power_bindings, now):
+    """Upgrade only the exact former bootstrap profiles for owned devices."""
+    completed = journal.state["completed"]
     for name, example in profiles.items():
         key = "automatic-learning-v1:" + name
         if key in completed:
