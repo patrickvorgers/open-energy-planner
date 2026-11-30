@@ -3,6 +3,7 @@
 from datetime import date, timedelta
 
 import pytest
+from sqlalchemy import event
 
 from open_energy_planner.demand.calculation.model import digest
 from open_energy_planner.demand.storage import DemandStore
@@ -243,3 +244,89 @@ def test_corrupted_pending_forecast_is_preserved_and_cannot_promote(tmp_path):
     assert result["status"] == "comparison_evidence_unreadable"
     assert documents.read(path) == record
     assert record["version"] != digest(record["capture"])
+
+
+def test_device_live_capture_reads_use_one_bounded_archive_query(tmp_path):
+    """Read available, missing and controlled dates together without changing the original scores."""
+    documents = make_store(tmp_path, DemandStore).documents
+    excluded = ("2026-10-26",)
+    for offset in range(8):
+        if offset == 4:
+            continue
+        now = START + timedelta(days=offset)
+        expected = choose_daily(
+            documents,
+            "washer",
+            "Europe/Amsterdam",
+            forecasts(now),
+            measurements(now),
+            now,
+            replays=(),
+            excluded_dates=excluded,
+        )
+    assert expected["selected"] == "candidate"
+    assert expected["excluded_reason"] == "controlled_use"
+    assert any(row["day"] == "2026-10-25" and row["hours"] == 25 for row in expected["windows"])
+
+    reads = []
+
+    def observe(_connection, _cursor, statement, parameters, _context, _many):
+        """Count archive SELECTs for stored forward-day identities."""
+        if statement.lstrip().upper().startswith("SELECT"):
+            keys = [
+                value
+                for value in parameters
+                if isinstance(value, str) and value.startswith("accuracy-day-")
+            ]
+            if keys:
+                reads.append(keys)
+
+    event.listen(documents.engine, "before_cursor_execute", observe)
+    try:
+        actual = choose_daily(
+            documents,
+            "washer",
+            "Europe/Amsterdam",
+            forecasts(now),
+            measurements(now),
+            now,
+            replays=(),
+            excluded_dates=excluded,
+        )
+    finally:
+        event.remove(documents.engine, "before_cursor_execute", observe)
+
+    assert actual == expected
+    assert len(reads) == 1
+    assert len(reads[0]) == 29
+
+
+def test_bulk_device_capture_rejects_corruption_beyond_the_household_cohort(tmp_path):
+    """An older unreadable day still invalidates device comparisons while a checked household can stop."""
+    documents = make_store(tmp_path, DemandStore).documents
+    for offset in range(7):
+        now = START + timedelta(days=offset)
+        choose_daily(
+            documents, "washer", "Europe/Amsterdam", forecasts(now), measurements(now), now
+        )
+    originals = sorted(
+        documents.iter_prefix("accuracy-day-"), key=lambda row: row["capture"]["day"]
+    )
+    old = originals[0]["capture"]
+    path = f"accuracy-day-{old['family']}-{old['day']}.json"
+    documents.write(path, None)
+    for replays, expected_status in (
+        (None, "accuracy_validated"),
+        ((), "comparison_evidence_unreadable"),
+    ):
+        result = choose_daily(
+            documents,
+            "washer",
+            "Europe/Amsterdam",
+            forecasts(now),
+            measurements(now),
+            now,
+            replays=replays,
+        )
+        assert result["status"] == expected_status
+    assert documents.read(path) is None
