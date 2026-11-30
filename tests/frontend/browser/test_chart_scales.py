@@ -340,6 +340,36 @@ def test_unchanged_shared_bounds_do_not_redraw_peers(browser, width):
     assert result["bounds"] == [[0, 8 / 0.9]] * 3
 
 
+def test_shared_comparison_charts_keep_value_axis_ids_independent(browser):
+    """A peer with a different value axis contributes no values to the inspected axis."""
+    with browser.new_context() as context:
+        page = context.new_page()
+        page.set_content('<canvas id="energy"></canvas><canvas id="tariff"></canvas>')
+        page.add_script_tag(path=str(WEB / "chart.umd.min.js"))
+        page.add_script_tag(path=str(WEB / "chart_theme.js"), type="module")
+        page.wait_for_function("Chart.registry.plugins.get('valueAxisHeadroom')")
+        bounds = page.evaluate("""() => {
+            function create(id, axis, amount) {
+                return new Chart(document.getElementById(id), {
+                    type: 'bar', data: {datasets: [{yAxisID: axis, data: [{x: 0, y: amount}]}]},
+                    options: {responsive: false, animation: false,
+                        plugins: {valueAxisHeadroom: {group: 'shared-axis-identity'}},
+                        scales: {x: {type: 'linear'}, [axis]: {axis: 'y', beginAtZero: true}}}
+                });
+            }
+            const energy = create('energy', 'energy', 2);
+            const tariff = create('tariff', 'tariff', 20);
+            energy.update('none');
+            const result = [[energy.scales.energy.min, energy.scales.energy.max],
+                [tariff.scales.tariff.min, tariff.scales.tariff.max]];
+            energy.destroy();
+            tariff.destroy();
+            return result;
+        }""")
+    assert bounds[0] == pytest.approx([0, 2 / 0.9])
+    assert bounds[1] == pytest.approx([0, 20 / 0.9])
+
+
 def test_complete_chart_batch_expands_shrinks_and_recovers_after_failure(app_page):
     """One update per chart uses the complete group, supports smaller/empty ranges and clears failed batches."""
     page, url = app_page
