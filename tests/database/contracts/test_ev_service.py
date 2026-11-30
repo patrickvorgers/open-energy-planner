@@ -534,6 +534,52 @@ def test_explicit_car_uses_its_own_soc_capacity_power_and_local_departure(servic
     )
 
 
+def test_work_excludes_every_eligible_duplicate_vehicle_without_disabling_another_session(service):
+    """A retained ambiguous assignment cannot emit two jobs for one vehicle."""
+    configuration, sources = settings(), catalogue()
+    second = {
+        **configuration["points"][0],
+        "id": OTHER_POINT,
+        "energy_entity": "sensor.second_charger_energy",
+        "power_entity": "sensor.second_charger_power",
+        "connected_entity": "binary_sensor.second_charger_connected",
+    }
+    configuration["points"].append(second)
+    for field in ("energy_entity", "power_entity", "connected_entity"):
+        original = configuration["points"][0][field]
+        metadata = next(entry for entry in sources["entities"] if entry["entity_id"] == original)
+        sources["entities"].append({**metadata, "entity_id": second[field]})
+    sources["suggestions"]["consumers"].append(
+        {
+            "entity_id": second["energy_entity"],
+            "power_entity": second["power_entity"],
+            "upstream": None,
+        }
+    )
+    service.consumers.sync(sources)
+    service.configure(configuration, sources, NOW)
+    other_session = str(uuid4())
+    capture = observations(service)
+    capture["points"].append(
+        {"id": OTHER_POINT, "session_id": other_session, "connected": True, "power_w": 0}
+    )
+    service.receive(capture, NOW)
+    service.assign(POINT, CAR, SESSION, NOW)
+    service.assign(OTHER_POINT, OTHER_CAR, other_session, NOW)
+    assert [work.vehicle_id for work in service.work(NOW, "Europe/Amsterdam")] == [CAR, OTHER_CAR]
+
+    ambiguous = deepcopy(service.state)
+    ambiguous["assignments"][OTHER_POINT]["vehicle_id"] = CAR
+    service.commit(ambiguous)
+    assert service.work(NOW, "Europe/Amsterdam") == ()
+
+    stale = deepcopy(service.state)
+    stale["assignments"][OTHER_POINT]["session_id"] = str(uuid4())
+    service.commit(stale)
+    (remaining,) = service.work(NOW, "Europe/Amsterdam")
+    assert (remaining.point_id, remaining.vehicle_id, remaining.session_id) == (POINT, CAR, SESSION)
+
+
 @pytest.mark.parametrize("vehicle_id, maximum_w", [(CAR, 11000), (OTHER_CAR, 3680)])
 def test_fixed_point_uses_each_assigned_cars_rate_without_minimum_mismatch(
     service, vehicle_id, maximum_w
