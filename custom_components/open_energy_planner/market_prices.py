@@ -28,6 +28,15 @@ def _price_request(request, now):
         raise ValueError("Invalid market price identity")
     if not isinstance(days, list) or len(days) > MAX_REQUEST_DAYS:
         raise ValueError("Invalid market price days")
+    requests = _requested_days(days)
+    local = now.astimezone(ZoneInfo("Europe/Oslo"))
+    if any(not 0 <= (day - local.date()).days <= 1 for day in requests):
+        raise ValueError("Market price days outside the supported window")
+    return area, currency, local, requests
+
+
+def _requested_days(days):
+    """Keep one acknowledged request identity per requested delivery date."""
     requests = {}
     for day_request in days:
         if (
@@ -41,10 +50,17 @@ def _price_request(request, now):
         if requested_day in requests:
             raise ValueError("Duplicate market price day")
         requests[requested_day] = day_request["request_id"]
-    local = now.astimezone(ZoneInfo("Europe/Oslo"))
-    if any(not 0 <= (day - local.date()).days <= 1 for day in requests):
-        raise ValueError("Market price days outside the supported window")
-    return area, currency, local, requests
+    return requests
+
+
+def _waiting_for_publication(day, local, availability):
+    """Never guess the next market day is ready over its current diagnostic state."""
+    return day > local.date() and (
+        availability is not None
+        and availability.state != "on"
+        or availability is None
+        and local.time() < UNKNOWN_AVAILABILITY_FETCH_TIME
+    )
 
 
 class MarketPriceBridge:
@@ -152,12 +168,7 @@ class MarketPriceBridge:
         for day in requests:
             if day in self.replies:
                 continue
-            if day > local.date() and (
-                availability is not None
-                and availability.state != "on"
-                or availability is None
-                and local.time() < UNKNOWN_AVAILABILITY_FETCH_TIME
-            ):
+            if _waiting_for_publication(day, local, availability):
                 reason = "waiting_for_publication"
                 continue
             previous = self.attempts.get(day)
@@ -166,19 +177,7 @@ class MarketPriceBridge:
                 continue
             self.attempts[day] = now
             try:
-                async with asyncio.timeout(ACTION_TIMEOUT_SECONDS):
-                    response = await self.hass.services.async_call(
-                        "nordpool",
-                        "get_prices_for_date",
-                        {
-                            "config_entry": entry.entry_id,
-                            "date": day.isoformat(),
-                            "areas": [area],
-                            "currency": currency,
-                        },
-                        blocking=True,
-                        return_response=True,
-                    )
+                response = await self._fetch_day(entry, area, currency, day)
                 if not isinstance(response, dict) or not response.get(area):
                     reason = "waiting_for_publication"
                     continue
@@ -190,3 +189,19 @@ class MarketPriceBridge:
             except (HomeAssistantError, TimeoutError):
                 reason = "request_failed"
         return reason
+
+    async def _fetch_day(self, entry, area, currency, day):
+        """Use the loaded integration's public day action within its existing deadline."""
+        async with asyncio.timeout(ACTION_TIMEOUT_SECONDS):
+            return await self.hass.services.async_call(
+                "nordpool",
+                "get_prices_for_date",
+                {
+                    "config_entry": entry.entry_id,
+                    "date": day.isoformat(),
+                    "areas": [area],
+                    "currency": currency,
+                },
+                blocking=True,
+                return_response=True,
+            )
