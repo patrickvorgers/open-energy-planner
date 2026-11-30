@@ -33,6 +33,17 @@ def energy(value, maximum=MAX_ENERGY_KWH):
     return float(value)
 
 
+def _energy_mapping(values, maximum):
+    """Validate and detach one named set of bounded meter or battery values."""
+    if not isinstance(values, dict):
+        raise TypeError("Invalid settlement channels")
+    if any(
+        not isinstance(key, str) or not 1 <= len(key) <= MAX_SETTLEMENT_ID_LENGTH for key in values
+    ):
+        raise ValueError("Invalid settlement identity")
+    return {key: energy(value, maximum) for key, value in values.items()}
+
+
 @dataclass(frozen=True)
 class Frame:
     """One quarter or requested boundary fragment with AC deltas and battery kWh.
@@ -66,23 +77,11 @@ class Frame:
             "estimated_soc",
         ):
             raise ValueError("Invalid settlement interval")
+        channels = {}
         for name in ("channels", "battery_start", "battery_end", "meter_start"):
-            values = getattr(self, name)
-            if not isinstance(values, dict):
-                raise TypeError("Invalid settlement channels")
-            if any(
-                not isinstance(key, str) or not 1 <= len(key) <= MAX_SETTLEMENT_ID_LENGTH
-                for key in values
-            ):
-                raise ValueError("Invalid settlement identity")
             maximum = MAX_CUMULATIVE_ENERGY_KWH if name == "meter_start" else MAX_ENERGY_KWH
-            object.__setattr__(
-                self, name, {key: energy(value, maximum) for key, value in values.items()}
-            )
-        channels = {
-            name: getattr(self, name)
-            for name in ("channels", "battery_start", "battery_end", "meter_start")
-        }
+            channels[name] = _energy_mapping(getattr(self, name), maximum)
+            object.__setattr__(self, name, channels[name])
         if len(json.dumps(channels, allow_nan=False).encode()) > MAX_SETTLEMENT_FRAME_BYTES:
             raise ValueError("Settlement frame exceeds size limit")
 
