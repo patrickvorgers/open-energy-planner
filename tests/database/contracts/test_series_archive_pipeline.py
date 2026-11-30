@@ -3,6 +3,7 @@
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
+from sqlalchemy import event
 
 from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.series import SeriesArchive
@@ -78,3 +79,51 @@ def test_historical_and_frozen_weather_share_blocks_with_independent_receipts(
     with pytest.raises(ValueError, match="Invalid frozen solar forecast block"):
         original.read(query)
     assert documents.read(shared_name) == damaged
+    documents.delete(shared_name)
+    with pytest.raises(FileNotFoundError, match="Archived document is missing"):
+        month.read(ARCHIVE_URL, params, first)
+    with pytest.raises(FileNotFoundError, match="Archived document is missing"):
+        original.read(query)
+    assert not documents.exists(shared_name)
+
+
+@pytest.mark.parametrize("cache_kind", ["historical", "original"])
+def test_weather_archive_reopens_all_daily_blocks_with_one_lookup(settlement, cache_kind):
+    """One SQL read retrieves the bounded block set without changing its order or receipts."""
+    _runtime, _store, _maintenance, engine, _plans = settlement
+    documents = SqlDocuments(engine, "weather")
+    archive = SeriesArchive(documents)
+    initialized = datetime(2026, 3, 1, 12, tzinfo=UTC)
+    received = initialized + timedelta(days=31)
+    first, last = date(2026, 3, 1), date(2026, 3, 31)
+    month = HistoricalWeatherCache(archive)
+    original = ForecastWeatherCache(archive)
+    if cache_kind == "historical":
+        start = initialized.replace(hour=0) - timedelta(hours=1)
+        rows = weather_hours(start, 31 * 24, received)
+        params = {"latitude": 52, "longitude": 6, "timezone": "UTC"}
+        month.write(ARCHIVE_URL, params, first, last, rows)
+        read, args, expected = month.read, (ARCHIVE_URL, params, first), (rows, last)
+    else:
+        query = forecast_weather_query(SITE, initialized)
+        run = ForecastWeatherRun(
+            initialized_at=initialized,
+            received_at=received,
+            location_version=query["location_version"],
+            hours=weather_hours(initialized, 95, received),
+        )
+        original.write(query, run)
+        read, args, expected = original.read, (query,), run
+
+    statements = []
+
+    def capture(_connection, _cursor, statement, _parameters, _context, _many):
+        """Record real queries from the shared SQL document adapter."""
+        statements.append(statement.lstrip().split()[0].upper())
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        assert read(*args) == expected
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+    assert statements == ["SELECT"] * 5

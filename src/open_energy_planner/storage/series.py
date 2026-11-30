@@ -32,6 +32,17 @@ class SeriesArchive:
             else:
                 self.documents.write(target, value)
 
+    def read_block_batch(self, references):
+        """Read a bounded set of block documents and yield them in manifest order."""
+        names = tuple(f"block-{reference}.json" for reference in references)
+        if len(names) > SERIES_ARCHIVE_READ_BATCH_BLOCKS:
+            raise ValueError("Evidence archive block batch too large")
+        bodies = self.documents.read_many(names)
+        for name in names:
+            if name not in bodies:
+                raise FileNotFoundError("Archived document is missing")
+            yield bodies[name]
+
     @contextmanager
     def transaction(self, *related_documents):
         """Serialize concurrent archive writes before starting their shared SQL transaction."""

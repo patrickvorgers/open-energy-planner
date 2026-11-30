@@ -113,8 +113,9 @@ class HistoricalWeatherCache:
         ):
             raise ValueError("Invalid historical weather cache manifest")
         values = []
-        for block in manifest["blocks"]:
-            body = self.store.documents.read(f"block-{block['block']}.json")
+        blocks = manifest["blocks"]
+        bodies = self.store.read_block_batch(block["block"] for block in blocks)
+        for block, body in zip(blocks, bodies, strict=True):
             if version(body) != block["block"] or body["entity_id"] is not None:
                 raise ValueError("Invalid historical weather cache block")
             if block["receipts"]:

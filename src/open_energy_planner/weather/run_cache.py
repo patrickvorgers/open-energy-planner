@@ -100,8 +100,9 @@ class ForecastWeatherCache:
         """Verify the bounded manifest and the digest of all stored hours in their original order."""
         blocks = self._read_manifest_blocks(data_reference)
         values = []
-        for block in blocks:
-            values.extend(self._read_block(block))
+        bodies = self.store.read_block_batch(block["block"] for block in blocks)
+        for block, body in zip(blocks, bodies, strict=True):
+            values.extend(self._checked_block_hours(block, body))
             if len(values) > MAX_FORECAST_RUN_HOURS:
                 raise ValueError("Frozen solar forecast cache is too large")
         if version({"query": query, "hours": values}) != data_reference:
@@ -120,9 +121,9 @@ class ForecastWeatherCache:
             raise ValueError("Invalid frozen solar forecast manifest")
         return blocks
 
-    def _read_block(self, block):
+    @staticmethod
+    def _checked_block_hours(block, body):
         """Require an immutable value block without entity ownership or observation receipts."""
-        body = self.store.documents.read("block-" + block["block"] + ".json")
         if not isinstance(body, dict) or set(body) != {"entity_id", "hours"}:
             raise ValueError("Invalid frozen solar forecast block")
         if version(body) != block["block"]:
