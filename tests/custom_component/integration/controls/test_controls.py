@@ -1334,7 +1334,12 @@ def test_multi_device_zero_grid_modes_keep_power_enabled_but_inapplicable():
             assert hass.states.get(ids["power"]).state == "unknown"
             assert hass.states.get(ids["power"]).attributes["applicable"] is False
             assert hass.states.get(ids["power"]).attributes["grid_device"] == "grid"
-            assert hass.states.get(ids["mode"]).state == "follow_grid_target"
+            mode = hass.states.get(ids["mode"])
+            assert mode.state == "follow_grid_target"
+            assert mode.attributes["applicable"] is True
+            assert mode.attributes["grid_device"] == "grid"
+            assert mode.attributes["measurement_side"] == "battery_terminal_dc"
+            assert "plan_id" not in mode.attributes
             assert registry.async_get(ids["power"]).disabled_by is None
             fixed_id = registry.async_get_entity_id(
                 "sensor", DOMAIN, f"{entry.entry_id}_unit_fixed_power"
