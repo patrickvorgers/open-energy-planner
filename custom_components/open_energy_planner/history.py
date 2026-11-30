@@ -50,6 +50,19 @@ def _validate_range(start, end, discovery):
         raise ValueError("Invalid history request range")
 
 
+def _admit_history_request(request):
+    """Validate meter membership and time range before queuing a Recorder read."""
+    entity = request["entity_id"]
+    entities = _history_meters(request, entity)
+    start, end = (datetime.fromisoformat(request[key]) for key in ("start", "end"))
+    basis = request.get("basis")
+    discovery = basis in ENERGY_DISCOVERY_BASES
+    if (discovery or basis in ENERGY_CHUNK_BASES) and entities != [entity]:
+        raise ValueError("Energy history requires one meter")
+    _validate_range(start, end, discovery)
+    return entity, entities, start, end, basis
+
+
 def usable_recorder_energy_sum(record):
     """Recognize a Recorder cumulative energy counter in a supported source unit."""
     return record[1]["has_sum"] and record[1]["unit_of_measurement"] in ("Wh", "kWh", "MWh")
@@ -260,30 +273,20 @@ class HistoryBridge:
         result = {"request_version": request["version"]}
         if "recorder" not in self.hass.config.components:
             return {**result, "error": "recorder_unavailable"}
-        entity = request["entity_id"]
-        entities = _history_meters(request, entity)
-        start, end = (datetime.fromisoformat(request[key]) for key in ("start", "end"))
-        basis = request.get("basis")
+        entity, entities, start, end, basis = _admit_history_request(request)
         discovery = basis in ENERGY_DISCOVERY_BASES
-        chunk = basis in ENERGY_CHUNK_BASES
-        if (discovery or chunk) and entities != [entity]:
-            raise ValueError("Energy history requires one meter")
-        _validate_range(start, end, discovery)
-
-        def read():
-            """Evaluate the selected history request inside Recorder's executor."""
-            return _read_history(self.hass, entity, entities, start, end, basis)
-
         try:
             evidence = await asyncio.wait_for(
-                get_instance(self.hass).async_add_executor_job(read),
+                get_instance(self.hass).async_add_executor_job(
+                    _read_history, self.hass, entity, entities, start, end, basis
+                ),
                 HISTORY_DISCOVERY_TIMEOUT_SECONDS if discovery else HISTORY_TIMEOUT_SECONDS,
             )
             return {**result, **evidence}
         except Exception:
             _LOGGER.warning(
                 "Recorder energy history read failed. No history was returned for this request."
-                if discovery or chunk
+                if discovery or basis in ENERGY_CHUNK_BASES
                 else "Recorder history read failed. Manual bonus baseline remains available",
                 exc_info=True,
             )
