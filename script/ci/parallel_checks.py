@@ -69,10 +69,10 @@ def lane_images(profile, lane):
         return []
     if lane == "browser":
         return ["ui-tests"]
-    if lane in {"databases", "performance-queries"} or lane in DATABASE_CONTRACT_LANES:
+    if lane != "ha":
         return ["native"]
-    images = ["native"] if lane == "native" or "provisioning" in suites else []
-    if "ha" in suites or any(suite.startswith("ha-") for suite in suites):
+    images = ["native"] if "provisioning" in suites else []
+    if suites - {"provisioning"}:
         images.append("ha-tests")
     if suites & {"ha", "ha-controls", "ha-solver", "provisioning"}:
         images.append("app")
@@ -223,6 +223,34 @@ def write_lane_completion(profile, lane, completed, *, browser_machine=None):
     path.write_text(json.dumps(document, indent=2), encoding="utf-8")
 
 
+def _copy_lane_reports(source, destination, split_reports, database_reports):
+    """Keep unique artifacts and defer merging database JUnit fragments."""
+    for path in source.rglob("*"):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(source)
+        target = destination / relative
+        if path.is_symlink() or target.exists():
+            raise RuntimeError("Duplicate or unsafe parallel report path")
+        if relative in split_reports:
+            database_reports.setdefault(target, []).append(path)
+            continue
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, target)
+
+
+def _write_database_reports(database_reports):
+    """Merge independently validated fragments into the canonical suite reports."""
+    for target, fragments in database_reports.items():
+        if target.exists():
+            raise RuntimeError("Duplicate database report path")
+        merged = ElementTree.Element("testsuites")
+        for path in fragments:
+            fragment = ElementTree.parse(path).getroot()
+            merged.extend([fragment] if fragment.tag == "testsuite" else list(fragment))
+        ElementTree.ElementTree(merged).write(target, encoding="utf-8", xml_declaration=True)
+
+
 def join_reports(profile, directory):
     """Reject missing, duplicate or foreign lanes, then require the original whole-profile proof."""
     completion.REPORT.unlink(missing_ok=True)
@@ -283,29 +311,12 @@ def join_reports(profile, directory):
         actual_reports = {path.relative_to(source) for path in source.rglob("*.xml")}
         if actual_reports != allowed_reports:
             raise RuntimeError("Unexpected or missing lane test reports")
-        for path in source.rglob("*"):
-            if path.is_file():
-                target = destination / path.relative_to(source)
-                if path.is_symlink():
-                    raise RuntimeError("Unsafe parallel report path")
-                if path.relative_to(source) in allowed_reports and (
-                    lane in DATABASE_CONTRACT_LANES or lane == "databases"
-                ):
-                    report = ElementTree.parse(path).getroot()
-                    database_reports.setdefault(target, []).append(report)
-                    continue
-                if target.exists():
-                    raise RuntimeError("Duplicate parallel report path")
-                target.parent.mkdir(parents=True, exist_ok=True)
-                shutil.copyfile(path, target)
+        split_reports = (
+            allowed_reports if lane in DATABASE_CONTRACT_LANES or lane == "databases" else set()
+        )
+        _copy_lane_reports(source, destination, split_reports, database_reports)
         completed.update(suites)
-    for target, fragments in database_reports.items():
-        if target.exists():
-            raise RuntimeError("Duplicate database report path")
-        merged = ElementTree.Element("testsuites")
-        for fragment in fragments:
-            merged.extend([fragment] if fragment.tag == "testsuite" else list(fragment))
-        ElementTree.ElementTree(merged).write(target, encoding="utf-8", xml_declaration=True)
+    _write_database_reports(database_reports)
     if "browser" in completed:
         combine_reports(destination)
     for path in (PREPARED / "preflight").rglob("*"):
