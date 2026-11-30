@@ -498,12 +498,15 @@ def test_browser_image_load_copies_only_its_original_worker_inventory(hosted_ide
         path.relative_to(completion.REPORT.parent)
         for path in completion.REPORT.parent.rglob("browser-collected.json")
     }
-    assert copied == {
-        Path("browser-2/browser-collected.json"),
-        Path("browser-3/browser-collected.json"),
-    }
-    for path in copied:
-        assert (completion.REPORT.parent / path).read_bytes() == (preflight / path).read_bytes()
+    worker_two = Path("browser-2/browser-collected.json")
+    worker_three = Path("browser-3/browser-collected.json")
+    assert copied == {worker_two, worker_three}
+    assert (completion.REPORT.parent / worker_two).read_bytes() == (
+        preflight / worker_two
+    ).read_bytes()
+    assert (completion.REPORT.parent / worker_three).read_bytes() == (
+        preflight / worker_three
+    ).read_bytes()
 
 
 @pytest.mark.parametrize(
@@ -568,6 +571,25 @@ def test_join_requires_every_original_lane_and_rechecks_actual_reports(
         }
 
 
+def _write_browser_join_lanes(profile, lanes, monkeypatch):
+    """Provide one receipt and the selected XML from every assigned machine."""
+    for machine in parallel.machine_matrix(profile):
+        lane = machine["lane"]
+        location = lanes / f"ci-reports-{machine['name']}"
+        location.mkdir(parents=True)
+        if lane == "browser":
+            write_browser_evidence(location, machine=machine["browser_machine"])
+        else:
+            (location / "ci.xml").write_text('<testsuite><testcase name="ci" /></testsuite>')
+        monkeypatch.setattr(completion, "REPORT", location / "suite-completion.json")
+        parallel.write_lane_completion(
+            profile,
+            lane,
+            {"ci"} if lane == "native" else {"browser"},
+            browser_machine=machine["browser_machine"],
+        )
+
+
 @pytest.mark.parametrize(
     "fault",
     [
@@ -593,21 +615,7 @@ def test_join_validates_nested_xml_without_rejecting_proven_browser_worker_repor
     (preflight / "browser-0/preflight.log").write_text(
         "browser inventory checked", encoding="utf-8"
     )
-    for machine in parallel.machine_matrix(profile):
-        lane = machine["lane"]
-        location = lanes / f"ci-reports-{machine['name']}"
-        location.mkdir(parents=True)
-        if lane == "browser":
-            write_browser_evidence(location, machine=machine["browser_machine"])
-        else:
-            (location / "ci.xml").write_text('<testsuite><testcase name="ci" /></testsuite>')
-        monkeypatch.setattr(completion, "REPORT", location / "suite-completion.json")
-        parallel.write_lane_completion(
-            profile,
-            lane,
-            {"ci"} if lane == "native" else {"browser"},
-            browser_machine=machine["browser_machine"],
-        )
+    _write_browser_join_lanes(profile, lanes, monkeypatch)
     monkeypatch.setattr(completion, "REPORT", hosted_identity / "results/ci/suite-completion.json")
     if fault == "browser-extra":
         (lanes / "ci-reports-browser-0/browser-0/extra.xml").write_text(
