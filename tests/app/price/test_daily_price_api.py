@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestClient, TestServer
+from sqlalchemy import select
 
 from open_energy_planner.app import create_app
 from open_energy_planner.prices.adapters.home_assistant import AutomaticPublishedPrices
@@ -20,6 +21,7 @@ from open_energy_planner.prices.runtime import ConfiguredPrices
 from open_energy_planner.prices.service import PriceService
 from open_energy_planner.prices.storage.adapters.store import PriceStore
 from open_energy_planner.storage.adapters.documents import SqlDocuments
+from open_energy_planner.storage.adapters.lifecycle.schema import PUBLISHED_EVENTS, PUBLISHED_PRICES
 from tests.app.price.test_prices import published
 from tests.ha_contract.support.metadata import setup_metadata
 
@@ -304,7 +306,10 @@ def test_official_delivery_day_reaches_retained_ranking_api(tmp_path, day, hours
                 await service.refresh(now)
                 client.get.assert_not_awaited()
             assert service.complete(day)
-            assert store.load()[0].points[0].value == -0.05
+            [accepted] = service.series
+            assert len(accepted.points) == hours and accepted.points[0].value == -0.05
+            assert_committed_publication(engine, accepted)
+            assert store.load() == (accepted,)
             DailyPrices(documents).update(service.daily_timeline(now), "NL", timezone, now)
             yield service
 
@@ -344,3 +349,39 @@ def test_official_delivery_day_reaches_retained_ranking_api(tmp_path, day, hours
         ]
 
     asyncio.run(scenario())
+
+
+def assert_committed_publication(engine, source):
+    """Verify native settled prices and their ordered replay events before any cache replay."""
+    with engine.connect() as connection:
+        prices = connection.execute(
+            select(PUBLISHED_PRICES)
+            .where(
+                PUBLISHED_PRICES.c.area == source.market_area,
+                PUBLISHED_PRICES.c.currency == source.currency,
+            )
+            .order_by(PUBLISHED_PRICES.c.start)
+        ).all()
+        events = connection.execute(
+            select(PUBLISHED_EVENTS)
+            .where(
+                PUBLISHED_EVENTS.c.area == source.market_area,
+                PUBLISHED_EVENTS.c.currency == source.currency,
+            )
+            .order_by(PUBLISHED_EVENTS.c.sequence)
+        ).all()
+    assert [(row.start, row.end, row.price, row.version) for row in prices] == [
+        (
+            point.start.isoformat(timespec="microseconds"),
+            point.end.isoformat(timespec="microseconds"),
+            point.value,
+            source.version,
+        )
+        for point in source.points
+    ]
+    assert [(event.start, event.version) for event in events] == [
+        (row.start, source.version) for row in prices
+    ]
+    assert [event.sequence for event in events] == list(
+        range(events[0].sequence, events[0].sequence + len(source.points))
+    )
