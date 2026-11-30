@@ -29,7 +29,9 @@ def test_matched_bundle_round_trip_and_checksums(tmp_path, monkeypatch, tag, ver
     manifest = package_release.build(root, revision="a" * 40, build_number="142.2", release_tag=tag)
     assert manifest["version"] == version and manifest["release_tag"] == tag
     assert manifest["source_state"] == "unverified"
-    assert b"\r" not in (root / "SHA256SUMS").read_bytes()
+    assert (root / "SHA256SUMS").read_bytes() == "".join(
+        f"{digest}  {name}\n" for name, digest in manifest["artifacts"].items()
+    ).encode()
     for name, digest in manifest["artifacts"].items():
         assert hashlib.sha256((root / name).read_bytes()).hexdigest() == digest
     with zipfile.ZipFile(root / "open_energy_planner.zip") as archive:
@@ -38,7 +40,8 @@ def test_matched_bundle_round_trip_and_checksums(tmp_path, monkeypatch, tag, ver
         assert not any(".local" in name or "__pycache__" in name for name in names)
         brand_icon = archive.read("brand/icon.png")
         assert json.loads(archive.read("manifest.json"))["version"] == manifest["version"]
-        identity = json.loads(archive.read("build-info.json"))
+        integration_identity = archive.read("build-info.json")
+        identity = json.loads(integration_identity)
         assert identity == {
             "version": manifest["version"],
             "build": "142.2",
@@ -61,6 +64,11 @@ def test_matched_bundle_round_trip_and_checksums(tmp_path, monkeypatch, tag, ver
         == manifest["version"]
     )
     with tarfile.open(root / "ha-app-repository.tar.gz") as archive:
+        app_identity = archive.extractfile(
+            "ha-app-repository/open-energy-planner/src/open_energy_planner/build-info.json"
+        )
+        assert app_identity is not None
+        assert app_identity.read() == integration_identity
         for artwork_filename in ("icon.png", "logo.png"):
             artwork_stream = archive.extractfile(
                 "ha-app-repository/open-energy-planner/" + artwork_filename

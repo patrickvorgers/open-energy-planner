@@ -86,10 +86,8 @@ def _solar_notification(solar):
     return None
 
 
-def select_snapshot_notification(
-    data, planning_status, observation_issues, required_sources
-) -> tuple[str, str] | None:
-    """Return the highest-priority action and its message without updating Home Assistant."""
+def _setup_notification(data, planning_status, observation_issues, required_sources):
+    """Identify installation, Energy configuration and required measurement issues in priority order."""
     actionable = [
         issue
         for issue in observation_issues
@@ -118,6 +116,16 @@ def select_snapshot_notification(
             "measurement_sources_unusable",
             "Check the selected measurement sources, units and timestamps: " + names,
         )
+    return None
+
+
+def select_snapshot_notification(
+    data, planning_status, observation_issues, required_sources
+) -> tuple[str, str] | None:
+    """Return the highest-priority action and its message without updating Home Assistant."""
+    if notice := _setup_notification(data, planning_status, observation_issues, required_sources):
+        return notice
+
     if data.get("bonus_history", {}).get("issue") == "bonus_counter_cache_unreadable":
         return (
             "bonus_counter_cache_unreadable",

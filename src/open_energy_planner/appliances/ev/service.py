@@ -1,5 +1,6 @@
 """Durable EV intent and fresh identified charging sessions. No HA client or physical control."""
 
+from collections import Counter
 from copy import deepcopy
 from dataclasses import asdict, replace
 from datetime import UTC, date, datetime, time, timedelta
@@ -363,62 +364,60 @@ class EVService:
         )
 
     def work(self, now, timezone):
-        """Build solver work only for identified, fresh, controllable, uniquely connected vehicles."""
+        """Collect eligible sessions, then exclude every vehicle admitted at more than one point."""
         telemetry = {row["id"]: row for row in self.live(now)}
         readings = self.vehicle_readings(now)
-        vehicles = {row["id"]: row for row in self.state["vehicles"]}
+        vehicles = {car["id"]: (car, readings.get(car["id"], {})) for car in self.state["vehicles"]}
         selected = []
         for point in self.state["points"]:
-            if not self.energy_source_available(point):
-                continue
-            actual = telemetry.get(point["id"])
-            assigned = self.state["assignments"].get(point["id"], {})
-            if (
-                not actual
-                or actual["connected"] is not True
-                or assigned.get("session_id") != actual["session_id"]
-            ):
-                continue
-            car = vehicles.get(assigned.get("vehicle_id"))
-            measured = readings.get(assigned.get("vehicle_id"), {})
-            if not car or measured.get("soc") is None or point["control"] == "read_only":
-                continue
-            request = active_request(self.state, car["id"])
-            if request is None or instant(request["departure"]) <= now:
-                continue
-            maximum = min(point["maximum_w"], car["maximum_w"])
-            minimum = maximum if point["control"] == "on_off" else point["minimum_w"]
-            if maximum < minimum:
-                continue
-            deadline = instant(request["departure"])
-            ready = min(
-                max(
-                    now + timedelta(seconds=EV_DISPATCH_LEAD_SECONDS), instant(request["ready_at"])
-                ),
-                deadline - timedelta(microseconds=1),
-            )
-            selected.append(
-                EVWork(
-                    actual["session_id"],
-                    point["id"],
-                    car["id"],
-                    ready,
-                    deadline,
-                    car["capacity_kwh"],
-                    measured["soc"],
-                    request["target_soc"],
-                    minimum,
-                    maximum,
-                    point["control"],
-                    vehicle_efficiency_stages(car),
-                )
-            )
-        duplicates = {
-            work.vehicle_id
-            for work in selected
-            if sum(other.vehicle_id == work.vehicle_id for other in selected) > 1
-        }
-        return tuple(work for work in selected if work.vehicle_id not in duplicates)
+            work = self._work_for_point(point, telemetry.get(point["id"]), vehicles, now)
+            if work is not None:
+                selected.append(work)
+        counts = Counter(work.vehicle_id for work in selected)
+        return tuple(work for work in selected if counts[work.vehicle_id] == 1)
+
+    def _work_for_point(self, point, actual, vehicles, now):
+        """Build one candidate from fresh identified, controllable charging evidence."""
+        if not self.energy_source_available(point):
+            return None
+        assigned = self.state["assignments"].get(point["id"], {})
+        if (
+            not actual
+            or actual["connected"] is not True
+            or assigned.get("session_id") != actual["session_id"]
+        ):
+            return None
+        car, measured = vehicles.get(assigned.get("vehicle_id"), (None, {}))
+        if not car or measured.get("soc") is None or point["control"] == "read_only":
+            return None
+        request = active_request(self.state, car["id"])
+        if request is None:
+            return None
+        deadline = instant(request["departure"])
+        if deadline <= now:
+            return None
+        maximum = min(point["maximum_w"], car["maximum_w"])
+        minimum = maximum if point["control"] == "on_off" else point["minimum_w"]
+        if maximum < minimum:
+            return None
+        ready = min(
+            max(now + timedelta(seconds=EV_DISPATCH_LEAD_SECONDS), instant(request["ready_at"])),
+            deadline - timedelta(microseconds=1),
+        )
+        return EVWork(
+            actual["session_id"],
+            point["id"],
+            car["id"],
+            ready,
+            deadline,
+            car["capacity_kwh"],
+            measured["soc"],
+            request["target_soc"],
+            minimum,
+            maximum,
+            point["control"],
+            vehicle_efficiency_stages(car),
+        )
 
     def unsubmitted_sessions(self, problem, replaced_snapshot_id=None):
         """Identify new connections with energy demand and a window in the prepared horizon."""

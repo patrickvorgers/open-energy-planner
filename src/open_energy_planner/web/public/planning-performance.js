@@ -23,8 +23,17 @@ const pendingReads = new Map();
 class ConnectionRequiredError extends Error {}
 /** Identify an expired or removed observation without displaying any server payload. */
 class CalculationUnavailableError extends Error {}
-/** Keep projection, transport and parsing exceptions outside the visible explanation. */
-const readMessage = (error, fallback = "Calculation history could not be loaded. Try Refresh.") => error instanceof ConnectionRequiredError ? "Connect to read calculation history." : error instanceof CalculationUnavailableError ? "These calculation details are no longer available. Refresh history and choose a recent day." : fallback;
+/** Present only owned read failures and expose Connect only for an actual authentication failure. */
+function reportReadFailure(target, error, fallback = "Calculation history could not be loaded. Try Refresh.") {
+ if (error instanceof ConnectionRequiredError) {
+  find("connect").hidden = false;
+  find(target).textContent = "Connect to read calculation history.";
+ } else {
+  find(target).textContent = error instanceof CalculationUnavailableError
+   ? "These calculation details are no longer available. Refresh history and choose a recent day."
+   : fallback;
+ }
+}
 let token = "", chart = null, detailChart = null, rows = [], requestVersion = 0, detailVersion = 0, plottedRows = [], loading = false, selectedId = null, selectedIndex = 0;
 /** Share identical reads and settle cancelled predecessors before replacing their evidence context. */
 async function api(path, context) {
@@ -38,7 +47,6 @@ async function api(path, context) {
   const deadline = setTimeout(() => current.controller.abort(), CALCULATION_READ_TIMEOUT_MILLISECONDS);
   try {
    const response = await fetch(base + path,{headers:current.token ? {Authorization:`Bearer ${current.token}`} : {},redirect:"error",cache:"no-store",signal:current.controller.signal});
-   if (response.status === 401) find("connect").hidden = false;
    if (!response.ok) {
     await response.body?.cancel();
     if (response.status === 401) throw new ConnectionRequiredError();
@@ -85,7 +93,7 @@ async function detail(row) {
  detailChart = new Chart(find("improvement-chart"),{plugins:[bottomLegend],type:"line",data:{datasets:[{label:`Candidate cost (${unit})`,data:samples.map(sample=>({x:sample.elapsed_seconds,y:sample.objective})),borderColor:"#087f8c",backgroundColor:"#087f8c",stepped:"before",pointRadius:2},{label:`Best possible bound (${unit})`,data:samples.map(sample=>({x:sample.elapsed_seconds,y:sample.best_bound})),borderColor:"#b7791f",borderDash:[6,4],stepped:"before",pointRadius:0,spanGaps:false}]},options:{responsive:true,maintainAspectRatio:false,animation:false,scales:{x:{type:"linear",min:0,title:{display:true,text:"Elapsed seconds"}},y:{ticks:{callback:money}}},plugins:{tooltip:{callbacks:{title:items=>seconds(items[0].parsed.x),label:item=>`${item.dataset.label}: ${money(item.parsed.y)}`}}}}});
  const table = find("calculation-samples"); table.replaceChildren();
  for (const sample of samples) {const item = document.createElement("tr"); for (const value of [seconds(sample.elapsed_seconds),money(sample.objective),money(sample.best_bound)]) {const cell = document.createElement("td"); cell.textContent = value; item.append(cell);} table.append(item);}
- } catch(error){if(version===detailVersion && dialog.open)find("calculation-summary").textContent=readMessage(error, "Calculation details could not be loaded. Close this popup and try again.");}
+ } catch(error){if(version===detailVersion && dialog.open)reportReadFailure("calculation-summary", error, "Calculation details could not be loaded. Close this popup and try again.");}
 }
 /** Expose the selected archived calculation directly on the interactive chart. */
 function renderSelection() {
@@ -180,7 +188,24 @@ async function load() {
  if(performanceDay.value.start!==data.day){await load();return;}
  rows=data.calculations; loading = false; render(); find("performance-status").textContent="";
  const address=new URL(location.href), selectedId=address.searchParams.get("calculation"); if(selectedId){address.searchParams.delete("calculation");history.replaceState(null,"",address);const selectedRow=rows.find(row=>row.id===selectedId);if(selectedRow&&!find("calculation-detail").open)detail(selectedRow);}
- } catch(error){if(version!==requestVersion)return; rows=[]; loading = false; render(); find("performance-summary").textContent="Calculation history is unavailable for the selected day."; find("performance-status").textContent=readMessage(error);}
+ } catch(error){if(version!==requestVersion)return; rows=[]; loading = false; render(); find("performance-summary").textContent="Calculation history is unavailable for the selected day."; reportReadFailure("performance-status", error);}
+}
+
+/** Stop startup discovery from replacing a day or status after a history request takes over. */
+async function initializeSession() {
+ const initialDay = new URLSearchParams(location.search).get("day"), version = requestVersion;
+ performanceDay.set({start:initialDay, enabled:false});
+ try {
+  const session = await api("setup/session", "session");
+  if (version !== requestVersion) return;
+  useHomeAssistantTimezone(session.timezone);
+  performanceDay.set({start:initialDay || localDate(), enabled:false});
+  find("connect").hidden = Boolean(session.ingress);
+  if (session.ingress) load();
+  else find("performance-status").textContent = "Connect to read calculation history.";
+ } catch (error) {
+  if (version === requestVersion) reportReadFailure("performance-status", error);
+ }
 }
 find("performance-chart").addEventListener("focus", showSelection);
 find("performance-chart").addEventListener("keydown", event => {
@@ -196,4 +221,4 @@ find("calculation-close").addEventListener("click",()=>find("calculation-detail"
 find("performance-extra").addEventListener("change",render);
 find("performance-refresh").addEventListener("click",load);
 find("connect").addEventListener("submit",event=>{event.preventDefault();token=find("token").value;find("token").value="";find("connect").hidden=true;load();});
-api("setup/session", "session").then(session=>{useHomeAssistantTimezone(session.timezone);performanceDay.set({start:new URLSearchParams(location.search).get("day")||localDate(), enabled:false});find("connect").hidden=Boolean(session.ingress);if(session.ingress)load();else find("performance-status").textContent="Connect to read calculation history.";}).catch(error=>{find("performance-status").textContent=readMessage(error);});
+initializeSession();

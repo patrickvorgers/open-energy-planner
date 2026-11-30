@@ -117,17 +117,7 @@ class PlannerSensor(PlannerEntity, SensorEntity):
             plan = self.coordinator.schedule.plan
             return {"plan_id": plan.plan_id if command and plan else None}
         if self.key == "status":
-            plan = self.coordinator.schedule.plan
-            return {
-                "plan_id": plan.plan_id if plan else None,
-                "strategy": plan.strategy if plan else None,
-                "connection_issue": self.coordinator.issue,
-                "connection_type": "supervisor"
-                if self.coordinator.entry.data.get("supervisor")
-                else "standalone",
-                "planning": self.coordinator.planning_status,
-                "observations": self.coordinator.observations,
-            }
+            return self._status_attributes()
         if not command:
             return {"applicable": False}
         if self.key == "mode":
@@ -136,4 +126,18 @@ class PlannerSensor(PlannerEntity, SensorEntity):
             "applicable": command.grid_control_mode == "zero_grid",
             "mode": command.mode,
             "measurement_side": "grid_ac",
+        }
+
+    def _status_attributes(self):
+        """Expose synchronized diagnostics even when the plan cannot authorize commands."""
+        plan = self.coordinator.schedule.plan
+        return {
+            "plan_id": plan.plan_id if plan else None,
+            "strategy": plan.strategy if plan else None,
+            "connection_issue": self.coordinator.issue,
+            "connection_type": "supervisor"
+            if self.coordinator.entry.data.get("supervisor")
+            else "standalone",
+            "planning": self.coordinator.planning_status,
+            "observations": self.coordinator.observations,
         }

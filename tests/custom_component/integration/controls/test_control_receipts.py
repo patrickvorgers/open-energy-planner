@@ -305,7 +305,9 @@ def test_command_candidate_acknowledgement_requires_admitted_capabilities(monkey
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("result", ["lost-reply", "pause", "missing-receipt"])
+@pytest.mark.parametrize(
+    "result", ["lost-reply", "pause", "missing-receipt", "revoked_observation"]
+)
 def test_candidate_requires_current_authority_after_acknowledgement(monkeypatch, result):
     """Recover a recorded acknowledgement or reject commands withdrawn while its reply was in flight."""
     from unittest.mock import AsyncMock
@@ -353,10 +355,12 @@ def test_candidate_requires_current_authority_after_acknowledgement(monkeypatch,
                     await coordinator.client.enabled(False, "pause-after-acknowledgement")
                 elif result == "missing-receipt":
                     monkeypatch.setattr(coordinator.client, "plan_status", status_without_receipt)
+                elif result == "revoked_observation":
+                    coordinator.revoke_observation_authority()
             finally:
                 release.set()
                 assert not await loading
-            if result == "pause":
+            if result in {"pause", "revoked_observation"}:
                 assert coordinator.schedule.plan is None
                 assert find(hass, "battery_power_target").state == "unavailable"
             else:
@@ -370,7 +374,7 @@ def test_candidate_requires_current_authority_after_acknowledgement(monkeypatch,
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("result", ["closed", "superseded", "mismatch"])
+@pytest.mark.parametrize("result", ["closed", "superseded", "mismatch", "replaced"])
 def test_late_observation_result_respects_coordinator_and_identity_ownership(monkeypatch, result):
     """Discard closed or obsolete transfers while revoking commands on a genuine current mismatch."""
     from types import SimpleNamespace
@@ -411,6 +415,8 @@ def test_late_observation_result_respects_coordinator_and_identity_ownership(mon
                 await asyncio.wait_for(entered.wait(), 2)
                 if result == "closed":
                     coordinator.closed = True
+                elif result == "replaced":
+                    coordinator.observation_bridge = SimpleNamespace(revision=revision)
             finally:
                 release.set()
                 try:

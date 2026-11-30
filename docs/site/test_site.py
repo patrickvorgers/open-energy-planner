@@ -70,25 +70,32 @@ class DocumentationSiteTests(unittest.TestCase):
 
     def test_every_diagram_has_a_current_self_contained_svg(self):
         """Publish current diagram images without scripts or external image dependencies."""
-        expected = set()
+        expected = {}
         for guide in self.files:
-            if not guide.src_uri.endswith(".md"):
-                continue
-            for block in hooks.mermaid_blocks(guide.content_string):
-                image = hooks.diagram_path(block.source)
-                expected.add(image)
-                self.assertTrue(image.is_file(), guide.src_uri)
-                document = ElementTree.parse(image).getroot()
-                self.assertEqual(document.tag, "{http://www.w3.org/2000/svg}svg")
-                self.assertTrue(document.get("viewBox"))
-                self.assertTrue("".join(document.itertext()).strip())
-                for node in document.iter():
-                    self.assertNotEqual(node.tag.rsplit("}", 1)[-1], "script")
-                    for attribute, value in node.attrib.items():
-                        if attribute.rsplit("}", 1)[-1] in {"href", "src"}:
-                            self.assertTrue(value.startswith("#"), value)
+            if guide.src_uri.endswith(".md"):
+                for block in hooks.mermaid_blocks(guide.content_string):
+                    expected.setdefault(hooks.diagram_path(block.source), guide.src_uri)
+        for image, guide in expected.items():
+            self.assertTrue(image.is_file(), guide)
+            self._assert_self_contained_svg(image)
         self.assertGreater(len(expected), 0)
-        self.assertEqual(expected, set((hooks.ROOT / "docs/assets/diagrams").glob("*.svg")))
+        self.assertEqual(set(expected), set((hooks.ROOT / "docs/assets/diagrams").glob("*.svg")))
+
+    def _assert_self_contained_svg(self, image):
+        """Require a readable SVG with a viewport, visible text and only local resource links."""
+        document = ElementTree.parse(image).getroot()
+        self.assertEqual(document.tag, "{http://www.w3.org/2000/svg}svg")
+        self.assertTrue(document.get("viewBox"))
+        self.assertTrue("".join(document.itertext()).strip())
+        for node in document.iter():
+            self.assertNotEqual(node.tag.rsplit("}", 1)[-1], "script")
+            references = (
+                value
+                for attribute, value in node.attrib.items()
+                if attribute.rsplit("}", 1)[-1] in {"href", "src"}
+            )
+            for reference in references:
+                self.assertTrue(reference.startswith("#"), reference)
 
     def test_diagram_source_changes_require_a_new_image(self):
         """Never reuse a stale figure when the canonical relationship changes."""
@@ -111,6 +118,21 @@ class DocumentationSiteTests(unittest.TestCase):
         self.assertEqual(len(blocks), 1)
         self.assertEqual(blocks[0].source, "graph TD\nA --> B\n```\n~~~~\n")
         self.assertEqual(list(hooks.mermaid_blocks("```mermaid\nA --> B\n")), [])
+
+    def test_fence_offsets_preserve_crlf_and_ignore_malformed_delimiters(self):
+        """Keep exact source intervals through invalid openings, closings and an unclosed example."""
+        prefix = "````bad`info\r\n"
+        opening = "   ~~~mermaid\r\n"
+        diagram = "graph TD\r\n    ~~~\r\n   ~~~ commentary\r\n"
+        closed = prefix + opening + diagram + "  ~~~~~ \r\n"
+        example = "[code](../../src/open_energy_planner/app.py)\r\n"
+        markdown = closed + "```text\r\n" + example
+        complete = hooks.FencedBlock(len(prefix), len(closed), "mermaid", diagram, True)
+        self.assertEqual(
+            list(hooks.fenced_blocks(markdown)),
+            [complete, hooks.FencedBlock(len(closed), len(markdown), "text", example, False)],
+        )
+        self.assertEqual(list(hooks.mermaid_blocks(markdown)), [complete])
 
     def test_source_links_use_github_and_guide_links_stay_local(self):
         """Keep rendered documentation internal while resolving unpublished code and directories externally."""

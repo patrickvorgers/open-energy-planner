@@ -289,11 +289,21 @@ class ApplianceService:
             if progress != previous_progress:
                 self.documents.write(PROGRESS_KEY, progress)
             if archived != previous:
-                for task in archived["tasks"].values():
-                    self.documents.write("appliance-task-" + task["id"] + ".json", task)
+                self._write_task_archives(archived["tasks"], previous["tasks"])
                 self.documents.write("appliance-state-" + digest(archived) + ".json", archived)
                 self.documents.write(STATE_KEY, archived)
         self.state = candidate
+
+    def _write_task_archives(self, tasks, previous):
+        """Persist changed tasks and verify the canonical archives of unchanged tasks."""
+        unchanged = {}
+        for entity, task in tasks.items():
+            key = f"appliance-task-{task['id']}.json"
+            if task == previous.get(entity):
+                unchanged[key] = task
+            else:
+                self.documents.write(key, task)
+        self.documents.ensure_unchanged(unchanged)
 
     def member(self, entity):
         """Require a selected, still Energy-owned, disjoint measured device."""

@@ -147,6 +147,39 @@ def test_healthy_panel_metadata_confirmation_survives_command_snapshot_timeout(
     asyncio.run(scenario())
 
 
+def test_healthy_catalogue_confirmation_renews_at_the_interval_boundary(monkeypatch):
+    """Confirm accepted metadata once the interval elapses without recapturing it."""
+    from custom_components.open_energy_planner.coordinator import CATALOGUE_CONFIRM_SECONDS
+
+    async def scenario():
+        async with _accepted_metadata() as (_hass, coordinator, _status):
+            original = coordinator.client.request
+            confirmations = []
+
+            async def request(method, path, body=None):
+                confirmations.append((method, path, body))
+                return await original(method, path, body)
+
+            monkeypatch.setattr(coordinator.client, "request", request)
+            last_confirmed = coordinator.catalogue_confirmed_at
+            due = last_confirmed + timedelta(seconds=CATALOGUE_CONFIRM_SECONDS)
+            await coordinator._confirm_catalogue(due - timedelta(microseconds=1))
+            assert confirmations == []
+            assert coordinator.catalogue_confirmed_at == last_confirmed
+
+            await coordinator._confirm_catalogue(due)
+            assert confirmations == [
+                (
+                    "POST",
+                    "/v1/ha/catalogue",
+                    {"confirmed_revision": coordinator.catalogue_context.revision},
+                )
+            ]
+            assert coordinator.catalogue_confirmed_at == due
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize(
     "caller",
     [

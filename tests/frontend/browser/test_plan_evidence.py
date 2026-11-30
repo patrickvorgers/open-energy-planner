@@ -370,6 +370,95 @@ def test_completed_publication_refreshes_plan_and_prices_without_manual_refresh(
 
 
 @pytest.mark.parametrize("app_site", ["savings"], indirect=True)
+@pytest.mark.parametrize("recovery", ["same", "new"])
+def test_repeated_publication_poll_failure_reports_retained_plan(automatic_plan_overview, recovery):
+    """An unavailable archive leaves the current plan visible and reports that it may be stale."""
+    state = automatic_plan_overview
+    page = state["page"]
+    connection = page.locator("#overview-status")
+    status = page.locator("#plan-publication-status")
+    listing = "**/v1/plans?limit=1"
+    expect(connection).to_have_text("Connected")
+    expect(status).to_be_hidden()
+    if recovery == "new":
+        state["plans"].insert(0, state["newer"])
+    page.route(listing, lambda route: route.fulfill(status=503))
+
+    for attempt in range(2):
+        with page.expect_response(listing) as unavailable:
+            page.clock.run_for(15000)
+        assert unavailable.value.status == 503
+        wait_for_product_reads(page)
+        expect(page.locator("#plan-version")).to_have_value(state["original"]["plan_id"])
+        assert page.evaluate(
+            "window.initialPlanChart === Chart.getChart(document.getElementById('plan-chart'))"
+        )
+        expect(connection).to_have_text("Connected")
+        if attempt == 0:
+            expect(status).to_be_hidden()
+        else:
+            expect(status).to_be_visible()
+            expect(status).to_have_text(
+                "Latest plan updates are temporarily unavailable. Showing the last loaded plan."
+            )
+
+    page.unroute(listing)
+    with page.expect_response(listing) as resumed:
+        page.clock.run_for(15000)
+    assert resumed.value.ok
+    expect(page.locator("#plan-version")).to_have_value(state["plans"][0]["plan_id"])
+    expect(connection).to_have_text("Connected")
+    expect(status).to_be_hidden()
+
+
+@pytest.mark.parametrize("app_site", ["savings"], indirect=True)
+@pytest.mark.parametrize("leave", ["historical", "savings", "manual"])
+def test_late_publication_failure_cannot_warn_another_view(automatic_plan_overview, leave):
+    """An old poll does not report a second failure after a view or explicit read supersedes it."""
+    state = automatic_plan_overview
+    page = state["page"]
+    listing = "**/v1/plans?limit=1"
+    pending = []
+
+    def hold(route):
+        pending.append(route)
+        page.locator("body").evaluate(
+            "(body, count) => body.dataset.heldPublicationPolls = String(count)", len(pending)
+        )
+
+    page.route(listing, hold)
+    page.clock.run_for(15000)
+    expect(page.locator("body")).to_have_attribute("data-held-publication-polls", "1")
+    [first] = pending
+    with page.expect_response(listing):
+        first.fulfill(status=503)
+    wait_for_product_reads(page)
+    page.clock.run_for(15000)
+    expect(page.locator("body")).to_have_attribute("data-held-publication-polls", "2")
+    [_, held] = pending
+    if leave == "historical":
+        page.locator("#plan-version").select_option("older-plan")
+        expect(page.locator("#overview-status")).to_have_text("Connected")
+    elif leave == "savings":
+        open_primary_navigation(page)
+        page.get_by_role("link", name="Savings", exact=True).click()
+        expect(page.locator("#savings-view")).to_be_visible()
+        expect(page.locator("#savings-status")).not_to_contain_text("Loading")
+    else:
+        page.route("**/v1/plans?limit=20", lambda route: route.fulfill(status=503))
+        page.get_by_role("button", name="Refresh overview", exact=True).click()
+        expect(page.locator("#overview-status")).to_have_text("Cannot read this view (503).")
+
+    with page.expect_response(listing):
+        held.fulfill(status=503)
+    wait_for_product_reads(page)
+    status = page.locator("#plan-publication-status")
+    expect(status).to_have_attribute("hidden", "")
+    if leave == "manual":
+        expect(page.locator("#overview-status")).to_have_text("Cannot read this view (503).")
+
+
+@pytest.mark.parametrize("app_site", ["savings"], indirect=True)
 @pytest.mark.parametrize("plan_view", ["empty", "historical"])
 def test_current_prices_recover_independently_of_plan_selection(automatic_plan_overview, plan_view):
     """Retry the no-plan preview, while a historical selection retains its own frozen prices."""
@@ -1718,11 +1807,12 @@ def test_planning_listing_failure_only_updates_the_current_overview(
             route.fallback()
         else:
             held.append(route)
+            page.locator("body").evaluate("body => body.dataset.heldPlanListing = 'true'")
 
     page.route("**/v1/plans?limit=20", hold_first_listing)
     refresh = page.get_by_role("button", name="Refresh overview", exact=True)
-    with page.expect_request("**/v1/plans?limit=20"):
-        refresh.click()
+    refresh.click()
+    expect(page.locator("body")).to_have_attribute("data-held-plan-listing", "true")
     assert len(held) == 1
     status = page.locator("#overview-status")
     if view_after_request == "savings":
