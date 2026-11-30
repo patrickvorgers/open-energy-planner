@@ -8,6 +8,49 @@ import pytest
 from tests.custom_component.support.chain import running_chain
 
 
+@pytest.mark.parametrize("basis", ["energy_history_chunk", "solar_history_range"])
+def test_recorder_request_admits_one_meter_and_claims_its_version_before_io(monkeypatch, basis):
+    """Invalid ranges and extra meters never enter Recorder, even on an immediate retry."""
+    from custom_components.open_energy_planner import history
+
+    async def scenario():
+        """Check actual bridge admission and compatibility for a newly issued request."""
+        async with running_chain(recorder=True, fixture_devices=False) as (hass, _, _, _):
+            entity = "sensor.synthetic_energy"
+            request = {
+                "version": "rejected-meters",
+                "entity_id": entity,
+                "start": "1970-01-01T00:00:00+00:00"
+                if basis == "solar_history_range"
+                else "2026-01-01T00:00:00+00:00",
+                "end": "2026-01-02T00:00:00+00:00",
+                "basis": basis,
+            }
+            attempts = []
+
+            def metadata(_hass, *, statistic_ids):
+                """Observe the real Recorder executor without relying on external meter data."""
+                attempts.append(statistic_ids)
+                return {}
+
+            monkeypatch.setattr(history, "get_metadata", metadata)
+            bridge = history.HistoryBridge(hass)
+            with pytest.raises(ValueError, match="^Energy history requires one meter$"):
+                await bridge.capture({**request, "entity_ids": [entity, "sensor.second_energy"]})
+            assert not attempts
+            assert await bridge.capture(request) is None
+            with pytest.raises(ValueError, match="^Invalid history request range$"):
+                await bridge.capture({**request, "version": "rejected-range", "end": "2026-01-02"})
+            assert not attempts
+            assert await bridge.capture({**request, "version": "accepted-range"}) == {
+                "request_version": "accepted-range",
+                "error": "unsupported_statistics",
+            }
+            assert attempts == [{entity}]
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize(
     "basis",
     [
