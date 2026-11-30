@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 from xml.etree import ElementTree
 
-BROWSER_MACHINES = 2
+BROWSER_MACHINES = 3
 BROWSER_WORKERS_PER_MACHINE = 2
 BROWSER_WORKERS = BROWSER_MACHINES * BROWSER_WORKERS_PER_MACHINE
 NODE_PROPERTY = "oep_nodeid"

@@ -76,6 +76,34 @@ def forecast_context(demand, solar, catalogue, original):
     return deepcopy(context)
 
 
+def _capture_day(previous, now, day, timezone):
+    """Freeze only a continuously observed transition and pre-midnight forecast references."""
+    start, end = day_window(day, timezone)
+    complete_capture = (
+        previous["at"] < start <= now
+        and (now - previous["at"]).total_seconds() <= MAX_CAPTURE_GAP_SECONDS
+    )
+    frozen = deepcopy(previous["context"]) if complete_capture else None
+    if frozen is not None:
+        for entries in frozen["input_snapshot"].values():
+            entries[:] = [
+                entry for entry in entries if datetime.fromisoformat(entry["issued_at"]) <= start
+            ]
+    record = {
+        "day": day,
+        "timezone": timezone,
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "captured_at": now.isoformat(),
+        "observed_at": previous["at"].isoformat(),
+        "context": frozen,
+        "capture_issue": None
+        if complete_capture
+        else "Midnight was not continuously observed. No daily forecast was recorded",
+    }
+    return {**record, "version": digest(record)}
+
+
 class DailyForecastArchive:
     """Own immutable midnight baselines independently of plan publication.
 
@@ -158,37 +186,13 @@ class DailyForecastArchive:
         previous = self.previous
         if previous is not None and now < previous["at"]:
             return
-        if previous is not None and previous["timezone"] == timezone:
-            previous_day = previous["at"].astimezone(zone).date().isoformat()
-            if previous_day != day:
-                start, end = day_window(day, timezone)
-                complete_capture = (
-                    previous["at"] < start <= now
-                    and (now - previous["at"]).total_seconds() <= MAX_CAPTURE_GAP_SECONDS
-                )
-                frozen = deepcopy(previous["context"]) if complete_capture else None
-                if frozen is not None:
-                    for entries in frozen["input_snapshot"].values():
-                        entries[:] = [
-                            entry
-                            for entry in entries
-                            if datetime.fromisoformat(entry["issued_at"]) <= start
-                        ]
-                record = {
-                    "day": day,
-                    "timezone": timezone,
-                    "start": start.isoformat(),
-                    "end": end.isoformat(),
-                    "captured_at": now.isoformat(),
-                    "observed_at": previous["at"].isoformat(),
-                    "context": frozen,
-                    "capture_issue": None
-                    if complete_capture
-                    else "Midnight was not continuously observed. No daily forecast was recorded",
-                }
-                record["version"] = digest(record)
-                self.pending = record
-                self._persist()
+        if (
+            previous is not None
+            and previous["timezone"] == timezone
+            and previous["at"].astimezone(zone).date().isoformat() != day
+        ):
+            self.pending = _capture_day(previous, now, day, timezone)
+            self._persist()
         self.previous = {"at": now, "timezone": timezone, "context": deepcopy(context)}
 
     def read(self, day, timezone):
@@ -346,29 +350,10 @@ def daily_evidence(
 def _score_daily_source(source, *, completed, boundary_issue):
     """Score a source for the whole day and withhold errors when the evidence is incomplete."""
     rows = source["rows"]
-    predicted = (
-        fsum(row["predicted_kwh"] for row in rows)
-        if rows and all(row["predicted_kwh"] is not None for row in rows)
-        else None
-    )
-    actual = (
-        fsum(row["measured_kwh"] for row in rows)
-        if rows and all(row["measured_kwh"] is not None for row in rows)
-        else None
-    )
+    predicted = _complete_daily_total(rows, "predicted_kwh")
+    actual = _complete_daily_total(rows, "measured_kwh")
     eligible = completed and bool(rows) and all(row["error_kwh"] is not None for row in rows)
-    issue = None
-    if not completed:
-        issue = "Daily evaluation waits for the completed day and Recorder delay"
-    elif not eligible:
-        issue = (
-            boundary_issue
-            or source["comparison_issue"]
-            or next(
-                (row["evaluation_issue"] for row in rows if row["evaluation_issue"]),
-                "Complete comparable daily evidence unavailable",
-            )
-        )
+    issue = _daily_evaluation_issue(source, completed, eligible, boundary_issue)
     error = predicted - actual if eligible else None
     source["daily"] = {
         "predicted_kwh": predicted,
@@ -385,3 +370,26 @@ def _score_daily_source(source, *, completed, boundary_issue):
         for row in rows:
             row["error_kwh"] = None
             row["evaluation_issue"] = row["evaluation_issue"] or issue
+
+
+def _complete_daily_total(rows, field):
+    """Sum each side independently when every hourly value for that side is present."""
+    if not rows or any(row[field] is None for row in rows):
+        return None
+    return fsum(row[field] for row in rows)
+
+
+def _daily_evaluation_issue(source, completed, eligible, boundary_issue):
+    """Expose the first reason that prevents a daily comparison."""
+    if not completed:
+        return "Daily evaluation waits for the completed day and Recorder delay"
+    if eligible:
+        return None
+    return (
+        boundary_issue
+        or source["comparison_issue"]
+        or next(
+            (row["evaluation_issue"] for row in source["rows"] if row["evaluation_issue"]),
+            "Complete comparable daily evidence unavailable",
+        )
+    )

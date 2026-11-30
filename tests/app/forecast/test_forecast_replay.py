@@ -52,6 +52,63 @@ def test_grid_following_reacts_only_to_current_realized_load():
     assert flow.batteries[0].end_kwh == pytest.approx(0)
 
 
+def test_replay_preserves_fixed_target_and_pv_decision_before_grid_following():
+    """Grid following must keep a 0.25 kWh import when the fixed charge needs that energy."""
+    inputs = problem(prices=(5,), loads=(0.5,), pv=(0.5,), initial=0.5, curtail=True)
+    fixed = inputs.batteries[0]
+    following = replace(
+        fixed, device_id="following", inverter_id="following-inverter", can_follow_grid=True
+    )
+    inputs = replace(
+        inputs,
+        batteries=(fixed, following),
+        inverters=(
+            *inputs.inverters,
+            replace(inputs.inverters[0], inverter_id="following-inverter"),
+        ),
+    )
+    flow, wear = dispatch(
+        inputs,
+        inputs.intervals[0],
+        {"battery": 0.5, "following": 0.5},
+        {
+            "battery": {"mode": "fixed_power", "power_w": -250},
+            "following": {"mode": "follow_grid_target", "power_w": None},
+            "pv": {"enabled": False},
+        },
+    )
+    batteries = {item.device_id: item for item in flow.batteries}
+    assert batteries["battery"].charge_kwh == pytest.approx(0.25)
+    assert batteries["following"].discharge_kwh == pytest.approx(0.5)
+    assert flow.solar[0].enabled is False
+    assert flow.solar[0].used_kwh == 0
+    assert flow.grid_import == pytest.approx(0.25)
+    assert flow.grid_export == 0
+    assert wear == 0
+
+
+def test_replay_recovers_reserve_before_following_a_fixed_discharge():
+    """The frozen power objective cannot trade away the first-tier reserve proof."""
+    inputs = problem(prices=(5,), loads=(0,), pv=(0,), initial=0.25)
+    unit = inputs.batteries[0]
+    inputs = replace(
+        inputs,
+        batteries=(
+            replace(unit, battery=replace(unit.battery, minimum_kwh=0.75, recover_reserve=True)),
+        ),
+    )
+    flow, _wear = dispatch(
+        inputs,
+        inputs.intervals[0],
+        {"battery": 0.25},
+        {"battery": {"mode": "fixed_power", "power_w": 500}},
+    )
+    assert flow.batteries[0].end_kwh == pytest.approx(0.75)
+    assert flow.batteries[0].discharge_kwh == 0
+    assert flow.batteries[0].charge_kwh == pytest.approx(0.5)
+    assert flow.grid_import == pytest.approx(0.5)
+
+
 @pytest.mark.parametrize("stage", ("deadline", "reserve", "native"))
 def test_replay_timeouts_are_retryable(monkeypatch, stage):
     """Every exhausted native stage raises TimeoutError, preserving recorded evidence for retry."""

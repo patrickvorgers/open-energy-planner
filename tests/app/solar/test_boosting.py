@@ -263,6 +263,105 @@ def test_restore_rejects_incompatible_or_unsafe_native_tree_data(damage):
         SolarBoostedModel.restore(body)
 
 
+@pytest.mark.parametrize(
+    "section,field,value,diagnosis",
+    [
+        ("learner", "num_target", "2", "Unsupported solar model structure"),
+        ("rounds", "iteration_indptr", [0], "Unsupported solar model structure"),
+        ("tree", "loss_changes", [], "Invalid solar tree arrays"),
+    ],
+)
+def test_model_archive_checks_learner_rounds_and_nodes_before_native_replay(
+    monkeypatch, section, field, value, diagnosis
+):
+    """Reject incompatible shapes independently and load the unchanged original for prediction."""
+    from xgboost import Booster
+
+    from open_energy_planner.solar.boosting import _booster
+
+    result, _history, _physical, _weather, before = fit_case()
+    weather = (WeatherHour(before + timedelta(hours=12), 600, 500, 100, 20, 2, before),)
+    expected = result.model.predict(weather, SITE, known_at=before)
+    assert expected and all(energy > 0 for energy in expected.values())
+    valid = document(result.model)
+    native = json.loads(valid["model_json"])
+    learner = native["learner"]
+    rounds = learner["gradient_booster"]["model"]
+    sections = {
+        "learner": learner["learner_model_param"],
+        "rounds": rounds,
+        "tree": rounds["trees"][0],
+    }
+    sections[section][field] = value
+    updated_json = json.dumps(native)
+    invalid = {
+        **valid,
+        "model_json": updated_json,
+        "model_digest": hashlib.sha256(updated_json.encode()).hexdigest(),
+    }
+
+    calls = []
+    load_model = Booster.load_model
+
+    def count_load(booster, model):
+        """Observe native deserialization and still execute the real loader."""
+        calls.append(model)
+        return load_model(booster, model)
+
+    _booster.cache_clear()
+    monkeypatch.setattr(Booster, "load_model", count_load)
+    with pytest.raises(ValueError, match="Invalid solar model archive") as error:
+        SolarBoostedModel.restore(invalid)
+    assert str(error.value.__cause__) == diagnosis
+    assert calls == []
+
+    restored = SolarBoostedModel.restore(valid)
+    assert restored.version == result.model.version
+    assert restored.predict(weather, SITE, known_at=before) == expected
+    assert len(calls) == 1
+
+
+def test_reopened_model_reuses_exact_validated_weights_and_archive_identity(monkeypatch):
+    """A restored model checks each tree once and keeps its exact archive identity on replay."""
+    from open_energy_planner.solar import boosting
+
+    result, _history, _physical, _weather, before = fit_case()
+    weather = (WeatherHour(before + timedelta(hours=12), 600, 500, 100, 20, 2, before),)
+    expected = result.model.predict(weather, SITE, known_at=before)
+    archived = document(result.model)
+    archive_id = result.model.version
+    learner = json.loads(archived["model_json"])["learner"]
+    tree_count = len(learner["gradient_booster"]["model"]["trees"])
+    validate_tree, calculate_id = boosting._validate_tree, boosting.version
+    tree_checks, identity_checks = [], []
+
+    def observe_tree(tree, index):
+        """Trace actual structural validation without replacing it."""
+        tree_checks.append(index)
+        validate_tree(tree, index)
+
+    def observe_identity(body):
+        """Trace serialization and still compute the original identifier."""
+        if "model_json" in body:
+            identity_checks.append(True)
+        return calculate_id(body)
+
+    boosting._booster.cache_clear()
+    boosting._checked_native_weights.cache_clear()
+    monkeypatch.setattr(boosting, "_validate_tree", observe_tree)
+    monkeypatch.setattr(boosting, "version", observe_identity)
+    restored = SolarBoostedModel.restore(archived)
+
+    assert restored.predict(weather, SITE, known_at=before) == expected
+    assert restored.version == restored.version == archive_id
+    assert document(restored) == archived
+    assert tree_checks == list(range(tree_count))
+    assert len(identity_checks) == 1
+    with pytest.raises(ValueError, match="Invalid solar model archive") as error:
+        SolarBoostedModel.restore({**archived, "model_digest": "f" * 64})
+    assert str(error.value.__cause__) == "Solar model checksum mismatch"
+
+
 @pytest.mark.parametrize("curtail,hybrid,boundary", [(True, False, "ac"), (False, True, "ac")])
 def test_pure_hybrid_pv_can_learn_while_actual_curtailment_still_excludes_hours(
     curtail, hybrid, boundary
