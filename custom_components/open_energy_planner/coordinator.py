@@ -75,10 +75,16 @@ def _plan_status_fields(status):
     plan_id = status.get("plan_id")
     if plan_id is not None:
         identifier(plan_id)
-    suspended = status.get("command_suspended", False)
-    if type(suspended) is not bool or suspended and (not enabled or plan_id is not None):
-        raise ValueError("Invalid temporary command suspension")
+    suspended = _plan_status_suspension(status, enabled and plan_id is None)
     return enabled, revision, measurements_required, plan_id, suspended
+
+
+def _plan_status_suspension(status, allowed):
+    """Admit temporary suspension only while enabled and without an authorized plan."""
+    suspended = status.get("command_suspended", False)
+    if type(suspended) is not bool or (suspended and not allowed):
+        raise ValueError("Invalid temporary command suspension")
+    return suspended
 
 
 def _expected_command_devices(plan, devices, ev_points):
@@ -457,11 +463,11 @@ class PlanCoordinator:
             self.revoke_observation_authority()
         generation = (self.schedule.resume_after, self.ev_intent_generation)
         if self.pending_enabled is not None:
-            await self.client.enabled(self.pending_enabled, self.schedule.resume_after.isoformat())
-            if not self._same_intent(generation):
-                return False
-            self.pending_enabled = None
-            return True
+            return await self._publish_pending_plan_intent(generation)
+        return await self._reconcile_current_status(generation)
+
+    async def _reconcile_current_status(self, generation):
+        """Read current authority and treat a superseded command exchange as revocation."""
         status = await self.client.plan_status()
         if not self._same_intent(generation):
             return False
@@ -477,6 +483,14 @@ class PlanCoordinator:
                 raise
             self.schedule.invalidate()
             return False
+
+    async def _publish_pending_plan_intent(self, generation):
+        """Clear pending enable intent only after its own successful receipt."""
+        await self.client.enabled(self.pending_enabled, self.schedule.resume_after.isoformat())
+        if not self._same_intent(generation):
+            return False
+        self.pending_enabled = None
+        return True
 
     async def _sync_plan_measurements(self, revision, measurements_required, generation):
         """Refresh local input bindings for the authorized revision without accepting older intent."""
@@ -503,9 +517,7 @@ class PlanCoordinator:
             return False
         if plan_id is None:
             return not enabled or self.schedule.enabled
-        if not self.schedule.enabled or (
-            measurements_required and not self._capture_required_sources()
-        ):
+        if not self.schedule.enabled or not self._plan_sources_ready(measurements_required):
             self.revoke_observation_authority()
             return False
         observation_generation = self.observation_generation
@@ -517,6 +529,10 @@ class PlanCoordinator:
             status, authorization, generation, observation_generation
         )
 
+    def _plan_sources_ready(self, measurements_required):
+        """Check required observations without capturing for a plan that needs none."""
+        return not measurements_required or self._capture_required_sources()
+
     async def _confirm_existing_plan(
         self, status, authorization, generation, observation_generation
     ):
@@ -526,7 +542,7 @@ class PlanCoordinator:
             await self.client.acknowledge(plan_id)
         if not self._same_observation_authority(generation, observation_generation):
             return False
-        if measurements_required and not self._capture_required_sources():
+        if not self._plan_sources_ready(measurements_required):
             self.revoke_observation_authority()
             return False
         self.schedule.suspended = False
@@ -536,13 +552,29 @@ class PlanCoordinator:
         self, status, authorization, generation, observation_generation
     ):
         """Confirm the candidate and current command authority before replacing the installed plan."""
-        _, revision, measurements_required, plan_id = authorization
+        _, _, measurements_required, plan_id = authorization
         reply = await self.client.plan(plan_id)
         if not self._same_observation_authority(generation, observation_generation):
             return False
         candidate, plan = self._validated_plan_candidate(reply, plan_id)
         if self.schedule.resume_after and candidate.generated_at <= self.schedule.resume_after:
             return False
+        if not await self._confirm_received_plan(
+            status, authorization, generation, observation_generation
+        ):
+            return False
+        if not self._plan_sources_ready(measurements_required):
+            self.revoke_observation_authority()
+            return False
+        self.schedule.install_candidate(candidate, plan, dt_util.utcnow())
+        self.schedule.suspended = False
+        return True
+
+    async def _confirm_received_plan(
+        self, status, authorization, generation, observation_generation
+    ):
+        """Read back current authorization after acknowledging a validated candidate."""
+        _, revision, measurements_required, plan_id = authorization
         if status.get("acknowledged_plan") != plan_id:
             await self.client.acknowledge(plan_id)
         if not self._same_intent(generation):
@@ -550,18 +582,11 @@ class PlanCoordinator:
         latest = await self.client.plan_status()
         if not self._same_observation_authority(generation, observation_generation):
             return False
-        authorization = await self._apply_plan_status(latest)
-        if (
-            authorization != (True, revision, measurements_required, plan_id)
-            or latest.get("acknowledged_plan") != plan_id
-        ):
-            return False
-        if measurements_required and not self._capture_required_sources():
-            self.revoke_observation_authority()
-            return False
-        self.schedule.install_candidate(candidate, plan, dt_util.utcnow())
-        self.schedule.suspended = False
-        return True
+        current = await self._apply_plan_status(latest)
+        return (
+            current == (True, revision, measurements_required, plan_id)
+            and latest.get("acknowledged_plan") == plan_id
+        )
 
     def _validated_plan_candidate(self, reply, plan_id):
         """Validate the requested plan identity, admitted devices and command document."""
