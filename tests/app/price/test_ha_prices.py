@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from open_energy_planner.prices.adapters.home_assistant import AutomaticPublishedPrices
+from open_energy_planner.prices.adapters.nord_pool import NordPoolPrices
 from open_energy_planner.prices.model import PricesUnavailable
 from open_energy_planner.prices.service import PriceService, PublicationSchedule
 from tests.app.price.test_prices import published
@@ -79,6 +80,61 @@ def test_ha_day_uses_existing_admission_and_keeps_dst_negative_prices(day, hours
         assert len(store.series[0].points) == hours
         assert {point.value for point in store.series[0].points} == {-0.05}
         direct.fetch_day.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("day, hours", [(date(2026, 3, 29), 23), (date(2026, 10, 25), 25)])
+def test_both_transports_preserve_same_final_delivery_day(day, hours):
+    """A discovery change may switch transport without changing the admitted official price points."""
+
+    async def scenario():
+        """Use the real direct decoder and HA admission with separate, synthetic provider responses."""
+        now = datetime.combine(day, datetime.min.time(), UTC)
+        client = AsyncMock()
+        direct = NordPoolPrices(client, "NL")
+        source = AutomaticPublishedPrices("NL", direct)
+        with pytest.raises(PricesUnavailable, match="home_assistant_prices_pending"):
+            await source.fetch_day(day, now)
+        acknowledged = response(source, day, now)
+        source.receive({**report(source, now), "responses": [acknowledged]}, now)
+        peer = await source.fetch_day(day, now)
+        client.get.assert_not_awaited()
+
+        client.get.return_value = {
+            "currency": "EUR",
+            "market": "DayAhead",
+            "deliveryDateCET": day.isoformat(),
+            "areaStates": [{"state": "Final", "areas": ["NL"]}],
+            "updatedAt": now.isoformat(),
+            "multiAreaEntries": [
+                {
+                    "deliveryStart": row["start"],
+                    "deliveryEnd": row["end"],
+                    "entryPerArea": {"NL": row["price"]},
+                }
+                for row in acknowledged["data"]["NL"]
+            ],
+        }
+        source.receive(report(source, now, available=False, reason="not_loaded"), now)
+        portal = await source.fetch_day(day, now)
+        assert portal.source_id == peer.source_id == "nord_pool"
+        assert portal.points == peer.points
+        assert len(portal.points) == hours
+        assert {point.value for point in portal.points} == {-0.05}
+        assert {point.native_resolution_minutes for point in portal.points} == {60}
+        assert portal.issued_at == now
+        assert peer.issued_at is None
+        assert source.last_transport == "Direct"
+        client.get.assert_awaited_once_with(
+            direct.ENDPOINT,
+            {
+                "date": day.isoformat(),
+                "market": "DayAhead",
+                "deliveryArea": "NL",
+                "currency": "EUR",
+            },
+        )
 
     asyncio.run(scenario())
 

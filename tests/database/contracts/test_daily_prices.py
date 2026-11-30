@@ -77,6 +77,49 @@ def test_daily_extremes_include_elapsed_quarters_and_dst(selection_store, day, c
     assert all(datetime.fromisoformat(value) < now for value in result["cheapest"])
 
 
+def test_repeated_hour_ranges_keep_later_quarters_and_exclude_expired_gap_fills(selection_store):
+    """An absent quarter does not hide later evidence on a 25-hour day."""
+    adapter, area = selection_store
+    published = source(area, date(2026, 10, 25))
+    now, end = published.points[0].start, published.points[-1].end
+    first_gap, last_gap = 8, 12
+    sparse = replace(
+        published,
+        points=tuple(
+            point
+            for index, point in enumerate(published.points)
+            if index not in {first_gap, last_gap}
+        ),
+    )
+    alternative = replace(
+        published,
+        source_id="usable-forecast",
+        expires_at=now + timedelta(hours=2),
+        points=(replace(published.points[first_gap], kind=PriceKind.FORECAST),),
+    )
+    expired = replace(
+        alternative,
+        source_id="expired-forecast",
+        expires_at=now,
+        points=(replace(published.points[last_gap], kind=PriceKind.FORECAST),),
+    )
+    service, daily = service_for(adapter, area, (sparse, alternative, expired))
+
+    daily.update(service.daily_timeline(now), area, "Europe/Amsterdam", now)
+
+    (result,) = daily.read(area, "Europe/Amsterdam", now, end)
+    quarters = result["quarters"]
+    assert result["status"] == "incomplete"
+    assert result["cheapest"] == result["most_expensive"] == []
+    assert [row["start"] for row in quarters] == [
+        point.start.isoformat() for index, point in enumerate(published.points) if index != last_gap
+    ]
+    assert quarters[first_gap]["price_kind"] == "forecast"
+    assert quarters[last_gap]["price_kind"] == "published"
+    source_step = service.daily_timeline(now)(published.points[first_gap].start, hours=0.25).entries
+    assert len(source_step) == 1 and source_step[0].source_version == alternative.version
+
+
 def test_equal_prices_have_stable_disjoint_twelve_quarter_sets(selection_store):
     """Chronological ties choose the first twelve low quarters and the next twelve high quarters."""
     adapter, area = selection_store
@@ -125,7 +168,16 @@ def test_forecasts_change_until_final_day_then_survive_restart_and_correction(se
             ),
         ),
     )
-    reloaded.update(restarted.daily_timeline(now), area, "Europe/Amsterdam", now)
+    timeline = restarted.daily_timeline(now)
+    consulted = []
+
+    def record_quarter(start, *, hours):
+        """Record which intervals are rebuilt after reopening the retained day."""
+        consulted.append(start)
+        return timeline(start, hours=hours)
+
+    reloaded.update(record_quarter, area, "Europe/Amsterdam", now)
+    assert consulted and all(start >= end for start in consulted)
     assert reloaded.read(area, "Europe/Amsterdam", now, end)[0] == final
     assert reloaded.read(area + "other", "Europe/Amsterdam", now, end)[0]["status"] == "incomplete"
 

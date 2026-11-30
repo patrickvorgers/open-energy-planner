@@ -11,6 +11,15 @@ DISCOVERY_MAX_AGE = timedelta(minutes=2)
 MAX_RESPONSE_DAYS = 2
 
 
+_AVAILABLE_REASONS = frozenset({"ready", "waiting_for_publication", "request_failed"})
+_DISCOVERY_REASONS = _AVAILABLE_REASONS | {
+    "not_configured",
+    "not_loaded",
+    "incompatible",
+    "ambiguous",
+}
+
+
 def _discovery_responses(body, market_area):
     """Validate the peer discovery envelope before any request state changes."""
     if not isinstance(body, dict) or set(body) != {
@@ -23,19 +32,9 @@ def _discovery_responses(body, market_area):
         raise ValueError("Invalid HA price report")
     if body["market_area"] != market_area or body["currency"] != "EUR":
         raise ValueError("HA price area or currency changed")
-    if type(body["available"]) is not bool or body["reason"] not in {
-        "ready",
-        "not_configured",
-        "not_loaded",
-        "incompatible",
-        "ambiguous",
-        "waiting_for_publication",
-        "request_failed",
-    }:
+    if type(body["available"]) is not bool or body["reason"] not in _DISCOVERY_REASONS:
         raise ValueError("Invalid HA price discovery")
-    if body["available"] != (
-        body["reason"] in {"ready", "waiting_for_publication", "request_failed"}
-    ):
+    if body["available"] != (body["reason"] in _AVAILABLE_REASONS):
         raise ValueError("Inconsistent HA price discovery")
     rows = body["responses"]
     if not isinstance(rows, list) or len(rows) > MAX_RESPONSE_DAYS:
@@ -190,6 +189,16 @@ class AutomaticPublishedPrices:
             KeyError: If required interval fields are missing.
             OverflowError: If a numeric or date value exceeds supported bounds.
         """
+        candidates = self._matching_responses(body, now)
+        changed = self.available != body["available"]
+        self.available, self.reason, self.reported_at = body["available"], body["reason"], now
+        for day, candidate in candidates:
+            self.responses[day] = candidate
+            self.pending.pop(day, None)
+        return changed, candidates
+
+    def _matching_responses(self, body, now):
+        """Validate every day before admitting matching requests from the batch."""
         candidates = []
         seen = set()
         for row in _discovery_responses(body, self.market_area):
@@ -200,12 +209,7 @@ class AutomaticPublishedPrices:
             candidate = _published_day(row["data"], self.market_area, day, now)
             if day in self.pending and row["request_id"] == self.pending[day]:
                 candidates.append((day, candidate))
-        changed = self.available != body["available"]
-        self.available, self.reason, self.reported_at = body["available"], body["reason"], now
-        for day, candidate in candidates:
-            self.responses[day] = candidate
-            self.pending.pop(day, None)
-        return changed, candidates
+        return candidates
 
     def document(self, now):
         """Expose the selected transport separately from price coverage and forecast preferences."""
