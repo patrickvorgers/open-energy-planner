@@ -74,15 +74,16 @@ Preservation of manually deleted registry metadata is not guaranteed.
 
 ## Device display names
 
-The HA integration uses the linked HA device name as the default solar/battery
-device name, honoring that physical device's `name_by_user` before its default
-`name`. A battery therefore uses `Test battery`, rather than the directional
-sensor label `Test battery discharge`. Energy sources can also be entities or
-imported statistics without an associated HA device. Only for those sources,
-use an explicit Energy source name, then the sensor friendly name, entity-registry
-metadata when no state exists, a supplied readable name, and finally `Solar` or
-`Battery`. Technical model IDs are never used as a default label.
-Naming belongs to HA presentation and does not change the app's model IDs.
+The HA integration prefers a readable explicit Energy source name for a solar or
+battery device, even when the source is linked to a physical HA device. If
+Energy supplies no readable name, the integration uses the linked device's
+`name_by_user`, then its default `name`. For example, a battery can use
+`Test battery` when its source sensor is named `Test battery discharge` and Energy
+supplies no name. The remaining fallbacks, in order, are the sensor's current
+name, the entity registry's configured and original names, a readable name from
+the app, and finally `Solar` or `Battery`. Empty labels and labels that repeat the
+source entity ID or the app's device ID are skipped. HA owns the display name.
+The app owns the model ID.
 
 Users can rename a virtual device using HA's existing device edit button. The
 integration updates only the registry's default `name`, never `name_by_user`.
