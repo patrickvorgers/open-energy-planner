@@ -1,5 +1,6 @@
 """Plan exact Recorder replacements from detached source frames without performing HA writes."""
 
+from bisect import bisect_left
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 
@@ -24,6 +25,32 @@ FINE_SECONDS = STATISTIC_MINUTES * 60
 PARTS_PER_HOUR = HOUR_SECONDS // FINE_SECONDS
 
 
+def _baseline_grid_supply(sample):
+    """Combine the simulator's grid and solar channels in their original order."""
+    return (
+        sample["grid_import"]
+        - sample["grid_export"]
+        + sample["solar_roof"]
+        + sample["solar_garage"]
+    )
+
+
+def _validated_grid_resets(deltas, roles, current):
+    """Isolate grid origin changes, refusing unrelated counter resets."""
+    grid_resets = {
+        entity
+        for entity, amount in deltas.items()
+        if amount < -COUNTER_TOLERANCE_KWH and roles.get(entity) in ("grid_import", "grid_export")
+    }
+    negative = {
+        entity: amount for entity, amount in deltas.items() if amount < -ENERGY_TOLERANCE_KWH
+    }
+    if negative.keys() - grid_resets:
+        stamp = datetime.fromtimestamp(current, UTC).isoformat()
+        raise ValueError(f"Counter resets require separate investigation at {stamp}: {negative}")
+    return grid_resets
+
+
 def proposal(statistics, roles, consumers, controlled):
     """Identify impossible synthetic hours and grid-origin discontinuities without hiding other resets."""
     from ..energy import quarter_energy
@@ -44,24 +71,7 @@ def proposal(statistics, roles, consumers, controlled):
         if current - previous != HOUR_SECONDS:
             continue
         deltas = {entity: values[current] - values[previous] for entity, values in channels.items()}
-        grid_resets = {
-            entity
-            for entity, amount in deltas.items()
-            if amount < -COUNTER_TOLERANCE_KWH
-            and roles.get(entity) in ("grid_import", "grid_export")
-        }
-        if any(
-            amount < -ENERGY_TOLERANCE_KWH and entity not in grid_resets
-            for entity, amount in deltas.items()
-        ):
-            resets = {
-                entity: amount
-                for entity, amount in deltas.items()
-                if amount < -ENERGY_TOLERANCE_KWH
-            }
-            raise ValueError(
-                f"Counter resets require separate investigation at {datetime.fromtimestamp(current, UTC).isoformat()}: {resets}"
-            )
+        grid_resets = _validated_grid_resets(deltas, roles, current)
         household = sum(
             deltas[entity] * (-1 if role in ("grid_export", "battery_charge") else 1)
             for entity, role in roles.items()
@@ -75,12 +85,7 @@ def proposal(statistics, roles, consumers, controlled):
             sample = quarter_energy(
                 start + timedelta(minutes=quarter * QUARTER_MINUTES), include_dishwasher=False
             )
-            baseline += (
-                sample["grid_import"]
-                - sample["grid_export"]
-                + sample["solar_roof"]
-                + sample["solar_garage"]
-            )
+            baseline += _baseline_grid_supply(sample)
         expected = baseline + sum(deltas[entity] for entity in controlled)
         if expected + ENERGY_TOLERANCE_KWH < selected:
             raise ValueError("Known simulation profile cannot explain this discrepancy")
@@ -305,32 +310,28 @@ def _align_recorder_origins(writes, repairs, hours, maps, original_fine, entitie
         repairs[anchor].setdefault("fine_origin_shifts", {})[entity] = shift
 
 
+def _constant_counter_gaps(stamps, values):
+    """Infer a gap only between equal original counter totals."""
+    known = sorted(values)
+    for stamp in stamps:
+        if stamp in values:
+            continue
+        position = bisect_left(known, stamp)
+        if position == 0 or position == len(known):
+            continue
+        before, after = values[known[position - 1]], values[known[position]]
+        if before and after and abs(before["sum"] - after["sum"]) <= COUNTER_TOLERANCE_KWH:
+            values[stamp] = {"start": stamp, "sum": before["sum"]}
+            yield stamp
+
+
 def _complete_frame_evidence(start, stamps, required, grid, maps):
     """Infer only constant nongrid counter gaps and require every repair sample."""
-    inferred = []
-    for entity in required - grid.keys():
-        values = maps.get(entity, {})
-        known = sorted(values)
-        for stamp in stamps:
-            if stamp in values:
-                continue
-            previous_stamp = max((point for point in known if point < stamp), default=None)
-            following_stamp = min((point for point in known if point > stamp), default=None)
-            previous = values.get(previous_stamp)
-            following = values.get(following_stamp)
-            if (
-                previous
-                and following
-                and abs(previous["sum"] - following["sum"]) <= COUNTER_TOLERANCE_KWH
-            ):
-                # Equal bounding total-increasing counters prove no intervening consumption.
-                values[stamp] = {"start": stamp, "sum": previous["sum"]}
-                inferred.append(
-                    {
-                        "entity_id": entity,
-                        "start": datetime.fromtimestamp(stamp, UTC).isoformat(),
-                    }
-                )
+    inferred = [
+        {"entity_id": entity, "start": datetime.fromtimestamp(stamp, UTC).isoformat()}
+        for entity in required - grid.keys()
+        for stamp in _constant_counter_gaps(stamps, maps.get(entity, {}))
+    ]
     missing = {}
     for entity in required:
         values = maps.get(entity, {})
@@ -346,36 +347,37 @@ def _complete_frame_evidence(start, stamps, required, grid, maps):
     return inferred
 
 
+def _checked_frame_deltas(previous, current, required, maps, grid):
+    """Read the recorded energy increment and reject a non-grid origin reset."""
+    delta = {
+        entity: maps[entity][current]["sum"] - maps[entity][previous]["sum"] for entity in required
+    }
+    if any(
+        amount < -ENERGY_TOLERANCE_KWH for entity, amount in delta.items() if entity not in grid
+    ):
+        raise ValueError("Non-grid counter resets require separate investigation")
+    return delta
+
+
 def _grid_frame_values(stamps, required, maps, roles, controlled, grid):
     """Recover import and export from the simulator baseline and recorded controlled use."""
     from ..energy import quarter_energy
 
     desired = {entity: [] for entity in grid}
+    imports = [entity for entity, role in grid.items() if role == "grid_import"]
+    exports = [entity for entity, role in grid.items() if role == "grid_export"]
     for previous, current in pairwise(stamps):
-        delta = {
-            entity: maps[entity][current]["sum"] - maps[entity][previous]["sum"]
-            for entity in required
-        }
-        if any(
-            amount < -ENERGY_TOLERANCE_KWH for entity, amount in delta.items() if entity not in grid
-        ):
-            raise ValueError("Non-grid counter resets require separate investigation")
+        delta = _checked_frame_deltas(previous, current, required, maps, grid)
         instant = datetime.fromtimestamp(current, UTC)
         sample = quarter_energy(quarter_start(instant), include_dishwasher=False)
-        baseline = (
-            sample["grid_import"]
-            - sample["grid_export"]
-            + sample["solar_roof"]
-            + sample["solar_garage"]
-        ) / PARTS_PER_QUARTER
+        baseline = _baseline_grid_supply(sample) / PARTS_PER_QUARTER
         supplied = sum(
             delta[entity] * (-1 if role == "battery_charge" else 1)
             for entity, role in roles.items()
             if entity not in grid
         )
         net = baseline + sum(max(0, delta[entity]) for entity in controlled) - supplied
-        for role, energy in (("grid_import", max(0, net)), ("grid_export", max(0, -net))):
-            members = [entity for entity, member_role in grid.items() if member_role == role]
+        for members, energy in ((imports, max(0, net)), (exports, max(0, -net))):
             if energy > ENERGY_TOLERANCE_KWH and not members:
                 raise ValueError("The simulated Energy dashboard cannot represent this flow")
             for entity in members:

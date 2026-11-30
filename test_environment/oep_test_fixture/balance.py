@@ -25,22 +25,27 @@ REPAIR_BOUNDARY_MARGIN_SECONDS = 20
 SOURCE_OWNERSHIP_KEY = "oep_test_fixture.balance_sources"
 
 
+def _matches_entity_rows(actual, expected):
+    """Check that the requested sums and states were recorded at their original timestamps."""
+    by_start = {row["start"]: row for row in actual}
+    for row in expected:
+        current = by_start.get(row["start"], {})
+        if any(
+            abs(current.get(field, float("inf")) - row[field]) > ENERGY_TOLERANCE_KWH
+            for field in ("sum", "state")
+            if row.get(field) is not None
+        ):
+            return False
+    return True
+
+
 def _matches_repair_rows(before, expected):
     """Compare each journalled counter against the Recorder readback."""
-    if not expected:
-        return False
-    for period, entities in expected.items():
-        for entity, rows in entities.items():
-            actual = {row["start"]: row for row in before[period].get(entity, [])}
-            for row in rows:
-                current = actual.get(row["start"], {})
-                if any(
-                    abs(current.get(field, float("inf")) - row[field]) > ENERGY_TOLERANCE_KWH
-                    for field in ("sum", "state")
-                    if row.get(field) is not None
-                ):
-                    return False
-    return True
+    return bool(expected) and all(
+        _matches_entity_rows(before[period].get(entity, []), rows)
+        for period, entities in expected.items()
+        for entity, rows in entities.items()
+    )
 
 
 async def _resolve_interrupted_repair(store, journal, before, resolution, *, apply):
