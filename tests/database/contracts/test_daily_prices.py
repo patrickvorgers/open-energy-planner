@@ -125,7 +125,16 @@ def test_forecasts_change_until_final_day_then_survive_restart_and_correction(se
             ),
         ),
     )
-    reloaded.update(restarted.daily_timeline(now), area, "Europe/Amsterdam", now)
+    timeline = restarted.daily_timeline(now)
+    consulted = []
+
+    def record_quarter(start, *, hours):
+        """Record which intervals are rebuilt after reopening the retained day."""
+        consulted.append(start)
+        return timeline(start, hours=hours)
+
+    reloaded.update(record_quarter, area, "Europe/Amsterdam", now)
+    assert consulted and all(start >= end for start in consulted)
     assert reloaded.read(area, "Europe/Amsterdam", now, end)[0] == final
     assert reloaded.read(area + "other", "Europe/Amsterdam", now, end)[0]["status"] == "incomplete"
 

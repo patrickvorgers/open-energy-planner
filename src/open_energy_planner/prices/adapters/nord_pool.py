@@ -33,32 +33,8 @@ class NordPoolPrices:
             },
         )
         try:
-            if (
-                raw["currency"] != "EUR"
-                or raw["market"] != "DayAhead"
-                or raw["deliveryDateCET"] != day.isoformat()
-            ):
-                raise ValueError("Unexpected price identity")
-            if not any(
-                source["state"] == "Final" and self.provider_area in source["areas"]
-                for source in raw["areaStates"]
-            ):
-                raise PricesUnavailable("published_prices_not_final")
-            points = []
-            for row in price_rows(raw["multiAreaEntries"]):
-                start, end = stamp(row["deliveryStart"]), stamp(row["deliveryEnd"])
-                value = row["entryPerArea"][self.provider_area]
-                if type(value) not in (int, float):
-                    raise ValueError("Missing or invalid market price")
-                points.append(
-                    PricePoint(
-                        start,
-                        end,
-                        value / self.KWH_PER_MWH,
-                        PriceKind.PUBLISHED,
-                        int((end - start).total_seconds() / 60),
-                    )
-                )
+            self._require_final_day(raw, day)
+            points = tuple(self._point(row) for row in price_rows(raw["multiAreaEntries"]))
             return PriceSeries(
                 self.SOURCE_ID,
                 self.market_area,
@@ -66,9 +42,37 @@ class NordPoolPrices:
                 now,
                 stamp(raw["updatedAt"]) if raw.get("updatedAt") else None,
                 None,
-                tuple(points),
+                points,
             )
         except PricesUnavailable:
             raise
         except (ValueError, TypeError, KeyError, OverflowError) as error:
             raise PricesUnavailable("invalid_published_prices") from error
+
+    def _require_final_day(self, raw, day):
+        """Admit only final EUR day-ahead data for the requested delivery date and area."""
+        if (
+            raw["currency"] != "EUR"
+            or raw["market"] != "DayAhead"
+            or raw["deliveryDateCET"] != day.isoformat()
+        ):
+            raise ValueError("Unexpected price identity")
+        if not any(
+            source["state"] == "Final" and self.provider_area in source["areas"]
+            for source in raw["areaStates"]
+        ):
+            raise PricesUnavailable("published_prices_not_final")
+
+    def _point(self, row):
+        """Translate one bounded published row, preserving its native resolution."""
+        start, end = stamp(row["deliveryStart"]), stamp(row["deliveryEnd"])
+        value = row["entryPerArea"][self.provider_area]
+        if type(value) not in (int, float):
+            raise ValueError("Missing or invalid market price")
+        return PricePoint(
+            start,
+            end,
+            value / self.KWH_PER_MWH,
+            PriceKind.PUBLISHED,
+            int((end - start).total_seconds() / 60),
+        )
