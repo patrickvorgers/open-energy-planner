@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-from dataclasses import replace
 from datetime import timedelta
 from http import HTTPStatus
 from uuid import uuid4
@@ -30,6 +29,7 @@ from .client import (
     ReleaseMismatchError,
     SupersededInstallationExchangeError,
 )
+from .command_projection import command_event, guard_local_commands
 from .const import DOMAIN, RELEASE, projection_id
 from .history import HistoryBridge
 from .market_prices import MarketPriceBridge
@@ -212,65 +212,12 @@ class PlanCoordinator:
         now = now or dt_util.utcnow()
         previous = self.projection
         self.projection = self.schedule.project(now)
-        if self.projection.command and any(
-            target.kind == "thermal" for target in self.projection.command.devices
-        ):
-            from .thermal import command as thermal_command
-
-            targets = tuple(
-                replace(target, power_w=None)
-                if target.kind == "thermal" and thermal_command(self, target.device_id) is None
-                else target
-                for target in self.projection.command.devices
-            )
-            self.projection = replace(
-                self.projection, command=replace(self.projection.command, devices=targets)
-            )
-        if self.projection.command and any(
-            target.kind == "ev" for target in self.projection.command.devices
-        ):
-            from .ev import command as ev_command
-
-            points = {point["id"]: point for point in self.ev.get("points", [])}
-            targets = tuple(
-                replace(target, power_w=None)
-                if target.kind == "ev"
-                and (
-                    target.device_id not in points
-                    or ev_command(self, points[target.device_id]) is None
-                )
-                else target
-                for target in self.projection.command.devices
-            )
-            self.projection = replace(
-                self.projection, command=replace(self.projection.command, devices=targets)
-            )
+        guard_local_commands(self)
         # All entity properties read this one immutable projection before any write.
         for listener in tuple(self.listeners):
             listener()
         if self.projection != previous:
-            command = self.projection.command
-            self.hass.bus.async_fire(
-                f"{DOMAIN}_command",
-                {
-                    "entry_id": self.entry.entry_id,
-                    "available": command is not None,
-                    "status": self.projection.status,
-                    "mode": command.mode if command else None,
-                    "grid_control_mode": command.grid_control_mode if command else None,
-                    "devices": {
-                        device_item.device_id: {
-                            "kind": device_item.kind,
-                            "power_w": device_item.power_w,
-                            "enabled": device_item.enabled,
-                        }
-                        for device_item in command.devices
-                    }
-                    if command
-                    else {},
-                    "plan_id": self.schedule.plan.plan_id if self.schedule.plan else None,
-                },
-            )
+            self.hass.bus.async_fire(f"{DOMAIN}_command", command_event(self))
         if self.boundary_cancel:
             self.boundary_cancel()
             self.boundary_cancel = None
@@ -447,32 +394,7 @@ class PlanCoordinator:
             if self.closed:
                 return False
             try:
-                if self.observation_bridge and not self._capture_required_sources():
-                    self.revoke_observation_authority()
-                generation = (self.schedule.resume_after, self.ev_intent_generation)
-                if self.pending_enabled is not None:
-                    await self.client.enabled(
-                        self.pending_enabled, self.schedule.resume_after.isoformat()
-                    )
-                    if not self._same_intent(generation):
-                        return False
-                    self.pending_enabled = None
-                    return True
-                status = await self.client.plan_status()
-                if not self._same_intent(generation):
-                    return False
-                authorization = await self._apply_plan_status(status)
-                if status.get("command_suspended") is True:
-                    return True
-                try:
-                    return await self._reconcile_authorized_plan(status, authorization, generation)
-                except RevokedPlan:
-                    return False
-                except ClientResponseError as error:
-                    if error.status != HTTPStatus.CONFLICT:
-                        raise
-                    self.schedule.invalidate()
-                    return False
+                return await self._sync_current_plan()
             except SupersededInstallationExchangeError:
                 return False
             except (
@@ -491,6 +413,33 @@ class PlanCoordinator:
                 # A temporary outage is not itself an action-required notification.
             finally:
                 self.refresh()
+            return False
+
+    async def _sync_current_plan(self):
+        """Reconcile one frozen local intent while the caller owns the command lock."""
+        if self.observation_bridge and not self._capture_required_sources():
+            self.revoke_observation_authority()
+        generation = (self.schedule.resume_after, self.ev_intent_generation)
+        if self.pending_enabled is not None:
+            await self.client.enabled(self.pending_enabled, self.schedule.resume_after.isoformat())
+            if not self._same_intent(generation):
+                return False
+            self.pending_enabled = None
+            return True
+        status = await self.client.plan_status()
+        if not self._same_intent(generation):
+            return False
+        authorization = await self._apply_plan_status(status)
+        if status.get("command_suspended") is True:
+            return True
+        try:
+            return await self._reconcile_authorized_plan(status, authorization, generation)
+        except RevokedPlan:
+            return False
+        except ClientResponseError as error:
+            if error.status != HTTPStatus.CONFLICT:
+                raise
+            self.schedule.invalidate()
             return False
 
     async def _sync_plan_measurements(self, revision, measurements_required, generation):
@@ -525,42 +474,37 @@ class PlanCoordinator:
             return False
         observation_generation = self.observation_generation
         if self.schedule.plan and self.schedule.plan.plan_id == plan_id:
-            if status.get("acknowledged_plan") != plan_id:
-                await self.client.acknowledge(plan_id)
-            if (
-                not self._same_intent(generation)
-                or observation_generation != self.observation_generation
-            ):
-                return False
-            if measurements_required and not self._capture_required_sources():
-                self.revoke_observation_authority()
-                return False
-            self.schedule.suspended = False
-            return self.schedule.plan is not None
+            return await self._confirm_existing_plan(
+                status, authorization, generation, observation_generation
+            )
         return await self._install_received_plan(
-            status,
-            revision,
-            measurements_required,
-            plan_id,
-            generation,
-            observation_generation,
+            status, authorization, generation, observation_generation
         )
 
+    async def _confirm_existing_plan(
+        self, status, authorization, generation, observation_generation
+    ):
+        """Keep an installed plan only while its acknowledgement and local evidence are current."""
+        _, _, measurements_required, plan_id = authorization
+        if status.get("acknowledged_plan") != plan_id:
+            await self.client.acknowledge(plan_id)
+        if not self._same_observation_authority(generation, observation_generation):
+            return False
+        if measurements_required and not self._capture_required_sources():
+            self.revoke_observation_authority()
+            return False
+        self.schedule.suspended = False
+        return self.schedule.plan is not None
+
     async def _install_received_plan(
-        self, status, revision, measurements_required, plan_id, generation, observation_generation
+        self, status, authorization, generation, observation_generation
     ):
         """Confirm the candidate and current command authority before replacing the installed plan."""
+        _, revision, measurements_required, plan_id = authorization
         reply = await self.client.plan(plan_id)
-        if (
-            not self._same_intent(generation)
-            or observation_generation != self.observation_generation
-        ):
+        if not self._same_observation_authority(generation, observation_generation):
             return False
-        plan = reply["plan"]
-        if plan.get("plan_id") != plan_id:
-            raise ValueError("Command plan identity mismatch")
-        self._validate_command_plan(plan, reply.get("devices"), reply.get("ev_points", []))
-        candidate = self.schedule.validate_candidate(plan, dt_util.utcnow())
+        candidate, plan = self._validated_plan_candidate(reply, plan_id)
         if self.schedule.resume_after and candidate.generated_at <= self.schedule.resume_after:
             return False
         if status.get("acknowledged_plan") != plan_id:
@@ -568,10 +512,7 @@ class PlanCoordinator:
         if not self._same_intent(generation):
             return False
         latest = await self.client.plan_status()
-        if (
-            not self._same_intent(generation)
-            or observation_generation != self.observation_generation
-        ):
+        if not self._same_observation_authority(generation, observation_generation):
             return False
         authorization = await self._apply_plan_status(latest)
         if (
@@ -585,6 +526,14 @@ class PlanCoordinator:
         self.schedule.install_candidate(candidate, plan, dt_util.utcnow())
         self.schedule.suspended = False
         return True
+
+    def _validated_plan_candidate(self, reply, plan_id):
+        """Validate the requested plan identity, admitted devices and command document."""
+        plan = reply["plan"]
+        if plan.get("plan_id") != plan_id:
+            raise ValueError("Command plan identity mismatch")
+        self._validate_command_plan(plan, reply.get("devices"), reply.get("ev_points", []))
+        return self.schedule.validate_candidate(plan, dt_util.utcnow()), plan
 
     async def _apply_plan_status(self, status):
         """Apply durable enable intent and fail closed independently of publication acceptance."""
@@ -616,6 +565,12 @@ class PlanCoordinator:
         return not self.closed and generation == (
             self.schedule.resume_after,
             self.ev_intent_generation,
+        )
+
+    def _same_observation_authority(self, generation, observation_generation):
+        """An observation change can invalidate commands without changing user intent."""
+        return (
+            self._same_intent(generation) and observation_generation == self.observation_generation
         )
 
     def _connection_failure(self, error):
@@ -742,16 +697,7 @@ class PlanCoordinator:
                 self.revoke_observation_authority()
             try:
                 receipt = await self.client.observations(report)
-                if self.closed or bridge is not self.observation_bridge:
-                    return False
-                if (
-                    receipt.get("accepted") is not True
-                    or receipt.get("config_revision") != bridge.revision
-                ):
-                    self.revoke_observation_authority()
-                    return False
-                self.observations = receipt.get("observations")
-                self._update_snapshot_notification(self.service_diagnostics)
+                return self._accept_observation_receipt(bridge, receipt)
             except SupersededInstallationExchangeError:
                 return False
             except InstallationMismatchError as error:
@@ -768,7 +714,17 @@ class PlanCoordinator:
             except (ClientError, TimeoutError, ValueError, TypeError, KeyError):
                 _LOGGER.debug("Current observations transfer did not complete", exc_info=True)
                 return False
-            return True
+
+    def _accept_observation_receipt(self, bridge, receipt):
+        """Only accept diagnostics belonging to the current local observation bridge."""
+        if self.closed or bridge is not self.observation_bridge:
+            return False
+        if receipt.get("accepted") is not True or receipt.get("config_revision") != bridge.revision:
+            self.revoke_observation_authority()
+            return False
+        self.observations = receipt.get("observations")
+        self._update_snapshot_notification(self.service_diagnostics)
+        return True
 
     def _configure_catalogue_sources(self, entities):
         """Reconfigure source identity evidence and reset backoff after recovery."""
@@ -937,42 +893,40 @@ class PlanCoordinator:
 
     async def _sync_thermal_projection(self, projection, intent_at_request, ev_intent_at_request):
         """Apply optional heating state and reject observation replies after authority changes."""
-        from .thermal import capture as capture_thermal
         from .thermal import receive as receive_thermal
 
         try:
             self.thermal = receive_thermal(projection)
             self.refresh()
             if self.thermal["devices"] or self.thermal.get("climate_bindings"):
-                try:
-                    thermal_reply = await self.client.request(
-                        "POST",
-                        "/v1/thermal/observations",
-                        capture_thermal(self, self.thermal, dt_util.utcnow()),
-                    )
-                except (
-                    AuthenticationError,
-                    InstallationMismatchError,
-                    ReleaseMismatchError,
-                ):
-                    raise
-                except (ClientError, TimeoutError):
-                    # A transport outage retains only locally fresh, guarded permissions.
-                    _LOGGER.debug("Thermal observations transfer failed", exc_info=True)
-                else:
-                    if (
-                        self.closed
-                        or self.schedule.resume_after != intent_at_request
-                        or self.ev_intent_generation != ev_intent_at_request
-                    ):
-                        return False
-                    self.thermal = receive_thermal(thermal_reply)
+                return await self._sync_thermal_observations(
+                    (intent_at_request, ev_intent_at_request)
+                )
         except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
             raise
         except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
             # Preserve registry membership while revoking the execution identity.
             self.thermal = {**self.thermal, "revision": None}
             _LOGGER.warning("Invalid thermal projection. Heating commands withdrawn")
+        return True
+
+    async def _sync_thermal_observations(self, generation):
+        """Update heating evidence only from an observation accepted for the current intent."""
+        from .thermal import capture, receive
+
+        try:
+            reply = await self.client.request(
+                "POST", "/v1/thermal/observations", capture(self, self.thermal, dt_util.utcnow())
+            )
+        except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
+            raise
+        except (ClientError, TimeoutError):
+            # A transport outage retains only locally fresh, guarded permissions.
+            _LOGGER.debug("Thermal observations transfer failed", exc_info=True)
+            return True
+        if not self._same_intent(generation):
+            return False
+        self.thermal = receive(reply)
         return True
 
     async def _sync_service_solar_forecasts(self, now):
