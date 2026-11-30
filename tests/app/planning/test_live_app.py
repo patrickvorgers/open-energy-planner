@@ -566,6 +566,44 @@ def test_live_replan_waits_for_publication_save_before_invalidating(
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("field", ["captured_at", "observed_at", "reported_at"])
+def test_naive_observation_timestamp_is_rejected_before_using_host_timezone(
+    tmp_path, monkeypatch, field
+):
+    """Reject an invalid timestamp without applying the host timezone or replacing live evidence."""
+    from open_energy_planner.home_assistant import observation_wire
+
+    class LocalTimeUnavailable(datetime):
+        """Model the host conversion error when a naive timestamp is outside its local clock range."""
+
+        def astimezone(self, tz=None):
+            """Normalize explicit offsets but reject resolving naive input through the host."""
+            if self.utcoffset() is None:
+                raise OSError(22, "Synthetic local time is out of range")
+            return super().astimezone(tz)
+
+    async def scenario():
+        """Confirm the real HTTP contract retains the acknowledged measurement on rejection."""
+        monkeypatch.setattr(observation_wire, "datetime", LocalTimeUnavailable)
+        async with running_app(tmp_path) as (session, url):
+            configured = (await configure(session, url))["measurement_config"]
+            accepted = await send(session, url, configured)
+            selected = replace(configuration(), revision=configured["revision"])
+            body = report_body(selected, now=datetime.now(UTC))
+            owner = body if field == "captured_at" else body["readings"][0]
+            owner[field] = "1969-12-31T23:00:00"
+            async with session.post(url + "/v1/observations", json=body) as response:
+                assert response.status == 400
+                assert await response.text() == "Invalid observation report"
+            async with session.get(url + "/v1/snapshot") as response:
+                assert response.status == 200
+                current = await response.json()
+            assert current["observations"] == accepted["observations"]
+            assert current["measurement_config"] == configured
+
+    asyncio.run(scenario())
+
+
 def test_real_measurements_reach_solver_preserved_plan_and_known_fault_revokes_it(tmp_path):
     """Forward measured SoC into real optimization. Retain evidence, then revoke commands on a known required-source fault."""
 

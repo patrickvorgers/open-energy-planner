@@ -52,8 +52,11 @@ def number(value, *, minimum=None, maximum=None):
 def stamp(value, now):
     """Parse an aware timestamp as UTC and reject values later than the supplied clock."""
     try:
-        parsed = datetime.fromisoformat(value).astimezone(UTC)
-        if datetime.fromisoformat(value).utcoffset() is None or parsed > now:
+        parsed = datetime.fromisoformat(value)
+        if parsed.utcoffset() is None:
+            raise ValueError
+        parsed = parsed.astimezone(UTC)
+        if parsed > now:
             raise ValueError
         return parsed
     except (ValueError, TypeError, OverflowError):
