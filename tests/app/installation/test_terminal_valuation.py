@@ -376,6 +376,57 @@ def test_continuation_tariffs_split_and_repeat_the_physical_profile():
     assert valuation.rate == pytest.approx(0.4)
 
 
+def test_later_tariffs_use_the_clipped_trailing_profile_at_exact_boundaries():
+    """Each tariff prices only the energy that falls within its part of the last 24 hours."""
+    from open_energy_planner.contracts.model import TariffEvidence
+
+    inputs = problem(prices=(0.1,), loads=(1,), pv=(0,))
+    step = inputs.intervals[0]
+    later_start = step.start + timedelta(hours=25)
+    inputs = replace(
+        inputs,
+        intervals=(
+            replace(step, duration_h=1.25, load_kwh=1.25),
+            replace(step, start=step.start + timedelta(minutes=75), duration_h=0.5, load_kwh=0.5),
+            *(
+                replace(
+                    step,
+                    start=step.start + timedelta(minutes=105 + 15 * index),
+                    duration_h=0.25,
+                    load_kwh=0,
+                )
+                for index in range(93)
+            ),
+        ),
+    )
+    tariffs = tuple(
+        TariffEvidence(
+            later_start + timedelta(minutes=first),
+            later_start + timedelta(minutes=last),
+            rate,
+            rate,
+            0,
+            "forecast",
+            60,
+            "later-price",
+            "source",
+            "contract",
+            0,
+        )
+        for first, last, rate in ((0, 5, 0.2), (5, 30, 0.5), (30, 45, 0.8))
+    )
+
+    (valuation,) = derive(inputs, tariffs)
+
+    assert (valuation.window_start, valuation.window_end) == (
+        later_start,
+        later_start + timedelta(minutes=45),
+    )
+    assert valuation.tariff_evidence == tariffs
+    assert valuation.usable_kwh == pytest.approx(0.75)
+    assert valuation.rate == pytest.approx((0.2 * 5 + 0.5 * 25 + 0.8 * 15) / 45)
+
+
 def test_full_quarter_hour_horizon_uses_only_last_day_for_valuation():
     """Only the second day of quarters contributes to the 0.2 inventory rate."""
     base = problem(prices=(1,), loads=(1,), pv=(0,))

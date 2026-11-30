@@ -16,9 +16,18 @@ from open_energy_planner.optimization.domain import Strategy
 from open_energy_planner.optimization.storage import StrategyStore
 from open_energy_planner.prices.storage.adapters.store import PriceStore
 from open_energy_planner.solar.storage import SolarStore
-from open_energy_planner.storage.adapters.documents import DOCUMENT_NAMESPACES, SqlDocuments
+from open_energy_planner.storage.adapters.documents import (
+    ARCHIVE_BATCH_ROWS,
+    DOCUMENT_NAMESPACES,
+    SqlDocuments,
+)
 from open_energy_planner.storage.adapters.lifecycle import sqlalchemy as archive_adapter
-from open_energy_planner.storage.adapters.lifecycle.schema import DOCUMENTS, SCHEMA
+from open_energy_planner.storage.adapters.lifecycle.schema import (
+    DOCUMENT_LINKS,
+    DOCUMENT_METADATA,
+    DOCUMENTS,
+    SCHEMA,
+)
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
     SqlPlanRepository,
     archive_engine,
@@ -609,6 +618,78 @@ def test_compressed_and_original_documents_share_all_read_paths(archive):
         "compression-new": original,
     }
     assert list(reopened.iter_prefix("compression-")) == [original, original]
+
+
+def test_ensure_unchanged_repairs_only_incomplete_indexed_documents_in_bounded_batches(
+    archive, monkeypatch
+):
+    """Each SQL backend verifies three batches and repairs incomplete rows transactionally."""
+    engine, _root = archive
+    documents = SqlDocuments(engine, "planning")
+    references = {"a" * 64, "b" * 64}
+    value = {"references": sorted(references), "large": "synthetic " * 600}
+    expected = {
+        f"archive-verification-{index}": value for index in range(2 * ARCHIVE_BATCH_ROWS + 3)
+    }
+    names = tuple(expected)
+    missing, bad_payload = names[0], names[ARCHIVE_BATCH_ROWS]
+    missing_metadata, wrong_links = names[-2:]
+    damages = {missing, bad_payload, missing_metadata, wrong_links}
+    metadata_key = (DOCUMENT_METADATA.c.namespace == documents.namespace) & (
+        DOCUMENT_METADATA.c.name == missing_metadata
+    )
+    link_key = (
+        (DOCUMENT_LINKS.c.owner_kind == "document")
+        & (DOCUMENT_LINKS.c.owner_namespace == documents.namespace)
+        & (DOCUMENT_LINKS.c.owner_name == wrong_links)
+    )
+    with documents.transaction():
+        for name in expected:
+            if name != missing:
+                documents.write(name, {} if name == bad_payload else value)
+        connection = documents.pending.connection
+        connection.execute(DOCUMENT_METADATA.delete().where(metadata_key))
+        connection.execute(
+            DOCUMENT_LINKS.update()
+            .where(link_key, DOCUMENT_LINKS.c.target_hash == "a" * 64)
+            .values(target_hash="c" * 64)
+        )
+
+    def index_state():
+        with engine.connect() as connection:
+            return (
+                connection.scalar(select(DOCUMENT_METADATA.c.name).where(metadata_key)),
+                set(connection.scalars(select(DOCUMENT_LINKS.c.target_hash).where(link_key))),
+            )
+
+    writes, batch_sizes = [], []
+    write, indexed_payloads = documents.write, documents._indexed_payloads
+
+    def track_writes(name, content):
+        writes.append(name)
+        return write(name, content)
+
+    def track_batches(names):
+        batch_sizes.append(len(names))
+        return indexed_payloads(names)
+
+    monkeypatch.setattr(documents, "write", track_writes)
+    monkeypatch.setattr(documents, "_indexed_payloads", track_batches)
+    with pytest.raises(OSError, match="synthetic pointer failure"), documents.transaction():
+        documents.ensure_unchanged(expected)
+        raise OSError("synthetic pointer failure")
+
+    assert index_state() == (None, {"b" * 64, "c" * 64})
+    assert documents.read_many([missing, bad_payload]) == {bad_payload: {}}
+    assert set(writes) == damages
+    assert batch_sizes == [ARCHIVE_BATCH_ROWS, ARCHIVE_BATCH_ROWS, 3]
+    writes.clear()
+    batch_sizes.clear()
+    documents.ensure_unchanged(expected)
+    assert index_state() == (missing_metadata, references)
+    assert documents.read_many([missing, bad_payload]) == {missing: value, bad_payload: value}
+    assert set(writes) == damages
+    assert batch_sizes == [ARCHIVE_BATCH_ROWS, ARCHIVE_BATCH_ROWS, 3]
 
 
 @pytest.fixture(params=BACKENDS, ids=[name for name, _ in BACKENDS])

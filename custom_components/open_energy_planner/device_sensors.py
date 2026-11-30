@@ -77,13 +77,20 @@ class DeviceTarget(PlannerEntity, SensorEntity):
     def extra_state_attributes(self):
         """Publish command interpretation without retriggering unchanged targets for a new plan ID."""
         command = self.command()
-        is_battery = self.kind == "battery"
-        command_mode = command.mode if command else None
+        if self.kind == "solar":
+            return {
+                "mode": "on_off",
+                "applicable": command is not None,
+                "grid_device": None,
+                "measurement_side": "solar_production",
+            }
+
+        mode = command.mode if command else None
         return {
-            "mode": command_mode if is_battery else "on_off" if self.kind == "solar" else None,
-            "applicable": bool(command and (self.key != "power" or command_mode == "fixed_power")),
-            "grid_device": "grid" if is_battery and command_mode == "follow_grid_target" else None,
-            "measurement_side": "battery_terminal_dc" if is_battery else "solar_production",
+            "mode": mode,
+            "applicable": command is not None and (self.key != "power" or mode == "fixed_power"),
+            "grid_device": "grid" if mode == "follow_grid_target" else None,
+            "measurement_side": "battery_terminal_dc",
         }
 
 

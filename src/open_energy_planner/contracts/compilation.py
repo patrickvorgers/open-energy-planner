@@ -5,7 +5,7 @@ from datetime import datetime
 from itertools import pairwise
 
 from ..optimization.export_bonus import ExportBonus
-from .export_meter import export_identity, export_sources
+from .export_meter import export_identity, required_export_sources
 from .model import TariffEvidence
 
 
@@ -117,8 +117,8 @@ class BonusCompiler:
             return ()
         if book is None or book.recorded_at > now:
             raise ValueError("bonus_counter_baseline_required")
-        specs = export_sources(configuration)
-        if not specs or any(not spec.required or spec.quantity != "energy" for spec in specs):
+        specs = required_export_sources(configuration)
+        if not specs:
             raise ValueError("bonus_export_measurement_required")
         source_identity = export_identity(spec.entity_id for spec in specs)
         seeds = {(seed.rule_id, seed.period_start): seed for seed in book.seeds}

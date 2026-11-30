@@ -24,23 +24,28 @@ def source_device_name(hass, device, energy_sources=()):
         ),
         None,
     )
-    state = hass.states.get(source) if isinstance(source, str) else None
-    entry = er.async_get(hass).async_get(source) if isinstance(source, str) else None
-    physical = dr.async_get(hass).async_get(entry.device_id) if entry and entry.device_id else None
-    for name in (
-        energy_name,
-        physical.name_by_user if physical else None,
-        physical.name if physical else None,
-        state.name if state else None,
-        entry.name if entry else None,
-        entry.original_name if entry else None,
-        device.get("name"),
-    ):
+    for name in (energy_name, *_registered_source_names(hass, source), device.get("name")):
         if isinstance(name, str):
             name = name.strip()
             if name and name not in (source, device["id"]):
                 return name
     return {"battery": "Battery", "solar": "Solar", "grid": "Grid"}[device["kind"]]
+
+
+def _registered_source_names(hass, source):
+    """Read linked device and entity names even if a source has no current state."""
+    if not isinstance(source, str):
+        return ()
+    state = hass.states.get(source)
+    entry = er.async_get(hass).async_get(source)
+    physical = dr.async_get(hass).async_get(entry.device_id) if entry and entry.device_id else None
+    return (
+        physical.name_by_user if physical else None,
+        physical.name if physical else None,
+        state.name if state else None,
+        entry.name if entry else None,
+        entry.original_name if entry else None,
+    )
 
 
 class PlannerEntity(Entity):

@@ -1938,3 +1938,33 @@ def test_background_connection_fault_is_consumed_once_without_poisoning_recovery
             await coordinator.appliance_history_task
 
     asyncio.run(scenario())
+
+
+def test_malformed_appliance_history_response_does_not_block_integration_unload(monkeypatch):
+    """Unload a real config entry after the optional history task receives an invalid reply."""
+    from homeassistant.config_entries import ConfigEntryState
+
+    from custom_components.open_energy_planner import appliance_history, client
+
+    async def scenario():
+        """Limit the response fault to the appliance history task."""
+        async with running_chain(fixture_devices=False) as (hass, entry, _, _):
+            coordinator = entry.runtime_data
+            if coordinator.appliance_history_task:
+                await coordinator.appliance_history_task
+            read_response = client._read_response_object
+
+            async def invalid_history_response(response, path):
+                """Reject only the same response type the normal client decoder validates."""
+                if path == "/v1/appliances":
+                    raise ValueError("Invalid app response")
+                return await read_response(response, path)
+
+            monkeypatch.setattr(client, "_read_response_object", invalid_history_response)
+            await appliance_history.synchronize(coordinator)
+            await asyncio.wait([coordinator.appliance_history_task])
+
+            assert await hass.config_entries.async_unload(entry.entry_id)
+            assert entry.state is ConfigEntryState.NOT_LOADED
+
+    asyncio.run(scenario())

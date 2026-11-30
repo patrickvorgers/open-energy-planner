@@ -90,32 +90,42 @@ def validate_configuration_suggestions(body, meters):
         if not isinstance(entity, str) or entity not in meters or entity in seen:
             raise ValueError("Solar configuration suggestion does not match Energy")
         seen.add(entity)
-        providers = group["providers"]
-        if not isinstance(providers, list):
-            raise TypeError("Invalid solar configuration providers")
-        issue = group["issue"]
-        if issue not in (
-            None,
-            "solar_configuration_not_available",
-            "solar_configuration_incomplete",
-            "solar_configuration_unsupported",
-            "solar_configuration_ambiguous",
-        ) or (issue is not None and providers):
-            raise ValueError("Invalid solar configuration availability")
-        imports = tuple(parse_import(provider) for provider in providers)
+        imports = _suggestion_imports(group)
         identities = {(provider.adapter, provider.entry_id) for provider in imports}
         if identities & assigned:
             raise ValueError("Solar provider assigned to multiple meters")
-        assigned.update(identities)
-        if not imports and issue is None:
-            raise ValueError("Solar configuration is not confirmed available")
-        if len({(provider.adapter, provider.entry_id) for provider in imports}) != len(imports):
+        if len(identities) != len(imports):
             raise ValueError("Invalid solar configuration group")
-        panels = tuple(panel for provider in imports for panel in provider.panels)
-        if sum(panel.capacity_w for panel in panels) > MAX_SOLAR_POWER_W:
-            raise ValueError("Imported solar capacity exceeds installation bounds")
-        if len({panel.panel_id for panel in panels}) != len(panels):
-            raise ValueError("Duplicated imported solar plane")
+        _validate_suggestion_planes(imports)
+        assigned.update(identities)
+
+
+def _suggestion_imports(group):
+    """Read imports only when the meter confirms that provider configuration is available."""
+    providers = group["providers"]
+    if not isinstance(providers, list):
+        raise TypeError("Invalid solar configuration providers")
+    issue = group["issue"]
+    if issue not in (
+        None,
+        "solar_configuration_not_available",
+        "solar_configuration_incomplete",
+        "solar_configuration_unsupported",
+        "solar_configuration_ambiguous",
+    ) or (issue is not None and providers):
+        raise ValueError("Invalid solar configuration availability")
+    if not providers and issue is None:
+        raise ValueError("Solar configuration is not confirmed available")
+    return tuple(parse_import(provider) for provider in providers)
+
+
+def _validate_suggestion_planes(imports):
+    """Check combined provider geometry against the limits of a single Energy meter group."""
+    panels = tuple(panel for provider in imports for panel in provider.panels)
+    if sum(panel.capacity_w for panel in panels) > MAX_SOLAR_POWER_W:
+        raise ValueError("Imported solar capacity exceeds installation bounds")
+    if len({panel.panel_id for panel in panels}) != len(panels):
+        raise ValueError("Duplicated imported solar plane")
 
 
 def document(value):
