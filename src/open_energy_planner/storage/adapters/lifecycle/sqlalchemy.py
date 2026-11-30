@@ -359,11 +359,16 @@ class SqlPlanRepository:
             select(PLAN_CONTEXTS.c.plan_id).where(PLAN_CONTEXTS.c.plan_id == identity)
         ):
             return
+        self._insert_context(connection, plan)
+
+    @staticmethod
+    def _insert_context(connection, plan):
+        """Store a known-missing context inside the caller's archive transaction."""
         controls = plan.get("forecast_quality_controlled", [])
         context = historical_context(plan)
         connection.execute(
             PLAN_CONTEXTS.insert().values(
-                plan_id=identity,
+                plan_id=plan["plan_id"],
                 generated_at=datetime.fromisoformat(plan["generated_at"])
                 .astimezone(UTC)
                 .isoformat(timespec="microseconds"),
@@ -382,8 +387,8 @@ class SqlPlanRepository:
         durably preserved. Repeated calls safely resume an interrupted upgrade.
         """
         with lifecycle_transaction(self.engine) as connection:
-            missing = connection.scalars(
-                select(PLANS.c.plan_id)
+            missing = connection.execute(
+                select(PLANS.c.plan_id, PLANS.c.record_ref)
                 .select_from(
                     PLANS.outerjoin(PLAN_CONTEXTS, PLANS.c.plan_id == PLAN_CONTEXTS.c.plan_id)
                 )
@@ -391,8 +396,11 @@ class SqlPlanRepository:
                 .order_by(PLANS.c.generated_at, PLANS.c.plan_id)
                 .limit(limit)
             ).all()
-            for identity in missing:
-                self._write_context(connection, self._read_plan(connection, identity))
+            for identity, reference in missing:
+                plan = self._read_record(connection, reference, {})
+                if plan.get("plan_id") != identity:
+                    raise ValueError("Archived plan identity mismatch")
+                self._insert_context(connection, plan)
             activations = (
                 connection.execute(
                     select(ACTIVATIONS.c.activated_at, ACTIVATIONS.c.plan_id)
