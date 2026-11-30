@@ -105,10 +105,22 @@ def _prioritize_service(model, problem, deadline, options):
     return None
 
 
-def _financial_result(
-    model, native, build_seconds, solve_seconds, consumption_optimum, progress, financial_started
-):
-    """Extract a proven or feasible candidate and the native bound without assuming optimality."""
+def _prepare_financial_search(native, started, deadline):
+    """Switch to financial precision and telemetry only within the remaining whole-round budget."""
+    remaining = deadline - perf_counter()
+    if remaining <= 0:
+        return None
+    if native.setOptionValue("mip_rel_gap", FINANCIAL_MIP_RELATIVE_GAP) != highspy.HighsStatus.kOk:
+        raise ValueError("Rejected financial optimality tolerance")
+    set_time_budget(native, remaining)
+    financial_started = perf_counter() - started
+    progress = FinancialProgress(started)
+    progress.subscribe(native)
+    return progress, financial_started
+
+
+def _financial_evidence(native):
+    """Interpret native candidate status and bound before extracting any model output."""
     info, solution = native.getInfo(), native.getSolution()
     candidate = bool(
         solution.value_valid
@@ -117,6 +129,14 @@ def _financial_result(
     disposition = SolveDisposition.from_native(native.getModelStatus(), candidate)
     bound = info.mip_dual_bound if info.mip_node_count >= 0 else None
     bound = float(bound) if bound is not None and isfinite(bound) else None
+    return disposition, candidate, bound
+
+
+def _financial_result(
+    model, native, build_seconds, solve_seconds, consumption_optimum, progress, financial_started
+):
+    """Extract a proven or feasible candidate and the native bound without assuming optimality."""
+    disposition, candidate, bound = _financial_evidence(native)
     plan = model.extract() if disposition.use_candidate else None
     if disposition.status == Status.OPTIMAL and bound is None:
         bound = float(native.getObjectiveValue())
@@ -222,8 +242,8 @@ class HighsSolver:
                         perf_counter() - solving,
                         None,
                     )
-            remaining = deadline - perf_counter()
-            if remaining <= 0:
+            financial = _prepare_financial_search(native, started, deadline)
+            if financial is None:
                 return SolveResult(
                     Status.NO_CANDIDATE,
                     None,
@@ -232,15 +252,7 @@ class HighsSolver:
                     perf_counter() - solving,
                     None,
                 )
-            if (
-                native.setOptionValue("mip_rel_gap", FINANCIAL_MIP_RELATIVE_GAP)
-                != highspy.HighsStatus.kOk
-            ):
-                raise ValueError("Rejected financial optimality tolerance")
-            set_time_budget(native, remaining)
-            financial_started = perf_counter() - started
-            progress = FinancialProgress(started)
-            progress.subscribe(native)
+            progress, financial_started = financial
             run_status = native.run()
             solve_seconds = perf_counter() - solving
             if run_status == highspy.HighsStatus.kError:
