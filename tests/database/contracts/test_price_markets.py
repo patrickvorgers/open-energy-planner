@@ -121,21 +121,28 @@ def test_comparison_restoration_failure_cannot_be_cleared_by_assessment(
 
 
 @pytest.mark.parametrize(
-    "source_ids,winner", [(("first",), "first"), (("first", "second"), "second")]
+    "source_ids,winner,challenger,recorded_pair",
+    [
+        (("first",), "first", "third", ("first", "third")),
+        (("first", "second"), "second", "third", ("second", "third")),
+        (("first", "second", "third"), "third", None, ("first", "second")),
+        (("first", "second", "third"), "first", "third", ("first", "second")),
+        (("first", "second", "third"), "first", "first", ("first", "second")),
+    ],
 )
-def test_eligible_recommendation_survives_removed_comparison_without_stale_scores(
-    selection_store, source_ids, winner
+def test_eligible_recommendation_survives_unsupported_comparison_evidence(
+    selection_store, source_ids, winner, challenger, recorded_pair
 ):
-    """Keep the eligible winner while hiding obsolete pair identities, error scores and streaks."""
+    """Keep an eligible winner while withdrawing unsupported pair scores and streaks."""
     store, area = selection_store
     original = make_selection(store.engine, area)
     saved = {
         "0": {
             "preferred_source": winner,
-            "challenger": "third",
-            "streak": 2,
-            "primary_source": winner,
-            "alternative_source": "third",
+            "challenger": challenger,
+            "streak": 2 if challenger else 0,
+            "primary_source": recorded_pair[0],
+            "alternative_source": recorded_pair[1],
             "primary_mae": 0.02,
             "alternative_mae": 0.01,
             "matched_hours": 168,
@@ -144,20 +151,24 @@ def test_eligible_recommendation_survives_removed_comparison_without_stale_score
         }
     }
     original.documents.write(original.state_name, saved)
-    restricted = SourceSelection(
-        original.comparisons[:1] if len(source_ids) > 1 else (),
+    supported = SourceSelection(
+        tuple(
+            pair
+            for pair in original.comparisons
+            if pair.primary in source_ids and pair.alternative in source_ids
+        ),
         original.documents,
         market_area=area,
         sources=source_ids,
         known_sources=("first", "second", "third"),
     )
-    assert restricted.issue is None
-    assert restricted.preferred[0] == winner
-    state = restricted.state(0)
+    assert supported.issue is None
+    assert supported.preferred[0] == winner
+    state = supported.state(0)
     assert state["recommended_source"] == winner
     assert state["selection_mode"] == "automatic"
     assert set(state) == {"preferred_source", "recommended_source", "selection_mode", "comparisons"}
-    assert len(state["comparisons"]) == len(source_ids) - 1
+    assert len(state["comparisons"]) == len(supported.comparisons)
     assert original.documents.read(original.state_name) == saved
 
 

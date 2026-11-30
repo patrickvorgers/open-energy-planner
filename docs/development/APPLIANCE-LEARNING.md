@@ -43,6 +43,9 @@ finds boundaries. Cumulative energy supplies the total kWh. Five-minute mean
 power supplies the provisional shape, normalized to that counter total. A coarse
 counter step therefore cannot create a fictitious five-minute heater peak.
 This normalized statistical estimate is distinct from original measured power.
+A recording's first complete quiet interval can count toward the leading quiet
+period when both measurements are known. The cumulative end reading supplies the
+counter baseline. Coverage still excludes its unknown energy delta.
 The trailing quiet confirmation is not part of the profile.
 
 The first complete cycle admits a usable provisional profile. Additional cycles

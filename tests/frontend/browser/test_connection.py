@@ -98,7 +98,10 @@ def test_savings_overview_uses_ingress_without_asking_for_token(app_page):
 
 
 @pytest.mark.parametrize("app_site", ["pairing"], indirect=True)
-def test_app_confirms_discovered_home_assistant_once_without_copying_credentials(app_page):
+@pytest.mark.parametrize("failed_action", [None, "approve", "reset"])
+def test_app_confirms_discovered_home_assistant_once_without_copying_credentials(
+    app_page, failed_action
+):
     """Desktop/mobile users approve a code-matched candidate in the authenticated app. A paired peer then appears without entering a HA token."""
     page, url = app_page
     discover(page, url)
@@ -107,14 +110,29 @@ def test_app_confirms_discovered_home_assistant_once_without_copying_credentials
     expect(
         page.get_by_text("Browser test Home Assistant. Verification code:", exact=False)
     ).to_be_visible()
-    page.get_by_role("button", name="Pair this Home Assistant", exact=True).click()
+
+    def change_pairing(action, label):
+        button = page.get_by_role("button", name=label, exact=True)
+        if action == failed_action:
+            path = f"**/v1/pairing/{action}"
+            page.route(
+                path,
+                lambda route: route.fulfill(status=503, body="Pairing temporarily unavailable."),
+            )
+            button.click()
+            expect(page.locator("#status")).to_contain_text("Pairing temporarily unavailable.")
+            expect(button).to_be_enabled()
+            page.unroute(path)
+        button.click()
+
+    change_pairing("approve", "Pair this Home Assistant")
     expect(page.get_by_text("Connected to Browser test Home Assistant.", exact=True)).to_be_visible(
         timeout=10000
     )
     response = page.request.get(url + "/v1/pairing", headers={"Authorization": "Bearer " + TOKEN})
     assert response.json()["paired"] is True
     assert "token" not in response.json()
-    page.get_by_role("button", name="Forget Home Assistant connection", exact=True).click()
+    change_pairing("reset", "Forget Home Assistant connection")
     expect(page.get_by_role("button", name="Forget Home Assistant connection")).to_be_hidden(
         timeout=10000
     )
@@ -124,6 +142,52 @@ def test_app_confirms_discovered_home_assistant_once_without_copying_credentials
         ]
         is False
     )
+
+
+@pytest.mark.parametrize("outage", ["delayed", "unavailable", "timeout"])
+def test_standalone_setup_remains_ready_during_pairing_read_failure(app_page, outage):
+    """Keep valid installation settings visible while optional pairing status retries."""
+    page, url = app_page
+    discover(page, url)
+    page.clock.install()
+    pending = []
+    reads = []
+
+    def pairing(route):
+        reads.append(route.request.method)
+        if len(reads) == 1:
+            if outage in ("delayed", "timeout"):
+                pending.append(route)
+            else:
+                route.fulfill(status=503)
+            return
+        route.fulfill(
+            json={
+                "supervisor_managed": False,
+                "paired": True,
+                "peer_name": "Browser pairing fixture",
+                "pending": [],
+            }
+        )
+
+    page.route("**/v1/pairing", pairing)
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    with page.expect_request("**/v1/pairing"):
+        page.get_by_role("button", name="Connect", exact=True).click()
+    expect(page.locator("#wizard")).to_be_visible()
+    expect(page.locator("#connect")).to_be_hidden()
+    expect(page.locator("#status")).to_contain_text("Home Assistant Energy configuration is ready")
+    if outage == "delayed":
+        pending[0].fulfill(status=503)
+    pairing_status = page.locator("#pairing-read-status")
+    expect(pairing_status).to_have_text(
+        "Home Assistant pairing status unavailable. Retrying automatically.", timeout=6500
+    )
+    expect(page.locator("#status")).to_contain_text("Home Assistant Energy configuration is ready")
+    page.clock.fast_forward(4000)
+    expect(page.get_by_text("Connected to Browser pairing fixture.", exact=True)).to_be_visible()
+    expect(pairing_status).to_be_hidden()
+    assert len(reads) >= 2 and set(reads) == {"GET"}
 
 
 def test_app_wizard_recovers_authentication_and_retries_configuration(app_page):

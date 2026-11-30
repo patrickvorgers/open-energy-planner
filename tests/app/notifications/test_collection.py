@@ -219,3 +219,36 @@ def test_notification_boundary_rejects_unsafe_actions_and_naive_time():
         )
     with pytest.raises(ValueError):
         NoticeText("Problem", "Explanation", level="unexpected")
+
+
+@pytest.mark.parametrize(
+    ("label", "destination", "problem"),
+    [
+        ("Open", None, "both label and destination"),
+        (None, "/setup", "both label and destination"),
+        (" ", "/setup", "current installation"),
+        ("Open", 42, "current installation"),
+        ("Open", "//example.invalid", "current installation"),
+        ("Open", r"/\example.invalid", "current installation"),
+    ],
+)
+def test_notice_text_requires_a_paired_local_recovery_action(label, destination, problem):
+    """Only a complete pair may become a recovery link."""
+    with pytest.raises(ValueError, match=problem):
+        NoticeText("Problem", "Details", label, destination)
+
+
+@pytest.mark.parametrize(
+    ("fields", "error", "problem"),
+    [
+        ({"blocks": ["planning"]}, ValueError, "explicit identifiers"),
+        ({"blocks": (" ",)}, ValueError, "explicit identifiers"),
+        ({"since": "2026-10-31"}, ValueError, "timezone"),
+        ({"since": 42, "detail": 42}, ValueError, "timezone"),
+        ({"detail": 42, "auto_clear_minutes": True}, TypeError, "must be text"),
+    ],
+)
+def test_notice_metadata_rejects_invalid_evidence_in_order(fields, error, problem):
+    """Report the first malformed field without admitting untrusted metadata."""
+    with pytest.raises(error, match=problem):
+        Notification("example", "cause", NoticeText("Problem", "Details"), **fields)

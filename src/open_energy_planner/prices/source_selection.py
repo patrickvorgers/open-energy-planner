@@ -129,36 +129,48 @@ class SourceSelection:
         self.manual, self.configuration_version = preferences, saved["version"]
 
     def _restore_recommendations(self, documents):
-        """Validate persisted scores before replacing legacy defaults with eligible recommendations."""
-        if documents.exists(self.state_name):
-            loaded = documents.read(self.state_name)
-            buckets = {str(index) for index in range(LEAD_BUCKET_COUNT)}
-            if not isinstance(loaded, dict) or any(
-                str(bucket) not in buckets
-                or not isinstance(state, dict)
-                or state.get("preferred_source") not in self.known_sources
-                or state.get("challenger") not in (None, *self.known_sources)
-                or type(state.get("streak")) is not int
-                or state["streak"] < 0
-                for bucket, state in loaded.items()
-            ):
-                raise ValueError("Invalid saved forecast recommendation")
-            for state in loaded.values():
-                date.fromisoformat(state["assessed_on"])
-            self.states = {}
-            current_pairs = {(pair.primary, pair.alternative) for pair in self.comparisons}
-            for bucket, state in loaded.items():
-                if state["preferred_source"] not in self.sources:
-                    continue
-                identity = (state.get("primary_source"), state.get("alternative_source"))
-                if (
-                    not self.comparisons
-                    or state.get("challenger") not in (None, *self.sources)
-                    or identity != (None, None)
-                    and identity not in current_pairs
-                ):
-                    state = {"preferred_source": state["preferred_source"]}
-                self.states[int(bucket)] = state
+        """Install current recommendations only after checking the complete saved document."""
+        if not documents.exists(self.state_name):
+            return
+        loaded = documents.read(self.state_name)
+        self._validate_saved_recommendations(loaded)
+        current_pairs = {(pair.primary, pair.alternative) for pair in self.comparisons}
+        self.states = {
+            int(bucket): self._recommendation_for_current_pairs(state, current_pairs)
+            for bucket, state in loaded.items()
+            if state["preferred_source"] in self.sources
+        }
+
+    def _validate_saved_recommendations(self, loaded):
+        """Reject an invalid bucket, source, streak or date before applying any recommendation."""
+        buckets = {str(index) for index in range(LEAD_BUCKET_COUNT)}
+        if not isinstance(loaded, dict) or any(
+            str(bucket) not in buckets
+            or not isinstance(state, dict)
+            or state.get("preferred_source") not in self.known_sources
+            or state.get("challenger") not in (None, *self.known_sources)
+            or type(state.get("streak")) is not int
+            or state["streak"] < 0
+            for bucket, state in loaded.items()
+        ):
+            raise ValueError("Invalid saved forecast recommendation")
+        for state in loaded.values():
+            date.fromisoformat(state["assessed_on"])
+
+    def _recommendation_for_current_pairs(self, state, current_pairs):
+        """Keep the preferred source when its saved comparison cannot support the evidence."""
+        preferred = state["preferred_source"]
+        challenger = state.get("challenger")
+        if not current_pairs or challenger not in (None, *self.sources):
+            return {"preferred_source": preferred}
+        identity = state.get("primary_source"), state.get("alternative_source")
+        if identity == (None, None) or (
+            identity in current_pairs
+            and preferred in identity
+            and (challenger is None or challenger in identity and challenger != preferred)
+        ):
+            return state
+        return {"preferred_source": preferred}
 
     def validate(
         self, preferences, *, enforce_horizons=True, restoring=False, retain_inactive=False

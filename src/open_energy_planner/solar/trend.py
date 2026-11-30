@@ -116,6 +116,27 @@ def estimate_trend(rows, predictions):
     """
     if (rows[-1][0] - rows[0][0]).total_seconds() / SECONDS_PER_DAY < MIN_TREND_TRAINING_DAYS:
         return None
+    ratios = _monthly_yield_ratios(rows, predictions)
+    matched = []
+    for samples in ratios.values():
+        if len(samples) >= 2:
+            matched.append(
+                median(
+                    (later[1] - earlier[1]) / (later[0] - earlier[0])
+                    for index, earlier in enumerate(samples)
+                    for later in samples[index + 1 :]
+                )
+            )
+    if len(matched) < MIN_MATCHED_MONTHS:
+        return None
+    rate = median(matched)
+    if not log(1 - MAX_ANNUAL_TREND_FRACTION) <= rate <= log(1 + MAX_ANNUAL_TREND_FRACTION):
+        raise TrendRateOutOfRange("Measured solar yield trend exceeds the safety range")
+    return YieldTrend(rate, rows[-1][0])
+
+
+def _monthly_yield_ratios(rows, predictions):
+    """Average origins per measured hour before admitting comparable monthly yields."""
     months = defaultdict(list)
     hourly = defaultdict(list)
     for row, predicted in zip(rows, predictions, strict=True):
@@ -139,22 +160,7 @@ def estimate_trend(rows, predictions):
             and predicted > 0
         ):
             ratios[month].append((year, log(actual / predicted)))
-    matched = []
-    for samples in ratios.values():
-        if len(samples) >= 2:
-            matched.append(
-                median(
-                    (later[1] - earlier[1]) / (later[0] - earlier[0])
-                    for index, earlier in enumerate(samples)
-                    for later in samples[index + 1 :]
-                )
-            )
-    if len(matched) < MIN_MATCHED_MONTHS:
-        return None
-    rate = median(matched)
-    if not log(1 - MAX_ANNUAL_TREND_FRACTION) <= rate <= log(1 + MAX_ANNUAL_TREND_FRACTION):
-        raise TrendRateOutOfRange("Measured solar yield trend exceeds the safety range")
-    return YieldTrend(rate, rows[-1][0])
+    return ratios
 
 
 def quarterly_windows(rows):
@@ -200,19 +206,7 @@ def assess_trend(trend, folds):
         )
     for year_index in range(TREND_VALIDATION_YEARS):
         year = folds[year_index * QUARTERS_PER_YEAR : (year_index + 1) * QUARTERS_PER_YEAR]
-        hours = sum(fold.hours for fold in year)
-        baseline = sum(fold.baseline_mae_kwh * fold.hours for fold in year) / hours
-        candidate = sum(fold.trend_mae_kwh * fold.hours for fold in year) / hours
-        if (
-            baseline - candidate
-            < max(MIN_YEAR_ABSOLUTE_GAIN_KWH, baseline * MIN_YEAR_RELATIVE_GAIN)
-            or sum(fold.trend_mae_kwh < fold.baseline_mae_kwh for fold in year)
-            < MIN_QUARTER_WINS_PER_YEAR
-            or any(
-                fold.trend_mae_kwh - fold.baseline_mae_kwh > MAX_QUARTER_REGRESSION_KWH
-                for fold in year
-            )
-        ):
+        if _insufficient_yearly_improvement(year):
             return TrendAssessment(
                 TrendStatus.NOT_IMPROVED,
                 **report,
@@ -223,4 +217,20 @@ def assess_trend(trend, folds):
         annual_change=trend.annual_change,
         **report,
         reason="The measured yield trend improved both later validation years across seasons. It is applied automatically.",
+    )
+
+
+def _insufficient_yearly_improvement(folds):
+    """Check hour-weighted yearly gains, quarterly wins and the worst quarterly loss."""
+    hours = sum(fold.hours for fold in folds)
+    baseline = sum(fold.baseline_mae_kwh * fold.hours for fold in folds) / hours
+    candidate = sum(fold.trend_mae_kwh * fold.hours for fold in folds) / hours
+    return (
+        baseline - candidate < max(MIN_YEAR_ABSOLUTE_GAIN_KWH, baseline * MIN_YEAR_RELATIVE_GAIN)
+        or sum(fold.trend_mae_kwh < fold.baseline_mae_kwh for fold in folds)
+        < MIN_QUARTER_WINS_PER_YEAR
+        or any(
+            fold.trend_mae_kwh - fold.baseline_mae_kwh > MAX_QUARTER_REGRESSION_KWH
+            for fold in folds
+        )
     )

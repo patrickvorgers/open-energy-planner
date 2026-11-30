@@ -21,6 +21,7 @@ from .model import (
     PriceCoverage,
     PriceForecastSource,
     PriceKind,
+    PricePoint,
     PriceSeries,
     PricesUnavailable,
     combine,
@@ -147,6 +148,7 @@ class PriceService:
         self.alternative, self.selection = alternative, selection
         self.extra_forecasts = tuple(extra_forecasts)
         self.selection_input_version = None
+        self._version_cache = None
         self.issues = {}
         self.refresh_logs = {}
         try:
@@ -282,7 +284,22 @@ class PriceService:
 
     @property
     def version(self):
-        """Hash price values, coverage, kind and original resolution without receipt churn."""
+        """Reuse the semantic digest of an unchanged immutable cache and effective preferences."""
+        series, selection = self.series, self.selection
+        preferences = (selection.preferred,) if selection is not None else ()
+        stable_preferences = all(
+            type(choice) is tuple
+            and all(source is None or type(source) is str for source in choice)
+            for choice in preferences
+        )
+        cached = self._version_cache
+        if (
+            cached is not None
+            and series is cached[0]
+            and stable_preferences
+            and preferences == cached[1]
+        ):
+            return cached[2]
         evidence = sorted(
             {
                 (
@@ -295,13 +312,22 @@ class PriceService:
                     point.kind.value,
                     point.native_resolution_minutes,
                 )
-                for series_item in self.series
+                for series_item in series
                 for point in series_item.points
             }
         )
-        if self.selection is not None:
-            evidence.append(self.selection.preferred)
-        return hashlib.sha256(json.dumps(evidence).encode()).hexdigest()
+        evidence.extend(preferences)
+        digest = hashlib.sha256(json.dumps(evidence).encode()).hexdigest()
+        # Keep only one reusable snapshot. Mutable injected inputs still get a fresh digest.
+        stable_series = type(series) is tuple and all(
+            type(source) is PriceSeries
+            and all(type(point) is PricePoint for point in source.points)
+            for source in series
+        )
+        self._version_cache = (
+            (series, preferences, digest) if stable_series and stable_preferences else None
+        )
+        return digest
 
     def complete(self, day):
         """Check final published coverage of the complete delivery day, not a fixed slot count."""

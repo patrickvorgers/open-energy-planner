@@ -367,7 +367,7 @@ def catalogue_entity(hass, state, energy_names):
     entry = er.async_get(hass).async_get(state.entity_id)
     if entry and entry.platform == "open_energy_planner":
         return None
-    physical, integration, area_id = _source_registry_details(hass, entry)
+    device_name, registration = _source_registry_projection(hass, entry, state.name)
     return {
         "entity_id": state.entity_id,
         "name": str(state.name)[:MAX_CATALOGUE_TEXT_LENGTH],
@@ -376,10 +376,19 @@ def catalogue_entity(hass, state, energy_names):
             if energy_names.get(state.entity_id)
             else {}
         ),
-        "device_name": str(
-            (physical.name_by_user or physical.name or state.name) if physical else state.name
-        )[:MAX_CATALOGUE_TEXT_LENGTH],
+        "device_name": device_name,
         **_source_measurement_metadata(hass, state),
+        **registration,
+    }
+
+
+def _source_registry_projection(hass, entry, fallback_name):
+    """Describe the linked registry device, area and integration without changing them."""
+    physical, integration, area_id = _source_registry_details(hass, entry)
+    device_name = (
+        (physical.name_by_user or physical.name or fallback_name) if physical else fallback_name
+    )
+    return str(device_name)[:MAX_CATALOGUE_TEXT_LENGTH], {
         "device_id": entry.device_id if entry and entry.device_id else "",
         **({"area_id": area_id} if area_id else {}),
         **(
@@ -480,6 +489,17 @@ async def setup_catalogue(hass, selected=None, *, include_history=True):
     return body
 
 
+def _chooser_sensor_matches(state, scope):
+    """Admit the power, state-of-charge or temperature descriptors for this chooser."""
+    kind = state.attributes.get("device_class")
+    unit = state.attributes.get("unit_of_measurement")
+    if kind == "power" and unit in ("W", "kW"):
+        return True
+    if scope == "ev":
+        return unit == "%" and kind in (None, "", "battery")
+    return kind == "temperature" and unit in ("°C", "°F")
+
+
 async def source_choices(hass, scope):
     """Capture a complete finite chooser scope without retaining unrelated metadata or reading history."""
     if scope not in ("ev", "thermal"):
@@ -489,17 +509,10 @@ async def source_choices(hass, scope):
         if scope == "ev"
         else ("sensor", "water_heater", "climate")
     )
-    identities = set()
-    for domain in domains:
-        for state in hass.states.async_all(domain):
-            kind = state.attributes.get("device_class")
-            unit = state.attributes.get("unit_of_measurement")
-            if (
-                domain != "sensor"
-                or kind == "power"
-                and unit in ("W", "kW")
-                or (scope == "ev" and unit == "%" and kind in (None, "", "battery"))
-                or (scope == "thermal" and kind == "temperature" and unit in ("°C", "°F"))
-            ):
-                identities.add(state.entity_id)
+    identities = {
+        state.entity_id
+        for domain in domains
+        for state in hass.states.async_all(domain)
+        if domain != "sensor" or _chooser_sensor_matches(state, scope)
+    }
     return await setup_catalogue(hass, selected=identities, include_history=False)

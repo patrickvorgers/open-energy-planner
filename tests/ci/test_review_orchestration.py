@@ -1143,7 +1143,9 @@ def test_advance_publication_failure_recovers_without_blocking_or_resending(monk
 
 
 @pytest.mark.parametrize("bad_evidence", ["malformed", "overlimit", "unavailable"])
-def test_sweep_records_failure_but_still_processes_the_next_pr(tmp_path, monkeypatch, bad_evidence):
+def test_sweep_records_failure_but_still_processes_the_next_pr(
+    tmp_path, monkeypatch, capsys, bad_evidence
+):
     """One invalid PR cannot starve a different eligible request or turn the overall sweep green."""
     client = GitHubEvidence()
     original_get_list = client.get_list
@@ -1190,6 +1192,9 @@ def test_sweep_records_failure_but_still_processes_the_next_pr(tmp_path, monkeyp
         lambda token: client.publisher if token == "synthetic-command-token" else client,
     )
     assert review.main() == 1
+    diagnostic = capsys.readouterr().out
+    assert diagnostic.count("Other PRs will still be checked.") == 1
+    assert "PRIVATE-SWEEP-SENTINEL" not in diagnostic
     assert client.provider_commands() == ["@coderabbitai rate limit"]
 
 
@@ -1306,11 +1311,12 @@ def test_repeated_stale_quota_rechecks_keep_the_original_query_budget():
     assert client.state()["phase"] == "blocked"
 
 
-def test_stale_quota_does_not_requery_while_a_provider_is_active():
+@pytest.mark.parametrize("answer", [AVAILABLE, LIMITED])
+def test_stale_quota_does_not_requery_while_a_provider_is_active(answer):
     """Delayed evidence cannot start another command while a genuine provider check remains active."""
     client = GitHubEvidence()
     client.run(explicit=True)
-    client.reply(AVAILABLE)
+    client.reply(answer)
     client.checks.append(
         {
             "id": 20,
@@ -1323,6 +1329,7 @@ def test_stale_quota_does_not_requery_while_a_provider_is_active():
     )
     client.run(minutes=20)
     assert client.state()["phase"] == "quota"
+    assert client.state()["resume"] is None
     assert client.provider_commands() == ["@coderabbitai rate limit"]
 
 
@@ -2317,8 +2324,17 @@ def test_greptile_pause_does_not_override_existing_work(monkeypatch, evidence):
     assert client.provider_commands() == ["@coderabbitai rate limit"]
 
 
-def test_greptile_pause_rechecks_coderabbit_timeout_before_publishing(monkeypatch):
-    """A changed terminal check invalidates the recorded intent before publication."""
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        ("timeout", "timeout evidence changed"),
+        ("check_identity", "timeout evidence changed"),
+        ("competing_command", "Another provider command"),
+        ("publisher_permission", "Provider command account could not be verified"),
+    ],
+)
+def test_greptile_pause_rechecks_evidence_before_publishing(monkeypatch, change, error):
+    """Changed evidence after a durable intent prevents the pending publication."""
     monkeypatch.setenv("OEP_GREPTILE_PAUSED", "true")
     client = GitHubEvidence()
     client.run(explicit=True)
@@ -2334,17 +2350,42 @@ def test_greptile_pause_rechecks_coderabbit_timeout_before_publishing(monkeypatc
     }
     client.checks.append(check)
     post = client.post
+    changed = False
 
-    def change_timeout_after_intent(path, payload):
+    def change_evidence_after_intent(path, payload):
+        nonlocal changed
         result = post(path, payload)
-        if client.state()["phase"] == "sending" and client.state()["target"] == "codex":
+        state = client.state()
+        if changed or state["phase"] != "sending" or state["target"] != "codex":
+            return result
+        changed = True
+        if change == "timeout":
             check["conclusion"] = "cancelled"
+        elif change == "check_identity":
+            check["app"]["id"] = 123
+        elif change == "competing_command":
+            client.comment("@greptileai review this draft", "developer", "User")
         return result
 
-    monkeypatch.setattr(client, "post", change_timeout_after_intent)
-    with pytest.raises(VerificationError, match="timeout evidence changed"):
+    get = client.get
+
+    def get_with_publisher_permission(path):
+        if (
+            change == "publisher_permission"
+            and path.endswith("/collaborators/review-publisher/permission")
+            and client.state()["phase"] == "sending"
+        ):
+            return {"permission": "read"}
+        return get(path)
+
+    monkeypatch.setattr(client, "post", change_evidence_after_intent)
+    monkeypatch.setattr(client, "get", get_with_publisher_permission)
+    with pytest.raises(VerificationError, match=error):
         client.run(minutes=1)
-    assert client.provider_commands() == ["@coderabbitai rate limit", "@coderabbitai review"]
+    commands = ["@coderabbitai rate limit", "@coderabbitai review"]
+    if change == "competing_command":
+        commands.append("@greptileai review this draft")
+    assert client.provider_commands() == commands
 
 
 @pytest.mark.parametrize(

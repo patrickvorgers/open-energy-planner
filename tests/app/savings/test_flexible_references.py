@@ -227,6 +227,25 @@ def test_numerical_service_roundoff_is_distinct_from_a_real_service_difference(
     assert (result["reference_costs"] is not None) is comparable
 
 
+@pytest.mark.parametrize(
+    ("field", "amount"),
+    [("shortfall_kwh", 0.2), ("unmet_draw_kwh", 0.1), ("end_c", 39.5)],
+)
+def test_unequal_thermal_service_keeps_physical_evidence_but_disables_comparison(field, amount):
+    """Each heat-service mismatch independently preserves replay while withholding financial savings."""
+    plan = document()
+    plan["expected_flows"][-1]["thermal"][0][field] = amount
+    original = deepcopy(plan)
+    result = comparison(plan, without_battery=True)
+    assert "same charging and comfort service" in result["financial_issue"]
+    assert result["reference_costs"] is None
+    assert result["expected_savings"] is None
+    assert result["ems_costs"]["purchase"] == pytest.approx(0.1075)
+    assert len(result["reference"]) == 2
+    assert len(result["service_flows"]) == 2
+    assert plan == original
+
+
 def test_fixed_running_cycle_and_later_vehicle_availability_are_preserved():
     """A fixed cycle stays at its admitted start and a later-arriving vehicle cannot charge early."""
     plan = document(cycle=True)

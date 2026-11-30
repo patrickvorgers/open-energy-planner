@@ -359,11 +359,16 @@ class SqlPlanRepository:
             select(PLAN_CONTEXTS.c.plan_id).where(PLAN_CONTEXTS.c.plan_id == identity)
         ):
             return
+        self._insert_context(connection, plan)
+
+    @staticmethod
+    def _insert_context(connection, plan):
+        """Store a known-missing context inside the caller's archive transaction."""
         controls = plan.get("forecast_quality_controlled", [])
         context = historical_context(plan)
         connection.execute(
             PLAN_CONTEXTS.insert().values(
-                plan_id=identity,
+                plan_id=plan["plan_id"],
                 generated_at=datetime.fromisoformat(plan["generated_at"])
                 .astimezone(UTC)
                 .isoformat(timespec="microseconds"),
@@ -382,8 +387,8 @@ class SqlPlanRepository:
         durably preserved. Repeated calls safely resume an interrupted upgrade.
         """
         with lifecycle_transaction(self.engine) as connection:
-            missing = connection.scalars(
-                select(PLANS.c.plan_id)
+            missing = connection.execute(
+                select(PLANS.c.plan_id, PLANS.c.record_ref)
                 .select_from(
                     PLANS.outerjoin(PLAN_CONTEXTS, PLANS.c.plan_id == PLAN_CONTEXTS.c.plan_id)
                 )
@@ -391,8 +396,11 @@ class SqlPlanRepository:
                 .order_by(PLANS.c.generated_at, PLANS.c.plan_id)
                 .limit(limit)
             ).all()
-            for identity in missing:
-                self._write_context(connection, self._read_plan(connection, identity))
+            for identity, reference in missing:
+                plan = self._read_record(connection, reference, {})
+                if plan.get("plan_id") != identity:
+                    raise ValueError("Archived plan identity mismatch")
+                self._insert_context(connection, plan)
             activations = (
                 connection.execute(
                     select(ACTIVATIONS.c.activated_at, ACTIVATIONS.c.plan_id)
@@ -547,32 +555,41 @@ class SqlPlanRepository:
             raise ValueError("Archive input hash mismatch")
         return value
 
-    def _read_plan(self, connection, plan_id):
-        """Read by immutable ID, returning a detached document or None for an unknown ID."""
+    def _read_plan(self, connection, plan_id, *, fields=None, snapshot_fields=None):
+        """Read the selected record and verify it belongs to this publication."""
         ref = connection.scalar(select(PLANS.c.record_ref).where(PLANS.c.plan_id == plan_id))
-        return self._read_record(connection, ref, {}) if ref else None
+        if not ref:
+            return None
+        fields = tuple(fields) if fields is not None else None
+        omit_plan_id = fields is not None and "plan_id" not in fields
+        plan = self._read_record(
+            connection,
+            ref,
+            {},
+            fields=(*fields, "plan_id") if omit_plan_id else fields,
+            snapshot_fields=snapshot_fields,
+        )
+        if plan.get("plan_id") != plan_id:
+            raise ValueError("Archived plan identity mismatch")
+        if omit_plan_id:
+            del plan["plan_id"]
+        return plan
 
     def get_plan(self, plan_id, *, fields=None, snapshot_fields=None):
         """Read detached originals or selected hash-checked leaves from the active archive.
 
-        A projection verifies selected leaves and complete selected child records,
-        not the omitted fields or the complete root hash. Full reads retain full
+        A projection verifies the publication identity, selected leaves and complete selected
+        child records. Omitted fields and the complete root hash require full
         reconstruction validation. No content survives between requests, so
         deletion, transfer and changed payloads are observed on every read.
         """
         try:
             with self.engine.connect() as connection:
-                if fields is None and snapshot_fields is None:
-                    return self._read_plan(connection, plan_id)
-                ref = connection.scalar(
-                    select(PLANS.c.record_ref).where(PLANS.c.plan_id == plan_id)
-                )
-                return (
-                    self._read_record(
-                        connection, ref, {}, fields=fields, snapshot_fields=snapshot_fields
-                    )
-                    if ref
-                    else None
+                return self._read_plan(
+                    connection,
+                    plan_id,
+                    fields=fields,
+                    snapshot_fields=snapshot_fields,
                 )
         except SQLAlchemyError:
             raise OSError("Archive read failed") from None
