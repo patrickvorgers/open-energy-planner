@@ -21,9 +21,10 @@ const newestFirst = (left, right) => right.started_at.localeCompare(left.started
 
 /** Never expose raw response bodies or save credentials. */
 async function api(path) {
+    const requestGeneration = generation;
     try {
         const response = path === "setup/session" ? await sessionResponse(base) : await fetch(base + path, {headers: token ? {Authorization:`Bearer ${token}`} : {}, cache:"no-store", redirect:"error", signal:AbortSignal.timeout(10000)});
-        if ([401,403].includes(response.status)) find("connect").hidden = false;
+        if (requestGeneration === generation && [401,403].includes(response.status)) find("connect").hidden = false;
         if (!response.ok) {
             await response.body?.cancel();
             throw new Error();
@@ -344,6 +345,44 @@ find("activity-type").addEventListener("change", resetHistory);
 find("activity-refresh").addEventListener("click", () => {if (!loading) resetHistory();});
 find("activity-previous").addEventListener("click", () => {if (!loading && pageIndex > 0) load(pageIndex - 1);});
 find("activity-next").addEventListener("click", () => {if (!loading && next) load(pageIndex + 1);});
-find("connect").addEventListener("submit", event => {event.preventDefault(); token = find("token").value; find("token").value = ""; find("connect").hidden = true; connectEvents(base, token); load();});
-api("setup/session").then(session => {useHomeAssistantTimezone(session.timezone); activityDay.set({start: localDate(), max: localDate(), selection: "today"}); find("connect").hidden = Boolean(session.ingress); if (session.ingress) {connectEvents(base); load();} else {loadProblem = "Connect to read activity history."; render();}}).catch(() => {loadProblem = historyFailure; render();});
+find("connect").addEventListener("submit", event => {
+    event.preventDefault();
+    token = find("token").value;
+    find("token").value = "";
+    find("connect").hidden = true;
+    selectInitialDay();
+    connectEvents(base, token);
+    load();
+});
+
+/** Set Today only when there is no selected day yet. */
+function selectInitialDay() {
+    const today = localDate();
+    if (activityDay.value.start) activityDay.set({max: today});
+    else activityDay.set({start: today, max: today, selection: "today"});
+}
+
+/** A startup session can initialize the screen until a manual connection takes ownership. */
+async function initializeActivity() {
+    try {
+        const session = await api("setup/session");
+        if (token) return;
+        useHomeAssistantTimezone(session.timezone);
+        selectInitialDay();
+        find("connect").hidden = Boolean(session.ingress);
+        if (session.ingress) {
+            connectEvents(base);
+            load();
+        } else {
+            loadProblem = "Connect to read activity history.";
+            render();
+        }
+    } catch {
+        if (token) return;
+        loadProblem = historyFailure;
+        render();
+    }
+}
+
+initializeActivity();
 setInterval(render, 60000);
