@@ -107,6 +107,8 @@ def test_peer_discovery_report_updates_route_and_rejects_foreign_identity(tmp_pa
                         ]
                     },
                     {"responses": [day_response, day_response]},
+                    {"available": False, "reason": "ready"},
+                    {"available": True, "reason": "not_configured"},
                     {"available": False, "reason": "not_configured"},
                 )
                 for invalid in invalid_bodies:
@@ -118,6 +120,7 @@ def test_peer_discovery_report_updates_route_and_rejects_foreign_identity(tmp_pa
                     ) as result:
                         assert result.status == 400
                         assert await result.text() == "Invalid Home Assistant market prices"
+                assert source.reason == "waiting_for_publication"
                 assert source.request(now)["days"] == requested["days"]
                 assert not prices.store.series
                 async with client.post(

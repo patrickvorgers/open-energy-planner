@@ -2,16 +2,18 @@
 
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
-from math import exp
+from math import exp, expm1
 
 import pytest
 
 from open_energy_planner.appliances.cycles.model import ApplianceWork, CycleProfile
 from open_energy_planner.appliances.ev.model import EVWork, refine
 from open_energy_planner.appliances.thermal.model import ThermalWork
+from open_energy_planner.appliances.thermal.validation import validate as validate_thermal
 from open_energy_planner.installation.model import BatteryState, InstallationProblem, PVUnit
 from open_energy_planner.installation.validation import validate
-from open_energy_planner.optimization.adapters.highs import HighsSolver
+from open_energy_planner.optimization.adapters.highs import HighsSolver, solver, thermal
+from open_energy_planner.optimization.adapters.highs.progress import FinancialProgress
 from open_energy_planner.optimization.domain import (
     Battery,
     Interval,
@@ -71,6 +73,26 @@ def test_exponential_cooling_and_constant_rate_draw_use_independent_heat_equatio
         assert flow.thermal[0].ac_kwh == 0
 
 
+def test_nearly_lossless_planning_uses_each_archived_ambient_and_draw():
+    """An independent expm1 oracle covers the small-decay branch without cancellation."""
+    ambient = (5, -4)
+    current = work(
+        2,
+        minimum_c=0,
+        terminal_c=0,
+        loss_w_per_c=0.00004,
+        demand_kwh=(0.2, 0.2),
+        ambient_profile_c=ambient,
+    )
+    plan = solve(problem(current, limit=0))
+    temperature = current.initial_c
+    exponent = 1e-7
+    for flow, outside in zip(plan.flows, ambient, strict=True):
+        temperature = outside + (temperature - outside) * exp(-exponent)
+        temperature -= 0.2 * (-expm1(-exponent) / exponent) / 0.1
+        assert flow.thermal[0].end_c == pytest.approx(temperature, rel=0, abs=1e-8)
+
+
 def test_no_hot_water_draw_does_not_invent_thermal_consumption():
     """Without heat loss or draw, all four temperatures retain the measured 40 C."""
     plan = solve(problem(work()))
@@ -83,6 +105,47 @@ def test_missing_interval_draw_is_rejected_instead_of_filled_with_zero():
     inputs = problem(work())
     with pytest.raises(ValueError):
         replace(inputs, thermal_work=(work(demand_kwh=(0, 0, 0)),))
+
+
+@pytest.mark.parametrize(
+    "overrides,error,message",
+    [
+        (
+            {"ready_at": START.replace(tzinfo=None), "heater_w": 0},
+            ValueError,
+            "Thermal dispatch needs an aware timestamp",
+        ),
+        (
+            {"state_at": START + timedelta(seconds=1), "initially_heating": True},
+            ValueError,
+            "Thermal state needs an aware initialization no later than dispatch",
+        ),
+        (
+            {"initially_heating": True, "demand_kwh": []},
+            ValueError,
+            "Continuing heat requires a current state and immediate dispatch boundary",
+        ),
+        (
+            {"heater_w": 1200.5, "demand_kwh": []},
+            ValueError,
+            "Thermal heater ratings require whole watts",
+        ),
+        (
+            {"demand_kwh": [], "ambient_profile_c": []},
+            TypeError,
+            "Thermal demand must be immutable",
+        ),
+        (
+            {"demand_kwh": (0,), "ambient_profile_c": [12]},
+            TypeError,
+            "Thermal ambient profile must be immutable",
+        ),
+    ],
+)
+def test_thermal_work_rejects_inconsistent_dispatch_and_profile_inputs(overrides, error, message):
+    """Timing, physical settings and immutable profiles keep their admission order."""
+    with pytest.raises(error, match=message):
+        work(**overrides)
 
 
 def test_negative_prices_never_relax_hard_temperature_ceiling():
@@ -124,6 +187,50 @@ def test_bonus_billing_split_keeps_one_physical_heater_command_per_quarter():
     plan = solve(inputs)
     assert [flow.thermal[0].power_w for flow in plan.flows] == [0, 0]
     assert [flow.thermal[0].end_c for flow in plan.flows] == pytest.approx([40, 40])
+
+
+@pytest.mark.parametrize(
+    "boundary,reason",
+    [
+        ("quarter", "Thermal quarter control"),
+        ("readiness", "Thermal heating before readiness"),
+        ("state", "Thermal heating before state admission"),
+    ],
+)
+def test_validator_checks_command_boundaries_before_energy_arithmetic(boundary, reason):
+    """Valid off flows become invalid upon forging a heater command with inconsistent energy."""
+    split = START + timedelta(minutes=7)
+    current = work(
+        2,
+        ready_at=START if boundary == "quarter" else split,
+        state_at=split if boundary == "state" else None,
+    )
+    inputs = replace(
+        problem(current),
+        intervals=(Interval(START, 7 / 60, 0.2, 0), Interval(split, 8 / 60, 0.2, 0)),
+    )
+    plan = solve(inputs)
+    index = 1 if boundary == "quarter" else 0
+    flows = list(plan.flows)
+    flow = flows[index]
+    assert flow.thermal[0].ac_kwh == 0
+    flows[index] = replace(flow, thermal=(replace(flow.thermal[0], power_w=current.heater_w),))
+    with pytest.raises(ValueError, match=reason):
+        validate_thermal(inputs, replace(plan, flows=tuple(flows)), 1e-6)
+
+
+def test_terminal_heat_reuses_heater_power_across_a_split_quarter():
+    """One quarter of heating admits both billing segments and supplies the terminal stock."""
+    current = work(2, terminal_c=45)
+    split = START + timedelta(minutes=7)
+    inputs = replace(
+        problem(current),
+        intervals=(Interval(START, 7 / 60, 0.2, 0), Interval(split, 8 / 60, 0.4, 0)),
+    )
+    flows = [flow.thermal[0] for flow in solve(inputs).flows]
+    assert [flow.power_w for flow in flows] == [2000, 2000]
+    assert [flow.ac_kwh for flow in flows] == pytest.approx([7 / 30, 8 / 30])
+    assert [flow.end_c for flow in flows] == pytest.approx([40 + 7 / 3, 45])
 
 
 def test_before_observation_time_retains_state_without_backdated_heat_or_losses():
@@ -293,6 +400,53 @@ def test_unreachable_thermal_draw_keeps_joint_pv_battery_ev_plan_feasible():
     assert sum(flow.ev[0].stored_kwh for flow in plan.flows) == pytest.approx(0.1, abs=2e-7)
     assert sum(flow.batteries[0].discharge_kwh for flow in plan.flows) >= 0.125 - 2e-7
     assert all(flow.grid_import == pytest.approx(0) for flow in plan.flows)
+
+
+@pytest.mark.parametrize("grid_limit,first_heat_kwh,cash_cost", [(6000, 0.5, 15), (4000, 0, 10)])
+def test_financial_search_preserves_thermal_service_after_reserve(
+    monkeypatch, grid_limit, first_heat_kwh, cash_cost
+):
+    """A shared quarter proves reserve and thermal service before starting the cost search."""
+    inputs = replace(
+        problem(work(2, demand_kwh=(0.5, 0)), prices=(10, 0), limit=grid_limit),
+        inverters=(SolarInverter("inv", 4000, 1),),
+        batteries=(
+            BatteryState(
+                "battery",
+                "inv",
+                Battery(2, 0, minimum_kwh=1, charge_limit_w=4000, recover_reserve=True),
+            ),
+        ),
+    )
+    stages = []
+
+    def record_stage(owner, name, stage):
+        """Record the native call without changing its arguments or return value."""
+        method = getattr(owner, name)
+
+        def observed(*arguments):
+            result = method(*arguments)
+            stages.append(stage)
+            return result
+
+        monkeypatch.setattr(owner, name, observed)
+
+    record_stage(solver, "prioritize_reserve", "reserve")
+    record_stage(thermal, "prioritize_service", "thermal")
+    record_stage(FinancialProgress, "subscribe", "financial")
+    result = HighsSolver().solve(inputs)
+    assert result.status == Status.OPTIMAL, result.stop_reason
+    assert stages == ["reserve", "thermal", "financial"]
+
+    validation = validate(inputs, result.plan)
+    first, final = result.plan.flows
+    # The first quarter must restore 1 kWh of reserve. Only the 6 kW grid
+    # then has room for the heater, which needs another 0.5 kWh.
+    assert first.batteries[0].end_kwh == pytest.approx(1)
+    assert first.thermal[0].ac_kwh == pytest.approx(first_heat_kwh, abs=2e-7)
+    assert final.thermal[0].end_c == pytest.approx(40)
+    assert result.plan.costs.cash_cost == pytest.approx(cash_cost)
+    assert result.progress[-1].objective == pytest.approx(validation.objective)
 
 
 @pytest.mark.parametrize("initial_temperature", [0, 40])

@@ -20,15 +20,19 @@ def discard_old_registry(hass, entry, *, keep=None):
             registrations for the entry. A prefix retains the current projection
             during setup, including after interrupted registry persistence.
     """
+
+    def obsolete_identifier(domain, identifier):
+        """Apply the same ownership test to entity and device registry identities."""
+        return domain == DOMAIN and (keep is None or not identifier.startswith(keep))
+
     entities = er.async_get(hass)
     devices = dr.async_get(hass)
     for entity in er.async_entries_for_config_entry(entities, entry.entry_id):
-        if entity.platform == DOMAIN and (keep is None or not entity.unique_id.startswith(keep)):
+        if obsolete_identifier(entity.platform, entity.unique_id):
             entities.async_remove(entity.entity_id)
     for device in dr.async_entries_for_config_entry(devices, entry.entry_id):
         if any(
-            domain == DOMAIN and (keep is None or not identifier.startswith(keep))
-            for domain, identifier in device.identifiers
+            obsolete_identifier(domain, identifier) for domain, identifier in device.identifiers
         ):
             devices.async_remove_device(device.id)
 

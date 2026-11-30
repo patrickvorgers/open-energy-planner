@@ -532,7 +532,7 @@ def test_orchestrator_preserves_scope_failure_and_cleanup(
                     "ui-tests",
                     "db-tests",
                 ],
-                *(worker_arguments(Path("results/ci"), worker) for worker in (0, 1, 2, 3)),
+                *(worker_arguments(Path("results/ci"), worker) for worker in (0, 1, 2, 3, 4, 5)),
                 [
                     "run",
                     "--no-deps",
@@ -572,7 +572,7 @@ def test_orchestrator_preserves_scope_failure_and_cleanup(
                     "script/ci/check_native.py",
                     "--without-database-contracts",
                 ],
-                *(worker_arguments(Path("results/ci"), worker) for worker in (0, 1, 2, 3)),
+                *(worker_arguments(Path("results/ci"), worker) for worker in (0, 1, 2, 3, 4, 5)),
             ]
             for command in early_commands:
                 assert operations.count(command) == 1

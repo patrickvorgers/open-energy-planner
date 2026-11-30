@@ -2,6 +2,8 @@
 
 import asyncio
 from contextlib import closing
+from copy import deepcopy
+from datetime import datetime, timedelta
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
@@ -319,8 +321,58 @@ def test_plan_feedback_partial_hours_and_complete_day_rule_over_http(tmp_path):
             response = await client.get("/v1/forecast-quality/days/2026-06-15", headers=headers)
             assert response.status == 200
             daily = (await response.json())["series"][0]
-            assert daily["daily"]["error_kwh"] is None
-            assert all(value is None for value in daily["metrics"].values())
-            assert daily["daily"]["evaluation_issue"]
+            for candidate in (daily, *daily["alternatives"]):
+                assert candidate["daily"]["measured_kwh"] == pytest.approx(9.65)
+                assert candidate["daily"]["error_kwh"] is None
+                assert all(value is None for value in candidate["metrics"].values())
+                assert candidate["daily"]["evaluation_issue"] == (
+                    "Curtailment feedback does not establish unrestricted production for this hour"
+                )
 
     asyncio.run(scenario())
+
+
+def test_midnight_forecast_and_alternative_score_the_same_frozen_day(tmp_path):
+    """Reload the frozen receipt and compare both original candidates after Recorder coverage."""
+    from open_energy_planner.forecast_quality.daily import DailyForecastArchive, daily_evidence
+    from open_energy_planner.forecast_quality.history import HistoryArchive
+    from open_energy_planner.storage.adapters.documents import SqlDocuments
+    from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
+
+    seed(tmp_path, feedback=False)
+    day = "2026-06-15"
+    with closing(SqlPlanRepository(tmp_path)) as repository:
+        demand = SqlDocuments(repository.engine, "demand")
+        solar = SqlDocuments(repository.engine, "solar")
+        archive = HistoryArchive(demand)
+        daily = DailyForecastArchive(demand)
+        record = daily.read(day, "UTC")
+        start, end = (datetime.fromisoformat(record[field]) for field in ("start", "end"))
+        assert record["observed_at"] == (start - timedelta(seconds=3)).isoformat()
+        assert record["captured_at"] == (start + timedelta(seconds=2)).isoformat()
+
+        intraday = deepcopy(record["context"])
+        intraday["input_snapshot"]["solar_evidence"][0]["forecast_version"] = "intraday"
+        daily.observe(start + timedelta(hours=12), "UTC", intraday)
+        assert daily.read(day, "UTC") == record
+
+        waiting = daily_evidence(record, archive, demand, solar, end + timedelta(minutes=9))
+        (original,) = waiting["series"]
+        for candidate in (original, *original["alternatives"]):
+            assert candidate["daily"]["error_kwh"] is None
+            assert "Recorder delay" in candidate["daily"]["evaluation_issue"]
+            assert all(value is None for value in candidate["metrics"].values())
+
+        settled = daily_evidence(record, archive, demand, solar, end + timedelta(minutes=16))
+        (original,) = settled["series"]
+        (alternative,) = original["alternatives"]
+        for candidate, version, error in (
+            (original, "synthetic-solar-original", 1.93),
+            (alternative, "synthetic-solar-alternative", 0.965),
+        ):
+            assert candidate["forecast_version"] == version
+            assert candidate["daily"]["measured_kwh"] == pytest.approx(9.65)
+            assert candidate["daily"]["error_kwh"] == pytest.approx(error)
+            assert candidate["daily"]["evaluation_issue"] is None
+            assert candidate["coverage"]["paired_hours"] == 24
+        assert daily.read(day, "UTC") == record

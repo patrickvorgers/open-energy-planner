@@ -1,5 +1,6 @@
 """Conservative, bounded future-use estimates. No solver or provider dependencies."""
 
+from bisect import bisect_right
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from math import fsum
@@ -128,39 +129,35 @@ def _valuation_samples(problem, future_tariffs):
         right = step.start + timedelta(hours=step.duration_h)
         if left < right:
             template.append(slice_interval(step, left, right))
+    if not future_tariffs:
+        return template, begin, end, "trailing_window_proxy"
+    samples, later_end = _sample_later_tariffs(template, begin, end, future_tariffs)
+    return samples, end, later_end, "post_horizon_prices"
+
+
+def _sample_later_tariffs(template, begin, end, future_tariffs):
+    """Overlay contiguous future tariffs on indexed ends of the repeating physical template."""
+    from .model import slice_interval
+
+    source_ends = tuple(source.start + timedelta(hours=source.duration_h) for source in template)
+    profile_duration = end - begin
+    limit = end + timedelta(hours=TERMINAL_VALUATION_HOURS)
     samples = []
-    if future_tariffs:
-        cursor = end
-        for tariff in future_tariffs:
-            if (
-                tariff.start != cursor
-                or tariff.end <= cursor
-                or tariff.end > end + timedelta(hours=TERMINAL_VALUATION_HOURS)
-            ):
-                raise ValueError("Terminal prices require contiguous bounded future coverage")
-            while cursor < tariff.end:
-                offset = (cursor - end) % (end - begin)
-                source = next(
-                    source_item
-                    for source_item in template
-                    if source_item.start
-                    <= begin + offset
-                    < source_item.start + timedelta(hours=source_item.duration_h)
-                )
-                right = min(
-                    tariff.end,
-                    cursor + (source.start + timedelta(hours=source.duration_h) - begin - offset),
-                )
-                sampled = slice_interval(source, source.start, source.start + (right - cursor))
-                samples.append(
-                    replace(sampled, buy_price=tariff.buy_price, sell_price=tariff.sell_price)
-                )
-                cursor = right
-        window_start, window_end, basis = end, cursor, "post_horizon_prices"
-    else:
-        samples = template
-        window_start, window_end, basis = begin, end, "trailing_window_proxy"
-    return samples, window_start, window_end, basis
+    cursor = end
+    for tariff in future_tariffs:
+        if tariff.start != cursor or not cursor < tariff.end <= limit:
+            raise ValueError("Terminal prices require contiguous bounded future coverage")
+        while cursor < tariff.end:
+            origin = begin + (cursor - end) % profile_duration
+            source_index = bisect_right(source_ends, origin)
+            source = template[source_index]
+            right = min(tariff.end, cursor + (source_ends[source_index] - origin))
+            sampled = slice_interval(source, source.start, source.start + (right - cursor))
+            samples.append(
+                replace(sampled, buy_price=tariff.buy_price, sell_price=tariff.sell_price)
+            )
+            cursor = right
+    return samples, cursor
 
 
 def _discharge_opportunities(problem, samples):

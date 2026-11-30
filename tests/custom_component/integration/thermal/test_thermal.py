@@ -198,6 +198,10 @@ def test_room_virtual_targets_stop_on_thermostat_override_or_shared_source(tmp_p
             with pytest.raises(ValueError, match="differs from fixed heater power"):
                 validate_thermal_context(data.schedule.document["thermal_context"], [step])
             power.power_w = 1000
+            context["heater_w"] = 10**400
+            with pytest.raises(ValueError, match="Invalid space heating execution quantity"):
+                validate_thermal_context(data.schedule.document["thermal_context"], [step])
+            context["heater_w"] = 1000
             data.schedule.project = lambda _now: SimpleNamespace(
                 command=SimpleNamespace(devices=[power])
             )
@@ -225,7 +229,19 @@ def test_room_virtual_targets_stop_on_thermostat_override_or_shared_source(tmp_p
             power.power_w = 0
             assert target.native_value is None
             assert enabled.available and enabled.is_on is False
+            hass.states.async_set(
+                "climate.hall", "heat", {"current_temperature": 19.9, "temperature": 20}
+            )
+            assert target.native_value is None
+            assert not enabled.available
+            hass.states.async_set(
+                "climate.hall", "heat", {"current_temperature": 20.1, "temperature": 20}
+            )
             power.power_w = 1000
+            data.consumer_forecasts["options"].append({})
+            assert not enabled.available
+            data.consumer_forecasts["options"].pop()
+            assert enabled.available and enabled.is_on
             data.thermal["shared_sources"] = [{"meter": meter}]
             assert target.native_value is None
             assert not enabled.available
@@ -377,6 +393,8 @@ def test_capture_keeps_complete_climate_measurements_and_original_report(
         "revision",
         "binding",
         "ownership",
+        "malformed_ownership",
+        "missing_plan",
         "temperature",
         "power",
         "paused",
@@ -405,6 +423,10 @@ def test_permission_withdrawal_is_local_and_independent(tmp_path, failure):
                 )
             elif failure == "ownership":
                 peer.consumer_forecasts["options"] = []
+            elif failure == "malformed_ownership":
+                peer.consumer_forecasts["options"].append({})
+            elif failure == "missing_plan":
+                peer.schedule.document = None
             elif failure == "temperature":
                 report(hass, 65)
             elif failure == "power":
@@ -1081,6 +1103,18 @@ def test_optional_thermal_projection_fault_keeps_real_mixed_plan_and_guards_only
             await peer.sync()
             assert peer.schedule.plan.plan_id == "mixed-replacement"
             assert peer.issue == "synchronization_failed"
+
+            for field, value in (
+                ("volume_litres", 10**400),
+                ("draw_profile_kwh", [10**400] + [0] * 23),
+            ):
+                invalid = deepcopy(replacement)
+                invalid["plan_id"] = "invalid-out-of-range-boiler-" + field
+                invalid["thermal_context"]["devices"][0][field] = value
+                snapshot["plan"] = invalid
+                await peer.sync()
+                assert peer.schedule.plan.plan_id == "mixed-replacement"
+                assert peer.issue == "synchronization_failed"
         finally:
             peer.closed = True
             for cancel in (peer.boundary_cancel, peer.thermal_cancel):

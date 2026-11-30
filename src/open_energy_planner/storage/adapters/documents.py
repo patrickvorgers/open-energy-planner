@@ -2,16 +2,24 @@
 
 import json
 from contextlib import contextmanager, nullcontext
+from itertools import batched
 from threading import local
 
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
 from open_energy_planner.storage.adapters.lifecycle.document_references import (
+    DOCUMENT_OWNER,
     forget_document,
     index_document,
+    reference_hashes,
 )
-from open_energy_planner.storage.adapters.lifecycle.schema import DOCUMENTS, IDENTITY_LENGTH
+from open_energy_planner.storage.adapters.lifecycle.schema import (
+    DOCUMENT_LINKS,
+    DOCUMENT_METADATA,
+    DOCUMENTS,
+    IDENTITY_LENGTH,
+)
 from open_energy_planner.storage.adapters.lifecycle.transactions import lifecycle_transaction
 from open_energy_planner.storage.adapters.payloads import decode_payload, encode_payload
 
@@ -28,6 +36,17 @@ DOCUMENT_NAMESPACES = (
     "planning",
 )
 ARCHIVE_BATCH_ROWS = 128
+
+
+def _serialize(value):
+    """Serialize document values using the single durable JSON representation."""
+    return json.dumps(
+        value,
+        sort_keys=True,
+        separators=(",", ":"),
+        allow_nan=False,
+        default=lambda item: item.isoformat(),
+    )
 
 
 class SqlDocuments:
@@ -136,13 +155,7 @@ class SqlDocuments:
     def write(self, name, value):
         """Persist finite JSON without exposing connection parameters in errors."""
         key = self._key(name)
-        serialized = json.dumps(
-            value,
-            sort_keys=True,
-            separators=(",", ":"),
-            allow_nan=False,
-            default=lambda value: value.isoformat(),
-        )
+        serialized = _serialize(value)
         payload = encode_payload(serialized)
         with self.transaction():
             connection = self.pending.connection
@@ -153,6 +166,46 @@ class SqlDocuments:
                     DOCUMENTS.insert().values(namespace=self.namespace, name=name, payload=payload)
                 )
             index_document(connection, self.namespace, name, json.loads(serialized))
+
+    def ensure_unchanged(self, values):
+        """Repair expected retained documents missing content, metadata or outgoing links."""
+        if not values:
+            return
+        with self.transaction():
+            for batch in batched(values.items(), ARCHIVE_BATCH_ROWS):
+                names = tuple(name for name, _ in batch)
+                for name in names:
+                    self._key(name)
+                existing = self._indexed_payloads(names)
+                for name, value in batch:
+                    serialized = _serialize(value)
+                    expected = encode_payload(serialized), reference_hashes(json.loads(serialized))
+                    if existing.get(name) != expected:
+                        self.write(name, value)
+
+    def _indexed_payloads(self, names):
+        """Read payload and exact reference index state together in the writer transaction."""
+        documents = DOCUMENTS.join(
+            DOCUMENT_METADATA,
+            (DOCUMENT_METADATA.c.namespace == DOCUMENTS.c.namespace)
+            & (DOCUMENT_METADATA.c.name == DOCUMENTS.c.name),
+        ).outerjoin(
+            DOCUMENT_LINKS,
+            (DOCUMENT_LINKS.c.owner_kind == DOCUMENT_OWNER)
+            & (DOCUMENT_LINKS.c.owner_namespace == DOCUMENTS.c.namespace)
+            & (DOCUMENT_LINKS.c.owner_name == DOCUMENTS.c.name),
+        )
+        rows = self.pending.connection.execute(
+            select(DOCUMENTS.c.name, DOCUMENTS.c.payload, DOCUMENT_LINKS.c.target_hash)
+            .select_from(documents)
+            .where(DOCUMENTS.c.namespace == self.namespace, DOCUMENTS.c.name.in_(names))
+        )
+        indexed = {}
+        for name, payload, reference in rows:
+            _, links = indexed.setdefault(name, (payload, set()))
+            if reference is not None:
+                links.add(reference)
+        return indexed
 
     def first_before(self, prefix, boundary):
         """Read the first namespace-owned document below a lexical boundary without scanning payloads."""

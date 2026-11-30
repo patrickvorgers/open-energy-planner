@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from importlib.metadata import version as distribution_version
 from itertools import pairwise
 from math import cos, fsum, isfinite, pi, sin
@@ -59,6 +59,7 @@ TREE_DEPTH = 3
 TREE_LEARNING_RATE = 0.08
 TREE_MIN_CHILD_WEIGHT = 12
 MAX_MODEL_JSON_BYTES = 2 * 1024 * 1024
+MAX_CACHED_NATIVE_MODELS = 16
 MIN_TRAINING_DAYS = 28
 VALIDATION_DAYS = 7
 MIN_VALIDATION_HOURS = 28
@@ -304,6 +305,12 @@ def _validate_tree(tree, tree_index):
         }
     ):
         raise ValueError("Unsupported solar tree parameters")
+    _validate_node_arrays(tree, count)
+    _validate_tree_links(tree, count)
+
+
+def _validate_node_arrays(tree, count):
+    """Require finite node quantities and the supported numeric split representation."""
     for array_name in (
         "base_weights",
         "default_left",
@@ -346,40 +353,27 @@ def _validate_tree(tree, tree_index):
     ):
         if any(type(value) is not int for value in tree[array_name]):
             raise ValueError("Invalid solar tree index")
-    _validate_tree_links(tree, count)
 
 
 def _validate_json(model_json):
-    """Reject oversized, incompatible or cyclic trees before calling a native model loader."""
-    if not isinstance(model_json, str) or len(model_json.encode()) > MAX_MODEL_JSON_BYTES:
+    """Validate the serialized weights before handing them to an archive or native loader."""
+    if not isinstance(model_json, str) or len(model_json) > MAX_MODEL_JSON_BYTES:
+        raise ValueError("Invalid solar model archive")
+    _checked_native_weights(model_json)
+
+
+@lru_cache(maxsize=MAX_CACHED_NATIVE_MODELS)
+def _checked_native_weights(model_json):
+    """Remember only successful structural checks of exact immutable weights."""
+    if len(model_json.encode()) > MAX_MODEL_JSON_BYTES:
         raise ValueError("Invalid solar model archive")
     try:
         body = json.loads(model_json)
         learner = body["learner"]
         model = learner["gradient_booster"]["model"]
         trees = model["trees"]
-        if (
-            body["version"] != [3, 4, 1]
-            or any(type(value) is not int for value in body["version"])
-            or learner["feature_names"] != list(FEATURE_NAMES)
-            or learner["feature_types"] != []
-            or learner["attributes"] != {}
-            or learner["gradient_booster"]["name"] != "gbtree"
-            or learner["objective"]["name"] != "reg:squarederror"
-            or learner["learner_model_param"]["num_feature"] != str(len(FEATURE_NAMES))
-            or learner["learner_model_param"]["num_class"] != "0"
-            or learner["learner_model_param"]["num_target"] != "1"
-            or not 1 <= len(trees) <= TREE_ROUNDS
-            or model["gbtree_model_param"]
-            != {"num_parallel_tree": "1", "num_trees": str(len(trees))}
-            or model["iteration_indptr"] != list(range(len(trees) + 1))
-            or model["tree_info"] != [0] * len(trees)
-            or any(
-                type(value) is not int for value in model["tree_info"] + model["iteration_indptr"]
-            )
-            or any(model["cats"].values())
-        ):
-            raise ValueError("Unsupported solar model structure")
+        _validate_learner_header(body, learner)
+        _validate_ensemble(model, trees)
         base = json.loads(learner["learner_model_param"]["base_score"])
         if not isinstance(base, list) or len(base) != 1:
             raise ValueError("Invalid solar model base score")
@@ -390,7 +384,37 @@ def _validate_json(model_json):
         raise ValueError("Invalid solar model archive") from error
 
 
-@lru_cache(maxsize=16)
+def _validate_learner_header(body, learner):
+    """Require the saved library, feature schema and compatible regression objective."""
+    if (
+        body["version"] != [3, 4, 1]
+        or any(type(value) is not int for value in body["version"])
+        or learner["feature_names"] != list(FEATURE_NAMES)
+        or learner["feature_types"] != []
+        or learner["attributes"] != {}
+        or learner["gradient_booster"]["name"] != "gbtree"
+        or learner["objective"]["name"] != "reg:squarederror"
+        or learner["learner_model_param"]["num_feature"] != str(len(FEATURE_NAMES))
+        or learner["learner_model_param"]["num_class"] != "0"
+        or learner["learner_model_param"]["num_target"] != "1"
+    ):
+        raise ValueError("Unsupported solar model structure")
+
+
+def _validate_ensemble(model, trees):
+    """Require bounded scalar trees, with exactly one numeric tree per round."""
+    if (
+        not 1 <= len(trees) <= TREE_ROUNDS
+        or model["gbtree_model_param"] != {"num_parallel_tree": "1", "num_trees": str(len(trees))}
+        or model["iteration_indptr"] != list(range(len(trees) + 1))
+        or model["tree_info"] != [0] * len(trees)
+        or any(type(value) is not int for value in model["tree_info"] + model["iteration_indptr"])
+        or any(model["cats"].values())
+    ):
+        raise ValueError("Unsupported solar model structure")
+
+
+@lru_cache(maxsize=MAX_CACHED_NATIVE_MODELS)
 def _booster(model_json):
     """Keep bounded native prediction objects inside this adapter, never in stored documents."""
     from xgboost import Booster
@@ -438,6 +462,13 @@ class SolarBoostedModel:
             or self.time_trend.reference >= self.trained_until
         ):
             raise ValueError("Invalid solar yield trend reference")
+        self._validate_binding()
+        _validate_json(self.model_json)
+        if hashlib.sha256(self.model_json.encode()).hexdigest() != self.model_digest:
+            raise ValueError("Solar model checksum mismatch")
+
+    def _validate_binding(self):
+        """Require a supported model policy and exact archive references."""
         if (
             self.schema != MODEL_ID
             or self.library_version != "3.4.1"
@@ -457,11 +488,8 @@ class SolarBoostedModel:
                 or any(character not in "0123456789abcdef" for character in reference)
             ):
                 raise ValueError("Invalid solar model reference")
-        _validate_json(self.model_json)
-        if hashlib.sha256(self.model_json.encode()).hexdigest() != self.model_digest:
-            raise ValueError("Solar model checksum mismatch")
 
-    @property
+    @cached_property
     def version(self):
         """Bind a persisted model to its exact weights, training cutoff and source definition."""
         return version(asdict(self))

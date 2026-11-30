@@ -21,6 +21,7 @@ from open_energy_planner.demand.evaluation import compare
 from open_energy_planner.demand.reconstruction import DemandReconstructor, ReconstructionResult
 from open_energy_planner.demand.runtime import DemandRuntime
 from open_energy_planner.demand.storage import DemandStore
+from open_energy_planner.demand.wire import configuration_document, parse_configuration
 from open_energy_planner.history.model import EnergyHistory, EnergyHour
 from open_energy_planner.weather.model import TemperatureHour
 from tests.database.support.archive import corrupt_document, make_store
@@ -40,6 +41,94 @@ def channel(entity, deltas):
         total += delta
         rows.append(EnergyHour(START + timedelta(hours=index), total, total))
     return EnergyHistory(entity, tuple(rows))
+
+
+def test_demand_configuration_round_trip_keeps_channel_order_and_identity():
+    """Store accepted typed channels in input order and leave caller-owned lists untouched."""
+    raw = {
+        "timezone": "Europe/Amsterdam",
+        "annual_kwh": 3650,
+        "terms": [
+            {"entity_id": "sensor.export", "sign": -1},
+            {"entity_id": "sensor.import", "sign": 1},
+        ],
+        "exclusions": [{"entity_id": "sensor.ev", "device_id": "ev"}],
+        "expected_version": "previous",
+    }
+    original_terms = raw["terms"].copy()
+    parsed = parse_configuration(raw)
+    serialized = configuration_document(parsed)
+    assert serialized["version"] == parsed.version
+    assert serialized["annual_kwh"] == 3650.0
+    assert [term.entity_id for term in parsed.terms] == ["sensor.export", "sensor.import"]
+    assert parsed.entities == ("sensor.export", "sensor.import", "sensor.ev")
+    assert raw["terms"] == original_terms
+    restored = parse_configuration(
+        {
+            **raw,
+            "terms": list(serialized["terms"]),
+            "exclusions": list(serialized["exclusions"]),
+        }
+    )
+    assert restored == parsed
+    assert restored.version == parsed.version
+
+
+@pytest.mark.parametrize(
+    ("terms", "exclusions", "error", "message"),
+    [
+        ([], "invalid", TypeError, "Invalid demand channel list"),
+        ([{"entity_id": "sensor.house"}], [{}], ValueError, "Invalid AC energy term"),
+        ([{"entity_id": "sensor.house", "sign": -1}], [], ValueError, "incoming energy channel"),
+        (
+            [],
+            [{"entity_id": "sensor.ev", "device_id": "ev"}],
+            ValueError,
+            "household energy boundary",
+        ),
+        (
+            [{"entity_id": "sensor.house", "sign": 1}],
+            [{}],
+            ValueError,
+            "separately planned consumer",
+        ),
+        (
+            [{"entity_id": "sensor.house", "sign": 1}],
+            [
+                {"entity_id": "sensor.ev_one", "device_id": "ev"},
+                {"entity_id": "sensor.ev_two", "device_id": "ev"},
+            ],
+            ValueError,
+            "overlapping demand channels",
+        ),
+    ],
+)
+def test_demand_configuration_rejects_ambiguous_channel_evidence(terms, exclusions, error, message):
+    """Preserve ordered wire checks before applying typed ownership rules."""
+    with pytest.raises(error, match=message):
+        parse_configuration(
+            {
+                "timezone": "Europe/Amsterdam",
+                "annual_kwh": 3650,
+                "terms": terms,
+                "exclusions": exclusions,
+            }
+        )
+
+
+@pytest.mark.parametrize(("cutoff_hours", "expected"), [(1, (0,)), (2, ()), (3, (2,))])
+def test_training_ignores_counter_corrections_until_their_hour_has_completed(
+    cutoff_hours, expected
+):
+    """Use completed evidence only. A later decrease invalidates its prior difference once visible."""
+    history = channel("sensor.house", [1, -0.025, 2])
+    result = DemandReconstructor().analyze(
+        config(), (history,), before=START + timedelta(hours=cutoff_hours)
+    )
+    assert tuple(sample.start for sample in result.samples) == tuple(
+        START + timedelta(hours=offset) for offset in expected
+    )
+    assert result.corrected_hours == result.rejected_hours == 0
 
 
 @pytest.mark.parametrize(

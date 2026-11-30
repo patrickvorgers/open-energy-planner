@@ -11,7 +11,7 @@ from sqlalchemy import event, select
 from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle import document_retention
 from open_energy_planner.storage.adapters.lifecycle.document_retention import maintain_documents
-from open_energy_planner.storage.adapters.lifecycle.retention import collect_blocks
+from open_energy_planner.storage.adapters.lifecycle.retention import collect_blocks, thin
 from open_energy_planner.storage.adapters.lifecycle.schema import (
     ACTIVATIONS,
     DOCUMENT_LINKS,
@@ -154,6 +154,20 @@ def test_corrupt_legacy_document_rolls_back_the_whole_backfill_batch(settlement)
         "not-a-progress-record",
         {"stage": "unknown", "after": None},
         {"stage": "complete", "after": "bad"},
+        {"stage": "documents", "after": ["solar", ""]},
+        {"stage": "values", "after": "g" * 64},
+        {
+            "stage": "complete",
+            "after": ["not-expiring", "2026-03-30T12:00:00.000000+00:00", "solar", "future.json"],
+        },
+        {
+            "stage": "complete",
+            "after": ["forecast", "2026-03-30T12:00:00+00:00", "solar", "future.json"],
+        },
+        {
+            "stage": "complete",
+            "after": ["forecast", "2026-03-30T12:00:00.000000+01:00", "solar", "future.json"],
+        },
     ],
 )
 def test_corrupt_progress_cannot_enable_expiry(settlement, progress):
@@ -329,6 +343,8 @@ def test_expiry_cursor_resumes_across_kinds_ages_and_namespaces(settlement):
         archived(demand, "forecast", identity, {"version": identity}, age_days=33)
     root = "quality-day-frozen.json"
     demand.write(root, {"references": protected})
+    next_name = archived(demand, "forecast", "a" * 64, {"kwh": 0.125}, age_days=33)
+    next_namespace = archived(solar, "forecast", "b" * 64, {"kwh": 0.125}, age_days=33)
     solar_name = archived(solar, "forecast", "c" * 64, {"kwh": 0.25}, age_days=32)
     other_kind = archived(demand, "model-parameters", "d" * 64, {"coefficient": 0.375})
     young = archived(demand, "forecast", "e" * 64, {"kwh": 0.5}, age_days=29)
@@ -337,7 +353,8 @@ def test_expiry_cursor_resumes_across_kinds_ages_and_namespaces(settlement):
     cursor = maintenance.read("archive-retention.json")["after"]
     assert cursor[0] == "forecast" and len(cursor) == 4
     reopened = SqlDocuments(engine, "savings")
-    assert maintain_documents(reopened, NOW) == 2
+    assert maintain_documents(reopened, NOW) == 4
+    assert not demand.exists(next_name) and not solar.exists(next_namespace)
     assert not solar.exists(solar_name) and not demand.exists(other_kind)
     assert demand.exists(young)
     assert all(demand.exists(f"forecast-{identity}.json") for identity in protected)
@@ -384,3 +401,49 @@ def test_new_original_plan_after_finished_backfill_immediately_protects_forecast
     assert maintain_documents(maintenance, NOW) == 1
     assert plans.get_plan(plan["plan_id"]) == plan
     assert solar.exists(protected_name) and not solar.exists(orphan_name)
+
+
+def test_plan_thinning_releases_only_superseded_forecast_roots(settlement):
+    """An hourly anchor retains its forecast after thinning releases the superseded plan's root."""
+    _runtime, _store, maintenance, engine, plans = settlement
+    solar = SqlDocuments(engine, "solar")
+    anchor_ref, replaced_ref = "8" * 64, "9" * 64
+    anchor_forecast = archived(solar, "forecast", anchor_ref, {"version": anchor_ref, "kwh": 1})
+    replaced_forecast = archived(
+        solar, "forecast", replaced_ref, {"version": replaced_ref, "kwh": 2}
+    )
+    original = plans.get_plan("original-plan")
+    now = datetime(2026, 11, 28, 12, tzinfo=UTC)
+    anchor_start = now - timedelta(days=7)
+    for identity, generated_at, reference in (
+        ("hourly-anchor", anchor_start, anchor_ref),
+        ("hourly-replaced", anchor_start + timedelta(minutes=10), replaced_ref),
+        ("recent-active", now, None),
+    ):
+        plan = {
+            **deepcopy(original),
+            "plan_id": identity,
+            "generated_at": generated_at.isoformat(),
+        }
+        if reference is not None:
+            plan["input_snapshot"]["solar_evidence"] = {"version": reference}
+        plans.state["plan"] = plan
+        plans.save()
+    before = {
+        identity: plans.get_plan(identity) for identity in ("hourly-anchor", "hourly-replaced")
+    }
+    finish_index(maintenance)
+    assert maintain_documents(maintenance, now) == 0
+
+    assert thin(plans, maintenance, now, "UTC") == 1
+    finish_collection(SqlDocuments(engine, "savings"), now)
+
+    assert plans.get_plan("hourly-anchor") == before["hourly-anchor"]
+    assert plans.get_plan("hourly-replaced") is None
+    for identity, plan in before.items():
+        expected = {
+            key: value for key, value in plan["input_snapshot"].items() if key != "solar_evidence"
+        }
+        assert plans.get_context(identity)["input_snapshot"] == expected
+    assert solar.read(anchor_forecast) == {"version": anchor_ref, "kwh": 1}
+    assert not solar.exists(replaced_forecast)

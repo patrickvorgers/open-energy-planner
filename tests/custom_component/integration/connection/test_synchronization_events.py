@@ -147,6 +147,8 @@ def test_selected_state_push_revokes_during_a_pending_transfer_and_unloads(monke
 
     async def scenario():
         """Use live HA state callbacks and only synthetic state values through the actual gateway."""
+        from custom_components.open_energy_planner.client import AuthenticationError
+
         monkeypatch.setattr(plan_status_watch, "WATCH_SECONDS", 0.04)
         monkeypatch.setattr(observation_push, "MIN_PUSH_INTERVAL_SECONDS", 0.01)
         monkeypatch.setattr(observation_push, "COALESCE_SECONDS", 0.01)
@@ -219,6 +221,11 @@ def test_selected_state_push_revokes_during_a_pending_transfer_and_unloads(monke
             await wait_for_projection(
                 coordinator, lambda: planning_reason() == "required_measurement_unavailable"
             )
+            optional_feedback = asyncio.get_running_loop().create_future()
+            optional_feedback.set_exception(
+                AuthenticationError("Synthetic closed feedback connection")
+            )
+            coordinator.solar_feedback_task = optional_feedback
             assert await hass.config_entries.async_unload(entry.entry_id)
             assert coordinator.plan_watch_task.done()
             assert coordinator.observation_task.done()

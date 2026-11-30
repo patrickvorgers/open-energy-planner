@@ -1435,9 +1435,20 @@ def test_energy_device_names_follow_sources_preserve_user_names_and_identities()
                 for device_item in definitions
             ]
             assert [device_item.name for device_item in devices] == ["Garage battery", "South roof"]
+            groups = {device_item.id: device_item.config_subentry_id for device_item in devices}
+            assert [
+                entry.subentries[groups[device_item.id]].unique_id for device_item in devices
+            ] == [
+                "battery",
+                "solar",
+            ]
             entity_registry = er.async_get(hass)
             before = {
-                entity_item.unique_id: (entity_item.entity_id, entity_item.device_id)
+                entity_item.unique_id: (
+                    entity_item.entity_id,
+                    entity_item.device_id,
+                    entity_item.config_subentry_id,
+                )
                 for entity_item in er.async_entries_for_config_entry(
                     entity_registry, entry.entry_id
                 )
@@ -1462,7 +1473,11 @@ def test_energy_device_names_follow_sources_preserve_user_names_and_identities()
             assert registry.async_get(devices[0].id).name_by_user == "My battery"
             assert registry.async_get(devices[1].id).name == "Dashboard roof"
             after = {
-                entity_item.unique_id: (entity_item.entity_id, entity_item.device_id)
+                entity_item.unique_id: (
+                    entity_item.entity_id,
+                    entity_item.device_id,
+                    entity_item.config_subentry_id,
+                )
                 for entity_item in er.async_entries_for_config_entry(
                     entity_registry, entry.entry_id
                 )
@@ -1504,7 +1519,11 @@ def test_energy_device_names_follow_sources_preserve_user_names_and_identities()
             assert registry.async_get(devices[0].id).name == "Dashboard battery discharge"
             assert registry.async_get(devices[0].id).name_by_user == "My battery"
             assert before == {
-                entity_item.unique_id: (entity_item.entity_id, entity_item.device_id)
+                entity_item.unique_id: (
+                    entity_item.entity_id,
+                    entity_item.device_id,
+                    entity_item.config_subentry_id,
+                )
                 for entity_item in er.async_entries_for_config_entry(
                     entity_registry, entry.entry_id
                 )
@@ -1540,6 +1559,14 @@ def test_energy_device_names_follow_sources_preserve_user_names_and_identities()
                 )
                 == "Registered roof"
             )
+            manager.data["energy_sources"][0]["name"] = " sensor.pv_energy "
+            coordinator.refresh(dt_util.utcnow())
+            await hass.async_block_till_done()
+            assert registry.async_get(devices[1].id).name == "Registered roof"
+            assert {
+                device_item.id: registry.async_get(device_item.id).config_subentry_id
+                for device_item in devices
+            } == groups
             assert (
                 source_device_name(hass, {"id": "opaque", "kind": "solar", "name": " opaque "})
                 == "Solar"

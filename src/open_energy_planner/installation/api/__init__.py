@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 
 from aiohttp import web
 
+from open_energy_planner.installation.model import shared_inverter_ids
 from open_energy_planner.installation.storage import document, parse, sources
 
 
@@ -131,23 +132,14 @@ def register(app, store, solar, live, lock, persist, snapshot, membership):
                 inverter_item.inverter_id: inverter_item
                 for inverter_item in solar.configuration.inverters
             }
+            shared = shared_inverter_ids(candidate.batteries, solar.configuration.sources)
             for inverter in candidate.inverters:
                 if (
                     inverter.inverter_id in converters
                     and converters[inverter.inverter_id] != inverter
                 ):
                     raise ValueError("Linked inverter definitions disagree")
-                if (
-                    not inverter.hybrid
-                    and any(
-                        source.inverter_id == inverter.inverter_id
-                        for source in solar.configuration.sources
-                    )
-                    and any(
-                        battery.inverter_id == inverter.inverter_id
-                        for battery in candidate.batteries
-                    )
-                ):
+                if not inverter.hybrid and inverter.inverter_id in shared:
                     raise ValueError("PV and storage sharing requires hybrid connection")
 
     async def preview(request):

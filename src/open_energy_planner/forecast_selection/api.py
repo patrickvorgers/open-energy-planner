@@ -149,8 +149,8 @@ def register(
             try:
                 async with lock:
                     choices = apply_preferences()
-                    original = deepcopy(plans.state["plan"])
-                    matched = bool(original and choices and matches_current_plan(original))
+                    original = deepcopy(plans.state["plan"]) if choices else None
+                    matched = bool(original and matches_current_plan(original))
                 if matched:
                     cancelled = await complete_write(
                         runtime.process, original, choices, datetime.now(UTC)

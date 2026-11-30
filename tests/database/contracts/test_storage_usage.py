@@ -3,6 +3,7 @@
 import asyncio
 import threading
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -95,6 +96,39 @@ def test_sqlite_includes_sidecars_and_preserves_database_if_disk_read_fails(tmp_
     assert usage.status == "unavailable"
     assert (tmp_path / "archive.sqlite3-wal").read_bytes() == b"b" * 20
     engine.dispose()
+
+
+def test_unreadable_sqlite_sidecar_cannot_hide_independent_low_capacity(tmp_path, monkeypatch):
+    """An inaccessible WAL makes logical size unknown while the measured file volume remains low."""
+    path = tmp_path / "archive.sqlite3"
+    path.write_bytes(b"data")
+    unreadable_sidecar = path.with_name("archive.sqlite3-wal")
+    original_stat = Path.stat
+
+    def stat(candidate, *arguments, **keywords):
+        """Raise a permission failure specifically for the resolved WAL file."""
+        if candidate == unreadable_sidecar:
+            raise PermissionError("Synthetic restricted WAL")
+        return original_stat(candidate, *arguments, **keywords)
+
+    def volume(candidate):
+        """Measure the actual database file's low-capacity mount independently."""
+        assert candidate == path
+        return SimpleNamespace(total=100 * 1024**3, free=0)
+
+    engine = create_engine("sqlite:///" + str(path))
+    try:
+        with monkeypatch.context() as patches:
+            patches.setattr(Path, "stat", stat)
+            patches.setattr("open_energy_planner.storage.adapters.usage.shutil.disk_usage", volume)
+            measured = storage_usage(engine)
+        assert measured.database_bytes is None
+        assert measured.measurement_failed
+        assert measured.disk_total_bytes == 100 * 1024**3
+        assert measured.status == "low"
+        assert path.read_bytes() == b"data"
+    finally:
+        engine.dispose()
 
 
 @pytest.mark.parametrize("free_bytes,expected", [(0, "low"), (10 * 1024**3, "unavailable")])

@@ -24,6 +24,10 @@ MAX_REPORT_TRANSPORT_AGE_SECONDS = 30
 UNITS = {"power": "W", "energy": "kWh", "soc": "%"}
 
 
+class RepeatedGridMeter(ValueError):
+    """A physical meter cannot supply two roles in the same grid measurement group."""
+
+
 def identifier(value):
     """Return a nonblank bounded string identity or reject malformed input."""
     if not isinstance(value, str) or not value.strip() or len(value) > MAX_IDENTIFIER_LENGTH:
@@ -48,8 +52,11 @@ def number(value, *, minimum=None, maximum=None):
 def stamp(value, now):
     """Parse an aware timestamp as UTC and reject values later than the supplied clock."""
     try:
-        parsed = datetime.fromisoformat(value).astimezone(UTC)
-        if datetime.fromisoformat(value).utcoffset() is None or parsed > now:
+        parsed = datetime.fromisoformat(value)
+        if parsed.utcoffset() is None:
+            raise ValueError
+        parsed = parsed.astimezone(UTC)
+        if parsed > now:
             raise ValueError
         return parsed
     except (ValueError, TypeError, OverflowError):
@@ -68,6 +75,7 @@ def parse_configuration(body, *, revision=None):
         raise ValueError("Select at least one source")
     specs = tuple(_parse_source_binding(raw) for raw in body["bindings"])
     _validate_source_roles(specs)
+    _validate_distinct_grid_meters(specs)
     return SourceConfiguration(revision or str(uuid4()), specs)
 
 
@@ -124,6 +132,18 @@ def _validate_source_roles(specs):
         for spec in specs
     ):
         raise ValueError("Every additional export meter must be required energy")
+
+
+def _validate_distinct_grid_meters(specs):
+    """One physical meter may contribute only once to grid power or export energy."""
+    for primary_role in ("grid.power", "grid.export_energy"):
+        entities = [
+            spec.entity_id
+            for spec in specs
+            if spec.key == primary_role or spec.key.startswith(primary_role + ".")
+        ]
+        if len(set(entities)) != len(entities):
+            raise RepeatedGridMeter("Grid measurement roles must use distinct meters")
 
 
 def configuration_document(configuration):

@@ -74,6 +74,16 @@ def test_history_authentication_background_sampling_and_safe_failures(tmp_path, 
             assert custom["start"] == custom["end"] == "2026-11-17"
             assert custom["samples"] == body["samples"]
             assert custom["calendar"] == {"min_day": "2026-11-17", "max_day": "2026-11-17"}
+            before_first = await client.get(
+                "/v1/storage/history?period=custom&start=2026-11-16&end=2026-11-16",
+                headers=headers,
+            )
+            assert before_first.status == 200
+            prior = await before_first.json()
+            assert prior["period"] == "custom"
+            assert prior["start"] == prior["end"] == "2026-11-16"
+            assert prior["samples"] == [] and prior["latest"] is None
+            assert prior["calendar"] == custom["calendar"]
             for query in (
                 "start=2026-11-18&end=2026-11-17",
                 "start=2026-11-17",

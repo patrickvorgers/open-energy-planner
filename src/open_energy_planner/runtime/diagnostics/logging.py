@@ -65,6 +65,27 @@ def failure_reason(error):
     return None
 
 
+def _failure_location(error):
+    """Use the innermost raising site for repeat detection."""
+    trace = error.__traceback__ if error is not None else None
+    if trace is None:
+        return None
+    while trace.tb_next is not None:
+        trace = trace.tb_next
+    return trace.tb_frame.f_code.co_filename, trace.tb_lineno
+
+
+def _retry_notice(delay):
+    """Format the retry provided by the caller without changing its schedule."""
+    if delay is None:
+        return ""
+    if delay % SECONDS_PER_MINUTE == 0:
+        amount, unit = delay / SECONDS_PER_MINUTE, "minute"
+    else:
+        amount, unit = delay, "second"
+    return f" Retrying in {amount:g} {unit}{'' if amount == 1 else 's'}."
+
+
 class BackgroundLog:
     """Log first readiness, changed failures and recovery at normal levels, keeping repeats at DEBUG.
 
@@ -111,20 +132,14 @@ class BackgroundLog:
         self, impact, *, reason, retry_seconds=None, waiting=False, error=None, unexpected=False
     ):
         """Share failure deduplication and formatting for exceptions and unavailable evidence."""
-        trace = error.__traceback__ if error is not None else None
-        while trace is not None and trace.tb_next is not None:
-            trace = trace.tb_next
-        site = (trace.tb_frame.f_code.co_filename, trace.tb_lineno) if trace is not None else None
-        failure_key = type(error) if error is not None else None, reason, impact, site
+        failure_key = (
+            type(error) if error is not None else None,
+            reason,
+            impact,
+            _failure_location(error),
+        )
         repeated = failure_key == self.failure_key
         self.failure_key = failure_key
-        retry = ""
-        if retry_seconds is not None:
-            if retry_seconds % SECONDS_PER_MINUTE == 0:
-                amount, unit = retry_seconds / SECONDS_PER_MINUTE, "minute"
-            else:
-                amount, unit = retry_seconds, "second"
-            retry = f" Retrying in {amount:g} {unit}{'' if amount == 1 else 's'}."
         self.logger.log(
             logging.DEBUG
             if repeated
@@ -138,7 +153,7 @@ class BackgroundLog:
             "pending" if waiting else "unavailable" if error is None else "failed",
             reason,
             impact,
-            retry,
+            _retry_notice(retry_seconds),
             exc_info=(type(error), error, error.__traceback__) if unexpected else None,
         )
 

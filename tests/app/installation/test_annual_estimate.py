@@ -1,6 +1,6 @@
 """Exercise the compact annual setup estimator at its documented boundaries."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import pytest
 
@@ -29,6 +29,23 @@ def test_setup_estimate_rejects_unrequested_or_duplicate_meters(duplicate):
     other = grid if duplicate else {**grid, "entity_id": "sensor.other"}
     with pytest.raises(ValueError, match="^Unexpected setup history channel$"):
         annual_estimate([{"entity_id": grid["entity_id"], "sign": 1}], [grid, other], now=NOW)
+
+
+def test_setup_estimate_waits_for_the_last_shared_endpoint_at_utc_midnight():
+    """A shared endpoint is future evidence until its UTC day begins."""
+    terms = [{"entity_id": "sensor.import", "sign": 1}, {"entity_id": "sensor.export", "sign": -1}]
+    history = [
+        {"entity_id": "sensor.import", "points": [[START, 10], [END, 24]]},
+        {"entity_id": "sensor.export", "points": [[START, 2], [END, 9]]},
+    ]
+    assert annual_estimate(terms, history, now=NOW - timedelta(microseconds=1)) is None
+    assert annual_estimate(terms, history, now=NOW) == {
+        "annual_kwh": 365.0,
+        "days": 7,
+        "start": START,
+        "end": END,
+        "extrapolated": True,
+    }
 
 
 @pytest.mark.parametrize(

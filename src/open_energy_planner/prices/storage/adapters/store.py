@@ -50,7 +50,10 @@ class PriceStore:
             or any(candidate not in "0123456789abcdef" for candidate in name)
         ):
             raise ValueError("Invalid price archive reference")
-        data = self.documents.read(f"{name}.json")
+        return self._decode(name, self.documents.read(f"{name}.json"))
+
+    def _decode(self, name, data):
+        """Rebuild normalized evidence and verify its exact immutable identity."""
         if not isinstance(data, dict):
             raise TypeError("Expected a price archive object")
         points = tuple(
@@ -75,21 +78,27 @@ class PriceStore:
         with self.documents.transaction():
             if len(series) > MAX_PRICE_SERIES:
                 raise ValueError("Too many cached price sources")
-            for source in series:
-                target = f"{source.version}.json"
-                if not self.documents.exists(target):
-                    self._replace(target, asdict(source))
-                else:
-                    # Do not report recovery while pointing back at corrupt archive data.
-                    try:
-                        self._read(source.version)
-                    except (ValueError, TypeError, KeyError) as error:
-                        raise OSError("Existing price archive is unusable") from error
+            self._retain_versions(series)
             self._replace(self.current_name, [series_item.version for series_item in series])
             if hasattr(self.documents, "engine"):
                 from open_energy_planner.prices.storage.adapters.published import retain
 
                 retain(self.documents.pending.connection, series)
+
+    def _retain_versions(self, series):
+        """Check retained documents together and write each missing identity once."""
+        by_name = {}
+        for source in series:
+            by_name.setdefault(f"{source.version}.json", source)
+        try:
+            existing = self.documents.read_many(by_name)
+            for name, data in existing.items():
+                self._decode(by_name[name].version, data)
+        except (ValueError, TypeError, KeyError) as error:
+            raise OSError("Existing price archive is unusable") from error
+        for name, source in by_name.items():
+            if name not in existing:
+                self._replace(name, asdict(source))
 
     def _replace(self, path, data):
         """Write through the configured archive, with SQL transactions owned by the store operation."""
