@@ -450,14 +450,20 @@ def test_replay_retains_unloaded_weather_days_and_admits_only_current_evidence(
 
 
 def test_runtime_only_admits_replays_of_current_weather_windows(tmp_path, monkeypatch):
-    """Reject an obsolete first result without discarding equal, unrelated or calendar evidence."""
+    """Replay restored Recorder inputs and exact weather runs without accepting obsolete scores."""
     from dataclasses import replace
     from threading import Event
 
     from open_energy_planner.appliances.forecasting import parse_selection
     from open_energy_planner.demand.runtime import DemandRuntime
     from open_energy_planner.forecast_selection import device_history
-    from open_energy_planner.weather.model import TemperatureHour
+    from open_energy_planner.history.importer import parse_report
+    from open_energy_planner.installation.location import SiteLocation
+    from open_energy_planner.storage.adapters.documents import SqlDocuments
+    from open_energy_planner.storage.series import SeriesArchive
+    from open_energy_planner.weather.provider import forecast_weather_query
+    from open_energy_planner.weather.run_cache import ForecastWeatherCache
+    from tests.app.demand.history_support import history_report, receive_source
     from tests.app.demand.test_demand import channel, config
     from tests.app.forecast.support.weather_learning import START, history
 
@@ -468,16 +474,13 @@ def test_runtime_only_admits_replays_of_current_weather_windows(tmp_path, monkey
     store = make_store(tmp_path, DemandStore)
     store.save(configuration)
     runtime = DemandRuntime(store)
-    runtime.consumers.sync(
-        {
-            "entities": [{"entity_id": entity} for entity in (heat, calendar)],
-            "suggestions": {
-                "consumers": [
-                    {"entity_id": entity, "upstream": None} for entity in (heat, calendar)
-                ],
-            },
-        }
-    )
+    catalogue = {
+        "entities": [{"entity_id": entity} for entity in (heat, calendar)],
+        "suggestions": {
+            "consumers": [{"entity_id": entity, "upstream": None} for entity in (heat, calendar)]
+        },
+    }
+    runtime.consumers.sync(catalogue)
     runtime.consumers.save(
         parse_selection(
             [
@@ -487,32 +490,59 @@ def test_runtime_only_admits_replays_of_current_weather_windows(tmp_path, monkey
         ),
         runtime.consumers.version,
     )
-    runtime.histories["sensor.house"] = channel(
-        "sensor.house", [row.residual_kwh + 0.5 for row in measured]
-    )
-    runtime.data_versions["sensor.house"] = "household evidence"
-    runtime.consumers.histories[heat] = channel(heat, [row.residual_kwh for row in measured])
-    runtime.consumers.histories[calendar] = channel(calendar, [0.1] * len(measured))
+    household = channel("sensor.house", [row.residual_kwh + 0.5 for row in measured])
+    receive_source(runtime, household, now)
+    assert set(runtime.histories) == {"sensor.house"}
+    for entity, increments in (
+        (heat, [row.residual_kwh for row in measured]),
+        (calendar, [0.1] * len(measured)),
+    ):
+        retained = channel(entity, increments)
+        for _ in range(5):
+            pending = runtime.consumers.request(configuration, now)
+            if pending is None or pending["entity_id"] != entity:
+                break
+            report = parse_report(history_report(pending, retained))
+            runtime.consumers.receive(pending, report, now=now)
+        assert entity in runtime.consumers.histories
+
+    assert runtime.consumers.request(configuration, now) is None
+
+    durable_household, durable_consumers = runtime.histories, runtime.consumers.histories
+    store.documents.engine.dispose()
+    store = make_store(tmp_path, DemandStore)
+    runtime = DemandRuntime(store)
+    runtime.consumers.sync(catalogue)
+    assert runtime.histories == durable_household
+    assert runtime.consumers.histories == durable_consumers
+    location = SiteLocation(52, 5, "UTC")
     runtime.weather(observations)
-    runtime.set_weather_location((52.0, 5.0))
+    runtime.set_weather_location((location.latitude, location.longitude))
     runtime.set_live_weather(
         tuple(TemperatureHour(now + timedelta(hours=hour), 8, now) for hour in range(73)),
         "b" * 64,
         now + timedelta(hours=2),
     )
 
+    cache = ForecastWeatherCache(SeriesArchive(SqlDocuments(store.documents.engine, "weather")))
+
     def original(days_ago, *, delay=0, temperature=6):
-        """Generate separate original receipts for a fixed installation."""
+        """Read the archived original provider receipt for this replay window."""
         initial = now - timedelta(days=days_ago) + timedelta(hours=delay)
-        return ForecastWeatherRun(
+        query = forecast_weather_query(location, initial)
+        run = ForecastWeatherRun(
             initialized_at=initial,
             received_at=now,
-            location_version="a" * 64,
+            location_version=query["location_version"],
             hours=tuple(
                 WeatherHour(initial + timedelta(hours=hour), 0, 0, 0, temperature, 0, now)
                 for hour in range(95)
             ),
         )
+        cache.write(query, run)
+        restored = cache.read(query)
+        assert restored.version == run.version
+        return restored
 
     def build(elapsed):
         """Advance the real forecasting path and project the admitted historic versions."""
