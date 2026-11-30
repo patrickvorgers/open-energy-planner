@@ -24,116 +24,123 @@ def validate(problem, plan, tolerance):
     controls = {}
     quarter_seconds = FINE_INTERVAL_MINUTES * SECONDS_PER_MINUTE
 
-    def require(condition, reason):
-        """Fail closed before publication when independent physical evidence disagrees."""
-        if not condition:
-            raise ValueError(reason)
-
     for interval_index, (step, flow) in enumerate(zip(problem.intervals, plan.flows, strict=True)):
         rows = {row.device_id: row for row in flow.thermal}
-        require(
+        _require(
             len(rows) == len(flow.thermal) and rows.keys() == works.keys(), "Thermal identities"
         )
         end = step.start + timedelta(hours=step.duration_h)
         for identity, row in rows.items():
             work = works[identity]
-            require(
-                all(
-                    type(value) in (int, float) and isfinite(value)
-                    for value in (
-                        row.ac_kwh,
-                        row.end_c,
-                        row.shortfall_kwh,
-                        row.power_w,
-                        row.unmet_draw_kwh,
-                    )
-                ),
-                "Thermal finite physical evidence",
-            )
-            require(
-                row.ac_kwh >= -tolerance
-                and row.shortfall_kwh >= -tolerance
-                and -tolerance <= row.unmet_draw_kwh <= work.demand_kwh[interval_index] + tolerance
-                and -tolerance <= row.end_c <= work.maximum_c + tolerance,
-                "Thermal physical bounds",
-            )
-            require(
-                row.unmet_draw_kwh <= tolerance or row.end_c * work.capacity_kwh_per_c <= tolerance,
-                "Thermal unmet draw requires exhausted heat",
-            )
-            require(
-                abs(row.power_w) <= THERMAL_COMMAND_WATT_TOLERANCE
-                or abs(row.power_w - work.heater_w) <= THERMAL_COMMAND_WATT_TOLERANCE,
-                "Thermal fixed heater power",
-            )
+            _validate_evidence(work, row, interval_index, tolerance)
             active_start = max(step.start, work.state_at or step.start)
             duration_hours = max(0, (end - active_start).total_seconds())
             duration_hours /= SECONDS_PER_HOUR
             if duration_hours:
-                if active_start >= work.ready_at:
-                    quarter = int(active_start.timestamp()) // quarter_seconds
-                    require(
-                        end.timestamp()
-                        <= (quarter + 1) * quarter_seconds + THERMAL_TIME_TOLERANCE_SECONDS,
-                        "Thermal refined control interval",
-                    )
-                    control_key = (identity, quarter)
-                    control_power = controls.setdefault(control_key, row.power_w)
-                    require(
-                        abs(row.power_w - control_power) <= THERMAL_COMMAND_WATT_TOLERANCE,
-                        "Thermal quarter control",
-                    )
-                else:
-                    require(
-                        abs(row.power_w) <= THERMAL_COMMAND_WATT_TOLERANCE,
-                        "Thermal heating before readiness",
-                    )
-                decay_exponent = (
-                    work.loss_w_per_c * duration_hours / WATTS_PER_KW / work.capacity_kwh_per_c
-                )
-                decay = exp(-decay_exponent)
-                heating_factor = (
-                    1 - decay_exponent / 2 + decay_exponent * decay_exponent / 6
-                    if decay_exponent < SMALL_DECAY_EXPONENT
-                    else (1 - decay) / decay_exponent
-                )
-                ambient = (
-                    work.ambient_profile_c[interval_index]
-                    if work.ambient_profile_c
-                    else work.ambient_c
-                )
-                expected_temperature = (
-                    ambient
-                    + (previous[identity] - ambient) * decay
-                    + (
-                        work.efficiency * row.ac_kwh
-                        - work.demand_kwh[interval_index]
-                        + row.unmet_draw_kwh
-                    )
-                    * heating_factor
-                    / work.capacity_kwh_per_c
+                _validate_command(work, row, active_start, end, quarter_seconds, controls)
+                expected_temperature = _expected_temperature(
+                    work, row, interval_index, previous[identity], duration_hours
                 )
             else:
-                require(
+                _require(
                     abs(row.power_w) <= THERMAL_COMMAND_WATT_TOLERANCE,
                     "Thermal heating before state admission",
                 )
-                require(
+                _require(
                     abs(row.unmet_draw_kwh) <= tolerance,
                     "Thermal unmet draw before state admission",
                 )
                 expected_temperature = previous[identity]
-            require(
+            _require(
                 abs(row.ac_kwh - row.power_w * duration_hours / WATTS_PER_KW) <= tolerance,
                 "Thermal AC energy",
             )
-            require(
+            _require(
                 abs(row.end_c - expected_temperature) * work.capacity_kwh_per_c <= tolerance,
                 "Thermal heat balance",
             )
             expected_shortfall = max(0.0, work.minimum_c - row.end_c) * work.capacity_kwh_per_c
-            require(
+            _require(
                 abs(row.shortfall_kwh - expected_shortfall) <= tolerance,
                 "Thermal physical shortfall",
             )
             previous[identity] = row.end_c
+
+
+def _require(condition, reason):
+    """Fail closed before publication when independent physical evidence disagrees."""
+    if not condition:
+        raise ValueError(reason)
+
+
+def _validate_evidence(work, row, interval_index, tolerance):
+    """Validate finite physical evidence before any command or heat-balance arithmetic."""
+    _require(
+        all(
+            type(value) in (int, float) and isfinite(value)
+            for value in (
+                row.ac_kwh,
+                row.end_c,
+                row.shortfall_kwh,
+                row.power_w,
+                row.unmet_draw_kwh,
+            )
+        ),
+        "Thermal finite physical evidence",
+    )
+    _require(
+        row.ac_kwh >= -tolerance
+        and row.shortfall_kwh >= -tolerance
+        and -tolerance <= row.unmet_draw_kwh <= work.demand_kwh[interval_index] + tolerance
+        and -tolerance <= row.end_c <= work.maximum_c + tolerance,
+        "Thermal physical bounds",
+    )
+    _require(
+        row.unmet_draw_kwh <= tolerance or row.end_c * work.capacity_kwh_per_c <= tolerance,
+        "Thermal unmet draw requires exhausted heat",
+    )
+    _require(
+        abs(row.power_w) <= THERMAL_COMMAND_WATT_TOLERANCE
+        or abs(row.power_w - work.heater_w) <= THERMAL_COMMAND_WATT_TOLERANCE,
+        "Thermal fixed heater power",
+    )
+
+
+def _validate_command(work, row, active_start, end, quarter_seconds, controls):
+    """Allow heater commands only after readiness and keep refined pieces on one quarter command."""
+    if active_start >= work.ready_at:
+        quarter = int(active_start.timestamp()) // quarter_seconds
+        _require(
+            end.timestamp() <= (quarter + 1) * quarter_seconds + THERMAL_TIME_TOLERANCE_SECONDS,
+            "Thermal refined control interval",
+        )
+        control_key = (work.device_id, quarter)
+        control_power = controls.setdefault(control_key, row.power_w)
+        _require(
+            abs(row.power_w - control_power) <= THERMAL_COMMAND_WATT_TOLERANCE,
+            "Thermal quarter control",
+        )
+    else:
+        _require(
+            abs(row.power_w) <= THERMAL_COMMAND_WATT_TOLERANCE,
+            "Thermal heating before readiness",
+        )
+
+
+def _expected_temperature(work, row, interval_index, previous, duration_hours):
+    """Evaluate the independent heat equation for the admitted portion of an interval."""
+    decay_exponent = work.loss_w_per_c * duration_hours / WATTS_PER_KW / work.capacity_kwh_per_c
+    decay = exp(-decay_exponent)
+    heating_factor = (
+        1 - decay_exponent / 2 + decay_exponent * decay_exponent / 6
+        if decay_exponent < SMALL_DECAY_EXPONENT
+        else (1 - decay) / decay_exponent
+    )
+    ambient = work.ambient_profile_c[interval_index] if work.ambient_profile_c else work.ambient_c
+    return (
+        ambient
+        + (previous - ambient) * decay
+        + (work.efficiency * row.ac_kwh - work.demand_kwh[interval_index] + row.unmet_draw_kwh)
+        * heating_factor
+        / work.capacity_kwh_per_c
+    )

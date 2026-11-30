@@ -225,7 +225,19 @@ def test_room_virtual_targets_stop_on_thermostat_override_or_shared_source(tmp_p
             power.power_w = 0
             assert target.native_value is None
             assert enabled.available and enabled.is_on is False
+            hass.states.async_set(
+                "climate.hall", "heat", {"current_temperature": 19.9, "temperature": 20}
+            )
+            assert target.native_value is None
+            assert not enabled.available
+            hass.states.async_set(
+                "climate.hall", "heat", {"current_temperature": 20.1, "temperature": 20}
+            )
             power.power_w = 1000
+            data.consumer_forecasts["options"].append({})
+            assert not enabled.available
+            data.consumer_forecasts["options"].pop()
+            assert enabled.available and enabled.is_on
             data.thermal["shared_sources"] = [{"meter": meter}]
             assert target.native_value is None
             assert not enabled.available
@@ -377,6 +389,8 @@ def test_capture_keeps_complete_climate_measurements_and_original_report(
         "revision",
         "binding",
         "ownership",
+        "malformed_ownership",
+        "missing_plan",
         "temperature",
         "power",
         "paused",
@@ -405,6 +419,10 @@ def test_permission_withdrawal_is_local_and_independent(tmp_path, failure):
                 )
             elif failure == "ownership":
                 peer.consumer_forecasts["options"] = []
+            elif failure == "malformed_ownership":
+                peer.consumer_forecasts["options"].append({})
+            elif failure == "missing_plan":
+                peer.schedule.document = None
             elif failure == "temperature":
                 report(hass, 65)
             elif failure == "power":
