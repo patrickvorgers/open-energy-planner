@@ -8,7 +8,12 @@ import pytest
 from playwright.sync_api import expect
 
 from open_energy_planner.savings.evidence import evidence as plan_evidence
-from tests.frontend.browser.helpers import TOKEN, open_chart_series, wait_for_product_reads
+from tests.frontend.browser.helpers import (
+    TOKEN,
+    open_chart_series,
+    open_primary_navigation,
+    wait_for_product_reads,
+)
 
 
 @pytest.fixture
@@ -1695,3 +1700,51 @@ def test_financial_reference_issue_keeps_physical_bars_visible(app_page):
         return graph.data.datasets.some(series => series.type === 'bar' && series.data.some(point => point.y !== null));
     }""")
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+
+@pytest.mark.parametrize("app_site", ["savings"], indirect=True)
+@pytest.mark.parametrize("view_after_request", ["savings", "newer-refresh", "same-refresh"])
+def test_planning_listing_failure_only_updates_the_current_overview(
+    automatic_plan_overview, view_after_request
+):
+    """A failed list read reports only for the visible view and newest refresh."""
+    state = automatic_plan_overview
+    page = state["page"]
+    held = []
+
+    def hold_first_listing(route):
+        """Let newer listing requests use the existing successful archive fixture."""
+        if held:
+            route.fallback()
+        else:
+            held.append(route)
+
+    page.route("**/v1/plans?limit=20", hold_first_listing)
+    refresh = page.get_by_role("button", name="Refresh overview", exact=True)
+    with page.expect_request("**/v1/plans?limit=20"):
+        refresh.click()
+    assert len(held) == 1
+    status = page.locator("#overview-status")
+    if view_after_request == "savings":
+        open_primary_navigation(page)
+        with page.expect_response("**/v1/savings?*") as savings:
+            page.get_by_role("link", name="Savings", exact=True).click()
+        assert savings.value.ok
+        expect(page.locator("#savings-view")).to_be_visible()
+        expect(page.locator("#savings-status")).not_to_contain_text("Loading")
+    elif view_after_request == "newer-refresh":
+        with page.expect_response(
+            f"**/v1/plans/{state['original']['plan_id']}/comparison?view=plan"
+        ) as plan:
+            refresh.click()
+        assert plan.value.ok
+    expect(status).to_contain_text("Connected")
+
+    held[0].fulfill(status=503, body="Temporary synthetic plan listing failure")
+    wait_for_product_reads(page)
+    if view_after_request == "same-refresh":
+        expect(status).to_have_text("Cannot read this view (503).")
+        refresh.click()
+        expect(status).to_contain_text("Connected")
+    else:
+        expect(status).to_contain_text("Connected")

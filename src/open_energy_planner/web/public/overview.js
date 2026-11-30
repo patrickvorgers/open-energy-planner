@@ -18,6 +18,7 @@ let requestedPlan = new URL(location.href).searchParams.get("plan");
 let selectedLinkedPlan = false;
 let token = "", cursor = null, selectionRequest = 0, periodRequest = 0;
 let planRefreshEnabled = false, planRefreshBusy = false, overviewLoads = 0, renderedPlanId = null;
+let overviewLoadRequest = 0;
 let planReadPending = false;
 let simulationReadPending = false;
 let evidenceRequest = null;
@@ -2249,18 +2250,27 @@ function ownsSavingsConnection(period, selection) {
 async function load() {
     if (!overviewSessionReady && !await initializeOverview()) return;
     overviewLoads++;
+    const request = ++overviewLoadRequest, selection = selectionRequest;
+    const savingsView = location.hash === "#savings";
     try {
         const signal = AbortSignal.timeout(PLAN_READ_TIMEOUT_MILLISECONDS);
-        if (location.hash === "#savings") {
-            const selection = selectionRequest, read = savings(signal), period = periodRequest;
-            if (await read && ownsSavingsConnection(period, selection)) $("overview-status").textContent = CONNECTED_MESSAGE;
+        if (savingsView) {
+            const read = savings(signal), period = periodRequest;
+            if (await read && request === overviewLoadRequest && ownsSavingsConnection(period, selection)) {
+                $("overview-status").textContent = CONNECTED_MESSAGE;
+            }
             return;
         }
         const results = await overviewPlanningReads(signal);
         const failure = results.find(result => result.status === "rejected");
         if (failure) throw failure.reason;
     }
-    catch (error) { $("overview-status").textContent = error.message; }
+    catch (error) {
+        if (request === overviewLoadRequest && selection === selectionRequest
+            && savingsView === (location.hash === "#savings")) {
+            $("overview-status").textContent = error.message;
+        }
+    }
     finally { overviewLoads--; }
 }
 let planRefreshTimer, quarterRefreshTimer;
