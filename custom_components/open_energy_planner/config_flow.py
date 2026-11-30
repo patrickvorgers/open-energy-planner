@@ -142,7 +142,7 @@ class PlannerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 continue
             if entry.data.get("replacement_pending") and not entry.disabled_by:
                 return await self._bind(instance, {**entry.data, "url": url}, reconnect_entry=entry)
-            self._abort_if_unique_id_configured(updates={"url": url})
+            return await self._refresh_discovered_address(entry, instance, url)
         self._pair_url, self._pair_pin, self._pair_instance = url, pin, instance
         self._pair_secret = secrets.token_urlsafe(PAIRING_CREDENTIAL_ENTROPY_BYTES)
         proof = hashlib.sha256(self._pair_secret.encode()).hexdigest()
@@ -158,6 +158,26 @@ class PlannerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             self._wait_for_consent(), "OEP app consent"
         )
         return await self.async_step_pairing()
+
+    async def _refresh_discovered_address(self, entry, instance, url):
+        """Confirm a changed endpoint before updating an existing paired connection."""
+        current = entry.data
+        updates = None
+        if url != current.get("url") and not entry.disabled_by:
+            try:
+                await self._verify_binding(instance, {**current, "url": url})
+            except (ClientError, TimeoutError, ValueError, KeyError):
+                return self.async_abort(reason="pairing_failed")
+            if (
+                entry.data is not current
+                or entry.disabled_by
+                or self.hass.config_entries.async_entry_for_domain_unique_id(DOMAIN, instance)
+                is not entry
+            ):
+                return self.async_abort(reason="pairing_failed")
+            updates = {"url": url}
+        self._abort_if_unique_id_configured(updates=updates)
+        return self.async_abort(reason="already_configured")
 
     async def _wait_for_consent(self):
         """Prove request ownership over pinned TLS. No integration entry exists until app approval."""
