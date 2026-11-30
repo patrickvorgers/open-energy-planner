@@ -6,11 +6,8 @@ function visibleFocusTarget(element) {
     return element && element !== document.body && element.isConnected && !element.disabled && element.getClientRects().length > 0;
 }
 
-/** Return explicit consent only. Concurrent requests and every dismissal cancel safely. */
-export async function confirmAction({title, message, confirmLabel, returnFocus = document.activeElement}) {
-    if (pending) return false;
-    pending = true;
-    const opener = returnFocus;
+/** Build the native dialog and bind its keyboard and backdrop dismissals. */
+function createConfirmationDialog({title, message, confirmLabel}) {
     const dialog = document.createElement("dialog");
     dialog.className = "confirmation-dialog";
     dialog.setAttribute("role", "alertdialog");
@@ -30,6 +27,25 @@ export async function confirmAction({title, message, confirmLabel, returnFocus =
         const bounds = dialog.getBoundingClientRect();
         if (event.target === dialog && (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom)) dialog.close("cancel");
     });
+    return dialog;
+}
+
+/** Restore focus to its opener or the visible content heading. */
+function restoreConfirmationFocus(opener) {
+    const heading = document.querySelector("main h1");
+    const target = visibleFocusTarget(opener) ? opener : heading;
+    if (visibleFocusTarget(target)) {
+        if (target === heading) heading.setAttribute("tabindex", "-1");
+        target.focus({preventScroll: true});
+    }
+}
+
+/** Return explicit consent only. Concurrent requests and every dismissal cancel safely. */
+export async function confirmAction({title, message, confirmLabel, returnFocus = document.activeElement}) {
+    if (pending) return false;
+    pending = true;
+    const opener = returnFocus;
+    const dialog = createConfirmationDialog({title, message, confirmLabel});
     document.body.append(dialog);
     try {
         return await new Promise(resolve => {
@@ -41,13 +57,6 @@ export async function confirmAction({title, message, confirmLabel, returnFocus =
         const preserveFocus = focused !== opener && !dialog.contains(focused) && visibleFocusTarget(focused);
         dialog.remove();
         pending = false;
-        if (!preserveFocus) {
-            const heading = document.querySelector("main h1");
-            const target = visibleFocusTarget(opener) ? opener : heading;
-            if (visibleFocusTarget(target)) {
-                if (target === heading) heading.setAttribute("tabindex", "-1");
-                target.focus({preventScroll: true});
-            }
-        }
+        if (!preserveFocus) restoreConfirmationFocus(opener);
     }
 }

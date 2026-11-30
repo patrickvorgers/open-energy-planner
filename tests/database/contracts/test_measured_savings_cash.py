@@ -288,6 +288,7 @@ def test_frozen_market_identity_never_bills_an_old_frame_under_another_currency(
         """Fail immediately if the frozen frame causes any legacy lookup."""
         pytest.fail("A frame with a frozen market must not look up historical markets")
 
+    monkeypatch.setattr(store, "activations", unexpected_lookup)
     monkeypatch.setattr(store, "context_plan", unexpected_lookup)
     monkeypatch.setattr(plans, "get_context", unexpected_lookup)
     with engine.begin() as connection:
@@ -512,12 +513,12 @@ def test_capture_splits_market_changes_but_batches_unchanged_markets(settlement,
     )
 
 
-def test_legacy_market_lookup_respects_activation_changes_while_disabled(settlement):
+def test_legacy_market_lookup_respects_activation_changes_while_disabled(settlement, monkeypatch):
     """A disabled predecessor still owns the first old quarter, and the next market owns only the following quarter."""
     from open_energy_planner.savings.storage.adapters.sqlalchemy import stamp
     from open_energy_planner.storage.adapters.lifecycle.schema import ACTIVATIONS
 
-    runtime, _store, _documents, engine, plans = settlement
+    runtime, store, _documents, engine, plans = settlement
     midnight, _ = day_window("2026-10-22", "UTC")
     plans.state["plan"] = {
         "plan_id": "changed-market",
@@ -558,7 +559,16 @@ def test_legacy_market_lookup_respects_activation_changes_while_disabled(settlem
                 ),
             ),
         )
-    for area in ("NL", "BE"):
+    original_activations = store.activations
+    activations = []
+
+    def read_activations(start, end):
+        """Retain the same bounded chronology across both quarters of a daily calculation."""
+        activations.append((start, end))
+        return original_activations(start, end)
+
+    monkeypatch.setattr(store, "activations", read_activations)
+    for index, area in enumerate(("NL", "BE"), start=1):
         report = DailySavings(runtime).calculate(
             "2026-10-22",
             "UTC",
@@ -566,6 +576,7 @@ def test_legacy_market_lookup_respects_activation_changes_while_disabled(settlem
             START + timedelta(days=2),
             START,
         )
+        assert activations == [(midnight, midnight + timedelta(days=1))] * index
         assert report["energy"]["grid_import"]["kwh"] == 2
         assert report["cash"]["coverage_seconds"] == 900
         assert report["cash"]["actual_cost"] == pytest.approx(0.3)

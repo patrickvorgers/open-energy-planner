@@ -7,7 +7,11 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from open_energy_planner.contracts.bonus_history import BonusBudgetPreview, BonusHistory
-from open_energy_planner.contracts.bonus_statistics import derive_statistics, parse_statistics
+from open_energy_planner.contracts.bonus_statistics import (
+    StatisticsBasis,
+    derive_statistics,
+    parse_statistics,
+)
 from open_energy_planner.contracts.compilation import BonusCompiler
 from open_energy_planner.storage.counters import CounterStore
 from tests.app.history.support.bonus import NOW, START, inputs
@@ -60,6 +64,49 @@ def test_complete_sum_history_counts_resets_without_live_physical_reading():
     assert evidence.initial_kwh == 8
     assert evidence.meter_kwh == 108
     assert BonusHistory().request(contract, config, book, NOW) is None
+
+
+@pytest.mark.parametrize(
+    ("fault", "message"),
+    [
+        ("before_opening", "outside requested hour boundaries"),
+        ("after_last_hour", "outside requested hour boundaries"),
+        ("duplicate_hour", "Unordered export statistics"),
+        ("duplicate_member", "Export statistics membership changed"),
+    ],
+)
+def test_report_requires_exact_members_and_requested_hour_boundaries(fault, message):
+    """A Recorder report cannot append an unrequested hour or duplicate retained evidence."""
+    contract, config = inputs()
+    request = BonusHistory().request(contract, config, None, NOW)
+    body = report(request)
+    channel = body["statistics"][0]
+    if fault == "before_opening":
+        channel["hours"][0][0] = (START - timedelta(hours=2)).timestamp()
+    elif fault == "after_last_hour":
+        channel["hours"][-1][0] = request.end.timestamp()
+    elif fault == "duplicate_hour":
+        channel["hours"][1][0] = channel["hours"][0][0]
+    else:
+        body["statistics"].append(channel)
+    with pytest.raises(ValueError, match=message):
+        parse_statistics(body, request)
+
+
+@pytest.mark.parametrize(
+    ("field", "message"),
+    [
+        ("history_digest", "Invalid statistics validation evidence"),
+        ("rejected_digest", "Invalid rejected statistics evidence"),
+    ],
+)
+def test_retained_statistics_reject_noncanonical_history_digests(field, message):
+    """Archived accepted and rejected evidence both require exact lowercase hexadecimal digests."""
+    basis = derive().seeds[0].statistics
+    document = basis.document()
+    assert StatisticsBasis.parse(document) == basis
+    with pytest.raises(ValueError, match=message):
+        StatisticsBasis.parse({**document, field: "A" * 64})
 
 
 @pytest.mark.parametrize("missing", ["export_meter", "active_period"])

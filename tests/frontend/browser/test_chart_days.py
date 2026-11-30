@@ -135,6 +135,15 @@ def test_calendar_bands_follow_installation_days_and_resize(
                 duration / (sum(hours) - 12), abs=0.001
             )
         assert clipped["data"] == initial["data"]
+        assert [heading["label"] for heading in clipped["headings"]] == [
+            heading["label"] for heading in initial["headings"]
+        ]
+        assert page.evaluate("""() => {
+            const original = [...document.querySelector('.chart-day-headings').children];
+            window.calendar.draw();
+            return original.every((heading,index) =>
+                heading === document.querySelector('.chart-day-headings').children[index]);
+        }""")
         page.evaluate("window.calendar.data.datasets=[];window.calendar.update('none')")
         assert page.locator(".chart-day-headings > span").count() == 0
         assert page.evaluate("window.calendar.options.layout.padding.top") == 0
