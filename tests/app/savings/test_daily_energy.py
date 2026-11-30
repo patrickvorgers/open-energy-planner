@@ -57,6 +57,7 @@ def test_explicit_zero_channels_are_valid_measured_energy():
         ("terms", [{"entity_id": "sensor.import", "sign": 1}] * 2),
         ("solar", [None]),
         ("solar", [{"entity_id": "PRIVATE-BINDING-SENTINEL"}]),
+        ("solar", [{"entity_id": "sensor.pv", "measurement_boundary": "dc"}] * 2),
     ],
 )
 def test_malformed_binding_cannot_partially_mutate_measured_totals(binding, value):
@@ -106,4 +107,21 @@ def test_signed_household_balance_retains_kwh_without_changing_channel_direction
         "grid_export": {"kwh": 0.5, "coverage_seconds": 900},
         "household": {"kwh": 2.5, "coverage_seconds": 900},
         "solar_ac": {"kwh": 0.75, "coverage_seconds": 900},
+    }
+
+
+def test_negative_household_and_dc_solar_do_not_remove_measured_grid_totals():
+    """Each metric admits its own meter evidence and reports an unusable reading as missing."""
+    selected = bindings()
+    selected["solar"][0]["measurement_boundary"] = "dc"
+    totals = {
+        name: {"kwh": None, "coverage_seconds": 0.0}
+        for name in ("grid_import", "grid_export", "household", "solar_ac")
+    }
+    add_energy(totals, frame(imported_kwh=0.25, exported_kwh=0.5), selected)
+    assert totals == {
+        "grid_import": {"kwh": 0.25, "coverage_seconds": 900},
+        "grid_export": {"kwh": 0.5, "coverage_seconds": 900},
+        "household": {"kwh": None, "coverage_seconds": 0},
+        "solar_ac": {"kwh": None, "coverage_seconds": 0},
     }
