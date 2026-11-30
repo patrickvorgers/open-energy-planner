@@ -121,20 +121,27 @@ def _validate_forecast(forecast):
 
 
 def _validate_steps(steps):
-    """Require bounded native intervals and finite, nonnegative energy."""
+    """Keep forecasts bounded and reject intervals that could double-count energy."""
     if len(steps) > MAX_STEPS:
         raise ValueError("Too many forecast steps")
+    previous_end = None
     for step in steps:
-        timestamp(step["start"])
-        if (
-            any(
-                type(step[key]) not in (int, float) or not isfinite(step[key])
-                for key in ("kwh", "duration_h")
-            )
-            or step["kwh"] < 0
-            or step["duration_h"] not in SUPPORTED_DURATIONS_HOURS
-        ):
-            raise ValueError("Invalid consumer forecast quantity")
+        start, end = _step_bounds(step)
+        if previous_end is not None and start < previous_end:
+            raise ValueError("Consumer forecast intervals overlap or are out of order")
+        previous_end = end
+
+
+def _step_bounds(step):
+    """Parse the elapsed interval and validate its resolution and energy."""
+    start = timestamp(step["start"])
+    energy = step["kwh"]
+    if type(energy) not in (int, float) or not isfinite(energy) or energy < 0:
+        raise ValueError("Invalid consumer forecast quantity")
+    duration = step["duration_h"]
+    if type(duration) not in (int, float) or duration not in SUPPORTED_DURATIONS_HOURS:
+        raise ValueError("Invalid consumer forecast quantity")
+    return start, start + timedelta(hours=duration)
 
 
 def _selected_consumer_sensors(document):

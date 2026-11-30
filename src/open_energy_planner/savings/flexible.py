@@ -192,40 +192,49 @@ def service_issue(plan, services):
     original = plan["expected_flows"]
     data = plan["input_snapshot"]["problem"]
     for work in data.get("ev_work", ()):
-        identity = work["session_id"]
-        totals = [
-            fsum(
-                row["stored_kwh"]
-                for flow in rows
-                for row in flow.get("ev", ())
-                if row["session_id"] == identity
-            )
-            for rows in (services, original)
-        ]
-        if abs(totals[0] - totals[1]) > REFERENCE_SERVICE_TOLERANCE_KWH:
+        if _ev_delivery_differs(work["session_id"], services, original):
             return SERVICE_ISSUE
     for work in data.get("thermal_work", ()):
-        identity = work["device_id"]
-        paired = [
-            next(row for row in flow["thermal"] if row["device_id"] == identity)
-            for rows in (services, original)
-            for flow in rows
-        ]
-        baseline, optimized = paired[: len(services)], paired[len(services) :]
-        for key in ("shortfall_kwh", "unmet_draw_kwh"):
-            totals = [
-                fsum(
-                    row[key] * (step["duration_h"] if key == "shortfall_kwh" else 1)
-                    for row, step in zip(rows, data["intervals"], strict=True)
-                )
-                for rows in (baseline, optimized)
-            ]
-            if abs(totals[0] - totals[1]) > REFERENCE_SERVICE_TOLERANCE_KWH:
-                return SERVICE_ISSUE
-        deficits = [
-            max(0, work["terminal_c"] - rows[-1]["end_c"]) * work["capacity_kwh_per_c"]
-            for rows in (baseline, optimized)
-        ]
-        if abs(deficits[0] - deficits[1]) > REFERENCE_SERVICE_TOLERANCE_KWH:
+        if _thermal_service_differs(work, data, services, original):
             return SERVICE_ISSUE
     return None
+
+
+def _ev_delivery_differs(identity, services, original):
+    """Compare the total delivered charge for one archived session."""
+    baseline, optimized = (
+        fsum(
+            row["stored_kwh"]
+            for flow in rows
+            for row in flow.get("ev", ())
+            if row["session_id"] == identity
+        )
+        for rows in (services, original)
+    )
+    return abs(baseline - optimized) > REFERENCE_SERVICE_TOLERANCE_KWH
+
+
+def _thermal_service_differs(work, data, services, original):
+    """Compare comfort, supplied draw and terminal stock for one heater."""
+    identity = work["device_id"]
+    paired = [
+        next(row for row in flow["thermal"] if row["device_id"] == identity)
+        for rows in (services, original)
+        for flow in rows
+    ]
+    baseline, optimized = paired[: len(services)], paired[len(services) :]
+    for key in ("shortfall_kwh", "unmet_draw_kwh"):
+        totals = [
+            fsum(
+                row[key] * (step["duration_h"] if key == "shortfall_kwh" else 1)
+                for row, step in zip(rows, data["intervals"], strict=True)
+            )
+            for rows in (baseline, optimized)
+        ]
+        if abs(totals[0] - totals[1]) > REFERENCE_SERVICE_TOLERANCE_KWH:
+            return True
+    deficits = [
+        max(0, work["terminal_c"] - rows[-1]["end_c"]) * work["capacity_kwh_per_c"]
+        for rows in (baseline, optimized)
+    ]
+    return abs(deficits[0] - deficits[1]) > REFERENCE_SERVICE_TOLERANCE_KWH

@@ -113,6 +113,13 @@ class LocalClient:
         self.instance_generation = 0
         self._request_failures: dict[tuple[str, str], str] = {}
 
+    async def _require_installation(self):
+        """Confirm the configured installation before an ordinary exchange can reach the peer."""
+        if self.instance_mismatch:
+            raise InstallationMismatchError("App installation identity changed")
+        if self.expected_instance_id is not None and not self.instance_confirmed:
+            await self.plan_status()
+
     async def request(self, method, path, body=None):
         """Send authenticated HTTP without redirects and require a bounded object response.
 
@@ -132,14 +139,8 @@ class LocalClient:
                 changed installation authority. Discard the obsolete response.
         """
         identity_status = (method, path) == ("GET", "/v1/ha/plan-status")
-        if self.instance_mismatch and not identity_status:
-            raise InstallationMismatchError("App installation identity changed")
-        if (
-            self.expected_instance_id is not None
-            and not self.instance_confirmed
-            and not identity_status
-        ):
-            await self.plan_status()
+        if not identity_status:
+            await self._require_installation()
         operation = (method, path.partition("?")[0])
         started_at = monotonic()
         generation = self.instance_generation

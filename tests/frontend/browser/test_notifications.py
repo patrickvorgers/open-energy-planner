@@ -554,7 +554,8 @@ def test_status_outage_preserves_last_known_blocker_and_recovery_link_prefix(app
     page, url = app_page
     page.clock.install()
     result = blocked()
-    result["notifications"][0]["auto_clear_minutes"] = 5
+    notice = result["notifications"][0]
+    notice.update(key="contract:bonus", owner="contract", auto_clear_minutes=5)
     mode = ["ok"]
 
     def respond(route):
@@ -587,6 +588,18 @@ def test_status_outage_preserves_last_known_blocker_and_recovery_link_prefix(app
     with page.expect_response("**/v1/notifications"):
         page.clock.fast_forward(16000)
     expect(banner.locator(".notification-expiry")).to_have_count(1)
+
+    result["unavailable_sources"] = ["contract"]
+    result["notifications"] = [
+        {**notice, "owner": "planning", "title": "Fallback planning cause", "fallback": True}
+    ]
+    page.clock.fast_forward(16000)
+    expect(banner).to_contain_text("last known notifications")
+    expect(banner).to_contain_text("Export bonus needs attention")
+    expect(banner).not_to_contain_text("Fallback planning cause")
+    expect(banner.locator(".notification-expiry")).to_have_count(0)
+
+    result["unavailable_sources"] = []
     result["notifications"] = []
     page.clock.fast_forward(16000)
     expect(banner).to_be_hidden()
@@ -650,14 +663,27 @@ def test_malformed_status_cannot_clear_last_known_notice_or_follow_external_acti
     page.wait_for_function(
         "document.getElementById('integration-version-status').hasAttribute('title')"
     )
-    for lifetime in ("5", 9007199254740992):
-        result["notifications"][0]["auto_clear_minutes"] = lifetime
+    notice = result["notifications"][0]
+    for field, malformed in (
+        ("auto_clear_minutes", "5"),
+        ("auto_clear_minutes", 9007199254740992),
+        ("level", "unexpected"),
+        ("state", "unexpected"),
+        ("blocks", [" "]),
+        ("stale", "true"),
+        ("fallback", "true"),
+        ("since", "invalid"),
+    ):
+        old_value = notice.get(field)
+        notice[field] = malformed
         with page.expect_response("**/v1/notifications"):
             page.clock.fast_forward(16000)
         expect(popup).to_contain_text("last known notifications")
         expect(popup.locator(".notification-expiry")).to_have_count(0)
-    notice = result["notifications"][0]
-    del notice["auto_clear_minutes"]
+        if old_value is None:
+            del notice[field]
+        else:
+            notice[field] = old_value
     notice["key"] = "contract:bonus"
     with page.expect_response("**/v1/notifications"):
         page.clock.fast_forward(16000)

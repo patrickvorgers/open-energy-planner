@@ -1,7 +1,7 @@
 """Verify real HA entities, command freshness, controls and safe state transitions."""
 
 import asyncio
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 import pytest
@@ -482,13 +482,44 @@ def test_ev_native_controls_explicit_identity_blueprint_and_local_withdrawal(
             coordinator.refresh()
             await hass.async_block_till_done()
             assert hass.states.get(permission).state == "on"
+            assert hass.states.get(power).state == "2000"
+            coordinator.service_cancel()
+            coordinator.service_cancel = None
+            coordinator.plan_watch_task.cancel()
+            await asyncio.gather(coordinator.plan_watch_task, return_exceptions=True)
+            installed_plan = coordinator.schedule.plan
+            vehicle = next(car for car in coordinator.ev["vehicles"] if car["id"] == OTHER_CAR)
+            anchored_at = datetime.fromisoformat(vehicle["actual"]["observed_at"])
+            old_sample = (anchored_at - timedelta(seconds=1)).isoformat()
+            soc_entity = fixture["cars"][1]["soc"]
+            for value in ("unavailable", "95"):
+                hass.states.async_set(
+                    soc_entity, value, {"unit_of_measurement": "%", "Last updated": old_sample}
+                )
+                await hass.async_block_till_done()
+                assert hass.states.get(permission).state == "on"
+                assert hass.states.get(power).state == "2000"
+            await hass.services.async_call(
+                "oep_test_fixture", "ev_soc", {"vehicle": 0, "soc": 95}, blocking=True
+            )
+            await hass.async_block_till_done()
+            assert hass.states.get(permission).state == "on"
             await hass.services.async_call(
                 "oep_test_fixture", "ev_soc", {"vehicle": 1, "soc": 85}, blocking=True
             )
-            coordinator.refresh()
             await hass.async_block_till_done()
             assert hass.states.get(permission).state == "off"
+            assert hass.states.get(power).state == "0"
             assert fixture["data"]["points"][0]["power_w"] == 0
+            assert coordinator.schedule.plan is installed_plan
+            assert coordinator.ev_sessions[POINT]["session_id"] == nonce
+            for value in ("unavailable", "50"):
+                hass.states.async_set(
+                    soc_entity, value, {"unit_of_measurement": "%", "Last updated": old_sample}
+                )
+                await hass.async_block_till_done()
+                assert hass.states.get(permission).state == "off"
+                assert hass.states.get(power).state == "0"
             await hass.services.async_call(
                 "oep_test_fixture", "ev_soc", {"vehicle": 1, "soc": 50}, blocking=True
             )
@@ -1334,14 +1365,31 @@ def test_multi_device_zero_grid_modes_keep_power_enabled_but_inapplicable():
             assert hass.states.get(ids["power"]).state == "unknown"
             assert hass.states.get(ids["power"]).attributes["applicable"] is False
             assert hass.states.get(ids["power"]).attributes["grid_device"] == "grid"
-            assert hass.states.get(ids["mode"]).state == "follow_grid_target"
+            mode = hass.states.get(ids["mode"])
+            assert mode.state == "follow_grid_target"
+            assert mode.attributes["applicable"] is True
+            assert mode.attributes["grid_device"] == "grid"
+            assert mode.attributes["measurement_side"] == "battery_terminal_dc"
+            assert "plan_id" not in mode.attributes
             assert registry.async_get(ids["power"]).disabled_by is None
             fixed_id = registry.async_get_entity_id(
                 "sensor", DOMAIN, f"{entry.entry_id}_unit_fixed_power"
             )
             assert hass.states.get(fixed_id).state == "500"
-            coordinator.schedule.pause(now + timedelta(seconds=32))
-            coordinator.refresh(now + timedelta(seconds=32))
+            stale_at = now + timedelta(seconds=32)
+            coordinator.schedule.max_age_seconds = 32
+            coordinator.refresh(stale_at)
+            assert find(hass, "open_energy_planner_status").state == "stale"
+            assert find(hass, "grid_power_target").state == "unavailable"
+            assert hass.states.get(ids["power"]).state == "unavailable"
+            assert hass.states.get(ids["mode"]).state == "unavailable"
+
+            coordinator.refresh(coordinator.schedule.plan.valid_until)
+            assert find(hass, "open_energy_planner_status").state == "expired"
+
+            coordinator.schedule.pause(stale_at)
+            coordinator.refresh(coordinator.schedule.plan.valid_until)
+            assert find(hass, "open_energy_planner_status").state == "paused"
             assert hass.states.get(ids["power"]).state == "unavailable"
             assert hass.states.get(ids["mode"]).state == "unavailable"
             assert find(hass, "grid_control_mode").state == "unavailable"
@@ -1471,7 +1519,81 @@ def test_consumer_forecast_projection_is_estimated_and_expires(duration_hours, m
         validate(document)
 
 
-@pytest.mark.parametrize("malformed_field", ["status", "power_entity", "duration_h"])
+def test_consumer_forecast_accepts_half_open_intervals_across_dst_fallback():
+    """A backward clock label still advances in elapsed time with explicit offsets."""
+    from custom_components.open_energy_planner.consumer_sensors import validate
+
+    source = "sensor.test_consumer"
+    document = {
+        "selected": [{"entity_id": source, "weather_sensitive": False}],
+        "result": {
+            "status": "active",
+            "devices": [
+                {
+                    "entity_id": source,
+                    "forecast": {
+                        "issued_at": "2026-10-25T02:30:00+02:00",
+                        "model": "weekday-profile-v1",
+                        "unit": "kWh",
+                        "steps": [
+                            {
+                                "start": "2026-10-25T02:45:00+02:00",
+                                "duration_h": 0.25,
+                                "kwh": 0.125,
+                            },
+                            {"start": "2026-10-25T02:00:00+01:00", "duration_h": 0.5, "kwh": 0.25},
+                        ],
+                    },
+                }
+            ],
+        },
+    }
+    assert validate(document) is document
+
+
+def _corrupt_consumer_projection(document, fault):
+    """Change one independent part of the authenticated optional forecast fixture."""
+    if fault == "status":
+        document["result"]["status"] = True
+        return
+    if fault == "power_entity":
+        document["options"][0]["power_entity"] = "binary_sensor.power"
+        return
+    device = document["result"]["devices"][0]
+    if fault == "wrong_source":
+        device["entity_id"] = "sensor.other_consumer"
+        return
+
+    rows = device["forecast"]["steps"]
+    if fault == "duration_h":
+        rows[0]["duration_h"] = True
+    elif fault == "reordered":
+        rows.reverse()
+    elif fault == "invalid_start":
+        rows[1]["start"] = "2026-10-25T02:00:00"
+    else:
+        start = datetime.fromisoformat(rows[0]["start"])
+        if fault == "overlapping":
+            start += timedelta(minutes=30)
+        else:
+            assert fault == "same_instant_other_offset"
+            start = start.astimezone(timezone(timedelta(hours=1)))
+        rows[1]["start"] = start.isoformat()
+
+
+@pytest.mark.parametrize(
+    "malformed_field",
+    [
+        "status",
+        "power_entity",
+        "duration_h",
+        "wrong_source",
+        "reordered",
+        "overlapping",
+        "same_instant_other_offset",
+        "invalid_start",
+    ],
+)
 def test_invalid_optional_consumer_projection_keeps_valid_plan(monkeypatch, malformed_field):
     """Malformed read-only forecast metadata cannot revoke or block the independent active command plan."""
     from copy import deepcopy
@@ -1485,7 +1607,8 @@ def test_invalid_optional_consumer_projection_keeps_valid_plan(monkeypatch, malf
             original = coordinator.client.service_requests
             plan_id = coordinator.schedule.plan.plan_id
             source = "sensor.test_consumer"
-            now = dt_util.utcnow().isoformat()
+            now = dt_util.utcnow()
+            later = now + timedelta(hours=2)
             healthy = {
                 "options": [{"entity_id": source, "name": "Test consumer"}],
                 "selected": [{"entity_id": source, "weather_sensitive": False}],
@@ -1495,10 +1618,13 @@ def test_invalid_optional_consumer_projection_keeps_valid_plan(monkeypatch, malf
                         {
                             "entity_id": source,
                             "forecast": {
-                                "issued_at": now,
+                                "issued_at": now.isoformat(),
                                 "model": "weekday-profile-v1",
                                 "unit": "kWh",
-                                "steps": [{"start": now, "duration_h": 1, "kwh": 0.25}],
+                                "steps": [
+                                    {"start": now.isoformat(), "duration_h": 1, "kwh": 0.25},
+                                    {"start": later.isoformat(), "duration_h": 0.5, "kwh": 0.125},
+                                ],
                             },
                         }
                     ],
@@ -1532,14 +1658,7 @@ def test_invalid_optional_consumer_projection_keeps_valid_plan(monkeypatch, malf
             assert float(initial["power"].state) == 250
 
             consumer_document = deepcopy(healthy)
-            if malformed_field == "status":
-                consumer_document["result"]["status"] = True
-            elif malformed_field == "power_entity":
-                consumer_document["options"][0]["power_entity"] = "binary_sensor.power"
-            else:
-                consumer_document["result"]["devices"][0]["forecast"]["steps"][0]["duration_h"] = (
-                    True
-                )
+            _corrupt_consumer_projection(consumer_document, malformed_field)
             assert await read_consumer_sensors() == {}
             assert coordinator.consumer_forecasts == {}
 
@@ -1549,7 +1668,7 @@ def test_invalid_optional_consumer_projection_keeps_valid_plan(monkeypatch, malf
                 name: state.entity_id for name, state in initial.items()
             }
             assert recovered["status"].state == "active"
-            assert float(recovered["energy"].state) == 0.25
+            assert float(recovered["energy"].state) == 0.375
 
     asyncio.run(scenario())
 
