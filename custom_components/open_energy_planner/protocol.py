@@ -694,18 +694,24 @@ class Schedule:
         self.enabled = True
         self.resume_after = now
 
+    def _command_unavailable_status(self, now):
+        """Return the first reason execution is blocked, before selecting a planned interval."""
+        if not self.enabled:
+            return "paused"
+        if self.resume_after and (not self.plan or self.plan.generated_at <= self.resume_after):
+            return "waiting_for_new_plan"
+        if self.suspended or not self.plan:
+            return "not_ready"
+        if now >= self.plan.valid_until:
+            return "expired"
+        if (now - self.plan.generated_at).total_seconds() >= self.max_age_seconds:
+            return "stale"
+        return None
+
     def project(self, now):
         """Return the current half-open step only while enabled, fresh and within plan validity."""
-        if not self.enabled:
-            return Projection("paused", None)
-        if self.resume_after and (not self.plan or self.plan.generated_at <= self.resume_after):
-            return Projection("waiting_for_new_plan", None)
-        if self.suspended or not self.plan:
-            return Projection("not_ready", None)
-        if now >= self.plan.valid_until:
-            return Projection("expired", None)
-        if (now - self.plan.generated_at).total_seconds() >= self.max_age_seconds:
-            return Projection("stale", None)
+        if status := self._command_unavailable_status(now):
+            return Projection(status, None)
         for step in self.plan.steps:
             if step.start <= now < step.end:
                 return Projection("active", step.command)
