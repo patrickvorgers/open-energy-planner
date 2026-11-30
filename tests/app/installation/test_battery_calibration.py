@@ -198,6 +198,29 @@ def test_invalid_calibration_settings_are_rejected(changes):
         InstalledBattery(**{**fields, **changes})
 
 
+@pytest.mark.parametrize(
+    ("changes", "error_type", "message"),
+    [
+        (
+            {"energy_entity": "sensor.battery", "charge_energy_entity": "sensor.battery"},
+            ValueError,
+            "Battery charge and discharge meters must differ",
+        ),
+        ({"power_entity": "switch.inverter"}, ValueError, "Battery measurements require sensors"),
+        ({"recover_reserve": 1}, TypeError, "Reserve recovery must be boolean"),
+        ({}, TypeError, "Calibration permission must be boolean"),
+    ],
+)
+def test_battery_source_and_permission_errors_precede_invalid_calibration(
+    changes, error_type, message
+):
+    """A more immediate source or permission error remains the first diagnostic."""
+    original = InstalledBattery("battery", "inv", "sensor.soc", "sensor.power", 2, 4000, 4000)
+    with pytest.raises(error_type) as error:
+        replace(original, calibration_enabled=1, calibration_interval_days=0, **changes)
+    assert str(error.value) == message
+
+
 @pytest.mark.parametrize("interval_days", [1, 14, 180])
 def test_selected_interval_sets_the_actual_deadline(tracker, interval_days):
     """The chosen 1, 14 or 180 days survives serialization and determines when charging becomes due."""

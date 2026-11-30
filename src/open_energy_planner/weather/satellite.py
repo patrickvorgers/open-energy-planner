@@ -65,39 +65,49 @@ class OpenMeteoSatelliteSource:
                 raw.extend(part)
                 if len(raw) > MAX_WEATHER_RESPONSE_BYTES:
                     raise ValueError("Satellite response too large")
-        body = json.loads(raw)
-        if not isinstance(body, dict) or not isinstance(body.get("hourly_units"), dict):
-            raise TypeError("Invalid satellite response")
-        if body["hourly_units"].get("shortwave_radiation") != "W/m²":
-            raise ValueError("Unsupported satellite units")
-        hours = body.get("hourly")
-        if not isinstance(hours, dict):
-            raise TypeError("Invalid satellite hours")
-        times, values = hours.get("time"), hours.get("shortwave_radiation")
-        if (
-            not isinstance(times, list)
-            or not isinstance(values, list)
-            or len(times) != len(values)
-            or len(times) > MAX_SATELLITE_HOURS
-        ):
-            raise ValueError("Invalid satellite series")
-        result, previous = [], None
-        for stamp, ghi in zip(times, values, strict=True):
-            if type(stamp) not in (int, float) or previous is not None and stamp <= previous:
-                raise ValueError("Invalid satellite order")
-            try:
-                instant = datetime.fromtimestamp(stamp, UTC) - HOUR
-            except (OverflowError, OSError, ValueError):
-                raise ValueError("Invalid satellite timestamp") from None
-            if instant.minute or instant.second or instant.microsecond:
-                raise ValueError("Satellite requires UTC hours")
-            previous = stamp
-            if ghi is None:
-                continue
-            validate_quantity(ghi, 0, MAX_IRRADIANCE_W_M2)
-            if start <= instant and instant + HOUR <= min(end, now):
-                result.append(RadiationHour(instant, ghi))
-        return tuple(result)
+        return _radiation_hours(json.loads(raw), start, end, now)
+
+
+def _satellite_series(body):
+    """Validate the wire shape and physical units before decoding observations."""
+    if not isinstance(body, dict) or not isinstance(body.get("hourly_units"), dict):
+        raise TypeError("Invalid satellite response")
+    if body["hourly_units"].get("shortwave_radiation") != "W/m²":
+        raise ValueError("Unsupported satellite units")
+    hours = body.get("hourly")
+    if not isinstance(hours, dict):
+        raise TypeError("Invalid satellite hours")
+    times, values = hours.get("time"), hours.get("shortwave_radiation")
+    if (
+        not isinstance(times, list)
+        or not isinstance(values, list)
+        or len(times) != len(values)
+        or len(times) > MAX_SATELLITE_HOURS
+    ):
+        raise ValueError("Invalid satellite series")
+    return times, values
+
+
+def _radiation_hours(body, start, end, now):
+    """Decode complete UTC hours from their end labels without filling gaps."""
+    times, values = _satellite_series(body)
+    result, previous = [], None
+    for stamp, ghi in zip(times, values, strict=True):
+        if type(stamp) not in (int, float) or previous is not None and stamp <= previous:
+            raise ValueError("Invalid satellite order")
+        try:
+            instant = datetime.fromtimestamp(stamp, UTC) - HOUR
+        except (OverflowError, OSError, ValueError):
+            raise ValueError("Invalid satellite timestamp") from None
+        if instant.minute or instant.second or instant.microsecond:
+            raise ValueError("Satellite requires UTC hours")
+        previous = stamp
+        if ghi is None:
+            continue
+        validate_quantity(ghi, 0, MAX_IRRADIANCE_W_M2)
+        if start <= instant and instant + HOUR <= min(end, now):
+            result.append(RadiationHour(instant, ghi))
+    return tuple(result)
 
 
 @asynccontextmanager

@@ -406,7 +406,17 @@ class SolarRuntime:
         incoming = tuple(weather)
         provenance = dict(service) if service is not None else {}
         received = received_at or (incoming[-1].received_at if incoming else None)
-        if (
+        if self._same_live_weather(location, incoming, provenance):
+            if received is not None:
+                self.weather_received_at = max(received, self.weather_received_at or received)
+            return
+        self.weather_revision += 1
+        self.location, self.weather, self.weather_service = location, incoming, provenance
+        self.weather_received_at = received
+
+    def _same_live_weather(self, location, incoming, provenance):
+        """Compare the live weather content and provenance independently of the receipt time."""
+        return (
             location == self.location
             and len(incoming) == len(self.weather)
             and {key: value for key, value in provenance.items() if key != "received_at"}
@@ -415,13 +425,7 @@ class SolarRuntime:
                 original == replace(current, received_at=original.received_at)
                 for original, current in zip(self.weather, incoming)
             )
-        ):
-            if received is not None:
-                self.weather_received_at = max(received, self.weather_received_at or received)
-            return
-        self.weather_revision += 1
-        self.location, self.weather, self.weather_service = location, incoming, provenance
-        self.weather_received_at = received
+        )
 
     def set_forecast_runs(self, location, runs, *, authoritative=True):
         """Admit partial loaded runs, or reconcile an authoritative snapshot including explicit withdrawals."""
@@ -429,14 +433,7 @@ class SolarRuntime:
             return False
         selected = tuple(runs)
         site = version(asdict(location))
-        if any(
-            not isinstance(run, ForecastWeatherRun)
-            or run.location_version != site
-            or len(run.hours) != FORECAST_RUN_RESPONSE_HOURS - 1
-            for run in selected
-        ) or len({run.initialized_at for run in selected}) != len(selected):
-            raise ValueError("Invalid original solar forecast run cohort")
-        selected = tuple(run.as_original() for run in selected)
+        selected = self._original_runs(site, selected)
         destructive, revisions, run_revision = self.training.accept_runs(
             site,
             selected,
@@ -449,6 +446,22 @@ class SolarRuntime:
             admitted = {run.initialized_at: run for run in self.forecast_runs}
             admitted.update((run.initialized_at, run) for run in selected)
             selected = tuple(admitted[initialized] for initialized in sorted(admitted))
+        return self._install_run_cohort(selected, destructive, revisions, run_revision)
+
+    @staticmethod
+    def _original_runs(site, selected):
+        """Validate original run identities before accepting or persisting the cohort."""
+        if any(
+            not isinstance(run, ForecastWeatherRun)
+            or run.location_version != site
+            or len(run.hours) != FORECAST_RUN_RESPONSE_HOURS - 1
+            for run in selected
+        ) or len({run.initialized_at for run in selected}) != len(selected):
+            raise ValueError("Invalid original solar forecast run cohort")
+        return tuple(run.as_original() for run in selected)
+
+    def _install_run_cohort(self, selected, destructive, revisions, run_revision):
+        """Apply committed evidence to memory and revoke only superseded output."""
         destructive = (
             destructive
             or revisions != self.evidence_revisions
@@ -569,39 +582,35 @@ class SolarRuntime:
             else None
         )
 
+    def _weather_expired(self, now):
+        """Check source receipt age or the full hourly coverage of a current weather run."""
+        if not self.weather_service:
+            return (
+                self.weather_received_at is not None
+                and now - self.weather_received_at > timedelta(hours=2)
+            )
+        try:
+            initialized = datetime.fromisoformat(self.weather_service["initialized_at"])
+            available = datetime.fromisoformat(self.weather_service["available_at"])
+            expired = not initialized <= available <= now or now - initialized > timedelta(
+                hours=MAX_LIVE_RUN_AGE_HOURS
+            )
+            origin = now.replace(minute=0, second=0, microsecond=0)
+            present = {row.start for row in self.weather}
+            return expired or any(
+                origin + timedelta(hours=index) not in present
+                for index in range(PLANNING_HORIZON_HOURS + 1)
+            )
+        except (TypeError, ValueError, KeyError):
+            return True
+
     def job(self, now):
         """Capture an immutable worker job. Unchanged failures back off for five minutes."""
         if self.configuration is None or self.store.issue or not self.configuration.sources:
             return None
-        ha_only = all(
-            source.forecast_source == ForecastSource.HOME_ASSISTANT
-            for source in self.configuration.sources
-        )
-        if self.location is None or not self.weather and not ha_only:
-            self.issue = "solar_weather_unavailable"
-            return None
-        if self.weather_service:
-            try:
-                initialized = datetime.fromisoformat(self.weather_service["initialized_at"])
-                available = datetime.fromisoformat(self.weather_service["available_at"])
-                expired = not initialized <= available <= now or now - initialized > timedelta(
-                    hours=MAX_LIVE_RUN_AGE_HOURS
-                )
-                origin = now.replace(minute=0, second=0, microsecond=0)
-                present = {row.start for row in self.weather}
-                expired = expired or any(
-                    origin + timedelta(hours=index) not in present
-                    for index in range(PLANNING_HORIZON_HOURS + 1)
-                )
-            except (TypeError, ValueError, KeyError):
-                expired = True
-        else:
-            expired = (
-                self.weather_received_at is not None
-                and now - self.weather_received_at > timedelta(hours=2)
-            )
-        if expired and not ha_only:
-            self.issue = "solar_weather_expired"
+        issue, expired = self._job_weather(now)
+        if issue:
+            self.issue = issue
             return None
         key = self.key(now)
         if key != self.last_key and self._reuse_forecast(key, now, expired):
@@ -609,12 +618,7 @@ class SolarRuntime:
             self.forecast = replace(self.forecast, checked_at=now)
             self.issue = None
             return None
-        if (
-            self.last_key
-            and key[:-1] == self.last_key[:-1]
-            and self.last_fit_at
-            and now - self.last_fit_at < timedelta(seconds=MIN_HISTORY_MODEL_UPDATE_SECONDS)
-        ):
+        if self._recent_run_evidence_fit(key, now):
             return None
         if key == self.last_key or (
             key == self.failed_key and self.retry_after and now < self.retry_after
@@ -640,6 +644,26 @@ class SolarRuntime:
             self.run_evidence_revision,
         )
 
+    def _job_weather(self, now):
+        """Require live weather unless every configured source explicitly uses Home Assistant."""
+        ha_only = all(
+            source.forecast_source == ForecastSource.HOME_ASSISTANT
+            for source in self.configuration.sources
+        )
+        if self.location is None or not self.weather and not ha_only:
+            return "solar_weather_unavailable", False
+        expired = self._weather_expired(now)
+        return "solar_weather_expired" if expired and not ha_only else None, expired
+
+    def _recent_run_evidence_fit(self, key, now):
+        """Defer another fit when only the archived weather-run cohort has changed."""
+        return bool(
+            self.last_key
+            and key[:-1] == self.last_key[:-1]
+            and self.last_fit_at
+            and now - self.last_fit_at < timedelta(seconds=MIN_HISTORY_MODEL_UPDATE_SECONDS)
+        )
+
     def _reuse_forecast(self, key, now, weather_expired):
         """Reuse one immutable issue when only the planning quarter advanced."""
         forecast = self.forecast
@@ -650,13 +674,7 @@ class SolarRuntime:
             or key[2:] != self.last_key[2:]
             or (weather_expired and forecast.weather_version != "none")
             or (forecast.valid_until is not None and now >= forecast.valid_until)
-            or (
-                now.astimezone(UTC).date() != forecast.freshness_at.astimezone(UTC).date()
-                and any(
-                    (result.attempt_status or result.summary.status) in RETRYABLE_TRAINING
-                    for result in self.learning.values()
-                )
-            )
+            or self._training_retry_due(forecast, now)
         ):
             return False
         grid = horizon(now)
@@ -666,6 +684,15 @@ class SolarRuntime:
             row.source_id: row.start + timedelta(hours=row.duration_h) for row in forecast.energies
         }
         return all(ends.get(source.source_id, now) >= end for source in self.configuration.sources)
+
+    def _training_retry_due(self, forecast, now):
+        """Reopen an incomplete learning attempt at the next UTC validation day."""
+        if now.astimezone(UTC).date() == forecast.freshness_at.astimezone(UTC).date():
+            return False
+        return any(
+            (result.attempt_status or result.summary.status) in RETRYABLE_TRAINING
+            for result in self.learning.values()
+        )
 
     def _build_ha_only_forecast(self, configuration, location, now, ha_predictions):
         """Archive an explicit Home Assistant forecast when no weather fallback is available."""
@@ -755,32 +782,16 @@ class SolarRuntime:
         predictor = PVWattsPredictor()
         grid = live_forecast_grid(now, weather)
         forecast = predictor.forecast(configuration, location, weather, now, grid=grid)
-        weather_provenance = {
-            "weather_service": weather_service,
-            "forecast_weather_source": {
-                "model": weather_service["model"],
-                "initialized_at": weather_service["initialized_at"],
-                "location_version": version(asdict(location)),
-                "weather_version": forecast.weather_version,
-                "policy": weather_service["policy"],
-            }
-            if weather_service
-            else None,
-        }
+        weather_provenance = self._captured_weather_provenance(
+            location, weather_service, forecast.weather_version
+        )
         hourly = predictor.hourly(
             configuration,
             location,
             tuple(weather_item for weather_item in weather if weather_item.received_at <= now),
         )
         histories = dict(histories)
-        self.weather_archive.archive_series(
-            "weather", forecast.weather_version, [document(row) for row in weather]
-        )
-        for history in histories.values():
-            body = document(history)
-            self.store.archive_series(
-                "history", version(body), body["hours"], entity=history.entity_id
-            )
+        self._archive_forecast_inputs(forecast.weather_version, weather, histories)
         learning = self._learned_candidates(
             configuration,
             location,
@@ -793,6 +804,108 @@ class SolarRuntime:
             evidence_revisions=evidence_revisions,
             run_evidence_revision=run_evidence_revision,
         )
+        candidate, models_by_source, learning = self._predict_learned_candidate(
+            configuration, location, weather, now, grid, learning
+        )
+        calibrations = tuple(models_by_source.values())
+        learned_names = {source_id: model.schema for source_id, model in models_by_source.items()}
+        learned_references = {
+            source_id: learning[source_id].archive_reference for source_id in models_by_source
+        }
+        self._archive_physical_forecasts(forecast, candidate, weather_provenance)
+        baseline = forecast
+        choices, selection_status, ha, ha_issues, ha_references = self._live_source_choices(
+            configuration,
+            baseline,
+            candidate,
+            calibrations,
+            ha_predictions,
+            histories,
+            now,
+            learning,
+            feedback,
+        )
+        selected = tuple(
+            row for row in calibrations if choices[row.source_id][0] == ForecastSource.ML
+        )
+        names = {
+            ForecastSource.PVWATTS: baseline.model,
+            ForecastSource.HOME_ASSISTANT: "ha-production-v1",
+        }
+        models = {
+            source_id: learned_names[source_id]
+            if choice[0] == ForecastSource.ML
+            else names[choice[0]]
+            for source_id, choice in choices.items()
+        }
+        for source_id, status in selection_status.items():
+            status["model"] = models[source_id]
+        forecast = self._compose_live_forecast(
+            configuration,
+            baseline,
+            choices,
+            ha_predictions,
+            tuple(learned_references[row.source_id] for row in selected),
+        )
+        if forecast is not baseline:
+            self.store.archive(
+                "forecast",
+                forecast.version,
+                {
+                    "forecast": forecast_document(forecast),
+                    **weather_provenance,
+                    "source_selection": selection_status,
+                    "ha_references": ha_references,
+                },
+            )
+        self.store.archive(
+            "source-choice",
+            forecast.version,
+            {
+                "sources": selection_status,
+                "ha_references": ha_references,
+            },
+        )
+        self._archive_source_models(
+            configuration,
+            ((baseline, ()), (candidate, calibrations), (forecast, selected)),
+            forecast,
+            models,
+            learned_names,
+            baseline.model,
+        )
+        self._archive_quality_candidates(
+            forecast, baseline, candidate, ha, ha_predictions, weather_provenance
+        )
+        return (
+            key,
+            forecast,
+            calibrations,
+            candidate,
+            baseline,
+            selection_status,
+            ha_issues,
+            learning,
+        )
+
+    @staticmethod
+    def _captured_weather_provenance(location, weather_service, weather_version):
+        """Describe the captured physical input and original run once for all resulting issues."""
+        return {
+            "weather_service": weather_service,
+            "forecast_weather_source": {
+                "model": weather_service["model"],
+                "initialized_at": weather_service["initialized_at"],
+                "location_version": version(asdict(location)),
+                "weather_version": weather_version,
+                "policy": weather_service["policy"],
+            }
+            if weather_service
+            else None,
+        }
+
+    def _predict_learned_candidate(self, configuration, location, weather, now, grid, learning):
+        """Project admitted models independently, preserving the physical forecast on inference failure."""
         models_by_source = {
             source_id: result.model
             for source_id, result in learning.items()
@@ -829,35 +942,26 @@ class SolarRuntime:
                 for source_id, result in learning.items()
             }
             models_by_source, candidate = {}, None
-        calibrations = tuple(models_by_source.values())
-        learned_names = {source_id: model.schema for source_id, model in models_by_source.items()}
-        learned_references = {
-            source_id: learning[source_id].archive_reference for source_id in models_by_source
-        }
-        if candidate:
-            self.store.archive(
-                "forecast",
-                candidate.version,
-                {"forecast": forecast_document(candidate), **weather_provenance},
-            )
-        self.store.archive(
-            "forecast",
-            forecast.version,
-            {
-                "forecast": forecast_document(forecast),
-                **weather_provenance,
-                "assumptions": {
-                    "pvlib": distribution_version("pvlib"),
-                    "gamma_pdc": -DEFAULT_TEMPERATURE_COEFFICIENT_MAGNITUDE,
-                    "temperature": "faiman",
-                    "sky": "isotropic",
-                    "albedo": DEFAULT_GROUND_ALBEDO,
-                    "east_west_split": [EAST_WEST_ARRAY_SHARE, EAST_WEST_ARRAY_SHARE],
-                },
-            },
-        )
-        baseline = forecast
+        return candidate, models_by_source, learning
+
+    def _live_source_choices(
+        self,
+        configuration,
+        baseline,
+        candidate,
+        calibrations,
+        ha_predictions,
+        histories,
+        now,
+        learning,
+        feedback,
+    ):
+        """Evaluate available source outputs and keep their captured provider references."""
         ha, ha_issues = ha_energies(configuration, baseline, ha_predictions, now)
+        ha_references = {
+            entity: [row.version for row in providers]
+            for entity, providers in ha_predictions.items()
+        }
         choices, selection_status = choose_sources(
             self.store,
             configuration,
@@ -868,10 +972,7 @@ class SolarRuntime:
             histories,
             now,
             feedback=feedback,
-            ha_references={
-                entity: [row.version for row in providers]
-                for entity, providers in ha_predictions.items()
-            },
+            ha_references=ha_references,
             ha_configuration_versions={
                 entity: [row.configuration_revision for row in providers]
                 for entity, providers in ha_predictions.items()
@@ -885,84 +986,68 @@ class SolarRuntime:
                 source_id: row.summary.historical_assessment for source_id, row in learning.items()
             },
         )
-        selected = tuple(
-            row for row in calibrations if choices[row.source_id][0] == ForecastSource.ML
+        return choices, selection_status, ha, ha_issues, ha_references
+
+    @staticmethod
+    def _compose_live_forecast(
+        configuration, baseline, choices, ha_predictions, calibration_versions
+    ):
+        """Project admitted sources onto the physical output and its original coverage."""
+        if all(choice[0] == ForecastSource.PVWATTS for choice in choices.values()):
+            return baseline
+        return replace(
+            baseline,
+            energies=limit_ac_production(
+                configuration, tuple(row for choice in choices.values() for row in choice[1])
+            ),
+            model="solar-selected-v1",
+            quality="selected",
+            calibration_versions=calibration_versions,
+            valid_until=min(
+                (
+                    row.provider_refreshed_at + HA_REFRESH_MAX_AGE
+                    for source in configuration.sources
+                    if choices[source.source_id][0] == ForecastSource.HOME_ASSISTANT
+                    for row in ha_predictions[source.entity_id]
+                ),
+                default=None,
+            ),
         )
-        names = {
-            ForecastSource.PVWATTS: baseline.model,
-            ForecastSource.HOME_ASSISTANT: "ha-production-v1",
-        }
-        models = {
-            source_id: learned_names[source_id]
-            if choice[0] == ForecastSource.ML
-            else names[choice[0]]
-            for source_id, choice in choices.items()
-        }
-        for source_id, status in selection_status.items():
-            status["model"] = models[source_id]
-        if any(choice[0] != ForecastSource.PVWATTS for choice in choices.values()):
-            forecast = replace(
-                baseline,
-                energies=limit_ac_production(
-                    configuration, tuple(row for choice in choices.values() for row in choice[1])
-                ),
-                model="solar-selected-v1",
-                quality="selected",
-                calibration_versions=tuple(learned_references[row.source_id] for row in selected),
-                valid_until=min(
-                    (
-                        row.provider_refreshed_at + HA_REFRESH_MAX_AGE
-                        for source in configuration.sources
-                        if choices[source.source_id][0] == ForecastSource.HOME_ASSISTANT
-                        for row in ha_predictions[source.entity_id]
-                    ),
-                    default=None,
-                ),
+
+    def _archive_forecast_inputs(self, weather_version, weather, histories):
+        """Retain the exact weather and measurement inputs used by this worker."""
+        self.weather_archive.archive_series(
+            "weather", weather_version, [document(row) for row in weather]
+        )
+        for history in histories.values():
+            body = document(history)
+            self.store.archive_series(
+                "history", version(body), body["hours"], entity=history.entity_id
             )
+
+    def _archive_physical_forecasts(self, baseline, candidate, weather_provenance):
+        """Archive the baseline and optional learned forecast against the captured weather issue."""
+        if candidate:
             self.store.archive(
                 "forecast",
-                forecast.version,
-                {
-                    "forecast": forecast_document(forecast),
-                    **weather_provenance,
-                    "source_selection": selection_status,
-                    "ha_references": {
-                        entity: [prediction.version for prediction in providers]
-                        for entity, providers in ha_predictions.items()
-                    },
-                },
+                candidate.version,
+                {"forecast": forecast_document(candidate), **weather_provenance},
             )
         self.store.archive(
-            "source-choice",
-            forecast.version,
+            "forecast",
+            baseline.version,
             {
-                "sources": selection_status,
-                "ha_references": {
-                    entity: [row.version for row in providers]
-                    for entity, providers in ha_predictions.items()
+                "forecast": forecast_document(baseline),
+                **weather_provenance,
+                "assumptions": {
+                    "pvlib": distribution_version("pvlib"),
+                    "gamma_pdc": -DEFAULT_TEMPERATURE_COEFFICIENT_MAGNITUDE,
+                    "temperature": "faiman",
+                    "sky": "isotropic",
+                    "albedo": DEFAULT_GROUND_ALBEDO,
+                    "east_west_split": [EAST_WEST_ARRAY_SHARE, EAST_WEST_ARRAY_SHARE],
                 },
             },
-        )
-        self._archive_source_models(
-            configuration,
-            ((baseline, ()), (candidate, calibrations), (forecast, selected)),
-            forecast,
-            models,
-            learned_names,
-            baseline.model,
-        )
-        self._archive_quality_candidates(
-            forecast, baseline, candidate, ha, ha_predictions, weather_provenance
-        )
-        return (
-            key,
-            forecast,
-            calibrations,
-            candidate,
-            baseline,
-            selection_status,
-            ha_issues,
-            learning,
         )
 
     def _archive_source_models(

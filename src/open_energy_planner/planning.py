@@ -452,6 +452,19 @@ def _ev_dispatch_rejection(document, original_problem, original_ev, current):
     return None
 
 
+def _planning_work_changed(original, current, original_ev):
+    """Compare frozen dispatch work, including passive EV reserves when present."""
+    return (
+        original.appliance_revision != current.appliance_revision
+        or (
+            (original_ev or original.ev_power_bounds)
+            and original.ev_revision != current.ev_revision
+        )
+        or original.thermal_revision != current.thermal_revision
+        or type(original.problem) is not type(current.problem)
+    )
+
+
 class PlanningCoordinator:
     """Finish valid calculations while coalescing ordinary updates into the next round.
 
@@ -508,49 +521,59 @@ class PlanningCoordinator:
         now = self.clock()
         text = None
         if status in {"not_ready", "failed"} and reason:
-            evidence = self.explain(reason)
-            if evidence is not None or reason != self.block_reason:
-                self.block_text = evidence
-            text = self.block_text or explain_planning_problem(reason)
-            if reason != self.block_reason:
-                previous = self.block_reason
-                self.blocked_since = self.blocked_since or now
-                _LOGGER.info(
-                    "Planning blocked: %s (previous: %s). %s Action: %s",
-                    reason,
-                    previous or "none",
-                    text.message,
-                    text.action_label,
-                )
-                self.block_reason = reason
+            text = self._retain_blocker(reason, now)
         elif status == "ready" and self.block_reason:
-            _LOGGER.info(
-                "Planning resumed after %.1f seconds. Previous blocker: %s",
-                max(0, (now - self.blocked_since).total_seconds()),
-                self.block_reason,
-            )
-            self.block_reason = self.blocked_since = self.block_text = None
+            self._clear_blocker(now)
         self.status, self.reason = status, reason
         if self.events and status != "calculating":
-            from .activities.events import Health
+            self._report_availability(status, reason, text)
 
-            health = (
-                Health.AVAILABLE
-                if status == "ready"
-                else Health.UNAVAILABLE
-                if status == "not_ready" and reason
-                else Health.DEGRADED
-                if status == "failed"
-                else Health.UNKNOWN
+    def _retain_blocker(self, reason, now):
+        """Keep the episode's first instant and use the latest known explanation for this reason."""
+        evidence = self.explain(reason)
+        previous = self.block_reason
+        if evidence is not None or reason != previous:
+            self.block_text = evidence
+        text = self.block_text or explain_planning_problem(reason)
+        if reason == previous:
+            return text
+        self.blocked_since = self.blocked_since or now
+        _LOGGER.info(
+            "Planning blocked: %s (previous: %s). %s Action: %s",
+            reason,
+            previous or "none",
+            text.message,
+            text.action_label,
+        )
+        self.block_reason = reason
+        return text
+
+    def _clear_blocker(self, now):
+        """Close the retained blocker episode after a successful publication."""
+        _LOGGER.info(
+            "Planning resumed after %.1f seconds. Previous blocker: %s",
+            max(0, (now - self.blocked_since).total_seconds()),
+            self.block_reason,
+        )
+        self.block_reason = self.blocked_since = self.block_text = None
+
+    def _report_availability(self, status, reason, text):
+        """Project the coordinator's status and safe explanation to the activity stream."""
+        from .activities.events import Health
+
+        if status == "ready":
+            health = Health.AVAILABLE
+            default = "A validated plan is available."
+        else:
+            health = Health.UNKNOWN
+            default = (
+                "Waiting for a validated plan. Existing commands retain their original validity."
             )
-            detail = (
-                text.message
-                if text is not None
-                else "A validated plan is available."
-                if status == "ready"
-                else "Waiting for a validated plan. Existing commands retain their original validity."
-            )
-            self.events.availability("planning", health, detail)
+            if status == "not_ready" and reason:
+                health = Health.UNAVAILABLE
+            elif status == "failed":
+                health = Health.DEGRADED
+        self.events.availability("planning", health, text.message if text is not None else default)
 
     @property
     def busy(self):
@@ -582,15 +605,7 @@ class PlanningCoordinator:
         ):
             return "configuration_changed"
         original_ev = getattr(original.problem, "ev_work", ())
-        if (
-            original.appliance_revision != current.appliance_revision
-            or (
-                (original_ev or original.ev_power_bounds)
-                and original.ev_revision != current.ev_revision
-            )
-            or original.thermal_revision != current.thermal_revision
-            or type(original.problem) is not type(current.problem)
-        ):
+        if _planning_work_changed(original, current, original_ev):
             return "planning_work_changed"
         if document["input_snapshot_id"] != original.snapshot_id:
             return "candidate_input_mismatch"
