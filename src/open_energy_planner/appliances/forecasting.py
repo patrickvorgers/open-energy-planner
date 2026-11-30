@@ -618,12 +618,16 @@ def _predict_component_candidates(predict_model, fitted, weather, samples, now, 
     return models, forecasts
 
 
-def _queue_component_replay(replay_jobs, family, learner, replay, excluded_dates, selection):
+def _queue_component_replay(
+    replay_jobs, family, learner, replay, excluded_dates, selection, *, now
+):
     """Keep original live days out of the next background replay job."""
     original_days = {
         window["day"] for window in selection["windows"] if window.get("source") == "live"
     }
-    replay_jobs.append((family, learner, partial(replay, (*excluded_dates, *original_days))))
+    replay_jobs.append(
+        (family, learner, partial(replay, (*excluded_dates, *original_days), now=now))
+    )
 
 
 def _component_selection_identity(configuration, boundary, models):
@@ -689,8 +693,8 @@ def component(
         freezes original predictions after midnight. Controlled local dates cannot
         provide promotion evidence. Unreadable comparison evidence keeps the baseline.
     """
+    from open_energy_planner.forecast_selection import device_history as replay
     from open_energy_planner.forecast_selection.accuracy import choose_daily
-    from open_energy_planner.forecast_selection.device_history import replay_family, replay_scores
 
     if not component_history_ready(configuration, samples):
         raise ValueError("At least seven complete days covering every hour are required")
@@ -714,8 +718,8 @@ def component(
     )
     replays = None
     if replay_windows is not None:
-        family = replay_family(configuration, models)
-        replays = (replay_evidence or {}).get(family, ())
+        family = replay.replay_family(configuration, models)
+        replays = replay.current_replays(replay_evidence, family, replay_windows)
     selection = choose_daily(
         documents,
         _component_selection_identity(configuration, boundary, models),
@@ -732,10 +736,11 @@ def component(
             family,
             learner,
             partial(
-                replay_scores, documents, configuration, samples, weather, replay_windows, models
+                replay.evaluate, documents, configuration, samples, weather, replay_windows, models
             ),
             excluded_dates,
             selection,
+            now=now,
         )
     chosen = selection["selected"]
     selection["selected_model"] = models[chosen].model_id
