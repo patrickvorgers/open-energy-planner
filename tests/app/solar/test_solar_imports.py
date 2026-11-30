@@ -24,7 +24,10 @@ from tests.database.support.archive import make_store
 
 @pytest.mark.parametrize("choice", ["automatic", "pvwatts", "ha", "ml"])
 @pytest.mark.parametrize("exact_geometry", [True, False])
-def test_imported_solar_settings_preserve_the_ha_device_contract(choice, exact_geometry):
+@pytest.mark.parametrize("can_curtail", [False, True])
+def test_imported_solar_settings_preserve_the_ha_device_contract(
+    choice, exact_geometry, can_curtail
+):
     """Exact planes cannot interrupt HA synchronization or expose unused coarse geometry as confirmed settings."""
     panel = SolarPanel("east", 3000, 90, 35)
     source = SolarSource(
@@ -37,6 +40,7 @@ def test_imported_solar_settings_preserve_the_ha_device_contract(choice, exact_g
         panels=(panel,) if exact_geometry else (),
         ha_imports=(SolarImport("forecast_solar", "entry", (panel,)),),
         forecast_source=choice,
+        can_curtail=can_curtail,
     )
     configuration = SolarConfiguration((source,), (SolarInverter("inverter", 2500),))
     devices = catalogue(
@@ -50,7 +54,9 @@ def test_imported_solar_settings_preserve_the_ha_device_contract(choice, exact_g
     assert devices[0]["configuration"]["inverter"]["ac_limit_w"] == 2500
     assert devices[0]["configuration"]["orientation"] == (None if exact_geometry else "west")
     assert devices[0]["configuration"]["tilt"] == (None if exact_geometry else 45)
-    assert devices[0]["can_curtail"] is False
+    assert devices[0]["configured"] is True
+    assert devices[0]["can_curtail"] is can_curtail
+    assert devices[0]["configuration"]["can_curtail"] is can_curtail
 
 
 def test_metered_group_preserves_distinct_planes_and_one_inverter_limit():
