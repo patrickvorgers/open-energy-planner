@@ -4,16 +4,42 @@ from copy import deepcopy
 from datetime import UTC, datetime
 
 import pytest
+from sqlalchemy import select
 
 from custom_components.open_energy_planner.protocol import Plan
-from open_energy_planner.storage.adapters.lifecycle.schema import PLAN_CONTEXTS, SCHEMA
+from open_energy_planner.storage.adapters.lifecycle.schema import (
+    ACTIVATION_CONTEXTS,
+    ACTIVATIONS,
+    DOCUMENT_LINKS,
+    META,
+    PARTS,
+    PLAN_CONTEXTS,
+    PLANS,
+    RECORDS,
+    SCHEMA,
+    STATE,
+    VALUES,
+)
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
     SqlPlanRepository,
     archive_engine,
 )
+from script.app import convert_grid_control_mode
 from script.app.convert_grid_control_mode import convert_archive, main
 from tests.database.support.backends import BACKENDS
 from tests.ha_contract.support.commands import command_plan
+
+IDENTITY_TABLES = (META, STATE, ACTIVATIONS, ACTIVATION_CONTEXTS)
+CONVERSION_TABLES = (PLANS, PLAN_CONTEXTS, RECORDS, PARTS, VALUES, DOCUMENT_LINKS)
+
+
+def archive_rows(engine, tables):
+    """Read exact ordered rows so accidental writes or leaked archive content are visible."""
+    with engine.connect() as connection:
+        return tuple(
+            connection.execute(select(table).order_by(*table.primary_key.columns)).all()
+            for table in tables
+        )
 
 
 @pytest.fixture(params=BACKENDS, ids=[name for name, _ in BACKENDS])
@@ -49,14 +75,23 @@ def archives(request, tmp_path):
             engine.dispose()
 
 
-def test_conversion_preserves_active_plan_original_and_detached_context(archives, tmp_path):
+def test_conversion_preserves_active_plan_original_and_detached_context(
+    archives, tmp_path, monkeypatch
+):
     """Migrate both boolean modes, preserving every other value and sharing the active plan ID."""
     engine, repository, original = archives
+    monkeypatch.setattr(convert_grid_control_mode, "BATCH_SIZE", 1)
     old_context = repository.get_context("detached")
+    identities = archive_rows(engine, IDENTITY_TABLES)
+    old_contents = archive_rows(engine, CONVERSION_TABLES)
     assert convert_archive(engine) == (2, 3)
-    assert repository.get_plan(original["plan_id"]) == original
+    assert archive_rows(engine, IDENTITY_TABLES) == identities
+    assert archive_rows(engine, CONVERSION_TABLES) == old_contents
     assert convert_archive(engine, apply=True) == (2, 3)
+    new_contents = archive_rows(engine, CONVERSION_TABLES)
     assert convert_archive(engine, apply=True) == (0, 0)
+    assert archive_rows(engine, IDENTITY_TABLES) == identities
+    assert archive_rows(engine, CONVERSION_TABLES) == new_contents
     expected = deepcopy(original)
     expected["schema"] = 3
     for step, mode in zip(expected["steps"], ("inactive", "zero_grid"), strict=True):
@@ -79,16 +114,19 @@ def test_conversion_preserves_active_plan_original_and_detached_context(archives
 
 
 def test_invalid_context_rolls_back_plan_record_replacement(archives):
-    """A failed integrity check leaves all original plan references readable and unchanged."""
+    """A late context failure rolls back both replaced pointers and inserted archive content."""
     engine, repository, original = archives
     with engine.begin() as connection:
         connection.execute(
             PLAN_CONTEXTS.update()
-            .where(PLAN_CONTEXTS.c.plan_id == "detached")
+            .where(PLAN_CONTEXTS.c.plan_id == "historical")
             .values(payload_hash="0" * 64)
         )
+    tables = (*IDENTITY_TABLES, *CONVERSION_TABLES)
+    before = archive_rows(engine, tables)
     with pytest.raises(ValueError, match="context integrity"):
         convert_archive(engine, apply=True)
+    assert archive_rows(engine, tables) == before
     assert repository.get_plan(original["plan_id"]) == original
 
 
