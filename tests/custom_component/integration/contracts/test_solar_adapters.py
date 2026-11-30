@@ -964,6 +964,43 @@ def test_incomplete_group_never_imports_only_its_valid_subset(invalid):
     assert result["issue"] == "solar_configuration_incomplete"
 
 
+@pytest.mark.parametrize("extra_w", [0, 1])
+def test_solar_configuration_keeps_the_entire_group_only_within_aggregate_capacity(extra_w):
+    """Individually valid entries cannot create an oversized combined proposal."""
+    result = suggestion(
+        entry("east", capacity=5_000_000), entry("west", capacity=5_000_000 + extra_w)
+    )
+    if extra_w:
+        assert result["providers"] == []
+        assert result["issue"] == "solar_configuration_incomplete"
+    else:
+        assert result["issue"] is None
+        assert [provider["entry_id"] for provider in result["providers"]] == ["east", "west"]
+
+
+@pytest.mark.parametrize("limit,expected", [(None, None), (0, None), (0.0, None), (12_000, 12_000)])
+def test_inverter_limit_stays_separate_from_panel_power(limit, expected):
+    """The provider's forecast-only model limit cannot change declared panel capacity."""
+    east = entry("east")
+    east.options = {"inverter_size": limit}
+    result = suggestion(east)
+    assert result["issue"] is None
+    assert result["providers"][0]["inverter_limit_w"] == expected
+    assert result["providers"][0]["panels"][0]["capacity_w"] == 3410
+
+
+@pytest.mark.parametrize("limit", [False, True])
+def test_boolean_inverter_limit_rejects_the_entire_configuration(limit):
+    """Boolean options cannot be mistaken for numeric model limits or unset values."""
+    west = entry("west")
+    west.options = {"inverter_size": limit}
+    assert suggestion(entry("east"), west) == {
+        "entity_id": "sensor.combined",
+        "providers": [],
+        "issue": "solar_configuration_incomplete",
+    }
+
+
 @pytest.mark.parametrize("name", [42, "x" * 201])
 def test_invalid_panel_name_marks_only_the_optional_solar_import_incomplete(name):
     """Unbounded or malformed titles cannot reject the whole HA catalogue refresh."""
