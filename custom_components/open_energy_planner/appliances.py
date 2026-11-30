@@ -487,19 +487,21 @@ def _publish_task_events(coordinator, row, before):
         coordinator.hass.bus.async_fire(
             DOMAIN + "_appliance_request", {"device_id": device.id, **row["request"]}
         )
-    if (
-        device
-        and task
-        and task["status"] == "start_not_confirmed"
-        and (before.get("task") or {}).get("status") != "start_not_confirmed"
-    ):
+    _publish_start_expiry(coordinator.hass, device, identity, task, previous_task)
+
+
+def _publish_start_expiry(hass, device, identity, task, previous_task):
+    """Notify on entry into start-not-confirmed and clear the same notice on recovery."""
+    previous_expired = (previous_task or {}).get("status") == "start_not_confirmed"
+    notification_id = DOMAIN + ".appliance." + identity
+    if device and task and task["status"] == "start_not_confirmed" and not previous_expired:
         persistent_notification.async_create(
-            coordinator.hass,
+            hass,
             "The appliance start was not confirmed. Verify physical execution or confirm cancellation before retrying.",
             title="Open Energy Planner: Start not confirmed",
-            notification_id=DOMAIN + ".appliance." + identity,
+            notification_id=notification_id,
         )
-        coordinator.hass.bus.async_fire(
+        hass.bus.async_fire(
             DOMAIN + "_appliance_expired",
             {
                 "device_id": device.id,
@@ -507,12 +509,8 @@ def _publish_task_events(coordinator, row, before):
                 "attempt_id": task["attempt"]["id"],
             },
         )
-    if (
-        (before.get("task") or {}).get("status") == "start_not_confirmed"
-        and task
-        and task["status"] != "start_not_confirmed"
-    ):
-        persistent_notification.async_dismiss(coordinator.hass, DOMAIN + ".appliance." + identity)
+    if previous_expired and task and task["status"] != "start_not_confirmed":
+        persistent_notification.async_dismiss(hass, notification_id)
 
 
 class ApplianceSensor(ConsumerSensor):
