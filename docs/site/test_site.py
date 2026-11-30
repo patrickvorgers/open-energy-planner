@@ -119,6 +119,21 @@ class DocumentationSiteTests(unittest.TestCase):
         self.assertEqual(blocks[0].source, "graph TD\nA --> B\n```\n~~~~\n")
         self.assertEqual(list(hooks.mermaid_blocks("```mermaid\nA --> B\n")), [])
 
+    def test_fence_offsets_preserve_crlf_and_ignore_malformed_delimiters(self):
+        """Keep exact source intervals through invalid openings, closings and an unclosed example."""
+        prefix = "````bad`info\r\n"
+        opening = "   ~~~mermaid\r\n"
+        diagram = "graph TD\r\n    ~~~\r\n   ~~~ commentary\r\n"
+        closed = prefix + opening + diagram + "  ~~~~~ \r\n"
+        example = "[code](../../src/open_energy_planner/app.py)\r\n"
+        markdown = closed + "```text\r\n" + example
+        complete = hooks.FencedBlock(len(prefix), len(closed), "mermaid", diagram, True)
+        self.assertEqual(
+            list(hooks.fenced_blocks(markdown)),
+            [complete, hooks.FencedBlock(len(closed), len(markdown), "text", example, False)],
+        )
+        self.assertEqual(list(hooks.mermaid_blocks(markdown)), [complete])
+
     def test_source_links_use_github_and_guide_links_stay_local(self):
         """Keep rendered documentation internal while resolving unpublished code and directories externally."""
         page = SimpleNamespace(file=SimpleNamespace(src_uri="docs/development/README.md"))
