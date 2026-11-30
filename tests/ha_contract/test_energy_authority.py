@@ -165,6 +165,37 @@ def test_ready_catalogue_cannot_omit_authoritative_fields(missing):
         HACatalogue().receive(metadata, datetime.now(UTC))
 
 
+@pytest.mark.parametrize("role", ["imports", "exports"])
+def test_catalogue_rejects_repeated_settlement_meter_without_replacing_valid_roles(tmp_path, role):
+    """Reject duplicates before they can become settlement bindings in a published plan."""
+
+    async def scenario():
+        """Publish through the authenticated catalogue endpoint and read the retained setup."""
+        token = "energy-authority-test-0123456789"
+        headers = {"Authorization": "Bearer " + token}
+        metadata, _settings = energy_installation()
+        invalid = deepcopy(metadata)
+        meters = invalid["suggestions"]["settlement"][role]
+        meters.append(meters[0])
+
+        async with TestClient(
+            TestServer(create_app(tmp_path, token, source="home_assistant"))
+        ) as client:
+            response = await client.post("/v1/ha/catalogue", json=metadata, headers=headers)
+            assert response.status == 200, await response.text()
+            response = await client.post("/v1/ha/catalogue", json=invalid, headers=headers)
+            assert response.status == 400, await response.text()
+            response = await client.get("/v1/setup", headers=headers)
+            assert response.status == 200, await response.text()
+            setup = await response.json()
+            assert (
+                setup["catalogue"]["data"]["suggestions"]["settlement"]
+                == metadata["suggestions"]["settlement"]
+            )
+
+    asyncio.run(scenario())
+
+
 def test_energy_changes_reconcile_settings_and_reject_api_overrides(tmp_path):
     """A new HA capacity/SoC archives new settings automatically. Direct edits fail and original definitions survive."""
 
