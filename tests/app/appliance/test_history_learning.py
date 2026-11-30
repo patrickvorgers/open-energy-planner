@@ -68,6 +68,62 @@ def test_hourly_faults_do_not_invent_a_complete_cycle(fault):
     assert detect_cycles(rows, NOW, sample_seconds=3600) == []
 
 
+@pytest.mark.parametrize(
+    "fault", [None, "initial_active", "gap", "reset", "missing_power", "missing_energy"]
+)
+def test_fine_learning_uses_first_measured_quiet_interval(service, fault):
+    """Use exactly thirty measured quiet minutes while requiring uninterrupted evidence."""
+    rows = readings(cycles=1)[6:33]
+    if fault == "initial_active":
+        rows[0]["power_w"] = 1000
+    elif fault == "gap":
+        rows.pop(4)
+    elif fault == "reset":
+        for row in rows[4:]:
+            row["kwh"] -= 2
+    elif fault == "missing_power":
+        rows[0]["power_w"] = None
+    elif fault == "missing_energy":
+        rows[0]["kwh"] = None
+
+    service.learn_history(ENTITY, POWER, rows, False, NOW)
+    device = service.document()["devices"][0]
+    summary = device["learning_history"]
+    assert summary["detected_cycles"] == (0 if fault else 1)
+    if fault is None:
+        assert summary["usable_intervals"] == len(rows) - 1
+        (cycle,) = device["recent_cycles"]
+        assert cycle["started_at"] == rows[6]["at"]
+        assert cycle["completed_at"] == rows[-6]["at"]
+        assert cycle["energy_kwh"] == pytest.approx(0.5)
+    else:
+        assert not list(service.documents.iter_prefix("appliance-detected-"))
+
+
+def test_hourly_import_uses_first_measured_quiet_interval(service):
+    """Admit the first complete Recorder run while excluding its baseline from delta coverage."""
+    start = NOW - timedelta(days=20)
+    begin(service, start, start + timedelta(hours=3))
+    rows = hourly_rows(start, [0, 500, 0])
+
+    upload(service, rows)
+    device = service.document()["devices"][0]
+    progress = device["history_import"]
+    assert progress["phase"] == "complete"
+    assert progress["expected_intervals"] == 3
+    assert progress["usable_intervals"] == 2
+    assert progress["detected_cycles"] == 1
+    assert device["profile"]["evidence"] == "hourly_estimate"
+    assert device["profile"]["power_w"] == (500,) * 4
+    (record,) = service.documents.iter_prefix("appliance-hourly-")
+    assert record["started_at"] == rows[1]["at"]
+    assert record["completed_at"] == rows[2]["at"]
+    assert record["points"] == [
+        {"at": rows[1]["at"], "kwh": -50.0},
+        {"at": rows[2]["at"], "kwh": -49.5},
+    ]
+
+
 def test_hourly_profile_requires_actual_counter_points_and_exact_boundaries():
     """An isolated helper call still refuses missing, nonfinite and mismatched counter evidence."""
     start, end = NOW - timedelta(hours=2), NOW - timedelta(hours=1)
@@ -109,6 +165,10 @@ def test_numeric_sensor_faults_do_not_block_later_fine_cycles(service, field, va
     assert sum(row["profile"]["power_w"]) / 12000 == pytest.approx(0.5)
     assert row["learning_history"]["expected_intervals"] == 117
     assert row["learning_history"]["usable_intervals"] == (115 if field == "power_w" else 114)
+    assert {
+        (record["started_at"], record["completed_at"])
+        for record in service.documents.iter_prefix("appliance-detected-")
+    } == {(rows[51]["at"], rows[66]["at"]), (rows[90]["at"], rows[105]["at"])}
     assert rows[13][field] is value
 
 
@@ -180,6 +240,39 @@ def test_live_cycle_activity_expires_after_one_fine_interval(delay_minutes, expe
     if expected_running:
         assert activity["running"]["observed_until"] == NOW.isoformat()
         assert activity["running"]["energy_kwh"] == pytest.approx(1 / 3)
+
+
+@pytest.mark.parametrize("tail", ["quiet", "running", "unknown"])
+def test_cycle_boundaries_and_live_activity_use_the_same_continuity(tail):
+    """An internal pause stays in the completed cycle and a later partial run stays live."""
+    powers = [0] * 6 + [120, 0, 120, 120] + [0] * 6
+    powers += [180] * 3 if tail == "running" else [0] * 3
+    step = timedelta(minutes=5)
+    start = NOW - len(powers) * step
+    energy = 1.0
+    rows = []
+    for index, power in enumerate(powers):
+        energy += power / 12_000
+        rows.append({"at": (start + index * step).isoformat(), "power_w": power, "kwh": energy})
+    if tail == "unknown":
+        rows[-2]["power_w"] = None
+
+    activity = {}
+    [(started, completed, points)] = detect_cycles(rows, NOW, activity=activity)
+    assert started == start + 6 * step
+    assert completed == start + 10 * step
+    assert [point["at"] for point in points] == [row["at"] for row in rows[6:11]]
+    assert [point["kwh"] for point in points] == pytest.approx([1, 1.01, 1.01, 1.02, 1.03])
+    assert activity["quiet"] is (tail == "quiet")
+    if tail == "running":
+        assert activity["running"] == {
+            "started_at": rows[-3]["at"],
+            "observed_until": NOW.isoformat(),
+            "energy_kwh": pytest.approx(0.045),
+            "status": "observed",
+        }
+    else:
+        assert "running" not in activity
 
 
 def test_checkpoint_restart_overlap_and_empty_hours_never_duplicate_coverage(service):

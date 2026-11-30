@@ -5,7 +5,7 @@ from datetime import datetime
 from itertools import pairwise
 
 from ..optimization.export_bonus import ExportBonus
-from .export_meter import export_identity, export_sources
+from .export_meter import export_identity, required_export_sources
 from .model import TariffEvidence
 
 
@@ -117,8 +117,8 @@ class BonusCompiler:
             return ()
         if book is None or book.recorded_at > now:
             raise ValueError("bonus_counter_baseline_required")
-        specs = export_sources(configuration)
-        if not specs or any(not spec.required or spec.quantity != "energy" for spec in specs):
+        specs = required_export_sources(configuration)
+        if not specs:
             raise ValueError("bonus_export_measurement_required")
         source_identity = export_identity(spec.entity_id for spec in specs)
         seeds = {(seed.rule_id, seed.period_start): seed for seed in book.seeds}
@@ -149,12 +149,11 @@ class BonusCompiler:
         """Use all-grid-export annual counters and per-segment extra rates without mutating actual state."""
         if not contract.bonuses:
             return (), ()
-        identities = {
-            chosen.rule_id
-            for price in prices
-            if (chosen := contract.bonus_at(price.start + (price.end - price.start) / 2))
-            is not None
-        }
+        segments = []
+        for price in prices:
+            middle = price.start + (price.end - price.start) / 2
+            segments.append((price, middle, contract.bonus_at(middle)))
+        identities = {chosen.rule_id for _, _, chosen in segments if chosen is not None}
         evidence = self.current_evidence(
             contract, now, book, configuration, report, identities=identities
         )
@@ -166,35 +165,41 @@ class BonusCompiler:
             policy = versions[0]
             # A future supplier contract has not accumulated exports. Existing periods still require evidence.
             initial = current[identity].initial_kwh if identity in current else 0.0
-            rates, caps, periods, protected = [], [], [], []
-            for step, price in zip(intervals, prices, strict=True):
-                middle = price.start + (price.end - price.start) / 2
-                chosen = contract.bonus_at(middle)
-                if chosen is not None and chosen.rule_id != identity:
-                    chosen = None
-                rates.append(
-                    chosen.extra_rate(
-                        price.market_price, middle, location=report.location if report else None
-                    )
-                    if chosen
-                    else 0
-                )
-                protected.append(
-                    bool(
-                        chosen
-                        and chosen.prevent_battery_export
-                        and chosen.payment_window.contains(
-                            middle,
-                            timezone=chosen.timezone,
-                            location=report.location if report else None,
-                        )
-                    )
-                )
-                caps.append(chosen.cap_kwh if chosen else 0)
-                periods.append(policy.period_start(middle).isoformat())
             compiled.append(
-                ExportBonus(
-                    identity, tuple(rates), tuple(caps), tuple(periods), initial, tuple(protected)
+                _prepare_bonus_family(
+                    identity,
+                    policy,
+                    intervals,
+                    segments,
+                    initial,
+                    report.location if report else None,
                 )
             )
         return tuple(compiled), tuple(evidence)
+
+
+def _prepare_bonus_family(identity, policy, intervals, segments, initial, location):
+    """Prepare one immutable, interval-aligned rule with its original reset and opening quantity."""
+    rates, caps, periods, protected = [], [], [], []
+    for _, (price, middle, chosen) in zip(intervals, segments, strict=True):
+        if chosen is not None and chosen.rule_id != identity:
+            chosen = None
+        rates.append(
+            chosen.extra_rate(price.market_price, middle, location=location) if chosen else 0
+        )
+        protected.append(
+            bool(
+                chosen
+                and chosen.prevent_battery_export
+                and chosen.payment_window.contains(
+                    middle,
+                    timezone=chosen.timezone,
+                    location=location,
+                )
+            )
+        )
+        caps.append(chosen.cap_kwh if chosen else 0)
+        periods.append(policy.period_start(middle).isoformat())
+    return ExportBonus(
+        identity, tuple(rates), tuple(caps), tuple(periods), initial, tuple(protected)
+    )

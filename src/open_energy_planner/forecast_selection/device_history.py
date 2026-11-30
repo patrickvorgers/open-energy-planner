@@ -79,17 +79,21 @@ def replay_days(now, timezone, runs=()):
     return tuple(sorted(days.values()))
 
 
+def _lookback_days(now, timezone):
+    """Return supported completed local days independently of loaded evidence."""
+    today = now.astimezone(ZoneInfo(timezone)).date()
+    return tuple(today - timedelta(days=offset) for offset in range(1, REPLAY_HISTORY_DAYS + 1))
+
+
 def calendar_replay_days(now, timezone):
     """Provide equivalent training/test ordering for devices without weather features."""
-    today = now.astimezone(ZoneInfo(timezone)).date()
-    days = (today - timedelta(days=offset) for offset in range(1, REPLAY_HISTORY_DAYS + 1))
     return tuple(
         (
             day,
             day_window(day.isoformat(), timezone)[0] - timedelta(hours=REPLAY_CALENDAR_LEAD_HOURS),
             None,
         )
-        for day in days
+        for day in _lookback_days(now, timezone)
     )
 
 
@@ -191,17 +195,46 @@ def _replay_training(samples, temperatures, windows, models):
     return _ReplayTraining(samples, measured, observed if needs_temperature else None)
 
 
-def _retained_replays(documents, path, windows):
-    """Prune the archive to requested days while preserving prior evidence for scoring."""
+def _retained_replays(documents, path, lookback):
+    """Expire archived results by age as original weather may load in partial batches."""
     previous = _read_replays(documents, path)
-    checked = {
-        day.isoformat(): previous[day.isoformat()]
-        for day, _, _ in windows
-        if day.isoformat() in previous
-    }
-    if checked != previous:
-        _write_replays(documents, path, checked)
-    return previous, checked
+    retained = {day: entry for day, entry in previous.items() if day in lookback}
+    if retained != previous:
+        _write_replays(documents, path, retained)
+    return retained
+
+
+def _window_sources(windows):
+    """Index original comparison windows by the date attached to each score."""
+    return {day.isoformat(): (origin, run) for day, origin, run in windows}
+
+
+def _window_identity(source):
+    """Bind one score to its actual origin and original weather version."""
+    origin, run = source
+    return origin, run.version if run is not None else None
+
+
+def current_replays(evidence, family, windows):
+    """Admit only scores tied to the currently selected source for their day."""
+    scores = (evidence or {}).get(family, ())
+    if not scores:
+        return ()
+    sources = _window_sources(windows)
+    return tuple(
+        score
+        for identity, score in scores
+        if score["day"] in sources and identity == _window_identity(sources[score["day"]])
+    )
+
+
+def evaluate(documents, configuration, samples, temperatures, windows, models, excluded, **options):
+    """Return historical comparison scores with their transient source binding."""
+    scores = replay_scores(
+        documents, configuration, samples, temperatures, windows, models, excluded, **options
+    )
+    sources = _window_sources(windows)
+    return tuple((_window_identity(sources[score["day"]]), score) for score in scores)
 
 
 def replay_scores(
@@ -213,6 +246,7 @@ def replay_scores(
     models,
     excluded_dates,
     *,
+    now,
     controlled=lambda day: False,
     stopping=lambda: False,
 ):
@@ -226,10 +260,14 @@ def replay_scores(
         return ()
     if len(models) < 2 or "*" in excluded_dates:
         return ()
-    training = _replay_training(samples, temperatures, windows, models)
+    lookback = {day.isoformat() for day in _lookback_days(now, configuration.timezone)}
     family = replay_family(configuration, models)
     path = f"device-replay-{family}.json"
-    previous, checked = _retained_replays(documents, path, windows)
+    retained = _retained_replays(documents, path, lookback)
+    windows = tuple(window for window in windows if window[0].isoformat() in lookback)
+    if not windows:
+        return ()
+    training = _replay_training(samples, temperatures, windows, models)
     logs = _REPLAY_LOGS.setdefault(documents, {})
     log = logs.setdefault(family, BackgroundLog(_LOGGER, "Device forecast history replay"))
     attempted_fit = failed = False
@@ -237,8 +275,8 @@ def replay_scores(
 
     def retain(day, entry):
         """Commit each finished test before any later fit can fail or be interrupted."""
-        checked[day.isoformat()] = entry
-        _write_replays(documents, path, checked)
+        retained[day.isoformat()] = entry
+        _write_replays(documents, path, retained)
 
     def score(candidate):
         """Recover compatible predictions or fit just this selected replacement day."""
@@ -247,7 +285,7 @@ def replay_scores(
         if controlled(day):
             return None
         evidence = eligible[day]
-        saved = previous.get(day.isoformat())
+        saved = retained.get(day.isoformat())
         if saved is None or saved["key"] != evidence.key:
             attempted_fit = True
             try:

@@ -150,6 +150,19 @@ def archive_engine(directory, url=None):
     return engine
 
 
+def _archive_binding(engine):
+    """Identify an archive location without retaining credentials in its binding identity."""
+    binding = {
+        "driver": engine.url.drivername,
+        "host": engine.url.host,
+        "port": engine.url.port,
+        "database": engine.url.database,
+    }
+    if binding["driver"] == "sqlite" and binding["database"]:
+        binding["database"] = Path(binding["database"]).name
+    return binding
+
+
 class SqlPlanRepository:
     """Own app state and immutable plans, committing references before publication.
 
@@ -169,69 +182,14 @@ class SqlPlanRepository:
         self.pending_invalidation = False
         try:
             binding_path = Path(directory) / "archive-backend.json"
-            binding = {
-                "driver": self.engine.url.drivername,
-                "host": self.engine.url.host,
-                "port": self.engine.url.port,
-                "database": self.engine.url.database,
-            }
-            if binding["driver"] == "sqlite" and binding["database"]:
-                binding["database"] = Path(binding["database"]).name
+            binding = _archive_binding(self.engine)
             recorded = (
                 json.loads(binding_path.read_text(encoding="utf-8"))
                 if self.owns_engine and binding_path.exists()
                 else None
             )
-            previous_binding = recorded["location"] if recorded else None
-            if previous_binding and previous_binding.get("driver") == "sqlite":
-                previous_binding = {
-                    **previous_binding,
-                    "database": Path(previous_binding["database"]).name,
-                }
-            if (
-                self.owns_engine
-                and previous_binding == binding
-                and not inspect(self.engine).has_table(STATE.name)
-            ):
-                raise OSError("Active archive is missing. Restore it before starting")
-            if previous_binding is not None and previous_binding != binding:
-                if migrate_database is not True:
-                    raise ValueError(
-                        "Archive backend changed. Explicit migration with target overwrite is required"
-                    )
-                from open_energy_planner.storage.adapters.lifecycle.migration import migrate_archive
-
-                source_engine = archive_engine(directory, recorded["url"])
-                try:
-                    migrate_archive(source_engine, self.engine, overwrite_target=True)
-                finally:
-                    source_engine.dispose()
-            SCHEMA.create_all(self.engine)
-            # create_all does not add indexes to already existing tables.
-            for index in ARCHIVE_INCOMING_INDEXES:
-                index.create(self.engine, checkfirst=True)
-            with lifecycle_transaction(self.engine) as connection:
-                version = connection.scalar(select(META.c.version).where(META.c.id == STATE_KEY))
-                if version is None:
-                    if recorded:
-                        raise OSError(
-                            "Active archive metadata is missing. Restore it before starting"
-                        )
-                    connection.execute(META.insert().values(id=STATE_KEY, version=SCHEMA_VERSION))
-                elif version != SCHEMA_VERSION:
-                    raise ValueError("Unsupported archive schema version")
-                row = (
-                    connection.execute(select(STATE).where(STATE.c.id == STATE_KEY))
-                    .mappings()
-                    .first()
-                )
-                if recorded and row is None:
-                    raise OSError("Active archive state is missing. Restore it before starting")
-                if row:
-                    self.state = json.loads(decode_payload(row["payload"]))
-                    self.state["plan"] = (
-                        self._read_plan(connection, row["plan_id"]) if row["plan_id"] else None
-                    )
+            self._check_archive_binding(directory, binding, recorded, migrate_database)
+            self._restore_archive_state(recorded)
             if self.state is None:
                 self.state = {
                     "instance_id": str(uuid4()),
@@ -252,6 +210,58 @@ class SqlPlanRepository:
             if isinstance(error, SQLAlchemyError):
                 raise OSError("Archive database unavailable or schema invalid") from None
             raise
+
+    def _check_archive_binding(self, directory, binding, recorded, migrate_database):
+        """Open the recorded archive only, or transfer it after explicit overwrite consent."""
+        previous_binding = recorded["location"] if recorded else None
+        if previous_binding and previous_binding.get("driver") == "sqlite":
+            previous_binding = {
+                **previous_binding,
+                "database": Path(previous_binding["database"]).name,
+            }
+        if (
+            self.owns_engine
+            and previous_binding == binding
+            and not inspect(self.engine).has_table(STATE.name)
+        ):
+            raise OSError("Active archive is missing. Restore it before starting")
+        if previous_binding is not None and previous_binding != binding:
+            if migrate_database is not True:
+                raise ValueError(
+                    "Archive backend changed. Explicit migration with target overwrite is required"
+                )
+            from open_energy_planner.storage.adapters.lifecycle.migration import migrate_archive
+
+            source_engine = archive_engine(directory, recorded["url"])
+            try:
+                migrate_archive(source_engine, self.engine, overwrite_target=True)
+            finally:
+                source_engine.dispose()
+
+    def _restore_archive_state(self, recorded):
+        """Initialize required schema objects and restore the active plan in one read transaction."""
+        SCHEMA.create_all(self.engine)
+        # create_all does not add indexes to already existing tables.
+        for index in ARCHIVE_INCOMING_INDEXES:
+            index.create(self.engine, checkfirst=True)
+        with lifecycle_transaction(self.engine) as connection:
+            version = connection.scalar(select(META.c.version).where(META.c.id == STATE_KEY))
+            if version is None:
+                if recorded:
+                    raise OSError("Active archive metadata is missing. Restore it before starting")
+                connection.execute(META.insert().values(id=STATE_KEY, version=SCHEMA_VERSION))
+            elif version != SCHEMA_VERSION:
+                raise ValueError("Unsupported archive schema version")
+            row = (
+                connection.execute(select(STATE).where(STATE.c.id == STATE_KEY)).mappings().first()
+            )
+            if recorded and row is None:
+                raise OSError("Active archive state is missing. Restore it before starting")
+            if row:
+                self.state = json.loads(decode_payload(row["payload"]))
+                self.state["plan"] = (
+                    self._read_plan(connection, row["plan_id"]) if row["plan_id"] else None
+                )
 
     def close(self):
         """Dispose only an owned engine, after all background writers have drained."""
@@ -349,11 +359,16 @@ class SqlPlanRepository:
             select(PLAN_CONTEXTS.c.plan_id).where(PLAN_CONTEXTS.c.plan_id == identity)
         ):
             return
+        self._insert_context(connection, plan)
+
+    @staticmethod
+    def _insert_context(connection, plan):
+        """Store a known-missing context inside the caller's archive transaction."""
         controls = plan.get("forecast_quality_controlled", [])
         context = historical_context(plan)
         connection.execute(
             PLAN_CONTEXTS.insert().values(
-                plan_id=identity,
+                plan_id=plan["plan_id"],
                 generated_at=datetime.fromisoformat(plan["generated_at"])
                 .astimezone(UTC)
                 .isoformat(timespec="microseconds"),
@@ -372,8 +387,8 @@ class SqlPlanRepository:
         durably preserved. Repeated calls safely resume an interrupted upgrade.
         """
         with lifecycle_transaction(self.engine) as connection:
-            missing = connection.scalars(
-                select(PLANS.c.plan_id)
+            missing = connection.execute(
+                select(PLANS.c.plan_id, PLANS.c.record_ref)
                 .select_from(
                     PLANS.outerjoin(PLAN_CONTEXTS, PLANS.c.plan_id == PLAN_CONTEXTS.c.plan_id)
                 )
@@ -381,8 +396,11 @@ class SqlPlanRepository:
                 .order_by(PLANS.c.generated_at, PLANS.c.plan_id)
                 .limit(limit)
             ).all()
-            for identity in missing:
-                self._write_context(connection, self._read_plan(connection, identity))
+            for identity, reference in missing:
+                plan = self._read_record(connection, reference, {})
+                if plan.get("plan_id") != identity:
+                    raise ValueError("Archived plan identity mismatch")
+                self._insert_context(connection, plan)
             activations = (
                 connection.execute(
                     select(ACTIVATIONS.c.activated_at, ACTIVATIONS.c.plan_id)
@@ -414,40 +432,9 @@ class SqlPlanRepository:
             with lifecycle_transaction(self.engine) as connection:
                 if plan is not None:
                     self._write_plan(connection, plan)
-                previous = connection.execute(
-                    select(STATE.c.plan_id, STATE.c.payload).where(STATE.c.id == STATE_KEY)
-                ).first()
-                previous_id = previous.plan_id if previous else None
-                previous_enabled = (
-                    json.loads(decode_payload(previous.payload)).get("enabled")
-                    if previous
-                    else None
-                )
-                if previous_id != (
-                    plan["plan_id"] if plan else None
-                ) or previous_enabled != self.state.get("enabled"):
-                    activated_at = datetime.now(UTC).isoformat(timespec="microseconds")
-                    connection.execute(
-                        ACTIVATIONS.insert().values(
-                            activated_at=activated_at,
-                            plan_id=plan["plan_id"] if plan else None,
-                            enabled=int(bool(self.state.get("enabled"))),
-                            context_hash=digest(plan.get("comparison_bindings", {}))
-                            if plan
-                            else "",
-                        )
-                    )
-                    if plan:
-                        connection.execute(
-                            ACTIVATION_CONTEXTS.insert().values(
-                                activated_at=activated_at, plan_id=plan["plan_id"]
-                            )
-                        )
-                row = {"payload": payload, "plan_id": plan["plan_id"] if plan else None}
-                if connection.scalar(select(STATE.c.id).where(STATE.c.id == STATE_KEY)) is None:
-                    connection.execute(STATE.insert().values(id=STATE_KEY, **row))
-                else:
-                    connection.execute(STATE.update().where(STATE.c.id == STATE_KEY).values(**row))
+                plan_id = plan["plan_id"] if plan else None
+                self._record_activation(connection, plan, plan_id)
+                self._write_state(connection, payload, plan_id)
             self._committed = deepcopy(self.state)
             self.pending_invalidation = False
         except Exception as error:
@@ -458,6 +445,41 @@ class SqlPlanRepository:
             if isinstance(error, SQLAlchemyError):
                 raise OSError("Archive transaction failed. No new plan was published") from None
             raise
+
+    def _record_activation(self, connection, plan, plan_id):
+        """Append the durable command transition and its historical context before moving the pointer."""
+        previous = connection.execute(
+            select(STATE.c.plan_id, STATE.c.payload).where(STATE.c.id == STATE_KEY)
+        ).first()
+        previous_id = previous.plan_id if previous else None
+        previous_enabled = (
+            json.loads(decode_payload(previous.payload)).get("enabled") if previous else None
+        )
+        enabled = self.state.get("enabled")
+        if previous_id == plan_id and previous_enabled == enabled:
+            return
+        activated_at = datetime.now(UTC).isoformat(timespec="microseconds")
+        connection.execute(
+            ACTIVATIONS.insert().values(
+                activated_at=activated_at,
+                plan_id=plan_id,
+                enabled=int(bool(enabled)),
+                context_hash=digest(plan.get("comparison_bindings", {})) if plan else "",
+            )
+        )
+        if plan:
+            connection.execute(
+                ACTIVATION_CONTEXTS.insert().values(activated_at=activated_at, plan_id=plan_id)
+            )
+
+    @staticmethod
+    def _write_state(connection, payload, plan_id):
+        """Insert or move the singleton state pointer inside the publication transaction."""
+        row = {"payload": payload, "plan_id": plan_id}
+        if connection.scalar(select(STATE.c.id).where(STATE.c.id == STATE_KEY)) is None:
+            connection.execute(STATE.insert().values(id=STATE_KEY, **row))
+        else:
+            connection.execute(STATE.update().where(STATE.c.id == STATE_KEY).values(**row))
 
     def committed_control_state(self):
         """Borrow the stable published command while applying immediate fail-closed revocation.
@@ -517,44 +539,57 @@ class SqlPlanRepository:
                     fields=snapshot_fields if row["field"] == "input_snapshot" else None,
                 )
             else:
-                payload = row["payload"]
-                if payload is None:
-                    raise ValueError("Archive input block missing")
-                child = json.loads(decode_payload(payload))
-                if digest(child) != row["value_ref"]:
-                    raise ValueError("Archive input hash mismatch")
-                value[row["field"]] = child
+                value[row["field"]] = cls._read_input_block(row["payload"], row["value_ref"])
         if fields is None and snapshot_fields is None and digest(value) != ref:
             raise ValueError("Archive record hash mismatch")
         cache[ref] = value
         return value
 
-    def _read_plan(self, connection, plan_id):
-        """Read by immutable ID, returning a detached document or None for an unknown ID."""
+    @staticmethod
+    def _read_input_block(payload, reference):
+        """Verify a selected immutable leaf before using it in a full or projected plan."""
+        if payload is None:
+            raise ValueError("Archive input block missing")
+        value = json.loads(decode_payload(payload))
+        if digest(value) != reference:
+            raise ValueError("Archive input hash mismatch")
+        return value
+
+    def _read_plan(self, connection, plan_id, *, fields=None, snapshot_fields=None):
+        """Read the selected record and verify it belongs to this publication."""
         ref = connection.scalar(select(PLANS.c.record_ref).where(PLANS.c.plan_id == plan_id))
-        return self._read_record(connection, ref, {}) if ref else None
+        if not ref:
+            return None
+        fields = tuple(fields) if fields is not None else None
+        omit_plan_id = fields is not None and "plan_id" not in fields
+        plan = self._read_record(
+            connection,
+            ref,
+            {},
+            fields=(*fields, "plan_id") if omit_plan_id else fields,
+            snapshot_fields=snapshot_fields,
+        )
+        if plan.get("plan_id") != plan_id:
+            raise ValueError("Archived plan identity mismatch")
+        if omit_plan_id:
+            del plan["plan_id"]
+        return plan
 
     def get_plan(self, plan_id, *, fields=None, snapshot_fields=None):
         """Read detached originals or selected hash-checked leaves from the active archive.
 
-        A projection verifies selected leaves and complete selected child records,
-        not the omitted fields or the complete root hash. Full reads retain full
+        A projection verifies the publication identity, selected leaves and complete selected
+        child records. Omitted fields and the complete root hash require full
         reconstruction validation. No content survives between requests, so
         deletion, transfer and changed payloads are observed on every read.
         """
         try:
             with self.engine.connect() as connection:
-                if fields is None and snapshot_fields is None:
-                    return self._read_plan(connection, plan_id)
-                ref = connection.scalar(
-                    select(PLANS.c.record_ref).where(PLANS.c.plan_id == plan_id)
-                )
-                return (
-                    self._read_record(
-                        connection, ref, {}, fields=fields, snapshot_fields=snapshot_fields
-                    )
-                    if ref
-                    else None
+                return self._read_plan(
+                    connection,
+                    plan_id,
+                    fields=fields,
+                    snapshot_fields=snapshot_fields,
                 )
         except SQLAlchemyError:
             raise OSError("Archive read failed") from None
@@ -587,25 +622,31 @@ class SqlPlanRepository:
             )
             .where(PLANS.c.plan_id.in_(identities))
         )
-        versions = {}
         try:
             with self.engine.connect() as connection:
-                for row in connection.execute(query):
-                    version = None
-                    if row.field is not None:
-                        if row.payload is None:
-                            raise ValueError("Archive contract block missing")
-                        version = json.loads(decode_payload(row.payload))
-                        if digest(version) != row.value_ref:
-                            raise ValueError("Archive contract hash mismatch")
-                        if version is not None and not isinstance(version, str):
-                            raise ValueError("Archive contract version invalid")
-                    versions[row.plan_id] = version
+                versions = {
+                    row.plan_id: self._project_contract_version(row)
+                    for row in connection.execute(query)
+                }
         except SQLAlchemyError:
             raise OSError("Archive contract read failed") from None
         if versions.keys() != identities:
             raise ValueError("Archive plan missing")
         return versions
+
+    @staticmethod
+    def _project_contract_version(row):
+        """Read the optional contract version only after verifying its own identity."""
+        if row.field is None:
+            return None
+        if row.payload is None:
+            raise ValueError("Archive contract block missing")
+        version = json.loads(decode_payload(row.payload))
+        if digest(version) != row.value_ref:
+            raise ValueError("Archive contract hash mismatch")
+        if version is not None and not isinstance(version, str):
+            raise ValueError("Archive contract version invalid")
+        return version
 
     def get_context(self, plan_id):
         """Read a hash-verified historical calculation projection without presenting it as an original plan."""
@@ -653,48 +694,51 @@ class SqlPlanRepository:
             )
             .where(PLANS.c.plan_id.in_(identities))
         )
-        controlled, found, checked = set(), set(), set()
         try:
             with self.engine.connect() as connection:
-                for row in connection.execute(query):
-                    found.add(row.plan_id)
-                    if row.field is None:
-                        continue
-                    if row.payload is None:
-                        raise ValueError("Archive control block missing")
-                    if row.value_ref in checked:
-                        continue
-                    entities = json.loads(decode_payload(row.payload))
-                    if digest(entities) != row.value_ref:
-                        raise ValueError("Archive control hash mismatch")
-                    if not isinstance(entities, list) or any(
-                        not isinstance(entity, str) for entity in entities
-                    ):
-                        raise ValueError("Archive control list invalid")
-                    controlled.update(entities)
-                    checked.add(row.value_ref)
+                controlled, found = self._project_original_controls(connection.execute(query))
+            if found != identities:
+                with self.engine.connect() as connection:
+                    retained = select(PLAN_CONTEXTS).where(
+                        PLAN_CONTEXTS.c.plan_id.in_(identities - found)
+                    )
+                    for row in connection.execute(retained).mappings():
+                        controlled.update(
+                            self._read_control_list(row["controls"], row["controls_hash"])
+                        )
+                        found.add(row["plan_id"])
         except SQLAlchemyError:
             raise OSError("Archive control read failed") from None
         if found != identities:
-            try:
-                with self.engine.connect() as connection:
-                    for row in connection.execute(
-                        select(PLAN_CONTEXTS).where(PLAN_CONTEXTS.c.plan_id.in_(identities - found))
-                    ).mappings():
-                        entities = json.loads(decode_payload(row["controls"]))
-                        if digest(entities) != row["controls_hash"]:
-                            raise ValueError("Archive control hash mismatch")
-                        if not isinstance(entities, list) or any(
-                            not isinstance(entity, str) for entity in entities
-                        ):
-                            raise ValueError("Archive control list invalid")
-                        controlled.update(entities)
-                        found.add(row["plan_id"])
-            except SQLAlchemyError:
-                raise OSError("Archive control read failed") from None
-            if found != identities:
-                raise ValueError("Controlled-consumer publication evidence unavailable")
+            raise ValueError("Controlled-consumer publication evidence unavailable")
         return sorted(controlled)
+
+    @classmethod
+    def _project_original_controls(cls, rows):
+        """Verify each shared control list once and record every found original plan."""
+        controlled, found, checked = set(), set(), set()
+        for row in rows:
+            found.add(row.plan_id)
+            if row.field is None:
+                continue
+            if row.payload is None:
+                raise ValueError("Archive control block missing")
+            if row.value_ref not in checked:
+                controlled.update(cls._read_control_list(row.payload, row.value_ref))
+                checked.add(row.value_ref)
+        return controlled, found
+
+    @staticmethod
+    def _read_control_list(payload, reference):
+        """Require unchanged control evidence with a list of string entity identities."""
+        entities = json.loads(decode_payload(payload))
+        if digest(entities) != reference:
+            raise ValueError("Archive control hash mismatch")
+        if not isinstance(entities, list) or any(
+            not isinstance(entity, str) for entity in entities
+        ):
+            raise ValueError("Archive control list invalid")
+        return entities
 
     def day_plan(self, start, end):
         """Return the first original publication in a local-day window, matching the permanent daily anchor."""

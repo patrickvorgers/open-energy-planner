@@ -9,6 +9,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from open_energy_planner.app import create_app
+from open_energy_planner.build_info import BUILD_INFO
 from open_energy_planner.demand import api as demand_api
 from open_energy_planner.demand.runtime import DemandRuntime
 from tests.app.demand.history_support import history_report
@@ -80,7 +81,7 @@ def test_history_http_rejects_private_malformed_and_lookalike_errors(tmp_path, e
     "error", ["recorder_unavailable", "history_unavailable", "unsupported_statistics"]
 )
 def test_history_http_retains_canonical_allowed_failure_codes(tmp_path, error):
-    """The three admitted peer failures retain their exact public meaning and retry behavior."""
+    """The three admitted failures reach HA immediately and invalidate the old request."""
 
     async def scenario():
         """Exercise actual admission rather than calling the runtime error method directly."""
@@ -92,12 +93,21 @@ def test_history_http_retains_canonical_allowed_failure_codes(tmp_path, error):
             )
         ) as client:
             pending = await configure_history(client)
-            response = await client.post(
-                "/v1/demand/history",
-                headers=AUTH,
-                json={"request_version": pending["version"], "error": error},
-            )
+            headers = {
+                **AUTH,
+                "X-OEP-View": "commands",
+                "X-OEP-Release": BUILD_INFO["version"],
+                "X-OEP-Build": BUILD_INFO["build"] or "",
+            }
+            body = {"request_version": pending["version"], "error": error}
+            response = await client.post("/v1/demand/history", headers=headers, json=body)
             assert response.status == 200
+            acknowledgement = await response.json()
+            assert acknowledgement["accepted"] is True
+            assert acknowledgement["diagnostics"]["history_issues"] == {pending["entity_id"]: error}
+            response = await client.post("/v1/demand/history", headers=headers, json=body)
+            assert response.status == 409
+            assert await response.text() == "Demand history request changed"
             status = await (await client.get("/v1/demand", headers=AUTH)).json()
             assert status["history_issues"] == {pending["entity_id"]: error}
             assert status["request"] is None

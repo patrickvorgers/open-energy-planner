@@ -5,7 +5,7 @@ from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 
 from open_energy_planner.forecast_quality.calculation.metrics import series
 from open_energy_planner.forecast_quality.daily import (
@@ -1052,6 +1052,79 @@ def test_shared_ac_clipping_limits_original_and_alternative_accuracy(archive, ca
         assert (candidate["metrics"]["mae_kwh"] is not None) == bool(expected_pairs)
         if not expected_pairs:
             assert candidate["rows"][0]["evaluation_issue"]
+
+
+@pytest.mark.parametrize("wrong_version", [False, True])
+def test_solar_candidate_archive_is_shared_and_bound_to_its_reference(archive, wrong_version):
+    """One archived candidate must keep each panel's own model and measurement boundary."""
+    plan, solar = frozen_plan(archive)
+    configuration = solar.read("configuration-solar-definition.json")
+    configuration["sources"].append(
+        {
+            **configuration["sources"][0],
+            "source_id": "garage",
+            "entity_id": "sensor.garage_pv",
+            "measurement_boundary": "dc",
+        }
+    )
+    solar.write("configuration-solar-definition.json", configuration)
+    source = {
+        **plan["forecast_quality_sources"][-1],
+        "entity_id": "sensor.garage_pv",
+        "version": "d" * 64,
+    }
+    plan["forecast_quality_sources"].append(source)
+    receipt(archive, [(-1, 10), (0, 10.8)], source=source)
+    plan["input_snapshot"]["solar_evidence"][0]["source_ids"].append("garage")
+    original = solar.read("forecast-pv-original.json")["forecast"]
+    original["configuration_version"] = "solar-definition"
+    original["energies"] += [{**row, "source_id": "garage"} for row in original["energies"]]
+    solar.write("forecast-pv-original.json", {"forecast": original})
+    candidate = {
+        **original,
+        "version": "different-archive-version" if wrong_version else "pv-candidate",
+        "model": "retained-fallback-model",
+        "energies": [{**row, "ac_kwh": 0.125, "dc_kwh": 0.2} for row in original["energies"]],
+    }
+    paths = {
+        "quality-candidates-pv-original.json": {"forecasts": [{"version": "pv-candidate"}]},
+        "forecast-pv-candidate.json": {"forecast": candidate},
+        "quality-source-models-pv-candidate.json": {
+            "roof": "retained-roof-model",
+            "garage": "retained-garage-model",
+        },
+    }
+    for name, body in paths.items():
+        solar.write(name, body)
+
+    reads = []
+
+    def capture(_connection, _cursor, statement, parameters, _context, _many):
+        """Measure reads of the shared retained candidates, excluding other documents."""
+        if not statement.lstrip().upper().startswith("SELECT"):
+            return
+        values = parameters.values() if isinstance(parameters, dict) else parameters
+        reads.extend(value for value in values if isinstance(value, str) and value in paths)
+
+    event.listen(solar.engine, "before_cursor_execute", capture)
+    try:
+        result = evidence(plan, archive, archive.documents, solar, START + timedelta(hours=4))
+    finally:
+        event.remove(solar.engine, "before_cursor_execute", capture)
+
+    roof, garage = [row for row in result["series"] if row["scope"] == "solar"]
+    assert result["issues"] == []
+    assert [roof["forecast_version"], garage["forecast_version"]] == ["pv-original"] * 2
+    if wrong_version:
+        assert roof["alternatives"] == garage["alternatives"] == []
+    else:
+        (ac,), (dc,) = roof["alternatives"], garage["alternatives"]
+        assert (ac["model"], dc["model"]) == ("retained-roof-model", "retained-garage-model")
+        assert ac["rows"][0]["predicted_kwh"] == pytest.approx(0.5)
+        assert dc["rows"][0]["predicted_kwh"] == pytest.approx(0.8)
+        assert ac["rows"][0]["measured_kwh"] == pytest.approx(1.0)
+        assert dc["rows"][0]["measured_kwh"] == pytest.approx(0.8)
+        assert sorted(reads) == sorted(paths)
 
 
 def test_controlled_load_timing_never_claims_forecast_error_or_measured_savings(archive):

@@ -20,6 +20,64 @@ HOURLY_STATISTIC_PERIOD = timedelta(hours=1)
 _LOGGER = logging.getLogger(__name__)
 
 
+def _has_energy_sums(hass, ids):
+    """Require convertible cumulative statistics for every selected meter."""
+    metadata = {}
+    for batch in channel_batches(ids):
+        metadata.update(get_metadata(hass, statistic_ids=set(batch)))
+    return all(
+        entity in metadata
+        and metadata[entity][1]["has_sum"]
+        and metadata[entity][1]["unit_of_measurement"] in ("Wh", "kWh", "MWh")
+        for entity in ids
+    )
+
+
+def _midnight_sums(hass, ids, start, end):
+    """Keep only real UTC midnight sums in kWh for the completed hour's end."""
+    rows = {}
+    for batch in channel_batches(ids):
+        rows.update(
+            statistics_during_period(
+                hass, start, end, set(batch), "hour", {"energy": "kWh"}, {"sum"}
+            )
+        )
+    return {
+        entity: {
+            row["end"]: row["sum"]
+            for row in rows.get(entity, [])
+            if row.get("sum") is not None and row["end"] % SECONDS_PER_DAY == 0
+        }
+        for entity in ids
+    }
+
+
+def _read_common_endpoints(hass, ids, start, end):
+    """Probe the year boundaries before scanning for the widest shared coverage."""
+    if not _has_energy_sums(hass, ids):
+        return []
+
+    points = {entity: {} for entity in ids}
+    for boundary in (start, end):
+        for entity, values in _midnight_sums(
+            hass, ids, boundary - HOURLY_STATISTIC_PERIOD, boundary
+        ).items():
+            points[entity].update(values)
+    if any(len(values) != SETUP_SUM_ENDPOINTS for values in points.values()):
+        points = _midnight_sums(hass, ids, start - HOURLY_STATISTIC_PERIOD, end)
+    common = set.intersection(*(set(values) for values in points.values()))
+    if len(common) < SETUP_SUM_ENDPOINTS:
+        return []
+    first, last = min(common), max(common)
+    return [
+        {
+            "entity_id": entity,
+            "points": [[instant, points[entity][instant]] for instant in (first, last)],
+        }
+        for entity in sorted(ids)
+    ]
+
+
 async def setup_history(hass, terms):
     """Return only shared start/end sums per AC meter. The app owns annual-demand estimation.
 
@@ -32,67 +90,12 @@ async def setup_history(hass, terms):
     start = end - timedelta(days=SETUP_HISTORY_LOOKBACK_DAYS)
     ids = {term["entity_id"] for term in terms}
 
-    def read():
-        """Use HA's executor and unit conversion. Missing statistics remain absent rather than zero."""
-        metadata = {}
-        for batch in channel_batches(ids):
-            metadata.update(get_metadata(hass, statistic_ids=set(batch)))
-        if any(
-            entity not in metadata
-            or not metadata[entity][1]["has_sum"]
-            or metadata[entity][1]["unit_of_measurement"] not in ("Wh", "kWh", "MWh")
-            for entity in ids
-        ):
-            return []
-
-        def points_between(first_reference, last_reference):
-            """Keep real UTC midnight sums in kWh without interpolating missing references."""
-            rows = {}
-            for batch in channel_batches(ids):
-                rows.update(
-                    statistics_during_period(
-                        hass,
-                        first_reference,
-                        last_reference,
-                        set(batch),
-                        "hour",
-                        {"energy": "kWh"},
-                        {"sum"},
-                    )
-                )
-            return {
-                entity: {
-                    row["end"]: row["sum"]
-                    for row in rows.get(entity, [])
-                    if row.get("sum") is not None and row["end"] % SECONDS_PER_DAY == 0
-                }
-                for entity in ids
-            }
-
-        points = {entity: {} for entity in ids}
-        for boundary in (start, end):
-            # Recorder's cumulative sum belongs to the completed hour's end.
-            for entity, values in points_between(
-                boundary - HOURLY_STATISTIC_PERIOD, boundary
-            ).items():
-                points[entity].update(values)
-        if any(len(values) != SETUP_SUM_ENDPOINTS for values in points.values()):
-            points = points_between(start - HOURLY_STATISTIC_PERIOD, end)
-        common = set.intersection(*(set(values) for values in points.values()))
-        if len(common) < SETUP_SUM_ENDPOINTS:
-            return []
-        first, last = min(common), max(common)
-        return [
-            {
-                "entity_id": entity,
-                "points": [[instant, points[entity][instant]] for instant in (first, last)],
-            }
-            for entity in sorted(ids)
-        ]
-
     try:
         return await asyncio.wait_for(
-            get_instance(hass).async_add_executor_job(read), HISTORY_TIMEOUT_SECONDS
+            get_instance(hass).async_add_executor_job(
+                _read_common_endpoints, hass, ids, start, end
+            ),
+            HISTORY_TIMEOUT_SECONDS,
         )
     except Exception:
         _LOGGER.debug("Setup history unavailable. Annual estimate may be required", exc_info=True)

@@ -75,52 +75,63 @@ def convert_archive(engine, *, apply=False):
             or connection.scalar(select(STATE.c.id).where(STATE.c.id == STATE_KEY)) is None
         ):
             raise ValueError("Unsupported archive metadata or missing active state")
-        plans, contexts = 0, 0
-        for row in _rows(connection, PLANS, PLANS.c.record_ref):
-            plan = SqlPlanRepository._read_record(connection, row["record_ref"], {})
-            if plan.get("plan_id") != row["plan_id"]:
-                raise ValueError("Archived plan identity mismatch")
-            if not _convert(plan):
-                continue
-            plans += 1
-            if apply:
-                reference = SqlPlanRepository._store_plan_record(connection, plan)
-                connection.execute(
-                    PLANS.update()
-                    .where(PLANS.c.plan_id == row["plan_id"])
-                    .values(record_ref=reference)
-                )
-                if SqlPlanRepository._read_record(connection, reference, {}) != plan:
-                    raise ValueError("Converted plan verification failed")
-        for row in _rows(
-            connection, PLAN_CONTEXTS, PLAN_CONTEXTS.c.payload, PLAN_CONTEXTS.c.payload_hash
-        ):
-            if row["payload"] is None:
-                continue
-            context = json.loads(decode_payload(row["payload"]))
-            if digest(context) != row["payload_hash"] or context.get("plan_id") != row["plan_id"]:
-                raise ValueError("Archived plan context integrity check failed")
-            if not _convert(context):
-                continue
-            contexts += 1
-            if apply:
-                connection.execute(
-                    PLAN_CONTEXTS.update()
-                    .where(PLAN_CONTEXTS.c.plan_id == row["plan_id"])
-                    .values(
-                        payload=encode_payload(canonical(context)), payload_hash=digest(context)
-                    )
-                )
-                updated = connection.execute(
-                    select(PLAN_CONTEXTS.c.payload, PLAN_CONTEXTS.c.payload_hash).where(
-                        PLAN_CONTEXTS.c.plan_id == row["plan_id"]
-                    )
-                ).one()
-                if json.loads(
-                    decode_payload(updated.payload)
-                ) != context or updated.payload_hash != digest(context):
-                    raise ValueError("Converted plan context verification failed")
+        plans = _convert_plan_records(connection, apply=apply)
+        contexts = _convert_plan_contexts(connection, apply=apply)
         return plans, contexts
+
+
+def _convert_plan_records(connection, *, apply):
+    """Verify each original plan and replace only the content reference for its stable ID."""
+    count = 0
+    for row in _rows(connection, PLANS, PLANS.c.record_ref):
+        plan = SqlPlanRepository._read_record(connection, row["record_ref"], {})
+        if plan.get("plan_id") != row["plan_id"]:
+            raise ValueError("Archived plan identity mismatch")
+        if not _convert(plan):
+            continue
+        count += 1
+        if apply:
+            reference = SqlPlanRepository._store_plan_record(connection, plan)
+            connection.execute(
+                PLANS.update().where(PLANS.c.plan_id == row["plan_id"]).values(record_ref=reference)
+            )
+            if SqlPlanRepository._read_record(connection, reference, {}) != plan:
+                raise ValueError("Converted plan verification failed")
+    return count
+
+
+def _convert_plan_contexts(connection, *, apply):
+    """Verify each detached context and re-encode changed payloads with their new hash."""
+    count = 0
+    for row in _rows(
+        connection, PLAN_CONTEXTS, PLAN_CONTEXTS.c.payload, PLAN_CONTEXTS.c.payload_hash
+    ):
+        if row["payload"] is None:
+            continue
+        context = json.loads(decode_payload(row["payload"]))
+        if digest(context) != row["payload_hash"] or context.get("plan_id") != row["plan_id"]:
+            raise ValueError("Archived plan context integrity check failed")
+        if not _convert(context):
+            continue
+        count += 1
+        if apply:
+            payload_hash = digest(context)
+            connection.execute(
+                PLAN_CONTEXTS.update()
+                .where(PLAN_CONTEXTS.c.plan_id == row["plan_id"])
+                .values(payload=encode_payload(canonical(context)), payload_hash=payload_hash)
+            )
+            updated = connection.execute(
+                select(PLAN_CONTEXTS.c.payload, PLAN_CONTEXTS.c.payload_hash).where(
+                    PLAN_CONTEXTS.c.plan_id == row["plan_id"]
+                )
+            ).one()
+            if (
+                json.loads(decode_payload(updated.payload)) != context
+                or updated.payload_hash != payload_hash
+            ):
+                raise ValueError("Converted plan context verification failed")
+    return count
 
 
 def main(argv=None):

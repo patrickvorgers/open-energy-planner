@@ -108,6 +108,11 @@ is required, restore both program versions from the same previous bundle.
 
 Without Supervisor there is no pre-established trusted channel. `_oep._tcp.local.` remains an untrusted address/identity hint. The standalone path therefore retains one explicit app confirmation with matching verification codes. The admin token stays separate from the generated HA peer credential. Pending requests expire after five minutes and are bounded to eight candidates. Manual URL/token configuration remains an advanced fallback. It is not the default lab or HA OS onboarding path.
 
+For a paired standalone app, a different advertised address must answer the
+plan status request with the saved TLS pin, peer credential and installation ID
+before Home Assistant saves it. An unavailable or unverified address leaves the
+saved connection in place. The same address requires no additional check.
+
 Crypto uses `cryptography==50.0.1`. MDNS uses `zeroconf==0.151.5`. Original license notices remain in `THIRD_PARTY_NOTICES.md`. Optional multicast/address-discovery failure does not stop the app's HTTP API or UI.
 
 ## Verification boundary

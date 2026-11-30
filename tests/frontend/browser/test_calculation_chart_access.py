@@ -16,6 +16,7 @@ from tests.frontend.browser.helpers import (
     day_trigger,
     discover,
     expect_day,
+    wait_for_product_reads,
 )
 
 
@@ -654,6 +655,39 @@ def test_calculation_fetch_error_cannot_impersonate_authentication_failure(daily
         "Calculation history could not be loaded. Try Refresh."
     )
     expect(page.locator("#connect")).not_to_be_visible()
+
+
+@pytest.mark.parametrize("app_site", ["planning_performance"], indirect=True)
+@pytest.mark.parametrize(
+    "late_status,linked", [(200, False), (200, True), (401, False), (503, False)]
+)
+def test_late_session_read_keeps_connected_calculation_day(daily_history, late_status, linked):
+    """An older startup response cannot replace the current calendar or connection state."""
+    page, evidence, _details, _reads = daily_history
+    previous = (datetime.fromisoformat(evidence["day"]) - timedelta(days=1)).date().isoformat()
+    pending = []
+    page.route("**/setup/session", lambda route: pending.append(route))
+    page.clock.install()
+    with page.expect_request("**/setup/session"):
+        page.goto(page.url + (f"?day={previous}" if linked else ""))
+    connect = page.get_by_role("button", name="Connect", exact=True)
+    page.get_by_label("Installation API token").fill(TOKEN)
+    connect.click()
+    summary = page.locator("#performance-summary")
+    if not linked:
+        expect(summary).to_contain_text("96 completed calculations")
+        choose_day(page, previous)
+    expect(summary).to_contain_text("1 completed calculation")
+    expect_day(page, previous)
+
+    for route in pending:
+        route.fulfill(status=late_status, json={"ingress": False, "timezone": "Europe/Amsterdam"})
+    wait_for_product_reads(page)
+    expect(page.locator("#performance-status")).to_have_text("")
+    expect(connect).to_be_hidden()
+    expect(day_trigger(page)).to_be_enabled()
+    expect_day(page, previous)
+    expect(summary).to_contain_text("1 completed calculation")
 
 
 @pytest.mark.parametrize("app_site", ["planning_performance"], indirect=True)

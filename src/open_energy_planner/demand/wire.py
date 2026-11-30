@@ -24,18 +24,26 @@ def parse_configuration(body):
         raise ValueError("Unsupported demand configuration")
     if not isinstance(body.get("terms"), list) or not isinstance(body.get("exclusions", []), list):
         raise TypeError("Invalid demand channel list")
-    terms, exclusions = [], []
-    for raw in body["terms"]:
-        if not isinstance(raw, dict) or set(raw) != {"entity_id", "sign"}:
-            raise ValueError("Invalid AC energy term")
-        terms.append(EnergyTerm(**raw))
-    for raw in body.get("exclusions", []):
-        if not isinstance(raw, dict) or set(raw) != {"device_id", "entity_id"}:
-            raise ValueError("Invalid separately planned consumer")
-        exclusions.append(ExcludedLoad(**raw))
-    return DemandConfiguration(
-        body["timezone"], body["annual_kwh"], tuple(terms), tuple(exclusions)
+    terms = _channel_records(
+        body["terms"], {"entity_id", "sign"}, EnergyTerm, "Invalid AC energy term"
     )
+    exclusions = _channel_records(
+        body.get("exclusions", []),
+        {"device_id", "entity_id"},
+        ExcludedLoad,
+        "Invalid separately planned consumer",
+    )
+    return DemandConfiguration(body["timezone"], body["annual_kwh"], terms, exclusions)
+
+
+def _channel_records(rows, keys, record_type, error):
+    """Validate each wire record before passing its values to the typed contract."""
+    records = []
+    for raw in rows:
+        if not isinstance(raw, dict) or set(raw) != keys:
+            raise ValueError(error)
+        records.append(record_type(**raw))
+    return tuple(records)
 
 
 def configuration_document(configuration):

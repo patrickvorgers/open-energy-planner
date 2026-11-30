@@ -371,3 +371,59 @@ def test_snapshot_projection_does_not_block_and_discards_stale_controls(
                 assert final["plan_invalidated"] is True
 
     asyncio.run(scenario())
+
+
+def test_snapshot_preserves_operator_and_ha_service_projection_boundaries(tmp_path):
+    """HA receives just grid settings while the operator and save response share full settings."""
+
+    async def scenario():
+        async with running_app(tmp_path) as (session, url):
+
+            async def read(path):
+                async with session.get(url + path) as response:
+                    assert response.status == 200
+                    timing = {
+                        part.split(";")[0] for part in response.headers["Server-Timing"].split(", ")
+                    }
+                    return await response.json(), timing
+
+            for path in ("/v1/snapshot", "/v1/ha/requests"):
+                missing, _timing = await read(path)
+                assert missing["installation"]["configuration"] is None
+
+            settings = {
+                "grid_power_entity": "sensor.grid_power",
+                "grid_power_inverted": True,
+                "grid_export_entity": "sensor.grid_export",
+                "import_limit_w": 3200,
+                "export_limit_w": 2700,
+            }
+            async with session.put(
+                url + "/v1/installation", json={**settings, "inverters": [], "batteries": []}
+            ) as response:
+                assert response.status == 200, await response.text()
+                saved = await response.json()
+
+            dashboard, dashboard_timing = await read("/v1/snapshot")
+            ha, ha_timing = await read("/v1/ha/requests")
+            operator_only = {
+                "config_revision",
+                "measurement_config",
+                "observations",
+                "plan",
+                "plan_invalidated",
+                "planning",
+            }
+            assert operator_only <= dashboard.keys() and operator_only.isdisjoint(ha)
+            configuration = dashboard["installation"]["configuration"]
+            assert configuration == saved["installation"]["configuration"]
+            assert configuration["version"] and configuration["batteries"] == []
+            assert ha["installation"]["configuration"] == settings
+            for field in ("devices", "setup_source_entities", "source_choices_requested"):
+                assert dashboard["installation"][field] == ha["installation"][field]
+            dashboard_only_phases = {"snapshot_appliance_tick", "snapshot_live_refresh"}
+            assert dashboard_only_phases <= dashboard_timing
+            assert dashboard_only_phases.isdisjoint(ha_timing)
+            assert "snapshot_projection_capture" in dashboard_timing & ha_timing
+
+    asyncio.run(scenario())

@@ -33,6 +33,53 @@ export function gridModeStrip(steps, positionTooltip) {
         tooltip.hidden = true;
     }
 
+    /** Set up the full archived period label and pointer and keyboard ownership for one block. */
+    function attachBlock(block) {
+        const {start, end} = block;
+        const format = localDate(start) === localDate(end) ? calendarTime : when;
+        const time = `${format(start)}–${format(end)}`;
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "grid-mode-block";
+        button.setAttribute("aria-label", `${ZERO_GRID_LABEL}, ${when(start)} to ${when(end)}`);
+        button.hidden = true;
+        block.button = button;
+        track.append(button);
+        const show = () => {
+            if (owner !== button) close();
+            owner = button;
+            period.textContent = time;
+            tooltip.hidden = false;
+            button.setAttribute("aria-describedby", tooltip.id);
+            positionTooltip(tooltip, button);
+        };
+        listen(button, "pointerenter", event => { if (event.pointerType === "mouse") show(); });
+        listen(button, "pointerleave", () => {
+            if (owner === button && !pinned && !button.matches(":focus-visible")) close();
+        });
+        listen(button, "focus", show);
+        listen(button, "blur", () => { if (owner === button) close(); });
+        listen(button, "click", () => {
+            if (owner === button && pinned) close();
+            else { show(); pinned = true; }
+        });
+    }
+
+    /** Release or reposition the active inspection when focus or the viewport changes. */
+    function bindDismissal() {
+        listen(document, "pointerdown", event => { if (owner && !owner.contains(event.target)) close(); }, true);
+        listen(document, "keydown", event => { if (owner && event.key === "Escape") close(); });
+        listen(window, "scroll", () => {
+            if (!owner) return;
+            const bounds = owner.getBoundingClientRect();
+            if ((pinned || document.activeElement === owner)
+                && bounds.bottom > 0 && bounds.top < innerHeight
+                && bounds.right > 0 && bounds.left < innerWidth) {
+                positionTooltip(tooltip, owner);
+            } else close();
+        }, true);
+    }
+
     return {
         id: "gridModeStrip",
         beforeInit(chart) {
@@ -51,47 +98,8 @@ export function gridModeStrip(steps, positionTooltip) {
             period = document.createElement("span");
             tooltip.append(title, period);
             document.body.append(tooltip);
-            for (const block of blocks) {
-                const {start, end} = block;
-                const format = localDate(start) === localDate(end) ? calendarTime : when;
-                const time = `${format(start)}–${format(end)}`;
-                const button = document.createElement("button");
-                button.type = "button";
-                button.className = "grid-mode-block";
-                button.setAttribute("aria-label", `${ZERO_GRID_LABEL}, ${when(start)} to ${when(end)}`);
-                button.hidden = true;
-                block.button = button;
-                track.append(button);
-                const show = () => {
-                    if (owner !== button) close();
-                    owner = button;
-                    period.textContent = time;
-                    tooltip.hidden = false;
-                    button.setAttribute("aria-describedby", tooltip.id);
-                    positionTooltip(tooltip, button);
-                };
-                listen(button, "pointerenter", event => { if (event.pointerType === "mouse") show(); });
-                listen(button, "pointerleave", () => {
-                    if (owner === button && !pinned && !button.matches(":focus-visible")) close();
-                });
-                listen(button, "focus", show);
-                listen(button, "blur", () => { if (owner === button) close(); });
-                listen(button, "click", () => {
-                    if (owner === button && pinned) close();
-                    else { show(); pinned = true; }
-                });
-            }
-            listen(document, "pointerdown", event => { if (owner && !owner.contains(event.target)) close(); }, true);
-            listen(document, "keydown", event => { if (owner && event.key === "Escape") close(); });
-            listen(window, "scroll", () => {
-                if (!owner) return;
-                const bounds = owner.getBoundingClientRect();
-                if ((pinned || document.activeElement === owner)
-                    && bounds.bottom > 0 && bounds.top < innerHeight
-                    && bounds.right > 0 && bounds.left < innerWidth) {
-                    positionTooltip(tooltip, owner);
-                } else close();
-            }, true);
+            for (const block of blocks) attachBlock(block);
+            bindDismissal();
         },
         afterUpdate(chart) {
             const x = chart.scales.x, area = chart.chartArea;

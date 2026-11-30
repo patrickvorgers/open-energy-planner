@@ -39,6 +39,17 @@ def _normalize_value(raw, attributes, binding):
     return value, unit
 
 
+def _utc_timestamp(stamp):
+    """Normalize one original timestamp and reject missing or invalid timezone evidence."""
+    try:
+        instant = datetime.fromisoformat(stamp)
+        if instant.utcoffset() is None:
+            raise ValueError
+        return instant.astimezone(UTC)
+    except (ValueError, TypeError, OverflowError):
+        raise SourceReadError("invalid_timestamp") from None
+
+
 def _reading_timestamps(state, attributes, timestamp_attribute, now):
     """Resolve the sample and HA report times with their original provenance."""
     # An explicit device sample time takes precedence. Never replace it with receipt time.
@@ -47,17 +58,8 @@ def _reading_timestamps(state, attributes, timestamp_attribute, now):
         if timestamp_attribute
         else state.get("last_reported", state.get("last_updated"))
     )
-    try:
-        observed = datetime.fromisoformat(stamp)
-        if observed.utcoffset() is None:
-            raise ValueError
-        observed = observed.astimezone(UTC)
-        reported = datetime.fromisoformat(state.get("last_reported", state.get("last_updated")))
-        if reported.utcoffset() is None:
-            raise ValueError
-        reported = reported.astimezone(UTC)
-    except (ValueError, TypeError, OverflowError):
-        raise SourceReadError("invalid_timestamp") from None
+    observed = _utc_timestamp(stamp)
+    reported = _utc_timestamp(state.get("last_reported", state.get("last_updated")))
     if observed > now or reported > now:
         raise SourceReadError("future_measurement")
     kind = (
@@ -66,6 +68,19 @@ def _reading_timestamps(state, attributes, timestamp_attribute, now):
         else ("ha_report" if "last_reported" in state else "ha_state")
     )
     return observed, reported, kind
+
+
+def _index_states(states):
+    """Validate each state identity and reject duplicate readings in the same capture."""
+    indexed = {}
+    for state in states:
+        if not isinstance(state, dict) or not isinstance(state.get("entity_id"), str):
+            raise SourceReadError("invalid_state_response")
+        entity_id = state["entity_id"]
+        if entity_id in indexed:
+            raise SourceReadError("duplicate_entity")
+        indexed[entity_id] = state
+    return indexed
 
 
 class StateNormalizer:
@@ -80,14 +95,7 @@ class StateNormalizer:
         bindings = tuple(bindings)
         if len({binding.key for binding in bindings}) != len(bindings):
             raise ValueError("Source keys must be unique")
-        indexed = {}
-        for state in states:
-            if not isinstance(state, dict) or not isinstance(state.get("entity_id"), str):
-                raise SourceReadError("invalid_state_response")
-            entity_id = state["entity_id"]
-            if entity_id in indexed:
-                raise SourceReadError("duplicate_entity")
-            indexed[entity_id] = state
+        indexed = _index_states(states)
         readings, issues = [], []
         for binding in bindings:
             try:
