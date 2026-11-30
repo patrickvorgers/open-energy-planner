@@ -52,19 +52,7 @@ def retain(connection, series):
                 "version": source.version,
                 "price": point.value,
             }
-            if old is None:
-                connection.execute(PUBLISHED_PRICES.insert().values(**values))
-            elif (
-                old.version != source.version
-                or old.price != point.value
-                or old.end != values["end"]
-            ):
-                connection.execute(
-                    PUBLISHED_PRICES.update()
-                    .where(scope, PUBLISHED_PRICES.c.start == start)
-                    .values(**values)
-                )
-            if old is None or old.price != point.value or old.end != values["end"]:
+            if _write_point(connection, scope, values, old):
                 sequence += 1
                 connection.execute(
                     PUBLISHED_EVENTS.insert().values(
@@ -75,3 +63,19 @@ def retain(connection, series):
                         version=source.version,
                     )
                 )
+
+
+def _write_point(connection, scope, values, previous):
+    """Write accepted quote or provenance changes and indicate whether settlement must replay."""
+    changed_quote = (
+        previous is None or previous.price != values["price"] or previous.end != values["end"]
+    )
+    if previous is None:
+        connection.execute(PUBLISHED_PRICES.insert().values(**values))
+    elif changed_quote or previous.version != values["version"]:
+        connection.execute(
+            PUBLISHED_PRICES.update()
+            .where(scope, PUBLISHED_PRICES.c.start == values["start"])
+            .values(**values)
+        )
+    return changed_quote
