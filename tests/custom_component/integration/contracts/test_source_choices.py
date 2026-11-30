@@ -33,6 +33,51 @@ def test_malformed_chooser_batch_retains_request_attempts(second, reason):
     assert coordinator.choice_requests == {"previous-request"}
 
 
+@pytest.mark.parametrize("close", [False, True])
+def test_choice_publication_preserves_page_order_and_stops_on_close(monkeypatch, close):
+    """Publish the complete captured batch unless the integration closes between pages."""
+    from types import SimpleNamespace
+
+    from custom_components.open_energy_planner import source_choices
+
+    async def scenario():
+        """Exercise transport ordering with two independent synthetic pages."""
+        request = {"scope": "ev", "id": "a" * 32}
+        sent = []
+
+        async def capture(_hass, scope):
+            """Return the catalogue for the requested chooser scope."""
+            assert scope == "ev"
+            return {"captured": True}
+
+        async def prepare(function, captured):
+            """Represent an executor preparing the two pages from the captured catalogue."""
+            assert function is source_choices.prepare_catalogue
+            assert captured == {"captured": True}
+            return SimpleNamespace(pages=[{"index": 0}, {"index": 1}])
+
+        async def send(method, endpoint, body):
+            """Return an incomplete first-page acknowledgement while the owner may close."""
+            assert (method, endpoint) == ("POST", "/v1/ha/source-choices")
+            sent.append(body)
+            if close:
+                coordinator.closed = True
+            return {"accepted": body["page"]["index"] == 1}
+
+        coordinator = SimpleNamespace(
+            choice_requests=set(),
+            closed=False,
+            hass=SimpleNamespace(async_add_executor_job=prepare),
+            client=SimpleNamespace(request=send),
+        )
+        monkeypatch.setattr(source_choices, "source_choices", capture)
+        await source_choices.refresh_choices(coordinator, [request])
+        assert sent == [{**request, "page": {"index": index}} for index in range(1 if close else 2)]
+        assert coordinator.choice_requests == {request["id"]}
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("scope", ["ev", "thermal"])
 def test_source_choices_survive_an_observation_upload_timeout(monkeypatch, scope):
     """Vehicle and plug choices complete even when unrelated measurement upload fails."""
