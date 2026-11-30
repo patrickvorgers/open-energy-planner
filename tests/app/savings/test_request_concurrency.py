@@ -119,8 +119,16 @@ def test_interleaved_requests_keep_each_plans_original_bindings(tmp_path):
     """A reader of plan A cannot borrow plan B's cached bindings during B's publication."""
     selection = {"plan": "a"}
     originals = {
-        "a": {"comparison_bindings": {"source": "original-a"}},
-        "b": {"comparison_bindings": {"source": "original-b"}},
+        "a": {
+            "comparison_bindings": {"source": "original-a"},
+            "market_area": "NL",
+            "currency": "EUR",
+        },
+        "b": {
+            "comparison_bindings": {"source": "original-b"},
+            "market_area": "GB",
+            "currency": "GBP",
+        },
     }
     with closing(SqlPlanRepository(tmp_path)) as repository:
         store = SimpleNamespace(
@@ -142,7 +150,9 @@ def test_interleaved_requests_keep_each_plans_original_bindings(tmp_path):
             SimpleNamespace(terms=()),
             None,
         )
-        assert runtime.request(*arguments)["bindings"] == {"source": "original-a"}
+        first = runtime.request(*arguments)
+        assert first["bindings"] == {"source": "original-a"}
+        assert first["market_identity"] == {"market_area": "NL", "currency": "EUR"}
         interleaved = []
 
         def read_original():
@@ -154,4 +164,6 @@ def test_interleaved_requests_keep_each_plans_original_bindings(tmp_path):
         runtime.on_cache_write = read_original
         result = runtime.request(*arguments)
         assert result["bindings"] == {"source": "original-b"}
-        assert interleaved[0]["bindings"] == {"source": "original-a"}
+        assert result["market_identity"] == {"market_area": "GB", "currency": "GBP"}
+        assert interleaved == [first]
+        assert result["version"] != first["version"]

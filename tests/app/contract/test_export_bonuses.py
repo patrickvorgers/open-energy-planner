@@ -78,6 +78,16 @@ def network(exports, rules, prices=None, curtail=False):
         ((1, 1), (0.05, 0.05), (1, 3), 1, None, (0, 1), (2, 3), ".05"),
         ((1, 1), (0.05, 0.05), (3, 1), 1, None, (1, 0), (2, 3), ".05"),
         ((1,), (0.05,), (1,), 5, None, (0,), (6,), "0"),
+        (
+            (0.5, 1, 1, 0.5),
+            (0.1, 0.2, 0.3, 0.4),
+            (1, 1.75, 2, 4),
+            1,
+            ("old", "old", "new", "new"),
+            (0, 0.25, 1, 0.5),
+            (1.5, 2.5, 1, 1.5),
+            ".55",
+        ),
     ],
 )
 def test_prescribed_exports_have_hand_calculated_settlement(
@@ -101,6 +111,27 @@ def test_prescribed_exports_have_hand_calculated_settlement(
     assert result.plan.export_bonus_results[0].quota_kwh == pytest.approx(quota)
     assert result.plan.export_bonus_results[0].counters_kwh == pytest.approx(counters)
     assert [flow.grid_export for flow in result.plan.flows] == pytest.approx(exports)
+
+
+@pytest.mark.parametrize(
+    "change,message",
+    [
+        ({"rule_id": ""}, "Invalid bonus rule identity"),
+        ({"rates": [0.03]}, "Bonus arrays must be immutable"),
+        ({"caps_kwh": (1, 2)}, "Bonus segment arrays disagree"),
+        ({"initial_kwh": float("inf")}, "Bonus amounts must be finite and nonnegative"),
+        ({"initial_kwh": True}, "Bonus amounts must be finite and nonnegative"),
+        ({"periods": ("",)}, "Bonus periods must be explicit"),
+        (
+            {"rates": [0.03], "prevent_battery_export": (0,)},
+            "Bonus arrays must be immutable",
+        ),
+    ],
+)
+def test_prepared_bonus_rejects_invalid_segment_evidence(change, message):
+    """Invalid solver inputs fail at the same domain boundary with their specific reason."""
+    with pytest.raises(ValueError, match=message):
+        replace(bonus((0.03,), (1,)), **change)
 
 
 def test_base_income_is_separate_and_bonuses_are_additive(solver):
