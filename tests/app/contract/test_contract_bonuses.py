@@ -550,17 +550,25 @@ def test_latest_bonus_rule_replaces_older_rule_even_with_a_different_identity(tm
         rule_id="new-contract-bonus",
         effective_from=NOW + timedelta(minutes=15),
         rate_formula=Formula("0.08"),
+        cap_kwh=101,
+        prevent_battery_export=True,
     )
     schedule = replace(contract(), bonuses=(later, rule()))
     book = replace(book, seeds=(*book.seeds, replace(book.seeds[0], rule_id=later.rule_id)))
     source = input_source(tmp_path, rules=schedule)
     source.counters = lambda: book
     snapshot = source.current(config, NOW, report=report)
-    rates = {bonus.rule_id: bonus.rates for bonus in snapshot.problem.export_bonuses}
-    assert rates == {"solar": (0.04, 0), "new-contract-bonus": (0, 0.08)}
+    bonuses = {bonus.rule_id: bonus for bonus in snapshot.problem.export_bonuses}
+    older, newer = bonuses["solar"], bonuses["new-contract-bonus"]
+    assert older.rates == (0.04, 0)
+    assert newer.rates == (0, 0.08)
+    assert older.caps_kwh == (100, 0)
+    assert newer.caps_kwh == (0, 101)
+    assert older.prevent_battery_export == (False, False)
+    assert newer.prevent_battery_export == (False, True)
     assert schedule.bonus_at(NOW).rule_id == "solar"
     assert schedule.bonus_at(NOW + timedelta(minutes=15)).rule_id == "new-contract-bonus"
-    counters = {identity + "|" + rule().period_start(NOW).isoformat(): 98 for identity in rates}
+    counters = {identity + "|" + rule().period_start(NOW).isoformat(): 98 for identity in bonuses}
     before = bonus_payment(
         schedule, NOW, NOW + timedelta(minutes=15), 0.2, 1, counters, (), {}, None
     )
@@ -584,6 +592,14 @@ def test_two_bonus_rules_cannot_start_at_the_same_instant():
     """Equal start dates across IDs have no unique newest rule and must be rejected instead of paying both."""
     with pytest.raises(ValueError, match="unique effective dates"):
         replace(contract(), bonuses=(rule(), replace(rule(), rule_id="other")))
+
+
+def test_later_bonus_revision_must_keep_its_counter_calendar():
+    """A later uniquely dated rule in the same family cannot silently reset recorded exports."""
+    first = rule()
+    later = replace(first, effective_from=NOW + timedelta(minutes=15), reset_month=3)
+    with pytest.raises(ValueError, match="same counter period"):
+        replace(contract(), bonuses=(later, first))
 
 
 @pytest.mark.parametrize("market,expected", [(-0.02, 0.016), (-0.01, 0)])

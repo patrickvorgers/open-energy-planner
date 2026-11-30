@@ -27,12 +27,36 @@ function profile() {
     renderCycleHistory(device, learned, metrics);
 }
 
+function profileKind(device, learned) {
+    if (!learned) return "Waiting for learning";
+    switch (learned.evidence) {
+        case "manual": return "Manual estimate";
+        case "hourly_estimate": return device.hourly_synthetic ? "Simulated hourly estimate" : "Historical estimate";
+        case "synthetic": return "Simulated profile";
+    }
+    if (device?.profile_basis === "observed") return "Followed profile";
+    if (device?.profile_basis === "statistics") return "Historical estimate";
+    return "Learned profile";
+}
+
+function profileNote(device, learned) {
+    if (!learned) {
+        return device?.power_entity
+            ? "Use the appliance normally, or enter a manual profile in Appliances settings."
+            : "Link a power sensor in Home Assistant Energy to start learning.";
+    }
+    if (learned.evidence === "manual") return "Energy is spread evenly over the entered duration.";
+    if (learned.evidence === "hourly_estimate") return "Cycle timing is approximate. Finer measurements will refine it.";
+    if (device?.profile_basis === "statistics") return "Historical data cannot confirm continuous reporting.";
+    return learned.samples === 1 ? "Based on one complete cycle. Further use refines the profile." : "";
+}
+
 function renderProfileSummary(device, learned, metrics) {
     find("profile-title").textContent = device?.name || "Appliance";
     find("profile-summary").textContent = metrics ? `${money(metrics.energyKwh)} kWh per cycle: ${metrics.minutes} minutes` : "";
     find("profile-summary").hidden = !metrics;
-    find("profile-kind").textContent = !learned ? "Waiting for learning" : learned.evidence === "manual" ? "Manual estimate" : learned.evidence === "hourly_estimate" ? (device.hourly_synthetic ? "Simulated hourly estimate" : "Historical estimate") : learned.evidence === "synthetic" ? "Simulated profile" : device?.profile_basis === "observed" ? "Followed profile" : device?.profile_basis === "statistics" ? "Historical estimate" : "Learned profile";
-    const note = !learned ? (device?.power_entity ? "Use the appliance normally, or enter a manual profile in Appliances settings." : "Link a power sensor in Home Assistant Energy to start learning.") : learned.evidence === "manual" ? "Energy is spread evenly over the entered duration." : learned.evidence === "hourly_estimate" ? "Cycle timing is approximate. Finer measurements will refine it." : device?.profile_basis === "statistics" ? "Historical data cannot confirm continuous reporting." : learned.samples === 1 ? "Based on one complete cycle. Further use refines the profile." : "";
+    find("profile-kind").textContent = profileKind(device, learned);
+    const note = profileNote(device, learned);
     find("profile-note").textContent = note;
     find("profile-note").hidden = !note;
 }
@@ -54,28 +78,47 @@ function renderProfileCharts(device, learned, metrics) {
     }
 }
 
+function activeCycle(run) {
+    if (!run || ["complete", "idle"].includes(run.status)) return null;
+    const activity = node("p");
+    activity.id = "cycle-in-progress";
+    activity.setAttribute("role", "status");
+    activity.append(
+        node("strong", run.status === "observed" ? "Cycle in progress" : "Cycle detected"),
+        node("span", `Started: ${when(run.started_at)}`),
+        node("small", `${money(run.energy_kwh)} kWh measured: Pending starts are blocked.`)
+    );
+    if (run.status !== "observed") activity.append(node("small", "Current state unconfirmed: Recent power and energy measurements cannot confirm whether this cycle is still running or has finished."));
+    if (run.program) activity.append(node("small", run.program === "additional" ? "Additional profile in use." : "Default profile in use."));
+    return activity;
+}
+
+function completedCycleRow(cycle) {
+    const minutes = Math.round((new Date(cycle.completed_at) - new Date(cycle.started_at)) / 60000);
+    const row = node("li");
+    row.className = "cycle-run-label";
+    row.append(
+        node("span", `Started: ${when(cycle.started_at)}`),
+        node("span", `Completed: ${when(cycle.completed_at)}`),
+        node("small", `${minutes} minutes: ${money(cycle.energy_kwh)} kWh${cycle.synthetic ? ": Simulated" : ""}`)
+    );
+    return row;
+}
+
 function appendDetectedCycles(history, device, learned) {
     const cycles = [...(device?.recent_cycles || [])].sort((left, right) => Date.parse(right.completed_at) - Date.parse(left.completed_at)).slice(0, RECENT_CYCLE_LIMIT);
     history.append(node("h2", "Detected cycles"));
-    const run = device?.observed_run;
-    if (run && !["complete", "idle"].includes(run.status)) {
-        const activity = node("p"); activity.id = "cycle-in-progress"; activity.setAttribute("role", "status");
-        activity.append(node("strong", run.status === "observed" ? "Cycle in progress" : "Cycle detected"), node("span", `Started: ${when(run.started_at)}`), node("small", `${money(run.energy_kwh)} kWh measured: Pending starts are blocked.`));
-        if (run.status !== "observed") activity.append(node("small", "Current state unconfirmed: Recent power and energy measurements cannot confirm whether this cycle is still running or has finished."));
-        if (run.program) activity.append(node("small", run.program === "additional" ? "Additional profile in use." : "Default profile in use."));
-        history.append(activity);
+    const activity = activeCycle(device?.observed_run);
+    if (activity) history.append(activity);
+    if (!cycles.length) {
+        history.append(node("p", learned ? "No recent completed cycles. The learned profile is retained." : "No completed cycles yet."));
+        return;
     }
-    if (!cycles.length) history.append(node("p", learned ? "No recent completed cycles. The learned profile is retained." : "No completed cycles yet."));
-    if (cycles.length) {
-        const list = node("ul"); list.id = "detected-cycles"; list.className = "activity-list";
-        for (const cycle of cycles) {
-            const minutes = Math.round((new Date(cycle.completed_at) - new Date(cycle.started_at)) / 60000);
-            const row = node("li"); row.className = "cycle-run-label";
-            row.append(node("span", `Started: ${when(cycle.started_at)}`), node("span", `Completed: ${when(cycle.completed_at)}`), node("small", `${minutes} minutes: ${money(cycle.energy_kwh)} kWh${cycle.synthetic ? ": Simulated" : ""}`));
-            list.append(row);
-        }
-        history.append(list);
-    }
+    const list = node("ul");
+    list.id = "detected-cycles";
+    list.className = "activity-list";
+    list.append(...cycles.map(completedCycleRow));
+    history.append(list);
 }
 
 function renderLearningHistory(device, learned, metrics, profileEvidence, learningOpen) {
@@ -112,6 +155,17 @@ function appendProfileProvenance(learning, device, learned, metrics) {
     if (device?.profile_basis === "observed") learning.append(node("p", "Continuously followed profile: Complete cycles with current power reports refine this shape. Historical statistics cannot replace it."));
 }
 
+function appendHourlyCoverage(learning, scan) {
+    if (!scan?.start || !scan?.end) return;
+    const total = Date.parse(scan.end) - Date.parse(scan.start), processed = Date.parse(scan.cursor) - Date.parse(scan.start);
+    learning.append(node("p", `Examined through ${when(scan.cursor)}: Target: ${when(scan.start)} to ${when(scan.end)}`));
+    if (scan.phase === "processing") {
+        const progress = node("progress"); progress.max = total; progress.value = processed; progress.setAttribute("aria-label", "Hourly history progress");
+        learning.append(progress, node("span", ` ${percentage(100 * processed / total)}`));
+    }
+    if (scan.expected_intervals) learning.append(node("p", `Usable hourly intervals: ${scan.usable_intervals} of ${scan.expected_intervals}: ${percentage(100 * scan.usable_intervals / scan.expected_intervals)}`));
+}
+
 function appendLearningProgress(learning, device) {
     const fine = device?.fine_import;
     if (fine) learning.append(node("p", `Fine history: ${optionLabel(fine.phase)}${fine.cursor ? `: Examined back to ${when(fine.cursor)}` : ""}`));
@@ -119,15 +173,7 @@ function appendLearningProgress(learning, device) {
     const phases = {discovering: "Discovering available hourly history…", processing: "Processing hourly history", complete: "Historical scan complete", unavailable: "No paired hourly energy and power history available", failed: "History processing interrupted. Retained progress will resume automatically"};
     status.textContent = `Historical learning: ${phases[scan?.phase] || (device?.power_entity ? "Waiting for background processing" : "Power sensor required")}`;
     learning.append(status);
-    if (scan?.start && scan?.end) {
-        const total = Date.parse(scan.end) - Date.parse(scan.start), processed = Date.parse(scan.cursor) - Date.parse(scan.start);
-        learning.append(node("p", `Examined through ${when(scan.cursor)}: Target: ${when(scan.start)} to ${when(scan.end)}`));
-        if (scan.phase === "processing") {
-            const progress = node("progress"); progress.max = total; progress.value = processed; progress.setAttribute("aria-label", "Hourly history progress");
-            learning.append(progress, node("span", ` ${percentage(100 * processed / total)}`));
-        }
-        if (scan.expected_intervals) learning.append(node("p", `Usable hourly intervals: ${scan.usable_intervals} of ${scan.expected_intervals}: ${percentage(100 * scan.usable_intervals / scan.expected_intervals)}`));
-    }
+    appendHourlyCoverage(learning, scan);
 }
 
 function renderCycleHistory(device, learned, metrics) {

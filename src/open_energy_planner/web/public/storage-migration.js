@@ -33,6 +33,23 @@ export function bindStorageMigration(getToken, onReady) {
         find("destination-result").textContent = "";
     }
 
+    /** Keep progress and errors tied to the same durable phase and counted rows. */
+    function renderProgress(status) {
+        const visible = status.phase !== "idle";
+        find("migration-progress").hidden = !visible;
+        find("migration-phase").textContent = PHASES[status.phase] || "Checking migration status";
+        find("migration-summary").textContent = status.source && status.destination ? `${status.source} → ${status.destination}` : "";
+        const active = ["preparing", "copying", "verifying", "checking", "restarting"].includes(status.phase);
+        if (status.running || active) recoveryError = "";
+        const error = recoveryError || status.error || "";
+        find("migration-error").hidden = !error;
+        find("migration-error").textContent = error;
+        const meter = find("migration-meter"), counted = Number.isFinite(status.percent);
+        meter.hidden = !active;
+        if (counted) meter.value = status.percent; else meter.removeAttribute("value");
+        find("migration-count").textContent = counted ? `${status.done.toLocaleString()} of ${status.total.toLocaleString()} rows: ${percentage(status.percent)}` : "";
+    }
+
     /** Show only progress from real counts. Retain recovery controls after a failed reconnect. */
     function render(status) {
         const wasRunning = latest?.running;
@@ -43,18 +60,7 @@ export function bindStorageMigration(getToken, onReady) {
         find("database-connection").hidden = false;
         find("connection-summary").textContent = status.connection || status.backend;
         find("change-database").disabled = !status.running || requestPending;
-        const visible = status.phase !== "idle";
-        find("migration-progress").hidden = !visible;
-        find("migration-phase").textContent = PHASES[status.phase] || "Checking migration status";
-        find("migration-summary").textContent = status.source && status.destination ? `${status.source} → ${status.destination}` : "";
-        if (status.running || ["preparing", "copying", "verifying", "checking", "restarting"].includes(status.phase)) recoveryError = "";
-        const error = recoveryError || status.error || "";
-        find("migration-error").hidden = !error;
-        find("migration-error").textContent = error;
-        const meter = find("migration-meter"), counted = Number.isFinite(status.percent);
-        meter.hidden = !["preparing", "copying", "verifying", "checking", "restarting"].includes(status.phase);
-        if (counted) meter.value = status.percent; else meter.removeAttribute("value");
-        find("migration-count").textContent = counted ? `${status.done.toLocaleString()} of ${status.total.toLocaleString()} rows: ${percentage(status.percent)}` : "";
+        renderProgress(status);
         find("retry-migration").hidden = !status.can_retry;
         find("retry-migration").textContent = status.released ? "Retry app startup" : "Retry migration";
         find("restore-database").hidden = !status.can_restore;

@@ -332,3 +332,6 @@ def test_processing_age_does_not_discard_conserved_raw_training_or_original_fram
     assert restored.state["devices"][ENTITY]["raw_history"]["power_curve"]
     [record] = list(restored.documents.iter_prefix("appliance-raw-"))
     assert restored.documents.read(record["history_ref"]) == body
+    assert record["training_usable"] and record["observation_coverage"]
+    assert record["started_at"] == body["power_states"][1]["at"]
+    assert record["completed_at"] == body["power_states"][4]["at"]

@@ -15,21 +15,7 @@ def dispatch(problem, step, stored):
     counterfactual simulation, never a command or a second price optimizer.
     """
     inverters = {inverter.inverter_id: inverter for inverter in problem.inverters}
-    dc = {
-        key: fsum(
-            dict(step.pv_sources)[pv_source.source_id]
-            for pv_source in problem.pv_sources
-            if pv_source.inverter_id == key
-        )
-        for key in inverters
-    }
-    ac = {
-        key: min(
-            value * inverters[key].efficiency,
-            inverters[key].ac_limit_w * step.duration_h / WATTS_PER_KW,
-        )
-        for key, value in dc.items()
-    }
+    dc, ac = _initial_solar_supply(problem, step, inverters)
     surplus = fsum(ac.values()) - step.load_kwh
     states, wear = dict(stored), 0.0
     flows = {}
@@ -49,44 +35,11 @@ def dispatch(problem, step, stored):
         charge_limit -= direct
         charge, discharge = direct, 0.0
         if surplus > 0 and room > 0:
-            if inv.hybrid and dc[key] > 0:
-                extra = min(
-                    room,
-                    charge_limit,
-                    surplus * unit.dc_efficiency / inv.efficiency,
-                    ac[key] * unit.dc_efficiency / inv.efficiency,
-                )
-                reduction = extra / unit.dc_efficiency * inv.efficiency
-                dc[key] -= extra / unit.dc_efficiency
-                ac[key] -= reduction
-            else:
-                conversion = unit.dc_efficiency * inv.efficiency
-                headroom = max(0, inv.ac_limit_w * step.duration_h / WATTS_PER_KW - abs(ac[key]))
-                extra = min(room, charge_limit, min(surplus, headroom) * conversion)
-                reduction = extra / conversion
-                ac[key] -= reduction
-            charge += extra
-            surplus -= reduction
-            room -= extra
-            charge_limit -= extra
-            # Once local PV is absorbed, the same converter may store remaining
-            # surplus from a different inverter, within its shared AC rating.
-            if surplus > 0 and room > 0 and charge_limit > 0 and ac[key] <= 0:
-                conversion = unit.dc_efficiency * inv.efficiency
-                headroom = max(0, inv.ac_limit_w * step.duration_h / WATTS_PER_KW - abs(ac[key]))
-                extra = min(room, charge_limit, min(surplus, headroom) * conversion)
-                charge += extra
-                ac[key] -= extra / conversion
-                surplus -= extra / conversion
-        elif surplus < 0 and not charge:
-            conversion = unit.dc_efficiency * inv.efficiency
-            headroom = max(0, inv.ac_limit_w * step.duration_h / WATTS_PER_KW - ac[key])
-            discharge = min(
-                max(0, old - battery.minimum_kwh) * battery.discharge_efficiency,
-                battery.discharge_limit_w * step.duration_h / WATTS_PER_KW,
-                min(-surplus, headroom) / conversion,
+            charge, surplus = _charge_surplus(
+                unit, inv, step, dc, ac, surplus, room, charge_limit, charge
             )
-            supplied = discharge * conversion
+        elif surplus < 0 and not charge:
+            discharge, supplied = _discharge_deficit(unit, inv, step, old, ac[key], surplus)
             ac[key] += supplied
             surplus += supplied
         states[unit.device_id] = (
@@ -106,6 +59,97 @@ def dispatch(problem, step, stored):
         > problem.grid_export_limit_w * step.duration_h / WATTS_PER_KW + ENERGY_TOLERANCE_KWH
     ):
         raise ValueError("Uncontrolled reference exceeds configured grid limit")
+    return {
+        "import_kwh": imported,
+        "export_kwh": exported,
+        "wear": wear,
+        "stored": states,
+        "batteries": flows,
+        "inverters": [
+            {"inverter_id": key, "import_kwh": max(0, -value), "export_kwh": max(0, value)}
+            for key, value in ac.items()
+        ],
+        "solar": _solar_production(problem, step, inverters, ac, flows),
+    }
+
+
+def _initial_solar_supply(problem, step, inverters):
+    """Allocate available PV to converters and cap their initial AC output."""
+    dc = {
+        key: fsum(
+            dict(step.pv_sources)[pv_source.source_id]
+            for pv_source in problem.pv_sources
+            if pv_source.inverter_id == key
+        )
+        for key in inverters
+    }
+    ac = {
+        key: min(
+            value * inverters[key].efficiency,
+            inverters[key].ac_limit_w * step.duration_h / WATTS_PER_KW,
+        )
+        for key, value in dc.items()
+    }
+    return dc, ac
+
+
+def _discharge_deficit(unit, inverter, step, stored, ac_output, surplus):
+    """Cover the remaining household deficit within battery and converter limits."""
+    battery = unit.battery
+    conversion = unit.dc_efficiency * inverter.efficiency
+    headroom = max(0, inverter.ac_limit_w * step.duration_h / WATTS_PER_KW - ac_output)
+    discharge = min(
+        max(0, stored - battery.minimum_kwh) * battery.discharge_efficiency,
+        battery.discharge_limit_w * step.duration_h / WATTS_PER_KW,
+        min(-surplus, headroom) / conversion,
+    )
+    return discharge, discharge * conversion
+
+
+def _charge_surplus(unit, inv, step, dc, ac, surplus, room, charge_limit, charge):
+    """Charge from local DC first, then through remaining shared AC capacity.
+
+    Update the converter entries in dc and ac in place so later batteries
+    use the remaining supply. Surplus is AC-bus kWh. Room, charge_limit and
+    charge are battery-terminal kWh.
+
+    Return the updated battery-terminal charge and remaining AC-bus surplus.
+    """
+    key = unit.inverter_id
+    if inv.hybrid and dc[key] > 0:
+        extra = min(
+            room,
+            charge_limit,
+            surplus * unit.dc_efficiency / inv.efficiency,
+            ac[key] * unit.dc_efficiency / inv.efficiency,
+        )
+        reduction = extra / unit.dc_efficiency * inv.efficiency
+        dc[key] -= extra / unit.dc_efficiency
+        ac[key] -= reduction
+    else:
+        conversion = unit.dc_efficiency * inv.efficiency
+        headroom = max(0, inv.ac_limit_w * step.duration_h / WATTS_PER_KW - abs(ac[key]))
+        extra = min(room, charge_limit, min(surplus, headroom) * conversion)
+        reduction = extra / conversion
+        ac[key] -= reduction
+    charge += extra
+    surplus -= reduction
+    room -= extra
+    charge_limit -= extra
+    # Once local PV is absorbed, the same converter may store remaining
+    # surplus from a different inverter, within its shared AC rating.
+    if surplus > 0 and room > 0 and charge_limit > 0 and ac[key] <= 0:
+        conversion = unit.dc_efficiency * inv.efficiency
+        headroom = max(0, inv.ac_limit_w * step.duration_h / WATTS_PER_KW - abs(ac[key]))
+        extra = min(room, charge_limit, min(surplus, headroom) * conversion)
+        charge += extra
+        ac[key] -= extra / conversion
+        surplus -= extra / conversion
+    return charge, surplus
+
+
+def _solar_production(problem, step, inverters, ac, flows):
+    """Allocate physically used PV to sources in stable inverter/source order."""
     solar_production_by_source = {}
     available_solar = dict(step.pv_sources)
     for key, inverter in inverters.items():
@@ -132,18 +176,7 @@ def dispatch(problem, step, stored):
                 solar_production_by_source[source.source_id] = (
                     available_solar[source.source_id] * fraction
                 )
-    return {
-        "import_kwh": imported,
-        "export_kwh": exported,
-        "wear": wear,
-        "stored": states,
-        "batteries": flows,
-        "inverters": [
-            {"inverter_id": key, "import_kwh": max(0, -value), "export_kwh": max(0, value)}
-            for key, value in ac.items()
-        ],
-        "solar": [
-            {"source_id": source_id, "used_kwh": production_kwh}
-            for source_id, production_kwh in solar_production_by_source.items()
-        ],
-    }
+    return [
+        {"source_id": source_id, "used_kwh": production_kwh}
+        for source_id, production_kwh in solar_production_by_source.items()
+    ]

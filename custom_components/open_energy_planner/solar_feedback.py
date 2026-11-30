@@ -169,8 +169,37 @@ async def capture(hass, request, *, pending_reads=None):
     }
 
 
+def _next_feedback_request(requests, pending_reads, attempts, now):
+    """Choose the first source with no native read still running whose request is due."""
+    for request in requests:
+        entity = request["entity_id"]
+        if entity in pending_reads:
+            continue
+        previous = attempts.get(entity)
+        if previous is None or previous[0] != request["start"]:
+            return request
+        if (now - previous[1]).total_seconds() >= FEEDBACK_RETRY_SECONDS:
+            return request
+    return None
+
+
+async def _send_feedback(coordinator, request):
+    """Send only normalized evidence. A failed read never extends checked coverage."""
+    try:
+        body = await capture(
+            coordinator.hass, request, pending_reads=coordinator.solar_feedback_reads
+        )
+        await coordinator.client.request("POST", "/v1/solar/feedback", body)
+    except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
+        raise
+    except (ClientError, OSError, RuntimeError, ValueError, TypeError, KeyError):
+        _LOGGER.debug(
+            "Solar curtailment feedback could not be refreshed. Previously checked history is retained. Retrying in five minutes."
+        )
+
+
 async def synchronize(coordinator, snapshot):
-    """Keep Recorder reads off the command synchronization path and retry failures at a bounded rate."""
+    """Keep Recorder reads off the command synchronization path and consume completed tasks once."""
     previous = coordinator.solar_feedback_task
     if coordinator.closed or previous and not previous.done():
         return
@@ -178,38 +207,15 @@ async def synchronize(coordinator, snapshot):
     if previous and not previous.cancelled():
         previous.result()
     now = dt_util.utcnow()
-    request = next(
-        (
-            row
-            for row in snapshot.get("solar", {}).get("feedback_requests", ())
-            if row["entity_id"] not in coordinator.solar_feedback_reads
-            and (
-                row["entity_id"] not in coordinator.solar_feedback_attempts
-                or coordinator.solar_feedback_attempts[row["entity_id"]][0] != row["start"]
-                or (now - coordinator.solar_feedback_attempts[row["entity_id"]][1]).total_seconds()
-                >= FEEDBACK_RETRY_SECONDS
-            )
-        ),
-        None,
+    request = _next_feedback_request(
+        snapshot.get("solar", {}).get("feedback_requests", ()),
+        coordinator.solar_feedback_reads,
+        coordinator.solar_feedback_attempts,
+        now,
     )
     if coordinator.closed or not request:
         return
     coordinator.solar_feedback_attempts[request["entity_id"]] = (request["start"], now)
-
-    async def read():
-        """Send only normalized evidence. A failed read never extends checked coverage."""
-        try:
-            body = await capture(
-                coordinator.hass, request, pending_reads=coordinator.solar_feedback_reads
-            )
-            await coordinator.client.request("POST", "/v1/solar/feedback", body)
-        except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
-            raise
-        except (ClientError, OSError, RuntimeError, ValueError, TypeError, KeyError):
-            _LOGGER.debug(
-                "Solar curtailment feedback could not be refreshed. Previously checked history is retained. Retrying in five minutes."
-            )
-
     coordinator.solar_feedback_task = coordinator.hass.async_create_background_task(
-        read(), "OEP solar curtailment feedback"
+        _send_feedback(coordinator, request), "OEP solar curtailment feedback"
     )
