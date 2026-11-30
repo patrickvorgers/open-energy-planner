@@ -31,20 +31,8 @@ def github_api(endpoint, payload=None):
     return result
 
 
-def bundle_files(bundle):
-    """Decode only regular bundle files, preserving tested bytes and release identity."""
-    bundle = Path(bundle)
-    manifest_bytes = (bundle / "release-manifest.json").read_bytes()
-    manifest = json.loads(manifest_bytes)
-    version = version_from_tag(manifest["release_tag"])
-    if manifest["source_state"] != "commit" or manifest["version"] != version:
-        raise ValueError("App repository requires a tested tagged release")
-    archive_path = bundle / "ha-app-repository.tar.gz"
-    if (
-        hashlib.sha256(archive_path.read_bytes()).hexdigest()
-        != manifest["artifacts"][archive_path.name]
-    ):
-        raise ValueError("App repository archive checksum mismatch")
+def _repository_files(archive_path, manifest_bytes):
+    """Read unique regular files beneath the packaged repository root without extracting them."""
     files = {"release-manifest.json": manifest_bytes}
     with tarfile.open(archive_path) as archive:
         for member in archive.getmembers():
@@ -64,6 +52,24 @@ def bundle_files(bundle):
                     raise ValueError("App repository archive contains duplicate files")
                 stream = archive.extractfile(member)
                 files[relative] = stream.read()
+    return files
+
+
+def bundle_files(bundle):
+    """Decode only regular bundle files, preserving tested bytes and release identity."""
+    bundle = Path(bundle)
+    manifest_bytes = (bundle / "release-manifest.json").read_bytes()
+    manifest = json.loads(manifest_bytes)
+    version = version_from_tag(manifest["release_tag"])
+    if manifest["source_state"] != "commit" or manifest["version"] != version:
+        raise ValueError("App repository requires a tested tagged release")
+    archive_path = bundle / "ha-app-repository.tar.gz"
+    if (
+        hashlib.sha256(archive_path.read_bytes()).hexdigest()
+        != manifest["artifacts"][archive_path.name]
+    ):
+        raise ValueError("App repository archive checksum mismatch")
+    files = _repository_files(archive_path, manifest_bytes)
     app_identity = json.loads(files["open-energy-planner/src/open_energy_planner/build-info.json"])
     if (
         app_identity

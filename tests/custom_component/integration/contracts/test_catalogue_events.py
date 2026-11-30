@@ -350,23 +350,30 @@ def test_device_core_and_recorder_events_update_only_their_projection(monkeypatc
                     device.id, name_by_user="Renamed synthetic meter"
                 )
                 await hass.async_block_till_done()
+                assert not discovery.healthy
                 renamed = await discovery.capture()
                 assert reads == [source.entity_id]
                 assert renamed["entities"][0]["device_name"] == "Renamed synthetic meter"
                 discovery.acknowledge(renamed)
+                assert discovery.healthy
                 reads.clear()
                 hass.config.country = "BE"
                 hass.bus.async_fire(EVENT_CORE_CONFIG_UPDATE)
                 await hass.async_block_till_done()
+                assert not discovery.healthy
                 configured = await discovery.capture()
                 assert configured["country"] == "BE"
+                assert configured["entities"] is renamed["entities"]
                 assert reads == []
                 discovery.acknowledge(configured)
                 hass.bus.async_fire(EVENT_RECORDER_HOURLY_STATISTICS_GENERATED)
                 await hass.async_block_till_done()
+                assert not discovery.healthy
                 assert await discovery.capture() is None
                 assert len(histories) == 1 and reads == []
+                assert discovery.healthy
                 discovery.configure([])
+                assert not discovery.healthy
                 removed = await discovery.capture()
                 assert removed["entities"] == []
             finally:

@@ -14,6 +14,24 @@ ARTIFACT_NAMES = ("open_energy_planner.zip", "ha-app-repository.tar.gz")
 ASSET_NAMES = ("release-manifest.json", "SHA256SUMS", *ARTIFACT_NAMES)
 
 
+def _verify_tested_assets(bundle, expected, previous, existing):
+    """Check producer identity, digests and the exact original bytes of all staged assets."""
+    manifest = json.loads((bundle / "release-manifest.json").read_text(encoding="utf-8"))
+    if any(manifest.get(field) != value for field, value in expected.items()):
+        raise ValueError("Release bundle identity differs from the tested release")
+    hashes = manifest["artifacts"]
+    if set(hashes) != set(ARTIFACT_NAMES) or any(
+        hashlib.sha256((bundle / name).read_bytes()).hexdigest() != digest
+        for name, digest in hashes.items()
+    ):
+        raise ValueError("Release bundle artifact checksum mismatch")
+    sums = "".join(f"{hashes[name]}  {name}\n" for name in ARTIFACT_NAMES).encode()
+    if (bundle / "SHA256SUMS").read_bytes() != sums:
+        raise ValueError("Release bundle checksum list differs from its manifest")
+    if any((previous / name).read_bytes() != (bundle / name).read_bytes() for name in existing):
+        raise ValueError("Existing release asset differs from the original tested bundle")
+
+
 def publish(tag, run_id, run_number, attempt):
     """Publish a matched release after preserving its original tested assets.
 
@@ -66,7 +84,6 @@ def publish(tag, run_id, run_number, attempt):
             ],
             check=True,
         )
-        manifest = json.loads((bundle / "release-manifest.json").read_text(encoding="utf-8"))
         expected = {
             "version": version_from_tag(tag),
             "release_tag": tag,
@@ -74,19 +91,7 @@ def publish(tag, run_id, run_number, attempt):
             "build": f"{run_number}.{attempt}",
             "source_state": "commit",
         }
-        if any(manifest.get(field) != value for field, value in expected.items()):
-            raise ValueError("Release bundle identity differs from the tested release")
-        hashes = manifest["artifacts"]
-        if set(hashes) != set(ARTIFACT_NAMES) or any(
-            hashlib.sha256((bundle / name).read_bytes()).hexdigest() != digest
-            for name, digest in hashes.items()
-        ):
-            raise ValueError("Release bundle artifact checksum mismatch")
-        sums = "".join(f"{hashes[name]}  {name}\n" for name in ARTIFACT_NAMES).encode()
-        if (bundle / "SHA256SUMS").read_bytes() != sums:
-            raise ValueError("Release bundle checksum list differs from its manifest")
-        if any((previous / name).read_bytes() != (bundle / name).read_bytes() for name in existing):
-            raise ValueError("Existing release asset differs from the original tested bundle")
+        _verify_tested_assets(bundle, expected, previous, existing)
         for name in ASSET_NAMES:
             if name not in existing:
                 subprocess.run(["gh", "release", "upload", tag, str(bundle / name)], check=True)

@@ -9,7 +9,7 @@ from open_energy_planner.home_assistant.observations import capture_deadline
 
 
 def export_sources(configuration):
-    """Select required kWh roles deterministically. No import or battery meter may enter the export sum."""
+    """List configured grid export roles in stable meter order."""
     return tuple(
         sorted(
             (
@@ -20,6 +20,12 @@ def export_sources(configuration):
             key=lambda spec: spec.entity_id,
         )
     )
+
+
+def required_export_sources(configuration):
+    """Admit the complete export group only when every configured meter is required energy."""
+    specs = export_sources(configuration)
+    return specs if all(spec.required and spec.quantity == "energy" for spec in specs) else ()
 
 
 def export_identity(entities):

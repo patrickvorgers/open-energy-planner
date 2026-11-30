@@ -6,6 +6,7 @@ import threading
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta, timezone
+from types import SimpleNamespace
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -78,6 +79,78 @@ def forecast(now=NOW):
             for index in range(48)
         ),
     )
+
+
+def test_market_version_preserves_the_existing_digest_across_source_and_preference_changes(
+    tmp_path,
+):
+    """Source clocks stay outside the digest; membership and effective preferences stay inside."""
+    selection = SimpleNamespace(preferred=("forecast_test", "alternative", None))
+    service = PriceService("NL", None, None, make_store(tmp_path, PriceStore), selection=selection)
+    first = forecast()
+    second = replace(
+        first,
+        source_id="alternative",
+        points=tuple(replace(point, value=0.23) for point in first.points),
+    )
+    service.series = (first, second)
+    original = "611c6710f14699f78346f242e9cb1273bb391b097886c741e7b2b2cb84c3e63c"
+    assert service.version == original
+
+    service.series = (
+        first,
+        replace(
+            second,
+            received_at=NOW + timedelta(minutes=2),
+            issued_at=NOW - timedelta(minutes=2),
+            expires_at=NOW + timedelta(hours=7),
+        ),
+    )
+    assert service.version == original
+    selection.preferred = ("alternative", "alternative", None)
+    both = "2a4fa7d816623f2b4b5586f64b19f0d17f69093402e352cbbe450dfa559c014f"
+    assert service.version == both
+    service.series = [first, second]
+    assert service.version == both
+    service.series.pop()
+    removed = "214bd242a22bc440686b5d4209ba0dc0d7782a1893e3dfe1accf1623ec1edafd"
+    assert service.version == removed
+
+    service.series = (first,)
+    selection.preferred = ["alternative", "alternative", None]
+    assert service.version == removed
+    selection.preferred[0] = "forecast_test"
+    assert service.version == "43befbde7b1c735c22e51a1dad37dd7cf1c1d0a80d777060250b60b476daff1f"
+    service.selection = None
+    assert service.version == "6e9b8bfeaccb3ae75b360394a02d616c77a7b6e0172e30c02d569c5383ac67fa"
+
+
+def test_unchanged_immutable_market_evidence_reuses_the_digest(tmp_path, monkeypatch):
+    """Synchronous readers and repeated polls can reuse a stable per-service digest."""
+    from open_energy_planner.prices import service as price_service
+
+    store = make_store(tmp_path, PriceStore)
+    service = PriceService("NL", None, None, store)
+    service.series = (forecast(),)
+    sha256 = price_service.hashlib.sha256
+    payloads = []
+
+    def observe(data):
+        """Count the original hash operation without replacing its output."""
+        payloads.append(data)
+        return sha256(data)
+
+    monkeypatch.setattr(price_service, "hashlib", SimpleNamespace(sha256=observe))
+    original = service.version
+    assert service.version == service.version == original
+    assert len(payloads) == 1
+
+    service.series = ()
+    assert service.version != original
+    assert len(payloads) == 2
+    replacement = PriceService("NL", None, None, store)
+    assert replacement.version == service.version
+    assert len(payloads) == 3
 
 
 def test_pending_published_day_still_allows_forecast_refresh(tmp_path):

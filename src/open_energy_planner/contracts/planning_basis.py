@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from bisect import bisect_left, bisect_right
 from collections.abc import Callable
 from dataclasses import replace
 from datetime import datetime, timedelta
@@ -166,12 +167,17 @@ def _billable_intervals(
 def _apply_billing_edges(source_intervals, covered_until, evidence, edges, now):
     """Prorate interval energy across priced segments while preserving control groups."""
     intervals, used = [], []
+    ordered_edges = tuple(sorted(edges))
+    tariff_starts = tuple(item.start for item in evidence)
     for step in source_intervals:
         left = max(now, step.start)
         right = min(covered_until, step.start + timedelta(hours=step.duration_h))
         if left >= right:
             continue
-        for interval, tariff in _price_interval_slices(step, left, right, evidence, edges):
+        first_edge = bisect_right(ordered_edges, left)
+        last_edge = bisect_left(ordered_edges, right)
+        boundaries = (left, *ordered_edges[first_edge:last_edge], right)
+        for interval, tariff in _price_interval_slices(step, boundaries, evidence, tariff_starts):
             intervals.append(interval)
             used.append(tariff)
             if len(intervals) > MAX_BILLING_SEGMENTS:
@@ -181,14 +187,14 @@ def _apply_billing_edges(source_intervals, covered_until, evidence, edges, now):
     return intervals, used
 
 
-def _price_interval_slices(step, left, right, evidence, edges):
-    """Pair each exact billing slice with prorated energy and the original control group."""
-    boundaries = sorted({left, right, *(edge for edge in edges if left < edge < right)})
+def _price_interval_slices(step, boundaries, evidence, tariff_starts):
+    """Pair exact billing slices with contiguous tariffs and the unchanged control group."""
     group = step.control_group or f"{step.start.isoformat()}:{step.duration_h}"
     for begin, until in pairwise(boundaries):
-        price = next((item for item in evidence if item.start <= begin and item.end >= until), None)
-        if price is None:
+        tariff_index = bisect_right(tariff_starts, begin) - 1
+        if tariff_index < 0 or evidence[tariff_index].end < until:
             raise InputsUnavailable("tariff_coverage_gap")
+        price = evidence[tariff_index]
         duration = (until - begin).total_seconds() / SECONDS_PER_HOUR
         yield (
             replace(

@@ -166,7 +166,7 @@ async function show() {
 }
 async function load(older = false) {
     const version = ++historyVersion;
-    ++requestVersion;
+    const dayVersion = ++requestVersion;
     clear();
     find("quality-status").textContent = "Loading forecast days…";
     try {
@@ -180,8 +180,13 @@ async function load(older = false) {
         qualityDay.set({start: previous || initialDay, availableDays: qualityDays, min: qualityDays.at(-1), max: qualityDays[0], enabled: qualityDays.length > 0});
         indexData = page;
         cursor = page.next_before; find("quality-older").disabled = !cursor; find("quality-older").hidden = !cursor;
-        await show();
-    } catch (error) { if (version === historyVersion) { clear(); find("quality-status").textContent = error.message; } }
+        // The calendar can still gain dates after the user has selected and loaded another day.
+        if (!previous || dayVersion === requestVersion) await show();
+    } catch (error) {
+        if (version !== historyVersion || (qualityDay.value.start && dayVersion !== requestVersion)) return;
+        clear();
+        find("quality-status").textContent = error.message;
+    }
 }
 find("connect").onsubmit = (event) => { event.preventDefault(); token = find("token").value; load(); };
 find("quality-source").onchange = () => {selections[subject] = find("quality-source").value; remember(); renderSources();};

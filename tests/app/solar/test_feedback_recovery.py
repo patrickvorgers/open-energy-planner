@@ -612,3 +612,29 @@ def test_long_feedback_restart_batches_integrity_and_referenced_receipt(tmp_path
         )
     assert list_documents(tmp_path, "solar") == before
     assert load_feedback(restored_store.documents, entity, now) == restored
+
+
+def test_stale_feedback_writer_cannot_replace_live_or_historical_evidence(tmp_path):
+    """An accepted empty range advances the live cursor and rejects a concurrent stale append."""
+    store = make_store(tmp_path, SolarStore)
+    entity = "binary_sensor.curtailed"
+    first = save_feedback(
+        store,
+        None,
+        CurtailmentHistory(entity, START, ((START - timedelta(minutes=1), True),)),
+        START - timedelta(hours=1),
+    )
+    original_reference = curtailment.archive_feedback(store, first)
+    checked_until = START + timedelta(minutes=5)
+    live = save_feedback(store, first, CurtailmentHistory(entity, checked_until, ()), START)
+    original_segments = list(store.documents.iter_prefix("curtailment-segment-"))
+
+    stale_append = CurtailmentHistory(entity, checked_until, ((START, False),))
+    with pytest.raises(ValueError, match="request changed"):
+        save_feedback(store, first, stale_append, START)
+
+    restored = make_store(tmp_path, SolarStore).documents
+    assert list(restored.iter_prefix("curtailment-segment-")) == original_segments
+    assert load_feedback(restored, entity, checked_until) == live
+    assert load_feedback(restored, entity, checked_until, reference=original_reference) == first
+    assert not live.unrestricted(START, checked_until)

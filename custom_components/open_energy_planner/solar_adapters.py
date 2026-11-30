@@ -23,13 +23,8 @@ def _quantity(value, lower, upper):
     return float(value)
 
 
-def forecast_solar_configuration(entry):
-    """Read every configured Forecast.Solar plane, preserving exact north-based azimuth.
-
-    Forecast.Solar stores module ratings in watts, tilt in degrees and azimuth
-    clockwise from north. Its inverter setting is a forecast-model limit, not
-    evidence that multiple entries share one physical converter.
-    """
+def _forecast_solar_panels(entry):
+    """Read all planes with declared watt ratings and exact north-based azimuth."""
     planes = entry.get_subentries_of_type("plane")
     if not planes:
         raise ValueError("Incomplete solar panel configuration")
@@ -48,6 +43,16 @@ def forecast_solar_configuration(entry):
         for panel in panels
     ):
         raise ValueError("Invalid solar panel name")
+    return panels
+
+
+def forecast_solar_configuration(entry):
+    """Return the declared planes and the separate forecast-model inverter limit.
+
+    Forecast.Solar stores module ratings in watts, tilt in degrees and azimuth
+    clockwise from north. An inverter setting does not establish physical wiring.
+    """
+    panels = _forecast_solar_panels(entry)
     limit = entry.options.get("inverter_size")
     result = {
         "adapter": "forecast_solar",
@@ -64,6 +69,21 @@ def forecast_solar_configuration(entry):
 
 
 CONFIGURATION_ADAPTERS = {"forecast_solar": forecast_solar_configuration}
+
+
+def _read_selected_providers(hass, selected):
+    """Read every selected provider or return the first reason the group is unusable."""
+    providers = []
+    for entry_id in selected:
+        entry = hass.config_entries.async_get_entry(entry_id)
+        adapter = CONFIGURATION_ADAPTERS.get(entry.domain) if entry else None
+        if adapter is None:
+            return [], "solar_configuration_unsupported"
+        try:
+            providers.append(adapter(entry))
+        except (ValueError, TypeError, KeyError, AttributeError):
+            return [], "solar_configuration_incomplete"
+    return providers, None
 
 
 def solar_configuration_suggestion(hass, source):
@@ -83,16 +103,9 @@ def solar_configuration_suggestion(hass, source):
         or len(set(selected)) != len(selected)
     ):
         return {**result, "issue": "solar_configuration_incomplete"}
-    providers = []
-    for entry_id in selected:
-        entry = hass.config_entries.async_get_entry(entry_id)
-        adapter = CONFIGURATION_ADAPTERS.get(entry.domain) if entry else None
-        if adapter is None:
-            return {**result, "issue": "solar_configuration_unsupported"}
-        try:
-            providers.append(adapter(entry))
-        except (ValueError, TypeError, KeyError, AttributeError):
-            return {**result, "issue": "solar_configuration_incomplete"}
+    providers, issue = _read_selected_providers(hass, selected)
+    if issue is not None:
+        return {**result, "issue": issue}
     if (
         sum(panel["capacity_w"] for provider in providers for panel in provider["panels"])
         > MAX_SOLAR_POWER_W

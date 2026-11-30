@@ -224,54 +224,11 @@ def create_snapshot_handler(
                 if ha_requests
                 else solar.document(now, include_learning=False),
                 "thermal": thermal.document(now, setup_catalogue.value, repository.state["plan"]),
-                "installation": {
-                    "configuration": {
-                        name: getattr(installation.current, name) for name in HA_GRID_FIELDS
-                    }
-                    if ha_requests and installation.current is not None
-                    else installation_document(installation.current),
-                    "issue": installation.issue,
-                    "devices": devices,
-                    "warnings": installation_warnings(installation, solar),
-                    "setup_discovery_requested": setup_catalogue.refresh_status()["id"],
-                    "setup_source_entities": configured_sources(
-                        live.configuration if live else None, ev.state, thermal.state
-                    ),
-                    "source_choices_requested": setup_catalogue.choices.pending(now),
-                },
-                "bonus_history": {
-                    "request": {
-                        **pending_history.document(),
-                        "version": pending_history.version,
-                    }
-                    if pending_history
-                    else None,
-                    "issue": bonus_counters.issue
-                    or (contract_api.history_issue if pending_history else None),
-                },
+                "installation": capture_installation(devices, now, ha_requests=ha_requests),
+                "bonus_history": capture_bonus_history(pending_history),
             }
             if not ha_requests:
-                document = {
-                    **repository.state,
-                    **document,
-                    "config_revision": live.configuration.revision
-                    if live and live.configuration
-                    else "demo-1",
-                    "measurement_config": configuration_document(live.configuration)
-                    if live and live.configuration
-                    else None,
-                    "observations": observation_status(live.configuration, live.report)
-                    if live
-                    else None,
-                    "plan_invalidated": bool(live and repository.state["plan"] is None),
-                    "planning": {
-                        "status": planner.status,
-                        "reason": planner.reason,
-                        "requested_snapshot_id": planner.latest.snapshot_id
-                        if planner.latest
-                        else None,
-                    },
-                }
+                document = capture_dashboard(document)
         return SnapshotProjection(
             document,
             demand_document,
@@ -283,5 +240,49 @@ def create_snapshot_handler(
             ha_requests,
             now,
         )
+
+    def capture_installation(devices, now, *, ha_requests):
+        """Limit peer settings to grid capabilities and keep the operator's full settings."""
+        settings = installation.current
+        configuration = (
+            {name: getattr(settings, name) for name in HA_GRID_FIELDS}
+            if ha_requests and settings is not None
+            else installation_document(settings)
+        )
+        return {
+            "configuration": configuration,
+            "issue": installation.issue,
+            "devices": devices,
+            "warnings": installation_warnings(installation, solar),
+            "setup_discovery_requested": setup_catalogue.refresh_status()["id"],
+            "setup_source_entities": configured_sources(
+                live.configuration if live else None, ev.state, thermal.state
+            ),
+            "source_choices_requested": setup_catalogue.choices.pending(now),
+        }
+
+    def capture_bonus_history(pending):
+        """Resolve the current bonus history request and the counter's issue priority."""
+        return {
+            "request": {**pending.document(), "version": pending.version} if pending else None,
+            "issue": bonus_counters.issue or (contract_api.history_issue if pending else None),
+        }
+
+    def capture_dashboard(document):
+        """Add operator state and diagnostics excluded from requests by the HA peer."""
+        configuration = live.configuration if live else None
+        return {
+            **repository.state,
+            **document,
+            "config_revision": configuration.revision if configuration else "demo-1",
+            "measurement_config": configuration_document(configuration) if configuration else None,
+            "observations": observation_status(configuration, live.report) if live else None,
+            "plan_invalidated": bool(live and repository.state["plan"] is None),
+            "planning": {
+                "status": planner.status,
+                "reason": planner.reason,
+                "requested_snapshot_id": planner.latest.snapshot_id if planner.latest else None,
+            },
+        }
 
     return snapshot
