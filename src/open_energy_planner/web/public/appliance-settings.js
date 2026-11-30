@@ -18,6 +18,10 @@ bindSettingsActions();
 const saveState = new SaveBar({form: "appliance-settings", bar: "appliance-save-bar", save: "save-settings", discard: "discard-settings", status: "save-state", read: () => [...consumerChoices].map(([id, inputs]) => [id, inputs.enabled.checked, inputs.weather.checked, inputs.permission.checked, inputs.additional.checked, inputs.duration.value, inputs.energy.value])});
 /** Build labels as text so source names cannot inject markup. */
 function node(tag, text) { const item = document.createElement(tag); if (text !== undefined) item.textContent = text; return item; }
+/** A settled task no longer blocks changes to cycle permission or membership. */
+function hasOpenCycle(task) {
+    return Boolean(task && !["completed", "cancelled"].includes(task.status));
+}
 /** Keep all OEP-owned source choices in Settings while preserving EV/thermal-owned selections and unresolved cycles. */
 function settings(consumers, specializedMeters, devices) {
     energySources = consumers;
@@ -32,17 +36,15 @@ function settings(consumers, specializedMeters, devices) {
         const enabled = node("input"), weather = node("input"); enabled.type = "hidden"; weather.type = "checkbox"; enabled.name = device.entity_id + "_selected"; weather.name = device.entity_id + "_weather";
         enabled.checked = selected.has(device.entity_id); weather.checked = selected.get(device.entity_id)?.weather_sensitive || false;
         weather.disabled = !enabled.checked;
-        const task = devices.find(item => item.entity_id === device.entity_id)?.task;
-        enabled.disabled = Boolean(task && !["completed", "cancelled"].includes(task.status));
+        const appliance = devices.find(item => item.entity_id === device.entity_id);
+        enabled.disabled = hasOpenCycle(appliance?.task);
         card.append(enabled);
         const weatherLabel = node("label"), weatherText = node("span", "Consumption depends on outdoor temperature");
         weatherLabel.className = "settings-switch"; weatherText.append(node("small", "Use weather sensitivity for heating or cooling.")); weatherLabel.append(weather, weatherText); card.append(weatherLabel);
-        const appliance = devices.find(item => item.entity_id === device.entity_id);
         const permission = node("input"); permission.type = "checkbox"; permission.name = device.entity_id + "_shiftable"; permission.checked = Boolean(appliance?.shiftable); permission.disabled = enabled.disabled || !enabled.checked;
         const permissionLabel = node("label"), permissionText = node("span", "Allow shifting complete cycles");
         permissionLabel.className = "settings-switch"; permissionText.append(node("small", "Allow a complete cycle to be scheduled before its deadline.")); permissionLabel.append(permission, permissionText); card.append(permissionLabel);
         weather.setAttribute("aria-label", "Consumption depends on outdoor temperature"); permission.setAttribute("aria-label", "Allow shifting complete cycles");
-        permission.onchange = () => { if (permission.checked === Boolean(appliance?.shiftable)) pending.delete(device.entity_id); else pending.set(device.entity_id, permission.checked); saveState.update(""); };
         const additional = node("input");
         additional.type = "checkbox"; additional.name = device.entity_id + "_additional_profile";
         additional.checked = Boolean(appliance?.learn_additional_profile); additional.disabled = !enabled.checked;
@@ -68,7 +70,9 @@ function settings(consumers, specializedMeters, devices) {
             input.oninput = () => saveState.update("");
         }
         if (device.upstream) card.append(node("small", `Included in ${device.upstream}`));
-        find("settings-devices").append(card); consumerChoices.set(device.entity_id, {enabled, weather, permission, additional, duration, energy, card, device, appliance, evidence: appliance, openCycle: enabled.disabled});
+        const inputs = {enabled, weather, permission, additional, duration, energy, card, device, appliance, evidence: appliance, openCycle: enabled.disabled};
+        permission.onchange = () => { if (permission.checked === Boolean(inputs.appliance?.shiftable)) pending.delete(device.entity_id); else pending.set(device.entity_id, permission.checked); saveState.update(""); };
+        find("settings-devices").append(card); consumerChoices.set(device.entity_id, inputs);
     }
 }
 /** Load confirmed settings under the edit lock. Call only on connection, successful save or explicit refresh/discard. */
@@ -100,6 +104,7 @@ find("appliance-settings").onsubmit = async (event) => {
     if ([...pending].some(([id, enabled]) => enabled && !selected.some(item => item.entity_id === id))) { saveState.update("Add the device before enabling cycle shifting."); return; }
     const manualChanges = [...consumerChoices].filter(([, inputs]) => inputs.enabled.checked && (inputs.duration.value !== String(inputs.appliance?.manual_profile?.duration_minutes ?? "") || inputs.energy.value !== String(inputs.appliance?.manual_profile?.energy_kwh ?? "")));
     if (manualChanges.some(([, inputs]) => !inputs.duration.value || !inputs.energy.value)) { saveState.update("Enter both duration and energy for a manual profile."); return; }
+    evidenceEpoch += 1;
     saveState.begin(); syncEditor();
     try {
         for (const [entity_id, shiftable] of pending) if (!shiftable) { const response = await api("v1/appliances/device", {entity_id, shiftable, expected_version: applianceVersion}); applianceVersion = response.appliances.revision; pending.delete(entity_id); }
@@ -168,7 +173,37 @@ function showEvidence() {
     evidence.append(node("p", selected?.device.power_entity ? (appliance?.learning_status === "ready" ? "Automatic learning: Ready" : appliance?.learning_status === "provisional" ? "Automatic learning: Provisional hourly profile: Collecting fine cycles" : "Automatic learning: Waiting for sufficient power history and one complete cycle") : "Automatic learning: Power sensor missing in Home Assistant Energy"));
     syncEditor();
 }
-/** Poll evidence only, retaining previous evidence on failure and the version protecting an unsaved draft. */
+/** Update confirmed appliance fields in place without rebuilding controls or dialogs. */
+function reconcileApplianceSettings(inputs, device) {
+    inputs.appliance = device;
+    inputs.permission.checked = Boolean(device?.shiftable);
+    inputs.additional.checked = Boolean(device?.learn_additional_profile);
+    const duration = String(device?.manual_profile?.duration_minutes ?? "");
+    const energy = String(device?.manual_profile?.energy_kwh ?? "");
+    if (inputs.duration.value !== duration) inputs.duration.value = duration;
+    if (inputs.energy.value !== energy) inputs.energy.value = energy;
+}
+
+/** Refresh cycle locks, adopting a newer configuration and its version only with no unsaved edits. */
+function applyApplianceEvidence({devices, revision}) {
+    const reconcile = !saveState.dirty && typeof revision === "string" && revision !== "";
+    for (const inputs of consumerChoices.values()) {
+        const device = devices.find(item => item.entity_id === inputs.device.entity_id);
+        inputs.evidence = device;
+        if (reconcile) reconcileApplianceSettings(inputs, device);
+        if (!device) continue;
+        inputs.openCycle = hasOpenCycle(device.task);
+        inputs.enabled.disabled = inputs.openCycle;
+        inputs.permission.disabled = inputs.openCycle || !inputs.enabled.checked;
+    }
+    if (reconcile) {
+        applianceVersion = revision;
+        pending.clear();
+        if (saveState.dirty) saveState.loaded();
+    }
+    showEvidence();
+}
+/** Retain previous evidence on failure and the version protecting an unsaved draft. */
 async function refreshEvidence() {
     const epoch = evidenceEpoch;
     if (!saveState.ready || saveState.busy || document.hidden || evidenceRefreshing) return;
@@ -176,8 +211,7 @@ async function refreshEvidence() {
     try {
         const data = await api("v1/appliances");
         if (epoch !== evidenceEpoch || saveState.busy) return;
-        for (const inputs of consumerChoices.values()) inputs.evidence = data.devices.find(item => item.entity_id === inputs.device.entity_id);
-        showEvidence();
+        applyApplianceEvidence(data);
     } catch {
         const evidence = find("appliance-evidence");
         if (epoch === evidenceEpoch && !saveState.busy && !evidence.querySelector("[data-refresh-failed]")) {
@@ -209,14 +243,19 @@ find("add-appliance").onclick = async () => {
     inputs.enabled.checked = true; inputs.enabled.onchange(); selectedId = source.entity_id; editing = true;
     showAppliance(); saveState.update("Configure the selected source, then Save appliance settings to add it.");
 };
+function blockOpenCycleRemoval(inputs) {
+    if (!inputs.openCycle) return false;
+    saveState.update("Resolve this appliance's open cycle on Energy: Appliances before removing it.");
+    return true;
+}
 find("remove-appliance").onclick = async () => {
     find("appliance-more").open = false;
     if (saveState.busy || saveState.dirty || !selectedId) return;
     const inputs = consumerChoices.get(selectedId);
-    if (inputs.openCycle) { saveState.update("Resolve this appliance's open cycle on Energy: Appliances before removing it."); return; }
+    if (blockOpenCycleRemoval(inputs)) return;
     const openingId = selectedId;
     if (!await confirmAction({title: "Remove appliance?", message: `${inputs.device.name} will be removed when you confirm.\n\nIts Home Assistant source and history are retained. You can add the same source again later.`, confirmLabel: "Remove appliance", returnFocus: find("appliance-more").querySelector("summary")})) return;
-    if (saveState.busy || saveState.dirty || selectedId !== openingId || consumerChoices.get(openingId) !== inputs || inputs.openCycle) return;
+    if (saveState.busy || saveState.dirty || selectedId !== openingId || consumerChoices.get(openingId) !== inputs || blockOpenCycleRemoval(inputs)) return;
     inputs.enabled.checked = false; inputs.enabled.onchange(); editing = true; syncEditor(); saveState.update(); find("appliance-settings").requestSubmit();
 };
 
