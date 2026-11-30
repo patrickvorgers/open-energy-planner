@@ -277,35 +277,23 @@ class PlanCoordinator:
         """
         from .catalogue_transfer import prepare_catalogue
 
-        if self.closed or self.catalogue_bindings_rejected:
+        if not self._catalogue_writable():
             return
         catalogue = await self.catalogue_discovery.capture(force=force, now=now)
-        if self.closed or self.catalogue_bindings_rejected or catalogue is None:
+        if not self._catalogue_writable() or catalogue is None:
             return
         generation = self.catalogue_discovery.captured_generation
         prepared = await self.hass.async_add_executor_job(prepare_catalogue, catalogue)
-        if self.closed or self.catalogue_bindings_rejected:
+        if not self._catalogue_writable():
             return
         if generation != self.catalogue_discovery.generation:
             self.catalogue_confirmed_at = None
             return
         command_revision = self.schedule.config_revision
-        for page in prepared.pages:
-            if self.closed or self.catalogue_bindings_rejected:
-                return
-            membership = await self.client.request("POST", "/v1/ha/catalogue", page)
-        if membership.get("accepted") is not True:
-            raise ValueError("Catalogue snapshot was not accepted")
-        if self.closed:
+        membership = await self._send_catalogue_pages(prepared.pages)
+        if membership is None or self.closed:
             return
-        # A changed watch affects freshness. Only replacement of the evaluated command
-        # authority makes a genuine rejection obsolete.
-        if (
-            membership.get("configuration_issue")
-            and self.schedule.config_revision != command_revision
-            and self.schedule.config_revision != membership["config_revision"]
-        ):
-            membership = {**membership, "configuration_issue": None}
+        membership = self._current_catalogue_membership(membership, command_revision)
         if generation != self.catalogue_discovery.generation:
             self.catalogue_confirmed_at = None
             return membership
@@ -316,20 +304,36 @@ class PlanCoordinator:
         self.solar_forecast_attempted_at = None
         return membership
 
+    def _current_catalogue_membership(self, membership, requested_revision):
+        """Keep a binding rejection if the current authority was requested or evaluated."""
+        if not membership.get("configuration_issue"):
+            return membership
+        current = self.schedule.config_revision
+        if current == requested_revision or current == membership["config_revision"]:
+            return membership
+        return {**membership, "configuration_issue": None}
+
+    def _catalogue_writable(self):
+        """Permit transfers only while the entry and its source bindings are usable."""
+        return not self.closed and not self.catalogue_bindings_rejected
+
+    async def _send_catalogue_pages(self, pages):
+        """Send prepared pages in order and require acceptance of the completed snapshot."""
+        for page in pages:
+            if not self._catalogue_writable():
+                return
+            membership = await self.client.request("POST", "/v1/ha/catalogue", page)
+        if membership.get("accepted") is not True:
+            raise ValueError("Catalogue snapshot was not accepted")
+        return membership
+
     async def _confirm_catalogue(self, now):
         """Confirm healthy watched metadata even when independent command transport fails.
 
         The app also checks current source bindings before advancing freshness.
         Changed watches and rejected bindings never authorize this fallback.
         """
-        if (
-            self.closed
-            or self.catalogue_bindings_rejected
-            or self.catalogue_context is None
-            or not self.catalogue_discovery.healthy
-            or self.catalogue_confirmed_at is not None
-            and now - self.catalogue_confirmed_at < timedelta(seconds=CATALOGUE_CONFIRM_SECONDS)
-        ):
+        if not self._catalogue_confirmation_due(now):
             return
         generation = self.catalogue_discovery.generation
         try:
@@ -343,8 +347,7 @@ class PlanCoordinator:
             if generation != self.catalogue_discovery.generation:
                 self.catalogue_confirmed_at = None
                 return await self._publish_catalogue(now)
-            else:
-                self.catalogue_confirmed_at = now
+            self.catalogue_confirmed_at = now
         except (
             AuthenticationError,
             InstallationMismatchError,
@@ -357,6 +360,17 @@ class PlanCoordinator:
                 self.catalogue_discovery.repair()
                 self.catalogue_failed_at = None
             _LOGGER.debug("Setup catalogue confirmation failed", exc_info=True)
+
+    def _catalogue_confirmation_due(self, now):
+        """Only a healthy, previously accepted catalogue can renew its freshness."""
+        if not self._catalogue_writable() or self.catalogue_context is None:
+            return False
+        if not self.catalogue_discovery.healthy:
+            return False
+        return (
+            self.catalogue_confirmed_at is None
+            or now - self.catalogue_confirmed_at >= timedelta(seconds=CATALOGUE_CONFIRM_SECONDS)
+        )
 
     async def write_ev(self, operation, body):
         """Withhold EV permission throughout uncertain intent and reconcile only from fresh state."""
@@ -755,54 +769,67 @@ class PlanCoordinator:
         forced_catalogue = self.catalogue_sent is None or (
             catalogue_request and catalogue_request != self.catalogue_request
         )
+        if data.get("source") != "home_assistant" or self.catalogue_bindings_rejected:
+            return True
         if (
-            data.get("source") == "home_assistant"
-            and not self.catalogue_bindings_rejected
-            and (
-                forced_catalogue
-                or self.catalogue_failed_at is None
-                or now - self.catalogue_failed_at >= timedelta(minutes=CATALOGUE_RETRY_MINUTES)
-            )
+            not forced_catalogue
+            and self.catalogue_failed_at is not None
+            and now - self.catalogue_failed_at < timedelta(minutes=CATALOGUE_RETRY_MINUTES)
         ):
-            try:
-                membership = await self._publish_catalogue(now, force=bool(forced_catalogue))
-                if membership is None:
-                    membership = await self._confirm_catalogue(now)
-                if self.closed:
-                    return False
-                if membership is not None:
-                    if membership.get("devices") is not None:
-                        data["installation"]["devices"] = membership["devices"]
-                    if membership.get("configuration_issue"):
-                        self.revoke_observation_authority()
-                        self.planning_status = {
-                            "status": "not_ready",
-                            "reason": membership["configuration_issue"],
-                        }
-                self.catalogue_failed_at = None
-            except (
-                AuthenticationError,
-                InstallationMismatchError,
-                ReleaseMismatchError,
-                ServerFingerprintMismatch,
-            ):
-                raise
-            except (ClientError, TimeoutError, ValueError, TypeError, KeyError):
-                self.catalogue_discovery.repair()
-                self.catalogue_failed_at = now
-                _LOGGER.debug("Setup catalogue refresh failed", exc_info=True)
-                if catalogue_request:
-                    try:
-                        await self.client.request(
-                            "POST",
-                            "/v1/ha/catalogue",
-                            {"refresh_failed": catalogue_request},
-                        )
-                    except (ClientError, TimeoutError, ValueError, TypeError, KeyError):
-                        _LOGGER.debug("Source refresh outcome could not be confirmed")
-            finally:
-                self.catalogue_sent, self.catalogue_request = now, catalogue_request
+            return True
+        return await self._refresh_service_catalogue(
+            data, now, catalogue_request, bool(forced_catalogue)
+        )
+
+    async def _refresh_service_catalogue(self, data, now, catalogue_request, force):
+        """Publish or renew metadata and record the outcome of this refresh attempt."""
+        try:
+            membership = await self._publish_catalogue(now, force=force)
+            if membership is None:
+                membership = await self._confirm_catalogue(now)
+            if self.closed:
+                return False
+            if membership is not None:
+                self._apply_catalogue_membership(data, membership)
+            self.catalogue_failed_at = None
+        except (
+            AuthenticationError,
+            InstallationMismatchError,
+            ReleaseMismatchError,
+            ServerFingerprintMismatch,
+        ):
+            raise
+        except (ClientError, TimeoutError, ValueError, TypeError, KeyError):
+            self.catalogue_discovery.repair()
+            self.catalogue_failed_at = now
+            _LOGGER.debug("Setup catalogue refresh failed", exc_info=True)
+            if catalogue_request:
+                await self._report_catalogue_refresh_failure(catalogue_request)
+        finally:
+            self.catalogue_sent, self.catalogue_request = now, catalogue_request
         return True
+
+    def _apply_catalogue_membership(self, data, membership):
+        """Apply any returned membership and withdraw authority on a binding rejection."""
+        if membership.get("devices") is not None:
+            data["installation"]["devices"] = membership["devices"]
+        if membership.get("configuration_issue"):
+            self.revoke_observation_authority()
+            self.planning_status = {
+                "status": "not_ready",
+                "reason": membership["configuration_issue"],
+            }
+
+    async def _report_catalogue_refresh_failure(self, catalogue_request):
+        """Report the failed explicit refresh when the app is still reachable."""
+        try:
+            await self.client.request(
+                "POST",
+                "/v1/ha/catalogue",
+                {"refresh_failed": catalogue_request},
+            )
+        except (ClientError, TimeoutError, ValueError, TypeError, KeyError):
+            _LOGGER.debug("Source refresh outcome could not be confirmed")
 
     async def _sync_quality_and_settlement(self, data, intent_at_request, ev_intent_at_request):
         """Publish received control decisions before capturing quality or settlement evidence."""
@@ -931,35 +958,38 @@ class PlanCoordinator:
 
     async def _sync_service_solar_forecasts(self, now):
         """Refresh forecasts when due and stop the service pass if capture outlives HA unload."""
-        if (
-            self.catalogue_context is not None
-            and self.catalogue_discovery.healthy
-            and (
-                self.solar_forecast_attempted_at is None
-                or self.solar_forecast_generation != self.solar_forecast_bridge.generation
-                or now - self.solar_forecast_attempted_at
-                >= timedelta(minutes=SOLAR_FORECAST_REFRESH_MINUTES)
+        if not self._solar_forecast_due(now):
+            return True
+        generation = self.solar_forecast_bridge.generation
+        self.solar_forecast_attempted_at = now
+        self.solar_forecast_generation = generation
+        try:
+            predictions = await self.solar_forecast_bridge.capture(
+                self.catalogue_context.snapshot["suggestions"].get("solar_configurations", []),
+                now,
             )
-        ):
-            self.solar_forecast_attempted_at = now
-            self.solar_forecast_generation = self.solar_forecast_bridge.generation
-            try:
-                generation = self.solar_forecast_bridge.generation
-                predictions = await self.solar_forecast_bridge.capture(
-                    self.catalogue_context.snapshot["suggestions"].get("solar_configurations", []),
-                    now,
-                )
-                if self.closed:
-                    return False
-                if self.catalogue_discovery.healthy:
-                    await self.client.request("POST", "/v1/solar/ha-forecasts", predictions)
-                    self.solar_forecast_sent = now
-                    self.solar_forecast_generation = generation
-            except (InstallationMismatchError, ReleaseMismatchError):
-                raise
-            except (ClientError, TimeoutError, ValueError, TypeError, KeyError):
-                _LOGGER.debug("Solar forecast refresh failed", exc_info=True)
+            if self.closed:
+                return False
+            if self.catalogue_discovery.healthy:
+                await self.client.request("POST", "/v1/solar/ha-forecasts", predictions)
+                self.solar_forecast_sent = now
+                self.solar_forecast_generation = generation
+        except (InstallationMismatchError, ReleaseMismatchError):
+            raise
+        except (ClientError, TimeoutError, ValueError, TypeError, KeyError):
+            _LOGGER.debug("Solar forecast refresh failed", exc_info=True)
         return True
+
+    def _solar_forecast_due(self, now):
+        """Reuse accepted Energy metadata until watched forecasts change or need refreshing."""
+        if self.catalogue_context is None or not self.catalogue_discovery.healthy:
+            return False
+        return (
+            self.solar_forecast_attempted_at is None
+            or self.solar_forecast_generation != self.solar_forecast_bridge.generation
+            or now - self.solar_forecast_attempted_at
+            >= timedelta(minutes=SOLAR_FORECAST_REFRESH_MINUTES)
+        )
 
     async def _sync_service_ev(self, data, ev_intent_at_request):
         """Accept an observation reply only under the EV intent that requested it."""
