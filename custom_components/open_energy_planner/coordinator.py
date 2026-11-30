@@ -1223,7 +1223,11 @@ class PlanCoordinator:
         await asyncio.gather(*pending_feedback_reads, return_exceptions=True)
         if self.appliance_history_cancel:
             self.appliance_history_cancel()
-        await self._cancel_optional_transfer(self.appliance_history_task)
+        try:
+            await self._cancel_optional_transfer(self.appliance_history_task)
+        except ValueError:
+            # The optional read can finish with a malformed response before unload.
+            pass
         self._cancel_subscriptions()
         async with self.services_lock, self.observations_lock, self.lock:
             self.solar_forecast_bridge.close()
