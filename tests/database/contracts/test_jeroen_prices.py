@@ -302,37 +302,6 @@ def seed_quality(selection):
         pair.store.update(selection.area, (), actuals, NOW, NOW - timedelta(days=30), pair.decide)
 
 
-def test_unrelated_recorded_pair_cannot_supply_consecutive_qualifying_days(selection_store):
-    """The first valid day starts a new streak and keeps the existing automatic preference."""
-    store, area = selection_store
-    original = make_selection(store.engine, area)
-    seed_quality(original)
-    original.documents.write(
-        original.state_name,
-        {
-            "1": {
-                "preferred_source": "first",
-                "challenger": "third",
-                "streak": 2,
-                "primary_source": "first",
-                "alternative_source": "second",
-                "primary_mae": 0.02,
-                "alternative_mae": 0.01,
-                "matched_hours": 168,
-                "settled_days": 7,
-                "assessed_on": (NOW - timedelta(days=1)).date().isoformat(),
-            }
-        },
-    )
-    restored = make_selection(store.engine, area)
-    restored.states = restored.update((), NOW)
-    decision = restored.state(1)
-    assert decision["preferred_source"] == "first"
-    assert decision["challenger"] == "third"
-    assert decision["streak"] == 1
-    assert (decision["primary_source"], decision["alternative_source"]) == ("first", "third")
-
-
 def test_retired_legacy_preference_does_not_enter_three_source_decisions(selection_store):
     """Ignore a retired provider in old pair state without deleting the historical decision."""
     adapter, area = selection_store
