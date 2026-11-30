@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import patch
 
 import pytest
-from sqlalchemy import create_engine, select
+from sqlalchemy import create_engine, event, select
 
 from open_energy_planner.appliances import weather_model
 from open_energy_planner.appliances.weather_model import WeatherDemandModel
@@ -22,6 +22,9 @@ from open_energy_planner.demand.calculation.model import (
 from open_energy_planner.demand.storage import DemandStore
 from open_energy_planner.demand.training import daily_models
 from open_energy_planner.demand.wire import forecast_document
+from open_energy_planner.solar.calculation.model import version
+from open_energy_planner.solar.storage import SolarStore
+from open_energy_planner.solar.training import DailySolarTraining
 from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle.document_retention import maintain_documents
 from open_energy_planner.storage.adapters.lifecycle.schema import DOCUMENT_METADATA, SCHEMA
@@ -31,6 +34,7 @@ from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
 )
 from tests.database.support.backends import BACKENDS
 from tests.database.support.document_retention import finish_index
+from tests.database.support.solar import forecast_evidence
 
 NOW = datetime(2026, 7, 1, 12, tzinfo=UTC)
 
@@ -352,3 +356,65 @@ def test_legacy_inline_native_forecast_stays_exact_and_nonexpiring(archive):
     assert retained["model_json"] == model.model_json
     restored = WeatherDemandModel.restore(retained, configuration.version)
     assert restored.predict(now, temperature=2) == model.predict(now, temperature=2)
+
+
+def test_unchanged_solar_cohort_reads_twelve_meter_revisions_in_one_batch(archive):
+    """Read the retained cohort and all meter revisions within one read-only transaction."""
+    learner = DailySolarTraining(SolarStore(SqlDocuments(archive, "solar")))
+    _site, run, _report = forecast_evidence()
+    entities = tuple(f"sensor.pv{index:02d}" for index in range(12))
+    learner.invalidate(entities)
+    learner.accept_runs(run.location_version, (run,), entities, authoritative=False)
+    statements, transactions = [], []
+
+    def statement(_connection, _cursor, sql, _parameters, _context, _many):
+        """Count storage I/O without inspecting fixture payloads."""
+        statements.append(sql.lstrip().split()[0].upper())
+
+    def begin(_connection):
+        """Count actual transaction entry on the shared app-owned engine."""
+        transactions.append(True)
+
+    event.listen(archive, "before_cursor_execute", statement)
+    event.listen(archive, "begin", begin)
+    try:
+        saved = learner.accept_runs(run.location_version, (run,), entities, authoritative=False)
+    finally:
+        event.remove(archive, "before_cursor_execute", statement)
+        event.remove(archive, "begin", begin)
+
+    assert saved == (False, dict.fromkeys(entities, 1), 0)
+    assert learner.revisions((entities[0], "sensor.missing", entities[0])) == {
+        "sensor.missing": 0,
+        entities[0]: 1,
+    }
+    assert statements == ["SELECT"] * 4
+    assert transactions == [True]
+
+
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        None,
+        {"entity_id": "sensor.other", "revision": 1},
+        {"entity_id": "sensor.pv", "revision": True},
+        {"entity_id": "sensor.pv", "revision": -1},
+    ],
+)
+def test_invalid_solar_meter_revision_cannot_publish_run_withdrawal(archive, invalid):
+    """Corrupt saved evidence rolls back the staged run withdrawal and site revision."""
+    documents = SqlDocuments(archive, "solar")
+    learner = DailySolarTraining(SolarStore(documents))
+    _site, run, _report = forecast_evidence()
+    site = run.location_version
+    learner.accept_runs(site, (run,), ("sensor.pv",))
+    records = f"training-runs-{site}.json"
+    expected = documents.read(records)
+    invalid_name = f"training-evidence-{version('sensor.pv')}.json"
+    documents.write(invalid_name, invalid)
+
+    with pytest.raises(ValueError, match="Invalid solar training evidence revision"):
+        learner.accept_runs(site, (), ("sensor.missing", "sensor.pv"))
+    assert documents.read(records) == expected
+    assert learner.site_revision(site) == 0
+    assert documents.read(invalid_name) == invalid

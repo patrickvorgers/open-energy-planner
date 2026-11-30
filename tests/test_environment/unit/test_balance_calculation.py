@@ -5,6 +5,101 @@ from datetime import datetime, timedelta
 import pytest
 
 
+def test_recorder_grid_repair_replays_live_fixture_counters_across_flow_directions():
+    """A damaged Recorder origin can be reconstructed from the same energy the live meter saw."""
+    from copy import deepcopy
+    from datetime import UTC
+
+    from test_environment.oep_test_fixture.calculation.energy import quarter_energy
+    from test_environment.oep_test_fixture.calculation.recorder.balance import repair_documents
+    from test_environment.oep_test_fixture.calculation.recorder.history import quarter_start
+    from test_environment.oep_test_fixture.grid import LiveGridMeter
+
+    start = datetime(2026, 10, 24, 12, tzinfo=UTC)
+    grid = {
+        "import_a": "grid_import",
+        "import_b": "grid_import",
+        "export_a": "grid_export",
+        "export_b": "grid_export",
+    }
+    solar = {"solar_roof": "solar", "solar_garage": "solar"}
+    roles = {**grid, **solar}
+
+    def sample(instant):
+        """Use the fixture's balanced quarter schedule and split the baseline across both meters."""
+        baseline = quarter_energy(instant, include_dishwasher=False)
+        return {entity: baseline[role] / 2 for entity, role in grid.items()}
+
+    counters = dict.fromkeys(grid, 100.0)
+    meter = LiveGridMeter(
+        grid,
+        dict.fromkeys(grid, 1),
+        sample,
+        {"at": start.isoformat(), "counters": counters, "dishwasher_kwh": 100.0},
+    )
+    consumers = ["dish", "ev"]
+    states = dict.fromkeys((*roles, *consumers), 100.0)
+    rows = {
+        entity: [
+            {"start": (start - timedelta(minutes=5)).timestamp(), "sum": state, "state": state}
+        ]
+        for entity, state in states.items()
+    }
+    for part in range(12):
+        interval = start + timedelta(minutes=5 * part)
+        baseline = quarter_energy(quarter_start(interval), include_dishwasher=False)
+        for entity in solar:
+            states[entity] += baseline[entity] / 3
+        states["dish"], states["ev"] = 100.6, 100.4
+        states.update(
+            meter.advance(
+                interval + timedelta(minutes=5),
+                states["dish"],
+                additional_totals={"ev": (states["ev"], 100)},
+            )
+        )
+        for entity, state in states.items():
+            rows[entity].append({"start": interval.timestamp(), "sum": state, "state": state})
+    assert rows["import_a"][1]["sum"] > 100 and rows["export_a"][1]["sum"] == 100
+    assert rows["export_a"][-1]["sum"] > 100
+    assert rows["import_a"][-1]["sum"] == rows["import_a"][1]["sum"]
+
+    hourly = {
+        entity: [
+            {**counter_rows[0], "start": (start - timedelta(hours=1)).timestamp()},
+            {**counter_rows[-1], "start": start.timestamp()},
+        ]
+        for entity, counter_rows in rows.items()
+    }
+    fine = deepcopy(rows)
+    for recorded in (hourly, fine):
+        for entity in grid:
+            recorded[entity] = [
+                recorded[entity][0],
+                *({**row, "sum": row["sum"] - 50} for row in recorded[entity][1:]),
+            ]
+    before = deepcopy((hourly, fine))
+    repairs, writes = repair_documents(
+        hourly, fine, roles, consumers, set(consumers), sample=sample
+    )
+    assert (hourly, fine) == before
+    assert [row["reason"] for row in repairs] == ["grid_origin_discontinuity"]
+    for period, recorded in (("hour", hourly), ("5minute", fine)):
+        assert writes[period].keys() == grid.keys()
+        for entity, replacements in writes[period].items():
+            by_start = {row["start"]: row for row in replacements}
+            expected = rows[entity] if period == "5minute" else (rows[entity][0], rows[entity][-1])
+            recorded[entity] = [by_start.get(row["start"], row) for row in recorded[entity]]
+            assert [row["sum"] for row in recorded[entity]] == pytest.approx(
+                [row["sum"] for row in expected], rel=0, abs=1e-10
+            )
+            assert [row["state"] for row in recorded[entity]] == [row["state"] for row in expected]
+    assert repair_documents(hourly, fine, roles, consumers, set(consumers), sample=sample) == (
+        [],
+        {"hour": {}, "5minute": {}},
+    )
+
+
 @pytest.mark.parametrize("exported", [2.0, 0.3, 0.0])
 def test_missing_simulated_cycle_repair_conserves_grid_and_is_idempotent(exported):
     """The .20-kWh fixture baseline plus .83 cycle is 1.03. Reduce export first, leaving .16 after selected use."""

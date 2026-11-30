@@ -5,6 +5,7 @@ import sqlite3
 from contextlib import closing
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -328,6 +329,69 @@ def test_preference_never_replaces_published_prices_and_fallback_keeps_provenanc
         (primary_series, actual), NOW, market_area="NL", preferred=("alternative",) * 3
     )
     assert fallback.entries[-1].source_id == "primary"
+
+
+def test_lead_preference_changes_only_on_utc_quarters_during_repeated_local_hour():
+    """Source edges preserve native prices. An off-grid edge cannot advance the preferred lead bucket."""
+    zone = ZoneInfo("Europe/Amsterdam")
+    local_start = datetime(2026, 10, 25, 2, tzinfo=zone)
+    start = local_start.astimezone(UTC)
+    as_of = datetime(2026, 10, 24, 2, 7, tzinfo=zone)
+
+    def instant(minutes):
+        return start + timedelta(minutes=minutes)
+
+    primary = series("primary", start=start, value=0.02, hours=2, receipt=as_of)
+    alternative = replace(
+        series("alternative", start=start, receipt=as_of),
+        points=(
+            PricePoint(instant(-50), instant(10), -0.12, PriceKind.FORECAST, 60),
+            PricePoint(instant(10), instant(70), -0.06, PriceKind.FORECAST, 60),
+        ),
+    )
+    market = replace(
+        series("market", start=start, kind=PriceKind.PUBLISHED, receipt=as_of),
+        points=(PricePoint(instant(20), instant(35), -0.24, PriceKind.PUBLISHED, 15),),
+    )
+
+    timeline = combine(
+        (primary, alternative, market),
+        local_start,
+        market_area="NL",
+        hours=1.25,
+        preferred=("primary", "alternative"),
+        as_of=as_of,
+    )
+
+    assert timeline.status == "ready"
+    expected = [
+        (0, 10, primary, 0.02, PriceKind.FORECAST, 60),
+        (10, 15, primary, 0.02, PriceKind.FORECAST, 60),
+        (15, 20, alternative, -0.06, PriceKind.FORECAST, 60),
+        (20, 30, market, -0.24, PriceKind.PUBLISHED, 15),
+        (30, 35, market, -0.24, PriceKind.PUBLISHED, 15),
+        (35, 45, alternative, -0.06, PriceKind.FORECAST, 60),
+        (45, 60, alternative, -0.06, PriceKind.FORECAST, 60),
+        (60, 70, alternative, -0.06, PriceKind.FORECAST, 60),
+        (70, 75, primary, 0.02, PriceKind.FORECAST, 60),
+    ]
+    assert [
+        (
+            row.start,
+            row.end,
+            row.source_id,
+            row.source_version,
+            row.value,
+            row.kind,
+            row.native_resolution_minutes,
+        )
+        for row in timeline.entries
+    ] == [
+        (instant(begin), instant(end), owner.source_id, owner.version, value, kind, resolution)
+        for begin, end, owner, value, kind, resolution in expected
+    ]
+    assert timeline.entries[0].start.astimezone(zone).fold == 0
+    assert timeline.entries[7].start.astimezone(zone).fold == 1
 
 
 class Client:

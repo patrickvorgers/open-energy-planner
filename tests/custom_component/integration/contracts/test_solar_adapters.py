@@ -653,8 +653,10 @@ def test_forecast_capture_uses_only_accepted_normalized_catalogue(
     import json
     import logging
     from copy import deepcopy
+    from datetime import timedelta
 
     from aiohttp import ClientSession
+    from forecast_solar import Estimate
     from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
     from homeassistant.util import dt as dt_util
 
@@ -707,11 +709,20 @@ def test_forecast_capture_uses_only_accepted_normalized_catalogue(
                 return lookup.get(identity) or original_get_entry(identity)
 
             monkeypatch.setattr(hass.config_entries, "async_get_entry", get_entry)
+            end = captured + timedelta(minutes=15)
             for provider in providers:
                 cache = DataUpdateCoordinator(
                     hass, logging.getLogger(__name__), name=provider.title, config_entry=oep_entry
                 )
-                cache.async_set_updated_data(SimpleNamespace())
+                cache.async_set_updated_data(
+                    Estimate(
+                        watts={captured: 1000, end: 1000},
+                        wh_period={captured: 200, end: 250},
+                        wh_days={},
+                        api_rate_limit=12,
+                        api_timezone="UTC",
+                    )
+                )
                 provider.runtime_data = cache
 
             async def catalogue(_hass, *, selected=None):
@@ -719,11 +730,12 @@ def test_forecast_capture_uses_only_accepted_normalized_catalogue(
                 return body
 
             predicted_entries = []
+            original_prediction = FORECAST_ADAPTERS["forecast_solar"]
 
             async def prediction(_hass, provider):
-                """Return one independently specified quarter kWh without external provider access."""
+                """Record which provider's real end-labelled estimate is normalized."""
                 predicted_entries.append(provider.entry_id)
-                return [{"start": captured.isoformat(), "duration_h": 0.25, "kwh": 0.25}]
+                return await original_prediction(_hass, provider)
 
             monkeypatch.setattr(catalogue_module, "setup_catalogue", catalogue)
             monkeypatch.setitem(FORECAST_ADAPTERS, "forecast_solar", prediction)
@@ -782,6 +794,9 @@ def test_forecast_capture_uses_only_accepted_normalized_catalogue(
                 assert captures[0][0]["providers"] == []
                 assert predicted_entries == ["other"]
                 assert [group["entity_id"] for group in uploads[0]["groups"]] == ["sensor.small"]
+                assert uploads[0]["groups"][0]["providers"][0]["steps"] == [
+                    {"start": captured.isoformat(), "duration_h": 0.25, "kwh": 0.25}
+                ]
                 assert after["entities"] == original["entities"]
                 assert after["suggestions"]["terms"] == original["suggestions"]["terms"]
                 if transfer_result == "accepted_large":
@@ -947,6 +962,43 @@ def test_incomplete_group_never_imports_only_its_valid_subset(invalid):
     result = suggestion(entry("valid"), entry("invalid", capacity=invalid))
     assert result["providers"] == []
     assert result["issue"] == "solar_configuration_incomplete"
+
+
+@pytest.mark.parametrize("extra_w", [0, 1])
+def test_solar_configuration_keeps_the_entire_group_only_within_aggregate_capacity(extra_w):
+    """Individually valid entries cannot create an oversized combined proposal."""
+    result = suggestion(
+        entry("east", capacity=5_000_000), entry("west", capacity=5_000_000 + extra_w)
+    )
+    if extra_w:
+        assert result["providers"] == []
+        assert result["issue"] == "solar_configuration_incomplete"
+    else:
+        assert result["issue"] is None
+        assert [provider["entry_id"] for provider in result["providers"]] == ["east", "west"]
+
+
+@pytest.mark.parametrize("limit,expected", [(None, None), (0, None), (0.0, None), (12_000, 12_000)])
+def test_inverter_limit_stays_separate_from_panel_power(limit, expected):
+    """The provider's forecast-only model limit cannot change declared panel capacity."""
+    east = entry("east")
+    east.options = {"inverter_size": limit}
+    result = suggestion(east)
+    assert result["issue"] is None
+    assert result["providers"][0]["inverter_limit_w"] == expected
+    assert result["providers"][0]["panels"][0]["capacity_w"] == 3410
+
+
+@pytest.mark.parametrize("limit", [False, True])
+def test_boolean_inverter_limit_rejects_the_entire_configuration(limit):
+    """Boolean options cannot be mistaken for numeric model limits or unset values."""
+    west = entry("west")
+    west.options = {"inverter_size": limit}
+    assert suggestion(entry("east"), west) == {
+        "entity_id": "sensor.combined",
+        "providers": [],
+        "issue": "solar_configuration_incomplete",
+    }
 
 
 @pytest.mark.parametrize("name", [42, "x" * 201])

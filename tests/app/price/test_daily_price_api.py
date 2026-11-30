@@ -3,20 +3,35 @@
 import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
+from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
+import pytest
 from aiohttp import ClientSession, web
+from aiohttp.test_utils import TestClient, TestServer
+from sqlalchemy import select
 
 from open_energy_planner.app import create_app
+from open_energy_planner.contracts.planning_basis import ContractBasisSource
+from open_energy_planner.contracts.wire import parse_contract
+from open_energy_planner.optimization.adapters.highs import HighsSolver
+from open_energy_planner.optimization.domain import Battery
+from open_energy_planner.prices.adapters.home_assistant import AutomaticPublishedPrices
+from open_energy_planner.prices.adapters.nord_pool import NordPoolPrices
 from open_energy_planner.prices.daily import DailyPrices
-from open_energy_planner.prices.model import PriceKind
+from open_energy_planner.prices.model import PriceKind, PricesUnavailable
 from open_energy_planner.prices.runtime import ConfiguredPrices
 from open_energy_planner.prices.service import PriceService
 from open_energy_planner.prices.storage.adapters.store import PriceStore
 from open_energy_planner.storage.adapters.documents import SqlDocuments
+from open_energy_planner.storage.adapters.lifecycle.schema import PUBLISHED_EVENTS, PUBLISHED_PRICES
+from tests.app.contract.support.settings import settings
+from tests.app.contract.test_contract_app import CachedFuture
+from tests.app.installation.support.problems import installation_problem
 from tests.app.price.test_prices import published
 from tests.ha_contract.support.metadata import setup_metadata
+from tests.ha_contract.test_observation_inputs import configuration
 
 TOKEN = "local-daily-price-test-0123456789abcdef"
 
@@ -223,3 +238,204 @@ def test_daily_refresh_withdraws_forecast_that_expires_during_provider_wait(tmp_
             await runner.cleanup()
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("day,hours", [(date(2026, 3, 29), 23), (date(2026, 10, 25), 25)])
+@pytest.mark.parametrize("transport", ["direct", "home_assistant"])
+def test_official_delivery_day_reaches_retained_ranking_api(
+    tmp_path, monkeypatch, day, hours, transport
+):
+    """The admitted EUR delivery day keeps its DST bounds, negative rate and exact ranks on HTTP."""
+
+    async def scenario():
+        """Accept provider wire data in the real price service, then read its durable day projection."""
+        timezone = "Europe/Amsterdam"
+        zone = ZoneInfo(timezone)
+        start = datetime.combine(day, datetime.min.time(), zone).astimezone(UTC)
+        end = datetime.combine(day + timedelta(days=1), datetime.min.time(), zone).astimezone(UTC)
+        assert end - start == timedelta(hours=hours)
+        now = start + timedelta(hours=2)
+
+        class DeliveryClock(datetime):
+            """Use one delivery clock across the actual worker and HA report endpoint."""
+
+            @classmethod
+            def now(cls, timezone=None):
+                """Return the fixed instant in the clock consumer’s requested timezone."""
+                return now.astimezone(timezone)
+
+        monkeypatch.setattr("open_energy_planner.app.datetime", DeliveryClock)
+        monkeypatch.setattr(
+            "open_energy_planner.home_assistant.market_prices.datetime", DeliveryClock
+        )
+        monkeypatch.setattr("open_energy_planner.app.PRICE_SCHEDULE_POLL_SECONDS", 0.01)
+        hour_rows = [
+            {
+                "start": (start + timedelta(hours=index)).isoformat(),
+                "end": (start + timedelta(hours=index + 1)).isoformat(),
+                "price": -50 if index < 3 else index * 2,
+            }
+            for index in range(hours)
+        ]
+
+        async def portal_day(_endpoint, query):
+            """Supply the requested official provider envelope without an external network request."""
+            if query["date"] != day.isoformat():
+                raise PricesUnavailable("fixture_not_published")
+            assert query["currency"] == "EUR" and query["deliveryArea"] == "NL"
+            return {
+                "currency": "EUR",
+                "market": "DayAhead",
+                "deliveryDateCET": day.isoformat(),
+                "updatedAt": now.isoformat(),
+                "areaStates": [{"state": "Final", "areas": ["NL"]}],
+                "multiAreaEntries": [
+                    {
+                        "deliveryStart": row["start"],
+                        "deliveryEnd": row["end"],
+                        "entryPerArea": {"NL": row["price"]},
+                    }
+                    for row in hour_rows
+                ],
+            }
+
+        client = AsyncMock()
+        client.get.side_effect = portal_day
+
+        source = AutomaticPublishedPrices("NL", NordPoolPrices(client, "NL"))
+        available = transport == "home_assistant"
+        discovery = {
+            "market_area": "NL",
+            "currency": "EUR",
+            "available": available,
+            "reason": "ready" if available else "not_loaded",
+            "responses": [],
+        }
+        source.receive(discovery, now)
+        service = None
+
+        @asynccontextmanager
+        async def factory(engine):
+            """Install an empty price service and leave delivery and ranking to the worker."""
+            nonlocal service
+            documents = SqlDocuments(engine, "prices")
+            service = PriceService("NL", source, None, PriceStore(documents))
+            yield service
+
+        app = create_app(tmp_path, TOKEN, source="home_assistant", price_factory=factory)
+        headers = {"Authorization": "Bearer " + TOKEN}
+        async with TestClient(TestServer(app)) as session:
+            catalog = await session.post(
+                "/v1/ha/catalogue", json={**setup_metadata(), "timezone": timezone}, headers=headers
+            )
+            assert catalog.status == 200
+            async with asyncio.timeout(5):
+                if available:
+                    while not (requests := source.request(now)["days"]):
+                        await asyncio.sleep(0.01)
+                    requested = next(row for row in requests if row["date"] == day.isoformat())
+                    response = await session.post(
+                        "/v1/ha/market-prices",
+                        headers=headers,
+                        json={**discovery, "responses": [{**requested, "data": {"NL": hour_rows}}]},
+                    )
+                    assert response.status == 200
+                    assert await response.json() == {"accepted": True}
+                while True:
+                    response = await session.get(
+                        "/v1/prices/daily",
+                        headers=headers,
+                        params={"start": start.isoformat(), "end": end.isoformat()},
+                    )
+                    assert response.status == 200
+                    days = (await response.json())["days"]
+                    if days and days[0]["status"] == "final":
+                        break
+                    await asyncio.sleep(0.01)
+            if available:
+                client.get.assert_not_awaited()
+            else:
+                client.get.assert_awaited_once()
+            assert service.complete(day)
+            [accepted] = service.series
+            assert len(accepted.points) == hours and accepted.points[0].value == -0.05
+            assert_committed_publication(service.store.documents.engine, accepted)
+            assert service.store.load() == (accepted,)
+            assert_published_prices_reach_planning(service.store, accepted, now)
+        assert len(days) == 1
+        result = days[0]
+        assert (result["day"], result["status"], result["currency"]) == (
+            day.isoformat(),
+            "final",
+            "EUR",
+        )
+        quarters = result["quarters"]
+        assert len(quarters) == hours * 4
+        assert quarters[0]["start"] == start.isoformat() and quarters[-1]["end"] == end.isoformat()
+        assert quarters[0]["market_price"] == -0.05
+        assert all(row["price_kind"] == "published" for row in quarters)
+        assert result["cheapest"] == [
+            (start + timedelta(minutes=15 * index)).isoformat() for index in range(12)
+        ]
+        assert result["most_expensive"] == [
+            (start + timedelta(hours=hour, minutes=15 * quarter)).isoformat()
+            for hour in range(hours - 1, hours - 4, -1)
+            for quarter in range(4)
+        ]
+
+    asyncio.run(scenario())
+
+
+def assert_published_prices_reach_planning(store, accepted, now):
+    """Solve with the same durable market revision that supplies the day ranking."""
+    restored = PriceService("NL", None, None, store)
+    future = CachedFuture(now)
+    future.problem = installation_problem(future.problem.intervals, battery=Battery(1, 0.5))
+    rules = parse_contract(settings(), now - timedelta(hours=1))
+    basis = ContractBasisSource(future, lambda: restored, lambda: rules).current(
+        configuration(), now
+    )
+
+    assert [step.buy_price for step in basis.problem.intervals] == pytest.approx([0.0605, 0.0605])
+    assert {entry.source_version for entry in basis.tariff_evidence} == {accepted.version}
+    (valuation,) = basis.problem.terminal_valuations
+    assert valuation.price_basis == "post_horizon_prices"
+    assert valuation.rate > 0
+    assert {entry.source_version for entry in valuation.tariff_evidence} == {accepted.version}
+    assert len(HighsSolver().solve(basis.problem).plan.flows) == 2
+
+
+def assert_committed_publication(engine, source):
+    """Verify native settled prices and their ordered replay events before any cache replay."""
+    with engine.connect() as connection:
+        prices = connection.execute(
+            select(PUBLISHED_PRICES)
+            .where(
+                PUBLISHED_PRICES.c.area == source.market_area,
+                PUBLISHED_PRICES.c.currency == source.currency,
+            )
+            .order_by(PUBLISHED_PRICES.c.start)
+        ).all()
+        events = connection.execute(
+            select(PUBLISHED_EVENTS)
+            .where(
+                PUBLISHED_EVENTS.c.area == source.market_area,
+                PUBLISHED_EVENTS.c.currency == source.currency,
+            )
+            .order_by(PUBLISHED_EVENTS.c.sequence)
+        ).all()
+    assert [(row.start, row.end, row.price, row.version) for row in prices] == [
+        (
+            point.start.isoformat(timespec="microseconds"),
+            point.end.isoformat(timespec="microseconds"),
+            point.value,
+            source.version,
+        )
+        for point in source.points
+    ]
+    assert [(event.start, event.version) for event in events] == [
+        (row.start, source.version) for row in prices
+    ]
+    assert [event.sequence for event in events] == list(
+        range(events[0].sequence, events[0].sequence + len(source.points))
+    )

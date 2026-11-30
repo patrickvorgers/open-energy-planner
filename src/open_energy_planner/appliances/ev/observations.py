@@ -93,41 +93,51 @@ def _validate_soc_reading(row, configured, at):
     reported = instant(row["reported_at"])
     configured_attribute = configured.get("soc_timestamp_attribute")
     attribute = row.get("source_timestamp_attribute", configured_attribute)
-    kinds = ("device_sample",) if configured_attribute else _TIMESTAMP_KINDS
+    latest = at + timedelta(seconds=CLOCK_SKEW_SECONDS)
     if (
-        row["timestamp_kind"] not in kinds
-        or (
-            row["timestamp_kind"] == "device_sample"
-            and (
-                not isinstance(attribute, str)
-                or not attribute
-                or len(attribute) > 64
-                or not attribute.isprintable()
-                or configured_attribute not in (None, attribute)
-            )
-        )
-        or observed > at + timedelta(seconds=CLOCK_SKEW_SECONDS)
-        or reported > at + timedelta(seconds=CLOCK_SKEW_SECONDS)
+        not _valid_soc_source(row["timestamp_kind"], configured_attribute, attribute)
+        or observed > latest
+        or reported > latest
     ):
         raise ValueError("Vehicle SoC provenance is invalid or its timestamp is in the future")
+
+
+def _valid_soc_source(kind, configured_attribute, attribute):
+    """Match an original sample to its configured attribute or require no attribute for an HA report."""
+    if kind == "device_sample":
+        return (
+            isinstance(attribute, str)
+            and 1 <= len(attribute) <= 64
+            and attribute.isprintable()
+            and configured_attribute in (None, attribute)
+        )
+    return kind in _TIMESTAMP_KINDS and not configured_attribute and attribute is None
 
 
 def _validate_recognition_readings(row, configured, at):
     """Accept only Home Assistant's privacy-filtered booleans from configured sources."""
     for field, source in _RECOGNITION_SOURCES.items():
         status = row.get(field)
-        if status is None:
-            continue
-        if (
-            not isinstance(status, dict)
-            or set(status) != {"value", "observed_at", "reported_at", "timestamp_kind"}
-            or type(status["value"]) is not bool
-            or status["timestamp_kind"] not in _TIMESTAMP_KINDS
-            or instant(status["observed_at"]) > at + timedelta(seconds=CLOCK_SKEW_SECONDS)
-            or instant(status["reported_at"]) > at + timedelta(seconds=CLOCK_SKEW_SECONDS)
-            or not configured.get(source)
-        ):
-            raise ValueError("Invalid vehicle recognition evidence")
+        if status is not None:
+            _validate_recognition_status(status, configured.get(source), at)
+
+
+def _validate_recognition_status(status, source, at):
+    """Validate the Boolean signal separately from its sample and report clocks."""
+    if (
+        not isinstance(status, dict)
+        or set(status) != {"value", "observed_at", "reported_at", "timestamp_kind"}
+        or type(status["value"]) is not bool
+        or status["timestamp_kind"] not in _TIMESTAMP_KINDS
+    ):
+        raise ValueError("Invalid vehicle recognition evidence")
+    latest = at + timedelta(seconds=CLOCK_SKEW_SECONDS)
+    if (
+        instant(status["observed_at"]) > latest
+        or instant(status["reported_at"]) > latest
+        or not source
+    ):
+        raise ValueError("Invalid vehicle recognition evidence")
 
 
 def _validate_point_readings(rows, at):

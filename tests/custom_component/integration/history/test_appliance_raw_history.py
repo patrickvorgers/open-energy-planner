@@ -299,6 +299,65 @@ def test_ha_sensors_preserve_irregular_duration_energy_and_reject_invalid_durati
             profile_duration({**value, "phase_durations_seconds": invalid})
 
 
+@pytest.mark.parametrize("long_gap", [False, True])
+def test_completed_cycle_capture_falls_back_only_when_state_coverage_is_incomplete(
+    monkeypatch, long_gap
+):
+    """Select fine Recorder statistics only if normalized states cannot cover the complete cycle."""
+    from custom_components.open_energy_planner import appliances
+
+    async def scenario():
+        """Use the real Recorder executor with controlled native state and statistic rows."""
+        async with running_chain(recorder=True, fixture_devices=False) as (hass, _, _, _):
+            start = dt_util.utcnow().replace(minute=0, second=0, microsecond=0) - timedelta(hours=2)
+            end = start + timedelta(minutes=20)
+            points = [(start - timedelta(minutes=1), "10000"), (end, "10400")]
+            if not long_gap:
+                points.append((start + timedelta(minutes=15), "10300"))
+
+            def retained_states(*_args, **_kwargs):
+                """Supply a carry-in state and a complete or sparse trace in Wh."""
+                return {
+                    ENTITY: [
+                        State(ENTITY, energy, {"unit_of_measurement": "Wh"}, last_updated=stamp)
+                        for stamp, energy in points
+                    ]
+                }
+
+            def fine_statistics(_hass, first, last, entities, period, units, types):
+                """Expose three five-minute statistics in kWh, including a missing state."""
+                assert long_gap
+                assert (first, last, entities, period, units, types) == (
+                    start - timedelta(minutes=5),
+                    end,
+                    {ENTITY},
+                    "5minute",
+                    {"energy": "kWh"},
+                    {"state"},
+                )
+                return {
+                    ENTITY: [
+                        {"start": first.timestamp(), "state": 10},
+                        {"start": start.timestamp(), "state": None},
+                        {"start": (end - timedelta(minutes=5)).timestamp(), "state": 10.4},
+                    ]
+                }
+
+            monkeypatch.setattr(appliances, "get_significant_states", retained_states)
+            monkeypatch.setattr(appliances, "statistics_during_period", fine_statistics)
+            captured, synthetic = await appliances._completed_cycle_evidence(
+                hass, ENTITY, {"started_at": start.isoformat(), "completed_at": end.isoformat()}
+            )
+            expected = [(start, 10), (end, 10.4)]
+            if not long_gap:
+                expected.insert(1, (start + timedelta(minutes=15), 10.3))
+            assert [row["at"] for row in captured] == [stamp.isoformat() for stamp, _ in expected]
+            assert [row["kwh"] for row in captured] == pytest.approx([kwh for _, kwh in expected])
+            assert not synthetic
+
+    asyncio.run(scenario())
+
+
 def test_raw_capture_retains_only_the_latest_carry_in_and_in_window_states(monkeypatch):
     """Keep the original carry-in timestamp and reject both future rows and unmatched freshness."""
 
@@ -579,6 +638,12 @@ def test_native_receiver_applies_profile_specific_phase_limits(target, count, ir
                     with pytest.raises(ValueError, match=issue):
                         receive(coordinator, {"devices": [invalid]})
                     assert coordinator.appliances == previous
+                invalid = deepcopy(row)
+                shape = invalid["profile"] if target == "learned" else invalid["task"]["profile"]
+                shape["phase_seconds"] = 60
+                with pytest.raises(ValueError, match="Invalid cycle phase duration"):
+                    receive(coordinator, {"devices": [invalid]})
+                assert coordinator.appliances == previous
             else:
                 with pytest.raises(ValueError, match=profile_issue):
                     receive(coordinator, {"devices": [row]})

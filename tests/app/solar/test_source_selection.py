@@ -94,6 +94,39 @@ def test_native_quarters_integrate_without_losing_cloud_timing():
     assert rows["pv0"][0].dc_kwh * 0.96 == pytest.approx(1)
 
 
+@pytest.mark.parametrize("missing_second_quarter", [False, True])
+def test_ha_projection_combines_native_intervals_up_to_the_shortest_tail(missing_second_quarter):
+    """An hourly provider spans partial targets. The second provider defines the last usable target."""
+    quarter = timedelta(minutes=15)
+    native_interval = timedelta(minutes=7, seconds=30)
+    baseline = replace(
+        prediction(START, 0.5),
+        energies=tuple(
+            SolarEnergy("pv0", START + quarter * index, 0.25, 0.0, 0.0) for index in range(1, 4)
+        ),
+    )
+    hourly = replace(provider(), steps=(ProductionInterval(START, 1, 0.5),))
+    native_steps = tuple(
+        ProductionInterval(START + quarter + native_interval * index, 0.125, energy)
+        for index, energy in enumerate((0.0625, 0.125, 0.1875, 0.25, 0.3125))
+        if not (missing_second_quarter and index == 2)
+    )
+    native = replace(provider(), steps=native_steps)
+
+    rows, issues = ha_energies(plant(), baseline, {"sensor.pv0": (hourly, native)}, START)
+
+    if missing_second_quarter:
+        assert rows == {}
+        assert issues == {"pv0": "Home Assistant forecast coverage is incomplete"}
+    else:
+        assert issues == {}
+        assert [(row.start, row.duration_h, row.ac_kwh) for row in rows["pv0"]] == [
+            (START + quarter, 0.25, 0.3125),
+            (START + 2 * quarter, 0.25, 0.5625),
+        ]
+        assert [row.dc_kwh for row in rows["pv0"]] == [0.3125 / 0.96, 0.5625 / 0.96]
+
+
 @pytest.mark.parametrize("age", [None, timedelta(hours=2)])
 def test_cache_discovery_and_expired_refresh_do_not_establish_freshness(age):
     """An unknown or exactly expired provider refresh cannot activate an HA planning forecast."""

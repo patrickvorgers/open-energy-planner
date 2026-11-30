@@ -74,9 +74,16 @@ def test_discovery_availability_retry_and_transfer_ownership(tmp_path):
         ]
         await bridge.capture(request, now + timedelta(minutes=1))
         assert len(calls) == 1
-        invalid = {**request, "days": [*request["days"], *request["days"]]}
-        with pytest.raises(ValueError, match="Duplicate market price day"):
-            await bridge.capture(invalid, now + timedelta(minutes=1))
+        for days, message in (
+            ([*request["days"], *request["days"]], "Duplicate market price day"),
+            ([{**request["days"][0], "date": "2026-11-03"}], "Market price days outside"),
+            (
+                [{**request["days"][0], "request_id": "truncated"}],
+                "Invalid market price day request",
+            ),
+        ):
+            with pytest.raises(ValueError, match=message):
+                await bridge.capture({**request, "days": days}, now + timedelta(minutes=1))
         cached = await bridge.capture(request, now + timedelta(minutes=1))
         assert cached["responses"] == first["responses"]
         assert len(calls) == 1

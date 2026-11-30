@@ -17,6 +17,7 @@ from open_energy_planner.contracts.planning_basis import ContractBasisSource
 from open_energy_planner.contracts.storage import ContractStore
 from open_energy_planner.core.units import BYTES_PER_KIB
 from open_energy_planner.home_assistant.observation_wire import (
+    RepeatedGridMeter,
     parse_configuration,
     parse_report,
 )
@@ -299,62 +300,71 @@ def _register_demand_worker(app, demand, lock, events, build_demand, refresh_mod
                         f"A new consumption forecast is available. Model status: {demand.model_status.replace('_', ' ')}."
                     )
 
+        async def capture_forecast_job():
+            """Recover the committed definition before capturing a consistent input generation."""
+            async with lock:
+                if demand.store.current is not None and demand.store.issue:
+                    cancellation = await complete_write(demand.restore_committed_configuration)
+                    if cancellation is not None:
+                        raise cancellation
+                refresh_model_preferences()
+                return demand.job(datetime.now(UTC))
+
+        async def forecast_retry_seconds(job):
+            """Record and report backoff only for a failure on the current generation."""
+            async with lock:
+                failure_recorded = job is not None and demand.failed(job[0], datetime.now(UTC))
+                retry_seconds = (
+                    (demand.retry_after - datetime.now(UTC)).total_seconds()
+                    if failure_recorded
+                    and demand.retry_after
+                    and demand.retry_after > datetime.now(UTC)
+                    else FORECAST_WORKER_POLL_SECONDS
+                )
+            return max(FORECAST_WORKER_POLL_SECONDS, round(retry_seconds))
+
+        def publish_forecast_status():
+            """Project current forecast availability and the next scheduled update."""
+            current = datetime.now(UTC)
+            usable = not demand.store.issue and forecast_usable(
+                demand.configuration, demand.forecast, current
+            )
+            events.availability(
+                "demand",
+                Health.AVAILABLE
+                if usable
+                else Health.UNAVAILABLE
+                if demand.configuration
+                else Health.UNKNOWN,
+                "A current consumption forecast is available."
+                if usable
+                else "Waiting for a usable consumption forecast.",
+            )
+            events.scheduled(
+                "demand",
+                "training",
+                "Update consumption forecast",
+                next_update(current, demand.retry_after)
+                if demand.configuration and not demand.store.issue
+                else None,
+                context={"label": "Household consumption"},
+            )
+
         async def update():
-            """Capture consistent input versions and install only still-current archived results."""
+            """Capture and install one forecast at a time before publishing its health."""
             while True:
                 job = None
                 try:
-                    async with lock:
-                        if demand.store.current is not None and demand.store.issue:
-                            cancellation = await complete_write(
-                                demand.restore_committed_configuration
-                            )
-                            if cancellation is not None:
-                                raise cancellation
-                        refresh_model_preferences()
-                        job = demand.job(datetime.now(UTC))
+                    job = await capture_forecast_job()
                     if job is not None:
                         await install_forecast(job)
                 except Exception:
-                    async with lock:
-                        failure_recorded = job is not None and demand.failed(
-                            job[0], datetime.now(UTC)
-                        )
-                        retry_seconds = (
-                            (demand.retry_after - datetime.now(UTC)).total_seconds()
-                            if failure_recorded
-                            and demand.retry_after
-                            and demand.retry_after > datetime.now(UTC)
-                            else FORECAST_WORKER_POLL_SECONDS
-                        )
+                    retry_seconds = await forecast_retry_seconds(job)
                     forecast_logger.exception(
                         "The previous forecast keeps its original validity. Check storage and forecast status if this persists.",
-                        retry_seconds=max(FORECAST_WORKER_POLL_SECONDS, round(retry_seconds)),
+                        retry_seconds=retry_seconds,
                     )
-                current = datetime.now(UTC)
-                usable = not demand.store.issue and forecast_usable(
-                    demand.configuration, demand.forecast, current
-                )
-                events.availability(
-                    "demand",
-                    Health.AVAILABLE
-                    if usable
-                    else Health.UNAVAILABLE
-                    if demand.configuration
-                    else Health.UNKNOWN,
-                    "A current consumption forecast is available."
-                    if usable
-                    else "Waiting for a usable consumption forecast.",
-                )
-                events.scheduled(
-                    "demand",
-                    "training",
-                    "Update consumption forecast",
-                    next_update(current, demand.retry_after)
-                    if demand.configuration and not demand.store.issue
-                    else None,
-                    context={"label": "Household consumption"},
-                )
+                publish_forecast_status()
                 await asyncio.sleep(FORECAST_WORKER_POLL_SECONDS)
 
         task = asyncio.create_task(update())
@@ -451,10 +461,19 @@ def _restore_live_configuration(live, installation, repository):
     saved = repository.state.get("measurement_config")
     if installation.current:
         live.install_configuration(installation_sources(installation.current))
-    elif saved:
-        live.configure(parse_configuration(saved, revision=saved["revision"]))
-    else:
-        live.refresh()
+        return
+    if saved:
+        try:
+            configuration = parse_configuration(saved, revision=saved["revision"])
+        except RepeatedGridMeter:
+            logging.getLogger(__name__).warning(
+                "Stored measurement sources contain a repeated grid meter. Select distinct meters "
+                "in installation settings before resuming planning."
+            )
+        else:
+            live.configure(configuration)
+            return
+    live.refresh()
 
 
 def _register_archive_lifecycle(app, repository, lock, save_state):

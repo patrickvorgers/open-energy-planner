@@ -247,6 +247,39 @@ def test_expired_recovery_budget_restores_original_objective():
     assert model.context.native.getOptionValue("mip_abs_gap") == original_gap
 
 
+def test_partial_reserve_proof_restores_money_settings_without_seeding(monkeypatch):
+    """A real first checkpoint may be proved while a subsequent deadline rejects the whole tier."""
+    import highspy
+
+    from open_energy_planner.optimization.adapters.highs import recovery
+    from open_energy_planner.optimization.adapters.highs.installation import (
+        InstallationModelFactory,
+    )
+
+    value = problem(power=1000, count=4)
+    model = InstallationModelFactory().build(value)
+    native = model.context.native
+    assert native.setOptionValue("threads", 1) == highspy.HighsStatus.kOk
+    before, sense = native.getObjective()
+    original_gap = native.getOptionValue("mip_abs_gap")
+    ticks = iter((0, 11))
+    monkeypatch.setattr(recovery, "perf_counter", lambda: next(ticks))
+    seeded = []
+
+    def record_seed(_native, solution):
+        """Record any accidental attempt to admit the partially proved incumbent."""
+        seeded.append(solution)
+        return highspy.HighsStatus.kOk
+
+    monkeypatch.setattr(highspy.Highs, "setSolution", record_seed)
+    assert recovery.prioritize_reserve(model, value, 10) == "reserve_recovery_time_limit"
+    assert not seeded
+    after, after_sense = native.getObjective()
+    assert str(after) == str(before)
+    assert after_sense == sense
+    assert native.getOptionValue("mip_abs_gap") == original_gap
+
+
 def test_proved_recovery_seeds_a_feasible_financial_incumbent(monkeypatch):
     """The final priority row must retain the known 1 kWh recovered stock as a column-only seed for the money solve."""
     from time import perf_counter
