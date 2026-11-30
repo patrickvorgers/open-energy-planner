@@ -57,6 +57,12 @@ def test_command_projection_is_bounded_and_acknowledgement_idempotent(tmp_path, 
                 ) as response:
                     assert response.status == 200
                     assert await response.json() == {"accepted": True}
+            for rejected, expected_status in (
+                (["invalid-acknowledgement"], 400),
+                ({"plan_id": "superseded-synthetic-plan"}, 409),
+            ):
+                async with client.post("/v1/ack", json=rejected, headers=headers) as response:
+                    assert response.status == expected_status
             assert writes.count(plan_id) == 1
             async with client.get("/v1/ha/plan-status", headers=headers) as response:
                 assert (await response.json())["acknowledged_plan"] == plan_id
@@ -77,6 +83,11 @@ def test_command_projection_is_bounded_and_acknowledgement_idempotent(tmp_path, 
                 "/v1/ha/plan", params={"plan_id": plan_id}, headers=headers
             ) as response:
                 assert response.status == 409
+            async with client.post(
+                "/v1/ack", json={"plan_id": plan_id}, headers=headers
+            ) as response:
+                assert response.status == 409
+            assert writes.count(plan_id) == 1
 
     asyncio.run(scenario())
 

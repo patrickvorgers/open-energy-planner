@@ -12,6 +12,11 @@ NATIVE_INFINITY_THRESHOLD = 1e30
 _LOGGER = logging.getLogger(__name__)
 
 
+def _usable_native_value(value):
+    """Treat native infinity sentinels as missing telemetry."""
+    return isfinite(value) and abs(value) < NATIVE_INFINITY_THRESHOLD
+
+
 class FinancialProgress:
     """Keep a bounded history of incumbent and proof improvements, including first and latest."""
 
@@ -23,9 +28,9 @@ class FinancialProgress:
 
     def record(self, objective, bound, elapsed=None):
         """Ignore unavailable bounds and duplicate observations. Never manufacture a zero gap."""
-        if not isfinite(objective) or abs(objective) >= NATIVE_INFINITY_THRESHOLD:
+        if not _usable_native_value(objective):
             return
-        bound = float(bound) if isfinite(bound) and abs(bound) < NATIVE_INFINITY_THRESHOLD else None
+        bound = float(bound) if _usable_native_value(bound) else None
         if self.samples and (objective, bound) == (
             self.samples[-1].objective,
             self.samples[-1].best_bound,

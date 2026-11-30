@@ -109,6 +109,10 @@ def test_numeric_sensor_faults_do_not_block_later_fine_cycles(service, field, va
     assert sum(row["profile"]["power_w"]) / 12000 == pytest.approx(0.5)
     assert row["learning_history"]["expected_intervals"] == 117
     assert row["learning_history"]["usable_intervals"] == (115 if field == "power_w" else 114)
+    assert {
+        (record["started_at"], record["completed_at"])
+        for record in service.documents.iter_prefix("appliance-detected-")
+    } == {(rows[51]["at"], rows[66]["at"]), (rows[90]["at"], rows[105]["at"])}
     assert rows[13][field] is value
 
 

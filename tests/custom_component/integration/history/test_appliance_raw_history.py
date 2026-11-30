@@ -299,6 +299,47 @@ def test_ha_sensors_preserve_irregular_duration_energy_and_reject_invalid_durati
             profile_duration({**value, "phase_durations_seconds": invalid})
 
 
+def test_raw_capture_retains_only_the_latest_carry_in_and_in_window_states(monkeypatch):
+    """Keep the original carry-in timestamp and reject both future rows and unmatched freshness."""
+
+    async def scenario():
+        """Pass a deliberately unsorted bounded tail through the native Recorder executor."""
+        async with running_chain(recorder=True, fixture_devices=False) as (hass, _, _, _):
+            now = dt_util.utcnow()
+            times = [now + timedelta(hours=offset) for offset in (1, -24, -1, -15)]
+            rows = [
+                State(POWER, str(index), {"unit_of_measurement": "W"}, last_updated=stamp)
+                for index, stamp in enumerate(times)
+            ]
+            calls = []
+
+            def bounded(_hass, count, identity):
+                """Return distinct original rows for the power meter and no energy observations."""
+                calls.append((count, identity))
+                return {POWER: rows} if identity == POWER else {}
+
+            monkeypatch.setattr(appliance_raw_history, "get_last_state_changes", bounded)
+            hass.states.async_set(POWER, "2", {"unit_of_measurement": "kW"})
+            coordinator = SimpleNamespace(
+                hass=hass, closed=False, appliance_observer_session="native-fixture"
+            )
+            body = await appliance_raw_history.capture(coordinator, ENTITY, POWER, False)
+
+            assert body["energy_states"] == []
+            assert body["energy_reported_at"] is None
+            assert body["power_states"] == [
+                {"at": times[index].isoformat(), "state": str(index), "unit": "W"}
+                for index in (3, 2)
+            ]
+            assert body["power_reported_at"] is None
+            assert body["limited"] is False
+            assert calls == [
+                (appliance_raw_history.MAX_RAW_STATES + 1, key) for key in (ENTITY, POWER)
+            ]
+
+    asyncio.run(scenario())
+
+
 def test_collector_drops_a_row_bounded_frame_above_512_kib(monkeypatch):
     """Even an admitted N+1 native tail must be discarded when its original values exceed the byte budget."""
 
@@ -415,6 +456,10 @@ def test_recorder_sql_failure_keeps_statistics_scan_and_next_appliance(monkeypat
             _,
         ):
             other = "sensor.next_energy"
+            charging = "sensor.charging_energy"
+            stale = "sensor.stale_energy"
+            deferred = "sensor.deferred_energy"
+            selected = (ENTITY, charging, stale, deferred, other)
             steps, raw_reads = [], []
             native = appliance_raw_history.get_last_state_changes
 
@@ -433,21 +478,25 @@ def test_recorder_sql_failure_keeps_statistics_scan_and_next_appliance(monkeypat
                 """Supply selected source ownership and retain each real worker upload for fairness assertions."""
                 if path.startswith("/v1/consumers"):
                     return {
+                        "charging_meters": [charging],
                         "options": [
-                            {"entity_id": entity, "power_entity": POWER}
-                            for entity in (ENTITY, other)
+                            {"entity_id": entity, "power_entity": POWER} for entity in selected
                         ],
-                        "selected": [{"entity_id": entity} for entity in (ENTITY, other)],
+                        "selected": [{"entity_id": entity} for entity in selected],
                     }
                 if path == "/v1/appliances":
-                    return {"devices": []}
+                    return {"devices": [{"entity_id": stale, "power_entity": "sensor.old_power"}]}
                 if path == "/v1/appliances/history":
                     steps.append((body["entity_id"], body["resolution"]))
                 return {}
 
-            async def historical(_coordinator, _device, entity, *_arguments):
+            async def historical(coordinator, _device, entity, *_arguments):
                 """Observe that raw degradation cannot bypass the existing bounded statistical scan owner."""
                 steps.append((entity, "historical"))
+                if entity == ENTITY:
+                    coordinator.appliance_history_attempts[(deferred, POWER)] = (
+                        dt_util.utcnow() + timedelta(minutes=15)
+                    )
                 return False
 
             monkeypatch.setattr(appliance_raw_history, "get_last_state_changes", failing)
@@ -467,6 +516,8 @@ def test_recorder_sql_failure_keeps_statistics_scan_and_next_appliance(monkeypat
                 for phase in ("hour", "5minute", "raw", "historical")
             ]
             assert raw_reads == [ENTITY, other, POWER]
+            assert (charging, POWER) not in coordinator.appliance_history_attempts
+            assert (stale, POWER) not in coordinator.appliance_history_attempts
             assert "private-sql-sentinel" not in caplog.text
             assert "private-driver-sentinel" not in caplog.text
 

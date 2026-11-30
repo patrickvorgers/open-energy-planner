@@ -247,6 +247,39 @@ def test_expired_recovery_budget_restores_original_objective():
     assert model.context.native.getOptionValue("mip_abs_gap") == original_gap
 
 
+def test_partial_reserve_proof_restores_money_settings_without_seeding(monkeypatch):
+    """A real first checkpoint may be proved while a subsequent deadline rejects the whole tier."""
+    import highspy
+
+    from open_energy_planner.optimization.adapters.highs import recovery
+    from open_energy_planner.optimization.adapters.highs.installation import (
+        InstallationModelFactory,
+    )
+
+    value = problem(power=1000, count=4)
+    model = InstallationModelFactory().build(value)
+    native = model.context.native
+    assert native.setOptionValue("threads", 1) == highspy.HighsStatus.kOk
+    before, sense = native.getObjective()
+    original_gap = native.getOptionValue("mip_abs_gap")
+    ticks = iter((0, 11))
+    monkeypatch.setattr(recovery, "perf_counter", lambda: next(ticks))
+    seeded = []
+
+    def record_seed(_native, solution):
+        """Record any accidental attempt to admit the partially proved incumbent."""
+        seeded.append(solution)
+        return highspy.HighsStatus.kOk
+
+    monkeypatch.setattr(highspy.Highs, "setSolution", record_seed)
+    assert recovery.prioritize_reserve(model, value, 10) == "reserve_recovery_time_limit"
+    assert not seeded
+    after, after_sense = native.getObjective()
+    assert str(after) == str(before)
+    assert after_sense == sense
+    assert native.getOptionValue("mip_abs_gap") == original_gap
+
+
 def test_proved_recovery_seeds_a_feasible_financial_incumbent(monkeypatch):
     """The final priority row must retain the known 1 kWh recovered stock as a column-only seed for the money solve."""
     from time import perf_counter
@@ -343,6 +376,7 @@ def test_measured_below_reserve_catalogue_and_default_hash_are_exact(mandatory):
     import json
     from types import SimpleNamespace
 
+    from custom_components.open_energy_planner.protocol import validate_device_configuration
     from open_energy_planner.installation.api import catalogue
     from open_energy_planner.installation.model import Installation, InstalledBattery
     from open_energy_planner.installation.storage import document, parse
@@ -358,6 +392,7 @@ def test_measured_below_reserve_catalogue_and_default_hash_are_exact(mandatory):
         4000,
         minimum_soc=50,
         recover_reserve=mandatory,
+        can_follow_grid=True,
     )
     definition = Installation(
         "sensor.grid", 4000, 4000, (SolarInverter("inv", 4000, 1),), (installed,)
@@ -366,7 +401,11 @@ def test_measured_below_reserve_catalogue_and_default_hash_are_exact(mandatory):
     assert ("recover_reserve" in document(definition)["batteries"][0]) is mandatory
     assert installed.state(25).initial_kwh == 0.5
     store, solar = SimpleNamespace(current=definition), SimpleNamespace(configuration=None)
-    assert catalogue(store, solar)[0]["reserve_status"] == "measurement_unavailable"
+    device = catalogue(store, solar)[0]
+    validate_device_configuration(device)
+    assert device["reserve_status"] == "measurement_unavailable"
+    assert device["configuration"]["recover_reserve"] is mandatory
+    assert device["can_follow_grid"] is device["configuration"]["can_follow_grid"] is True
     below = replace(
         capture(datetime.now(UTC)),
         problem=replace(
