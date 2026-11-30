@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from dataclasses import replace
 from datetime import UTC, datetime
 
 from aiohttp import web
@@ -31,6 +32,14 @@ from open_energy_planner.notifications.api import NOTIFICATIONS
 
 MAX_HISTORY_DIAGNOSTIC_CHARACTERS = 256
 _LOGGER = logging.getLogger(__name__)
+
+
+def _unconfirmed_statistics(seed):
+    """Return the usable fixed statistics reference only while its opening is missing."""
+    basis = seed.statistics if seed else None
+    if basis and basis.prefix_kwh is None and not basis.issue:
+        return basis
+    return None
 
 
 class ContractAPI:
@@ -384,18 +393,16 @@ class ContractAPI:
             ),
             None,
         )
+        basis = _unconfirmed_statistics(seed)
         if (
             row["active"]
             and row["issue"] == "bonus_statistics_prefix_required"
-            and seed
-            and seed.statistics
-            and seed.statistics.prefix_kwh is None
-            and not seed.statistics.issue
+            and basis is not None
             and self.live
             and self.live.configuration
         ):
             row["confirmation"] = {
-                "reference_version": seed.statistics.reference_version,
+                "reference_version": basis.reference_version,
                 "config_revision": self.live.configuration.revision,
             }
 
@@ -462,62 +469,55 @@ class ContractAPI:
                     text="Recover configuration and measured evidence before confirming"
                 )
             now = datetime.now(UTC)
-            try:
-                versions = BonusCompiler().families(contract)[body["rule_id"]]
-                chosen = next(
-                    (rule for rule in reversed(versions) if rule.effective_from <= now), versions[0]
-                )
-                active = contract.bonus_at(now)
-                previous = next(
-                    item
-                    for item in (book.seeds if book else ())
-                    if item.rule_id == chosen.rule_id
-                    and item.period_start == versions[0].period_start(now)
-                )
-                basis = previous.statistics
-                if (
-                    active is None
-                    or active.rule_id != chosen.rule_id
-                    or basis is None
-                    or basis.prefix_kwh is not None
-                    or basis.issue
-                    or self.bonus_budget_row(contract, chosen, book, now)["issue"]
-                    != "bonus_statistics_prefix_required"
-                ):
-                    raise web.HTTPConflict(
-                        text="Only an unavailable eligible budget can be confirmed"
-                    )
-                if (
-                    body["reference_version"] != basis.reference_version
-                    or body["config_revision"] != self.live.configuration.revision
-                ):
-                    raise web.HTTPConflict(
-                        text="Export statistics reference or configuration changed. Refresh budgets"
-                    )
-                from dataclasses import replace
-
-                confirmed = replace(basis, prefix_kwh=body["used_kwh"], confirmed_at=now)
-                seed = replace(previous, used_kwh=confirmed.used(now), statistics=confirmed)
-                candidate = (
-                    CounterBook(
-                        now,
-                        tuple(
-                            item
-                            for item in book.seeds
-                            if (item.rule_id, item.period_start)
-                            != (seed.rule_id, seed.period_start)
-                        )
-                        + (seed,),
-                    )
-                    if book
-                    else CounterBook(now, (seed,))
-                )
-            except (ValueError, TypeError, KeyError, StopIteration):
-                raise web.HTTPBadRequest(
-                    text="A valid missing-period volume and fresh export statistics are required"
-                ) from None
+            candidate = self._confirmed_budget(body, contract, book, now)
             await self.persist_then_install(self.bonus_counters.save_statistics, candidate)
         return await self.bonus_budgets(request)
+
+    def _confirmed_budget(self, body, contract, book, now):
+        """Bind an opening to its active annual period and current immutable reference."""
+        try:
+            versions = BonusCompiler().families(contract)[body["rule_id"]]
+            chosen = next(
+                (rule for rule in reversed(versions) if rule.effective_from <= now), versions[0]
+            )
+            active = contract.bonus_at(now)
+            previous = next(
+                item
+                for item in (book.seeds if book else ())
+                if item.rule_id == chosen.rule_id
+                and item.period_start == versions[0].period_start(now)
+            )
+            basis = _unconfirmed_statistics(previous)
+            if (
+                active is None
+                or active.rule_id != chosen.rule_id
+                or basis is None
+                or self.bonus_budget_row(contract, chosen, book, now)["issue"]
+                != "bonus_statistics_prefix_required"
+            ):
+                raise web.HTTPConflict(text="Only an unavailable eligible budget can be confirmed")
+            if (
+                body["reference_version"] != basis.reference_version
+                or body["config_revision"] != self.live.configuration.revision
+            ):
+                raise web.HTTPConflict(
+                    text="Export statistics reference or configuration changed. Refresh budgets"
+                )
+            confirmed = replace(basis, prefix_kwh=body["used_kwh"], confirmed_at=now)
+            seed = replace(previous, used_kwh=confirmed.used(now), statistics=confirmed)
+            return CounterBook(
+                now,
+                tuple(
+                    item
+                    for item in book.seeds
+                    if (item.rule_id, item.period_start) != (seed.rule_id, seed.period_start)
+                )
+                + (seed,),
+            )
+        except (ValueError, TypeError, KeyError, StopIteration):
+            raise web.HTTPBadRequest(
+                text="A valid missing-period volume and fresh export statistics are required"
+            ) from None
 
     def preview_history_request(self, now):
         """Borrow the existing integration history route without persisting or activating draft rules."""
