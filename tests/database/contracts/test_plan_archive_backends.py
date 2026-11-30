@@ -20,17 +20,23 @@ from tests.database.support.backends import BACKENDS
 
 
 @pytest.fixture(params=BACKENDS, ids=[item[0] for item in BACKENDS])
-def archive(request, tmp_path):
-    """Use disposable CI databases. Reset all OEP database tables, including forecast selection."""
+def archive_location(request, tmp_path):
+    """Reset disposable CI database tables before and after each archive test."""
     name, url = request.param
     engine = archive_engine(tmp_path) if name == "sqlite" else create_engine(url)
-    SCHEMA.drop_all(engine)
-    repository = SqlPlanRepository(tmp_path, engine=engine)
     try:
-        yield repository, engine, tmp_path
+        SCHEMA.drop_all(engine)
+        yield url, engine, tmp_path
     finally:
         SCHEMA.drop_all(engine)
         engine.dispose()
+
+
+@pytest.fixture
+def archive(archive_location):
+    """Open an archive whose engine is owned by the calling test."""
+    _url, engine, root = archive_location
+    return SqlPlanRepository(root, engine=engine), engine, root
 
 
 def plan(identity="plan-a", *, minute="00", changed_measurement=False):
@@ -574,10 +580,11 @@ def test_sqlite_backend_change_rejected_without_replacing_existing_history(tmp_p
     [(META, "Active archive metadata is missing"), (STATE, "Active archive state is missing")],
     ids=["metadata", "state"],
 )
-def test_owned_archive_does_not_recreate_missing_current_records(tmp_path, table, reason):
+def test_owned_archive_does_not_recreate_missing_current_records(archive_location, table, reason):
     """A recorded backend missing current records retains the old binding and immutable plans."""
-    archive_path = tmp_path / "archive-backend.json"
-    repository = SqlPlanRepository(tmp_path)
+    url, engine, root = archive_location
+    archive_path = root / "archive-backend.json"
+    repository = SqlPlanRepository(root, database_url=url)
     try:
         repository.state["plan"] = plan()
         repository.save()
@@ -588,15 +595,11 @@ def test_owned_archive_does_not_recreate_missing_current_records(tmp_path, table
         repository.close()
 
     with pytest.raises(OSError, match=reason):
-        SqlPlanRepository(tmp_path)
+        SqlPlanRepository(root, database_url=url)
     assert archive_path.read_bytes() == recorded
-    engine = archive_engine(tmp_path)
-    try:
-        with engine.connect() as connection:
-            assert connection.scalar(select(func.count()).select_from(PLANS)) == 1
-            assert connection.scalar(select(func.count()).select_from(table)) == 0
-    finally:
-        engine.dispose()
+    with engine.connect() as connection:
+        assert connection.scalar(select(func.count()).select_from(PLANS)) == 1
+        assert connection.scalar(select(func.count()).select_from(table)) == 0
 
 
 def test_sqlite_abrupt_process_exit_rolls_back_unpublished_candidate(tmp_path):
