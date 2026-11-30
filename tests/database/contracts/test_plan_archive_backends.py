@@ -6,7 +6,7 @@ import pytest
 from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.exc import IntegrityError
 
-from open_energy_planner.storage.adapters.lifecycle.schema import DOCUMENT_LINKS
+from open_energy_planner.storage.adapters.lifecycle.schema import DOCUMENT_LINKS, STATE
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
     META,
     PARTS,
@@ -20,17 +20,23 @@ from tests.database.support.backends import BACKENDS
 
 
 @pytest.fixture(params=BACKENDS, ids=[item[0] for item in BACKENDS])
-def archive(request, tmp_path):
-    """Use disposable CI databases. Reset all OEP database tables, including forecast selection."""
+def archive_location(request, tmp_path):
+    """Reset disposable CI database tables before and after each archive test."""
     name, url = request.param
     engine = archive_engine(tmp_path) if name == "sqlite" else create_engine(url)
-    SCHEMA.drop_all(engine)
-    repository = SqlPlanRepository(tmp_path, engine=engine)
     try:
-        yield repository, engine, tmp_path
+        SCHEMA.drop_all(engine)
+        yield url, engine, tmp_path
     finally:
         SCHEMA.drop_all(engine)
         engine.dispose()
+
+
+@pytest.fixture
+def archive(archive_location):
+    """Open an archive whose engine is owned by the calling test."""
+    _url, engine, root = archive_location
+    return SqlPlanRepository(root, engine=engine), engine, root
 
 
 def plan(identity="plan-a", *, minute="00", changed_measurement=False):
@@ -399,14 +405,20 @@ def test_backend_plan_id_is_immutable_and_failed_save_restores_state(archive):
 
 def test_backend_transaction_failure_rolls_back_all_content_and_pointer(archive):
     """An error after writing new blocks but before state commit leaves no partial plan or orphaned evidence."""
+    from open_energy_planner.storage.adapters.lifecycle.schema import (
+        ACTIVATION_CONTEXTS,
+        ACTIVATIONS,
+        PLAN_CONTEXTS,
+    )
+
     repository, engine, root = archive
-    repository.state["plan"] = plan()
+    original = plan()
+    repository.state["plan"] = original
     repository.save()
+    tables = (VALUES, PARTS, PLANS, DOCUMENT_LINKS, PLAN_CONTEXTS, ACTIVATIONS, ACTIVATION_CONTEXTS)
     with engine.connect() as connection:
-        counts = [
-            connection.scalar(select(func.count()).select_from(table))
-            for table in (VALUES, PARTS, PLANS, DOCUMENT_LINKS)
-        ]
+        counts = [connection.scalar(select(func.count()).select_from(table)) for table in tables]
+        assert counts[-3:] == [1, 2, 1]
 
     def fail_state(_connection, _cursor, statement, _parameters, _context, _many):
         """Inject failure at the final state update, after archive inserts have already executed."""
@@ -425,10 +437,37 @@ def test_backend_transaction_failure_rolls_back_all_content_and_pointer(archive)
     assert repository.state["plan"]["plan_id"] == "plan-a"
     with engine.connect() as connection:
         assert counts == [
-            connection.scalar(select(func.count()).select_from(table))
-            for table in (VALUES, PARTS, PLANS, DOCUMENT_LINKS)
+            connection.scalar(select(func.count()).select_from(table)) for table in tables
         ]
-    assert SqlPlanRepository(root, engine=engine).get_plan("plan-b") is None
+    reopened = SqlPlanRepository(root, engine=engine)
+    assert reopened.get_plan("plan-b") is None
+    assert reopened.get_plan("plan-a") == original
+    assert reopened.state["plan"] == original
+
+
+def test_control_projection_checks_retained_context_after_full_plan_removal(archive):
+    """Mix full and thinned plan identities. Corrupt retained controls must fail closed."""
+    from open_energy_planner.storage.adapters.lifecycle.schema import ACTIVATIONS, PLAN_CONTEXTS
+
+    repository, engine, _root = archive
+    repository.state["plan"] = {**plan("thinned"), "forecast_quality_controlled": ["sensor.heat"]}
+    repository.save()
+    repository.state["plan"] = {**plan("current"), "forecast_quality_controlled": ["sensor.ev"]}
+    repository.save()
+    with engine.begin() as connection:
+        connection.execute(
+            ACTIVATIONS.update().where(ACTIVATIONS.c.plan_id == "thinned").values(plan_id=None)
+        )
+        connection.execute(PLANS.delete().where(PLANS.c.plan_id == "thinned"))
+    assert repository.get_plan("thinned") is None
+    assert repository.controlled_entities(["thinned", "current"]) == ["sensor.ev", "sensor.heat"]
+
+    with engine.begin() as connection:
+        connection.execute(
+            PLAN_CONTEXTS.update().where(PLAN_CONTEXTS.c.plan_id == "thinned").values(controls="[]")
+        )
+    with pytest.raises(ValueError, match="control hash mismatch"):
+        repository.controlled_entities(["thinned", "current"])
 
 
 def test_backend_hard_invalidation_never_resumes_commands_after_failed_commit(archive):
@@ -534,6 +573,33 @@ def test_sqlite_backend_change_rejected_without_replacing_existing_history(tmp_p
         assert "secret" not in (tmp_path / "archive-backend.json").read_text()
     finally:
         reopened.close()
+
+
+@pytest.mark.parametrize(
+    ("table", "reason"),
+    [(META, "Active archive metadata is missing"), (STATE, "Active archive state is missing")],
+    ids=["metadata", "state"],
+)
+def test_owned_archive_does_not_recreate_missing_current_records(archive_location, table, reason):
+    """A recorded backend missing current records retains the old binding and immutable plans."""
+    url, engine, root = archive_location
+    archive_path = root / "archive-backend.json"
+    repository = SqlPlanRepository(root, database_url=url)
+    try:
+        repository.state["plan"] = plan()
+        repository.save()
+        recorded = archive_path.read_bytes()
+        with repository.engine.begin() as connection:
+            connection.execute(table.delete())
+    finally:
+        repository.close()
+
+    with pytest.raises(OSError, match=reason):
+        SqlPlanRepository(root, database_url=url)
+    assert archive_path.read_bytes() == recorded
+    with engine.connect() as connection:
+        assert connection.scalar(select(func.count()).select_from(PLANS)) == 1
+        assert connection.scalar(select(func.count()).select_from(table)) == 0
 
 
 def test_sqlite_abrupt_process_exit_rolls_back_unpublished_candidate(tmp_path):

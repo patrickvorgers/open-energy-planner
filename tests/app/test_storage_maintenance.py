@@ -10,6 +10,7 @@ from open_energy_planner.app import create_app
 from open_energy_planner.runtime.maintenance import MAINTENANCE, create_managed_app
 from open_energy_planner.storage.adapters.lifecycle.maintenance import (
     JOURNAL_FILE,
+    SELECTION_FILE,
     check_candidate,
     read_private,
     recover_source,
@@ -128,6 +129,7 @@ def test_interrupted_migration_is_readable_and_only_unreleased_source_can_restor
             status = await response.json()
             assert status["phase"] == "interrupted"
             assert status["can_restore"] is not released
+            assert status["can_retry"] is True and not status["running"]
             assert "private-user" not in str(status) and "password-secret" not in str(status)
             assert (await client.get("/v1/snapshot", headers=HEADERS)).status == 503
             from script.runtime.healthcheck import check
@@ -142,6 +144,65 @@ def test_interrupted_migration_is_readable_and_only_unreleased_source_can_restor
                 await app[MAINTENANCE].task
                 assert (await client.get("/v1/snapshot", headers=HEADERS)).status == 200
                 assert selected_url(tmp_path, SECRET_URL) is None
+
+    asyncio.run(scenario())
+
+
+def test_completed_migration_reconciles_selected_archive_at_boot(tmp_path):
+    """The durable release target wins over a stale selection before the runtime opens."""
+    journal(tmp_path, released=True, phase="completed", target_url=None)
+    write_private(tmp_path, SELECTION_FILE, {"url": SECRET_URL})
+
+    async def scenario():
+        """Read the reopened archive through the normal authenticated gateway."""
+        app = create_managed_app(tmp_path, TOKEN, factory=create_app, source="home_assistant")
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get("/v1/storage/migration", headers=HEADERS)
+            status = await response.json()
+            assert status["phase"] == "completed"
+            assert status["released"] is True and status["running"] is True
+            assert status["can_restore"] is False and status["can_retry"] is False
+            assert selected_url(tmp_path, SECRET_URL) is None
+            assert (await client.get("/v1/snapshot", headers=HEADERS)).status == 200
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("trusted_ingress", [False, True])
+def test_interrupted_boot_exposes_only_recovery_routes(tmp_path, trusted_ingress):
+    """The outer server preserves trusted prefix and embedded mode while normal routes are paused."""
+    journal(tmp_path)
+
+    async def scenario():
+        """Inspect the durable phase and the real maintenance routes before source recovery."""
+        ingress = "/api/hassio_ingress/fixture"
+        headers = {"X-Ingress-Path": ingress}
+        app = create_managed_app(
+            tmp_path,
+            TOKEN,
+            factory=create_app,
+            source="home_assistant",
+            ingress_peer="127.0.0.1" if trusted_ingress else "192.0.2.1",
+        )
+        async with TestClient(TestServer(app)) as client:
+            response = await client.get("/setup/session", headers=headers)
+            assert response.headers["Cache-Control"] == "no-store"
+            assert await response.json() == {
+                "ingress": trusted_ingress,
+                "build_info": {"status": "unavailable"},
+            }
+            response = await client.get(
+                "/workspace?embedded=1", headers=headers, allow_redirects=False
+            )
+            assert response.status == 302
+            assert response.headers["Location"] == (
+                f"{ingress if trusted_ingress else ''}/data-storage?embedded=1"
+            )
+            assert (await client.get("/data-storage", headers=headers)).status == 200
+            assert (await client.get("/v1/snapshot", headers={**headers, **HEADERS})).status == 503
+            response = await client.get("/v1/storage/migration", headers=headers)
+            assert response.status == (200 if trusted_ingress else 401)
+            assert read_private(tmp_path, JOURNAL_FILE)["phase"] == "interrupted"
 
     asyncio.run(scenario())
 
@@ -170,6 +231,7 @@ def test_start_requires_fresh_preflight_explicit_consent_and_single_owner(tmp_pa
             checked = await client.post(
                 "/v1/storage/migration/check", headers=HEADERS, json={"url": SECRET_URL}
             )
+            assert checked.status == 200 and checked.headers["Cache-Control"] == "no-store"
             check_id = (await checked.json())["check_id"]
             for body in ({"check_id": check_id}, {"check_id": "stale", "overwrite": True}):
                 assert (
@@ -180,8 +242,14 @@ def test_start_requires_fresh_preflight_explicit_consent_and_single_owner(tmp_pa
                 headers=HEADERS,
                 json={"check_id": check_id, "overwrite": True},
             )
-            assert response.status == 202
-            assert read_private(tmp_path, JOURNAL_FILE)["released"] is False
+            assert response.status == 202 and response.headers["Cache-Control"] == "no-store"
+            status = await response.json()
+            assert status["phase"] == "preparing"
+            assert not any(
+                status[key] for key in ("running", "released", "can_restore", "can_retry")
+            )
+            persisted = read_private(tmp_path, JOURNAL_FILE)
+            assert persisted["released"] is False and persisted["phase"] == "preparing"
             assert (await client.get("/v1/snapshot", headers=HEADERS)).status == 503
             assert (await client.get("/v1/storage/migration", headers=HEADERS)).status == 200
             assert (
