@@ -43,9 +43,11 @@ def _history_request(query):
     custom = "start" in query or "end" in query
     if period not in HISTORY_PERIODS and not (custom and period == "custom"):
         raise ValueError(INVALID_PERIOD)
-    if not custom:
-        return period, None
+    return period, _custom_history_dates(query) if custom else None
 
+
+def _custom_history_dates(query):
+    """Require both canonical ISO dates in increasing order."""
     try:
         start_value, end_value = query["start"], query["end"]
         start, end = date.fromisoformat(start_value), date.fromisoformat(end_value)
@@ -53,7 +55,40 @@ def _history_request(query):
             raise ValueError
     except (ValueError, KeyError):
         raise ValueError(INVALID_HISTORY_RANGE) from None
-    return period, (start, end)
+    return start, end
+
+
+def _history_window(period, requested_days, today):
+    """Resolve preset or explicit dates against the installation's current date."""
+    if requested_days is None:
+        return period, period_start(today, period), today
+    start, end = requested_days
+    if end > today:
+        raise ValueError(INVALID_HISTORY_RANGE)
+    return "custom", start, end
+
+
+async def _history_projection(history, period, requested_days, zone):
+    """Read the chart window, its latest measurement and the full selectable calendar."""
+    today = datetime.now(UTC).astimezone(ZoneInfo(zone)).date()
+    period, start, end = _history_window(period, requested_days, today)
+    start_day, end_day = start.isoformat() if start else None, end.isoformat()
+    rows = await asyncio.to_thread(history.read, start_day, end_day)
+    latest = rows[-1] if rows else await asyncio.to_thread(history.latest, end_day)
+    today_day = today.isoformat()
+    return {
+        "period": period,
+        "start": start_day if start_day else (rows[0]["day"] if rows else today_day),
+        "end": end_day,
+        "calendar": {
+            "min_day": await asyncio.to_thread(history.first_day, today_day),
+            "max_day": today_day,
+        },
+        "timezone": zone,
+        "sample_hour": DAILY_SAMPLE_HOUR,
+        "samples": rows,
+        "latest": latest,
+    }
 
 
 def register(app, engine, timezone):
@@ -82,50 +117,19 @@ def register(app, engine, timezone):
         try:
             period, requested_days = _history_request(request.query)
             zone = timezone()
-            if not zone:
-                return web.json_response(
-                    {
-                        "period": period,
-                        "start": None,
-                        "end": None,
-                        "timezone": None,
-                        "sample_hour": DAILY_SAMPLE_HOUR,
-                        "samples": [],
-                        "latest": None,
-                    },
-                    headers={"Cache-Control": "no-store"},
-                )
-            today = datetime.now(UTC).astimezone(ZoneInfo(zone)).date()
-            if requested_days is not None:
-                start, end = requested_days
-                if end > today:
-                    raise ValueError(INVALID_HISTORY_RANGE)
-                period = "custom"
+            if zone:
+                document = await _history_projection(history, period, requested_days, zone)
             else:
-                end = today
-                start = period_start(today, period)
-            rows = await asyncio.to_thread(
-                history.read, start.isoformat() if start else None, end.isoformat()
-            )
-            latest = rows[-1] if rows else await asyncio.to_thread(history.latest, end.isoformat())
-            return web.json_response(
-                {
+                document = {
                     "period": period,
-                    "start": start.isoformat()
-                    if start
-                    else (rows[0]["day"] if rows else today.isoformat()),
-                    "end": end.isoformat(),
-                    "calendar": {
-                        "min_day": await asyncio.to_thread(history.first_day, today.isoformat()),
-                        "max_day": today.isoformat(),
-                    },
-                    "timezone": zone,
+                    "start": None,
+                    "end": None,
+                    "timezone": None,
                     "sample_hour": DAILY_SAMPLE_HOUR,
-                    "samples": rows,
-                    "latest": latest,
-                },
-                headers={"Cache-Control": "no-store"},
-            )
+                    "samples": [],
+                    "latest": None,
+                }
+            return web.json_response(document, headers={"Cache-Control": "no-store"})
         except (OSError, ValueError, TypeError, KeyError) as error:
             message = request_error_message(
                 error,
