@@ -9,10 +9,17 @@ MAX_NOTIFICATION_LIFETIME_MINUTES = 2**53 - 1
 
 
 def _non_blank_text(value):
+    """Return whether the value is a string containing non-whitespace text."""
     return isinstance(value, str) and bool(value.strip())
 
 
 def _validate_recovery_action(label, path):
+    """Require an optional recovery label and its installation-local path together.
+
+    Raises:
+        ValueError: The pair is incomplete, the label is blank, or the path
+            lacks a single leading slash or contains a backslash.
+    """
     if (label is None) != (path is None):
         raise ValueError("A recovery action needs both label and destination")
     if path is not None and (
@@ -91,6 +98,13 @@ class Notification:
         self._validate_optional_evidence()
 
     def _validate_optional_evidence(self):
+        """Allow an aware start time, diagnostic text and a safe whole-minute lifetime.
+
+        Raises:
+            ValueError: The start is not timezone-aware or the lifetime is not
+                a positive integer within the JSON safe range.
+            TypeError: Diagnostic details are present but are not text.
+        """
         if self.since is not None and (
             not isinstance(self.since, datetime) or self.since.utcoffset() is None
         ):

@@ -307,12 +307,14 @@ function invalidNotificationText(item) {
         [item.key, item.owner].some(value => value != null && (typeof value !== "string" || !value.trim()));
 }
 
+/** Check optional episode state, positive whole-minute lifetime and parseable start time. */
 function invalidNotificationLifecycle({state, since, auto_clear_minutes: lifetime}) {
     return (state != null && !["active", "recovering"].includes(state)) ||
         (lifetime != null && (!Number.isSafeInteger(lifetime) || lifetime <= 0)) ||
         (since != null && (typeof since !== "string" || !Number.isFinite(Date.parse(since))));
 }
 
+/** Reject malformed operation and lifecycle fields before using them in the notification panel. */
 function invalidNotificationState(item) {
     return (item.level != null && !["info", "warning", "error"].includes(item.level)) ||
         (item.blocks != null && (!Array.isArray(item.blocks) || item.blocks.some(value => typeof value !== "string" || !value.trim()))) ||
@@ -344,6 +346,7 @@ function mergeNotifications(result, unavailable, previousDocument) {
     return {...result, notifications: [...retained.values()]};
 }
 
+/** Start a new read generation while preserving the authority of an explicit focused request. */
 function beginNotificationRead(session, focus) {
     if (!banner) return;
     if (session) metadata = session;
@@ -364,6 +367,7 @@ function beginNotificationRead(session, focus) {
     return requestGeneration;
 }
 
+/** Read the current notification document with the active session and bounded cancellation signal. */
 function requestNotifications() {
     const base = new URL(document.querySelector('meta[name="oep-api-base"]').content, location.href);
     return fetch(new URL("v1/notifications", base), {
@@ -372,6 +376,7 @@ function requestNotifications() {
     });
 }
 
+/** Validate new notices, retain unavailable sources and focus details only for an explicit read. */
 function showFreshNotifications(result, focus) {
     const unavailable = validateNotificationDocument(result);
     lastDocument = mergeNotifications(result, unavailable, lastDocument);
@@ -386,6 +391,7 @@ function showFreshNotifications(result, focus) {
     }
 }
 
+/** Mark the last known notices stale when the current document cannot be read. */
 function showRetainedNotifications() {
     const notices = lastDocument?.notifications ?? [];
     const retained = {...lastDocument, notifications: notices.map(notice => ({...notice, stale: true}))};
