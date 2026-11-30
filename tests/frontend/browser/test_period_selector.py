@@ -162,6 +162,56 @@ def test_updated_available_days_restore_calendar_focus_without_committing(app_pa
     assert page.evaluate("window.dateControl.value") == {"start": "2026-11-15", "end": "2026-11-15"}
 
 
+def test_updated_day_bounds_preserve_an_edited_draft_and_validate_it_on_apply(app_page):
+    """Keep the typed day visible and enforce new bounds without committing it."""
+    page, url = app_page
+    host = mount(page, url, day_only=True)
+    host.locator(".period-trigger").click()
+    dialog = page.get_by_role("dialog", name="Choose day", exact=True)
+    day = dialog.get_by_label("Day", exact=True)
+    day.fill("2026-11-12")
+
+    page.evaluate("window.dateControl.set({start:'2026-11-17',min:'2026-11-13'})")
+
+    expect(day).to_have_value("2026-11-12")
+    expect(day).to_have_attribute("min", "2026-11-13")
+    expect(day).to_be_focused()
+    apply = dialog.get_by_role("button", name="Apply day", exact=True)
+    apply.click()
+    expect(dialog).to_be_visible()
+    assert day.evaluate("element => element.validity.rangeUnderflow")
+    assert page.evaluate("window.dateChanges") == []
+    assert page.evaluate("window.dateControl.value.start") == "2026-11-17"
+
+    day.fill("2026-11-14")
+    apply.click()
+    expect(dialog).not_to_be_visible()
+    assert page.evaluate("window.dateChanges") == [{"start": "2026-11-14", "end": "2026-11-14"}]
+
+
+def test_updated_range_keeps_the_first_calendar_endpoint_while_editing(app_page):
+    """An accepted server range can update while the user is still choosing both endpoints."""
+    page, url = app_page
+    host = mount(page, url)
+    host.locator(".period-trigger").click()
+    dialog = page.get_by_role("dialog", name="Choose period")
+    first = dialog.get_by_role("button", name="11/12/2026", exact=True)
+    first.focus()
+    first.press("Enter")
+
+    page.evaluate("window.dateControl.set({start:'2026-11-14',end:'2026-11-15',max:'2026-11-17'})")
+
+    expect(first).to_be_focused()
+    expect(dialog.get_by_label("From", exact=True)).to_have_value("2026-11-12")
+    expect(dialog.get_by_label("To", exact=True)).to_have_value("2026-11-12")
+    expect(dialog.get_by_role("button", name="11/18/2026", exact=True)).to_be_disabled()
+    assert page.evaluate("window.dateChanges") == []
+
+    dialog.get_by_role("button", name="11/16/2026", exact=True).click()
+    dialog.get_by_role("button", name="Apply period", exact=True).click()
+    assert page.evaluate("window.dateChanges") == [{"start": "2026-11-12", "end": "2026-11-16"}]
+
+
 def test_custom_day_range_keeps_its_length_across_home_assistant_dst(app_page):
     """A custom range spanning the Amsterdam fall-back moves in whole calendar days."""
     page, url = app_page
