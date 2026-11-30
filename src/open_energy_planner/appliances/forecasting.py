@@ -11,7 +11,7 @@ from open_energy_planner.core.units import HOURS_PER_DAY
 from open_energy_planner.demand.calculation.forecasting import (
     MIN_PROFILE_TRAINING_DAYS,
     RECENT_HISTORY_HOURS,
-    predict,
+    prepare_prediction,
 )
 from open_energy_planner.demand.calculation.model import (
     DemandConfiguration,
@@ -706,8 +706,8 @@ def component(
         learner=learner,
     )
     weather = temperatures if weather_sensitive else ()
-    predict_model = partial(
-        predict, configuration, samples, now, grid=grid, weather_version=weather_version
+    predict_model = prepare_prediction(
+        configuration, samples, now, grid=grid, weather_version=weather_version
     )
     models, forecasts = _predict_component_candidates(
         predict_model, fitted, weather, samples, now, refresh_recent=replay_windows is not None

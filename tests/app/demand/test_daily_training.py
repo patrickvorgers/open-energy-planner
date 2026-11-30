@@ -7,7 +7,6 @@ from unittest.mock import patch
 
 import pytest
 
-from open_energy_planner.appliances import forecasting
 from open_energy_planner.appliances.forecasting import component
 from open_energy_planner.appliances.weather_model import WeatherDemandModel
 from open_energy_planner.demand.calculation.forecasting import (
@@ -131,20 +130,53 @@ def test_new_device_measurement_refreshes_recent_input_without_refitting(
     assert updated.steps[0].kwh != pytest.approx(original_steps[updated.steps[0].start])
 
 
+def test_component_hashes_one_measurement_cohort_for_every_variant(demand_store, configuration):
+    """All three actual device predictions share one exact history identity per issue."""
+    from open_energy_planner.demand.calculation import forecasting as projection
+
+    samples = samples_before(NOW, hours=65 * 24)
+    weather = temperatures_for(samples, NOW)
+    documents = demand_store.documents
+    versions = []
+
+    for measured in (
+        samples,
+        (*samples[:-1], replace(samples[-1], residual_kwh=samples[-1].residual_kwh - 0.01)),
+    ):
+        evidence = [(sample.start, sample.total_kwh, sample.residual_kwh) for sample in measured]
+        evidence_reads = []
+
+        def observe(value, *, bound_evidence=evidence, digest_calls=evidence_reads):
+            """Record history fingerprint work while running the real hash operation."""
+            result = digest(value)
+            if value == bound_evidence:
+                digest_calls.append(result)
+            return result
+
+        with patch.object(projection, "digest", side_effect=observe):
+            component(configuration, measured, weather, NOW, True, documents=documents)
+
+        envelope = next(documents.iter_prefix("accuracy-pending-"))
+        variants = envelope["capture"]["forecasts"]
+        assert set(variants) == {"baseline", "ridge", "weather"}
+        expected = digest(evidence)
+        assert {variant["training_version"] for variant in variants.values()} == {expected}
+        assert evidence_reads == [expected]
+        versions.append(expected)
+
+    assert versions[0] != versions[1]
+
+
 def test_component_uses_baseline_when_a_fitted_candidate_cannot_predict(configuration):
     """A learned prediction failure omits that model and retains the measured forecast."""
     samples = samples_before(NOW)
 
-    def predict_without_ridge(configuration, samples, now, model, **options):
-        """Fail only the fitted ridge prediction and let the real baseline predict."""
-        if isinstance(model, RidgeDemandModel):
-            raise OSError("Synthetic native prediction failure")
-        return predict(configuration, samples, now, model, **options)
-
-    with patch.object(forecasting, "predict", side_effect=predict_without_ridge) as prediction:
+    with patch.object(
+        RidgeDemandModel, "predict", side_effect=OSError("Synthetic native prediction failure")
+    ) as prediction:
         model, forecast, selection, baseline = component(configuration, samples, (), NOW, False)
 
-    assert any(isinstance(call.args[3], RidgeDemandModel) for call in prediction.call_args_list)
+    assert prediction.called
     assert isinstance(model, WeekdayProfile)
     assert selection["selected"] == "baseline"
     assert forecast == baseline
