@@ -198,6 +198,10 @@ def test_room_virtual_targets_stop_on_thermostat_override_or_shared_source(tmp_p
             with pytest.raises(ValueError, match="differs from fixed heater power"):
                 validate_thermal_context(data.schedule.document["thermal_context"], [step])
             power.power_w = 1000
+            context["heater_w"] = 10**400
+            with pytest.raises(ValueError, match="Invalid space heating execution quantity"):
+                validate_thermal_context(data.schedule.document["thermal_context"], [step])
+            context["heater_w"] = 1000
             data.schedule.project = lambda _now: SimpleNamespace(
                 command=SimpleNamespace(devices=[power])
             )
@@ -1081,6 +1085,18 @@ def test_optional_thermal_projection_fault_keeps_real_mixed_plan_and_guards_only
             await peer.sync()
             assert peer.schedule.plan.plan_id == "mixed-replacement"
             assert peer.issue == "synchronization_failed"
+
+            for field, value in (
+                ("volume_litres", 10**400),
+                ("draw_profile_kwh", [10**400] + [0] * 23),
+            ):
+                invalid = deepcopy(replacement)
+                invalid["plan_id"] = "invalid-out-of-range-boiler-" + field
+                invalid["thermal_context"]["devices"][0][field] = value
+                snapshot["plan"] = invalid
+                await peer.sync()
+                assert peer.schedule.plan.plan_id == "mixed-replacement"
+                assert peer.issue == "synchronization_failed"
         finally:
             peer.closed = True
             for cancel in (peer.boundary_cancel, peer.thermal_cancel):

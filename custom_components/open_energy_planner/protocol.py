@@ -376,6 +376,17 @@ def validate_thermal_context(context, steps):
         if devices:
             raise ValueError("Thermal commands require execution context")
         return
+    by_id = _thermal_execution_devices(context)
+    if set(by_id) != devices:
+        raise ValueError("Thermal commands and execution context disagree")
+    for step in steps:
+        for command in step.command.devices:
+            if command.kind == "thermal":
+                _validate_thermal_command(step.start, command, by_id[command.device_id])
+
+
+def _thermal_execution_devices(context):
+    """Decode a frozen roster and reserve its thermal identities before checking steps."""
     if not isinstance(context, dict) or set(context) != {"revision", "devices"}:
         raise ValueError("Invalid thermal execution context")
     rows = context["devices"]
@@ -397,12 +408,7 @@ def validate_thermal_context(context, steps):
         else:
             identity = validate_boiler_context(row, by_id, seen)
         by_id[identity] = row
-    if set(by_id) != devices:
-        raise ValueError("Thermal commands and execution context disagree")
-    for step in steps:
-        for command in step.command.devices:
-            if command.kind == "thermal":
-                _validate_thermal_command(step.start, command, by_id[command.device_id])
+    return by_id
 
 
 def _validate_thermal_command(start, command, row):
@@ -452,15 +458,16 @@ def validate_boiler_context(row, by_id, seen):
     return identity
 
 
+def _bounded_thermal_quantity(value, minimum, maximum):
+    """Compare JSON numbers against finite bounds without coercing large integers."""
+    return type(value) in (int, float) and minimum <= value <= maximum
+
+
 def validate_boiler_quantities(row):
     """Validate bounded boiler measurements and expected thermal demand."""
     for field, (minimum, maximum) in THERMAL_CONFIGURATION_BOUNDS.items():
         value = row[field]
-        if (
-            type(value) not in (int, float)
-            or not isfinite(value)
-            or not minimum <= value <= maximum
-        ):
+        if not _bounded_thermal_quantity(value, minimum, maximum):
             raise ValueError("Invalid thermal execution quantity")
     if (
         row["minimum_c"] > row["maximum_c"]
@@ -473,9 +480,7 @@ def validate_boiler_quantities(row):
         not isinstance(profile, list)
         or len(profile) != THERMAL_PROFILE_HOURS
         or any(
-            type(value) not in (int, float)
-            or not isfinite(value)
-            or not 0 <= value <= MAX_THERMAL_HOURLY_DRAW_KWH
+            not _bounded_thermal_quantity(value, 0, MAX_THERMAL_HOURLY_DRAW_KWH)
             for value in profile
         )
         or sum(profile) <= 0
@@ -521,7 +526,7 @@ def _validate_space_heating_quantities(row):
         ("maximum_preheat_c", 0, 3),
     ):
         value = row[field]
-        if type(value) not in (int, float) or not isfinite(value) or not lower <= value <= upper:
+        if not _bounded_thermal_quantity(value, lower, upper):
             raise ValueError("Invalid space heating execution quantity")
     if not float(row["heater_w"]).is_integer() or row["target_c"] + row["maximum_preheat_c"] > 50:
         raise ValueError("Invalid space heating execution bounds")
