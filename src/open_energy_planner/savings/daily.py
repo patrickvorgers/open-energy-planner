@@ -501,20 +501,24 @@ class DailySavings:
         return PENDING_SETTLEMENT_MESSAGES.get(issue, MISSING_ACCOUNT)
 
 
-def add_energy(totals, frame, bindings):
-    """Retain measured energy independently of monetary coverage. Each metric keeps its own missing-data coverage."""
+def _measured_energy_terms(bindings):
+    """Translate each configured metric into validated signed energy terms."""
     if not isinstance(bindings, dict) or any(
         not isinstance(bindings[name], list) for name in ("imports", "exports", "terms", "solar")
     ):
         raise ValueError("Invalid measured energy bindings")
-    members = {
+    return {
         "grid_import": [EnergyTerm(identity, 1) for identity in bindings["imports"]],
         "grid_export": [EnergyTerm(identity, 1) for identity in bindings["exports"]],
         "household": [EnergyTerm(**term) for term in bindings["terms"]],
         "solar_ac": [EnergyTerm(source["entity_id"], 1) for source in bindings["solar"]],
     }
+
+
+def _measured_energy_amounts(frame, bindings):
+    """Admit all usable metrics for a frame before any total is updated."""
     amounts = {}
-    for key, terms in members.items():
+    for key, terms in _measured_energy_terms(bindings).items():
         if len({term.entity_id for term in terms}) != len(terms):
             raise ValueError("Duplicate measured energy bindings")
         if key == "solar_ac" and any(
@@ -526,7 +530,12 @@ def add_energy(totals, frame, bindings):
             if amount < 0:
                 continue
             amounts[key] = amount
-    for key, amount in amounts.items():
+    return amounts
+
+
+def add_energy(totals, frame, bindings):
+    """Retain measured energy independently of monetary coverage. Each metric keeps its own missing-data coverage."""
+    for key, amount in _measured_energy_amounts(frame, bindings).items():
         metric = totals[key]
         metric["kwh"] = fsum((metric["kwh"] or 0.0, amount))
         metric["coverage_seconds"] += (frame.end - frame.start).total_seconds()
