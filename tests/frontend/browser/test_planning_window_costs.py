@@ -1,7 +1,7 @@
 """Responsive period costs from the real financial module, with stale-response and coverage guards."""
 
 import re
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -188,9 +188,23 @@ def test_live_remaining_period_and_linked_original_period_are_distinct(
     full = page.evaluate(snapshot, chart_ids)
     start_ms = int(window_start.timestamp() * 1000)
     assert all(item["bounds"] == [start_ms, int(window_end.timestamp() * 1000)] for item in full)
-    page.get_by_role("button", name="Next 6 hours", exact=True).click()
+    endpoint = f"{url}/v1/plans/{identity}/comparison?start="
+    with page.expect_response(lambda response: response.url.startswith(endpoint)) as window_read:
+        page.get_by_role("button", name="Next 6 hours", exact=True).click()
+    response = window_read.value
+    assert response.ok
+    comparison = response.json()
+    period = comparison["period"]
+    assert comparison["valuation_basis"] == "original_plan"
+    assert datetime.fromisoformat(period["start"]) == window_start
+    assert datetime.fromisoformat(period["end"]) == window_start + timedelta(hours=6)
+    assert_amounts(page, comparison)
+
     shorter = page.evaluate(snapshot, chart_ids)
-    assert all(item["bounds"] == [start_ms, start_ms + 6 * 60 * 60 * 1000] for item in shorter)
+    period_bounds = [
+        int(datetime.fromisoformat(period[bound]).timestamp() * 1000) for bound in ("start", "end")
+    ]
+    assert all(item["bounds"] == period_bounds for item in shorter)
     assert [item["edges"] for item in shorter] == [item["edges"] for item in full]
 
 
