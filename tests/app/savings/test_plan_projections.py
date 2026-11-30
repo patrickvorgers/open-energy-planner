@@ -2,9 +2,10 @@
 
 import asyncio
 import json
-from contextlib import closing
+from contextlib import closing, contextmanager
 from copy import deepcopy
 from dataclasses import asdict
+from datetime import timedelta
 
 import pytest
 from aiohttp import ClientSession
@@ -78,6 +79,18 @@ def test_plan_and_simulation_reads_skip_evidence_and_preserve_originals(tmp_path
         calls.append("valuation")
         return original_latest(*arguments)
 
+    timings = []
+    original_phase = api.phase
+
+    @contextmanager
+    def phase(request, name):
+        """Check the named comparison phases at the HTTP boundary."""
+        if request.path.endswith("/comparison"):
+            timings.append(name)
+        with original_phase(request, name):
+            yield
+
+    monkeypatch.setattr(api, "phase", phase)
     monkeypatch.setattr(api, "evidence", evidence)
     monkeypatch.setattr(scenario_module, "scenarios", scenarios)
     monkeypatch.setattr(api.PlanValuations, "latest", latest)
@@ -89,12 +102,15 @@ def test_plan_and_simulation_reads_skip_evidence_and_preserve_originals(tmp_path
             async with session.get(path) as response:
                 assert response.status == 200
                 complete = await response.json()
+            assert timings == ["archive", "scenarios", "json"]
+            assert calls == ["evidence", "valuation", "scenarios"]
             for view, expected_calls in (
                 ("plan", []),
                 ("simulations", ["valuation", "scenarios"]),
                 ("evidence", ["evidence"]),
             ):
                 calls.clear()
+                timings.clear()
                 async with (
                     ClientSession() as anonymous,
                     anonymous.get(path, params={"view": view}) as response,
@@ -105,6 +121,11 @@ def test_plan_and_simulation_reads_skip_evidence_and_preserve_originals(tmp_path
                     assert response.headers["Cache-Control"] == "no-store"
                     projected = await response.json()
                 assert calls == expected_calls
+                assert timings == (
+                    ["archive", "scenarios", "json"]
+                    if view == "simulations"
+                    else ["archive", "json"]
+                )
                 if view == "plan":
                     expected = {
                         key: value
@@ -152,9 +173,32 @@ def test_plan_and_simulation_reads_skip_evidence_and_preserve_originals(tmp_path
                 assert response.status == 200
                 assert (await response.json())["scenarios"] == complete["scenarios"]
             assert calls == ["valuation"]
+            calls.clear()
+            timings.clear()
             for query in ({"view": "unknown"}, {"view": "plan", "start": START.isoformat()}):
                 async with session.get(path, params=query) as response:
                     assert response.status == 400
+            assert calls == timings == []
+
+            def unavailable_period(*_arguments):
+                """Represent a read-side failure that carries an internal archive detail."""
+                raise ValueError("private-recorded-plan-evidence")
+
+            with monkeypatch.context() as patch:
+                patch.setattr(api, "window_summary", unavailable_period)
+                async with session.get(
+                    path,
+                    params={
+                        "start": START.isoformat(),
+                        "end": (START + timedelta(minutes=15)).isoformat(),
+                    },
+                ) as response:
+                    assert response.status == 503
+                    explanation = await response.text()
+                assert "Expected costs for this period are unavailable" in explanation
+                assert "private-recorded-plan-evidence" not in explanation
+            assert calls == ["scenarios"]
+            assert timings == ["archive", "scenarios"]
             async with session.get(url + "/v1/plans/projection-original") as response:
                 assert await response.json() == before
             async with session.get(

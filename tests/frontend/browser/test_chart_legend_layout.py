@@ -254,3 +254,37 @@ def test_native_legends_stay_below_for_existing_new_and_resized_charts(browser, 
             "window.chart.destroy();window.chart=new Chart(document.getElementById('plot'),{type:'line',data:{labels:[0,1],datasets:[{label:'New forecast',data:[1,2]}]},options:{animation:false}})"
         )
         assert page.evaluate("window.chart.legend.position") == "bottom"
+
+
+@pytest.mark.parametrize("app_site", ["device_planning_legend"], indirect=True)
+def test_pinned_quarter_follows_visible_chart_scroll(app_page):
+    """Pinned inspection follows an on-screen chart and dismisses after it leaves the viewport."""
+    page, url = app_page
+    page.clock.set_fixed_time(START)
+    page.goto(url + "/overview")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    expect(page.locator("#overview-status")).to_contain_text("Connected")
+    wait_for_product_reads(page)
+    identity = "plan-chart"
+    canvas = page.locator("#" + identity)
+    canvas.evaluate("canvas => canvas.scrollIntoView({block: 'center', behavior: 'instant'})")
+    canvas.press("Home")
+    tooltip = page.locator(f"#{identity}-tooltip.chart-tooltip-linked")
+    expect(tooltip).to_be_visible()
+    title = tooltip.locator(".chart-tooltip-title").inner_text()
+    page.evaluate("window.scrollBy({top: 40, behavior: 'instant'})")
+    page.evaluate(
+        "() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))"
+    )
+    expect(tooltip).to_be_visible()
+    expect(tooltip.locator(".chart-tooltip-title")).to_have_text(title)
+    page.evaluate(
+        "window.scrollTo({top: document.documentElement.scrollHeight, behavior: 'instant'})"
+    )
+    page.wait_for_function(
+        "id => document.getElementById(id).getBoundingClientRect().bottom < 0",
+        arg=identity,
+    )
+    expect(page.locator(f"#{identity}-tooltip")).to_be_hidden()
+    expect(page.locator(f"#{identity}-tooltip.chart-tooltip-linked")).to_have_count(0)

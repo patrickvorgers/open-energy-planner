@@ -211,7 +211,7 @@ def test_expired_plan_has_no_remaining_costs_instead_of_zero():
     assert all("costs" not in entry for entry in result["scenarios"].values())
 
 
-def test_window_http_authentication_validation_and_read_only_totals(tmp_path):
+def test_window_http_authentication_validation_and_read_only_totals(tmp_path, monkeypatch):
     """Authenticated slices return .075 without rewriting the archive. Bad dates and anonymous requests fail safely."""
     from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
     from tests.app.contract.test_contract_app import running
@@ -258,6 +258,18 @@ def test_window_http_authentication_validation_and_read_only_totals(tmp_path):
                         await response.text()
                         == "Choose an increasing, timezone-aware planning period"
                     )
+            from open_energy_planner.savings import api
+
+            def unavailable(*_arguments):
+                """Simulate unusable window evidence after an otherwise valid plan was read."""
+                raise KeyError("private-sentinel")
+
+            monkeypatch.setattr(api, "window_summary", unavailable)
+            async with session.get(path, params=query) as response:
+                assert response.status == 503
+                body = await response.text()
+                assert "Expected costs for this period are unavailable" in body
+                assert "private-sentinel" not in body
             async with session.get(url + "/v1/plans/window-test") as response:
                 assert await response.json() == plan
 

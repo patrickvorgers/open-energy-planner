@@ -202,3 +202,22 @@ def test_nonthermal_plan_has_identical_existing_consumption_series(balance_page)
     assert values["Charge point 1: Scheduled"] == pytest.approx(-0.8)
     assert values["Grid export: AC"] == pytest.approx(-2)
     assert sum(values.values()) == pytest.approx(0)
+
+
+def test_missing_vehicle_consumption_leaves_converter_evidence_intact(balance_page):
+    """An invalid installation demand must not erase independently valid converter flows."""
+    plan = joint_plan()
+    plan["expected_flows"][0].pop("ev")
+    result = render(balance_page, plan)
+    installation, converter = result["balances"]
+    assert installation["missing"] == 1
+    assert all(row["values"] == [None] for row in result["bars"])
+    assert converter["missing"] == 0
+    values = {
+        row["name"]: row["intervals"][0]["value"]
+        for row in converter["series"]
+        if row.get("type") == "bar"
+    }
+    assert values["Battery discharge: DC"] == pytest.approx(2)
+    assert values["Converter output to AC"] == pytest.approx(-4.8)
+    assert sum(values.values()) == pytest.approx(0)

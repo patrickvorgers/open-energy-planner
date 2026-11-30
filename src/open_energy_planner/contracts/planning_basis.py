@@ -83,18 +83,8 @@ class ContractBasisSource:
         timeline, evidence = _command_tariffs(prices, contract, problem.intervals, now)
         location = report.location if report else None
         compiler = BonusCompiler()
-        try:
-            edges = (
-                compiler.boundaries(contract, now, timeline.covered_until, location)
-                if evidence
-                else set()
-            )
-        except (ValueError, TypeError, KeyError) as error:
-            raise InputsUnavailable("bonus_window_unavailable") from error
-        edges.update(item.start for item in evidence)
-        edges.update(item.end for item in evidence)
-        intervals, used = _apply_billing_edges(
-            problem.intervals, timeline.covered_until, evidence, edges, now
+        intervals, used = _billable_intervals(
+            compiler, contract, problem.intervals, timeline.covered_until, evidence, location, now
         )
         book = self.counters()
         try:
@@ -113,19 +103,7 @@ class ContractBasisSource:
             priced = replace(priced, terminal_valuations=derive(priced, terminal_tariffs))
         tariffs = (*used, *terminal_tariffs)
         deadlines = [future.valid_until, *_provider_expiries(prices.series, tariffs)]
-        selected = _selected_tariff_segments(tariffs)
-        version = hashlib.sha256(
-            json.dumps(
-                (
-                    prices.version,
-                    contract.version,
-                    book.version if bonus_rules else None,
-                    str(location),
-                    selected,
-                ),
-                sort_keys=True,
-            ).encode()
-        ).hexdigest()
+        version = _price_version(prices, contract, book, bonus_rules, location, tariffs)
         return replace(
             future,
             price_version=version,
@@ -135,6 +113,23 @@ class ContractBasisSource:
             tariff_evidence=tuple(used),
             bonus_evidence=bonus_evidence,
         )
+
+
+def _price_version(prices, contract, book, bonus_rules, location, tariffs):
+    """Hash the effective choices and references that determine this pricing revision."""
+    selected = _selected_tariff_segments(tariffs)
+    return hashlib.sha256(
+        json.dumps(
+            (
+                prices.version,
+                contract.version,
+                book.version if bonus_rules else None,
+                str(location),
+                selected,
+            ),
+            sort_keys=True,
+        ).encode()
+    ).hexdigest()
 
 
 def _command_tariffs(prices, contract, intervals, now):
@@ -155,6 +150,19 @@ def _command_tariffs(prices, contract, intervals, now):
     return timeline, evidence
 
 
+def _billable_intervals(
+    compiler, contract, source_intervals, covered_until, evidence, location, now
+):
+    """Refine executable intervals with the admitted price and payment edges."""
+    try:
+        edges = compiler.boundaries(contract, now, covered_until, location) if evidence else set()
+    except (ValueError, TypeError, KeyError) as error:
+        raise InputsUnavailable("bonus_window_unavailable") from error
+    edges.update(item.start for item in evidence)
+    edges.update(item.end for item in evidence)
+    return _apply_billing_edges(source_intervals, covered_until, evidence, edges, now)
+
+
 def _apply_billing_edges(source_intervals, covered_until, evidence, edges, now):
     """Prorate interval energy across priced segments while preserving control groups."""
     intervals, used = [], []
@@ -163,36 +171,41 @@ def _apply_billing_edges(source_intervals, covered_until, evidence, edges, now):
         right = min(covered_until, step.start + timedelta(hours=step.duration_h))
         if left >= right:
             continue
-        boundaries = sorted({left, right, *(edge for edge in edges if left < edge < right)})
-        group = step.control_group or f"{step.start.isoformat()}:{step.duration_h}"
-        for begin, until in pairwise(boundaries):
-            price = next(
-                (item for item in evidence if item.start <= begin and item.end >= until), None
-            )
-            if price is None:
-                raise InputsUnavailable("tariff_coverage_gap")
-            duration = (until - begin).total_seconds() / SECONDS_PER_HOUR
-            intervals.append(
-                replace(
-                    step,
-                    start=begin,
-                    duration_h=duration,
-                    buy_price=price.buy_price,
-                    sell_price=price.sell_price,
-                    load_kwh=step.load_kwh * duration / step.duration_h,
-                    pv_kwh=step.pv_kwh * duration / step.duration_h,
-                    pv_sources=tuple(
-                        (key, value * duration / step.duration_h) for key, value in step.pv_sources
-                    ),
-                    control_group=group,
-                )
-            )
-            used.append(replace(price, start=begin, end=until))
+        for interval, tariff in _price_interval_slices(step, left, right, evidence, edges):
+            intervals.append(interval)
+            used.append(tariff)
             if len(intervals) > MAX_BILLING_SEGMENTS:
                 raise InputsUnavailable("too_many_billing_segments")
     if not intervals or intervals[0].start != now:
         raise InputsUnavailable("tariff_coverage_gap")
     return intervals, used
+
+
+def _price_interval_slices(step, left, right, evidence, edges):
+    """Pair each exact billing slice with prorated energy and the original control group."""
+    boundaries = sorted({left, right, *(edge for edge in edges if left < edge < right)})
+    group = step.control_group or f"{step.start.isoformat()}:{step.duration_h}"
+    for begin, until in pairwise(boundaries):
+        price = next((item for item in evidence if item.start <= begin and item.end >= until), None)
+        if price is None:
+            raise InputsUnavailable("tariff_coverage_gap")
+        duration = (until - begin).total_seconds() / SECONDS_PER_HOUR
+        yield (
+            replace(
+                step,
+                start=begin,
+                duration_h=duration,
+                buy_price=price.buy_price,
+                sell_price=price.sell_price,
+                load_kwh=step.load_kwh * duration / step.duration_h,
+                pv_kwh=step.pv_kwh * duration / step.duration_h,
+                pv_sources=tuple(
+                    (key, value * duration / step.duration_h) for key, value in step.pv_sources
+                ),
+                control_group=group,
+            ),
+            replace(price, start=begin, end=until),
+        )
 
 
 def _terminal_tariffs(prices, contract, intervals, now):
