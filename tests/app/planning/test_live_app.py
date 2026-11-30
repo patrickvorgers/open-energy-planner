@@ -702,7 +702,7 @@ def test_changed_sources_revoke_commands_and_stale_config_writes_are_rejected(tm
     [("grid.power", "power"), ("grid.export_energy", "energy")],
 )
 def test_source_save_rejects_a_repeated_physical_grid_meter(tmp_path, primary_role, quantity):
-    """Reject ambiguous roles and leave an acknowledged selection intact."""
+    """Save distinct roles and preserve the operator and HA views after a rejected edit."""
 
     async def scenario():
         bindings = [
@@ -720,7 +720,14 @@ def test_source_save_rejects_a_repeated_physical_grid_meter(tmp_path, primary_ro
         async with running_app(tmp_path) as (session, url):
             async with session.put(url + "/v1/sources", json={"bindings": bindings}) as response:
                 assert response.status == 200, await response.text()
-                saved = (await response.json())["measurement_config"]
+                dashboard = await response.json()
+            saved = dashboard["measurement_config"]
+            revision = saved["revision"]
+            source_ids = sorted(binding["entity_id"] for binding in bindings)
+            assert dashboard["config_revision"] == revision
+            assert dashboard["observations"]["config_revision"] == revision
+            assert dashboard["installation"]["setup_source_entities"] == source_ids
+
             repeated = [*bindings[:-1], {**bindings[-1], "entity_id": primary_entity}]
             async with session.put(
                 url + "/v1/sources",
@@ -730,6 +737,14 @@ def test_source_save_rejects_a_repeated_physical_grid_meter(tmp_path, primary_ro
             async with session.get(url + "/v1/snapshot") as response:
                 current = await response.json()
             assert current["measurement_config"] == saved
+            assert current["config_revision"] == revision
+            assert current["installation"]["setup_source_entities"] == source_ids
+
+            async with session.get(url + "/v1/ha/requests") as response:
+                assert response.status == 200
+                peer = await response.json()
+            assert peer["installation"]["setup_source_entities"] == source_ids
+            assert {"measurement_config", "observations", "planning", "plan"}.isdisjoint(peer)
         assert read_state(tmp_path)["measurement_config"] == saved
 
     asyncio.run(scenario())
