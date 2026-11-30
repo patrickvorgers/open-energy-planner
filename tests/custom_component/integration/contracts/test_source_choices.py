@@ -13,24 +13,79 @@ from tests.custom_component.support.chain import TOKEN, configure_energy, runnin
 
 
 @pytest.mark.parametrize(
-    "second,reason",
+    "second",
     [
-        ({"scope": "thermal", "id": "short"}, "Invalid source choice requests"),
-        ({"scope": "ev", "id": "b" * 32}, "Duplicate source choice requests"),
-        ({"scope": "thermal", "id": "a" * 32}, "Duplicate source choice requests"),
+        {"scope": "thermal", "id": "short"},
+        {"scope": "ev", "id": "b" * 32},
+        {"scope": "thermal", "id": "a" * 32},
     ],
 )
-def test_malformed_chooser_batch_retains_request_attempts(second, reason):
+def test_malformed_chooser_batch_retains_request_attempts(second):
     """Admit the whole request batch before changing state or beginning discovery."""
     from types import SimpleNamespace
 
     from custom_components.open_energy_planner.source_choices import refresh_choices
 
     coordinator = SimpleNamespace(choice_requests={"previous-request"})
-    with pytest.raises(ValueError, match=reason):
-        asyncio.run(refresh_choices(coordinator, [{"scope": "ev", "id": "a" * 32}, second]))
+    asyncio.run(refresh_choices(coordinator, [{"scope": "ev", "id": "a" * 32}, second]))
 
     assert coordinator.choice_requests == {"previous-request"}
+
+
+def test_invalid_chooser_requests_do_not_block_other_service_admission(monkeypatch):
+    """Keep invalid chooser requests unattempted while publishing actual HA estimates."""
+    from homeassistant.util import dt as dt_util
+
+    from tests.custom_component.support.chain import find
+
+    async def scenario():
+        async with running_chain(live=True) as (hass, entry, _url, _root):
+            coordinator = entry.runtime_data
+            read_services = coordinator.client.service_requests
+            entity = "sensor.synthetic_chooser_meter"
+            now = dt_util.utcnow().isoformat()
+            requests = []
+            estimate_kwh = 0.125
+
+            async def service_requests():
+                """Only replace chooser requests and an independent consumer estimate."""
+                data = await read_services()
+                data["installation"]["source_choices_requested"] = requests
+                data["consumers"] = {
+                    "options": [{"entity_id": entity, "name": "Chooser meter"}],
+                    "selected": [{"entity_id": entity, "weather_sensitive": False}],
+                    "result": {
+                        "status": "active",
+                        "devices": [
+                            {
+                                "entity_id": entity,
+                                "forecast": {
+                                    "issued_at": now,
+                                    "model": "weekday-profile-v1",
+                                    "unit": "kWh",
+                                    "steps": [{"start": now, "duration_h": 1, "kwh": estimate_kwh}],
+                                },
+                            }
+                        ],
+                    },
+                }
+                return data
+
+            monkeypatch.setattr(coordinator.client, "service_requests", service_requests)
+            await coordinator.sync_services()
+            await hass.async_block_till_done()
+            projected = find(hass, "chooser_meter_forecast_power")
+            assert float(projected.state) == 125
+
+            coordinator.choice_requests.add("previous-attempt")
+            requests = [{"scope": "ev", "id": "a" * 32}, {"scope": "thermal", "id": "a" * 32}]
+            estimate_kwh = 0.25
+            await coordinator.sync_services()
+            await hass.async_block_till_done()
+            assert coordinator.choice_requests == {"previous-attempt"}
+            assert float(hass.states.get(projected.entity_id).state) == 250
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("close", [False, True])

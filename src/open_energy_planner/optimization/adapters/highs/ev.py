@@ -50,6 +50,57 @@ def full_power(context, work):
     return on, power, sum(stored)
 
 
+def _declare_windows(context, work, intervals):
+    """Choose a full command or one exact final pulse on the physical command grid."""
+    native = context.native
+    options = tail_options(work, intervals)
+    controls = []
+    tail_choices = []
+    for window in windows(work, intervals):
+        full_on, power, stored_power = full_power(context, work)
+        tails = tuple(
+            (tail_power, seconds, native.addBinary())
+            for tail_power, seconds in options
+            if seconds <= window.duration_h * SECONDS_PER_HOUR
+        )
+        native.addConstr(full_on + sum(choice for _power, _seconds, choice in tails) <= 1)
+        tail_choices.extend(choice for _power, _seconds, choice in tails)
+        controls.append((window, full_on, power, stored_power, tails))
+    if tail_choices:
+        native.addConstr(sum(tail_choices) <= 1)
+    return controls
+
+
+def _interval_ports(step, work, controls):
+    """Project an already refined billing segment onto energy and command expressions."""
+    end = step.start + timedelta(hours=step.duration_h)
+    ac, stored, command, active_controls = [], [], [], []
+    for window, full_on, power, stored_power, tails in controls:
+        hours = overlap_hours(step.start, end, window.start, window.end)
+        if hours == 0:
+            continue
+        if abs(hours - step.duration_h) > EV_ENERGY_TOLERANCE_KWH:
+            raise ValueError("EV active window is not exactly refined")
+        ac.append(power * hours / WATTS_PER_KW)
+        stored.append(stored_power * hours / WATTS_PER_KW)
+        command.append(power)
+        active_controls.append(full_on)
+        for tail_power, seconds, choice in tails:
+            active = overlap_hours(
+                step.start, end, window.start, window.start + timedelta(seconds=seconds)
+            )
+            if active and abs(active - step.duration_h) > EV_ENERGY_TOLERANCE_KWH:
+                raise ValueError("EV stop is not exactly refined")
+            ac.append(tail_power * active / WATTS_PER_KW * choice)
+            stored.append(
+                delivered_power(tail_power, work.delivery_points) * active / WATTS_PER_KW * choice
+            )
+            if active:
+                command.append(tail_power * choice)
+                active_controls.append(choice)
+    return sum(ac), sum(stored), sum(command), sum(active_controls)
+
+
 def declare(context, problem):
     """Own each session's full-window controls plus at most one explicitly timed final pulse."""
     native = context.native
@@ -63,55 +114,14 @@ def declare(context, problem):
                 on=(0,) * len(problem.intervals),
             )
             continue
-        options = tail_options(work, problem.intervals)
-        controls = []
-        tail_choices = []
-        for window in windows(work, problem.intervals):
-            full_on, power, stored_power = full_power(context, work)
-            tails = tuple(
-                (tail_power, seconds, native.addBinary())
-                for tail_power, seconds in options
-                if seconds <= window.duration_h * SECONDS_PER_HOUR
-            )
-            native.addConstr(full_on + sum(choice for _power, _seconds, choice in tails) <= 1)
-            tail_choices.extend(choice for _power, _seconds, choice in tails)
-            controls.append((window, full_on, power, stored_power, tails))
-        if tail_choices:
-            native.addConstr(sum(tail_choices) <= 1)
+        controls = _declare_windows(context, work, problem.intervals)
         ac_rows, stored_rows, power_rows, on_rows = [], [], [], []
         for step in problem.intervals:
-            end = step.start + timedelta(hours=step.duration_h)
-            ac, stored, command, active_controls = [], [], [], []
-            for window, full_on, power, stored_power, tails in controls:
-                hours = overlap_hours(step.start, end, window.start, window.end)
-                if hours == 0:
-                    continue
-                if abs(hours - step.duration_h) > EV_ENERGY_TOLERANCE_KWH:
-                    raise ValueError("EV active window is not exactly refined")
-                ac.append(power * hours / WATTS_PER_KW)
-                stored.append(stored_power * hours / WATTS_PER_KW)
-                command.append(power)
-                active_controls.append(full_on)
-                for tail_power, seconds, choice in tails:
-                    active = overlap_hours(
-                        step.start, end, window.start, window.start + timedelta(seconds=seconds)
-                    )
-                    if active and abs(active - step.duration_h) > EV_ENERGY_TOLERANCE_KWH:
-                        raise ValueError("EV stop is not exactly refined")
-                    ac.append(tail_power * active / WATTS_PER_KW * choice)
-                    stored.append(
-                        delivered_power(tail_power, work.delivery_points)
-                        * active
-                        / WATTS_PER_KW
-                        * choice
-                    )
-                    if active:
-                        command.append(tail_power * choice)
-                        active_controls.append(choice)
-            ac_rows.append(sum(ac))
-            stored_rows.append(sum(stored))
-            power_rows.append(sum(command))
-            on_rows.append(sum(active_controls))
+            ac, stored, power, on = _interval_ports(step, work, controls)
+            ac_rows.append(ac)
+            stored_rows.append(stored)
+            power_rows.append(power)
+            on_rows.append(on)
         binding.ports.update(
             ac=tuple(ac_rows), stored=tuple(stored_rows), power=tuple(power_rows), on=tuple(on_rows)
         )

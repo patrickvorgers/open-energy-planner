@@ -11,6 +11,7 @@ const $ = (id) => document.getElementById(id);
 const MAX_PANEL_NAME_LENGTH = 200;
 const DEFAULT_CALIBRATION_INTERVAL_DAYS = 14;
 const DEFAULT_CALIBRATION_HOLD_HOURS = 3;
+const PAIRING_STATUS_TIMEOUT_MILLISECONDS = 5000;
 let token = "", ingressSession = false,
     config,
     step = 0,
@@ -1029,64 +1030,75 @@ $("connect").onsubmit = async (event) => {
     event.preventDefault();
     token = $("token").value;
     try {
-        await refreshPairing();
         await load();
         $("token").value = "";
+        refreshPairing();
     } catch (error) {
         status(error.message);
     }
 };
 let pairingView = "", pairingBusy = false;
+/** Run one explicit standalone pairing action and allow retry after a failed request. */
+function pairingAction(label, path, payload) {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.textContent = label;
+    button.onclick = async () => {
+        button.disabled = true;
+        try {
+            await api(path, "POST", payload);
+            pairingView = "";
+            await load(true);
+        } catch (error) { status(error.message); }
+        finally { button.disabled = false; }
+    };
+    return button;
+}
+
+/** Replace the pairing controls and update visibility from the received HA pairing state. */
+function renderPairing(state) {
+    const container = $("pairing-candidates");
+    container.replaceChildren();
+    $("pairing").hidden = state.supervisor_managed || (!state.paired && state.pending.length === 0);
+    if (state.paired) {
+        const connected = document.createElement("p");
+        connected.textContent = `Connected to ${state.peer_name}.`;
+        const reset = pairingAction("Forget Home Assistant connection", "/v1/pairing/reset", {});
+        container.append(connected, reset);
+    }
+    for (const candidate of state.pending) {
+        const row = document.createElement("div");
+        const details = document.createElement("p");
+        details.textContent = `${candidate.name}. Verification code: ${candidate.verification}`;
+        const approve = pairingAction(
+            "Pair this Home Assistant", "/v1/pairing/approve", {request_id: candidate.request_id}
+        );
+        row.append(details, approve);
+        container.append(row);
+    }
+}
+
+/** Refresh optional pairing status without blocking setup or losing the current controls. */
 async function refreshPairing() {
     if ((!token && !ingressSession) || pairingBusy) return;
+    const readStatus = $("pairing-read-status");
     pairingBusy = true;
     try {
-        const state = await api("/v1/pairing");
+        const signal = AbortSignal.timeout(PAIRING_STATUS_TIMEOUT_MILLISECONDS);
+        const state = await api("/v1/pairing", "GET", undefined, signal);
         const view = JSON.stringify(state);
-        if (view === pairingView) return;
-        pairingView = view;
-        const container = $("pairing-candidates");
-        container.replaceChildren();
-        $("pairing").hidden = state.supervisor_managed || (!state.paired && state.pending.length === 0);
-        if (state.paired) {
-            const connected = document.createElement("p");
-            connected.textContent = `Connected to ${state.peer_name}.`;
-            const reset = document.createElement("button");
-            reset.type = "button";
-            reset.textContent = "Forget Home Assistant connection";
-            reset.onclick = async () => {
-                reset.disabled = true;
-                try {
-                    await api("/v1/pairing/reset", "POST", {});
-                    pairingView = "";
-                    await load(true);
-                } catch (error) { status(error.message); }
-                finally { reset.disabled = false; }
-            };
-            container.append(connected, reset);
+        if (view !== pairingView) {
+            renderPairing(state);
+            pairingView = view;
         }
-        for (const candidate of state.pending) {
-            const row = document.createElement("div");
-            const details = document.createElement("p");
-            details.textContent = `${candidate.name}. Verification code: ${candidate.verification}`;
-            const approve = document.createElement("button");
-            approve.type = "button";
-            approve.textContent = "Pair this Home Assistant";
-            approve.onclick = async () => {
-                approve.disabled = true;
-                try {
-                    await api("/v1/pairing/approve", "POST", {request_id: candidate.request_id});
-                    pairingView = "";
-                    await load(true);
-                } catch (error) { status(error.message); }
-                finally { approve.disabled = false; }
-            };
-            row.append(details, approve);
-            container.append(row);
-        }
+        readStatus.textContent = "";
+        readStatus.hidden = true;
+    } catch {
+        readStatus.textContent = "Home Assistant pairing status unavailable. Retrying automatically.";
+        readStatus.hidden = false;
     } finally { pairingBusy = false; }
 }
-setInterval(() => refreshPairing().catch((error) => status(error.message)), 3000);
+setInterval(refreshPairing, 3000);
 /** Refresh read-only data or explicitly discard a draft. Failed reads retain the existing editor. */
 const refreshDraftSources = sourceRefresh(
     (path, body, signal) => api(path, body === undefined ? "GET" : "POST", body, signal), null,
@@ -1233,7 +1245,7 @@ async function initializeIngress() {
         ingressSession = true;
         $("connect").hidden = true;
         await load();
-        await refreshPairing();
+        refreshPairing();
     } catch (error) {
         status("Waiting for the Home Assistant app connection: " + error.message);
     }

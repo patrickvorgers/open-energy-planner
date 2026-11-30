@@ -86,6 +86,47 @@ def energy_installation():
     return metadata, settings
 
 
+@pytest.mark.parametrize("primary", ["sensor.export2", None])
+def test_ready_catalogue_preserves_primary_export_meter_order(tmp_path, primary):
+    """Reject a contradictory primary meter without replacing the usable setup snapshot."""
+
+    async def scenario():
+        """Publish and verify the same valid installation before and after a bad HA update."""
+        token = "synthetic-primary-export-only-0123456789"
+        headers = {"Authorization": "Bearer " + token}
+        metadata, settings = energy_installation()
+        setup = {
+            "installation": settings,
+            "solar": {"sources": [], "inverters": []},
+            "demand": {
+                "annual_kwh": 3500,
+                "timezone": "Europe/Amsterdam",
+                "terms": metadata["suggestions"]["terms"],
+                "exclusions": [],
+            },
+        }
+        inconsistent = deepcopy(metadata)
+        inconsistent["suggestions"]["grid_export"] = primary
+
+        async with TestClient(
+            TestServer(create_app(tmp_path, token, source="home_assistant")), headers=headers
+        ) as client:
+            response = await client.post("/v1/ha/catalogue", json=metadata)
+            assert response.status == 200, await response.text()
+            response = await client.post("/v1/setup/preview", json=setup)
+            assert response.status == 200, await response.text()
+
+            response = await client.post("/v1/ha/catalogue", json=inconsistent)
+            assert response.status == 400, await response.text()
+            response = await client.get("/v1/setup")
+            assert response.status == 200, await response.text()
+            assert (await response.json())["catalogue"]["data"] == metadata
+            response = await client.post("/v1/setup/preview", json=setup)
+            assert response.status == 200, await response.text()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize(
     "field,value",
     [
@@ -163,6 +204,37 @@ def test_ready_catalogue_cannot_omit_authoritative_fields(missing):
         metadata["suggestions"]["batteries"][0].pop(missing)
     with pytest.raises(ValueError):
         HACatalogue().receive(metadata, datetime.now(UTC))
+
+
+@pytest.mark.parametrize("role", ["imports", "exports"])
+def test_catalogue_rejects_repeated_settlement_meter_without_replacing_valid_roles(tmp_path, role):
+    """Reject duplicates before they can become settlement bindings in a published plan."""
+
+    async def scenario():
+        """Publish through the authenticated catalogue endpoint and read the retained setup."""
+        token = "energy-authority-test-0123456789"
+        headers = {"Authorization": "Bearer " + token}
+        metadata, _settings = energy_installation()
+        invalid = deepcopy(metadata)
+        meters = invalid["suggestions"]["settlement"][role]
+        meters.append(meters[0])
+
+        async with TestClient(
+            TestServer(create_app(tmp_path, token, source="home_assistant"))
+        ) as client:
+            response = await client.post("/v1/ha/catalogue", json=metadata, headers=headers)
+            assert response.status == 200, await response.text()
+            response = await client.post("/v1/ha/catalogue", json=invalid, headers=headers)
+            assert response.status == 400, await response.text()
+            response = await client.get("/v1/setup", headers=headers)
+            assert response.status == 200, await response.text()
+            setup = await response.json()
+            assert (
+                setup["catalogue"]["data"]["suggestions"]["settlement"]
+                == metadata["suggestions"]["settlement"]
+            )
+
+    asyncio.run(scenario())
 
 
 def test_energy_changes_reconcile_settings_and_reject_api_overrides(tmp_path):
