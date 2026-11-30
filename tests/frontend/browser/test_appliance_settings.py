@@ -12,6 +12,8 @@ from zoneinfo import ZoneInfo
 import pytest
 from playwright.sync_api import expect
 
+from tests.app.appliance.support import NOW as LEARNING_FIXTURE_NOW
+from tests.app.appliance.support import readings
 from tests.frontend.browser.helpers import (
     TOKEN,
     assert_floating_save_bar,
@@ -1389,6 +1391,109 @@ def test_appliance_settings_refreshes_the_open_cycle_removal_guard(app_page):
     expect(membership).to_have_text("Added")
     expect(permission).to_be_enabled()
     page.locator("#discard-settings").click()
+    page.locator("#appliance-more summary").click()
+    remove.click()
+    expect(confirmation).to_be_visible()
+
+
+def test_appliance_settings_releases_removal_after_a_learned_task_is_cancelled(app_page):
+    """A real learned task guards an already-open dialog until the task settles."""
+    page, url = app_page
+    page.clock.install()
+    headers = {"Authorization": "Bearer " + TOKEN}
+    entity, power = "sensor.washer_energy", "sensor.washer_power"
+    catalogue = discover(page, url, publish=False)
+    for identity, kind, unit, state_class in (
+        (entity, "energy", "kWh", "total_increasing"),
+        (power, "power", "W", "measurement"),
+    ):
+        catalogue["entities"].append(
+            {
+                "entity_id": identity,
+                "name": "Washer" if identity == entity else "Washer power",
+                "unit": unit,
+                "device_class": kind,
+                "state_class": state_class,
+                "device_id": "",
+            }
+        )
+    catalogue["suggestions"]["consumers"] = [
+        {"entity_id": entity, "upstream": None, "power_entity": power},
+    ]
+    assert page.request.post(url + "/v1/ha/catalogue", headers=headers, data=catalogue).ok
+    consumers = page.request.get(url + "/v1/consumers?view=settings", headers=headers).json()
+    assert page.request.put(
+        url + "/v1/consumers",
+        headers=headers,
+        data={
+            "expected_version": consumers["version"],
+            "selected": [{"entity_id": entity, "weather_sensitive": False}],
+        },
+    ).ok
+
+    def post(operation, data):
+        response = page.request.post(
+            f"{url}/v1/appliances/{operation}", headers=headers, data={"entity_id": entity, **data}
+        )
+        assert response.ok, (response.status, response.text())
+        return response.json()
+
+    post("device", {"shiftable": True})
+    page.goto(url + "/appliance-settings")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    membership = page.locator("#appliance-membership")
+    expect(membership).to_have_text("Added")
+    remove = page.get_by_role("button", name="Remove appliance…", exact=True)
+    page.locator("#appliance-more summary").click()
+    remove.click()
+    confirmation = page.get_by_role("alertdialog", name="Remove appliance?", exact=True)
+    expect(confirmation).to_be_visible()
+
+    writes = []
+
+    def track(request):
+        if request.method in {"POST", "PUT"}:
+            route = request.url.removeprefix(url)
+            if route.startswith(("/v1/appliances/device", "/v1/consumers")):
+                writes.append(route)
+
+    page.on("request", track)
+    now = datetime.now(UTC)
+    interval_start = now.replace(minute=now.minute // 5 * 5, second=0, microsecond=0)
+    shift = interval_start - LEARNING_FIXTURE_NOW
+    rows = [
+        {**row, "at": (datetime.fromisoformat(row["at"]) + shift).isoformat()}
+        for row in readings(cycles=1)[6:33]
+    ]
+    [device] = post(
+        "history",
+        {
+            "power_entity": power,
+            "rows": rows,
+            "synthetic": True,
+        },
+    )["appliances"]["devices"]
+    task = post(
+        "tasks",
+        {
+            "request_id": "browser-learned-cycle",
+            "ready_at": (now + timedelta(minutes=30)).isoformat(),
+            "deadline": (now + timedelta(hours=4)).isoformat(),
+        },
+    )["result"]
+    assert task["profile"] == device["profile"]
+
+    page.clock.fast_forward(11000)
+    expect(page.locator("#appliance-evidence")).to_contain_text("Automatic learning: Ready")
+    confirmation.get_by_role("button", name="Remove appliance", exact=True).click()
+    expect(membership).to_have_text("Open cycle")
+    expect(page.locator("#save-state")).to_contain_text("Resolve this appliance's open cycle")
+    assert writes == []
+
+    post("cancel", {"task_id": task["id"]})
+    page.clock.fast_forward(11000)
+    expect(membership).to_have_text("Added")
     page.locator("#appliance-more summary").click()
     remove.click()
     expect(confirmation).to_be_visible()

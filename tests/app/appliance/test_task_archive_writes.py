@@ -11,7 +11,7 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
     DOCUMENT_METADATA,
     DOCUMENTS,
 )
-from tests.app.appliance.support import NOW
+from tests.app.appliance.support import ENTITY, NOW, POWER, readings
 
 REFERENCE = "a" * 64
 
@@ -74,6 +74,32 @@ def test_profile_edit_skips_unchanged_archives_with_complete_indices(service, ta
     assert not any(name.startswith("appliance-task-") for name in calls)
     assert len(statements) <= 12
     print(f"archive writes={len(calls)}, SQL statements={len(statements)}")
+
+
+def test_learning_a_new_cycle_keeps_the_admitted_task_archive(service, monkeypatch):
+    """A newly measured cycle updates learning without rewriting an admitted task."""
+    rows = readings()
+    service.learn_history(ENTITY, POWER, rows[6:33], False, NOW)
+    service.configure(ENTITY, True)
+    task = service.submit(ENTITY, REFERENCE, NOW, NOW + timedelta(hours=4), NOW)
+    key = f"appliance-task-{task['id']}.json"
+    write = service.documents.write
+    archive_writes = []
+    archived = service.documents.read(key)
+
+    def track(name, value):
+        if name == key:
+            archive_writes.append(name)
+        return write(name, value)
+
+    monkeypatch.setattr(service.documents, "write", track)
+    service.learn_history(ENTITY, POWER, rows[45:72], False, NOW)
+
+    [device] = service.document()["devices"]
+    assert device["profile"]["samples"] == 2
+    assert device["task"]["profile"] == task["profile"]
+    assert service.documents.read(key) == archived
+    assert archive_writes == []
 
 
 @pytest.mark.parametrize("damage", ["missing", "payload", "compression", "metadata", "link"])
