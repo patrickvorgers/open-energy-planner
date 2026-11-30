@@ -9,6 +9,7 @@ from open_energy_planner.savings.daily import DailySavings
 from open_energy_planner.savings.runtime import SavingsRuntime
 from open_energy_planner.savings.storage.adapters.sqlalchemy import SettlementStore
 from open_energy_planner.storage.adapters.documents import SqlDocuments
+from open_energy_planner.storage.adapters.lifecycle.retention import thin
 from open_energy_planner.storage.adapters.lifecycle.schema import (
     ACTIVATION_CONTEXTS,
     ACTIVATIONS,
@@ -62,12 +63,15 @@ def test_context_corruption_cannot_silently_change_historical_physics(settlement
     assert plans.get_plan("original-plan") is not None
 
 
-def test_context_backfill_rejects_a_valid_record_for_the_wrong_plan(settlement):
+@pytest.mark.parametrize("operation", ["backfill", "retention"])
+def test_context_backfill_rejects_a_valid_record_for_the_wrong_plan(settlement, operation):
     """A mismatched archive pointer rolls back earlier writes within the same recovery batch."""
-    _runtime, _store, _documents, engine, plans = settlement
+    _runtime, _store, documents, engine, plans = settlement
     original = plans.get_plan("original-plan")
     wrong_identity = "wrong-original-binding"
     plans.state["plan"] = {**original, "plan_id": wrong_identity}
+    plans.save()
+    plans.state["plan"] = None
     plans.save()
     with engine.begin() as connection:
         reference = connection.scalar(
@@ -79,10 +83,18 @@ def test_context_backfill_rejects_a_valid_record_for_the_wrong_plan(settlement):
             PLANS.update().where(PLANS.c.plan_id == wrong_identity).values(record_ref=reference)
         )
     with pytest.raises(ValueError, match="Archived plan identity mismatch"):
-        plans.preserve_history(limit=2)
+        if operation == "retention":
+            thin(plans, documents, END + timedelta(days=3), "UTC")
+        else:
+            plans.preserve_history(limit=2)
     with engine.connect() as connection:
         assert connection.scalars(select(PLAN_CONTEXTS.c.plan_id)).all() == []
         assert connection.scalars(select(ACTIVATION_CONTEXTS.c.plan_id)).all() == []
+        assert set(connection.scalars(select(PLANS.c.plan_id))) == {
+            "original-plan",
+            wrong_identity,
+        }
+    assert not documents.exists("retention.json")
 
 
 def test_expired_context_is_not_reconstructed_from_an_old_day_plan(settlement):
