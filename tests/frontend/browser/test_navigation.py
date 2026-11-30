@@ -434,8 +434,9 @@ def test_workspace_can_retry_after_content_connection_failure(app_page):
 
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
-def test_workspace_hash_views_and_cancelled_navigation_keep_state(app_page):
-    """Planning/Savings share a document and cancelled dirty-page navigation retains the menu and draft."""
+@pytest.mark.parametrize("decision", ["cancel", "confirm", "stale_target"])
+def test_workspace_hash_views_and_cancelled_navigation_keep_state(app_page, decision):
+    """Preserve the current draft unless consent still authorizes the same destination."""
     page, url = app_page
     discover(page, url)
     page.goto(url + "/workspace?page=%2Foverview%23savings")
@@ -470,14 +471,24 @@ def test_workspace_hash_views_and_cancelled_navigation_keep_state(app_page):
         dialog.dismiss()
 
     page.once("dialog", keep_draft)
-    page.get_by_role("region", name="Settings", exact=True).get_by_role(
-        "link", name="Contract", exact=True
+    contract_link = page.locator(".sidebar").get_by_role(
+        "link", name="Contract", exact=True, include_hidden=True
+    )
+    contract_link.click()
+    dialog = content.get_by_role("alertdialog", name="Leave without saving?", exact=True)
+    expect(dialog).to_be_visible()
+    if decision == "stale_target":
+        contract_link.evaluate("element => { element.hash = '#changed-while-confirming'; }")
+    dialog.get_by_role(
+        "button", name="Cancel" if decision == "cancel" else "Discard and leave", exact=True
     ).click()
-    content.get_by_role("alertdialog", name="Leave without saving?", exact=True).get_by_role(
-        "button", name="Cancel", exact=True
-    ).click()
-    expect(content.get_by_label("Maximum grid import (kW)", exact=True)).to_have_value("6.3")
-    expect(page.locator('.sidebar [aria-current="page"]')).to_have_text("Installation")
+    expect(dialog).to_have_count(0)
+    if decision == "confirm":
+        expect(content.get_by_role("heading", name="Contract settings", exact=True)).to_be_visible()
+        expect(page.locator('.sidebar [aria-current="page"]')).to_have_text("Contract")
+    else:
+        expect(content.get_by_label("Maximum grid import (kW)", exact=True)).to_have_value("6.3")
+        expect(page.locator('.sidebar [aria-current="page"]')).to_have_text("Installation")
     assert dialogs == []
 
 

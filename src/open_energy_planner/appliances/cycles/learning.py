@@ -216,6 +216,18 @@ def _record_live_activity(activity, checked, now, step, start_index, active, qui
     activity["quiet"] = quiet >= QUIET_SAMPLES and start_index is None and recent
 
 
+def _continuous_sample(previous, at, power, energy, step):
+    """A time gap, invalid quantity or counter reset breaks the sampled cycle."""
+    return not (
+        power is None
+        or energy is None
+        or previous is None
+        or previous[2] is None
+        or at - previous[0] != step
+        or energy < previous[2]
+    )
+
+
 def detect_cycles(rows, now, *, sample_seconds=SAMPLE_SECONDS, activity=None):
     """Return complete ranges and cumulative kWh points, never fill missing samples.
 
@@ -253,15 +265,7 @@ def detect_cycles(rows, now, *, sample_seconds=SAMPLE_SECONDS, activity=None):
     cycles = []
     for index, (at, power, energy) in enumerate(checked):
         previous = checked[index - 1] if index else None
-        broken = (
-            power is None
-            or energy is None
-            or previous is None
-            or previous[2] is None
-            or at - previous[0] != step
-            or energy < previous[2]
-        )
-        if broken:
+        if not _continuous_sample(previous, at, power, energy, step):
             quiet, active, start_index, last_active = 0, 0, None, None
             continue
         if power > threshold:
@@ -270,14 +274,15 @@ def detect_cycles(rows, now, *, sample_seconds=SAMPLE_SECONDS, activity=None):
             if start_index is not None:
                 last_active, active = index, active + 1
             quiet = 0
-        else:
-            quiet += 1
-            if start_index is not None and quiet >= required_quiet:
-                if active >= required_active:
-                    completed = _completed_cycle(checked, start_index, last_active, step)
-                    if completed is not None:
-                        cycles.append(completed)
-                start_index, active, last_active = None, 0, None
+            continue
+        quiet += 1
+        if start_index is None or quiet < required_quiet:
+            continue
+        if active >= required_active:
+            completed = _completed_cycle(checked, start_index, last_active, step)
+            if completed is not None:
+                cycles.append(completed)
+        start_index, active, last_active = None, 0, None
     if activity is not None and checked and sample_seconds == SAMPLE_SECONDS:
         _record_live_activity(activity, checked, now, step, start_index, active, quiet)
     return cycles
