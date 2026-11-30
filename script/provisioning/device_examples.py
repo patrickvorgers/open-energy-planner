@@ -425,6 +425,88 @@ async def _upgrade_appliances(request, journal, profiles, available, power_bindi
         journal.complete(key)
 
 
+async def _configure_consumers(journal, initialize, consumers, selected):
+    """Recover consumer ownership only when a previous write matches the intended selection."""
+    completed = journal.state["completed"]
+    if "consumers" not in completed:
+        # Empty state after an ambiguous write may be an intentional user removal.
+        if not consumers["selected"] and "attempted:consumers" not in completed:
+            consumers = await initialize(
+                "consumers",
+                "PUT",
+                "/v1/consumers",
+                {"selected": selected, "expected_version": consumers["version"]},
+            )
+        elif "attempted:consumers" in completed and sorted(
+            consumers["selected"], key=lambda row: row["entity_id"]
+        ) == sorted(selected, key=lambda row: row["entity_id"]):
+            journal.complete("owns:consumers", "consumers")
+        journal.complete("consumers")
+    return consumers
+
+
+async def _configure_ev(request, journal, initialize, intended_ev, source_choices, options):
+    """Install the EV example or verify ownership after an ambiguous prior write."""
+    completed = journal.state["completed"]
+    if "ev" not in completed:
+        document = await request("GET", "/v1/ev")
+        if not document["vehicles"] and not document["points"] and "attempted:ev" not in completed:
+            await ensure_source_choices(request, "ev", source_choices)
+            journal.state["ev_configuration"] = intended_ev
+            journal.save()
+            await initialize(
+                "ev",
+                "POST",
+                "/v1/ev/configuration",
+                {
+                    "configuration": intended_ev,
+                    "expected_version": document["configuration_version"],
+                },
+            )
+        elif "attempted:ev" in completed and unchanged_ev_configuration(
+            document, journal.state.get("ev_configuration"), options
+        ):
+            journal.complete("owns:ev", "ev")
+        journal.complete("ev")
+
+
+async def _configure_thermal(request, journal, initialize, source_choices):
+    """Install the thermal example or verify the previous attempt against current state."""
+    completed = journal.state["completed"]
+    if "thermal" not in completed:
+        document = await request("GET", "/v1/thermal")
+        if not document["configuration"]["stores"] and "attempted:thermal" not in completed:
+            await ensure_source_choices(request, "thermal", source_choices)
+            await initialize(
+                "thermal",
+                "POST",
+                "/v1/thermal/configuration",
+                {
+                    "configuration": boiler_configuration(),
+                    "expected_version": document["configuration_version"],
+                },
+            )
+        elif (
+            "attempted:thermal" in completed and document["configuration"] == boiler_configuration()
+        ):
+            journal.complete("owns:thermal", "thermal")
+        journal.complete("thermal")
+
+
+async def _configure_bonus(request, journal, now):
+    """Upgrade the export bonus only for an unchanged original example contract."""
+    completed = journal.state["completed"]
+    if "bonus" not in completed:
+        contract = await request("GET", "/v1/contracts")
+        if unchanged_original_contract(contract):
+            setup = await request("GET", "/v1/setup")
+            candidate = zonneplan_contract(setup["catalogue"]["data"]["timezone"], now)
+            await request(
+                "PUT", "/v1/contracts", {**candidate, "expected_version": contract["version"]}
+            )
+        journal.complete("bonus")
+
+
 async def configure(request, journal, now=None):
     """Use normal product APIs to fill only unowned simulator examples and retain all existing work."""
     now = now or datetime.now(UTC)
@@ -490,68 +572,13 @@ async def configure(request, journal, now=None):
         configuration = document if scope == "ev" else document["configuration"]
         if not any(configuration[section] for section in sections):
             await ensure_source_choices(request, scope, choice_sources[scope])
-    if "consumers" not in completed:
-        # Empty state after an ambiguous write may be an intentional user removal.
-        if not consumers["selected"] and "attempted:consumers" not in completed:
-            consumers = await initialize(
-                "consumers",
-                "PUT",
-                "/v1/consumers",
-                {"selected": selected, "expected_version": consumers["version"]},
-            )
-        elif "attempted:consumers" in completed and sorted(
-            consumers["selected"], key=lambda row: row["entity_id"]
-        ) == sorted(selected, key=lambda row: row["entity_id"]):
-            journal.complete("owns:consumers", "consumers")
-        journal.complete("consumers")
+    consumers = await _configure_consumers(journal, initialize, consumers, selected)
     await _configure_appliances(request, journal, profiles, consumers, now)
-    if "ev" not in completed:
-        document = await request("GET", "/v1/ev")
-        if not document["vehicles"] and not document["points"] and "attempted:ev" not in completed:
-            await ensure_source_choices(request, "ev", choice_sources["ev"])
-            journal.state["ev_configuration"] = intended_ev
-            journal.save()
-            await initialize(
-                "ev",
-                "POST",
-                "/v1/ev/configuration",
-                {
-                    "configuration": intended_ev,
-                    "expected_version": document["configuration_version"],
-                },
-            )
-        elif "attempted:ev" in completed and unchanged_ev_configuration(
-            document, journal.state.get("ev_configuration"), consumers["options"]
-        ):
-            journal.complete("owns:ev", "ev")
-        journal.complete("ev")
-    if "thermal" not in completed:
-        document = await request("GET", "/v1/thermal")
-        if not document["configuration"]["stores"] and "attempted:thermal" not in completed:
-            await ensure_source_choices(request, "thermal", choice_sources["thermal"])
-            await initialize(
-                "thermal",
-                "POST",
-                "/v1/thermal/configuration",
-                {
-                    "configuration": boiler_configuration(),
-                    "expected_version": document["configuration_version"],
-                },
-            )
-        elif (
-            "attempted:thermal" in completed and document["configuration"] == boiler_configuration()
-        ):
-            journal.complete("owns:thermal", "thermal")
-        journal.complete("thermal")
-    if "bonus" not in completed:
-        contract = await request("GET", "/v1/contracts")
-        if unchanged_original_contract(contract):
-            setup = await request("GET", "/v1/setup")
-            candidate = zonneplan_contract(setup["catalogue"]["data"]["timezone"], now)
-            await request(
-                "PUT", "/v1/contracts", {**candidate, "expected_version": contract["version"]}
-            )
-        journal.complete("bonus")
+    await _configure_ev(
+        request, journal, initialize, intended_ev, choice_sources["ev"], consumers["options"]
+    )
+    await _configure_thermal(request, journal, initialize, choice_sources["thermal"])
+    await _configure_bonus(request, journal, now)
 
 
 @asynccontextmanager

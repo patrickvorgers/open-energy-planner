@@ -295,6 +295,22 @@ def test_first_start_configures_all_device_types_without_submitting_tasks(tmp_pa
     """Three independently specified profiles use .83/.92/1.4 kWh and leave readiness to the user."""
     boundary = ProductBoundary()
     provision(boundary, tmp_path / "examples.json")
+    assert [
+        path
+        for method, path, _ in boundary.calls
+        if method != "GET" and not path.startswith("/v1/ha/source-choices/")
+    ] == [
+        "/v1/consumers",
+        "/v1/appliances/device",
+        "/v1/appliances/history",
+        "/v1/appliances/device",
+        "/v1/appliances/history",
+        "/v1/appliances/device",
+        "/v1/appliances/manual_profile",
+        "/v1/appliances/history",
+        "/v1/ev/configuration",
+        "/v1/thermal/configuration",
+    ]
     assert len(boundary.devices) == 3
     for name, energy, duration in (
         ("dishwasher", 0.83, 21),
