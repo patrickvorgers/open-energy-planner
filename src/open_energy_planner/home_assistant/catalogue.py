@@ -306,6 +306,10 @@ def _validate_energy_hints(hints, timezone):
     if (hints["energy_status"] == "ready") != bool(hints["terms"]):
         raise ValueError("Energy readiness requires a complete balance")
     _validate_energy_batteries(hints)
+    if hints["energy_status"] == "ready" and "settlement" in hints:
+        exports = hints["settlement"]["exports"]
+        if hints["grid_export"] != (exports[0] if exports else None):
+            raise ValueError("Primary grid export meter must match the Energy settlement order")
 
 
 def _validate_installed_grid(configuration, hints):
