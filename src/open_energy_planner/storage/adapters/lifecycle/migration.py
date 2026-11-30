@@ -52,12 +52,10 @@ def _batches(connection, table):
         result.close()
 
 
-def _copy_and_verify(original, destination, tables, progress=None):
-    """Copy all selected tables and verify exact rows by primary key, independent of database sort order."""
+def _copy_tables(original, destination, tables, total, progress):
+    """Copy each table in source batches and report the real inserted row count."""
     counts = {}
-    total = sum(original.scalar(select(func.count()).select_from(table)) for table in tables)
     copied = 0
-    checked = 0
     if progress:
         progress("copying", 0, total)
     for table in tables:
@@ -69,6 +67,12 @@ def _copy_and_verify(original, destination, tables, progress=None):
             if progress:
                 progress("copying", copied, total)
         counts[table.name] = count
+    return counts
+
+
+def _verify_copied_tables(original, destination, tables, counts, total, progress):
+    """Check each copied primary key and count independently of database sort order."""
+    checked = 0
     if progress:
         progress("verifying", 0, total)
     for table in tables:
@@ -95,6 +99,13 @@ def _copy_and_verify(original, destination, tables, progress=None):
             or destination.scalar(select(func.count()).select_from(table)) != verified
         ):
             raise ValueError("Migrated archive row count verification failed")
+
+
+def _copy_and_verify(original, destination, tables, progress=None):
+    """Copy and verify the same table set inside the existing destination transaction."""
+    total = sum(original.scalar(select(func.count()).select_from(table)) for table in tables)
+    counts = _copy_tables(original, destination, tables, total, progress)
+    _verify_copied_tables(original, destination, tables, counts, total, progress)
     return counts
 
 

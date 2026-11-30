@@ -343,6 +343,7 @@ def test_measured_below_reserve_catalogue_and_default_hash_are_exact(mandatory):
     import json
     from types import SimpleNamespace
 
+    from custom_components.open_energy_planner.protocol import validate_device_configuration
     from open_energy_planner.installation.api import catalogue
     from open_energy_planner.installation.model import Installation, InstalledBattery
     from open_energy_planner.installation.storage import document, parse
@@ -358,6 +359,7 @@ def test_measured_below_reserve_catalogue_and_default_hash_are_exact(mandatory):
         4000,
         minimum_soc=50,
         recover_reserve=mandatory,
+        can_follow_grid=True,
     )
     definition = Installation(
         "sensor.grid", 4000, 4000, (SolarInverter("inv", 4000, 1),), (installed,)
@@ -366,7 +368,11 @@ def test_measured_below_reserve_catalogue_and_default_hash_are_exact(mandatory):
     assert ("recover_reserve" in document(definition)["batteries"][0]) is mandatory
     assert installed.state(25).initial_kwh == 0.5
     store, solar = SimpleNamespace(current=definition), SimpleNamespace(configuration=None)
-    assert catalogue(store, solar)[0]["reserve_status"] == "measurement_unavailable"
+    device = catalogue(store, solar)[0]
+    validate_device_configuration(device)
+    assert device["reserve_status"] == "measurement_unavailable"
+    assert device["configuration"]["recover_reserve"] is mandatory
+    assert device["can_follow_grid"] is device["configuration"]["can_follow_grid"] is True
     below = replace(
         capture(datetime.now(UTC)),
         problem=replace(

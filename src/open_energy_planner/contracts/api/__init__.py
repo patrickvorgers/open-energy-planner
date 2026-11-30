@@ -587,62 +587,9 @@ class ContractAPI:
                 "history_missing",
                 "unsupported_statistics",
             ):
-                if is_preview:
-                    self.bonus_preview.issue = body["error"]
-                else:
-                    self.report_history_issue(body["error"])
-                    if body["error"] in ("history_missing", "unsupported_statistics"):
-                        invalid = invalidate_statistics(
-                            self.bonus_counters.current, pending, body, now
-                        )
-                        if invalid is not None and invalid is not self.bonus_counters.current:
-                            await self.persist_then_install(
-                                self.bonus_counters.save_statistics, invalid, force_replan=False
-                            )
+                await self._receive_unavailable_history(pending, body, now, is_preview)
             else:
-                try:
-                    channels = parse_statistics(body, pending)
-                    if is_preview:
-                        self.bonus_preview.receive(
-                            pending, channels, self.bonus_counters.current, now
-                        )
-                    else:
-                        candidate = derive_statistics(
-                            pending, channels, self.bonus_counters.current, now
-                        )
-                except (ValueError, TypeError, KeyError, OverflowError, OSError) as error:
-                    if is_preview:
-                        self.bonus_preview.issue = "incomplete_or_invalid_history"
-                    else:
-                        self.report_history_issue(
-                            "incomplete_or_invalid_history",
-                            f"{type(error).__name__}: {str(error)[:MAX_HISTORY_DIAGNOSTIC_CHARACTERS]}",
-                        )
-                        invalid = invalidate_statistics(
-                            self.bonus_counters.current, pending, body, now
-                        )
-                        if invalid is not None and invalid is not self.bonus_counters.current:
-                            await self.persist_then_install(
-                                self.bonus_counters.save_statistics, invalid, force_replan=False
-                            )
-                    raise web.HTTPBadRequest(
-                        text="Export statistics are incomplete or invalid. Check Recorder continuity"
-                    ) from None
-                if not is_preview:
-                    if candidate is not self.bonus_counters.current:
-                        await self.persist_then_install(
-                            self.bonus_counters.save_statistics, candidate, force_replan=False
-                        )
-                    self.report_history_issue(
-                        next(
-                            (
-                                seed.statistics.issue
-                                for seed in candidate.seeds
-                                if seed.statistics and seed.statistics.issue
-                            ),
-                            None,
-                        )
-                    )
+                await self._receive_statistics(pending, body, now, is_preview)
             if request.headers.get("X-OEP-View") == "commands":
                 return web.json_response(
                     {
@@ -652,3 +599,56 @@ class ContractAPI:
                     }
                 )
         return await self.snapshot(request)
+
+    async def _receive_unavailable_history(self, pending, body, now, is_preview):
+        """Record an expected Recorder failure for the admitted saved or draft request."""
+        if is_preview:
+            self.bonus_preview.issue = body["error"]
+        else:
+            self.report_history_issue(body["error"])
+            if body["error"] in ("history_missing", "unsupported_statistics"):
+                await self._retain_rejected_history(pending, body, now)
+
+    async def _receive_statistics(self, pending, body, now, is_preview):
+        """Validate and accept a report under the caller's lock."""
+        try:
+            channels = parse_statistics(body, pending)
+            if is_preview:
+                self.bonus_preview.receive(pending, channels, self.bonus_counters.current, now)
+            else:
+                candidate = derive_statistics(pending, channels, self.bonus_counters.current, now)
+        except (ValueError, TypeError, KeyError, OverflowError, OSError) as error:
+            if is_preview:
+                self.bonus_preview.issue = "incomplete_or_invalid_history"
+            else:
+                self.report_history_issue(
+                    "incomplete_or_invalid_history",
+                    f"{type(error).__name__}: {str(error)[:MAX_HISTORY_DIAGNOSTIC_CHARACTERS]}",
+                )
+                await self._retain_rejected_history(pending, body, now)
+            raise web.HTTPBadRequest(
+                text="Export statistics are incomplete or invalid. Check Recorder continuity"
+            ) from None
+        if not is_preview:
+            if candidate is not self.bonus_counters.current:
+                await self.persist_then_install(
+                    self.bonus_counters.save_statistics, candidate, force_replan=False
+                )
+            self.report_history_issue(
+                next(
+                    (
+                        seed.statistics.issue
+                        for seed in candidate.seeds
+                        if seed.statistics and seed.statistics.issue
+                    ),
+                    None,
+                )
+            )
+
+    async def _retain_rejected_history(self, pending, body, now):
+        """Keep the original checkpoint when a saved report invalidates its use."""
+        invalid = invalidate_statistics(self.bonus_counters.current, pending, body, now)
+        if invalid is not None and invalid is not self.bonus_counters.current:
+            await self.persist_then_install(
+                self.bonus_counters.save_statistics, invalid, force_replan=False
+            )

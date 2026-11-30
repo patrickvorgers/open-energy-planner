@@ -59,38 +59,7 @@ def realized_inputs(problem, bindings, records, start, end):
         if load < -ENERGY_TOLERANCE_KWH:
             raise ValueError("Realized household balance is negative")
         duration = (frame.end - frame.start).total_seconds() / SECONDS_PER_HOUR
-        totals = {
-            identity: fsum(
-                frame.channels[sources[source.source_id]["entity_id"]]
-                * (
-                    inverter.efficiency
-                    if sources[source.source_id].get("measurement_boundary", "ac") == "dc"
-                    else 1
-                )
-                for source in problem.pv_sources
-                if source.inverter_id == identity
-            )
-            for identity, inverter in inverters.items()
-        }
-        pv = []
-        for source in problem.pv_sources:
-            inverter = inverters[source.inverter_id]
-            if source.can_curtail or inverter.hybrid:
-                raise ValueError("Available PV needs uncurtailed, independent production evidence")
-            amount = frame.channels[sources[source.source_id]["entity_id"]]
-            if (
-                totals[source.inverter_id]
-                >= inverter.ac_limit_w / WATTS_PER_KW * duration * INVERTER_CLIPPING_THRESHOLD
-            ):
-                raise ValueError("Clipped PV cannot establish available production")
-            pv.append(
-                (
-                    source.source_id,
-                    amount
-                    if sources[source.source_id].get("measurement_boundary", "ac") == "dc"
-                    else amount / inverter.efficiency,
-                )
-            )
+        pv = _realized_pv(problem.pv_sources, inverters, sources, frame, duration)
         result.append(
             (
                 frame,
@@ -101,7 +70,7 @@ def realized_inputs(problem, bindings, records, start, end):
                     0,
                     max(0, load),
                     fsum(amount for _, amount in pv),
-                    pv_sources=tuple(pv),
+                    pv_sources=pv,
                 ),
             )
         )
@@ -109,6 +78,43 @@ def realized_inputs(problem, bindings, records, start, end):
     if cursor != end:
         raise PendingSettlement("Recorded quarter evidence is incomplete")
     return tuple(result)
+
+
+def _realized_pv(pv_sources, inverters, bindings, frame, duration):
+    """Convert independent PV observations to DC and reject aggregate inverter clipping."""
+    totals = {
+        identity: fsum(
+            frame.channels[bindings[source.source_id]["entity_id"]]
+            * (
+                inverter.efficiency
+                if bindings[source.source_id].get("measurement_boundary", "ac") == "dc"
+                else 1
+            )
+            for source in pv_sources
+            if source.inverter_id == identity
+        )
+        for identity, inverter in inverters.items()
+    }
+    pv = []
+    for source in pv_sources:
+        inverter = inverters[source.inverter_id]
+        if source.can_curtail or inverter.hybrid:
+            raise ValueError("Available PV needs uncurtailed, independent production evidence")
+        amount = frame.channels[bindings[source.source_id]["entity_id"]]
+        if (
+            totals[source.inverter_id]
+            >= inverter.ac_limit_w / WATTS_PER_KW * duration * INVERTER_CLIPPING_THRESHOLD
+        ):
+            raise ValueError("Clipped PV cannot establish available production")
+        pv.append(
+            (
+                source.source_id,
+                amount
+                if bindings[source.source_id].get("measurement_boundary", "ac") == "dc"
+                else amount / inverter.efficiency,
+            )
+        )
+    return tuple(pv)
 
 
 def score(capture, original, records, market_rows, contract, replay, seeds=()):
@@ -134,58 +140,72 @@ def score(capture, original, records, market_rows, contract, replay, seeds=()):
     )
     location = original["input_snapshot"].get("site_location")
     location = SiteLocation(**location) if location else None
-    result = {}
-    for scenario in COMPARISON_SCENARIOS:
-        commands = capture[scenario]["steps"]
-        stored = dict(opening)
-        counters = {}
-        bill(contract, actual[0][0], 0, 0, counters, seeds, market_rows, location)
-        opening_value = inventory(problem, stored)
-        purchase = sale = bonus = wear = 0.0
-        flows, tariffs = [], []
-        for frame, step in actual:
-            command = frozen_commands(commands, frame.start, frame.end)
-            flow, step_wear = replay(problem, step, stored, command)
-            stored = {row.device_id: row.end_kwh for row in flow.batteries}
-            amounts = bill(
-                contract,
-                frame,
-                flow.grid_import,
-                flow.grid_export,
-                counters,
-                seeds,
-                market_rows,
-                location,
-            )
-            purchase += amounts["purchase"]
-            sale += amounts["sale"]
-            bonus += amounts["bonus"]
-            wear += step_wear
-            tariffs.extend(amounts["tariffs"])
-            flows.append(flow)
-        consumption = evaluate_consumption(
-            problem, InstallationPlan(tuple(flows), Costs(0, 0, 0, 0, 0, 0, 0))
+    result = {
+        scenario: _score_scenario(
+            problem,
+            actual,
+            opening,
+            capture[scenario]["steps"],
+            market_rows,
+            contract,
+            replay,
+            seeds,
+            location,
         )
-        result[scenario] = {
-            "purchase": purchase,
-            "sale": sale,
-            "bonus": bonus,
-            "wear": wear,
-            "inventory_change": inventory(problem, stored) - opening_value,
-            "economic_cost": purchase
-            - sale
-            - bonus
-            + wear
-            - (inventory(problem, stored) - opening_value),
-            "corrected_import_kwh": consumption.corrected_import_kwh,
-            "import_kwh": consumption.grid_import_kwh,
-            "end_stored": stored,
-            "counters": counters,
-            "tariffs": tariffs,
-        }
+        for scenario in COMPARISON_SCENARIOS
+    }
     return {
         "start": capture["start"],
         "end": capture["end"],
         "opening_stored": dict(opening),
         **result,
+    }
+
+
+def _score_scenario(
+    problem, actual, opening, commands, market_rows, contract, replay, seeds, location
+):
+    """Replay one frozen sequence with independently owned counters and inventory."""
+    stored = dict(opening)
+    counters = {}
+    bill(contract, actual[0][0], 0, 0, counters, seeds, market_rows, location)
+    opening_value = inventory(problem, stored)
+    purchase = sale = bonus = wear = 0.0
+    flows, tariffs = [], []
+    for frame, step in actual:
+        command = frozen_commands(commands, frame.start, frame.end)
+        flow, step_wear = replay(problem, step, stored, command)
+        stored = {row.device_id: row.end_kwh for row in flow.batteries}
+        amounts = bill(
+            contract,
+            frame,
+            flow.grid_import,
+            flow.grid_export,
+            counters,
+            seeds,
+            market_rows,
+            location,
+        )
+        purchase += amounts["purchase"]
+        sale += amounts["sale"]
+        bonus += amounts["bonus"]
+        wear += step_wear
+        tariffs.extend(amounts["tariffs"])
+        flows.append(flow)
+    consumption = evaluate_consumption(
+        problem, InstallationPlan(tuple(flows), Costs(0, 0, 0, 0, 0, 0, 0))
+    )
+    inventory_change = inventory(problem, stored) - opening_value
+    return {
+        "purchase": purchase,
+        "sale": sale,
+        "bonus": bonus,
+        "wear": wear,
+        "inventory_change": inventory_change,
+        "economic_cost": purchase - sale - bonus + wear - inventory_change,
+        "corrected_import_kwh": consumption.corrected_import_kwh,
+        "import_kwh": consumption.grid_import_kwh,
+        "end_stored": stored,
+        "counters": counters,
+        "tariffs": tariffs,
     }

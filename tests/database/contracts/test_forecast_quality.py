@@ -1511,19 +1511,19 @@ def test_original_radiation_uses_frozen_manifest_not_newer_weather(archive):
             "start": (START + timedelta(hours=index)).isoformat(),
             "ghi": value,
             "received_at": (
-                START - timedelta(minutes=5) if index == 0 else START + timedelta(minutes=1)
+                START - timedelta(minutes=5) if index < 2 else START + timedelta(minutes=1)
             ).isoformat(),
         }
-        for index, value in enumerate((100, 200))
+        for index, value in enumerate((100, 130, 200))
     ]
     store.archive_series("weather", "original", rows)
     store.archive_series("weather", "new", [{**row, "ghi": 999} for row in rows])
     forecast = {"weather_version": "original", "issued_at": START.isoformat()}
-    assert original_radiation(store.documents, forecast, START, START + timedelta(hours=2)) == {
-        START: 100
-    }
+    expected = {START: 100, START + timedelta(hours=1): 130}
+    end = START + timedelta(hours=3)
+    assert original_radiation(store.documents, forecast, START, end) == expected
     restored = SqlDocuments(archive.documents.engine, "weather")
-    assert original_radiation(restored, forecast, START, START + timedelta(hours=2)) == {START: 100}
+    assert original_radiation(restored, forecast, START, end) == expected
 
 
 def test_daily_candidates_keep_cutoff_configuration_and_complete_day_eligibility(archive):

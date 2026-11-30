@@ -218,6 +218,23 @@ def contract_document(contract: ContractSchedule | None) -> dict:
     return document
 
 
+_BONUS_RULE_FIELDS = {
+    "rule_id",
+    "effective_from",
+    "rate_formula",
+    "cap_kwh",
+    "timezone",
+    "reset_month",
+    "reset_day",
+    "price_condition",
+    "window",
+    "start_time",
+    "end_time",
+    "monthly_schedule",
+    "prevent_battery_export",
+}
+
+
 def parse_bonuses(values, *, installation_timezone=None, periods=(), contract_id=None):
     """Translate bonus rules using the owning price rule's supplier contract boundary.
 
@@ -233,76 +250,69 @@ def parse_bonuses(values, *, installation_timezone=None, periods=(), contract_id
     """
     if not isinstance(values, list) or len(values) > MAX_CONTRACT_RULE_ITEMS:
         raise ValueError("Expected at most 64 bonus rules")
-    rules = []
-    allowed = {
-        "rule_id",
-        "effective_from",
-        "rate_formula",
-        "cap_kwh",
-        "timezone",
-        "reset_month",
-        "reset_day",
-        "price_condition",
-        "window",
-        "start_time",
-        "end_time",
-        "monthly_schedule",
-        "prevent_battery_export",
-    }
-    for raw in values:
-        if not isinstance(raw, dict) or set(raw) - allowed:
-            raise ValueError("Unsupported bonus fields")
-        data = dict(raw)
-        if installation_timezone is not None:
-            data["timezone"] = installation_timezone
-        data["effective_from"] = effective_instant(data["effective_from"], installation_timezone)
-        owner = next(
-            (
-                period
-                for period in reversed(periods)
-                if period.effective_from <= data["effective_from"]
-            ),
-            None,
+    return tuple(
+        _parse_bonus_definition(raw, installation_timezone, periods, contract_id) for raw in values
+    )
+
+
+def _parse_bonus_definition(raw, installation_timezone, periods, contract_id):
+    """Decode one rule and bind its stable identity to the owning supplier tariff."""
+    if not isinstance(raw, dict) or set(raw) - _BONUS_RULE_FIELDS:
+        raise ValueError("Unsupported bonus fields")
+    data = dict(raw)
+    if installation_timezone is not None:
+        data["timezone"] = installation_timezone
+    data["effective_from"] = effective_instant(data["effective_from"], installation_timezone)
+    owner = next(
+        (period for period in reversed(periods) if period.effective_from <= data["effective_from"]),
+        None,
+    )
+    if owner is not None and owner.contract_start is not None:
+        data["contract_start"] = owner.contract_start
+        if not data.get("rule_id"):
+            data["rule_id"] = uuid5(
+                NAMESPACE_URL, f"oep:{contract_id}:{owner.contract_start.isoformat()}"
+            ).hex
+    data["rate_formula"] = Formula(data["rate_formula"])
+    if data.get("price_condition") is not None:
+        data["price_condition"] = _parse_bonus_condition(data["price_condition"])
+    if "monthly_schedule" in data:
+        data["monthly_schedule"] = _parse_monthly_bonus_schedule(data["monthly_schedule"])
+    return BonusRule(**data)
+
+
+def _parse_bonus_condition(condition):
+    """Require an explicit decimal comparison without changing the authored formula."""
+    if not isinstance(condition, dict) or set(condition) != {
+        "expression",
+        "operator",
+        "threshold",
+    }:
+        raise ValueError("Expected an explicit price comparison")
+    if type(condition["threshold"]) not in (str, int, float):
+        raise ValueError("Comparison threshold must be a decimal price")
+    try:
+        return ComparisonCondition(
+            Formula(condition["expression"]),
+            ComparisonOperator(condition["operator"]),
+            Decimal(str(condition["threshold"])),
         )
-        if owner is not None and owner.contract_start is not None:
-            data["contract_start"] = owner.contract_start
-            if not data.get("rule_id"):
-                data["rule_id"] = uuid5(
-                    NAMESPACE_URL, f"oep:{contract_id}:{owner.contract_start.isoformat()}"
-                ).hex
-        data["rate_formula"] = Formula(data["rate_formula"])
-        if data.get("price_condition") is not None:
-            condition = data["price_condition"]
-            if not isinstance(condition, dict) or set(condition) != {
-                "expression",
-                "operator",
-                "threshold",
-            }:
-                raise ValueError("Expected an explicit price comparison")
-            if type(condition["threshold"]) not in (str, int, float):
-                raise ValueError("Comparison threshold must be a decimal price")
-            try:
-                data["price_condition"] = ComparisonCondition(
-                    Formula(condition["expression"]),
-                    ComparisonOperator(condition["operator"]),
-                    Decimal(str(condition["threshold"])),
-                )
-            except InvalidOperation as error:
-                raise ValueError("Invalid comparison threshold") from error
-        if "monthly_schedule" in data:
-            schedule = data["monthly_schedule"]
-            if not isinstance(schedule, list) or len(schedule) != MONTHS_PER_YEAR:
-                raise ValueError("Monthly schedule requires twelve months")
-            entries = []
-            for entry in schedule:
-                if entry is not None and (
-                    not isinstance(entry, dict) or set(entry) != {"start_time", "end_time"}
-                ):
-                    raise ValueError("Expected a monthly clock range or null")
-                entries.append(ClockWindow(**entry) if entry is not None else None)
-            data["monthly_schedule"] = tuple(entries)
-        rules.append(BonusRule(**data))
-    return tuple(rules)
+    except InvalidOperation as error:
+        raise ValueError("Invalid comparison threshold") from error
+
+
+def _parse_monthly_bonus_schedule(schedule):
+    """Decode twelve exact local-clock entries while preserving disabled months."""
+    if not isinstance(schedule, list) or len(schedule) != MONTHS_PER_YEAR:
+        raise ValueError("Monthly schedule requires twelve months")
+    entries = []
+    for entry in schedule:
+        if entry is not None and (
+            not isinstance(entry, dict) or set(entry) != {"start_time", "end_time"}
+        ):
+            raise ValueError("Expected a monthly clock range or null")
+        entries.append(ClockWindow(**entry) if entry is not None else None)
+    return tuple(entries)
 
 
 def bonus_document(rule):

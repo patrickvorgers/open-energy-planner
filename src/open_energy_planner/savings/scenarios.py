@@ -45,6 +45,63 @@ def scenario(plan, reference, *, without_battery=False, calculated=False):
     Only a reference just returned by comparison may set calculated to reuse its
     complete physical flows. Archived references always retain replay validation.
     """
+    view, service_flows = _reference_chart_inputs(plan, reference, without_battery)
+    view["expected_flows"] = _reference_chart_flows(view, reference, service_flows, calculated)
+    _restore_appliance_chart(plan, view)
+    reference = _comparison_with_electricity_cost(reference)
+    result = {"comparison": reference, "chart": view}
+    if reference.get("financial_issue"):
+        result["issue"] = reference["financial_issue"]
+    return result
+
+
+def _reference_chart_flows(view, reference, service_flows, calculated):
+    """Validate archived replay and project the original physical and service rows."""
+    basis = view["input_snapshot"]["problem"]
+    physics = physical_context(view)
+    stored = {unit.device_id: unit.battery.initial_kwh for unit in physics.batteries}
+    physical_flows = []
+    for index, (step, recorded) in enumerate(
+        zip(physics.intervals, reference["reference"], strict=True)
+    ):
+        flow = recorded if calculated else dispatch(physics, step, stored)
+        _validate_reference_flow(flow, recorded)
+        stored = flow["stored"]
+        physical_flows.append(
+            {
+                "grid_import": flow["import_kwh"],
+                "grid_export": flow["export_kwh"],
+                "batteries": [
+                    {"device_id": identity, **values}
+                    for identity, values in flow["batteries"].items()
+                ],
+                "inverters": flow["inverters"],
+                "solar": flow["solar"],
+                "ev": deepcopy(service_flows[index]["ev"]) if basis.get("ev_work") else [],
+                "thermal": deepcopy(service_flows[index]["thermal"])
+                if basis.get("thermal_work")
+                else [],
+            }
+        )
+    return physical_flows
+
+
+def _comparison_with_electricity_cost(reference):
+    """Detach the comparison and derive the chart's electricity subtotal from finite amounts."""
+    reference = deepcopy(reference)
+    for costs in (reference.get("reference_costs"), reference.get("ems_costs")):
+        if costs is not None:
+            amounts = [costs.get(key) for key in ("purchase", "sale", "bonus")]
+            costs["electricity_cost"] = (
+                amounts[0] - amounts[1] - amounts[2]
+                if all(type(value) in (int, float) and isfinite(value) for value in amounts)
+                else None
+            )
+    return reference
+
+
+def _reference_chart_inputs(plan, reference, without_battery):
+    """Detach the physical chart inputs and align them with the reference service schedule."""
     view = {
         "input_snapshot": {
             "problem": deepcopy(plan["input_snapshot"]["problem"]),
@@ -70,47 +127,30 @@ def scenario(plan, reference, *, without_battery=False, calculated=False):
     if initial is not None:
         for unit in basis["batteries"]:
             unit["battery"]["initial_kwh"] = initial[unit["device_id"]]
-    physics = physical_context(view)
-    stored = {unit.device_id: unit.battery.initial_kwh for unit in physics.batteries}
-    physical_flows = []
-    for step, recorded in zip(physics.intervals, reference["reference"], strict=True):
-        flow = recorded if calculated else dispatch(physics, step, stored)
-        if (
-            any(
-                not isclose(flow[key], recorded[key], rel_tol=0, abs_tol=ENERGY_TOLERANCE_KWH)
-                for key in ("import_kwh", "export_kwh")
-            )
-            or flow["stored"].keys() != recorded["stored"].keys()
-            or any(
-                not isclose(
-                    value, recorded["stored"][identity], rel_tol=0, abs_tol=ENERGY_TOLERANCE_KWH
-                )
-                for identity, value in flow["stored"].items()
-            )
-        ):
-            raise ValueError(
-                "Original reference physics cannot be reproduced. Bars are unavailable"
-            )
-        stored = flow["stored"]
-        physical_flows.append(
-            {
-                "grid_import": flow["import_kwh"],
-                "grid_export": flow["export_kwh"],
-                "batteries": [
-                    {"device_id": identity, **values}
-                    for identity, values in flow["batteries"].items()
-                ],
-                "inverters": flow["inverters"],
-                "solar": flow["solar"],
-                "ev": deepcopy(service_flows[len(physical_flows)]["ev"])
-                if basis.get("ev_work")
-                else [],
-                "thermal": deepcopy(service_flows[len(physical_flows)]["thermal"])
-                if basis.get("thermal_work")
-                else [],
-            }
+    return view, service_flows
+
+
+def _validate_reference_flow(flow, recorded):
+    """Reject grid or stock outcomes that do not agree with the original quantities."""
+    if (
+        any(
+            not isclose(flow[key], recorded[key], rel_tol=0, abs_tol=ENERGY_TOLERANCE_KWH)
+            for key in ("import_kwh", "export_kwh")
         )
-    view["expected_flows"] = physical_flows
+        or flow["stored"].keys() != recorded["stored"].keys()
+        or any(
+            not isclose(
+                value, recorded["stored"][identity], rel_tol=0, abs_tol=ENERGY_TOLERANCE_KWH
+            )
+            for identity, value in flow["stored"].items()
+        )
+    ):
+        raise ValueError("Original reference physics cannot be reproduced. Bars are unavailable")
+
+
+def _restore_appliance_chart(plan, view):
+    """Group immediate appliance usage separately from the remaining household demand."""
+    basis = view["input_snapshot"]["problem"]
     if plan["input_snapshot"]["problem"].get("appliances"):
         basis["appliances"] = deepcopy(plan["input_snapshot"]["problem"]["appliances"])
         view["appliance_schedule"] = appliance_schedule(plan, immediate=True)
@@ -118,19 +158,6 @@ def scenario(plan, reference, *, without_battery=False, calculated=False):
             interval["load_kwh"] -= sum(
                 row["interval_kwh"][index] for row in view["appliance_schedule"]
             )
-    reference = deepcopy(reference)
-    for costs in (reference.get("reference_costs"), reference.get("ems_costs")):
-        if costs is not None:
-            amounts = [costs.get(key) for key in ("purchase", "sale", "bonus")]
-            costs["electricity_cost"] = (
-                amounts[0] - amounts[1] - amounts[2]
-                if all(type(value) in (int, float) and isfinite(value) for value in amounts)
-                else None
-            )
-    result = {"comparison": reference, "chart": view}
-    if reference.get("financial_issue"):
-        result["issue"] = reference["financial_issue"]
-    return result
 
 
 def scenarios(plan, self_consumption):

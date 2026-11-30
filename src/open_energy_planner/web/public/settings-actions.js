@@ -51,6 +51,36 @@ export function closeSettingsNavigation(focus = false) {
     if (focus) toggle?.focus();
 }
 
+/** Create the existing mobile menu controls for the installed sidebar. */
+function createMobileMenu() {
+    const sidebar = document.querySelector(".sidebar");
+    const mobileBar = document.createElement("div"), name = document.createElement("strong"), toggle = document.createElement("button");
+    mobileBar.className = "settings-mobilebar"; name.textContent = "Open Energy Planner";
+    toggle.type = "button"; toggle.className = "secondary"; toggle.textContent = "Menu";
+    sidebar.id = "settings-navigation"; toggle.setAttribute("aria-controls", sidebar.id); toggle.setAttribute("aria-expanded", "false");
+    mobileBar.append(name, toggle); document.body.prepend(mobileBar);
+    return {sidebar, mobileBar, toggle};
+}
+
+/** Keep sidebar visibility and focus aligned with menu and document events. */
+function bindMobileMenu(sidebar, mobileBar, toggle) {
+    const closeNavigation = () => closeSettingsNavigation();
+    toggle.onclick = () => { const open = sidebar.classList.toggle("settings-menu-open"); toggle.setAttribute("aria-expanded", String(open)); };
+    const mobileViewport = window.matchMedia("(max-width: 640px)");
+    mobileViewport.addEventListener("change", event => { if (!event.matches) closeNavigation(); });
+    document.addEventListener("click", event => {
+        if (sidebar.contains(event.target) && event.target.closest("a")) {
+            closeNavigation();
+            if (mobileViewport.matches) toggle.focus();
+        } else if (!sidebar.contains(event.target) && !mobileBar.contains(event.target)) closeNavigation();
+        for (const menu of document.querySelectorAll(".settings-more[open]")) if (!menu.contains(event.target)) menu.open = false;
+    });
+    document.addEventListener("keydown", event => {
+        if (event.key === "Escape") for (const menu of document.querySelectorAll(".settings-more[open]")) { menu.open = false; menu.querySelector("summary").focus(); }
+        if (event.key === "Escape" && sidebar.classList.contains("settings-menu-open")) { closeNavigation(); toggle.focus(); }
+    });
+}
+
 /** Bind shared settings navigation once after the sidebar markup exists.
  * Insert a mobile Menu bar and register document click and keydown listeners.
  * Keep aria-controls and aria-expanded synchronized with sidebar visibility.
@@ -95,12 +125,7 @@ export function bindSettingsActions() {
         } finally { setTimeout(refreshVersion, versionRefreshMilliseconds); }
     }
     refreshVersion();
-    const sidebar = document.querySelector(".sidebar");
-    const mobileBar = document.createElement("div"), name = document.createElement("strong"), toggle = document.createElement("button");
-    mobileBar.className = "settings-mobilebar"; name.textContent = "Open Energy Planner";
-    toggle.type = "button"; toggle.className = "secondary"; toggle.textContent = "Menu";
-    sidebar.id = "settings-navigation"; toggle.setAttribute("aria-controls", sidebar.id); toggle.setAttribute("aria-expanded", "false");
-    mobileBar.append(name, toggle); document.body.prepend(mobileBar);
+    const {sidebar, mobileBar, toggle} = createMobileMenu();
     import("./notifications.js").then(module => {
         notifications = module;
         module.bindNotifications(pendingToken);
@@ -120,19 +145,5 @@ export function bindSettingsActions() {
             if (frame?.contentWindow === window) frame.dispatchEvent(new CustomEvent("oep-notifications", {detail: {source: document, ...document.oepNotificationState}}));
         } catch { /* A standalone document keeps its recovery advice in its own navigation. */ }
     });
-    const closeNavigation = () => closeSettingsNavigation();
-    toggle.onclick = () => { const open = sidebar.classList.toggle("settings-menu-open"); toggle.setAttribute("aria-expanded", String(open)); };
-    const mobileViewport = window.matchMedia("(max-width: 640px)");
-    mobileViewport.addEventListener("change", event => { if (!event.matches) closeNavigation(); });
-    document.addEventListener("click", event => {
-        if (sidebar.contains(event.target) && event.target.closest("a")) {
-            closeNavigation();
-            if (mobileViewport.matches) toggle.focus();
-        } else if (!sidebar.contains(event.target) && !mobileBar.contains(event.target)) closeNavigation();
-        for (const menu of document.querySelectorAll(".settings-more[open]")) if (!menu.contains(event.target)) menu.open = false;
-    });
-    document.addEventListener("keydown", event => {
-        if (event.key === "Escape") for (const menu of document.querySelectorAll(".settings-more[open]")) { menu.open = false; menu.querySelector("summary").focus(); }
-        if (event.key === "Escape" && sidebar.classList.contains("settings-menu-open")) { closeNavigation(); toggle.focus(); }
-    });
+    bindMobileMenu(sidebar, mobileBar, toggle);
 }

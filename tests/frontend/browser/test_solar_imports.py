@@ -385,6 +385,9 @@ def test_first_unreadable_link_has_no_assumed_panel_geometry(app_page, recovered
     expect(angle).to_have_value("82")
     expect(angle).to_be_disabled()
     expect(rating).to_have_value("2.4")
+    ownership = source.locator("[data-panel-ownership]")
+    expect(ownership).to_contain_text("Managed by Home Assistant")
+    expect(ownership).not_to_contain_text("Your draft is retained")
     assert read_settings(page, url)["solar"] is None
     proposal["providers"][0]["panels"][0]["azimuth"] = 91
     assert page.request.post(
@@ -400,6 +403,7 @@ def test_first_unreadable_link_has_no_assumed_panel_geometry(app_page, recovered
         ).ok
         page.clock.fast_forward(31000)
         expect(angle).to_be_enabled()
+        expect(ownership).to_contain_text("Manual panel settings")
         angle.fill("123")
         expect(rating).to_have_value("2.4")
     page.get_by_role("button", name="Continue", exact=True).click()
@@ -509,6 +513,10 @@ def test_unrelated_save_preserves_panel_watts_and_configuration_version(
     assert read_settings(page, url)["solar"] == original
     if "\n" in panel_name or "\r" in panel_name:
         installation_area(page, 1, edit=True)
+        shortcut = groups.first.get_by_label("Direction shortcut", exact=True)
+        expect(shortcut).to_have_value("180")
+        shortcut.select_option("")
+        expect(page.locator("#installation-save-state")).not_to_contain_text("Unsaved changes")
         groups.first.get_by_label("Panel group name", exact=True).fill("Forecastroof")
         expect(page.locator("#installation-save-state")).to_contain_text("Unsaved changes")
         page.get_by_role("button", name="Save installation", exact=True).click()
