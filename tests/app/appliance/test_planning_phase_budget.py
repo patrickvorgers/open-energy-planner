@@ -1,7 +1,7 @@
 """Shared uniform phase grids cannot exhaust planning for unrelated appliances."""
 
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -11,7 +11,7 @@ from open_energy_planner.appliances.cycles.model import CycleProfile
 from open_energy_planner.installation.model import InstallationProblem
 from open_energy_planner.optimization.domain import Interval
 from open_energy_planner.planning import InputSnapshot
-from tests.app.appliance.support import NOW
+from tests.app.appliance.support import ENTITY, NOW
 
 
 @pytest.mark.parametrize("distinct", [True, False])
@@ -159,4 +159,107 @@ def test_many_partial_uniform_profiles_keep_other_tasks_and_household_energy(
     assert all(
         service.state["tasks"][entity]["status"] == ("running" if fixed else "forecast_not_ready")
         for entity in set(entities) - admitted
+    )
+
+
+@pytest.mark.parametrize("composite", [False, True])
+@pytest.mark.parametrize("case", ["valid", "other_forecast", "catalogue", "limited_cycle"])
+def test_excluded_meter_replacement_uses_selected_forecast_and_validates_both(
+    service, composite, case, monkeypatch
+):
+    """Separate service removes .5 hours of chosen forecast. Invalid evidence retains the full original."""
+    intervals = tuple(Interval(NOW + timedelta(hours=index), 1, 0.2, 0, 0.9) for index in range(2))
+    problem = InstallationProblem(intervals, (), (), (), 5000, 5000)
+    snapshot = InputSnapshot(
+        "snapshot", "configuration", NOW, "measurement", "forecast", "prices", problem
+    )
+    residual = {
+        "version": "residual-composite",
+        "issued_at": NOW.isoformat(),
+        "steps": [{"start": NOW.isoformat(), "duration_h": 2, "kwh": 0.4}],
+    }
+    residual_baseline = {
+        **residual,
+        "version": "residual-baseline",
+        "steps": [{"start": NOW.isoformat(), "duration_h": 2, "kwh": 0.6}],
+    }
+    covering = {
+        "version": "meter-composite",
+        "issued_at": NOW.isoformat(),
+        "steps": [
+            {"start": (NOW - timedelta(minutes=30)).isoformat(), "duration_h": 3, "kwh": 0.6}
+        ],
+    }
+    baseline = {
+        **covering,
+        "version": "meter-baseline",
+        "steps": [{**covering["steps"][0], "kwh": 1.2}],
+    }
+    row = {"entity_id": ENTITY, "forecast": covering, "baseline_forecast": baseline}
+    result = {
+        "devices": [row],
+        "residual": residual,
+        "residual_baseline": residual_baseline,
+        "separated_entities": [ENTITY],
+        "configuration_version": service.consumers.version,
+    }
+    if case == "other_forecast":
+        # Validation must reject stale excluded-meter evidence even for the unused model.
+        unchosen = baseline if composite else covering
+        unchosen["issued_at"] = (NOW - timedelta(hours=1)).isoformat()
+    elif case == "catalogue":
+        result["separated_entities"] = []
+    if case == "limited_cycle":
+        from open_energy_planner.appliances.cycles import service as cycle_service
+
+        data = deepcopy(service.state)
+        data["devices"][ENTITY] = {
+            "shiftable": True,
+            "profile": asdict(
+                CycleProfile(
+                    (1000, 3000, 500),
+                    phase_durations_seconds=(300, 30, 600),
+                )
+            ),
+        }
+        service.commit(data)
+        service.submit(ENTITY, "phase-limited", NOW, NOW + timedelta(hours=1), NOW)
+        monkeypatch.setattr(cycle_service, "MAX_PHASE_BOUNDARY_CHECKS", 0)
+    tasks_before = deepcopy(service.state["tasks"])
+    service.consumers.result = result
+    demand = SimpleNamespace(
+        forecast=SimpleNamespace(model="consumer-composite-v1" if composite else "household")
+    )
+    left, right = NOW + timedelta(minutes=15), NOW + timedelta(minutes=45)
+
+    prepared = service.prepare(
+        snapshot,
+        demand,
+        NOW,
+        excluded_entities={ENTITY},
+        replacement_windows=((ENTITY, left, right),),
+    )
+
+    assert service.state["tasks"] == tasks_before
+    if case in ("other_forecast", "catalogue"):
+        assert prepared == replace(snapshot, appliance_revision=service.planning_revision)
+        assert service.issue == (
+            "Appliance forecast boundary unavailable. Retaining household forecast"
+            if case == "other_forecast"
+            else "Appliance forecasts not ready. Retaining household forecast"
+        )
+        return
+    assert service.issue is None
+    assert prepared.problem.appliances == ()
+    assert service._phase_limited_entities == ({ENTITY} if case == "limited_cycle" else set())
+    assert prepared.appliance_evidence == (residual if composite else residual_baseline,)
+    component = next(item for item in prepared.load_components if item.entity_id == ENTITY)
+    assert component.forecast_version == ("meter-composite" if composite else "meter-baseline")
+    assert sum(step.kwh for step in component.forecast_steps) == pytest.approx(
+        0.4 if composite else 0.8
+    )
+    assert sum(step.kwh for step in component.steps) == pytest.approx(0.3 if composite else 0.6)
+    assert {left, right} <= {step.start for step in prepared.problem.intervals}
+    assert sum(step.load_kwh for step in prepared.problem.intervals) == pytest.approx(
+        0.7 if composite else 1.2
     )

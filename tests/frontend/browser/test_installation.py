@@ -259,6 +259,11 @@ def test_installation_summary_totals_reserves_power_and_goal_without_saving_draf
     expect(reserve.locator(".capacity-detail")).to_have_text(
         "3.21 kWh reserved" if battery_count == 1 else "5.21 kWh reserved"
     )
+    editor.get_by_label("Minimum state of charge (%)", exact=True).fill("0")
+    expect(reserve.locator("strong")).to_have_text("0.0%" if battery_count == 1 else "Per battery")
+    expect(reserve.locator(".capacity-detail")).to_have_text(
+        "0 kWh reserved" if battery_count == 1 else "2 kWh reserved"
+    )
     expect(page.locator("#installation-capacity-note")).to_contain_text(
         "Unsaved configuration values"
     )
@@ -579,8 +584,10 @@ def test_battery_calibration_is_opt_in_and_survives_explicit_save(app_page):
     toggle = editor.get_by_label("Periodic battery calibration", exact=True)
     expect(toggle).not_to_be_checked()
     expect(editor.get_by_label("Calibration interval (days)", exact=True)).not_to_be_visible()
+    expect(editor.get_by_label("Calibration interval (days)", exact=True)).to_be_disabled()
     toggle.check()
     expect(editor.get_by_label("Calibration interval (days)", exact=True)).to_have_value("14")
+    expect(editor.get_by_label("Calibration interval (days)", exact=True)).to_be_enabled()
     expect(editor.get_by_label("Calibration hold (hours)", exact=True)).to_have_value("3")
     interval = editor.get_by_label("Calibration interval (days)", exact=True)
     interval.fill("181")
@@ -889,6 +896,12 @@ def test_hybrid_converter_name_refresh_keeps_battery_draft(app_page):
     page.clock.fast_forward(31000)
     expect(connection.locator("option:checked")).to_contain_text("South extension")
     expect(connection).to_have_value("converter0")
+    assert connection.locator("option").evaluate_all(
+        "options => options.map(option => option.value)"
+    ) == [
+        "standalone",
+        "converter0",
+    ]
     expect(battery.get_by_label("Maximum charge power (kW)", exact=True)).to_have_value("2.35")
 
 
@@ -1138,6 +1151,48 @@ def test_installation_failed_save_retains_draft_and_retries(app_page):
     saved = read_settings(page, url)
     assert saved["demand"]["version"]
     assert saved["installation"]["version"] and saved["solar"]["version"]
+
+
+@pytest.mark.parametrize("outcome", ["success", "failure"])
+def test_wizard_preview_cannot_override_back_navigation(app_page, outcome):
+    """A pending review reply cannot move the user away from the chosen earlier wizard stage."""
+    page, url = app_page
+    discover(page, url)
+    connect(page)
+    grid(page)
+    forward = page.get_by_role("button", name="Continue", exact=True)
+    forward.click()
+    expect(page.get_by_role("heading", name="Batteries", exact=True)).to_be_visible()
+
+    preview_path = "**/v1/setup/preview"
+    held = []
+
+    def hold_preview(route):
+        """Keep the real request pending while the user clicks Back."""
+        held.append(route)
+
+    page.route(preview_path, hold_preview)
+    with page.expect_request(preview_path):
+        forward.click()
+    page.get_by_role("button", name="Back", exact=True).click()
+    solar = page.locator('[data-step="1"]')
+    expect(solar).to_be_visible()
+    if outcome == "success":
+        response = held[0].fetch()
+        assert response.ok
+        held[0].fulfill(response=response)
+    else:
+        held[0].fulfill(status=409, body="Outdated installation preview")
+    wait_for_product_reads(page)
+    expect(solar).to_be_visible()
+    expect(page.locator("#status")).not_to_contain_text("Outdated installation preview")
+
+    page.unroute(preview_path, hold_preview)
+    forward.click()
+    expect(page.get_by_role("heading", name="Batteries", exact=True)).to_be_visible()
+    forward.click()
+    expect(page.locator('[data-step="3"]')).to_be_visible()
+    assert read_settings(page, url)["installation"] is None
 
 
 def test_grid_only_app_wizard_keeps_optional_devices_absent(app_page):
@@ -1537,6 +1592,8 @@ def test_configured_grid_and_solar_remain_visible_without_measurements_or_histor
     sensor = page.get_by_label("Production energy sensor", exact=True)
     expect(sensor).to_have_value("sensor.roof")
     expect(sensor.locator("option:checked")).to_contain_text("Missing or incompatible")
+    expect(sensor).to_be_disabled()
+    assert sensor.get_attribute("aria-describedby")
     expect(page.locator("#battery-rows > fieldset")).to_have_count(0)
 
 
@@ -1714,7 +1771,9 @@ def test_installation_design_reveals_invalid_unselected_source_before_advancing(
     page.get_by_role("button", name="Continue", exact=True).click()
     expect(page.locator("#installation-solar")).to_have_value("1")
     second = page.locator("#solar-rows > fieldset").nth(1)
-    expect(second.get_by_label("Panel capacity (kWp)", exact=True)).to_be_visible()
+    capacity = second.get_by_label("Panel capacity (kWp)", exact=True)
+    expect(capacity).to_be_visible()
+    expect(capacity).to_be_focused()
     assert read_settings(page, url)["installation"] is None
     expect(page.get_by_role("button", name="Save installation", exact=True)).to_be_hidden()
     second.get_by_label("Panel capacity (kWp)", exact=True).fill("2")
@@ -1724,7 +1783,8 @@ def test_installation_design_reveals_invalid_unselected_source_before_advancing(
     assert read_settings(page, url)["installation"] is None
 
 
-def test_installation_lists_four_solar_sources_and_all_grid_meters(app_page):
+@pytest.mark.parametrize("explicit_settlement", [False, True])
+def test_installation_lists_four_solar_sources_and_all_grid_meters(app_page, explicit_settlement):
     """HA and connection summaries list every meter. Four independent PV drafts retain their values and IDs."""
     page, url = app_page
     body = discover(page, url, devices=True)
@@ -1756,10 +1816,12 @@ def test_installation_lists_four_solar_sources_and_all_grid_meters(app_page):
         {"entity_id": "sensor." + name, "sign": sign}
         for name, sign in (("terrace", 1), ("carport", 1), ("incoming2", 1), ("outgoing2", -1))
     )
-    hints["settlement"] = {
+    settlement = {
         "imports": ["sensor.incoming", "sensor.incoming2"],
         "exports": ["sensor.outgoing", "sensor.outgoing2"],
     }
+    if explicit_settlement:
+        hints["settlement"] = settlement
     hints["grid_export"] = "sensor.outgoing"
     assert page.request.post(
         url + "/v1/ha/catalogue", headers={"Authorization": f"Bearer {TOKEN}"}, data=body
@@ -1769,15 +1831,15 @@ def test_installation_lists_four_solar_sources_and_all_grid_meters(app_page):
     for title, expected in (
         ("Solar sources", hints["solar_sources"]),
         ("Grid power sensors", hints["grid_power_entities"]),
-        ("Grid import energy meters", hints["settlement"]["imports"]),
-        ("Grid export energy meters", hints["settlement"]["exports"]),
+        ("Grid import energy meters", settlement["imports"]),
+        ("Grid export energy meters", settlement["exports"]),
     ):
         row = page.locator("#ha-installation-facts > div").filter(
             has=page.locator("dt", has_text=title)
         )
         expect(row.locator("li")).to_have_count(len(expected))
-        for entity in expected:
-            expect(row).to_contain_text(entity)
+        resolved = row.locator("li").all_text_contents()
+        assert [label.rsplit("(", 1)[-1].removesuffix(")") for label in resolved] == expected
     page.get_by_role("button", name="Continue", exact=True).click()
     expect(page.locator("#installation-grid-sources")).to_contain_text("sensor.incoming2")
     expect(page.locator("#installation-grid-sources")).to_contain_text("sensor.outgoing2")

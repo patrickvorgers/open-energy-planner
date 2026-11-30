@@ -169,10 +169,24 @@ def test_delayed_background_reload_preserves_newer_installation_ownership(
     else:
         expect(maximum).to_be_disabled()
         # The next real write must use the new revision, never the delayed snapshot's guards.
+        writes = []
+        page.on(
+            "request",
+            lambda request: (
+                writes.append(request.post_data_json)
+                if request.method == "PUT" and request.url.endswith("/v1/setup")
+                else None
+            ),
+        )
         page.get_by_role("button", name="Edit installation", exact=True).click()
         maximum.fill("8")
         page.locator("#save").click()
         expect(page.locator("#installation-save-state")).to_contain_text("Installation saved.")
+        assert len(writes) == 1
+        assert {
+            area: writes[0][area]["expected_version"]
+            for area in ("installation", "solar", "demand")
+        } == {area: owned[area]["version"] for area in ("installation", "solar", "demand")}
         assert (
             read_settings(page, url)["installation"]["version"] != owned["installation"]["version"]
         )

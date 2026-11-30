@@ -173,8 +173,20 @@ def test_simulation_failure_keeps_plan_and_evidence_can_retry_independently(app_
         else:
             route.fulfill(json={"plan_id": "different-plan"})
 
+    def fail_evidence(route):
+        """Contrast an unavailable archive read with evidence belonging to a different original."""
+        if failure == "http-error":
+            route.fulfill(status=503)
+        else:
+            route.fulfill(
+                json={
+                    "plan_id": "different-plan",
+                    "evidence": {"issue": "Wrong plan evidence sentinel", "summary": []},
+                }
+            )
+
     page.route("**/comparison?view=simulations", fail_simulations)
-    page.route("**/comparison?view=evidence", lambda route: route.fulfill(status=503))
+    page.route("**/comparison?view=evidence", fail_evidence)
     page.goto(url + "/overview")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
@@ -187,6 +199,7 @@ def test_simulation_failure_keeps_plan_and_evidence_can_retry_independently(app_
     expect(page.locator("#plan-evidence-status")).to_contain_text(
         "Close and reopen this panel to retry"
     )
+    expect(page.locator("#plan-evidence-panel")).not_to_contain_text("Wrong plan evidence sentinel")
     page.unroute("**/comparison?view=evidence")
     page.get_by_text("Understand this plan", exact=True).click()
     page.get_by_text("Understand this plan", exact=True).click()

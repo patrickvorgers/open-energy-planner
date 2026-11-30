@@ -129,9 +129,13 @@ def test_optimizer_grid_strip_matches_selected_plan_and_chart_window(app_page):
     assert blocks.count() > 1
     page.locator('[data-hours="0"]').click()
     assert blocks.count() > 1
+    previous_tooltip = tooltip.element_handle()
+    assert previous_tooltip is not None
     page.locator("#plan-version").select_option("documentation-inactive")
     expect(legend.get_by_text("Zero on the meter", exact=True)).to_have_count(1)
     expect(blocks).to_have_count(0)
+    expect(tooltip).to_have_count(1)
+    assert not previous_tooltip.evaluate("element => element.isConnected")
 
 
 def test_documentation_installation_shows_saved_limits_and_real_source_relationships(app_page):

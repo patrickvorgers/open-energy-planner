@@ -51,10 +51,12 @@ def test_fine_observation_replaces_the_same_hourly_cycle_without_double_counting
     coarse = hourly_rows(first - timedelta(hours=1), [0, 0, 1250 / 3, 250 / 3, 0, 0])
     begin(service, first - timedelta(hours=1), first + timedelta(hours=5))
     upload(service, coarse)
+    hourly_estimate = json.dumps(service.state["devices"][ENTITY]["hourly_profile"])
     service.learn_history(ENTITY, POWER, fine, False, NOW)
     row = service.document()["devices"][0]
     assert row["profile"]["samples"] == 1
     assert row["profile_sources"] == {"hourly_cycles": 0, "fine_cycles": 1}
+    assert json.dumps(service.state["devices"][ENTITY]["hourly_profile"]) == hourly_estimate
     assert sum(row["profile"]["power_w"]) / 12000 == pytest.approx(0.5)
     assert len(list(service.documents.iter_prefix("appliance-hourly-"))) == 1
     assert len(list(service.documents.iter_prefix("appliance-detected-"))) == 1
