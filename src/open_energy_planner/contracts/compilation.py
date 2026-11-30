@@ -98,11 +98,13 @@ class BonusCompiler:
         if not specs:
             raise ValueError("bonus_export_measurement_required")
         source_identity = export_identity(spec.entity_id for spec in specs)
-        seeds = {(seed.rule_id, seed.period_start): seed for seed in book.seeds}
-        return tuple(
-            _project_counter_evidence(policy, now, book.version, seeds, source_identity)
-            for policy in policies
-        )
+        seeds = {
+            (seed.rule_id, seed.period_start): seed
+            for seed in book.seeds
+            if seed.entity_id == source_identity
+        }
+        version = book.version
+        return tuple(_project_counter_evidence(policy, now, version, seeds) for policy in policies)
 
     def compile(self, contract, intervals, prices, now, book, configuration, report):
         """Use all-grid-export annual counters and per-segment extra rates without mutating actual state."""
@@ -183,13 +185,11 @@ def _started_policies(families, now, identities):
         yield policy
 
 
-def _project_counter_evidence(policy, now, counter_version, seeds, source_identity):
-    """Require a confirmed statistics seed for this policy, period and meter identity."""
+def _project_counter_evidence(policy, now, counter_version, seeds):
+    """Require a confirmed statistics seed for this policy and period from the matching meters."""
     period_start = policy.period_start(now)
     seed = seeds.get((policy.rule_id, period_start))
-    if seed is None or seed.entity_id != source_identity:
-        raise ValueError("bonus_counter_baseline_required")
-    if seed.statistics is None:
+    if seed is None or seed.statistics is None:
         raise ValueError("bonus_counter_baseline_required")
     basis = seed.statistics
     return BonusEvidence(
