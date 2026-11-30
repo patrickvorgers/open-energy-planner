@@ -338,3 +338,79 @@ def test_invalid_recent_response_leaves_valid_receipts_until_a_corrected_retry(w
         assert await reopened.read(location, now + timedelta(minutes=45)) == updated
 
     asyncio.run(scenario())
+
+
+def test_corrected_temperature_receipts_feed_only_eligible_daily_models(weather_documents):
+    """Feed actual provider receipts into the daily model archive and preserve as-of training."""
+    from unittest.mock import patch
+
+    from open_energy_planner.demand.calculation.forecasting import RidgeDemandModel
+    from open_energy_planner.demand.calculation.model import DemandConfiguration, EnergyTerm
+    from open_energy_planner.demand.training import daily_models
+    from tests.app.demand.daily_training_support import NOW, samples_before
+
+    async def receipts():
+        """Refresh one historical UTC hour while retaining an omitted original."""
+        session = AnnualSession()
+        location = SiteLocation(52, 6, "Europe/Amsterdam")
+        source = OpenMeteoTemperatureSource(session, weather_documents)
+        original = await source.read(location, NOW)
+        session.recent_offset = 2
+        session.recent_missing = int((NOW - timedelta(hours=1)).timestamp())
+        corrected = await source.read(location, NOW + timedelta(minutes=30))
+        return original, corrected
+
+    original, corrected = asyncio.run(receipts())
+    documents = SqlDocuments(weather_documents.engine, "demand")
+    configuration = DemandConfiguration("Europe/Amsterdam", 3000, (EnergyTerm("sensor.house", 1),))
+    samples = samples_before(NOW)
+    options = {"weather_sensitive": True, "include_weather": False}
+    changed_hour, omitted_hour = (sample.start for sample in samples[-2:])
+
+    with patch.object(RidgeDemandModel, "fit", wraps=RidgeDemandModel.fit) as fit:
+        first = daily_models(
+            documents, configuration, samples, NOW, temperatures=original, **options
+        )
+        (initial_receipt,) = documents.iter_prefix("active-training-")
+        assert initial_receipt["complete"] is True
+        assert set(first) == {"baseline", "ridge"}
+        assert first["ridge"].temperature_enabled is True
+
+        historical = daily_models(
+            None, configuration, samples, NOW, temperatures=corrected, **options
+        )
+        assert historical["ridge"].temperature_enabled is False
+        as_of = {hour.start: hour for hour in fit.call_args.kwargs["temperatures"]}
+        assert changed_hour not in as_of
+        assert as_of[omitted_hour].known_at == NOW
+
+        reopened = SqlDocuments(weather_documents.engine, "demand")
+        later = NOW + timedelta(minutes=45)
+        cached = daily_models(
+            reopened, configuration, samples, later, temperatures=corrected, **options
+        )
+        assert cached == first
+        assert list(reopened.iter_prefix("active-training-")) == [initial_receipt]
+        assert fit.call_count == 2
+
+        tomorrow = NOW + timedelta(days=1)
+        updated = daily_models(
+            reopened, configuration, samples, tomorrow, temperatures=corrected, **options
+        )
+        assert updated["ridge"].temperature_enabled is True
+        assert updated["ridge"] != first["ridge"]
+        admitted = {hour.start: hour for hour in fit.call_args.kwargs["temperatures"]}
+        assert admitted[changed_hour].celsius == 7
+        assert admitted[changed_hour].known_at == NOW + timedelta(minutes=30)
+        assert admitted[omitted_hour] == as_of[omitted_hour]
+        (receipt,) = reopened.iter_prefix("active-training-")
+        assert receipt["binding"] == initial_receipt["binding"]
+        assert receipt["input_version"] != initial_receipt["input_version"]
+        assert receipt["day"] == tomorrow.date().isoformat()
+        assert (
+            daily_models(
+                documents, configuration, samples, tomorrow, temperatures=corrected, **options
+            )
+            == updated
+        )
+        assert fit.call_count == 3
