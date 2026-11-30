@@ -415,6 +415,10 @@ def test_recorder_sql_failure_keeps_statistics_scan_and_next_appliance(monkeypat
             _,
         ):
             other = "sensor.next_energy"
+            charging = "sensor.charging_energy"
+            stale = "sensor.stale_energy"
+            deferred = "sensor.deferred_energy"
+            selected = (ENTITY, charging, stale, deferred, other)
             steps, raw_reads = [], []
             native = appliance_raw_history.get_last_state_changes
 
@@ -433,21 +437,25 @@ def test_recorder_sql_failure_keeps_statistics_scan_and_next_appliance(monkeypat
                 """Supply selected source ownership and retain each real worker upload for fairness assertions."""
                 if path.startswith("/v1/consumers"):
                     return {
+                        "charging_meters": [charging],
                         "options": [
-                            {"entity_id": entity, "power_entity": POWER}
-                            for entity in (ENTITY, other)
+                            {"entity_id": entity, "power_entity": POWER} for entity in selected
                         ],
-                        "selected": [{"entity_id": entity} for entity in (ENTITY, other)],
+                        "selected": [{"entity_id": entity} for entity in selected],
                     }
                 if path == "/v1/appliances":
-                    return {"devices": []}
+                    return {"devices": [{"entity_id": stale, "power_entity": "sensor.old_power"}]}
                 if path == "/v1/appliances/history":
                     steps.append((body["entity_id"], body["resolution"]))
                 return {}
 
-            async def historical(_coordinator, _device, entity, *_arguments):
+            async def historical(coordinator, _device, entity, *_arguments):
                 """Observe that raw degradation cannot bypass the existing bounded statistical scan owner."""
                 steps.append((entity, "historical"))
+                if entity == ENTITY:
+                    coordinator.appliance_history_attempts[(deferred, POWER)] = (
+                        dt_util.utcnow() + timedelta(minutes=15)
+                    )
                 return False
 
             monkeypatch.setattr(appliance_raw_history, "get_last_state_changes", failing)
@@ -467,6 +475,8 @@ def test_recorder_sql_failure_keeps_statistics_scan_and_next_appliance(monkeypat
                 for phase in ("hour", "5minute", "raw", "historical")
             ]
             assert raw_reads == [ENTITY, other, POWER]
+            assert (charging, POWER) not in coordinator.appliance_history_attempts
+            assert (stale, POWER) not in coordinator.appliance_history_attempts
             assert "private-sql-sentinel" not in caplog.text
             assert "private-driver-sentinel" not in caplog.text
 
