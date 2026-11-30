@@ -1319,6 +1319,81 @@ def test_appliance_settings_lock_writes_reload_and_open_cycle_removal(app_page):
     expect(permission).to_be_disabled()
 
 
+def test_appliance_settings_refreshes_the_open_cycle_removal_guard(app_page):
+    """A newly scheduled cycle blocks a confirmation already open in Appliance settings."""
+    page, url = app_page
+    page.clock.install()
+    source = {
+        "entity_id": "sensor.washer",
+        "name": "Washer",
+        "power_entity": "sensor.washer_power",
+    }
+    device = {
+        **source,
+        "shiftable": True,
+        "task": None,
+        "learning_status": "collecting",
+    }
+    state = {"devices": [device], "issue": None, "revision": "first"}
+    writes = []
+
+    def settings(route):
+        if route.request.method == "PUT":
+            first_write(route)
+            return
+        route.fulfill(
+            json={
+                "version": "fixture",
+                "thermal_meters": [],
+                "charging_meters": [],
+                "selected": [{"entity_id": source["entity_id"], "weather_sensitive": False}],
+                "options": [source],
+            }
+        )
+
+    def first_write(route):
+        writes.append(route.request.method)
+        route.fulfill(
+            status=409, json={"error": "Appliance settings changed. Reload before saving"}
+        )
+
+    page.route("**/v1/appliances", lambda route: route.fulfill(json=state))
+    page.route("**/v1/appliances/device", first_write)
+    page.route("**/v1/consumers{,?view=settings}", settings)
+    page.goto(url + "/appliance-settings")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    membership = page.locator("#appliance-membership")
+    expect(membership).to_have_text("Added")
+    remove = page.get_by_role("button", name="Remove appliance…", exact=True)
+    page.locator("#appliance-more summary").click()
+    remove.click()
+    confirmation = page.get_by_role("alertdialog", name="Remove appliance?", exact=True)
+    expect(confirmation).to_be_visible()
+
+    device.update(task={"status": "scheduled"}, learning_status="ready")
+    state["revision"] = "scheduled"
+    page.clock.fast_forward(11000)
+    expect(page.locator("#appliance-evidence")).to_contain_text("Automatic learning: Ready")
+    confirmation.get_by_role("button", name="Remove appliance", exact=True).click()
+    expect(membership).to_have_text("Open cycle")
+    expect(page.locator("#save-state")).to_contain_text("Resolve this appliance's open cycle")
+    assert writes == []
+
+    page.get_by_role("button", name="Edit appliance settings", exact=True).click()
+    permission = page.get_by_label("Allow shifting complete cycles", exact=True)
+    expect(permission).to_be_disabled()
+    device["task"] = {"status": "completed"}
+    state["revision"] = "completed"
+    page.clock.fast_forward(11000)
+    expect(membership).to_have_text("Added")
+    expect(permission).to_be_enabled()
+    page.locator("#discard-settings").click()
+    page.locator("#appliance-more summary").click()
+    remove.click()
+    expect(confirmation).to_be_visible()
+
+
 def test_removing_appliance_revokes_shifting_before_source_removal(app_page):
     """Explicit removal revokes cycle permission first and a later re-add keeps permission off."""
     page, url = app_page
