@@ -1435,6 +1435,38 @@ def test_late_activity_session_preserves_the_connected_day(app_page, late_status
 
 
 @pytest.mark.parametrize("app_site", ["activity"], indirect=True)
+def test_manual_activity_connection_starts_on_installation_day_without_session(app_page):
+    """The authenticated first page selects the local day while the older session is pending."""
+    page, url = app_page
+    discover(page, url)
+    session = page.request.get(url + "/setup/session").json()
+    assert session["timezone"] == "Europe/Amsterdam"
+    page.clock.set_fixed_time(ACTIVITY_SCENARIO_TIME.replace(hour=0) - timedelta(minutes=30))
+    pending = []
+
+    def hold(route):
+        pending.append(route)
+        page.locator("body").evaluate("body => body.dataset.heldActivitySession = 'true'")
+
+    page.route("**/setup/session", hold)
+    page.goto(url + "/activity", wait_until="domcontentloaded")
+    expect(page.locator("body")).to_have_attribute("data-held-activity-session", "true")
+    page.get_by_role("button", name="Refresh", exact=True).click()
+    expect(page.locator("#connect")).to_be_visible()
+    page.get_by_label("Installation API token").fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    expect_day(page, "2026-11-06")
+    expect(page.locator("#activity-list")).to_contain_text("Fetch published prices")
+
+    [startup] = pending
+    with page.expect_response("**/setup/session"):
+        startup.fulfill(status=200, json=session)
+    wait_for_product_reads(page)
+    expect_day(page, "2026-11-06")
+    expect(page.locator("#connect")).to_be_hidden()
+
+
+@pytest.mark.parametrize("app_site", ["activity"], indirect=True)
 def test_refresh_after_midnight_updates_available_day_without_changing_selection(app_page):
     """Refresh retains the selected history day while making the new local Today available."""
     page, url = app_page

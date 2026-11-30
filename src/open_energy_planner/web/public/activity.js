@@ -229,9 +229,10 @@ function render() {
 /** Read the requested page with the selected day and filter using its existing history cursor. */
 function historyPagePath(page) {
     const day = activityDay.value.start;
+    const selected = day ? `day=${encodeURIComponent(day)}&` : "";
     const before = pageCursors[page] ? `&before=${encodeURIComponent(pageCursors[page])}` : "";
     const kind = find("activity-type").value;
-    return `v1/activities?day=${encodeURIComponent(day)}&limit=${pageSize}${kind ? `&kind=${encodeURIComponent(kind)}` : ""}${before}`;
+    return `v1/activities?${selected}limit=${pageSize}${kind ? `&kind=${encodeURIComponent(kind)}` : ""}${before}`;
 }
 
 /** Validate the rows and timezone before applying the page with its newer live outcomes. */
@@ -240,6 +241,9 @@ function applyHistoryPage(result, page) {
     const loadedTimezone = result.timezone || "UTC";
     new Intl.DateTimeFormat("en", {timeZone:loadedTimezone});
     useHomeAssistantTimezone(loadedTimezone);
+    if (!activityDay.value.start) {
+        activityDay.set({start: result.day, max: localDate(), selection: "today"});
+    }
     rows = loadedRows;
     if (page === 0) {
         for (const [identity, row] of pendingUpdates) if (matches(row)) rows.set(identity, row);
@@ -350,7 +354,6 @@ find("connect").addEventListener("submit", event => {
     token = find("token").value;
     find("token").value = "";
     find("connect").hidden = true;
-    selectInitialDay();
     connectEvents(base, token);
     load();
 });
