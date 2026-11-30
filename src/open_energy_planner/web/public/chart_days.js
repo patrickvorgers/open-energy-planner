@@ -42,24 +42,54 @@ function dayEnd(maximum, date, utc) {
     return Math.min(maximum, utc ? Date.parse(next + "T00:00:00Z") : calendarDayStart(next));
 }
 
-/** Render the accessible day header and attach its existing keyboard and tooltip owner. */
-function appendDayHeading(chart, headings, options, {date, start, end, left, right, alternate, today, tomorrow}) {
-    const heading = document.createElement("span"), title = document.createElement("strong"), caption = document.createElement("span");
+/** Keep the full accessible description even when a clipped day has no room for text. */
+function dayHeadingText({date, start, today, tomorrow}, width, utc) {
     const instant = Date.parse(date + "T12:00:00Z");
-    const format = parts => when(options.utc ? instant : start, parts, options.utc ? "UTC" : undefined);
+    const format = parts => when(utc ? instant : start, parts, utc ? "UTC" : undefined);
     const relative = date === today ? "Today" : date === tomorrow ? "Tomorrow" : null;
     const full = `${relative ? relative + ": " : ""}${format({weekday: "long", year: "numeric", month: "long", day: "numeric"})}`;
+    if (!(width >= MIN_HEADING_WIDTH)) return {full};
+    const weekday = width >= COMPACT_HEADING_WIDTH ? {weekday: "short"} : {day: "numeric"};
+    const dateParts = width >= COMPACT_HEADING_WIDTH ? {day: "numeric", month: "short"} : {month: "short"};
+    return {
+        full,
+        title: width >= FULL_HEADING_WIDTH && relative ? relative : format(weekday),
+        caption: format(dateParts)
+    };
+}
+
+/** Render the accessible day header and attach its existing keyboard and tooltip owner. */
+function appendDayHeading(chart, headings, options, day) {
+    const {date, start, end, left, right, alternate} = day;
     const width = right - left;
+    const text = dayHeadingText(day, width, options.utc);
+    const heading = document.createElement("span");
     heading.style.cssText = `left:${left}px;width:${width}px;background:${alternate ? "#edf5fa" : "#edf6f2"}`;
     heading.setAttribute("role", "listitem");
-    heading.setAttribute("aria-label", full); heading.title = full;
-    if (width >= MIN_HEADING_WIDTH) {
-        title.textContent = width >= FULL_HEADING_WIDTH && relative ? relative : format(width >= COMPACT_HEADING_WIDTH ? {weekday: "short"} : {day: "numeric"});
-        caption.textContent = format(width >= COMPACT_HEADING_WIDTH ? {day: "numeric", month: "short"} : {month: "short"});
+    heading.setAttribute("aria-label", text.full); heading.title = text.full;
+    if (text.title !== undefined) {
+        const title = document.createElement("strong"), caption = document.createElement("span");
+        title.textContent = text.title;
+        caption.textContent = text.caption;
         heading.append(title, caption);
     }
     headings.append(heading);
-    options.onHeading?.(chart, heading, {date, start, end, full});
+    options.onHeading?.(chart, heading, {date, start, end, full: text.full});
+}
+
+/** Calendar overlays require real data with a finite, ordered time window. */
+function hasCalendarWindow(chart, x) {
+    return x && hasTimestamps(chart) && Number.isFinite(x.min) && Number.isFinite(x.max) && x.max > x.min;
+}
+
+/** Paint one clipped day and mark the visible transition from the preceding day. */
+function drawDayBand(ctx, chartArea, left, right, alternate, showDivider) {
+    ctx.fillStyle = alternate ? "#f3f8fc" : "#f3faf6";
+    ctx.fillRect(left, chartArea.top, right - left, chartArea.bottom - chartArea.top);
+    if (showDivider) {
+        ctx.strokeStyle = "#9bafbc"; ctx.lineWidth = 1; ctx.setLineDash([4, 3]);
+        ctx.beginPath(); ctx.moveTo(left, chartArea.top); ctx.lineTo(left, chartArea.bottom); ctx.stroke();
+    }
 }
 
 /** Decorate real calendar charts only. Relative appliance-cycle axes do not install this plugin. */
@@ -86,7 +116,7 @@ export const calendarDays = {
     /** Rebuild headings and paint day bands and boundaries using UTC dates when options.utc is true, otherwise installation dates. */
     beforeDraw(chart, _arguments, options) {
         const state = bands.get(chart), {headings} = state, {ctx, chartArea, scales: {x}} = chart;
-        if (!x || !hasTimestamps(chart) || !Number.isFinite(x.min) || !Number.isFinite(x.max) || x.max <= x.min) {
+        if (!hasCalendarWindow(chart, x)) {
             headings.replaceChildren(); state.layout = null; return;
         }
         const dateAt = options.utc ? value => new Date(value).toISOString().slice(0, 10) : localDate;
@@ -101,13 +131,7 @@ export const calendarDays = {
             const date = dateAt(start), end = dayEnd(x.max, date, options.utc);
             const left = Math.max(chartArea.left, x.getPixelForValue(start)), right = Math.min(chartArea.right, x.getPixelForValue(end));
             const alternate = Math.floor(Date.parse(date + "T00:00:00Z") / MILLISECONDS_PER_DAY) % 2;
-            const color = alternate ? "#f3f8fc" : "#f3faf6";
-            ctx.fillStyle = color;
-            ctx.fillRect(left, chartArea.top, right - left, chartArea.bottom - chartArea.top);
-            if (start > x.min) {
-                ctx.strokeStyle = "#9bafbc"; ctx.lineWidth = 1; ctx.setLineDash([4, 3]);
-                ctx.beginPath(); ctx.moveTo(left, chartArea.top); ctx.lineTo(left, chartArea.bottom); ctx.stroke();
-            }
+            drawDayBand(ctx, chartArea, left, right, alternate, start > x.min);
             if (rebuild) appendDayHeading(chart, headings, options, {date, start, end, left, right, alternate, today, tomorrow});
             start = end;
         }

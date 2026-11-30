@@ -412,3 +412,30 @@ def test_complete_chart_batch_expands_shrinks_and_recovers_after_failure(app_pag
         assert result[phase]["soc"] == [[0, 100]] * 3
     for bounds in result["recovered"]["bounds"]:
         assert bounds == pytest.approx([0, 9 / 0.9])
+
+
+def test_stack_extrema_keep_groups_and_directions_separate_after_hiding_series(browser):
+    """Pad from -4 and +8 while ignoring a separate stack's +6 and offscreen ±100."""
+    with browser.new_context() as context:
+        page = context.new_page()
+        page.set_content('<canvas id="plot"></canvas>')
+        page.add_script_tag(path=str(WEB / "chart.umd.min.js"))
+        page.add_script_tag(path=str(WEB / "chart_theme.js"), type="module")
+        page.wait_for_function("Chart.registry.plugins.get('valueAxisHeadroom')")
+        result = page.evaluate("""() => {
+            const datasets = [['energy',3], ['energy',5], ['energy',-2], ['other',6], ['other',-4]]
+                .map(([stack,value]) => ({stack, data:[
+                    {x:0.5,y:value,start:0,end:1}, {x:2.5,y:Math.sign(value)*100,start:2,end:3}
+                ]}));
+            const chart = new Chart(document.getElementById('plot'), {
+                type:'bar', data:{datasets},
+                options:{responsive:false,animation:false,parsing:false,
+                    scales:{x:{type:'linear',min:0.9,max:1.1},y:{stacked:true}}}
+            });
+            const visible = [chart.scales.y.min, chart.scales.y.max];
+            chart.setDatasetVisibility(1, false);
+            chart.update();
+            return {visible, hidden:[chart.scales.y.min, chart.scales.y.max]};
+        }""")
+    assert result["visible"] == pytest.approx([-5.5, 9.5])
+    assert result["hidden"] == pytest.approx([-5.25, 7.25])
