@@ -160,6 +160,49 @@ def register(
                             else "No new usable live weather. Check forecast validity.",
                         )
 
+                async def refresh_weather(location, now):
+                    """Run a due provider attempt and return the established next deadline."""
+                    due = now + timedelta(minutes=WEATHER_RETRY_MINUTES)
+                    activity = (
+                        await events.start(
+                            "solar-weather",
+                            "weather",
+                            "Fetch live weather",
+                            context={"label": "Live weather"},
+                        )
+                        if events
+                        else None
+                    )
+                    try:
+                        weather = await source.read(location, now)
+                        installed = await install_weather(location, weather)
+                        due = now + timedelta(hours=WEATHER_REFRESH_HOURS)
+                        if activity:
+                            await finish_weather(activity, installed, weather)
+                    except Exception as error:
+                        if asyncio.current_task().cancelling():
+                            raise asyncio.CancelledError from error
+                        weather_logger.exception(
+                            "Existing forecasts keep their original validity.",
+                            retry_seconds=WEATHER_RETRY_MINUTES * SECONDS_PER_MINUTE,
+                            expected=isinstance(error, ValueError),
+                            reason="invalid weather data"
+                            if isinstance(error, ValueError)
+                            else None,
+                        )
+                        if activity and activity in events.running:
+                            await events.finish(
+                                activity,
+                                Outcome.FAILED,
+                                "Live weather refresh failed. Existing forecasts keep their original validity.",
+                            )
+                            events.availability(
+                                "solar-weather",
+                                Health.DEGRADED,
+                                "Live weather refresh failed. Check forecast validity.",
+                            )
+                    return due
+
                 async def update_weather():
                     """Fetch one live run for configured forecasts at the current HA location."""
                     last_location, due = None, datetime.min.replace(tzinfo=UTC)
@@ -177,45 +220,7 @@ def register(
                             if history_start != last_history_start:
                                 last_history_start, due = history_start, now
                         if configured and location and now >= due:
-                            due = now + timedelta(minutes=WEATHER_RETRY_MINUTES)
-                            activity = (
-                                await events.start(
-                                    "solar-weather",
-                                    "weather",
-                                    "Fetch live weather",
-                                    context={"label": "Live weather"},
-                                )
-                                if events
-                                else None
-                            )
-                            try:
-                                weather = await source.read(location, now)
-                                installed = await install_weather(location, weather)
-                                due = now + timedelta(hours=WEATHER_REFRESH_HOURS)
-                                if activity:
-                                    await finish_weather(activity, installed, weather)
-                            except Exception as error:
-                                if asyncio.current_task().cancelling():
-                                    raise asyncio.CancelledError from error
-                                weather_logger.exception(
-                                    "Existing forecasts keep their original validity.",
-                                    retry_seconds=WEATHER_RETRY_MINUTES * SECONDS_PER_MINUTE,
-                                    expected=isinstance(error, ValueError),
-                                    reason="invalid weather data"
-                                    if isinstance(error, ValueError)
-                                    else None,
-                                )
-                                if activity and activity in events.running:
-                                    await events.finish(
-                                        activity,
-                                        Outcome.FAILED,
-                                        "Live weather refresh failed. Existing forecasts keep their original validity.",
-                                    )
-                                    events.availability(
-                                        "solar-weather",
-                                        Health.DEGRADED,
-                                        "Live weather refresh failed. Check forecast validity.",
-                                    )
+                            due = await refresh_weather(location, now)
                         if events:
                             if configured and location:
                                 events.scheduled(
