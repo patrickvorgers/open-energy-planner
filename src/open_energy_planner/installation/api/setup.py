@@ -17,7 +17,7 @@ from open_energy_planner.home_assistant.setup_catalogue import SetupDiscovery
 from open_energy_planner.installation.api import catalogue as installation_catalogue
 from open_energy_planner.installation.api import warnings
 from open_energy_planner.installation.calculation.annual_estimate import annual_estimate
-from open_energy_planner.installation.model import InstallationProblem, PVUnit
+from open_energy_planner.installation.model import InstallationProblem, PVUnit, shared_inverter_ids
 from open_energy_planner.installation.storage import document, parse, sources
 from open_energy_planner.notifications.api import NOTIFICATIONS
 from open_energy_planner.optimization.domain import Interval
@@ -98,12 +98,11 @@ def _validate_setup_converters(physical, pv):
     ids = {source.source_id for source in pv.sources}
     if ids & {battery.device_id for battery in physical.batteries}:
         raise ValueError("Device identities collide")
-    for battery in physical.batteries:
-        if (
-            any(source.inverter_id == battery.inverter_id for source in pv.sources)
-            and not converters[battery.inverter_id].hybrid
-        ):
-            raise ValueError("PV and storage sharing requires a hybrid converter")
+    if any(
+        not converters[inverter_id].hybrid
+        for inverter_id in shared_inverter_ids(physical.batteries, pv.sources)
+    ):
+        raise ValueError("PV and storage sharing requires a hybrid converter")
     InstallationProblem(
         (
             Interval(

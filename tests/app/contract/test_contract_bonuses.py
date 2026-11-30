@@ -7,7 +7,13 @@ from decimal import Decimal
 import pytest
 
 from open_energy_planner.contracts.bonus import BonusRule, CounterBook, CounterSeed
-from open_energy_planner.contracts.bonus_statistics import StatisticReference, StatisticsBasis
+from open_energy_planner.contracts.bonus_history import BonusHistory
+from open_energy_planner.contracts.bonus_statistics import (
+    StatisticReference,
+    StatisticsBasis,
+    derive_statistics,
+    parse_statistics,
+)
 from open_energy_planner.contracts.calculation.condition import (
     ComparisonCondition,
     ComparisonOperator,
@@ -23,6 +29,7 @@ from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.adapters.highs import HighsSolver
 from open_energy_planner.optimization.domain import Battery, Interval
 from open_energy_planner.planning import CommandMapper
+from open_energy_planner.prices.model import PriceKind, PricePoint
 from open_energy_planner.storage.counters import CounterStore
 from tests.app.contract.support.settings import settings
 from tests.app.contract.test_contract_prices import (
@@ -233,6 +240,25 @@ def test_unusable_counter_evidence_blocks_bonus_planning(tmp_path, fault):
         source.current(config, NOW, report=report)
 
 
+def test_partial_meter_set_is_never_admitted_for_history_or_planning(tmp_path):
+    """Reject the entire export group when one configured meter is optional."""
+    configuration, report, book = measured_inputs()
+    optional = replace(
+        configuration.bindings[1],
+        key="grid.export_energy.aux",
+        entity_id="sensor.aux_export",
+        required=False,
+    )
+    configuration = replace(configuration, bindings=(*configuration.bindings, optional))
+    rules = replace(contract(), bonuses=(rule(),))
+
+    assert BonusHistory().request(rules, configuration, book, NOW) is None
+    source = input_source(tmp_path, rules=rules)
+    source.counters = lambda: book
+    with pytest.raises(InputsUnavailable, match="bonus_export_measurement_required"):
+        source.current(configuration, NOW, report=report)
+
+
 @pytest.mark.parametrize("with_seed", [False, True])
 def test_missing_current_prices_take_precedence_over_bonus_readiness(tmp_path, with_seed):
     """Missing current prices report tariff_coverage_gap, regardless of whether bonus baselines exist."""
@@ -292,6 +318,65 @@ def test_mid_quarter_gate_preserves_one_command_and_exact_bonus(tmp_path):
     commands = CommandMapper().build(snapshot, result, costs, NOW)["steps"]
     assert len(commands) == 1
     assert commands[0]["end"] == (NOW + timedelta(minutes=15)).isoformat()
+
+
+def test_indexed_market_boundary_uses_recorder_quota_in_one_command(tmp_path):
+    """A wholesale price edge changes bonus eligibility within one physical control quarter."""
+    config, observation, _ = measured_inputs(meter=199.6)
+    active = replace(rule(), rate_formula=Formula("0.5 * max(market, 0)"))
+    rules = replace(contract(sell="0.01"), bonuses=(active,))
+    request = BonusHistory().request(rules, config, None, NOW)
+    hour = timedelta(hours=1)
+    start = active.period_start(NOW)
+    statistics = {
+        "request_version": request.version,
+        "statistics": [
+            {
+                "statistic_id": "sensor.export",
+                "metadata_id": 1,
+                "source": "recorder",
+                "unit": "kWh",
+                "hours": [
+                    [(start - hour).timestamp(), 100, 100],
+                    [(request.end - hour).timestamp(), 199.6, 199.6],
+                ],
+            }
+        ],
+    }
+    book = derive_statistics(request, parse_statistics(statistics, request), None, NOW)
+    boundary = NOW + timedelta(minutes=5)
+    end = NOW + timedelta(minutes=15)
+    prices = replace(
+        price_series(),
+        points=(
+            PricePoint(NOW - timedelta(minutes=10), boundary, -0.10, PriceKind.PUBLISHED, 60),
+            PricePoint(boundary, boundary + timedelta(minutes=15), 0.40, PriceKind.PUBLISHED, 15),
+        ),
+    )
+    future = Future((Interval(NOW, 0.25, 0, 0, pv_kwh=1),))
+    source = input_source(tmp_path, rules=rules, series=prices, future=future)
+    source.counters = lambda: book
+
+    basis = source.current(config, NOW, report=observation)
+
+    tariff_sources = [
+        (row.start, row.end, row.market_price, row.source_version) for row in basis.tariff_evidence
+    ]
+    assert tariff_sources == [
+        (NOW, boundary, -0.10, prices.version),
+        (boundary, end, 0.40, prices.version),
+    ]
+    bonus = basis.problem.export_bonuses[0]
+    assert bonus.initial_kwh == pytest.approx(99.6)
+    assert bonus.rates == (0, 0.2)
+    assert basis.bonus_evidence[0].counter_version == book.version
+    snapshot = SnapshotAssembler().build(config, observation, basis, NOW)
+    result = HighsSolver().solve(snapshot.problem)
+    costs = validate(snapshot.problem, result.plan)
+    # The first 1/3 kWh fills part of the annual cap, even without bonus.
+    assert costs.bonus_income == pytest.approx(0.2 * (0.4 - 1 / 3))
+    steps = CommandMapper().build(snapshot, result, costs, NOW)["steps"]
+    assert [step["end"] for step in steps] == [end.isoformat()]
 
 
 def test_unequal_tariffs_cannot_create_an_extra_battery_switch(tmp_path):
