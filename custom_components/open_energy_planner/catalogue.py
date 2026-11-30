@@ -489,6 +489,17 @@ async def setup_catalogue(hass, selected=None, *, include_history=True):
     return body
 
 
+def _chooser_sensor_matches(state, scope):
+    """Admit the power, state-of-charge or temperature descriptors for this chooser."""
+    kind = state.attributes.get("device_class")
+    unit = state.attributes.get("unit_of_measurement")
+    if kind == "power" and unit in ("W", "kW"):
+        return True
+    if scope == "ev":
+        return unit == "%" and kind in (None, "", "battery")
+    return kind == "temperature" and unit in ("°C", "°F")
+
+
 async def source_choices(hass, scope):
     """Capture a complete finite chooser scope without retaining unrelated metadata or reading history."""
     if scope not in ("ev", "thermal"):
@@ -498,17 +509,10 @@ async def source_choices(hass, scope):
         if scope == "ev"
         else ("sensor", "water_heater", "climate")
     )
-    identities = set()
-    for domain in domains:
-        for state in hass.states.async_all(domain):
-            kind = state.attributes.get("device_class")
-            unit = state.attributes.get("unit_of_measurement")
-            if (
-                domain != "sensor"
-                or kind == "power"
-                and unit in ("W", "kW")
-                or (scope == "ev" and unit == "%" and kind in (None, "", "battery"))
-                or (scope == "thermal" and kind == "temperature" and unit in ("°C", "°F"))
-            ):
-                identities.add(state.entity_id)
+    identities = {
+        state.entity_id
+        for domain in domains
+        for state in hass.states.async_all(domain)
+        if domain != "sensor" or _chooser_sensor_matches(state, scope)
+    }
     return await setup_catalogue(hass, selected=identities, include_history=False)
