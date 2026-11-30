@@ -187,7 +187,7 @@ def test_combined_report_requires_each_passing_worker_identity(tmp_path, actual_
     document.remove(document[-1])
     tree.write(path)
 
-    assert len(browser_suites.execution_reports(output)) == 4
+    assert len(browser_suites.execution_reports(output)) == browser_suites.BROWSER_WORKERS
     with pytest.raises(RuntimeError, match="Complete browser execution is not proven") as failure:
         browser_suites.execution_reports(output, combined=True)
     assert str(failure.value.__cause__) == "Combined browser JUnit differs from collection"
