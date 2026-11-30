@@ -52,15 +52,7 @@ class LiveWeather:
             if service
             else received_at + timedelta(hours=WEATHER_RECEIPT_AGE_HOURS)
         )
-        unchanged = (
-            len(rows) == len(self.rows)
-            and {key: value for key, value in service.items() if key != "received_at"}
-            == {key: value for key, value in self.service.items() if key != "received_at"}
-            and all(
-                previous == replace(new, received_at=previous.received_at)
-                for previous, new in zip(self.rows, rows, strict=True)
-            )
-        )
+        unchanged = self._same_evidence(rows, service)
         reference = self.reference
         if not unchanged:
             evidence = json.loads(json.dumps([asdict(row) for row in rows], default=str))
@@ -75,6 +67,18 @@ class LiveWeather:
         if not unchanged:
             self.rows, self.service, self.reference = rows, service, reference
         return self.rows, self.service, self.reference, until, received_at
+
+    def _same_evidence(self, rows, service):
+        """Compare published values and provenance independently of receipt times."""
+        return (
+            len(rows) == len(self.rows)
+            and {key: value for key, value in service.items() if key != "received_at"}
+            == {key: value for key, value in self.service.items() if key != "received_at"}
+            and all(
+                previous == replace(new, received_at=previous.received_at)
+                for previous, new in zip(self.rows, rows, strict=True)
+            )
+        )
 
 
 def register(
