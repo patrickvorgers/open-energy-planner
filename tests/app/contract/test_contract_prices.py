@@ -384,6 +384,70 @@ def test_price_and_contract_boundary_inside_current_quarter_blocks_approximation
     ]
 
 
+def test_billing_preserves_off_grid_tariff_origins_and_stops_at_first_gap(tmp_path):
+    """Price source and contract edges split billing exactly, within the original control groups."""
+
+    def instant(minutes):
+        return NOW + timedelta(minutes=minutes)
+
+    rules = contract(buy="market")
+    first = replace(rules.periods[0], effective_until=instant(18))
+    second = replace(
+        first,
+        effective_from=instant(18),
+        effective_until=None,
+        import_formula=Formula("market + 0.1"),
+    )
+    prices = replace(
+        price_series(),
+        points=(
+            PricePoint(NOW, instant(20), -0.1, PriceKind.PUBLISHED, 60),
+            PricePoint(instant(20), instant(35), 0.3, PriceKind.PUBLISHED, 15),
+            PricePoint(instant(45), instant(60), 0.6, PriceKind.PUBLISHED, 15),
+        ),
+    )
+    future = Future(
+        tuple(
+            Interval(
+                instant(offset),
+                0.25,
+                999,
+                999,
+                load_kwh=0.3,
+                pv_kwh=0.15,
+                control_group=f"quarter-{offset}",
+            )
+            for offset in (0, 15, 30, 45)
+        )
+    )
+    source = input_source(
+        tmp_path, rules=replace(rules, periods=(first, second)), series=prices, future=future
+    )
+
+    result = source.current(configuration(), instant(7))
+
+    intervals, tariffs = result.problem.intervals, result.tariff_evidence
+    assert [(row.start, row.end) for row in tariffs] == [
+        (instant(left), instant(right))
+        for left, right in ((7, 15), (15, 18), (18, 20), (20, 30), (30, 35))
+    ]
+    assert [step.buy_price for step in intervals] == pytest.approx((-0.1, -0.1, 0.0, 0.4, 0.4))
+    assert [step.load_kwh for step in intervals] == pytest.approx((0.16, 0.06, 0.04, 0.2, 0.1))
+    assert [step.pv_sources[0][1] for step in intervals] == pytest.approx(
+        (0.08, 0.03, 0.02, 0.1, 0.05)
+    )
+    assert [step.control_group for step in intervals] == [
+        "quarter-0",
+        "quarter-15",
+        "quarter-15",
+        "quarter-15",
+        "quarter-30",
+    ]
+    assert [tariff.native_resolution_minutes for tariff in tariffs] == [60, 60, 60, 15, 15]
+    assert [tariff.period_index for tariff in tariffs] == [0, 0, 1, 1, 1]
+    assert all(tariff.source_version == prices.version for tariff in tariffs)
+
+
 def test_invalid_later_tariff_stops_terminal_evidence_without_blocking_commands(tmp_path):
     """After an invalid later tariff, retain the valid extension prefix and all command tariffs."""
     source = input_source(
