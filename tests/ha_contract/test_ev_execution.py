@@ -232,6 +232,30 @@ def test_native_ev_receiver_rejects_unbound_or_unsafe_commands(defect):
         Plan.parse(packet, packet["config_revision"])
 
 
+@pytest.mark.parametrize(
+    "other,reason",
+    [
+        ({}, "Duplicate EV execution point"),
+        (
+            {"point_id": "point-duplicate-car", "session_id": "new-session"},
+            "Multiply connected EV execution identity",
+        ),
+        (
+            {"point_id": "point-duplicate-session", "vehicle_id": "new-car"},
+            "Multiply connected EV execution identity",
+        ),
+    ],
+)
+def test_native_ev_context_rejects_duplicate_point_car_or_session(other, reason):
+    """Reject ambiguous work identities before matching the work to the actual steps."""
+    packet = execution_document(document())
+    work = packet["ev_context"]["work"]
+    work.append({**work[0], **other})
+
+    with pytest.raises(ValueError, match=reason):
+        Plan.parse(packet, packet["config_revision"])
+
+
 def test_stationary_reference_keeps_identical_ev_service_and_does_not_claim_ev_savings():
     """With no stationary battery, the common 2/3 AC kWh costs the same in both scenarios, yielding zero battery savings."""
     original = document()

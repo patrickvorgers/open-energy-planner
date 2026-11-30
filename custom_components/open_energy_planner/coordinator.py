@@ -80,6 +80,28 @@ def _plan_status_fields(status):
     return enabled, revision, measurements_required, plan_id, suspended
 
 
+def _expected_command_devices(plan, devices, ev_points):
+    """Build the permitted plan membership from installation capabilities and frozen work."""
+    expected = {
+        device_item["id"]: device_item["kind"]
+        for device_item in devices
+        if device_item.get("configured", True)
+        and (device_item["kind"] == "battery" or device_item.get("can_curtail", True))
+    }
+    ev_points = {point["id"]: point for point in ev_points}
+    for work in plan.get("ev_context", {}).get("work", []):
+        point = ev_points.get(work["point_id"])
+        if not point or point["control"] == "read_only":
+            raise ValueError("Plan uses an unconfigured charge point")
+        expected[work["point_id"]] = "ev"
+    # The immutable plan owns thermal membership. Protocol parsing
+    # validates its complete context. Optional metadata faults or
+    # changed bindings suppress only each heater's local guard.
+    for heater in plan.get("thermal_context", {}).get("devices", []):
+        expected[heater["id"]] = "thermal"
+    return expected
+
+
 class PlanCoordinator:
     """Own HA enable intent, the command projection and independent data exchange timers."""
 
@@ -647,41 +669,25 @@ class PlanCoordinator:
 
     def _validate_command_plan(self, plan, devices, ev_points):
         """Reject commands that exceed independently reported installation capabilities."""
-        if devices is not None:
-            expected = {
-                device_item["id"]: device_item["kind"]
-                for device_item in devices
-                if device_item.get("configured", True)
-                and (device_item["kind"] == "battery" or device_item.get("can_curtail", True))
-            }
-            ev_points = {point["id"]: point for point in ev_points}
-            for work in plan.get("ev_context", {}).get("work", []):
-                point = ev_points.get(work["point_id"])
-                if not point or point["control"] == "read_only":
-                    raise ValueError("Plan uses an unconfigured charge point")
-                expected[work["point_id"]] = "ev"
-            # The immutable plan owns thermal membership. Protocol parsing
-            # validates its complete context. Optional metadata faults or
-            # changed bindings suppress only each heater's local guard.
-            for heater in plan.get("thermal_context", {}).get("devices", []):
-                expected[heater["id"]] = "thermal"
-            followers = {
-                device_item["id"]
-                for device_item in devices
-                if device_item.get("can_follow_grid") is True
-            }
-            if plan.get("device_commands") is not True or any(
-                {key: value.get("kind") for key, value in step.get("devices", {}).items()}
-                != expected
-                for step in plan.get("steps", [])
-            ):
-                raise ValueError("Plan does not match configured device capabilities")
-            if any(
-                value.get("mode") == "follow_grid_target" and key not in followers
-                for step in plan.get("steps", [])
-                for key, value in step.get("devices", {}).items()
-            ):
-                raise ValueError("Plan uses an unconfigured grid-following capability")
+        if devices is None:
+            return
+        expected = _expected_command_devices(plan, devices, ev_points)
+        followers = {
+            device_item["id"]
+            for device_item in devices
+            if device_item.get("can_follow_grid") is True
+        }
+        if plan.get("device_commands") is not True or any(
+            {key: value.get("kind") for key, value in step.get("devices", {}).items()} != expected
+            for step in plan.get("steps", [])
+        ):
+            raise ValueError("Plan does not match configured device capabilities")
+        if any(
+            value.get("mode") == "follow_grid_target" and key not in followers
+            for step in plan.get("steps", [])
+            for key, value in step.get("devices", {}).items()
+        ):
+            raise ValueError("Plan uses an unconfigured grid-following capability")
 
     def _configure_measurements(self, configuration):
         """Install the current revision of app-owned HA source bindings."""

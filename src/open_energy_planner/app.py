@@ -180,11 +180,10 @@ def _register_live_observations(
     app.router.add_post("/v1/observations", observations)
 
 
-def _register_plan_controls(
+def _register_plan_enable(
     app, repository, live, planner, capture, lock, publish_plan_status, save_state
 ):
-    """Register explicit enable and acknowledgement writes under the shared runtime lock."""
-    from .home_assistant.plan_api import command_mode
+    """Register explicit enable intent under the shared runtime lock."""
 
     async def enabled(request):
         """Persist explicit enable intent and request a fresh round for a new resume request."""
@@ -212,22 +211,7 @@ def _register_plan_controls(
                 }
             )
 
-    async def acknowledge(request):
-        """Record acceptance only for the current plan ID. Reject stale acknowledgements."""
-        body = await request.json()
-        if not isinstance(body, dict):
-            raise web.HTTPBadRequest(text="Invalid acknowledgement")
-        async with lock:
-            state, _revision, current = command_mode(repository, live)
-            if current is None or body.get("plan_id") != current["plan_id"]:
-                raise web.HTTPConflict(text="Acknowledgement refers to an inactive plan")
-            if state["acknowledged_plan"] != body["plan_id"]:
-                repository.state["acknowledged_plan"] = body["plan_id"]
-                await save_state()
-        return web.json_response({"accepted": True})
-
     app.router.add_put("/v1/enabled", enabled)
-    app.router.add_post("/v1/ack", acknowledge)
 
 
 def _register_plan_archive(app, repository):
@@ -922,11 +906,13 @@ def _register_planning_endpoints(
     app.router.add_get("/v1/snapshot", snapshot)
     app.router.add_get("/v1/readiness", readiness)
 
-    _register_plan_controls(
+    from .home_assistant import plan_api
+
+    _register_plan_enable(
         app, repository, live, planner, capture, lock, publish_plan_status, save_state
     )
+    plan_api.register_acknowledgement(app, repository, live, lock, save_state)
     app.router.add_get("/v1/ha/requests", ha_requests)
-    from .home_assistant.plan_api import register as register_ha_plan_api
 
     def command_context():
         """Describe the actual device permissions used to validate a new command plan."""
@@ -952,7 +938,7 @@ def _register_planning_endpoints(
             ],
         }
 
-    register_ha_plan_api(app, repository, planner, live, lock, command_context)
+    plan_api.register(app, repository, planner, live, lock, command_context)
 
     async def watch_plan_status(request):
         """Refresh expiry and then await only an advisory change in command authority."""
