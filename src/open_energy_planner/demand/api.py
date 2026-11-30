@@ -101,6 +101,32 @@ def register(app, demand, live, setup_catalogue, lock, persist_then_install, sna
         else:
             demand.consumers.receive(pending, report, now=now)
 
+    def record_history_failure(pending, error, now, household):
+        """Send an admitted failure to the same owner as a successful report."""
+        if household:
+            demand.history_failed(pending, error, now)
+        else:
+            demand.consumers.receive(pending, error=error, now=now)
+
+    async def admit_history(body, pending, now, household):
+        """Admit the peer status or finish the normalized write while holding the owner lock."""
+        if set(body) == {"request_version", "error"} and body["error"] in (
+            "recorder_unavailable",
+            "history_unavailable",
+            "unsupported_statistics",
+        ):
+            record_history_failure(pending, body["error"], now, household)
+            return
+        try:
+            cancellation = await complete_write(accept_history, body, pending, now, household)
+            if cancellation is not None:
+                raise cancellation
+        except HistoryContinuityError:
+            record_history_failure(pending, "history_continuity_unavailable", now, household)
+            raise web.HTTPBadRequest(text="Energy history source changed") from None
+        except (ValueError, TypeError, KeyError, OverflowError, OSError):
+            raise web.HTTPBadRequest(text="Invalid household energy history") from None
+
     async def configure_demand(request):
         """Persist changed AC definitions. Identical saves preserve learned models and history."""
         if live is None:
@@ -150,32 +176,7 @@ def register(app, demand, live, setup_catalogue, lock, persist_then_install, sna
             pending = household_pending or demand.consumers.request(demand.configuration, now)
             if pending is None or body.get("request_version") != pending["version"]:
                 raise web.HTTPConflict(text="Demand history request changed")
-            if set(body) == {"request_version", "error"} and body["error"] in (
-                "recorder_unavailable",
-                "history_unavailable",
-                "unsupported_statistics",
-            ):
-                if household_pending is not None:
-                    demand.history_failed(pending, body["error"], now)
-                else:
-                    demand.consumers.receive(pending, error=body["error"], now=now)
-            else:
-                try:
-                    cancellation = await complete_write(
-                        accept_history, body, pending, now, household_pending is not None
-                    )
-                    if cancellation is not None:
-                        raise cancellation
-                except HistoryContinuityError:
-                    if household_pending is not None:
-                        demand.history_failed(pending, "history_continuity_unavailable", now)
-                    else:
-                        demand.consumers.receive(
-                            pending, error="history_continuity_unavailable", now=now
-                        )
-                    raise web.HTTPBadRequest(text="Energy history source changed") from None
-                except (ValueError, TypeError, KeyError, OverflowError, OSError):
-                    raise web.HTTPBadRequest(text="Invalid household energy history") from None
+            await admit_history(body, pending, now, household_pending is not None)
         if request.headers.get("X-OEP-View") == "commands":
             return web.json_response(
                 {"accepted": True, "diagnostics": demand.history_diagnostics()}
