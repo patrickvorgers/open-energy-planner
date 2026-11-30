@@ -23,6 +23,23 @@ def consume(future):
         future.exception()
 
 
+def _read_raw_states(hass, entity, power_entity):
+    """Use Recorder's native row limit before materializing state attributes."""
+    result = {}
+    for identity in (entity, power_entity):
+        result[identity] = [
+            {
+                "at": state.last_updated.isoformat(),
+                "state": state.state,
+                "unit": state.attributes.get("unit_of_measurement"),
+            }
+            for state in get_last_state_changes(hass, MAX_RAW_STATES + 1, identity).get(
+                identity, []
+            )
+        ]
+    return result
+
+
 async def capture(coordinator, entity, power_entity, synthetic):
     """Read at most N+1 native states per selected sensor, with no unbounded pagination.
 
@@ -42,23 +59,9 @@ async def capture(coordinator, entity, power_entity, synthetic):
     if previous is not None:
         consume(previous)
 
-    def read():
-        """Use the native row-limited API rather than materializing an unbounded time-range response."""
-        result = {}
-        for identity in (entity, power_entity):
-            result[identity] = [
-                {
-                    "at": state.last_updated.isoformat(),
-                    "state": state.state,
-                    "unit": state.attributes.get("unit_of_measurement"),
-                }
-                for state in get_last_state_changes(
-                    coordinator.hass, MAX_RAW_STATES + 1, identity
-                ).get(identity, [])
-            ]
-        return result
-
-    future = get_instance(coordinator.hass).async_add_executor_job(read)
+    future = get_instance(coordinator.hass).async_add_executor_job(
+        _read_raw_states, coordinator.hass, entity, power_entity
+    )
     coordinator.appliance_raw_history_future = future
     future.add_done_callback(consume)
     try:
@@ -72,32 +75,42 @@ async def capture(coordinator, entity, power_entity, synthetic):
         return None
     if coordinator.closed:
         return None
+    return _bounded_history(coordinator, entity, power_entity, synthetic, result)
+
+
+def _window_states(rows, start, end):
+    """Keep the latest original carry-in and subsequent observations within the window."""
+    carry_in = []
+    selected = []
+    for row in sorted(rows, key=lambda row: row["at"]):
+        at = dt_util.parse_datetime(row["at"])
+        if at < start:
+            carry_in = [row]
+        elif at <= end:
+            selected.append(row)
+    return carry_in + selected
+
+
+def _reported_at(hass, identity, rows):
+    """Report freshness only from a current HA state with the last recorded value and unit."""
+    current = hass.states.get(identity)
+    if (
+        not rows
+        or current is None
+        or current.state != rows[-1]["state"]
+        or current.attributes.get("unit_of_measurement") != rows[-1]["unit"]
+    ):
+        return None
+    return current.last_reported.isoformat()
+
+
+def _bounded_history(coordinator, entity, power_entity, synthetic, result):
+    """Build the raw history report using native timestamps and a hard wire-size limit."""
     end = dt_util.utcnow()
     start = end - timedelta(hours=RAW_WINDOW_HOURS)
-    limited = False
-
-    def selected(identity):
-        """Keep only the actual bounded tail and at most one original carry-in before the requested start."""
-        nonlocal limited
-        rows = sorted(result[identity], key=lambda row: row["at"])
-        limited |= len(rows) > MAX_RAW_STATES
-        before = [row for row in rows if dt_util.parse_datetime(row["at"]) < start]
-        current = [row for row in rows if start <= dt_util.parse_datetime(row["at"]) <= end]
-        return before[-1:] + current
-
-    energy_states, power_states = selected(entity), selected(power_entity)
-
-    def reported(identity, rows):
-        """Freshness belongs to a genuine current HA report matching the last recorded state and unit."""
-        current = coordinator.hass.states.get(identity)
-        if (
-            not rows
-            or current is None
-            or current.state != rows[-1]["state"]
-            or current.attributes.get("unit_of_measurement") != rows[-1]["unit"]
-        ):
-            return None
-        return current.last_reported.isoformat()
+    energy, power = result[entity], result[power_entity]
+    energy_states = _window_states(energy, start, end)
+    power_states = _window_states(power, start, end)
 
     body = {
         "observer_session": coordinator.appliance_observer_session,
@@ -107,9 +120,9 @@ async def capture(coordinator, entity, power_entity, synthetic):
         "end": end.isoformat(),
         "energy_states": energy_states,
         "power_states": power_states,
-        "energy_reported_at": reported(entity, energy_states),
-        "power_reported_at": reported(power_entity, power_states),
-        "limited": limited,
+        "energy_reported_at": _reported_at(coordinator.hass, entity, energy_states),
+        "power_reported_at": _reported_at(coordinator.hass, power_entity, power_states),
+        "limited": max(len(energy), len(power)) > MAX_RAW_STATES,
         "synthetic": synthetic,
     }
     if len(json.dumps(body, allow_nan=False).encode()) > MAX_RAW_BYTES:
