@@ -424,40 +424,9 @@ class SqlPlanRepository:
             with lifecycle_transaction(self.engine) as connection:
                 if plan is not None:
                     self._write_plan(connection, plan)
-                previous = connection.execute(
-                    select(STATE.c.plan_id, STATE.c.payload).where(STATE.c.id == STATE_KEY)
-                ).first()
-                previous_id = previous.plan_id if previous else None
-                previous_enabled = (
-                    json.loads(decode_payload(previous.payload)).get("enabled")
-                    if previous
-                    else None
-                )
-                if previous_id != (
-                    plan["plan_id"] if plan else None
-                ) or previous_enabled != self.state.get("enabled"):
-                    activated_at = datetime.now(UTC).isoformat(timespec="microseconds")
-                    connection.execute(
-                        ACTIVATIONS.insert().values(
-                            activated_at=activated_at,
-                            plan_id=plan["plan_id"] if plan else None,
-                            enabled=int(bool(self.state.get("enabled"))),
-                            context_hash=digest(plan.get("comparison_bindings", {}))
-                            if plan
-                            else "",
-                        )
-                    )
-                    if plan:
-                        connection.execute(
-                            ACTIVATION_CONTEXTS.insert().values(
-                                activated_at=activated_at, plan_id=plan["plan_id"]
-                            )
-                        )
-                row = {"payload": payload, "plan_id": plan["plan_id"] if plan else None}
-                if connection.scalar(select(STATE.c.id).where(STATE.c.id == STATE_KEY)) is None:
-                    connection.execute(STATE.insert().values(id=STATE_KEY, **row))
-                else:
-                    connection.execute(STATE.update().where(STATE.c.id == STATE_KEY).values(**row))
+                plan_id = plan["plan_id"] if plan else None
+                self._record_activation(connection, plan, plan_id)
+                self._write_state(connection, payload, plan_id)
             self._committed = deepcopy(self.state)
             self.pending_invalidation = False
         except Exception as error:
@@ -468,6 +437,41 @@ class SqlPlanRepository:
             if isinstance(error, SQLAlchemyError):
                 raise OSError("Archive transaction failed. No new plan was published") from None
             raise
+
+    def _record_activation(self, connection, plan, plan_id):
+        """Append the durable command transition and its historical context before moving the pointer."""
+        previous = connection.execute(
+            select(STATE.c.plan_id, STATE.c.payload).where(STATE.c.id == STATE_KEY)
+        ).first()
+        previous_id = previous.plan_id if previous else None
+        previous_enabled = (
+            json.loads(decode_payload(previous.payload)).get("enabled") if previous else None
+        )
+        enabled = self.state.get("enabled")
+        if previous_id == plan_id and previous_enabled == enabled:
+            return
+        activated_at = datetime.now(UTC).isoformat(timespec="microseconds")
+        connection.execute(
+            ACTIVATIONS.insert().values(
+                activated_at=activated_at,
+                plan_id=plan_id,
+                enabled=int(bool(enabled)),
+                context_hash=digest(plan.get("comparison_bindings", {})) if plan else "",
+            )
+        )
+        if plan:
+            connection.execute(
+                ACTIVATION_CONTEXTS.insert().values(activated_at=activated_at, plan_id=plan_id)
+            )
+
+    @staticmethod
+    def _write_state(connection, payload, plan_id):
+        """Insert or move the singleton state pointer inside the publication transaction."""
+        row = {"payload": payload, "plan_id": plan_id}
+        if connection.scalar(select(STATE.c.id).where(STATE.c.id == STATE_KEY)) is None:
+            connection.execute(STATE.insert().values(id=STATE_KEY, **row))
+        else:
+            connection.execute(STATE.update().where(STATE.c.id == STATE_KEY).values(**row))
 
     def committed_control_state(self):
         """Borrow the stable published command while applying immediate fail-closed revocation.
@@ -527,16 +531,20 @@ class SqlPlanRepository:
                     fields=snapshot_fields if row["field"] == "input_snapshot" else None,
                 )
             else:
-                payload = row["payload"]
-                if payload is None:
-                    raise ValueError("Archive input block missing")
-                child = json.loads(decode_payload(payload))
-                if digest(child) != row["value_ref"]:
-                    raise ValueError("Archive input hash mismatch")
-                value[row["field"]] = child
+                value[row["field"]] = cls._read_input_block(row["payload"], row["value_ref"])
         if fields is None and snapshot_fields is None and digest(value) != ref:
             raise ValueError("Archive record hash mismatch")
         cache[ref] = value
+        return value
+
+    @staticmethod
+    def _read_input_block(payload, reference):
+        """Verify a selected immutable leaf before using it in a full or projected plan."""
+        if payload is None:
+            raise ValueError("Archive input block missing")
+        value = json.loads(decode_payload(payload))
+        if digest(value) != reference:
+            raise ValueError("Archive input hash mismatch")
         return value
 
     def _read_plan(self, connection, plan_id):
@@ -597,25 +605,31 @@ class SqlPlanRepository:
             )
             .where(PLANS.c.plan_id.in_(identities))
         )
-        versions = {}
         try:
             with self.engine.connect() as connection:
-                for row in connection.execute(query):
-                    version = None
-                    if row.field is not None:
-                        if row.payload is None:
-                            raise ValueError("Archive contract block missing")
-                        version = json.loads(decode_payload(row.payload))
-                        if digest(version) != row.value_ref:
-                            raise ValueError("Archive contract hash mismatch")
-                        if version is not None and not isinstance(version, str):
-                            raise ValueError("Archive contract version invalid")
-                    versions[row.plan_id] = version
+                versions = {
+                    row.plan_id: self._project_contract_version(row)
+                    for row in connection.execute(query)
+                }
         except SQLAlchemyError:
             raise OSError("Archive contract read failed") from None
         if versions.keys() != identities:
             raise ValueError("Archive plan missing")
         return versions
+
+    @staticmethod
+    def _project_contract_version(row):
+        """Read the optional contract version only after verifying its own identity."""
+        if row.field is None:
+            return None
+        if row.payload is None:
+            raise ValueError("Archive contract block missing")
+        version = json.loads(decode_payload(row.payload))
+        if digest(version) != row.value_ref:
+            raise ValueError("Archive contract hash mismatch")
+        if version is not None and not isinstance(version, str):
+            raise ValueError("Archive contract version invalid")
+        return version
 
     def get_context(self, plan_id):
         """Read a hash-verified historical calculation projection without presenting it as an original plan."""
@@ -663,48 +677,51 @@ class SqlPlanRepository:
             )
             .where(PLANS.c.plan_id.in_(identities))
         )
-        controlled, found, checked = set(), set(), set()
         try:
             with self.engine.connect() as connection:
-                for row in connection.execute(query):
-                    found.add(row.plan_id)
-                    if row.field is None:
-                        continue
-                    if row.payload is None:
-                        raise ValueError("Archive control block missing")
-                    if row.value_ref in checked:
-                        continue
-                    entities = json.loads(decode_payload(row.payload))
-                    if digest(entities) != row.value_ref:
-                        raise ValueError("Archive control hash mismatch")
-                    if not isinstance(entities, list) or any(
-                        not isinstance(entity, str) for entity in entities
-                    ):
-                        raise ValueError("Archive control list invalid")
-                    controlled.update(entities)
-                    checked.add(row.value_ref)
+                controlled, found = self._project_original_controls(connection.execute(query))
+            if found != identities:
+                with self.engine.connect() as connection:
+                    retained = select(PLAN_CONTEXTS).where(
+                        PLAN_CONTEXTS.c.plan_id.in_(identities - found)
+                    )
+                    for row in connection.execute(retained).mappings():
+                        controlled.update(
+                            self._read_control_list(row["controls"], row["controls_hash"])
+                        )
+                        found.add(row["plan_id"])
         except SQLAlchemyError:
             raise OSError("Archive control read failed") from None
         if found != identities:
-            try:
-                with self.engine.connect() as connection:
-                    for row in connection.execute(
-                        select(PLAN_CONTEXTS).where(PLAN_CONTEXTS.c.plan_id.in_(identities - found))
-                    ).mappings():
-                        entities = json.loads(decode_payload(row["controls"]))
-                        if digest(entities) != row["controls_hash"]:
-                            raise ValueError("Archive control hash mismatch")
-                        if not isinstance(entities, list) or any(
-                            not isinstance(entity, str) for entity in entities
-                        ):
-                            raise ValueError("Archive control list invalid")
-                        controlled.update(entities)
-                        found.add(row["plan_id"])
-            except SQLAlchemyError:
-                raise OSError("Archive control read failed") from None
-            if found != identities:
-                raise ValueError("Controlled-consumer publication evidence unavailable")
+            raise ValueError("Controlled-consumer publication evidence unavailable")
         return sorted(controlled)
+
+    @classmethod
+    def _project_original_controls(cls, rows):
+        """Verify each shared control list once and record every found original plan."""
+        controlled, found, checked = set(), set(), set()
+        for row in rows:
+            found.add(row.plan_id)
+            if row.field is None:
+                continue
+            if row.payload is None:
+                raise ValueError("Archive control block missing")
+            if row.value_ref not in checked:
+                controlled.update(cls._read_control_list(row.payload, row.value_ref))
+                checked.add(row.value_ref)
+        return controlled, found
+
+    @staticmethod
+    def _read_control_list(payload, reference):
+        """Require unchanged control evidence with a list of string entity identities."""
+        entities = json.loads(decode_payload(payload))
+        if digest(entities) != reference:
+            raise ValueError("Archive control hash mismatch")
+        if not isinstance(entities, list) or any(
+            not isinstance(entity, str) for entity in entities
+        ):
+            raise ValueError("Archive control list invalid")
+        return entities
 
     def day_plan(self, start, end):
         """Return the first original publication in a local-day window, matching the permanent daily anchor."""
