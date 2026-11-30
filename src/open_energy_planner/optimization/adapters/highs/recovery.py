@@ -80,7 +80,36 @@ def prioritize_reserve(model, problem: InstallationProblem, deadline):
         ValueError: If HiGHS rejects precision/time options or the feasible recovery seed.
     """
     context, native = model.context, model.context.native
-    units = [
+    units = _reserve_targets(problem)
+    if not units:
+        return None
+    objective, sense = native.getObjective()
+    option_status, financial_gap = native.getOptionValue("mip_abs_gap")
+    if (
+        option_status != highspy.HighsStatus.kOk
+        or native.setOptionValue("mip_abs_gap", RESERVE_PRIORITY_TOLERANCE_KWH)
+        != highspy.HighsStatus.kOk
+    ):
+        raise ValueError("Rejected reserve priority precision")
+    try:
+        columns, issue = _restore_checkpoints(context, native, problem, units, deadline)
+        if issue is not None:
+            return issue
+    finally:
+        native.setObjective(objective, sense)
+        if native.setOptionValue("mip_abs_gap", financial_gap) != highspy.HighsStatus.kOk:
+            raise ValueError("Rejected original financial precision")
+    # Adding the final priority row invalidates HiGHS' automatic incumbent reuse.
+    seed = highspy.HighsSolution()
+    seed.col_value, seed.value_valid = columns, True
+    if native.setSolution(seed) != highspy.HighsStatus.kOk:
+        raise ValueError("Rejected feasible reserve recovery seed")
+    return None
+
+
+def _reserve_targets(problem):
+    """Choose opted-in reserve shortfalls and full-capacity calibration targets."""
+    return [
         (
             "bat:" + battery_item.device_id,
             battery_item.battery.capacity_kwh
@@ -94,45 +123,29 @@ def prioritize_reserve(model, problem: InstallationProblem, deadline):
             and battery_item.battery.initial_kwh < battery_item.battery.minimum_kwh
         )
     ]
-    if not units:
-        return None
-    objective, sense = native.getObjective()
-    option_status, financial_gap = native.getOptionValue("mip_abs_gap")
-    if (
-        option_status != highspy.HighsStatus.kOk
-        or native.setOptionValue("mip_abs_gap", RESERVE_PRIORITY_TOLERANCE_KWH)
-        != highspy.HighsStatus.kOk
-    ):
-        raise ValueError("Rejected reserve priority precision")
-    try:
-        checkpoints = set(problem.reserve_checkpoints)
-        for interval_index in range(len(problem.intervals)):
-            step = problem.intervals[interval_index]
-            if checkpoints and step.start + timedelta(hours=step.duration_h) not in checkpoints:
-                continue
-            shortfall = []
-            for key, target in units:
-                deficit = native.addVariable(lb=0, ub=target)
-                native.addConstr(
-                    deficit >= target - context.binding(key).variables["energy"][interval_index]
-                )
-                shortfall.append(deficit)
-            optimum, issue = _prove_reserve_checkpoint(native, shortfall, deadline)
-            if issue is not None:
-                return issue
-            columns = list(native.getSolution().col_value)
-            native.addConstr(sum(shortfall) <= max(0, optimum) + RESERVE_PRIORITY_TOLERANCE_KWH)
-            if optimum <= RESERVE_PRIORITY_TOLERANCE_KWH:
-                # Recovery cannot be undone. Make that implied future floor explicit for presolve.
-                _protect_recovered_units(context, native, units, interval_index)
-                break
-    finally:
-        native.setObjective(objective, sense)
-        if native.setOptionValue("mip_abs_gap", financial_gap) != highspy.HighsStatus.kOk:
-            raise ValueError("Rejected original financial precision")
-    # Adding the final priority row invalidates HiGHS' automatic incumbent reuse.
-    seed = highspy.HighsSolution()
-    seed.col_value, seed.value_valid = columns, True
-    if native.setSolution(seed) != highspy.HighsStatus.kOk:
-        raise ValueError("Rejected feasible reserve recovery seed")
-    return None
+
+
+def _restore_checkpoints(context, native, problem, units, deadline):
+    """Lock each proved aggregate optimum before progressing to the next original boundary."""
+    checkpoints = set(problem.reserve_checkpoints)
+    for interval_index in range(len(problem.intervals)):
+        step = problem.intervals[interval_index]
+        if checkpoints and step.start + timedelta(hours=step.duration_h) not in checkpoints:
+            continue
+        shortfall = []
+        for key, target in units:
+            deficit = native.addVariable(lb=0, ub=target)
+            native.addConstr(
+                deficit >= target - context.binding(key).variables["energy"][interval_index]
+            )
+            shortfall.append(deficit)
+        optimum, issue = _prove_reserve_checkpoint(native, shortfall, deadline)
+        if issue is not None:
+            return None, issue
+        columns = list(native.getSolution().col_value)
+        native.addConstr(sum(shortfall) <= max(0, optimum) + RESERVE_PRIORITY_TOLERANCE_KWH)
+        if optimum <= RESERVE_PRIORITY_TOLERANCE_KWH:
+            # Recovery cannot be undone. Make that implied future floor explicit for presolve.
+            _protect_recovered_units(context, native, units, interval_index)
+            break
+    return columns, None

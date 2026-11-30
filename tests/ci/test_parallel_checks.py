@@ -17,6 +17,13 @@ from script.ci.ci_groups import ATOMIC_SUITES, PROFILES, focused_profile
 from tests.ci.browser_evidence import write_browser_evidence
 
 ROOT = Path(__file__).resolve().parents[2]
+BACKEND_LANES = (
+    "database-contracts-sqlite",
+    "database-contracts-postgresql",
+    "database-contracts-mariadb",
+    "database-contracts-mysql",
+)
+BACKEND_IMAGES = {lane: ["native"] for lane in BACKEND_LANES}
 
 
 def test_preparation_normalizes_legacy_documentation_scope_once_for_all_consumers():
@@ -110,19 +117,23 @@ def test_every_selection_partitions_without_expansion_or_duplicate_suites(profil
     """Legacy parents and each independently selected group have exactly one machine owner."""
     assignments = parallel.lane_suites(profile)
     flattened = [suite for suites in assignments.values() for suite in suites]
-    assert len(assignments) <= 5
-    assert len(flattened) == len(set(flattened))
+    contract_owners = {lane for lane in assignments if lane.startswith("database-contracts-")}
+    assert contract_owners == (
+        set(BACKEND_LANES) if {"databases", "database-contracts"} & set(flattened) else set()
+    )
+    for suite in set(flattened) - {"databases", "database-contracts"}:
+        assert flattened.count(suite) == 1
     assert set(flattened) == completion.required_suites(profile)
     assert assignments.get("performance-queries", set()) == (
         {"performance-queries"} if "performance-queries" in flattened else set()
     )
     assert "performance-queries" not in assignments.get("databases", set())
     machines = parallel.machine_matrix(profile)
-    assert len(machines) <= 6
+    assert len(machines) <= 12
     assert len({machine["name"] for machine in machines}) == len(machines)
     assert {machine["lane"] for machine in machines} == set(assignments)
     assert [machine["browser_machine"] for machine in machines if machine["lane"] == "browser"] == (
-        [0, 1] if "browser" in assignments else []
+        [0, 1, 2] if "browser" in assignments else []
     )
     for lane in set(assignments) - {"browser"}:
         assert sum(machine["lane"] == lane for machine in machines) == 1
@@ -139,18 +150,23 @@ def test_every_selection_partitions_without_expansion_or_duplicate_suites(profil
         ),
         (
             "selected:ci,databases,supervisor",
-            {"native": ["native"], "databases": ["native"], "supervisor": []},
+            {"native": ["native"], **BACKEND_IMAGES, "databases": ["native"], "supervisor": []},
         ),
         (
             "selected:ci,databases,performance-queries",
-            {"native": ["native"], "databases": ["native"], "performance-queries": ["native"]},
+            {
+                "native": ["native"],
+                **BACKEND_IMAGES,
+                "databases": ["native"],
+                "performance-queries": ["native"],
+            },
         ),
         (
             "selected:ci,performance-queries",
             {"native": ["native"], "performance-queries": ["native"]},
         ),
-        ("selected:ci,ha-controls", {"native": ["native", "ha-tests", "app"]}),
-        ("selected:ci,ha-history", {"native": ["native", "ha-tests"]}),
+        ("selected:ci,ha-controls", {"native": ["native"], "ha": ["ha-tests", "app"]}),
+        ("selected:ci,ha-history", {"native": ["native"], "ha": ["ha-tests"]}),
     ],
 )
 def test_selected_machines_download_only_the_images_their_commands_use(profile, expected):
@@ -195,13 +211,21 @@ def prepare_plan(profile):
         (
             "full",
             {"native", "app", "ha-tests", "ui-tests"},
-            {"native", "browser", "databases", "supervisor"},
+            {"native", "ha", "browser", *BACKEND_LANES, "databases", "supervisor"},
             {"native", "ha", "browser", "databases", "supervisor"},
         ),
         (
             "full+performance-queries",
             {"native", "app", "ha-tests", "ui-tests"},
-            {"native", "browser", "databases", "performance-queries", "supervisor"},
+            {
+                "native",
+                "ha",
+                "browser",
+                *BACKEND_LANES,
+                "databases",
+                "performance-queries",
+                "supervisor",
+            },
             {"native", "ha", "browser", "databases", "performance-queries", "supervisor"},
         ),
         (
@@ -309,6 +333,10 @@ def test_preparation_exports_shared_native_image_once_and_retains_all_aliases(
     assert matrix == {
         "include": [
             {"lane": "native", "name": "native", "browser_machine": None, "images": ["native"]},
+            *(
+                {"lane": lane, "name": lane, "browser_machine": None, "images": ["native"]}
+                for lane in BACKEND_LANES
+            ),
             {
                 "lane": "databases",
                 "name": "databases",
@@ -575,12 +603,21 @@ def test_join_validates_nested_xml_without_rejecting_proven_browser_worker_repor
             "ci": 1,
             "browser": 1,
         }
-        for worker in (0, 1, 2, 3):
+        for worker in (0, 1, 2, 3, 4, 5):
             assert (completion.REPORT.parent / f"browser-{worker}/ui.xml").is_file()
 
 
 @pytest.mark.parametrize(
-    "fault", ["none", "missing-machine", "missing-receipt", "failed", "skipped"]
+    "fault",
+    [
+        "none",
+        "missing-machine",
+        "missing-receipt",
+        "failed",
+        "skipped",
+        "missing-backend",
+        "swapped-backend",
+    ],
 )
 def test_query_performance_has_separate_required_source_bound_completion(
     hosted_identity, monkeypatch, fault
@@ -592,11 +629,12 @@ def test_query_performance_has_separate_required_source_bound_completion(
     for lane, suite, count in (
         ("native", "ci", 1),
         ("databases", "databases", 1),
+        *((lane, "databases", 1) for lane in BACKEND_LANES),
         ("performance-queries", "performance-queries", 12),
     ):
         location = lanes / f"ci-reports-{lane}"
         location.mkdir(parents=True)
-        cases = "".join(f'<testcase name="{suite}-{index}" />' for index in range(count))
+        cases = "".join(f'<testcase name="{lane}-{index}" />' for index in range(count))
         (location / f"{suite}.xml").write_text(f"<testsuite>{cases}</testsuite>")
         monkeypatch.setattr(completion, "REPORT", location / "suite-completion.json")
         parallel.write_lane_completion(profile, lane, {suite})
@@ -606,6 +644,19 @@ def test_query_performance_has_separate_required_source_bound_completion(
         performance.rename(lanes / "ci-reports-unassigned")
     elif fault == "missing-receipt":
         (performance / "lane-completion-performance-queries.json").unlink()
+    elif fault == "missing-backend":
+        (lanes / "ci-reports-database-contracts-mysql/databases.xml").unlink()
+    elif fault == "swapped-backend":
+        receipt = (
+            lanes
+            / "ci-reports-database-contracts-mysql/lane-completion-database-contracts-mysql.json"
+        )
+        receipt.write_text(
+            (
+                lanes
+                / "ci-reports-database-contracts-mariadb/lane-completion-database-contracts-mariadb.json"
+            ).read_text()
+        )
     elif fault in {"failed", "skipped"}:
         outcome = "failure" if fault == "failed" else "skipped"
         (performance / "performance-queries.xml").write_text(
@@ -620,14 +671,15 @@ def test_query_performance_has_separate_required_source_bound_completion(
         completion.verify_completion(profile, "2" * 40)
         assert json.loads(completion.REPORT.read_text())["executed_tests"] == {
             "ci": 1,
-            "databases": 1,
+            "databases": 5,
             "performance-queries": 12,
         }
 
 
 @pytest.mark.parametrize("fails", [False, True])
 @pytest.mark.parametrize(
-    "lane", ["native", "browser", "databases", "performance-queries", "supervisor"]
+    "lane",
+    ["native", "ha", "browser", "databases", *BACKEND_LANES, "performance-queries", "supervisor"],
 )
 def test_hosted_controller_executes_only_its_assigned_real_command_boundaries(
     hosted_identity, monkeypatch, lane, fails
@@ -677,7 +729,7 @@ def test_hosted_controller_executes_only_its_assigned_real_command_boundaries(
         lane == "supervisor"
     )
     assert any("db-tests" in command for command in calls) is (
-        lane in {"databases", "performance-queries"}
+        lane in {"databases", *BACKEND_LANES, "performance-queries"}
     )
     assert any(command[-1] == "performance-queries" for command in calls) is (
         lane == "performance-queries"
@@ -689,13 +741,30 @@ def test_hosted_controller_executes_only_its_assigned_real_command_boundaries(
             command[-3:] == ["postgres-test", "mariadb-test", "mysql-test"] for command in calls
         )
     assert any("--ci-only" in command for command in calls) is (lane == "native")
-    assert any("ha-controls" == command[-1] for command in calls) is (lane == "native")
+    assert any("ha-controls" == command[-1] for command in calls) is (lane == "ha")
+    if lane in BACKEND_LANES:
+        backend = lane.removeprefix("database-contracts-")
+        assert any(command[-3:-1] == ["--contract-backend", backend] for command in calls)
+        services = {
+            "sqlite": [],
+            "postgresql": ["postgres-test"],
+            "mariadb": ["mariadb-test"],
+            "mysql": ["mysql-test"],
+        }
+        starts = [
+            command[command.index("--wait") + 1 :] for command in calls if "--wait" in command
+        ]
+        assert starts == ([services[backend]] if services[backend] else [])
+    if lane == "databases":
+        assert any("database-migrations" in command for command in calls)
+        assert not any("database-contracts" in command for command in calls)
 
 
 @pytest.mark.parametrize(
     "profile,lane,expected",
     [
-        ("full", "native", {"native", "ha", "ha-contracts", "provisioning"}),
+        ("full", "native", {"native"}),
+        ("full", "ha", {"ha", "ha-contracts", "provisioning"}),
         ("full", "databases", {"databases"}),
         ("full+performance-queries", "databases", {"databases"}),
         ("full+performance-queries", "performance-queries", {"performance-queries"}),
@@ -723,7 +792,7 @@ def test_legacy_and_documentation_lanes_retain_original_execution_without_repeat
     runpy.run_path(str(ROOT / "script/ci/ci.py"), run_name="__main__")
     assert completed == [(lane, expected)]
     if lane == "native" and profile == "full":
-        assert sum(command[-1] == "ha-contracts" for command in calls) == 1
+        assert sum(command[-1] == "ha-contracts" for command in calls) == (lane == "ha")
         assert sum(command[-1] == "--without-database-contracts" for command in calls) == 1
         assert not any("db-tests" in command or "ui-tests" in command for command in calls)
     if profile == "documentation":

@@ -52,11 +52,21 @@ async def forecast_solar_prediction(hass, entry):
         for instant, energy in estimate.wh_period.items()
         if instant in estimate.watts
     }
-    if not isinstance(values, dict) or not 1 <= len(values) <= MAX_FORECAST_STEPS:
+    if not 1 <= len(values) <= MAX_FORECAST_STEPS:
         raise ValueError("Invalid HA solar forecast")
     zone = await dt_util.async_get_time_zone(estimate.timezone)
     if zone is None:
         raise ValueError("Solar provider timezone unavailable")
+    periods, days = _cached_periods(estimate, values, zone)
+    steps = _daylight_steps(periods, zone)
+    steps.extend(_night_coverage(days, estimate.wh_days, zone))
+    if not 1 <= len(steps) <= MAX_FORECAST_STEPS:
+        raise ValueError("Solar forecast has no bounded usable intervals")
+    return sorted(steps, key=lambda row: row["start"])
+
+
+def _cached_periods(estimate, values, zone):
+    """Validate period boundaries and associate complete-day evidence in the provider's timezone."""
     days = {}
     periods = []
     for timestamp, value in values.items():
@@ -72,6 +82,11 @@ async def forecast_solar_prediction(hass, entry):
     if len(days) > MAX_FORECAST_DAYS:
         raise ValueError("Solar forecast exceeds bounded day count")
     periods.sort()
+    return periods, days
+
+
+def _daylight_steps(periods, zone):
+    """Convert adjacent end-labelled observations to bounded energy intervals."""
     steps = []
     for (before, _), (after, energy) in pairwise(periods):
         duration_h = (after - before).total_seconds() / SECONDS_PER_HOUR
@@ -86,15 +101,21 @@ async def forecast_solar_prediction(hass, entry):
                 "kwh": energy / WATT_HOURS_PER_KWH,
             }
         )
+    return steps
+
+
+def _night_coverage(days, daily_totals, zone):
+    """Confirm explicit night coverage from a complete local provider day."""
     # Zero endpoints and the complete provider daily total establish night coverage.
     # A partial cache ending at zero watts must not hide later daylight.
+    steps = []
     for day, points in days.items():
         points.sort()
         # Date-only totals are provider-local calendar dates, not host-local instants.
         day_total = next(
             (
                 total
-                for timestamp, total in estimate.wh_days.items()
+                for timestamp, total in daily_totals.items()
                 if (
                     timestamp.astimezone(zone) if timestamp.tzinfo is not None else timestamp
                 ).date()
@@ -114,9 +135,7 @@ async def forecast_solar_prediction(hass, entry):
         finish = datetime.combine(day + timedelta(days=1), time(), zone)
         steps.extend(_night_steps(midnight, points[0][0]))
         steps.extend(_night_steps(points[-1][0], finish))
-    if not 1 <= len(steps) <= MAX_FORECAST_STEPS:
-        raise ValueError("Solar forecast has no bounded usable intervals")
-    return sorted(steps, key=lambda row: row["start"])
+    return steps
 
 
 FORECAST_ADAPTERS = {"forecast_solar": forecast_solar_prediction}
@@ -197,47 +216,10 @@ class SolarForecastBridge:
                 continue
             providers = []
             for provider in suggestion["providers"]:
-                entry = self.hass.config_entries.async_get_entry(provider["entry_id"])
-                adapter = FORECAST_ADAPTERS.get(entry.domain) if entry else None
-                if adapter is None:
+                forecast = await self._capture_provider(provider, now)
+                if forecast is None:
                     break
-                try:
-                    watch = self.watch(entry)
-                    if not entry.runtime_data.last_update_success:
-                        break
-                    configuration_adapter = CONFIGURATION_ADAPTERS.get(entry.domain)
-                    if configuration_adapter is None or configuration_adapter(entry) != provider:
-                        break
-                    original = entry.runtime_data.data
-                    steps = await adapter(self.hass, entry)
-                    if (
-                        entry.runtime_data.data is not original
-                        or configuration_adapter(entry) != provider
-                        or _configuration_revision(entry) != watch.configuration_revision
-                    ):
-                        break
-                except (HomeAssistantError, ValueError, TypeError, KeyError, AttributeError):
-                    # One unavailable provider must not prevent independent meters from transferring.
-                    break
-                if any(
-                    not now - timedelta(days=1)
-                    <= dt_util.parse_datetime(row["start"])
-                    <= now + timedelta(hours=MAX_FORECAST_HOURS)
-                    for row in steps
-                ):
-                    break
-                refreshed = watch.refreshed_at
-                providers.append(
-                    {
-                        "adapter": provider["adapter"],
-                        "entry_id": entry.entry_id,
-                        "configuration": provider,
-                        "configuration_revision": watch.configuration_revision,
-                        "steps": steps,
-                        "provider_issued_at": None,
-                        "provider_refreshed_at": refreshed.isoformat() if refreshed else None,
-                    }
-                )
+                providers.append(forecast)
             else:
                 groups.append({"entity_id": suggestion["entity_id"], "providers": providers})
         for identity in set(self.watches) - selected:
@@ -245,3 +227,53 @@ class SolarForecastBridge:
             if watch.cancel:
                 watch.cancel()
         return {"observed_at": dt_util.utcnow().isoformat(), "groups": groups}
+
+    async def _capture_provider(self, provider, now):
+        """Return one bounded forecast with the accepted provider identity and observed refresh."""
+        entry = self.hass.config_entries.async_get_entry(provider["entry_id"])
+        adapter = FORECAST_ADAPTERS.get(entry.domain) if entry else None
+        if adapter is None:
+            return None
+        read = await self._read_provider(entry, adapter, provider)
+        if read is None:
+            return None
+        watch, steps = read
+        if any(
+            not now - timedelta(days=1)
+            <= dt_util.parse_datetime(row["start"])
+            <= now + timedelta(hours=MAX_FORECAST_HOURS)
+            for row in steps
+        ):
+            return None
+        refreshed = watch.refreshed_at
+        return {
+            "adapter": provider["adapter"],
+            "entry_id": entry.entry_id,
+            "configuration": provider,
+            "configuration_revision": watch.configuration_revision,
+            "steps": steps,
+            "provider_issued_at": None,
+            "provider_refreshed_at": refreshed.isoformat() if refreshed else None,
+        }
+
+    async def _read_provider(self, entry, adapter, provider):
+        """Accept cached forecast steps only if the watched provider stays the same across capture."""
+        try:
+            watch = self.watch(entry)
+            if not entry.runtime_data.last_update_success:
+                return None
+            configuration_adapter = CONFIGURATION_ADAPTERS.get(entry.domain)
+            if configuration_adapter is None or configuration_adapter(entry) != provider:
+                return None
+            original = entry.runtime_data.data
+            steps = await adapter(self.hass, entry)
+            if (
+                entry.runtime_data.data is not original
+                or configuration_adapter(entry) != provider
+                or _configuration_revision(entry) != watch.configuration_revision
+            ):
+                return None
+        except (HomeAssistantError, ValueError, TypeError, KeyError, AttributeError):
+            # One unavailable provider must not prevent independent meters from transferring.
+            return None
+        return watch, steps

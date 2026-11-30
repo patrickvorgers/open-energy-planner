@@ -1308,14 +1308,16 @@ job executes the immutable base policy, records collection inventories and build
 only the selected test images. Scope labels continue to describe that decision.
 Labels do not override the policy or directly choose workloads.
 
-The resulting required suites are partitioned across at most six GitHub-hosted
+The resulting required suites are partitioned across at most twelve GitHub-hosted
 Ubuntu machines. A machine is omitted when none of its suites is selected.
 
 | Machine | Assigned work |
 | --- | --- |
-| Native and HA | Documentation or CI checks, selected native/unit groups, HA contracts, integration and provisioning |
-| Browser | Selected browser cases across two machines, each running two isolated workers |
-| Databases | Selected database contracts and migrations |
+| Native | Documentation or CI checks and selected native/unit groups |
+| Home Assistant | HA contracts, integration and provisioning |
+| Browser | Selected browser cases across three machines, each running two isolated workers |
+| Database contracts | Four isolated backend jobs for SQLite, PostgreSQL, MariaDB and MySQL |
+| Database migrations | One job retaining all source and target backend combinations |
 | Query performance | Selected query-performance tests, using a separate disposable four-backend stack |
 | Supervisor | Actual isolated installation, retention, restart, update and chronological replay |
 
@@ -1356,21 +1358,19 @@ from the remaining two-worker HA run. When the four-backend suite runs separatel
 native execution excludes database contracts instead of repeating them on SQLite.
 A legacy native-only selection still includes its original SQLite coverage.
 
-The suite-selection policy and its selected profile remain unchanged. Only a
-selected browser lane expands into `browser-0` and `browser-1` machine entries.
-Unselected browser suites create neither browser machine. Other logical lanes
-retain one machine each, and the selected native, HA, database and Supervisor
-suite membership remains unchanged.
+The suite-selection policy and its selected profile remain unchanged. A selected
+browser lane expands into `browser-0`, `browser-1` and `browser-2`. A selected
+database contract suite expands into one runner per backend.
 
-Browser execution uses four global worker partitions. Machine zero runs workers
-zero and one. Machine one runs workers two and three. Each worker has two CPUs,
+Browser execution uses six global worker partitions. Machines zero, one and two
+run workers zero and one, two and three, and four and five respectively. Each worker has two CPUs,
 4 GiB of RAM and 256 MiB of shared memory. Each browser machine therefore permits
 four CPUs and 8 GiB across its two worker containers. All workers use the selected
 built browser image. Packaged preflight and execution share
 the same pytest paths, filters and partition plugin. Each worker owns its reports
 and screenshots under `results/ci/browser-<worker>/`.
 
-Preflight records the complete collected inventory and all four disjoint worker
+Preflight records the complete collected inventory and all six disjoint worker
 partitions. Each browser machine downloads only its own two original collection
 records. It proves those workers' actual execution and publishes a machine-specific
 completion record and timing file. Partial machine counts do not authorize a
@@ -1379,23 +1379,23 @@ when the other partitions prove the complete nonempty selected browser inventory
 Execution records actual setup, call and teardown outcomes and embeds
 the pytest identity in each JUnit case. Completion rejects missing or duplicated
 identities, changed collections, failed or skipped phases and inconsistent worker
-reports. Aggregation requires both browser machines, verifies their original
+reports. Aggregation requires all three browser machines, verifies their original
 preflight inventories, and rejects overlapping or missing worker reports.
-The canonical `ui.xml` is written only after all four workers' full union passes, so
+The canonical `ui.xml` is written only after all six workers' full union passes, so
 existing candidate and package readers retain one browser report. Every worker is
 joined before service cleanup, including after failure.
 
-Hosted native work runs cheap policy checks before its selected unit and HA groups.
-Browser, database and Supervisor machines run independently after preparation.
+Hosted native work runs cheap policy checks before its selected unit groups.
+The HA, browser, database and Supervisor machines run independently after preparation.
 Native and HA test containers have four CPUs and 4 GiB of RAM. The app fixture
 has 1 GiB, and the separate HA Core fixture has four CPUs and 4 GiB when selected.
 Database and Supervisor resource limits remain unchanged.
 
 Local runs without `--lane` retain single-machine orchestration. They execute the
-same four browser partitions with at most two browser containers concurrently.
+same six browser partitions with at most two browser containers concurrently.
 The hosted controller requires `--prebuilt --stage tests --lane <name>` and keeps
 the original selection profile unchanged. The browser lane additionally requires
-`--browser-machine 0` or `--browser-machine 1`. Local whole-suite execution does
+`--browser-machine 0`, `--browser-machine 1` or `--browser-machine 2`. Local whole-suite execution does
 not require that hosted machine argument. Browser teaching examples reuse a real
 solved and
 independently validated plan once per process. Each case still initializes a fresh
@@ -1551,9 +1551,11 @@ A local targeted invocation is:
 python script/ci/ci.py --profile selected:ci,performance-queries
 ```
 
-Hosted functional database and query-performance suites run on separate machines
-when selected. Each machine owns its disposable SQLite, PostgreSQL, MariaDB and
-MySQL databases, so schema resets cannot affect the other machine's tests. They
+Hosted database contracts run on separate backend machines. Database migrations
+and query-performance each retain their own complete four-backend stack when
+selected. The coordinator requires every assigned report and combines the database
+contract fragments with the migration fragment when the legacy `databases`
+suite is selected. Jobs
 reuse the same prepared native image and preserve separate JUnit, completion and
 timing evidence. Missing or unsuccessful query-performance evidence blocks the
 whole selected candidate. The suite-selection policy is unchanged.
