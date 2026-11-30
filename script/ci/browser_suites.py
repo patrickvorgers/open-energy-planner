@@ -88,40 +88,54 @@ def case_identities(document):
     return identifiers
 
 
+def _matching_junit(path, expected, mismatch):
+    """Read passing JUnit evidence and require exactly the expected test identities."""
+    document = ElementTree.parse(path).getroot()
+    if sorted(case_identities(document)) != expected:
+        raise ValueError(mismatch)
+    return document
+
+
+def _worker_execution_report(directory, collected):
+    """Match one worker's execution metadata and passing JUnit to its collected partition."""
+    worker = collected["worker"]
+    location = worker_directory(directory, worker)
+    executed = json.loads((location / "browser-executed.json").read_text(encoding="utf-8"))
+    if (
+        not isinstance(executed, dict)
+        or type(executed.get("worker")) is not int
+        or executed.get("worker") != worker
+        or executed.get("all") != collected["all"]
+        or executed.get("selected") != collected["selected"]
+        or type(executed.get("exit_code")) is not int
+        or executed.get("exit_code") != (0 if collected["selected"] else 5)
+        or executed.get("outcomes")
+        != {
+            identity: {"setup": "passed", "call": "passed", "teardown": "passed"}
+            for identity in collected["selected"]
+        }
+    ):
+        raise ValueError(f"Browser worker {worker} execution differs from collection")
+    return _matching_junit(
+        location / "ui.xml",
+        collected["selected"],
+        f"Browser worker {worker} JUnit differs from executed identities",
+    )
+
+
 def execution_reports(directory, *, combined=False, machine=None):
     """Bind passing cases to their inventories, requiring all machines for canonical evidence."""
     if combined and machine is not None:
         raise ValueError("Canonical browser evidence requires every machine")
     records = collections(directory, machine=machine)
-    documents = []
     try:
-        for collected in records:
-            worker = collected["worker"]
-            location = worker_directory(directory, worker)
-            executed = json.loads((location / "browser-executed.json").read_text(encoding="utf-8"))
-            if (
-                not isinstance(executed, dict)
-                or type(executed.get("worker")) is not int
-                or executed.get("worker") != worker
-                or executed.get("all") != collected["all"]
-                or executed.get("selected") != collected["selected"]
-                or type(executed.get("exit_code")) is not int
-                or executed.get("exit_code") != (0 if collected["selected"] else 5)
-                or executed.get("outcomes")
-                != {
-                    identity: {"setup": "passed", "call": "passed", "teardown": "passed"}
-                    for identity in collected["selected"]
-                }
-            ):
-                raise ValueError(f"Browser worker {worker} execution differs from collection")
-            document = ElementTree.parse(location / "ui.xml").getroot()
-            if sorted(case_identities(document)) != collected["selected"]:
-                raise ValueError(f"Browser worker {worker} JUnit differs from executed identities")
-            documents.append(document)
+        documents = [_worker_execution_report(directory, collected) for collected in records]
         if combined:
-            document = ElementTree.parse(Path(directory) / "ui.xml").getroot()
-            if sorted(case_identities(document)) != records[0]["all"]:
-                raise ValueError("Combined browser JUnit differs from collection")
+            _matching_junit(
+                Path(directory) / "ui.xml",
+                records[0]["all"],
+                "Combined browser JUnit differs from collection",
+            )
         return documents
     except (OSError, ValueError, TypeError, KeyError, ElementTree.ParseError) as error:
         raise RuntimeError("Complete browser execution is not proven") from error

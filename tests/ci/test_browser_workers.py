@@ -26,6 +26,7 @@ EXPECTED_CAUSES = {
     "missing_phase": (ValueError, "Browser worker 1 execution differs from collection"),
     "execution_worker_type": (ValueError, "Browser worker 1 execution differs from collection"),
     "exit_code_type": (ValueError, "Browser worker 1 execution differs from collection"),
+    "junit_identity": (ValueError, "Browser worker 1 JUnit differs from executed identities"),
     "duplicate": (ValueError, "Duplicated browser execution identity"),
     "skip": (ValueError, "Unsuccessful browser execution"),
 }
@@ -263,6 +264,8 @@ def test_browser_completion_rejects_partial_or_inconsistent_execution(
         case = document.find(".//testcase")
         if corruption == "duplicate":
             document.getroot().append(ElementTree.fromstring(ElementTree.tostring(case)))
+        elif corruption == "junit_identity":
+            case.find("./properties/property[@name='oep_nodeid']").set("value", IDENTIFIERS[0])
         else:
             ElementTree.SubElement(case, "skipped")
         document.write(path)
