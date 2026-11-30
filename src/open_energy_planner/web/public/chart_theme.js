@@ -45,6 +45,11 @@ function includeDataset(chartType, dataset, window, includePoint, include) {
     });
     if (bars) include(0);
 }
+/** Keep positive and negative contributions separate within a stack and timestamp. */
+function includeStackedPoint(stacks, stack, point) {
+    const key = JSON.stringify([stack || "default", point.x, point.y < 0]);
+    stacks.set(key, (stacks.get(key) || 0) + point.y);
+}
 /** Collect visible extrema, with signed stack totals and interpolated line edges.
  * Interval values contribute whenever any part overlaps the selected window, even if their midpoint is outside.
  * Missing values break lines. Hidden datasets and the separate SoC axis contribute nothing.
@@ -59,8 +64,7 @@ function visibleRange(chart, axis) {
         if (!chart.isDatasetVisible(datasetIndex) || (dataset.yAxisID || "y") !== axis) return;
         includeDataset(chart.config.type, dataset, window, (point) => {
             if (chart.options.scales[axis].stacked) {
-                const key = JSON.stringify([dataset.stack || "default", point.x, point.y < 0]);
-                stacks.set(key, (stacks.get(key) || 0) + point.y);
+                includeStackedPoint(stacks, dataset.stack, point);
             } else include(point.y);
         }, include);
     });
