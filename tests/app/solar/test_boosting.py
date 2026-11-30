@@ -321,6 +321,47 @@ def test_model_archive_checks_learner_rounds_and_nodes_before_native_replay(
     assert len(calls) == 1
 
 
+def test_reopened_model_reuses_exact_validated_weights_and_archive_identity(monkeypatch):
+    """A restored model checks each tree once and keeps its exact archive identity on replay."""
+    from open_energy_planner.solar import boosting
+
+    result, _history, _physical, _weather, before = fit_case()
+    weather = (WeatherHour(before + timedelta(hours=12), 600, 500, 100, 20, 2, before),)
+    expected = result.model.predict(weather, SITE, known_at=before)
+    archived = document(result.model)
+    archive_id = result.model.version
+    learner = json.loads(archived["model_json"])["learner"]
+    tree_count = len(learner["gradient_booster"]["model"]["trees"])
+    validate_tree, calculate_id = boosting._validate_tree, boosting.version
+    tree_checks, identity_checks = [], []
+
+    def observe_tree(tree, index):
+        """Trace actual structural validation without replacing it."""
+        tree_checks.append(index)
+        validate_tree(tree, index)
+
+    def observe_identity(body):
+        """Trace serialization and still compute the original identifier."""
+        if "model_json" in body:
+            identity_checks.append(True)
+        return calculate_id(body)
+
+    boosting._booster.cache_clear()
+    boosting._checked_native_weights.cache_clear()
+    monkeypatch.setattr(boosting, "_validate_tree", observe_tree)
+    monkeypatch.setattr(boosting, "version", observe_identity)
+    restored = SolarBoostedModel.restore(archived)
+
+    assert restored.predict(weather, SITE, known_at=before) == expected
+    assert restored.version == restored.version == archive_id
+    assert document(restored) == archived
+    assert tree_checks == list(range(tree_count))
+    assert len(identity_checks) == 1
+    with pytest.raises(ValueError, match="Invalid solar model archive") as error:
+        SolarBoostedModel.restore({**archived, "model_digest": "f" * 64})
+    assert str(error.value.__cause__) == "Solar model checksum mismatch"
+
+
 @pytest.mark.parametrize("curtail,hybrid,boundary", [(True, False, "ac"), (False, True, "ac")])
 def test_pure_hybrid_pv_can_learn_while_actual_curtailment_still_excludes_hours(
     curtail, hybrid, boundary

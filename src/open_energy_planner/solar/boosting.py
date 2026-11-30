@@ -6,7 +6,7 @@ from collections import Counter, defaultdict
 from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta
 from enum import StrEnum
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from importlib.metadata import version as distribution_version
 from itertools import pairwise
 from math import cos, fsum, isfinite, pi, sin
@@ -59,6 +59,7 @@ TREE_DEPTH = 3
 TREE_LEARNING_RATE = 0.08
 TREE_MIN_CHILD_WEIGHT = 12
 MAX_MODEL_JSON_BYTES = 2 * 1024 * 1024
+MAX_CACHED_NATIVE_MODELS = 16
 MIN_TRAINING_DAYS = 28
 VALIDATION_DAYS = 7
 MIN_VALIDATION_HOURS = 28
@@ -355,8 +356,16 @@ def _validate_node_arrays(tree, count):
 
 
 def _validate_json(model_json):
-    """Reject oversized, incompatible or cyclic trees before calling a native model loader."""
-    if not isinstance(model_json, str) or len(model_json.encode()) > MAX_MODEL_JSON_BYTES:
+    """Validate the serialized weights before handing them to an archive or native loader."""
+    if not isinstance(model_json, str) or len(model_json) > MAX_MODEL_JSON_BYTES:
+        raise ValueError("Invalid solar model archive")
+    _checked_native_weights(model_json)
+
+
+@lru_cache(maxsize=MAX_CACHED_NATIVE_MODELS)
+def _checked_native_weights(model_json):
+    """Remember only successful structural checks of exact immutable weights."""
+    if len(model_json.encode()) > MAX_MODEL_JSON_BYTES:
         raise ValueError("Invalid solar model archive")
     try:
         body = json.loads(model_json)
@@ -405,7 +414,7 @@ def _validate_ensemble(model, trees):
         raise ValueError("Unsupported solar model structure")
 
 
-@lru_cache(maxsize=16)
+@lru_cache(maxsize=MAX_CACHED_NATIVE_MODELS)
 def _booster(model_json):
     """Keep bounded native prediction objects inside this adapter, never in stored documents."""
     from xgboost import Booster
@@ -453,6 +462,13 @@ class SolarBoostedModel:
             or self.time_trend.reference >= self.trained_until
         ):
             raise ValueError("Invalid solar yield trend reference")
+        self._validate_binding()
+        _validate_json(self.model_json)
+        if hashlib.sha256(self.model_json.encode()).hexdigest() != self.model_digest:
+            raise ValueError("Solar model checksum mismatch")
+
+    def _validate_binding(self):
+        """Require a supported model policy and exact archive references."""
         if (
             self.schema != MODEL_ID
             or self.library_version != "3.4.1"
@@ -472,11 +488,8 @@ class SolarBoostedModel:
                 or any(character not in "0123456789abcdef" for character in reference)
             ):
                 raise ValueError("Invalid solar model reference")
-        _validate_json(self.model_json)
-        if hashlib.sha256(self.model_json.encode()).hexdigest() != self.model_digest:
-            raise ValueError("Solar model checksum mismatch")
 
-    @property
+    @cached_property
     def version(self):
         """Bind a persisted model to its exact weights, training cutoff and source definition."""
         return version(asdict(self))
