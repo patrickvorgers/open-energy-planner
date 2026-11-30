@@ -183,6 +183,15 @@ def _normalize_weather_hours(raw, now):
     return tuple(result)
 
 
+def _archive_month_ranges(first, last):
+    """Include the first month's full cache prefix and bound the most recent month by archive lag."""
+    month = first.replace(day=1)
+    while month <= last:
+        following_month = (month.replace(day=28) + timedelta(days=4)).replace(day=1)
+        yield month, min(last, following_month - timedelta(days=1))
+        month = following_month
+
+
 class OpenMeteoWeatherSource:
     """Fetch current and historical original forecast runs once per site, with durable frozen caching."""
 
@@ -490,6 +499,21 @@ class OpenMeteoWeatherSource:
             )
         )
 
+    async def _historical_prefix(self, params, month):
+        """Read a complete retained month prefix off-loop when persistent storage is available."""
+        if self.cache is None:
+            return (), month - timedelta(days=1)
+        return await asyncio.to_thread(self.cache.read, ARCHIVE_URL, params, month)
+
+    async def _accept_historical_suffix(self, params, month, end, rows, suffix):
+        """Advance coverage only once a downloaded suffix produces a complete month prefix."""
+        combined = (*rows, *suffix)
+        if self.cache is None:
+            HistoricalWeatherCache._complete(combined, month, end)
+        else:
+            await asyncio.to_thread(self.cache.write, ARCHIVE_URL, params, month, end, combined)
+        return combined
+
     async def _historical(self, params, now, first):
         """Reuse complete monthly prefixes and fetch only uncached provider calendar dates.
 
@@ -506,19 +530,12 @@ class OpenMeteoWeatherSource:
                 now,
             )
             return rows, True
-        month, complete, result = first.replace(day=1), True, []
+        complete, result = True, []
         archive_available = True
-        while month <= last:
-            following_month = (month.replace(day=28) + timedelta(days=4)).replace(day=1)
-            end = min(last, following_month - timedelta(days=1))
+        for month, end in _archive_month_ranges(first, last):
             rows = ()
             try:
-                if self.cache is not None:
-                    rows, covered = await asyncio.to_thread(
-                        self.cache.read, ARCHIVE_URL, params, month
-                    )
-                else:
-                    covered = month - timedelta(days=1)
+                rows, covered = await self._historical_prefix(params, month)
                 missing = covered + timedelta(days=1)
                 if missing <= end and archive_available:
                     try:
@@ -535,20 +552,12 @@ class OpenMeteoWeatherSource:
                         # One provider outage must not multiply its timeout by years of history.
                         archive_available = False
                         raise
-                    combined = (*rows, *suffix)
-                    if self.cache is not None:
-                        await asyncio.to_thread(
-                            self.cache.write, ARCHIVE_URL, params, month, end, combined
-                        )
-                    else:
-                        HistoricalWeatherCache._complete(combined, month, end)
-                    rows = combined
+                    rows = await self._accept_historical_suffix(params, month, end, rows, suffix)
                 elif missing <= end:
                     complete = False
             except (ClientError, OSError, ValueError, TimeoutError):
                 complete = False
             result.extend(rows)
-            month = following_month
         start = datetime.combine(first, datetime.min.time(), UTC) - timedelta(hours=1)
         stop = datetime.combine(last + timedelta(days=1), datetime.min.time(), UTC) - timedelta(
             hours=1

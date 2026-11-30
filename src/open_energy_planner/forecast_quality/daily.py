@@ -1,8 +1,10 @@
 """Freeze one pre-midnight forecast context per HA calendar day in the shared database."""
 
 import logging
+from bisect import bisect_left, bisect_right
 from copy import deepcopy
 from datetime import datetime, timedelta
+from itertools import groupby
 from math import fsum
 from zoneinfo import ZoneInfo
 
@@ -239,6 +241,41 @@ def controlled_consumers(plans, start, end):
         for activation in SettlementStore(plans.engine).activations(start, end)
         if activation["plan_id"] is not None and activation["enabled"]
     )
+
+
+def _control_day_groups(days, timezone):
+    """Keep gaps between requested collections of local days out of the SQL range."""
+    intervals = enumerate(days)
+    for _, group in groupby(intervals, key=lambda item: item[1].toordinal() - item[0]):
+        yield tuple((day.isoformat(), *day_window(day.isoformat(), timezone)) for _, day in group)
+
+
+def _controlled_plan_days(activations, windows):
+    """Partition ordered updates, including the enabled plan active at each start."""
+    timestamps = tuple(datetime.fromisoformat(row["activated_at"]) for row in activations)
+    for day, start, end in windows:
+        preceding_or_at_start = bisect_right(timestamps, start)
+        first = max(0, preceding_or_at_start - 1)
+        stop = bisect_left(timestamps, end)
+        identities = {
+            row["plan_id"] for row in activations[first:stop] if row["plan_id"] and row["enabled"]
+        }
+        yield day, tuple(sorted(identities))
+
+
+def controlled_consumer_days(plans, days, timezone):
+    """Map controlled consumers to requested sorted local dates using one read per contiguous range."""
+    from ..savings.storage.adapters.sqlalchemy import SettlementStore
+
+    archive, controls, result = SettlementStore(plans.engine), {}, {}
+    for windows in _control_day_groups(days, timezone):
+        activations = archive.activations(windows[0][1], windows[-1][2])
+        for day, identities in _controlled_plan_days(activations, windows):
+            if identities not in controls:
+                controls[identities] = plans.controlled_entities(identities)
+            for entity in controls[identities]:
+                result.setdefault(entity, []).append(day)
+    return result
 
 
 def daily_evidence(

@@ -233,7 +233,7 @@ class WeatherDemandModel:
                 <= model.source_hours
             ):
                 raise ValueError("Invalid weather model training counts")
-            excluded_hours = 0
+            excluded_hours, previous_end = 0, None
             for start, end, reason in model.excluded_periods:
                 start, end = (
                     aware(datetime.fromisoformat(start)),
@@ -243,9 +243,11 @@ class WeatherDemandModel:
                     reason not in TrainingExclusionReason
                     or start >= end
                     or end > model.trained_until
+                    or (previous_end is not None and start < previous_end)
                 ):
                     raise ValueError("Invalid weather model training exclusion")
                 excluded_hours += (end - start) / timedelta(hours=1)
+                previous_end = end
             if excluded_hours != model.source_hours - model.training_hours:
                 raise ValueError("Weather model training counts differ")
             if (

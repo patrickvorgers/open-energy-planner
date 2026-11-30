@@ -224,6 +224,27 @@ def test_plan_projection_omits_unselected_payloads_and_rechecks_selected_content
         repository.get_plan("plan-a", **options)
 
 
+def test_plan_reads_reject_a_valid_record_bound_to_another_identity(archive):
+    """A complete or selective read must belong to the requested publication."""
+    repository, engine, _root = archive
+    original = plan()
+    other = {**plan("plan-b"), "strategy": "minimize consumption"}
+    for document in (original, other):
+        repository.state["plan"] = document
+        repository.save()
+    assert repository.get_plan("plan-a", fields=("strategy",)) == {"strategy": "minimize cost"}
+    assert repository.get_plan("plan-a", fields=()) == {}
+    with engine.begin() as connection:
+        reference = connection.scalar(select(PLANS.c.record_ref).where(PLANS.c.plan_id == "plan-b"))
+        connection.execute(
+            PLANS.update().where(PLANS.c.plan_id == "plan-a").values(record_ref=reference)
+        )
+    for fields in (None, ("plan_id", "strategy"), ("strategy",), ()):
+        with pytest.raises(ValueError, match="Archived plan identity mismatch"):
+            repository.get_plan("plan-a", fields=fields)
+    assert repository.get_plan("plan-b") == other
+
+
 def test_contract_projection_reads_one_query_and_verifies_only_selected_leaves(archive):
     """One bounded query reads contract identity without loading unrelated forecasts on every backend."""
     repository, engine, _root = archive

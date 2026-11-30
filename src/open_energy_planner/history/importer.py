@@ -262,7 +262,7 @@ class HistoryImport:
         self.issues[entity] = fault["issue"]
 
     def _state(self, entity, reference=None):
-        """Load and validate the source's exact immutable import state once per runtime."""
+        """Read and cache the current source state, or validate a named immutable checkpoint."""
         current = reference is None
         if current and entity in self.states:
             return self.states[entity]
@@ -278,57 +278,65 @@ class HistoryImport:
             ):
                 raise ValueError("Invalid energy history pointer")
             state = self.store.documents.read("history-import-" + reference + ".json")
-            if (
-                not isinstance(state, dict)
-                or set(state) - {"conflicts"}
-                != {
-                    "entity_id",
-                    "statistics_identity",
-                    "available_start",
-                    "discovered_at",
-                    "chunks",
-                }
-                | set(self._cohort_fields(entity))
-                or state["entity_id"] != entity
-                or state.get("learning_start") != self.learning_starts.get(entity)
-                or version(state) != reference
-                or not isinstance(state["chunks"], list)
-            ):
-                raise ValueError("Invalid energy history import")
-            _statistics_identity(state["statistics_identity"])
-            conflicts = state.get("conflicts", [])
-            if not isinstance(conflicts, list):
-                raise ValueError("Invalid energy history conflicts")
-            for row in conflicts:
-                if (
-                    not isinstance(row, list)
-                    or len(row) != 2
-                    or not _finite(row[0])
-                    or row[0] % 3600
-                    or not _finite(row[1])
-                    or abs(row[1]) > MAX_CUMULATIVE_ENERGY_KWH
-                ):
-                    raise ValueError("Invalid energy history conflict")
-                try:
-                    if datetime.fromtimestamp(row[0], UTC) < HISTORY_EPOCH:
-                        raise ValueError("Invalid energy history conflict")
-                except (OverflowError, OSError):
-                    raise ValueError("Invalid energy history conflict") from None
-            if len({row[0] for row in conflicts}) != len(conflicts):
-                raise ValueError("Duplicate energy history conflict")
-            aware(datetime.fromisoformat(state["discovered_at"]))
-            if state["available_start"] is not None:
-                first = aware(datetime.fromisoformat(state["available_start"]))
-                if first < HISTORY_EPOCH:
-                    raise ValueError("Invalid energy history discovery")
-            years = [chunk["year"] for chunk in state["chunks"]]
-            if len(set(years)) != len(years) or any(
-                type(year) is not int or year < 1970 for year in years
-            ):
-                raise ValueError("Invalid energy history years")
+            self._validate_state(entity, reference, state)
         if current:
             self.states[entity] = state
         return state
+
+    def _validate_state(self, entity, reference, state):
+        """Verify immutable manifest identity, provenance, and retained coverage."""
+        if (
+            not isinstance(state, dict)
+            or set(state) - {"conflicts"}
+            != {
+                "entity_id",
+                "statistics_identity",
+                "available_start",
+                "discovered_at",
+                "chunks",
+            }
+            | set(self._cohort_fields(entity))
+            or state["entity_id"] != entity
+            or state.get("learning_start") != self.learning_starts.get(entity)
+            or version(state) != reference
+            or not isinstance(state["chunks"], list)
+        ):
+            raise ValueError("Invalid energy history import")
+        _statistics_identity(state["statistics_identity"])
+        if "conflicts" in state and not isinstance(state["conflicts"], list):
+            raise ValueError("Invalid energy history conflicts")
+        self._validate_retained_conflicts(state.get("conflicts", []))
+        aware(datetime.fromisoformat(state["discovered_at"]))
+        if state["available_start"] is not None:
+            first = aware(datetime.fromisoformat(state["available_start"]))
+            if first < HISTORY_EPOCH:
+                raise ValueError("Invalid energy history discovery")
+        years = [chunk["year"] for chunk in state["chunks"]]
+        if len(set(years)) != len(years) or any(
+            type(year) is not int or year < 1970 for year in years
+        ):
+            raise ValueError("Invalid energy history years")
+
+    @staticmethod
+    def _validate_retained_conflicts(conflicts):
+        """Require unique UTC hour keys and representable cumulative sums in stored conflicts."""
+        for row in conflicts:
+            if (
+                not isinstance(row, list)
+                or len(row) != 2
+                or not _finite(row[0])
+                or row[0] % 3600
+                or not _finite(row[1])
+                or abs(row[1]) > MAX_CUMULATIVE_ENERGY_KWH
+            ):
+                raise ValueError("Invalid energy history conflict")
+            try:
+                if datetime.fromtimestamp(row[0], UTC) < HISTORY_EPOCH:
+                    raise ValueError("Invalid energy history conflict")
+            except (OverflowError, OSError):
+                raise ValueError("Invalid energy history conflict") from None
+        if len({row[0] for row in conflicts}) != len(conflicts):
+            raise ValueError("Duplicate energy history conflict")
 
     def checkpoint(self, entities):
         """Identify the accepted immutable source states for an atomic multi-meter cohort."""
@@ -495,7 +503,7 @@ class HistoryImport:
         return None
 
     def receive(self, request, report, now):
-        """Archive a validated transfer before advancing its pointer or replacing accepted measurements."""
+        """Bind an incoming report to its request and activate validated replacement history."""
         entity = request["entity_id"]
         if (
             not isinstance(report, HistoryReport)
@@ -504,92 +512,107 @@ class HistoryImport:
         ):
             raise ValueError("Energy history source/range mismatch")
         identity = _statistics_identity(report.statistics_identity)
-        start, end = (aware(datetime.fromisoformat(request[field])) for field in ("start", "end"))
+        bounds = tuple(aware(datetime.fromisoformat(request[field])) for field in ("start", "end"))
         state = self._state(entity)
         if request["basis"] == self.discovery_basis:
-            if report.available_start is not None and not start <= report.available_start < end:
-                raise ValueError("Energy availability outside requested range")
-            discovery = {
-                "entity_id": entity,
-                **self._cohort_fields(entity),
-                "statistics_identity": identity,
-                "available_start": report.available_start.isoformat()
-                if report.available_start
-                else None,
-                "captured_at": aware(now).isoformat(),
-            }
-            discovery_reference = version(discovery)
-            self.store.archive("history-import-discovery", discovery_reference, discovery)
-            if state and identity != state["statistics_identity"]:
-                self._quarantine(entity, "history-import-discovery", discovery_reference)
-                raise HistoryContinuityError("Energy statistics identity changed")
-            available = [
-                value
-                for value in (
-                    state["available_start"] if state else None,
-                    report.available_start.isoformat() if report.available_start else None,
-                )
-                if value is not None
-            ]
-            proposed = {
-                "entity_id": entity,
-                **self._cohort_fields(entity),
-                "statistics_identity": identity,
-                "available_start": min(available) if available else None,
-                "discovered_at": aware(now).isoformat(),
-                "chunks": list(state["chunks"]) if state else [],
-                "conflicts": state.get("conflicts", []) if state else [],
-            }
-            history = self._history(proposed)
+            proposed = self._admit_discovery(state, report, identity, bounds, now)
         else:
-            if state is None:
-                raise ValueError("Energy history source/range mismatch")
-            body = {
-                "entity_id": entity,
-                "statistics_identity": identity,
-                "year": request["import_year"],
-                "start": request["start"],
-                "end": request["end"],
-                "hours": [list(row) for row in report.raw_hours],
-                "alignment": ALIGNMENT_POLICY,
-            }
-            reference = version(body)
-            self.store.archive("history-import-chunk", reference, body)
-            if identity != state["statistics_identity"]:
-                self._quarantine(entity, "history-import-chunk", reference)
-                raise HistoryContinuityError("Energy statistics identity changed")
-            previous = next(
-                (chunk for chunk in state["chunks"] if chunk["year"] == body["year"]), None
+            proposed = self._admit_chunk(state, request, report, identity, bounds)
+        return self._activate(entity, proposed)
+
+    def _archive_incoming(self, kind, body, state):
+        """Keep original Recorder evidence before quarantining a changed statistics identity."""
+        reference = version(body)
+        self.store.archive(kind, reference, body)
+        if state and body["statistics_identity"] != state["statistics_identity"]:
+            self._quarantine(body["entity_id"], kind, reference)
+            raise HistoryContinuityError("Energy statistics identity changed")
+        return reference
+
+    def _admit_discovery(self, state, report, identity, bounds, now):
+        """Record discovered availability while retaining accepted chunks and earlier coverage."""
+        start, end = bounds
+        if report.available_start is not None and not start <= report.available_start < end:
+            raise ValueError("Energy availability outside requested range")
+        entity = report.entity_id
+        discovery = {
+            "entity_id": entity,
+            **self._cohort_fields(entity),
+            "statistics_identity": identity,
+            "available_start": report.available_start.isoformat()
+            if report.available_start
+            else None,
+            "captured_at": aware(now).isoformat(),
+        }
+        self._archive_incoming("history-import-discovery", discovery, state)
+        available = [
+            value
+            for value in (
+                state["available_start"] if state else None,
+                discovery["available_start"],
             )
-            fresh = (
-                {hour.start.timestamp(): hour.total_kwh for hour in report.history.hours}
-                if report.history
-                else {}
-            )
-            conflicts = dict(state.get("conflicts", []))
-            if previous:
-                old = self._chunk(state, previous).history
-                for hour in old.hours if old else ():
-                    stamp = hour.start.timestamp()
-                    if start <= hour.start < end and fresh.get(stamp) != hour.total_kwh:
-                        conflicts.setdefault(stamp, hour.total_kwh)
-            conflicts = {
-                stamp: total
-                for stamp, total in conflicts.items()
-                if not start.timestamp() <= stamp < end.timestamp() or fresh.get(stamp) != total
-            }
-            descriptor = {field: body[field] for field in ("year", "start", "end")}
-            descriptor["reference"] = reference
-            proposed = {
-                **state,
-                "conflicts": [[stamp, total] for stamp, total in sorted(conflicts.items())],
-                "chunks": sorted(
-                    [chunk for chunk in state["chunks"] if chunk["year"] != body["year"]]
-                    + [descriptor],
-                    key=lambda chunk: chunk["year"],
-                ),
-            }
-            history = self._history(proposed)
+            if value is not None
+        ]
+        return {
+            "entity_id": entity,
+            **self._cohort_fields(entity),
+            "statistics_identity": identity,
+            "available_start": min(available) if available else None,
+            "discovered_at": discovery["captured_at"],
+            "chunks": list(state["chunks"]) if state else [],
+            "conflicts": state.get("conflicts", []) if state else [],
+        }
+
+    def _admit_chunk(self, state, request, report, identity, bounds):
+        """Archive one bounded annual batch and prepare its replacement manifest."""
+        if state is None:
+            raise ValueError("Energy history source/range mismatch")
+        year = request["import_year"]
+        body = {
+            "entity_id": report.entity_id,
+            "statistics_identity": identity,
+            "year": year,
+            "start": request["start"],
+            "end": request["end"],
+            "hours": [list(row) for row in report.raw_hours],
+            "alignment": ALIGNMENT_POLICY,
+        }
+        reference = self._archive_incoming("history-import-chunk", body, state)
+        conflicts = self._chunk_conflicts(state, report.history, year, bounds)
+        descriptor = {field: body[field] for field in ("year", "start", "end")}
+        descriptor["reference"] = reference
+        return {
+            **state,
+            "conflicts": [[stamp, total] for stamp, total in sorted(conflicts.items())],
+            "chunks": sorted(
+                [chunk for chunk in state["chunks"] if chunk["year"] != year] + [descriptor],
+                key=lambda chunk: chunk["year"],
+            ),
+        }
+
+    def _chunk_conflicts(self, state, history, year, bounds):
+        """Track changed sums until the original value returns in the same covered range."""
+        start, end = bounds
+        previous = next((chunk for chunk in state["chunks"] if chunk["year"] == year), None)
+        fresh = (
+            {hour.start.timestamp(): hour.total_kwh for hour in history.hours} if history else {}
+        )
+        conflicts = dict(state.get("conflicts", []))
+        if previous:
+            old = self._chunk(state, previous).history
+            for hour in old.hours if old else ():
+                stamp = hour.start.timestamp()
+                if start <= hour.start < end and fresh.get(stamp) != hour.total_kwh:
+                    conflicts.setdefault(stamp, hour.total_kwh)
+        return {
+            stamp: total
+            for stamp, total in conflicts.items()
+            if not start.timestamp() <= stamp < end.timestamp() or fresh.get(stamp) != total
+        }
+
+    def _activate(self, entity, proposed):
+        """Validate the aggregate and durably publish its pointer before updating in-memory state."""
+        history = self._history(proposed)
         reference = version(proposed)
         with self.store.transaction():
             self.store.archive("history-import", reference, proposed)

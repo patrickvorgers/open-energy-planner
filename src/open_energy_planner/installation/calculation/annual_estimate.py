@@ -55,17 +55,8 @@ def _setup_channels(terms, history):
     return series
 
 
-def annual_estimate(terms, history, *, now=None):
-    """Scale import+PV+discharge-export-charge from two common cumulative-sum endpoints.
-
-    A complete 365-day period supplies measured consumption. Shorter periods are
-    annualized. All meters must describe the same period. Corrections inside it
-    are included in each end-minus-start difference. Negative period deltas are
-    unusable. Detailed hourly forecasting remains a separate post-save workflow.
-    """
-    series = _setup_channels(terms, history)
-    if not terms or set(series) != {energy_term["entity_id"] for energy_term in terms}:
-        return None
+def _shared_period(series, now):
+    """Admit a recent shared UTC reference period of at least one week."""
     today = int((now or datetime.now(UTC)).timestamp()) // SECONDS_PER_DAY * SECONDS_PER_DAY
     start, end = next(iter(series.values()))
     if any(tuple(points) != (start, end) for points in series.values()):
@@ -81,6 +72,24 @@ def annual_estimate(terms, history, *, now=None):
     days = int((end - start) / SECONDS_PER_DAY)
     if days < MIN_ANNUAL_ESTIMATE_DAYS:
         return None
+    return start, end, days
+
+
+def annual_estimate(terms, history, *, now=None):
+    """Scale import+PV+discharge-export-charge from two common cumulative-sum endpoints.
+
+    A complete 365-day period supplies measured consumption. Shorter periods are
+    annualized. All meters must describe the same period. Corrections inside it
+    are included in each end-minus-start difference. Negative period deltas are
+    unusable. Detailed hourly forecasting remains a separate post-save workflow.
+    """
+    series = _setup_channels(terms, history)
+    if not terms or set(series) != {energy_term["entity_id"] for energy_term in terms}:
+        return None
+    period = _shared_period(series, now)
+    if period is None:
+        return None
+    start, end, days = period
     deltas = {entity: points[end] - points[start] for entity, points in series.items()}
     household_kwh = sum(
         deltas[energy_term["entity_id"]] * energy_term["sign"] for energy_term in terms

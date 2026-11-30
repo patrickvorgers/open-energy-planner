@@ -49,6 +49,17 @@ def test_unprofitable_payload_is_not_expanded():
     assert payloads.decode_payload(encoded) == original
 
 
+def test_compressed_json_at_the_utf8_byte_limit_remains_readable(monkeypatch):
+    """An exact-boundary gzip document preserves its original Unicode text."""
+    original = json.dumps("Zön" * 64, ensure_ascii=False)
+    original_bytes = original.encode("utf-8")
+    monkeypatch.setattr(payloads, "MAX_COMPRESSED_JSON_BYTES", len(original_bytes))
+    compressed = (
+        payloads.COMPRESSED_PREFIX + base64.b64encode(gzip.compress(original_bytes)).decode()
+    )
+    assert payloads.decode_payload(compressed) == original
+
+
 @pytest.mark.parametrize("kind", ["base64", "version", "truncated", "checksum", "trailing"])
 def test_corrupt_payload_never_exposes_retained_values(kind):
     """Malformed envelopes are rejected with fixed guidance, including truncated and concatenated gzip data."""
