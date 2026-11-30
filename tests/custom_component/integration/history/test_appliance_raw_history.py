@@ -299,6 +299,47 @@ def test_ha_sensors_preserve_irregular_duration_energy_and_reject_invalid_durati
             profile_duration({**value, "phase_durations_seconds": invalid})
 
 
+def test_raw_capture_retains_only_the_latest_carry_in_and_in_window_states(monkeypatch):
+    """Keep the original carry-in timestamp and reject both future rows and unmatched freshness."""
+
+    async def scenario():
+        """Pass a deliberately unsorted bounded tail through the native Recorder executor."""
+        async with running_chain(recorder=True, fixture_devices=False) as (hass, _, _, _):
+            now = dt_util.utcnow()
+            times = [now + timedelta(hours=offset) for offset in (1, -24, -1, -15)]
+            rows = [
+                State(POWER, str(index), {"unit_of_measurement": "W"}, last_updated=stamp)
+                for index, stamp in enumerate(times)
+            ]
+            calls = []
+
+            def bounded(_hass, count, identity):
+                """Return distinct original rows for the power meter and no energy observations."""
+                calls.append((count, identity))
+                return {POWER: rows} if identity == POWER else {}
+
+            monkeypatch.setattr(appliance_raw_history, "get_last_state_changes", bounded)
+            hass.states.async_set(POWER, "2", {"unit_of_measurement": "kW"})
+            coordinator = SimpleNamespace(
+                hass=hass, closed=False, appliance_observer_session="native-fixture"
+            )
+            body = await appliance_raw_history.capture(coordinator, ENTITY, POWER, False)
+
+            assert body["energy_states"] == []
+            assert body["energy_reported_at"] is None
+            assert body["power_states"] == [
+                {"at": times[index].isoformat(), "state": str(index), "unit": "W"}
+                for index in (3, 2)
+            ]
+            assert body["power_reported_at"] is None
+            assert body["limited"] is False
+            assert calls == [
+                (appliance_raw_history.MAX_RAW_STATES + 1, key) for key in (ENTITY, POWER)
+            ]
+
+    asyncio.run(scenario())
+
+
 def test_collector_drops_a_row_bounded_frame_above_512_kib(monkeypatch):
     """Even an admitted N+1 native tail must be discarded when its original values exceed the byte budget."""
 
