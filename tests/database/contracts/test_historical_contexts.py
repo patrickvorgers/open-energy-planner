@@ -9,7 +9,12 @@ from open_energy_planner.savings.daily import DailySavings
 from open_energy_planner.savings.runtime import SavingsRuntime
 from open_energy_planner.savings.storage.adapters.sqlalchemy import SettlementStore
 from open_energy_planner.storage.adapters.documents import SqlDocuments
-from open_energy_planner.storage.adapters.lifecycle.schema import ACTIVATIONS, PLAN_CONTEXTS, PLANS
+from open_energy_planner.storage.adapters.lifecycle.schema import (
+    ACTIVATION_CONTEXTS,
+    ACTIVATIONS,
+    PLAN_CONTEXTS,
+    PLANS,
+)
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 from tests.app.savings.support.scenarios import END, START, contract
 
@@ -57,6 +62,29 @@ def test_context_corruption_cannot_silently_change_historical_physics(settlement
     assert plans.get_plan("original-plan") is not None
 
 
+def test_context_backfill_rejects_a_valid_record_for_the_wrong_plan(settlement):
+    """A mismatched archive pointer rolls back earlier writes within the same recovery batch."""
+    _runtime, _store, _documents, engine, plans = settlement
+    original = plans.get_plan("original-plan")
+    wrong_identity = "wrong-original-binding"
+    plans.state["plan"] = {**original, "plan_id": wrong_identity}
+    plans.save()
+    with engine.begin() as connection:
+        reference = connection.scalar(
+            select(PLANS.c.record_ref).where(PLANS.c.plan_id == "original-plan")
+        )
+        connection.execute(ACTIVATION_CONTEXTS.delete())
+        connection.execute(PLAN_CONTEXTS.delete())
+        connection.execute(
+            PLANS.update().where(PLANS.c.plan_id == wrong_identity).values(record_ref=reference)
+        )
+    with pytest.raises(ValueError, match="Archived plan identity mismatch"):
+        plans.preserve_history(limit=2)
+    with engine.connect() as connection:
+        assert connection.scalars(select(PLAN_CONTEXTS.c.plan_id)).all() == []
+        assert connection.scalars(select(ACTIVATION_CONTEXTS.c.plan_id)).all() == []
+
+
 def test_expired_context_is_not_reconstructed_from_an_old_day_plan(settlement):
     """An explicitly expired detailed context stays unavailable rather than reviving it from retained forecasts."""
     _runtime, _store, _documents, engine, plans = settlement
@@ -71,7 +99,6 @@ def test_boundary_context_survives_while_old_activation_backfill_is_pending(sett
     """An original activation FK protects the boundary installation before its permanent logical link is backfilled."""
     from open_energy_planner.savings.storage.adapters.sqlalchemy import stamp
     from open_energy_planner.storage.adapters.lifecycle.retention import expire_evidence
-    from open_energy_planner.storage.adapters.lifecycle.schema import ACTIVATION_CONTEXTS
 
     _runtime, store, _documents, engine, plans = settlement
     expected = plans.get_context("original-plan")
