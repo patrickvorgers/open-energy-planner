@@ -64,6 +64,9 @@ def test_catalogue_separates_integration_type_account_and_service_device():
         {"integration_domain": "mqtt", "integration_display_name": {"private": "data"}},
         {"device_entry_type": "vehicle"},
         {"device_entry_type": True},
+        {"integration_id": "synthetic-account"},
+        {"integration_name": "Synthetic account"},
+        {"integration_id": " ", "integration_name": "Synthetic account"},
     ],
 )
 def test_catalogue_rejects_invalid_integration_type_and_device_metadata(metadata):
@@ -74,6 +77,27 @@ def test_catalogue_rejects_invalid_integration_type_and_device_metadata(metadata
     with pytest.raises(ValueError, match="Invalid setup entity metadata"):
         catalogue.receive(body, datetime.now(UTC))
     assert catalogue.value is None
+
+
+def test_invalid_entity_metadata_retains_the_previous_accepted_catalogue():
+    """Keep the complete accepted snapshot when a later row has an incomplete registry pair."""
+    now = datetime.now(UTC)
+    catalogue = HACatalogue()
+    accepted = setup_metadata()
+    catalogue.receive(accepted, now)
+    revision = catalogue.revision
+    incoming = setup_metadata()
+    incoming["entities"].append(
+        {
+            **incoming["entities"][0],
+            "entity_id": "sensor.synthetic_missing_account",
+            "integration_id": "synthetic-account",
+        }
+    )
+    with pytest.raises(ValueError, match="^Invalid setup entity metadata$"):
+        catalogue.receive(incoming, now + timedelta(seconds=1))
+    assert catalogue.value is accepted
+    assert catalogue.revision == revision
 
 
 @pytest.mark.parametrize("write_fails", [False, True])

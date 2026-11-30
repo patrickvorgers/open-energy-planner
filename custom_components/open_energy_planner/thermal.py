@@ -491,33 +491,8 @@ def command(coordinator, device_id):
             room = room_command(coordinator, device_id)
             return room[0] if room else None
         now = dt_util.utcnow()
-        document = coordinator.thermal
-        device = next(row for row in document["devices"] if row["id"] == device_id)
-        owned = {row["entity_id"] for row in coordinator.consumer_forecasts.get("options", [])}
-        plan = coordinator.schedule.document
-        context = plan.get("thermal_context", {}) if plan else {}
-        if (
-            coordinator.closed
-            or not device["enabled"]
-            or device["energy_entity"] not in owned
-            or not plan
-            or context.get("revision") != document["revision"]
-        ):
-            return None
-        frozen = next(row for row in context.get("devices", []) if row.get("id") == device_id)
-        if any(
-            frozen.get(field) != device[field]
-            for field in (
-                "id",
-                "energy_entity",
-                "temperature_entity",
-                "power_entity",
-                "minimum_c",
-                "maximum_c",
-                "heater_w",
-                "enabled",
-            )
-        ):
+        device = _current_boiler_binding(coordinator, device_id)
+        if device is None:
             return None
         measured = reading(coordinator.hass, device, now)
         if measured is None or measured["temperature_c"] >= device["maximum_c"]:
@@ -535,20 +510,8 @@ def room_command(coordinator, identity):
     try:
         document = coordinator.thermal
         binding = next(row for row in document.get("climate_bindings", []) if row["id"] == identity)
-        plan = coordinator.schedule.document
-        context = plan.get("thermal_context", {}) if plan else {}
-        if coordinator.closed or context.get("revision") != document["revision"]:
-            return None
-        frozen = next(row for row in context["devices"] if row["id"] == identity)
-        if frozen.get("kind") != "space_heating" or any(
-            frozen.get(field) != binding.get(field)
-            for field in ("energy_entity", "climate_entity", "maximum_preheat_c")
-        ):
-            return None
-        meter = binding["energy_entity"]
-        if meter not in {
-            row["entity_id"] for row in coordinator.consumer_forecasts.get("options", [])
-        } or any(source["meter"] == meter for source in document.get("shared_sources", [])):
+        frozen = _frozen_room_binding(coordinator, document, binding)
+        if frozen is None:
             return None
         now = dt_util.utcnow()
         if now < timestamp(frozen["ready_at"]):
@@ -565,6 +528,65 @@ def room_command(coordinator, identity):
         return power > 0, limit
     except (AttributeError, KeyError, TypeError, ValueError, StopIteration, OverflowError):
         return None
+
+
+def _current_boiler_binding(coordinator, device_id):
+    """Require current ownership and the exact boiler binding frozen in the published plan."""
+    document = coordinator.thermal
+    device = next(row for row in document["devices"] if row["id"] == device_id)
+    owned = _owns_thermal_meter(coordinator, device["energy_entity"])
+    context = _current_thermal_context(coordinator, document)
+    if context is None or not device["enabled"] or not owned:
+        return None
+    frozen = next(row for row in context.get("devices", []) if row.get("id") == device_id)
+    if any(
+        frozen.get(field) != device[field]
+        for field in (
+            "id",
+            "energy_entity",
+            "temperature_entity",
+            "power_entity",
+            "minimum_c",
+            "maximum_c",
+            "heater_w",
+            "enabled",
+        )
+    ):
+        return None
+    return device
+
+
+def _frozen_room_binding(coordinator, document, binding):
+    """Use the accepted room binding only while its energy source remains dedicated."""
+    context = _current_thermal_context(coordinator, document)
+    if context is None:
+        return None
+    frozen = next(row for row in context["devices"] if row["id"] == binding["id"])
+    if frozen.get("kind") != "space_heating" or any(
+        frozen.get(field) != binding.get(field)
+        for field in ("energy_entity", "climate_entity", "maximum_preheat_c")
+    ):
+        return None
+    meter = binding["energy_entity"]
+    if not _owns_thermal_meter(coordinator, meter) or any(
+        source["meter"] == meter for source in document.get("shared_sources", [])
+    ):
+        return None
+    return frozen
+
+
+def _current_thermal_context(coordinator, document):
+    """Admit retained plan context only for the accepted thermal revision."""
+    plan = coordinator.schedule.document
+    if coordinator.closed or not plan:
+        return None
+    context = plan.get("thermal_context", {})
+    return context if context.get("revision") == document["revision"] else None
+
+
+def _owns_thermal_meter(coordinator, meter):
+    """Check the complete accepted source list before granting a thermal command."""
+    return meter in {row["entity_id"] for row in coordinator.consumer_forecasts.get("options", [])}
 
 
 def _requested_thermal_power(projection, identity, heater_w):

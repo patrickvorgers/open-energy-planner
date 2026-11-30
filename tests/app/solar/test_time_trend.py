@@ -1,5 +1,6 @@
 """Use independent multi-year outcomes to distinguish persistent change from a bad year."""
 
+import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from math import cos, exp, pi, sin
@@ -8,7 +9,14 @@ import numpy as np
 import pytest
 
 from open_energy_planner.solar.boosting import _choose_trend, _predict_rows, _train
-from open_energy_planner.solar.trend import TrendRateOutOfRange, YieldTrend, estimate_trend
+from open_energy_planner.solar.trend import (
+    TrendFold,
+    TrendRateOutOfRange,
+    YieldTrend,
+    assess_trend,
+    estimate_trend,
+    quarterly_windows,
+)
 
 
 def production_rows(*, rate=0, bad_year=None, dark_year=None):
@@ -120,6 +128,46 @@ def test_trend_estimation_retains_zero_production_and_rejects_unsafe_rates():
     assert estimate_trend(zero_rows, baseline) is None
 
 
+def test_origin_density_cannot_replace_hour_weighted_trend_evidence():
+    """Average forecast origins per meter hour, then require each later year to pass on measured hours."""
+    rows = production_rows(rate=-0.02)
+    origin = rows[0][0]
+    predictions = tuple(
+        row[2]
+        / exp(-0.02 * ((row[0] - origin) / timedelta(days=365.2425)))
+        * (1.2 if row[0].hour == 10 else 0.8)
+        for row in rows
+    )
+    repeated_rows, repeated_predictions = [], []
+    for row, predicted in zip(rows, predictions, strict=True):
+        if row[0].year >= 2023 and row[0].hour == 10:
+            repeated_rows.extend((row, row))
+            repeated_predictions.extend((0.75 * predicted, 1.25 * predicted))
+        else:
+            repeated_rows.append(row)
+            repeated_predictions.append(predicted)
+
+    trend = estimate_trend(rows, predictions)
+    repeated = estimate_trend(repeated_rows, repeated_predictions)
+    assert trend.annual_change == pytest.approx(-0.0198, abs=0.001)
+    assert repeated.annual_change == pytest.approx(trend.annual_change, abs=1e-12)
+    assert repeated.reference == trend.reference
+
+    folds = tuple(
+        TrendFold(start, start, end, 0.1, 0.09, repeated.annual_change, 100, 35)
+        for start, end in quarterly_windows(rows)
+    )
+    assert len(folds) == 8
+    small_regression = replace(folds[-1], trend_mae_kwh=0.1005)
+    assert assess_trend(repeated, (*folds[:-1], small_regression)).status == "active"
+    weighted_regression = (*folds[:-1], replace(small_regression, hours=1_000))
+    report = assess_trend(repeated, weighted_regression)
+    assert report.status == "not_improved"
+    assert report.annual_change is None
+    assert report.candidate_annual_change == repeated.annual_change
+    assert report.folds == weighted_regression
+
+
 def test_unsafe_measured_change_reports_instability_instead_of_missing_history():
     """Many years with an excessive recurring decline retain ML and explain the actual safety rejection."""
     rows = production_rows(rate=-0.2)
@@ -177,12 +225,11 @@ def test_seasonal_backtests_never_train_on_the_outcomes_they_score(monkeypatch):
     assert all(trained < predicted for trained, predicted in comparisons)
 
 
-def test_production_fit_retains_the_selected_trend_and_does_not_tune_on_its_final_week():
+def test_production_fit_retains_the_selected_trend_and_does_not_tune_on_its_final_week(tmp_path):
     """The real cumulative-history fit carries its trend into archives without using final-week outcomes."""
     from open_energy_planner.history.model import EnergyHistory, EnergyHour
-    from open_energy_planner.solar.boosting import SolarBoostedModel, fit_boosted_model
+    from open_energy_planner.solar.boosting import fit_boosted_model
     from open_energy_planner.solar.calculation.model import SolarEnergy
-    from open_energy_planner.solar.wire import document
     from open_energy_planner.weather.model import WeatherHour
     from tests.app.solar.support import SITE, plant
 
@@ -206,25 +253,69 @@ def test_production_fit_retains_the_selected_trend_and_does_not_tune_on_its_fina
                 final_week_multiplier if instant >= before - timedelta(days=7) else 1
             )
             readings.append(EnergyHour(instant, total, total))
-        return fit_boosted_model(
+        history = EnergyHistory("sensor.pv0", tuple(readings))
+        result = fit_boosted_model(
             configuration.sources[0],
             configuration.inverters[0],
             SITE,
-            EnergyHistory("sensor.pv0", tuple(readings)),
+            history,
             tuple(physical),
             tuple(weather),
             before,
         )
+        return result, history
 
-    result = fit(1)
-    changed = fit(0.2)
+    result, history = fit(1)
+    changed, _history = fit(0.2)
     assert result.model is not None and result.model.time_trend is not None
     assert result.summary.time_trend.status == "active"
     assert changed.summary.time_trend == result.summary.time_trend
     assert result.model.time_trend.annual_change == pytest.approx(-0.0198, abs=0.003)
-    restored = SolarBoostedModel.restore(document(result.model))
-    assert restored == result.model
+    arguments = (
+        configuration.sources[0],
+        configuration.inverters[0],
+        SITE,
+        history,
+        tuple(weather),
+        (),
+        None,
+    )
     future = (replace(weather[-12], start=before + timedelta(hours=12)),)
-    assert restored.predict(future, SITE, known_at=before) == result.model.predict(
+    _assert_native_trend_archive_replays(tmp_path, result, arguments, before, future)
+
+
+def _assert_native_trend_archive_replays(tmp_path, result, arguments, before, future):
+    """Publish, reload and validate the actual native weights belonging to the learned trend."""
+    from open_energy_planner.solar.storage import SolarStore
+    from open_energy_planner.solar.training import DailySolarTraining
+    from open_energy_planner.solar.wire import document
+    from tests.app.solar.support import SITE
+    from tests.database.support.archive import make_store
+
+    store = make_store(tmp_path, SolarStore)
+    learner = DailySolarTraining(store)
+    cached, token = learner.prepare(*arguments, before)
+    assert cached is None
+    metadata = store.archive_model(result.model)
+    original = learner.save(token, result, {"model": metadata, "summary": document(result.summary)})
+    pointer = store.documents.read(token["name"])
+
+    restored, _token = DailySolarTraining(SolarStore(store.documents)).prepare(*arguments, before)
+    assert restored == original
+    assert restored.model.time_trend == result.model.time_trend
+    assert restored.model.predict(future, SITE, known_at=before) == result.model.predict(
         future, SITE, known_at=before
     )
+
+    name = "ml-weights-" + metadata["weights_reference"] + ".json"
+    weights = store.documents.read(name)
+    native = json.loads(weights["model_json"])
+    native["learner"]["gradient_booster"]["model"]["trees"][0]["loss_changes"] = []
+    store.documents.write(name, {**weights, "model_json": json.dumps(native)})
+    with pytest.raises(ValueError, match="Invalid solar model archive") as error:
+        DailySolarTraining(SolarStore(store.documents)).prepare(*arguments, before)
+    assert str(error.value.__cause__) == "Invalid solar tree arrays"
+    assert store.documents.read(token["name"]) == pointer
+    store.documents.write(name, weights)
+    recovered, _token = DailySolarTraining(SolarStore(store.documents)).prepare(*arguments, before)
+    assert recovered == original

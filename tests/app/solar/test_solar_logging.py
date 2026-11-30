@@ -379,6 +379,118 @@ def test_empty_current_weather_never_reports_recovery_and_keeps_hourly_cadence(
     assert calls == [START, START + timedelta(hours=1), START + timedelta(hours=2)]
 
 
+def test_failed_live_weather_refresh_retries_without_reissuing_unchanged_evidence(
+    tmp_path, monkeypatch, caplog
+):
+    """Drive one admitted run through provider failure, backoff, and recovery with the same values."""
+    from open_energy_planner.activities.api import EVENTS
+    from open_energy_planner.activities.events import Events
+    from open_energy_planner.storage.adapters.activities import ActivityStore
+
+    caplog.set_level(logging.DEBUG, logger=weather_service.__name__)
+    runtime = SolarRuntime(make_store(tmp_path, SolarStore))
+    runtime.configure(plant())
+    original = weather(START)
+    calls = []
+
+    async def read(location, now):
+        """Keep one site's physical values constant while refreshing their receipt."""
+        assert location == SITE
+        calls.append(now)
+        if len(calls) in {2, 3}:
+            raise ValueError("Synthetic invalid provider data")
+        return tuple(replace(row, received_at=now) for row in original)
+
+    @asynccontextmanager
+    async def factory():
+        """Provide a local response source under the actual registered lifecycle."""
+        yield SimpleNamespace(read=read)
+
+    async def scenario():
+        """Use the real app clock, scheduler and persisted activity/archive adapters."""
+        clock, sleeps, resume = controlled_poll(monkeypatch)
+        live = SimpleNamespace(report=SimpleNamespace(location=SITE))
+        app = solar_app(runtime, live=live, weather_factory=factory)
+        events = Events(ActivityStore(runtime.store.documents.engine), lambda: clock[0])
+        app[EVENTS] = events
+        cursor = events.cursor
+        lifecycle = app.cleanup_ctx[1](app)
+        await anext(lifecycle)
+        try:
+            await asyncio.wait_for(sleeps.get(), 3)
+            assert runtime.weather == original and runtime.weather_received_at == START
+            revision = runtime.weather_revision
+            archived = list(runtime.weather_archive.documents.iter_prefix("weather-"))
+            assert archived
+            schedule = "solar-weather:weather"
+            assert events.schedules[schedule]["due_at"] == (START + timedelta(hours=1)).isoformat()
+
+            failure = START + timedelta(hours=1)
+            retry = failure + timedelta(minutes=30)
+            clock[0] = failure
+            resume.put_nowait(None)
+            await asyncio.wait_for(sleeps.get(), 3)
+            assert events.health["solar-weather"]["state"] == "degraded"
+            assert events.schedules[schedule]["due_at"] == retry.isoformat()
+            assert runtime.weather == original and runtime.weather_received_at == START
+            assert list(runtime.weather_archive.documents.iter_prefix("weather-")) == archived
+
+            clock[0] = retry - timedelta(seconds=1)
+            resume.put_nowait(None)
+            await asyncio.wait_for(sleeps.get(), 3)
+            assert calls == [START, failure]
+
+            clock[0] = retry
+            resume.put_nowait(None)
+            await asyncio.wait_for(sleeps.get(), 3)
+            assert calls == [START, failure, retry]
+            retry_again = retry + timedelta(minutes=30)
+            assert events.health["solar-weather"]["state"] == "degraded"
+            assert events.schedules[schedule]["due_at"] == retry_again.isoformat()
+            assert runtime.weather == original and runtime.weather_received_at == START
+            assert list(runtime.weather_archive.documents.iter_prefix("weather-")) == archived
+
+            clock[0] = retry_again
+            resume.put_nowait(None)
+            await asyncio.wait_for(sleeps.get(), 3)
+            assert calls == [START, failure, retry, retry_again]
+            assert runtime.weather == original and runtime.weather_revision == revision
+            assert runtime.weather_received_at == retry_again
+            assert list(runtime.weather_archive.documents.iter_prefix("weather-")) == archived
+            assert events.health["solar-weather"]["state"] == "available"
+            assert (
+                events.schedules[schedule]["due_at"]
+                == (retry_again + timedelta(hours=1)).isoformat()
+            )
+            terminal = [
+                row["value"]
+                for row in events.changes(cursor)["events"]
+                if row["topic"] == "activity" and row["value"]["state"] != "running"
+            ]
+            assert [row["state"] for row in terminal] == [
+                "completed",
+                "failed",
+                "failed",
+                "completed",
+            ]
+            assert terminal[-1]["recovered"] is True
+        finally:
+            await lifecycle.aclose()
+            await events.close()
+
+    asyncio.run(scenario())
+    failures = [
+        record
+        for record in caplog.records
+        if record.name == weather_service.__name__
+        and "Live weather refresh failed" in record.message
+    ]
+    assert [record.levelno for record in failures] == [logging.WARNING, logging.DEBUG]
+    assert all("Retrying in 30 minutes." in record.message for record in failures)
+    assert all(record.exc_info is None for record in failures)
+    assert "Synthetic invalid provider data" not in caplog.text
+
+
 @pytest.mark.parametrize("refresh_trigger", ["utc_day", "site"])
 def test_empty_historical_weather_waits_for_original_cache_invalidation(refresh_trigger, caplog):
     """An empty archive remains cached for its day/site. A later genuine archive result announces recovery."""

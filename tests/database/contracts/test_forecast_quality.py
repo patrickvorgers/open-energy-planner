@@ -5,7 +5,7 @@ from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 
 from open_energy_planner.forecast_quality.calculation.metrics import series
 from open_energy_planner.forecast_quality.daily import (
@@ -1054,6 +1054,79 @@ def test_shared_ac_clipping_limits_original_and_alternative_accuracy(archive, ca
             assert candidate["rows"][0]["evaluation_issue"]
 
 
+@pytest.mark.parametrize("wrong_version", [False, True])
+def test_solar_candidate_archive_is_shared_and_bound_to_its_reference(archive, wrong_version):
+    """One archived candidate must keep each panel's own model and measurement boundary."""
+    plan, solar = frozen_plan(archive)
+    configuration = solar.read("configuration-solar-definition.json")
+    configuration["sources"].append(
+        {
+            **configuration["sources"][0],
+            "source_id": "garage",
+            "entity_id": "sensor.garage_pv",
+            "measurement_boundary": "dc",
+        }
+    )
+    solar.write("configuration-solar-definition.json", configuration)
+    source = {
+        **plan["forecast_quality_sources"][-1],
+        "entity_id": "sensor.garage_pv",
+        "version": "d" * 64,
+    }
+    plan["forecast_quality_sources"].append(source)
+    receipt(archive, [(-1, 10), (0, 10.8)], source=source)
+    plan["input_snapshot"]["solar_evidence"][0]["source_ids"].append("garage")
+    original = solar.read("forecast-pv-original.json")["forecast"]
+    original["configuration_version"] = "solar-definition"
+    original["energies"] += [{**row, "source_id": "garage"} for row in original["energies"]]
+    solar.write("forecast-pv-original.json", {"forecast": original})
+    candidate = {
+        **original,
+        "version": "different-archive-version" if wrong_version else "pv-candidate",
+        "model": "retained-fallback-model",
+        "energies": [{**row, "ac_kwh": 0.125, "dc_kwh": 0.2} for row in original["energies"]],
+    }
+    paths = {
+        "quality-candidates-pv-original.json": {"forecasts": [{"version": "pv-candidate"}]},
+        "forecast-pv-candidate.json": {"forecast": candidate},
+        "quality-source-models-pv-candidate.json": {
+            "roof": "retained-roof-model",
+            "garage": "retained-garage-model",
+        },
+    }
+    for name, body in paths.items():
+        solar.write(name, body)
+
+    reads = []
+
+    def capture(_connection, _cursor, statement, parameters, _context, _many):
+        """Measure reads of the shared retained candidates, excluding other documents."""
+        if not statement.lstrip().upper().startswith("SELECT"):
+            return
+        values = parameters.values() if isinstance(parameters, dict) else parameters
+        reads.extend(value for value in values if isinstance(value, str) and value in paths)
+
+    event.listen(solar.engine, "before_cursor_execute", capture)
+    try:
+        result = evidence(plan, archive, archive.documents, solar, START + timedelta(hours=4))
+    finally:
+        event.remove(solar.engine, "before_cursor_execute", capture)
+
+    roof, garage = [row for row in result["series"] if row["scope"] == "solar"]
+    assert result["issues"] == []
+    assert [roof["forecast_version"], garage["forecast_version"]] == ["pv-original"] * 2
+    if wrong_version:
+        assert roof["alternatives"] == garage["alternatives"] == []
+    else:
+        (ac,), (dc,) = roof["alternatives"], garage["alternatives"]
+        assert (ac["model"], dc["model"]) == ("retained-roof-model", "retained-garage-model")
+        assert ac["rows"][0]["predicted_kwh"] == pytest.approx(0.5)
+        assert dc["rows"][0]["predicted_kwh"] == pytest.approx(0.8)
+        assert ac["rows"][0]["measured_kwh"] == pytest.approx(1.0)
+        assert dc["rows"][0]["measured_kwh"] == pytest.approx(0.8)
+        assert sorted(reads) == sorted(paths)
+
+
 def test_controlled_load_timing_never_claims_forecast_error_or_measured_savings(archive):
     """EMS-controlled heat-pump timing cannot score a historical behaviour forecast. Independent PV accuracy remains valid."""
     plan, solar = frozen_plan(archive)
@@ -1511,19 +1584,19 @@ def test_original_radiation_uses_frozen_manifest_not_newer_weather(archive):
             "start": (START + timedelta(hours=index)).isoformat(),
             "ghi": value,
             "received_at": (
-                START - timedelta(minutes=5) if index == 0 else START + timedelta(minutes=1)
+                START - timedelta(minutes=5) if index < 2 else START + timedelta(minutes=1)
             ).isoformat(),
         }
-        for index, value in enumerate((100, 200))
+        for index, value in enumerate((100, 130, 200))
     ]
     store.archive_series("weather", "original", rows)
     store.archive_series("weather", "new", [{**row, "ghi": 999} for row in rows])
     forecast = {"weather_version": "original", "issued_at": START.isoformat()}
-    assert original_radiation(store.documents, forecast, START, START + timedelta(hours=2)) == {
-        START: 100
-    }
+    expected = {START: 100, START + timedelta(hours=1): 130}
+    end = START + timedelta(hours=3)
+    assert original_radiation(store.documents, forecast, START, end) == expected
     restored = SqlDocuments(archive.documents.engine, "weather")
-    assert original_radiation(restored, forecast, START, START + timedelta(hours=2)) == {START: 100}
+    assert original_radiation(restored, forecast, START, end) == expected
 
 
 def test_daily_candidates_keep_cutoff_configuration_and_complete_day_eligibility(archive):

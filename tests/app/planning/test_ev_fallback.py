@@ -7,7 +7,11 @@ import pytest
 
 from custom_components.open_energy_planner.protocol import Plan
 from open_energy_planner.appliances.ev.fallback import uncontrolled_snapshot
-from open_energy_planner.demand.calculation.composition import LoadComponent, LoadStep
+from open_energy_planner.demand.calculation.composition import (
+    LoadComponent,
+    LoadStep,
+    validate_components,
+)
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.adapters.highs import HighsSolver
 from open_energy_planner.optimization.adapters.process import worker
@@ -74,6 +78,63 @@ def test_fallback_restores_load_and_protects_both_directions():
         )
         is None
     )
+
+
+def test_fallback_restores_only_the_removed_fraction_of_complete_charging_load():
+    """Original and fallback partitions validate against the same independently summed AC load."""
+    from datetime import timedelta
+
+    original = snapshot()
+    base, charger = original.load_components
+    first, second = charger.forecast_steps
+    split = (
+        LoadStep(first.start, 0.25, 0.5),
+        LoadStep(first.start + timedelta(minutes=15), 0.75, 1.5),
+        second,
+    )
+    intervals = tuple(
+        replace(step, load_kwh=load)
+        for step, load in zip(original.problem.intervals, (1.25, 1.5), strict=True)
+    )
+    retained = (replace(first, kwh=0.25), replace(second, kwh=0.5))
+    original = replace(
+        original,
+        problem=replace(original.problem, intervals=intervals),
+        load_components=(base, replace(charger, forecast_steps=split, steps=retained)),
+    )
+    validate_components(
+        original.problem, original.load_components, controlled_entities=(charger.entity_id,)
+    )
+
+    fallback = uncontrolled_snapshot(original)
+    assert fallback is not None
+    assert tuple(step.load_kwh for step in fallback.problem.intervals) == (3, 4)
+    assert fallback.problem.grid_import_limit_w == 7000
+    assert fallback.problem.grid_export_limit_w == 8000
+    assert fallback.load_components[1].steps == split
+    assert original.load_components[1].steps == retained
+    validate_components(fallback.problem, fallback.load_components)
+
+
+@pytest.mark.parametrize(
+    "defect", ["duplicate_meter", "original_gap", "retained_gap", "over_limit"]
+)
+def test_fallback_rejects_ambiguous_or_unbounded_charger_evidence(defect):
+    """Without attributable coverage or physical headroom no alternative snapshot is admissible."""
+    original = snapshot()
+    base, charger = original.load_components
+    if defect == "duplicate_meter":
+        components = (base, charger, charger)
+    else:
+        original_steps, retained_steps = charger.forecast_steps, charger.steps
+        if defect == "original_gap":
+            original_steps = original_steps[:-1]
+        elif defect == "retained_gap":
+            retained_steps = retained_steps[:-1]
+        else:
+            original_steps = (replace(original_steps[0], kwh=12), *original_steps[1:])
+        components = (base, replace(charger, forecast_steps=original_steps, steps=retained_steps))
+    assert uncontrolled_snapshot(replace(original, load_components=components)) is None
 
 
 @pytest.mark.parametrize("reject", [False, True])

@@ -39,31 +39,41 @@ def add_grouped_entities(coordinator, async_add_entities, entities):
         batches[entity.planning_group].append(entity)
     devices = dr.async_get(hass)
     for group, additions in batches.items():
-        subentry_id = None
-        if group is not None:
-            subentry = next(
-                (
-                    item
-                    for item in entry.subentries.values()
-                    if item.subentry_type == SUBENTRY_TYPE and item.unique_id == group
-                ),
-                None,
-            )
-            if subentry is None:
-                subentry = ConfigSubentry(
-                    data=MappingProxyType({}),
-                    subentry_type=SUBENTRY_TYPE,
-                    title=GROUP_TITLES[group],
-                    unique_id=group,
-                )
-                hass.config_entries.async_add_subentry(entry, subentry)
-            subentry_id = subentry.subentry_id
-        for entity in additions:
-            for identifier in entity.device_info["identifiers"]:
-                device = devices.async_get_device_by_identifier(identifier, entry.entry_id)
-                if device and device.config_subentry_id != subentry_id:
-                    devices.async_update_device(device.id, new_config_subentry_id=subentry_id)
+        subentry_id = _group_subentry_id(hass, entry, group)
+        _move_registered_devices(devices, entry.entry_id, additions, subentry_id)
         async_add_entities(additions, config_subentry_id=subentry_id)
+
+
+def _group_subentry_id(hass, entry, group):
+    """Reuse the native role group or create it before registering its entities."""
+    if group is None:
+        return None
+    subentry = next(
+        (
+            item
+            for item in entry.subentries.values()
+            if item.subentry_type == SUBENTRY_TYPE and item.unique_id == group
+        ),
+        None,
+    )
+    if subentry is None:
+        subentry = ConfigSubentry(
+            data=MappingProxyType({}),
+            subentry_type=SUBENTRY_TYPE,
+            title=GROUP_TITLES[group],
+            unique_id=group,
+        )
+        hass.config_entries.async_add_subentry(entry, subentry)
+    return subentry.subentry_id
+
+
+def _move_registered_devices(devices, entry_id, entities, subentry_id):
+    """Move current registrations in place before HA updates their entity associations."""
+    for entity in entities:
+        for identifier in entity.device_info["identifiers"]:
+            device = devices.async_get_device_by_identifier(identifier, entry_id)
+            if device and device.config_subentry_id != subentry_id:
+                devices.async_update_device(device.id, new_config_subentry_id=subentry_id)
 
 
 @callback

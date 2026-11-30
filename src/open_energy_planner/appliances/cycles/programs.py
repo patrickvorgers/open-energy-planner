@@ -91,8 +91,8 @@ def average_program(samples):
     return result
 
 
-def learn_programs(samples):
-    """Admit at most one extra program after a separate complete run validates each group."""
+def _split_program_runs(samples):
+    """Choose the strongest admissible duration gap and order each side by completion."""
     profiles = sorted(samples, key=lambda sample: sample[1].duration_seconds)
     splits = []
     for split in range(MIN_PROGRAM_CYCLES, len(profiles) - MIN_PROGRAM_CYCLES + 1):
@@ -103,10 +103,18 @@ def learn_programs(samples):
     if not splits:
         return None
     _, split = max(splits)
-    first, second = (
+    return tuple(
         sorted(group, key=lambda sample: sample[0])
         for group in (profiles[:split], profiles[split:])
     )
+
+
+def learn_programs(samples):
+    """Admit at most one extra program after a separate complete run validates each group."""
+    groups = _split_program_runs(samples)
+    if groups is None:
+        return None
+    first, second = groups
     if any(len({completed.date() for completed, _ in group}) < 2 for group in (first, second)):
         return None
 

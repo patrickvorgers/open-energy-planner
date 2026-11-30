@@ -55,3 +55,31 @@ def test_configuration_preserves_units_permissions_and_explicit_optional_binding
             },
         }
     )
+
+
+@pytest.mark.parametrize(
+    ("device", "message"),
+    [
+        (
+            {"kind": "solar", "reserve_status": "below_reserve", "configured": "yes"},
+            "Invalid reserve status",
+        ),
+        (
+            {"configured": "yes", "configuration": {"calibration_interval_days": False}},
+            "Invalid device capability",
+        ),
+        (
+            {"configuration": {"calibration_enabled": 1, "inverter": {"hybrid": True}}},
+            "Invalid calibration permission",
+        ),
+        (
+            {"configuration": {"inverter": {"hybrid": True}, "capacity_kwh": float("inf")}},
+            "Invalid inverter configuration",
+        ),
+    ],
+)
+def test_configuration_retains_the_first_reported_validation_error(device, message):
+    """Bound the submitted fields in the existing order when independent settings are invalid."""
+    with pytest.raises(ValueError) as error:
+        validate_device_configuration(device)
+    assert str(error.value) == message

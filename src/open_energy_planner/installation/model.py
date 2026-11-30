@@ -64,6 +64,19 @@ class InstalledBattery:
         """Validate finite terminal ratings and keep investment-related wear disabled by default."""
         identity(self.device_id)
         identity(self.inverter_id)
+        self._validate_measurement_bindings()
+        self._normalize_ratings()
+        if type(self.power_inverted) is not bool:
+            raise TypeError("Power inversion must be boolean")
+        if type(self.can_follow_grid) is not bool:
+            raise TypeError("Grid-following permission must be boolean")
+        if type(self.recover_reserve) is not bool:
+            raise TypeError("Reserve recovery must be boolean")
+        self._validate_calibration()
+        self.state(self.minimum_soc)
+
+    def _validate_measurement_bindings(self):
+        """Require distinct Energy meter roles and actual sensor bindings."""
         for energy_entity in (self.energy_entity, self.charge_energy_entity):
             if energy_entity is not None and (
                 not isinstance(energy_entity, str)
@@ -78,6 +91,9 @@ class InstalledBattery:
         for entity in (self.soc_entity, self.power_entity):
             if not isinstance(entity, str) or not re.fullmatch(r"sensor\.[a-z0-9_]+", entity):
                 raise ValueError("Battery measurements require sensors")
+
+    def _normalize_ratings(self):
+        """Keep terminal limits, efficiencies and reserve finite in their original units."""
         number(self.minimum_soc, 0, FULL_SOC_PERCENT)
         for name, lower, upper in (
             ("capacity_kwh", MIN_POSITIVE_BATTERY_SETTING, MAX_BATTERY_NUMERIC_SETTING),
@@ -91,12 +107,9 @@ class InstalledBattery:
         ):
             number(getattr(self, name), lower, upper)
             object.__setattr__(self, name, float(getattr(self, name)))
-        if type(self.power_inverted) is not bool:
-            raise TypeError("Power inversion must be boolean")
-        if type(self.can_follow_grid) is not bool:
-            raise TypeError("Grid-following permission must be boolean")
-        if type(self.recover_reserve) is not bool:
-            raise TypeError("Reserve recovery must be boolean")
+
+    def _validate_calibration(self):
+        """Check the optional schedule and ensure an enabled battery can charge."""
         if type(self.calibration_enabled) is not bool:
             raise TypeError("Calibration permission must be boolean")
         if (
@@ -108,7 +121,6 @@ class InstalledBattery:
         object.__setattr__(self, "calibration_hold_hours", float(self.calibration_hold_hours))
         if self.calibration_enabled and not self.charge_limit_w:
             raise ValueError("Calibration requires charging capability")
-        self.state(self.minimum_soc)
 
     def state(self, soc):
         """Retain measured energy below reserve. The model forbids further discharge and owns recovery timing."""
@@ -159,6 +171,16 @@ class Installation:
             {battery_item.device_id for battery_item in self.batteries}
         ) != len(self.batteries):
             raise ValueError("Duplicate installation identity")
+        entities = self._grid_measurement_entities()
+        for battery in self.batteries:
+            if battery.inverter_id not in ids:
+                raise ValueError("Battery inverter reference missing")
+            entities.extend((battery.soc_entity, battery.power_entity))
+        if len(set(entities)) != len(entities):
+            raise ValueError("Measurement roles must be disjoint")
+
+    def _grid_measurement_entities(self):
+        """Validate the remaining grid bindings and return the distinct roles to compare."""
         if not isinstance(self.additional_grid_power_entities, tuple):
             raise TypeError("Invalid additional grid power sensors")
         if any(
@@ -184,12 +206,7 @@ class Installation:
             ):
                 raise ValueError("Grid export requires an energy sensor")
             entities.append(self.grid_export_entity)
-        for battery in self.batteries:
-            if battery.inverter_id not in ids:
-                raise ValueError("Battery inverter reference missing")
-            entities.extend((battery.soc_entity, battery.power_entity))
-        if len(set(entities)) != len(entities):
-            raise ValueError("Measurement roles must be disjoint")
+        return entities
 
     @property
     def version(self):
@@ -272,6 +289,13 @@ class BatteryState:
             or self.calibration_hold_until.utcoffset() is None
         ):
             raise ValueError("Calibration hold requires an aware deadline")
+
+
+def shared_inverter_ids(batteries, pv_sources):
+    """Return the converters connected to both battery storage and PV."""
+    return {battery.inverter_id for battery in batteries} & {
+        source.inverter_id for source in pv_sources
+    }
 
 
 def _validate_device_work(
@@ -411,12 +435,9 @@ class InstallationProblem:
 
     def _validate_shared_inverters(self):
         """Require hybrid capability where PV and batteries share an inverter."""
-        shared_inverter_ids = {state.inverter_id for state in self.batteries} & {
-            source.inverter_id for source in self.pv_sources
-        }
+        shared = shared_inverter_ids(self.batteries, self.pv_sources)
         if any(
-            not inverter.hybrid and inverter.inverter_id in shared_inverter_ids
-            for inverter in self.inverters
+            not inverter.hybrid and inverter.inverter_id in shared for inverter in self.inverters
         ):
             raise ValueError("PV and battery sharing requires a hybrid inverter")
 

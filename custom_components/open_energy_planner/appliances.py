@@ -67,24 +67,31 @@ def profile_phase_limit(profile):
     )
 
 
+def _irregular_profile_duration(profile):
+    """Validate explicit elapsed phases and return the rounded total duration."""
+    durations = profile["phase_durations_seconds"]
+    if (
+        not isinstance(durations, (list, tuple))
+        or len(durations) != len(profile["power_w"])
+        or not 1 <= len(durations) <= MAX_IRREGULAR_PROFILE_PHASES
+        or profile.get("measured_duration_seconds") is not None
+        or any(
+            type(value) not in (int, float) or not isfinite(value) or value < 1e-6
+            for value in durations
+        )
+    ):
+        raise ValueError("Invalid measured cycle duration")
+    duration = round(sum(durations), 6)
+    if not 900 <= duration <= MAX_CYCLE_HISTORY_HOURS * 3600:
+        raise ValueError("Invalid measured cycle duration")
+    return duration
+
+
 def profile_duration(profile):
-    """Validate declared phase duration and optional partial ending, preserving legacy profiles."""
-    if profile.get("phase_durations_seconds") is not None:
-        durations = profile["phase_durations_seconds"]
-        if (
-            not isinstance(durations, (list, tuple))
-            or len(durations) != len(profile["power_w"])
-            or not 1 <= len(durations) <= profile_phase_limit(profile)
-            or any(
-                type(value) not in (int, float) or not isfinite(value) or value < 1e-6
-                for value in durations
-            )
-            or not 900 <= round(sum(durations), 6) <= MAX_CYCLE_HISTORY_HOURS * 3600
-            or profile.get("measured_duration_seconds") is not None
-        ):
-            raise ValueError("Invalid measured cycle duration")
-        return round(sum(durations), 6)
+    """Validate the nominal phase and either explicit elapsed phases or a partial ending."""
     phase_seconds = profile_phase_seconds(profile)
+    if profile.get("phase_durations_seconds") is not None:
+        return _irregular_profile_duration(profile)
     full = len(profile["power_w"]) * phase_seconds
     if full > MAX_CYCLE_HISTORY_HOURS * 3600:
         raise ValueError("Invalid measured cycle duration")
@@ -102,7 +109,7 @@ def profile_duration(profile):
 
 def profile_energy(profile):
     """Integrate admitted phase durations for the read-only cycle-energy sensor."""
-    duration, phase_seconds = profile_duration(profile), profile_phase_seconds(profile)
+    duration = profile_duration(profile)
     if profile.get("phase_durations_seconds") is not None:
         return (
             sum(
@@ -123,6 +130,7 @@ def profile_energy(profile):
             / 3600
             / WATTS_PER_KILOWATT
         )
+    phase_seconds = profile_phase_seconds(profile)
     return (
         sum(
             power * min(phase_seconds, duration - index * phase_seconds)
@@ -266,7 +274,15 @@ async def _completed_cycle_evidence(hass, entity, body):
             significant_changes_only=False,
         )
     )
-    readings = states.get(entity, [])
+    current = hass.states.get(entity)
+    points = _cycle_state_points(states.get(entity, []), current, start, end)
+    if not _cycle_points_cover(points, start, end):
+        points = await _fine_cycle_points(hass, entity, start, end)
+    return points, bool(current and current.attributes.get("synthetic"))
+
+
+def _cycle_state_points(readings, current, start, end):
+    """Normalize retained cumulative states and use a real current endpoint when available."""
     points = []
     for state in readings:
         unit = state.attributes.get("unit_of_measurement")
@@ -276,8 +292,7 @@ async def _completed_cycle_evidence(hass, entity, body):
         if not isfinite(amount):
             raise ValueError("Invalid cumulative cycle reading")
         points.append({"at": max(start, state.last_updated).isoformat(), "kwh": amount})
-    # The real current state supplies an end observation only when it was actually updated there.
-    current = hass.states.get(entity)
+    # The current state contributes only when actually updated at or after completion.
     if (
         current
         and current.last_updated >= end
@@ -290,42 +305,50 @@ async def _completed_cycle_evidence(hass, entity, body):
                 * ENERGY_UNIT_FACTORS[current.attributes["unit_of_measurement"]],
             }
         )
-    points = list({point["at"]: point for point in points}.values())
-    points.sort(key=lambda point: timestamp(point["at"]))
-    if (
-        len(points) < 2
-        or timestamp(points[0]["at"]) > start
-        or timestamp(points[-1]["at"]) < end
-        or any(
+    return sorted(
+        {point["at"]: point for point in points}.values(),
+        key=lambda point: timestamp(point["at"]),
+    )
+
+
+def _cycle_points_cover(points, start, end):
+    """Require both cycle endpoints with no gap larger than the admitted reading interval."""
+    return (
+        len(points) >= 2
+        and timestamp(points[0]["at"]) <= start
+        and timestamp(points[-1]["at"]) >= end
+        and all(
             (timestamp(right["at"]) - timestamp(left["at"])).total_seconds()
-            > MAX_CYCLE_READING_GAP_SECONDS
+            <= MAX_CYCLE_READING_GAP_SECONDS
             for left, right in pairwise(points)
         )
-    ):
-        fine = await get_instance(hass).async_add_executor_job(
-            partial(
-                statistics_during_period,
-                hass,
-                start - timedelta(minutes=FINE_STATISTIC_MINUTES),
-                end,
-                {entity},
-                "5minute",
-                {"energy": "kWh"},
-                {"state"},
-            )
+    )
+
+
+async def _fine_cycle_points(hass, entity, start, end):
+    """Normalize available five-minute Recorder states at their interval-end timestamps."""
+    fine = await get_instance(hass).async_add_executor_job(
+        partial(
+            statistics_during_period,
+            hass,
+            start - timedelta(minutes=FINE_STATISTIC_MINUTES),
+            end,
+            {entity},
+            "5minute",
+            {"energy": "kWh"},
+            {"state"},
         )
-        points = [
-            {
-                "at": (
-                    dt_util.utc_from_timestamp(row["start"])
-                    + timedelta(minutes=FINE_STATISTIC_MINUTES)
-                ).isoformat(),
-                "kwh": row["state"],
-            }
-            for row in fine.get(entity, [])
-            if row.get("state") is not None
-        ]
-    return points, bool(current and current.attributes.get("synthetic"))
+    )
+    return [
+        {
+            "at": (
+                dt_util.utc_from_timestamp(row["start"]) + timedelta(minutes=FINE_STATISTIC_MINUTES)
+            ).isoformat(),
+            "kwh": row["state"],
+        }
+        for row in fine.get(entity, [])
+        if row.get("state") is not None
+    ]
 
 
 def _validate_claim(result, body):
@@ -343,20 +366,19 @@ def _validate_claim(result, body):
 
 def _validate_cycle_profile(profile, reason):
     """Require a bounded optional cycle profile and validate its duration."""
-    if profile is not None and (
-        not isinstance(profile, dict)
-        or not isinstance(profile.get("power_w"), list)
-        or not 1 <= len(profile["power_w"]) <= profile_phase_limit(profile)
-        or any(
-            type(power) not in (int, float)
-            or not isfinite(power)
-            or not 0 <= power <= MAX_CYCLE_POWER_W
-            for power in profile["power_w"]
-        )
+    if profile is None:
+        return
+    powers = profile.get("power_w") if isinstance(profile, dict) else None
+    if not isinstance(powers, list) or not 1 <= len(powers) <= profile_phase_limit(profile):
+        raise ValueError(reason)
+    if any(
+        type(power) not in (int, float)
+        or not isfinite(power)
+        or not 0 <= power <= MAX_CYCLE_POWER_W
+        for power in powers
     ):
         raise ValueError(reason)
-    if profile:
-        profile_duration(profile)
+    profile_duration(profile)
 
 
 def _validate_task(row):
@@ -487,19 +509,21 @@ def _publish_task_events(coordinator, row, before):
         coordinator.hass.bus.async_fire(
             DOMAIN + "_appliance_request", {"device_id": device.id, **row["request"]}
         )
-    if (
-        device
-        and task
-        and task["status"] == "start_not_confirmed"
-        and (before.get("task") or {}).get("status") != "start_not_confirmed"
-    ):
+    _publish_start_expiry(coordinator.hass, device, identity, task, previous_task)
+
+
+def _publish_start_expiry(hass, device, identity, task, previous_task):
+    """Notify on entry into start-not-confirmed and clear the same notice on recovery."""
+    previous_expired = (previous_task or {}).get("status") == "start_not_confirmed"
+    notification_id = DOMAIN + ".appliance." + identity
+    if device and task and task["status"] == "start_not_confirmed" and not previous_expired:
         persistent_notification.async_create(
-            coordinator.hass,
+            hass,
             "The appliance start was not confirmed. Verify physical execution or confirm cancellation before retrying.",
             title="Open Energy Planner: Start not confirmed",
-            notification_id=DOMAIN + ".appliance." + identity,
+            notification_id=notification_id,
         )
-        coordinator.hass.bus.async_fire(
+        hass.bus.async_fire(
             DOMAIN + "_appliance_expired",
             {
                 "device_id": device.id,
@@ -507,12 +531,8 @@ def _publish_task_events(coordinator, row, before):
                 "attempt_id": task["attempt"]["id"],
             },
         )
-    if (
-        (before.get("task") or {}).get("status") == "start_not_confirmed"
-        and task
-        and task["status"] != "start_not_confirmed"
-    ):
-        persistent_notification.async_dismiss(coordinator.hass, DOMAIN + ".appliance." + identity)
+    if previous_expired and task and task["status"] != "start_not_confirmed":
+        persistent_notification.async_dismiss(hass, notification_id)
 
 
 class ApplianceSensor(ConsumerSensor):

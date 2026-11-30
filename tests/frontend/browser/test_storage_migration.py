@@ -117,6 +117,44 @@ def test_interrupted_status_survives_reload_and_restores_retained_source(app_pag
     assert not errors
 
 
+@pytest.mark.parametrize("app_site", ["maintenance_interrupted"], indirect=True)
+def test_migration_progress_uses_counted_and_indeterminate_phases(app_page):
+    """Offer row counts only when known and keep recovery actions hidden during verification."""
+    page, url = app_page
+    connect_storage(page, url)
+    status = page.request.get(
+        url + "/v1/storage/migration", headers={"Authorization": f"Bearer {TOKEN}"}
+    ).json()
+    status.update(
+        phase="verifying",
+        percent=25,
+        done=5,
+        total=20,
+        can_retry=False,
+        can_restore=False,
+        error=None,
+    )
+    page.route("**/v1/storage/migration", lambda route: route.fulfill(json=status))
+    page.get_by_role("button", name="Refresh", exact=True).click()
+    expect(page.locator("#migration-phase")).to_have_text("Verifying copied data")
+    meter = page.locator("#migration-meter")
+    expect(meter).to_be_visible()
+    expect(meter).to_have_attribute("value", "25")
+    expect(page.locator("#migration-count")).to_contain_text("5 of 20 rows")
+    expect(page.get_by_role("button", name="Restore previous database")).to_be_hidden()
+
+    status["phase"] = "checking"
+    for key in ("percent", "done", "total"):
+        del status[key]
+    page.get_by_role("button", name="Refresh", exact=True).click()
+    expect(page.locator("#migration-phase")).to_have_text(
+        "Checking the new database and application"
+    )
+    expect(meter).to_be_visible()
+    assert meter.get_attribute("value") is None
+    expect(page.locator("#migration-count")).to_have_text("")
+
+
 @pytest.mark.parametrize("app_site", ["maintenance"], indirect=True)
 def test_destination_edits_invalidate_checked_overwrite_consent(app_page):
     """A simulated successful connection check cannot authorize a different edited destination."""

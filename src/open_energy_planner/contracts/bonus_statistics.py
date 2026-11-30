@@ -2,8 +2,10 @@
 
 import hashlib
 import json
+from bisect import bisect_left
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
+from functools import cached_property
 from itertools import pairwise
 from math import isfinite
 
@@ -75,6 +77,15 @@ class StatisticReference:
         return max(0.0, self.latest_sum - self.reference_sum)
 
 
+def _valid_history_digest(value):
+    """Require the lowercase hexadecimal digest stored with Recorder evidence."""
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(char in "0123456789abcdef" for char in value)
+    )
+
+
 @dataclass(frozen=True)
 class StatisticsBasis:
     """Persist reference, manual prefix, checkpoint and validation state with the counter.
@@ -96,13 +107,7 @@ class StatisticsBasis:
 
     def __post_init__(self):
         """Validate the durable JSON contract independently of the reporting adapter."""
-        for key in ("reference_at", "latest_at"):
-            value = aware(getattr(self, key))
-            if value.minute or value.second or value.microsecond:
-                raise ValueError("Statistics endpoints must align to UTC hours")
-            object.__setattr__(self, key, value)
-        if self.latest_at < self.reference_at:
-            raise ValueError("Statistics checkpoint predates reference")
+        self._normalize_endpoints()
         if (
             not isinstance(self.series, tuple)
             or not self.series
@@ -110,26 +115,34 @@ class StatisticsBasis:
             or len({item.statistic_id for item in self.series}) != len(self.series)
         ):
             raise ValueError("Invalid statistics members")
+        self._normalize_prefix()
+        if (
+            not _valid_history_digest(self.history_digest)
+            or type(self.physical_available) is not bool
+            or self.issue not in (None, "bonus_statistics_revalidation_required")
+        ):
+            raise ValueError("Invalid statistics validation evidence")
+        if self.rejected_digest is not None and not _valid_history_digest(self.rejected_digest):
+            raise ValueError("Invalid rejected statistics evidence")
+
+    def _normalize_endpoints(self):
+        """Normalize and validate the completed-hour interval referenced by this basis."""
+        for key in ("reference_at", "latest_at"):
+            value = aware(getattr(self, key))
+            if value.minute or value.second or value.microsecond:
+                raise ValueError("Statistics endpoints must align to UTC hours")
+            object.__setattr__(self, key, value)
+        if self.latest_at < self.reference_at:
+            raise ValueError("Statistics checkpoint predates reference")
+
+    def _normalize_prefix(self):
+        """Require valid energy and its original confirmation time when supplied."""
         if self.prefix_kwh is not None and energy(self.prefix_kwh) < 0:
             raise ValueError("Invalid missing-period export")
         if self.confirmed_at is not None:
             object.__setattr__(self, "confirmed_at", aware(self.confirmed_at))
             if self.confirmed_at < self.reference_at or self.prefix_kwh is None:
                 raise ValueError("Invalid prefix confirmation")
-        if (
-            not isinstance(self.history_digest, str)
-            or len(self.history_digest) != 64
-            or any(char not in "0123456789abcdef" for char in self.history_digest)
-            or type(self.physical_available) is not bool
-            or self.issue not in (None, "bonus_statistics_revalidation_required")
-        ):
-            raise ValueError("Invalid statistics validation evidence")
-        if self.rejected_digest is not None and (
-            not isinstance(self.rejected_digest, str)
-            or len(self.rejected_digest) != 64
-            or any(char not in "0123456789abcdef" for char in self.rejected_digest)
-        ):
-            raise ValueError("Invalid rejected statistics evidence")
 
     @property
     def physical_settlement_ready(self):
@@ -198,49 +211,52 @@ def parse_statistics(body, request):
     values = body["statistics"]
     if not isinstance(values, list) or not values:
         raise ValueError("Invalid statistics channel count")
-    channels = []
-    for value in values:
-        if not isinstance(value, dict) or set(value) != {
-            "statistic_id",
-            "metadata_id",
-            "source",
-            "unit",
-            "hours",
-        }:
-            raise ValueError("Invalid statistics channel fields")
-        rows = value["hours"]
-        if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_HISTORY_HOURS:
-            raise ValueError("Invalid statistics row count")
-        hours = []
-        for row in rows:
-            if not isinstance(row, list) or len(row) != 3 or type(row[0]) not in (float, int):
-                raise ValueError("Invalid statistics row")
-            instant = datetime.fromtimestamp(row[0], UTC)
-            if (
-                instant.minute
-                or instant.second
-                or instant.microsecond
-                or not min(start for _, start in request.periods) - STATISTICS_HOUR
-                <= instant
-                < request.end
-            ):
-                raise ValueError("Statistics outside requested hour boundaries")
-            total = energy(row[1])
-            state = energy(row[2]) if row[2] is not None else None
-            if state is not None and state < 0:
-                raise ValueError("Invalid physical export state")
-            hours.append((instant, total, state))
-        if any(before[0] >= after[0] for before, after in pairwise(hours)):
-            raise ValueError("Unordered export statistics")
-        identity = StatisticReference(
-            **{key: value[key] for key in ("statistic_id", "metadata_id", "source", "unit")},
-            reference_sum=hours[0][1],
-            latest_sum=hours[-1][1],
-        )
-        channels.append(StatisticsChannel(identity, tuple(hours)))
+    start = min(period_start for _rule_id, period_start in request.periods) - STATISTICS_HOUR
+    channels = [_parse_statistics_channel(value, start, request.end) for value in values]
     if sorted(channel.identity.statistic_id for channel in channels) != sorted(request.entity_ids):
         raise ValueError("Export statistics membership changed")
     return tuple(sorted(channels, key=lambda item: item.identity.statistic_id))
+
+
+def _parse_statistics_channel(value, start, end):
+    """Build a bounded Recorder channel with an explicitly validated identity."""
+    if not isinstance(value, dict) or set(value) != {
+        "statistic_id",
+        "metadata_id",
+        "source",
+        "unit",
+        "hours",
+    }:
+        raise ValueError("Invalid statistics channel fields")
+    rows = value["hours"]
+    if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_HISTORY_HOURS:
+        raise ValueError("Invalid statistics row count")
+    hours = _parse_statistics_hours(rows, start, end)
+    identity = StatisticReference(
+        **{key: value[key] for key in ("statistic_id", "metadata_id", "source", "unit")},
+        reference_sum=hours[0][1],
+        latest_sum=hours[-1][1],
+    )
+    return StatisticsChannel(identity, tuple(hours))
+
+
+def _parse_statistics_hours(rows, start, end):
+    """Validate ordered sums and optional physical states at requested UTC endpoints."""
+    hours = []
+    for row in rows:
+        if not isinstance(row, list) or len(row) != 3 or type(row[0]) not in (float, int):
+            raise ValueError("Invalid statistics row")
+        instant = datetime.fromtimestamp(row[0], UTC)
+        if instant.minute or instant.second or instant.microsecond or not start <= instant < end:
+            raise ValueError("Statistics outside requested hour boundaries")
+        total = energy(row[1])
+        state = energy(row[2]) if row[2] is not None else None
+        if state is not None and state < 0:
+            raise ValueError("Invalid physical export state")
+        hours.append((instant, total, state))
+    if any(before[0] >= after[0] for before, after in pairwise(hours)):
+        raise ValueError("Unordered export statistics")
+    return hours
 
 
 def derive_statistics(request, channels, book, now):
@@ -258,7 +274,7 @@ def derive_statistics(request, channels, book, now):
         ValueError: A requested period lacks valid endpoints and has no
             existing statistics checkpoint to retain. No partial book is returned.
     """
-    from open_energy_planner.contracts.bonus import CounterBook, CounterSeed
+    from open_energy_planner.contracts.bonus import CounterBook
 
     active = set(request.active_periods)
     seeds = {
@@ -266,76 +282,13 @@ def derive_statistics(request, channels, book, now):
         for seed in (book.seeds if book else ())
         if (seed.rule_id, seed.period_start) in active and seed.entity_id == request.entity_id
     }
+    endpoints = _StatisticsEndpoints(channels, request.end)
     for rule_id, start in request.periods:
         previous = seeds.get((rule_id, start))
         old = previous.statistics if previous else None
         try:
-            maps = [{row[0]: row for row in channel.hours} for channel in channels]
-            first = (
-                old.reference_at - STATISTICS_HOUR
-                if old
-                else min(
-                    (
-                        instant
-                        for instant in set.intersection(*(set(rows) for rows in maps))
-                        if instant >= start - STATISTICS_HOUR
-                    ),
-                    default=request.end,
-                )
-            )
-            last = request.end - STATISTICS_HOUR
-            if last < first:
-                raise ValueError("No completed statistics endpoint")
-            selected = []
-            for rows in maps:
-                selected.append((rows[first], rows[last]))
-            identities = tuple(
-                replace(channel.identity, reference_sum=points[0][1], latest_sum=points[-1][1])
-                for channel, points in zip(channels, selected, strict=True)
-            )
-
-            endpoint_evidence = [
-                [
-                    asdict(channel.identity) | {"reference_sum": None, "latest_sum": None},
-                    points,
-                ]
-                for channel, points in zip(channels, selected, strict=True)
-            ]
-
-            if old and (
-                old.reference_at != first + STATISTICS_HOUR
-                or tuple(replace(item, latest_sum=item.reference_sum) for item in old.series)
-                != tuple(replace(item, latest_sum=item.reference_sum) for item in identities)
-                or request.end < old.latest_at
-            ):
-                raise ValueError("Retained export statistics changed")
-            physical = all(points[-1][2] is not None for points in selected)
-            basis = StatisticsBasis(
-                first + STATISTICS_HOUR,
-                request.end,
-                identities,
-                old.prefix_kwh if old else (0.0 if first + STATISTICS_HOUR == start else None),
-                old.confirmed_at if old else None,
-                digest(endpoint_evidence),
-                physical,
-            )
-            components = (
-                tuple(
-                    (channel.identity.statistic_id, points[-1][2])
-                    for channel, points in zip(channels, selected, strict=True)
-                )
-                if physical
-                else ()
-            )
-            seeds[rule_id, start] = CounterSeed(
-                rule_id,
-                start,
-                basis.used(now) if basis.prefix_kwh is not None else None,
-                sum(value for _, value in components) if physical else None,
-                request.entity_id,
-                request.end,
-                components,
-                basis,
+            seeds[rule_id, start] = _derive_statistics_seed(
+                request, channels, endpoints, rule_id, start, old, now
             )
         except (ValueError, KeyError):
             if old is None:
@@ -350,6 +303,86 @@ def derive_statistics(request, channels, book, now):
             )
     result = tuple(seeds.values())
     return book if book is not None and result == book.seeds else CounterBook(now, result)
+
+
+class _StatisticsEndpoints:
+    """Reuse one parsed Recorder hour index for all periods in the same accepted report."""
+
+    def __init__(self, channels, end):
+        self.by_channel = tuple({row[0]: row for row in channel.hours} for channel in channels)
+        self.end = end
+
+    @cached_property
+    def common_hours(self):
+        """Find shared hours lazily. An existing reference requires an exact lookup instead."""
+        return tuple(sorted(set.intersection(*(set(rows) for rows in self.by_channel))))
+
+    def selected(self, start, old):
+        """Keep a retained reference fixed. New periods require their first common hour."""
+        if old:
+            first = old.reference_at - STATISTICS_HOUR
+        else:
+            position = bisect_left(self.common_hours, start - STATISTICS_HOUR)
+            first = self.common_hours[position] if position < len(self.common_hours) else self.end
+        last = self.end - STATISTICS_HOUR
+        if last < first:
+            raise ValueError("No completed statistics endpoint")
+        return first, tuple((rows[first], rows[last]) for rows in self.by_channel)
+
+
+def _derive_statistics_seed(request, channels, endpoints, rule_id, start, old, now):
+    """Advance one rule's measured checkpoint while retaining its reference and prefix."""
+    from open_energy_planner.contracts.bonus import CounterSeed
+
+    first, selected = endpoints.selected(start, old)
+    identities = tuple(
+        replace(channel.identity, reference_sum=points[0][1], latest_sum=points[-1][1])
+        for channel, points in zip(channels, selected, strict=True)
+    )
+
+    endpoint_evidence = [
+        [
+            asdict(channel.identity) | {"reference_sum": None, "latest_sum": None},
+            points,
+        ]
+        for channel, points in zip(channels, selected, strict=True)
+    ]
+
+    if old and (
+        old.reference_at != first + STATISTICS_HOUR
+        or tuple(replace(item, latest_sum=item.reference_sum) for item in old.series)
+        != tuple(replace(item, latest_sum=item.reference_sum) for item in identities)
+        or request.end < old.latest_at
+    ):
+        raise ValueError("Retained export statistics changed")
+    physical = all(points[-1][2] is not None for points in selected)
+    basis = StatisticsBasis(
+        first + STATISTICS_HOUR,
+        request.end,
+        identities,
+        old.prefix_kwh if old else (0.0 if first + STATISTICS_HOUR == start else None),
+        old.confirmed_at if old else None,
+        digest(endpoint_evidence),
+        physical,
+    )
+    components = (
+        tuple(
+            (channel.identity.statistic_id, points[-1][2])
+            for channel, points in zip(channels, selected, strict=True)
+        )
+        if physical
+        else ()
+    )
+    return CounterSeed(
+        rule_id,
+        start,
+        basis.used(now) if basis.prefix_kwh is not None else None,
+        sum(value for _, value in components) if physical else None,
+        request.entity_id,
+        request.end,
+        components,
+        basis,
+    )
 
 
 def invalidate_statistics(book, request, body, now):

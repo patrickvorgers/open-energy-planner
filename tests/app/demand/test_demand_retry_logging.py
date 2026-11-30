@@ -7,8 +7,10 @@ from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from aiohttp.test_utils import TestClient, TestServer
 
 from open_energy_planner import app as app_module
+from open_energy_planner.activities.api import EVENTS
 from open_energy_planner.demand.calculation.model import DemandConfiguration, EnergyTerm
 from open_energy_planner.demand.runtime import DemandRuntime
 from open_energy_planner.forecast_selection import api as selection_api
@@ -24,8 +26,6 @@ def test_empty_temperature_evidence_waits_for_usable_recovery(
     tmp_path, monkeypatch, caplog, location_changed
 ):
     """Empty successful reads stay unavailable until usable hours arrive, with unchanged hourly refresh."""
-    from open_energy_planner.activities.api import EVENTS
-
     runtimes, live_inputs, calls = [], [], []
     original_live_inputs = app_module.LiveInputs
     location = SiteLocation(52, 6, "Europe/Amsterdam")
@@ -278,3 +278,54 @@ def test_demand_worker_reports_only_current_generation_backoff(
             assert jobs[0][0] != runtime.key(NOW)
         else:
             assert not jobs
+
+
+def test_demand_worker_recovers_the_committed_definition_before_publishing(tmp_path, monkeypatch):
+    """A durable save with interrupted in-memory adoption recovers at the next real worker capture."""
+    terms = (EnergyTerm("sensor.house", 1),)
+    prior = DemandConfiguration("Europe/Amsterdam", 3650, terms)
+    committed = DemandConfiguration("Europe/Amsterdam", 7300, terms)
+
+    def runtime_factory(store, **options):
+        """Interrupt the real post-commit restore before the application worker starts."""
+        store.save(prior)
+        runtime = DemandRuntime(store, **options)
+
+        def interrupted(_entities):
+            """Fail the first history restore after the new definition is durable."""
+            raise OSError("Synthetic interrupted history restore")
+
+        with monkeypatch.context() as outage:
+            outage.setattr(runtime.history_import, "restore", interrupted)
+            with pytest.raises(OSError, match="interrupted history restore"):
+                runtime.save_configuration(committed)
+        assert store.current == committed
+        assert runtime.job(NOW) is None
+        return runtime
+
+    monkeypatch.setattr(app_module, "DemandRuntime", runtime_factory)
+
+    async def scenario():
+        """Read the recovered forecast and worker availability from the running app."""
+        token = "demand-restore-test-0123456789"
+        application = app_module.create_app(
+            tmp_path, token, source="home_assistant", database_url=None
+        )
+        async with TestClient(TestServer(application)) as client:
+            events = application[EVENTS]
+            async with asyncio.timeout(5):
+                while "demand:training" not in events.schedules:
+                    await asyncio.sleep(0.01)
+            response = await client.get("/v1/demand", headers={"Authorization": "Bearer " + token})
+            assert response.status == 200
+            document = await response.json()
+            assert document["configuration"]["annual_kwh"] == 7300
+            assert document["issue"] is None
+            assert document["forecast"]["configuration_version"] == committed.version
+            assert document["forecast"]["steps"]
+            assert events.health["demand"]["state"] == "available"
+            assert events.schedules["demand:training"]["context"] == {
+                "label": "Household consumption"
+            }
+
+    asyncio.run(scenario())

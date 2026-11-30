@@ -353,10 +353,12 @@ def test_newly_loaded_older_history_fetches_only_missing_months_without_an_age_c
     asyncio.run(scenario())
 
 
-def test_corrupt_cached_receipt_is_retained_without_blocking_independent_forecast(
-    tmp_path, monkeypatch
+@pytest.mark.parametrize("corruption", ["receipt", "value_manifest"])
+@pytest.mark.parametrize("extend_later_month", [False, True])
+def test_corrupt_cache_month_does_not_block_independent_months_or_forecast(
+    tmp_path, monkeypatch, corruption, extend_later_month
 ):
-    """Changed retained receipt metadata cannot become accepted weather or erase other complete cached months."""
+    """A corrupt month stays rejected while later valid coverage and current forecasts remain usable."""
     monkeypatch.setattr("open_energy_planner.weather.provider.ARCHIVE_LOOKBACK_DAYS", 50)
 
     async def scenario():
@@ -373,17 +375,34 @@ def test_corrupt_cached_receipt_is_retained_without_blocking_independent_forecas
             == "2026-05-01"
         )
         reference = store.documents.read(pointer)
-        path = f"weather-cache-receipt-{reference}.json"
-        corrupt = store.documents.read(path)
-        corrupt["requests"][0]["received_at"] = "2026-01-01T00:00:00+00:00"
-        store.documents.write(path, corrupt)
+        receipt_path = f"weather-cache-receipt-{reference}.json"
+        receipt = store.documents.read(receipt_path)
+        if corruption == "receipt":
+            path, damaged = receipt_path, receipt
+            damaged["requests"][0]["received_at"] = "2026-01-01T00:00:00+00:00"
+        else:
+            path = f"weather-cache-data-{receipt['data_reference']}.json"
+            damaged = store.documents.read(path)
+            damaged["blocks"][0]["receipts"] = ["unexpected receipt time in a value-only block"]
+        store.documents.write(path, damaged)
         session = MonthlySession()
-        result = await OpenMeteoWeatherSource(session, store).read_observed(SITE, NOW)
+        restarted_at = NOW + timedelta(days=int(extend_later_month))
+        result = await OpenMeteoWeatherSource(session, store).read_observed(SITE, restarted_at)
         assert any(row.start == NOW - timedelta(hours=1) for row in result)
         assert any(row.start == datetime(2026, 6, 11, tzinfo=UTC) for row in result)
         assert not any(row.start < datetime(2026, 5, 31, 23, tzinfo=UTC) for row in result)
-        assert store.documents.read(path) == corrupt
-        assert archive_calls(session) == []
+        assert store.documents.read(path) == damaged
+        expected_calls = [("2026-06-13", "2026-06-13")] if extend_later_month else []
+        assert [
+            (item["start_date"], item["end_date"]) for item in archive_calls(session)
+        ] == expected_calls
+        by_start = {row.start: row for row in result}
+        assert by_start[datetime(2026, 6, 11, tzinfo=UTC)].received_at == NOW
+        new_start = datetime(2026, 6, 12, 23, tzinfo=UTC)
+        if extend_later_month:
+            assert by_start[new_start].received_at == restarted_at
+        else:
+            assert new_start not in by_start
 
     asyncio.run(scenario())
 

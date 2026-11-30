@@ -133,7 +133,12 @@ def parse_feedback(body, now, *, maximum=MAX_FEEDBACK_READINGS):
     until = aware(datetime.fromisoformat(body["checked_until"]))
     if not FEEDBACK_EPOCH <= until <= now:
         raise ValueError("Invalid solar curtailment boundary")
-    rows = body["readings"]
+    readings = _parse_feedback_readings(body["readings"], until, maximum)
+    return CurtailmentHistory(entity, until, readings)
+
+
+def _parse_feedback_readings(rows, until, maximum):
+    """Read strictly ordered boolean or unknown transitions before the checked boundary."""
     if not isinstance(rows, list) or maximum is not None and len(rows) > maximum:
         raise ValueError("Invalid solar curtailment history size")
     readings = []
@@ -149,7 +154,7 @@ def parse_feedback(body, now, *, maximum=MAX_FEEDBACK_READINGS):
         if not FEEDBACK_EPOCH <= at < until or readings and at <= readings[-1][0]:
             raise ValueError("Invalid solar curtailment observation time")
         readings.append((at, row[1]))
-    return CurtailmentHistory(entity, until, tuple(readings))
+    return tuple(readings)
 
 
 def load_feedback(documents, entity, now, *, reference=None):
@@ -162,6 +167,15 @@ def load_feedback(documents, entity, now, *, reference=None):
         reference, body = current["reference"], current["receipt"]
     else:
         body = documents.read("curtailment-history-" + reference + ".json")
+    empty = _validate_feedback_receipt(body, entity, reference, now)
+    result = _restore_feedback_chain(documents, empty, body["count"])
+    if (result.tail if result is not None else None) != body["tail"]:
+        raise ValueError("Solar curtailment evidence checksum changed")
+    return result if result is not None else replace(empty, archived=True)
+
+
+def _validate_feedback_receipt(body, entity, reference, now):
+    """Bind the receipt checksum, source identity, boundary and sequence length."""
     if version(body) != reference:
         raise ValueError("Solar curtailment evidence checksum changed")
     if set(body) != {"entity_id", "checked_until", "tail", "count"} or body["entity_id"] != entity:
@@ -172,7 +186,11 @@ def load_feedback(documents, entity, now, *, reference=None):
     count = body["count"]
     if type(count) is not int or count < 0:
         raise ValueError("Solar curtailment segment count changed")
-    result, last, tail = None, None, None
+    return empty
+
+
+def _feedback_segments(documents, entity, count):
+    """Read indexed observation segments in bounded archive batches."""
     prefix = "curtailment-segment-" + version(entity) + "-"
     for offset in range(0, count, SERIES_ARCHIVE_READ_BATCH_BLOCKS):
         names = [
@@ -180,37 +198,30 @@ def load_feedback(documents, entity, now, *, reference=None):
             for index in range(offset, min(count, offset + SERIES_ARCHIVE_READ_BATCH_BLOCKS))
         ]
         batch = documents.read_many(names)
-        for index, name in enumerate(names, start=offset):
-            block = batch[name]
-            if (
-                set(block) != {"entity_id", "previous", "index", "readings"}
-                or block["entity_id"] != entity
-                or block["previous"] != tail
-                or type(block["index"]) is not int
-                or block["index"] != index
-            ):
-                raise ValueError("Solar curtailment observations changed")
-            chunk = parse_feedback(
-                {
-                    "entity_id": entity,
-                    "checked_until": body["checked_until"],
-                    "readings": block["readings"],
-                },
-                now,
-            )
-            if not chunk.observations or last is not None and chunk.observations[0][0] <= last:
-                raise ValueError("Solar curtailment history order changed")
-            tail = version(block)
-            result = CurtailmentHistory(
-                entity, empty.checked_until, chunk.observations, result, True
-            )
-            result.__dict__.update(tail=tail, count=index + 1)
-            _ = result.first_valid
-            last = chunk.observations[-1][0]
-    if tail != body["tail"]:
-        raise ValueError("Solar curtailment evidence checksum changed")
-    if result is None:
-        result = replace(empty, archived=True)
+        yield from enumerate((batch[name] for name in names), start=offset)
+
+
+def _restore_feedback_chain(documents, empty, count):
+    """Verify the segment chain, chronological order and source of the retained transitions."""
+    result = None
+    for index, block in _feedback_segments(documents, empty.entity_id, count):
+        if (
+            set(block) != {"entity_id", "previous", "index", "readings"}
+            or block["entity_id"] != empty.entity_id
+            or block["previous"] != (result.tail if result is not None else None)
+            or type(block["index"]) is not int
+            or block["index"] != index
+        ):
+            raise ValueError("Solar curtailment observations changed")
+        readings = _parse_feedback_readings(
+            block["readings"], empty.checked_until, MAX_FEEDBACK_READINGS
+        )
+        if not readings or result is not None and readings[0][0] <= result.observations[-1][0]:
+            raise ValueError("Solar curtailment history order changed")
+        tail = version(block)
+        result = CurtailmentHistory(empty.entity_id, empty.checked_until, readings, result, True)
+        result.__dict__.update(tail=tail, count=index + 1)
+        _ = result.first_valid
     return result
 
 
@@ -242,22 +253,7 @@ def save_feedback(store, previous, incoming, start):
         raise ValueError("Solar curtailment response precedes its request")
     if previous and previous.entity_id != incoming.entity_id:
         raise ValueError("Solar curtailment sensor changed")
-    if incoming.readings or previous is None:
-        parent = replace(previous) if previous else None
-        if parent is not None:
-            # Keep immutable chunks, not old flattened caches. In-flight snapshots remain untouched.
-            parent.__dict__.update(
-                count=previous.count, tail=previous.tail, first_valid=previous.first_valid
-            )
-        result = CurtailmentHistory(
-            incoming.entity_id, incoming.checked_until, incoming.readings, parent, True
-        )
-    else:
-        result = replace(previous, checked_until=incoming.checked_until)
-        for name in ("tail", "count", "first_valid", "readings", "times"):
-            if name in previous.__dict__:
-                result.__dict__[name] = previous.__dict__[name]
-    _ = result.first_valid
+    result = _append_feedback(previous, incoming)
     body = result.receipt()
     reference = version(body)
     with store.transaction():
@@ -275,4 +271,25 @@ def save_feedback(store, previous, incoming, start):
                 result.segment(),
             )
         store.documents.write(pointer, {"reference": reference, "receipt": body})
+    return result
+
+
+def _append_feedback(previous, incoming):
+    """Build the next immutable chunk or advance only the checked cursor."""
+    if incoming.readings or previous is None:
+        parent = replace(previous) if previous else None
+        if parent is not None:
+            # Keep immutable chunks, not old flattened caches. In-flight snapshots remain untouched.
+            parent.__dict__.update(
+                count=previous.count, tail=previous.tail, first_valid=previous.first_valid
+            )
+        result = CurtailmentHistory(
+            incoming.entity_id, incoming.checked_until, incoming.readings, parent, True
+        )
+    else:
+        result = replace(previous, checked_until=incoming.checked_until)
+        for name in ("tail", "count", "first_valid", "readings", "times"):
+            if name in previous.__dict__:
+                result.__dict__[name] = previous.__dict__[name]
+    _ = result.first_valid
     return result

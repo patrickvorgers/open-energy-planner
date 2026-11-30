@@ -7,7 +7,6 @@ from unittest.mock import patch
 
 import pytest
 
-from open_energy_planner.appliances import forecasting
 from open_energy_planner.appliances.forecasting import component
 from open_energy_planner.appliances.weather_model import WeatherDemandModel
 from open_energy_planner.demand.calculation.forecasting import (
@@ -131,20 +130,53 @@ def test_new_device_measurement_refreshes_recent_input_without_refitting(
     assert updated.steps[0].kwh != pytest.approx(original_steps[updated.steps[0].start])
 
 
+def test_component_hashes_one_measurement_cohort_for_every_variant(demand_store, configuration):
+    """All three actual device predictions share one exact history identity per issue."""
+    from open_energy_planner.demand.calculation import forecasting as projection
+
+    samples = samples_before(NOW, hours=65 * 24)
+    weather = temperatures_for(samples, NOW)
+    documents = demand_store.documents
+    versions = []
+
+    for measured in (
+        samples,
+        (*samples[:-1], replace(samples[-1], residual_kwh=samples[-1].residual_kwh - 0.01)),
+    ):
+        evidence = [(sample.start, sample.total_kwh, sample.residual_kwh) for sample in measured]
+        evidence_reads = []
+
+        def observe(value, *, bound_evidence=evidence, digest_calls=evidence_reads):
+            """Record history fingerprint work while running the real hash operation."""
+            result = digest(value)
+            if value == bound_evidence:
+                digest_calls.append(result)
+            return result
+
+        with patch.object(projection, "digest", side_effect=observe):
+            component(configuration, measured, weather, NOW, True, documents=documents)
+
+        envelope = next(documents.iter_prefix("accuracy-pending-"))
+        variants = envelope["capture"]["forecasts"]
+        assert set(variants) == {"baseline", "ridge", "weather"}
+        expected = digest(evidence)
+        assert {variant["training_version"] for variant in variants.values()} == {expected}
+        assert evidence_reads == [expected]
+        versions.append(expected)
+
+    assert versions[0] != versions[1]
+
+
 def test_component_uses_baseline_when_a_fitted_candidate_cannot_predict(configuration):
     """A learned prediction failure omits that model and retains the measured forecast."""
     samples = samples_before(NOW)
 
-    def predict_without_ridge(configuration, samples, now, model, **options):
-        """Fail only the fitted ridge prediction and let the real baseline predict."""
-        if isinstance(model, RidgeDemandModel):
-            raise OSError("Synthetic native prediction failure")
-        return predict(configuration, samples, now, model, **options)
-
-    with patch.object(forecasting, "predict", side_effect=predict_without_ridge) as prediction:
+    with patch.object(
+        RidgeDemandModel, "predict", side_effect=OSError("Synthetic native prediction failure")
+    ) as prediction:
         model, forecast, selection, baseline = component(configuration, samples, (), NOW, False)
 
-    assert any(isinstance(call.args[3], RidgeDemandModel) for call in prediction.call_args_list)
+    assert prediction.called
     assert isinstance(model, WeekdayProfile)
     assert selection["selected"] == "baseline"
     assert forecast == baseline
@@ -179,6 +211,38 @@ def test_restart_restores_all_three_native_free_model_archives(
     assert restored["weather"].predict(NOW, temperature=14) == pytest.approx(
         first["weather"].predict(NOW, temperature=14)
     )
+
+
+def test_complete_daily_fit_skips_preparing_an_unused_cohort(demand_store, configuration):
+    """Forecast rebuilds read the durable fit without scanning hours it cannot train on again."""
+    samples = samples_before(NOW, hours=55 * 24)
+    weather = temperatures_for(samples, NOW)
+    options = {"weather_sensitive": True, "include_weather": False}
+    original = daily_models(
+        demand_store.documents, configuration, samples, NOW, temperatures=weather, **options
+    )
+    archived = pointer(demand_store.documents)
+    assert archived["complete"] is True
+    visits = {"samples": 0, "weather": 0}
+
+    def observed(rows, name):
+        """Count actual input iteration without replacing validation or fitting."""
+        for row in rows:
+            visits[name] += 1
+            yield row
+
+    later = NOW + timedelta(hours=1)
+    updated = daily_models(
+        demand_store.documents,
+        configuration,
+        observed((*samples, DemandHour(NOW, 1, 1)), "samples"),
+        later,
+        temperatures=observed(weather, "weather"),
+        **options,
+    )
+    assert updated == original
+    assert pointer(demand_store.documents) == archived
+    assert visits == {"samples": 0, "weather": 0}
 
 
 def test_new_day_reuses_unchanged_data_and_refits_only_new_completed_data(
@@ -313,6 +377,49 @@ def test_native_training_failure_keeps_new_scalar_fit_during_retry(demand_store,
     assert pointer(documents) == before
 
 
+def test_daily_recovery_publishes_weather_with_the_retained_regression(
+    demand_store, configuration, fit_counts
+):
+    """A corrected same-day cohort may add a learned family while reusing another's archived fit."""
+    samples = samples_before(NOW)
+    documents = demand_store.documents
+    with patch.object(
+        WeatherDemandModel, "fit", side_effect=ValueError("Synthetic missing weather")
+    ):
+        original = daily_models(
+            documents,
+            configuration,
+            samples,
+            NOW,
+            temperatures=temperatures_for(samples, NOW),
+            weather_sensitive=True,
+        )
+    assert set(original) == {"baseline", "ridge"}
+    before = pointer(documents)
+    assert before["complete"] is False
+
+    later = NOW + timedelta(hours=1)
+    extended = samples + samples_before(later, hours=1)
+    options = {"temperatures": temperatures_for(extended, later), "weather_sensitive": True}
+    reopened = SqlDocuments(documents.engine, "demand")
+    with patch.object(
+        RidgeDemandModel, "fit", side_effect=ValueError("Synthetic incomplete meter")
+    ):
+        recovered = daily_models(reopened, configuration, extended, later, **options)
+
+    after = pointer(reopened)
+    assert after["day"] == before["day"] and after["binding"] == before["binding"]
+    assert after["input_version"] != before["input_version"]
+    assert after["complete"] is False
+    assert recovered["ridge"] == original["ridge"]
+    assert after["models"]["ridge"] == before["models"]["ridge"]
+    assert recovered["weather"].trained_until == later
+    restored = daily_models(documents, configuration, extended, later, **options)
+    assert restored == recovered
+    assert pointer(documents) == after
+    assert [learner.call_count for learner in fit_counts] == [2, 1, 1]
+
+
 @pytest.mark.parametrize("learner", [RidgeDemandModel, WeatherDemandModel])
 def test_transient_training_diagnostics_deduplicate_and_recover_without_private_payload(
     demand_store, configuration, caplog, learner
@@ -366,6 +473,45 @@ def test_interrupted_publication_rolls_back_new_weights_and_pointer(
             next_day,
         )
     assert pointer(demand_store.documents) == before
+
+
+def test_component_rejects_overlapping_restored_weather_exclusions(
+    tmp_path, demand_store, configuration, fit_counts
+):
+    """An overlapping coverage report cannot be reused as a complete daily fit."""
+    samples = samples_before(NOW, hours=42 * 24)
+    temperatures = temperatures_for(samples, NOW)
+    missing = samples[48].start
+    temperatures = tuple(hour for hour in temperatures if hour.start != missing)
+    forecast = component(
+        configuration, samples, temperatures, NOW, True, documents=demand_store.documents
+    )
+
+    reopened = SqlDocuments(demand_store.documents.engine, "demand")
+    restored = component(configuration, samples, temperatures, NOW, True, documents=reopened)
+    assert restored == forecast
+    assert [learner.call_count for learner in fit_counts] == [1, 1, 1]
+
+    name = next(
+        name for name in list_documents(tmp_path, "demand") if name.startswith("active-training-")
+    )
+    document = reopened.read(name)
+    weather = document["models"]["weather"]
+    warmup, *remaining = weather["excluded_periods"]
+    start, end, reason = warmup
+    assert remaining
+    first, last = datetime.fromisoformat(start), datetime.fromisoformat(end)
+    midpoint = first + (last - first) / 2
+    same_half = [start, midpoint.isoformat(), reason]
+    weather["excluded_periods"] = [same_half, same_half, *remaining]
+    del document["checksum"]
+    document["checksum"] = digest(document)
+    reopened.write(name, document)
+
+    with pytest.raises(ValueError, match="Invalid weather model training exclusion"):
+        component(configuration, samples, temperatures, NOW, True, documents=reopened)
+    assert [learner.call_count for learner in fit_counts] == [1, 1, 1]
+    assert reopened.read(name) == document
 
 
 def test_future_active_fit_is_rejected_with_a_valid_checksum(
@@ -499,3 +645,60 @@ def test_household_runtime_keeps_cached_baseline_when_current_history_shrinks(
     )
     assert runtime.daily_selection is None
     assert [learner.call_count for learner in fit_counts] == [1, 1, 0]
+
+
+@pytest.mark.parametrize(
+    "family,field,value,error",
+    [
+        (None, "complete", 1, "Invalid active demand training checksum or schema"),
+        ("baseline", "fallback_kwh", None, "Incomplete demand profile archive"),
+        ("ridge", "temperature_enabled", 0, "Invalid demand regression feature policy"),
+        ("ridge", "scales", [], "Invalid demand regression coefficients"),
+    ],
+)
+def test_daily_restore_checks_document_and_model_shape_separately(
+    demand_store, configuration, fit_counts, family, field, value, error
+):
+    """A valid receipt hash cannot bless invalid baseline or regression parameters."""
+    samples = samples_before(NOW)
+    documents = demand_store.documents
+    trained = daily_models(documents, configuration, samples, NOW)
+    assert set(trained) == {"baseline", "ridge"}
+    name = "active-training-" + digest("household") + ".json"
+    corrupted = documents.read(name)
+    section = corrupted if family is None else corrupted["models"][family]
+    section[field] = value
+    if family is None:
+        corrupted["binding"] = "unrelated learner binding"
+    del corrupted["checksum"]
+    corrupted["checksum"] = digest(corrupted)
+    documents.write(name, corrupted)
+
+    reopened = SqlDocuments(documents.engine, "demand")
+    with pytest.raises(ValueError, match=error):
+        daily_models(reopened, configuration, samples, NOW)
+    assert reopened.read(name) == corrupted
+    assert [learner.call_count for learner in fit_counts] == [1, 1, 0]
+
+
+@pytest.mark.parametrize("failure", [ImportError, OSError])
+def test_restoration_retries_only_weather_and_keeps_checked_receipt(
+    demand_store, configuration, fit_counts, failure
+):
+    """A temporary native dependency failure still allows both restored scalar models."""
+    samples = samples_before(NOW)
+    options = {"temperatures": temperatures_for(samples, NOW), "weather_sensitive": True}
+    documents = demand_store.documents
+    first = daily_models(documents, configuration, samples, NOW, **options)
+    assert set(first) == {"baseline", "ridge", "weather"}
+    before = pointer(documents)
+    reopened = SqlDocuments(documents.engine, "demand")
+    with patch.object(WeatherDemandModel, "restore", side_effect=failure("synthetic unavailable")):
+        usable = daily_models(reopened, configuration, samples, NOW, **options)
+    assert usable == {"baseline": first["baseline"], "ridge": first["ridge"]}
+    assert pointer(reopened) == before
+
+    recovered = daily_models(reopened, configuration, samples, NOW, **options)
+    assert recovered == first
+    assert pointer(reopened) == before
+    assert [learner.call_count for learner in fit_counts] == [1, 1, 1]

@@ -206,6 +206,12 @@ def test_expiry_seeks_index_ranges_despite_many_old_roots_and_young_forecasts(
         reopened = SqlDocuments(engine, "savings")
         assert maintain_documents(reopened, NOW) == 128
         second_steps = sum(counts)
+        assert reopened.read("archive-retention.json")["after"] == [
+            "forecast",
+            old,
+            "solar",
+            f"forecast-{255:064x}.json",
+        ]
     finally:
         event.remove(engine, "before_cursor_execute", observe)
         for handle in handles:

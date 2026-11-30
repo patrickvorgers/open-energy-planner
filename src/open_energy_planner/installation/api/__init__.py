@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 
 from aiohttp import web
 
+from open_energy_planner.installation.model import shared_inverter_ids
 from open_energy_planner.installation.storage import document, parse, sources
 
 
@@ -19,6 +20,64 @@ def warnings(store, solar):
         if inverter_item.inverter_id in fixed
     )
     return ["fixed_pv_export_limit"] if store.current.export_limit_w < capacity else []
+
+
+def _inverter_configuration(inverters, inverter_id):
+    """Project the existing converter identified by the admitted device binding."""
+    return asdict(next(inverter for inverter in inverters if inverter.inverter_id == inverter_id))
+
+
+def _reserve_status(battery, measured):
+    """Use valid stored-energy evidence without assuming an absent measurement is zero."""
+    if battery.device_id not in measured:
+        return "measurement_unavailable"
+    observation = measured[battery.device_id]
+    if observation.initial_kwh >= observation.minimum_kwh:
+        return "reserve_satisfied"
+    return "recovery_required" if battery.recover_reserve else "below_reserve"
+
+
+def _battery_device(store, battery, measured):
+    """Project an installed battery and its optional reserve and calibration evidence."""
+    return {
+        "id": battery.device_id,
+        "kind": "battery",
+        "name": battery.device_id,
+        "can_follow_grid": battery.can_follow_grid,
+        "energy_entity": battery.energy_entity,
+        "configured": True,
+        "calibration": store.calibration.document(battery, datetime.now(UTC))
+        if battery.calibration_enabled
+        else {"status": "disabled"},
+        "reserve_status": _reserve_status(battery, measured),
+        "configuration": {
+            **asdict(battery),
+            "inverter": _inverter_configuration(store.current.inverters, battery.inverter_id),
+        },
+    }
+
+
+def _solar_device(source, inverters):
+    """Project exact solar capability without presenting legacy geometry for explicit panels."""
+    return {
+        "id": source.source_id,
+        "kind": "solar",
+        "name": source.source_id,
+        "energy_entity": source.entity_id,
+        "configured": True,
+        "can_curtail": source.can_curtail,
+        "configuration": {
+            "source_id": source.source_id,
+            "entity_id": source.entity_id,
+            "inverter_id": source.inverter_id,
+            "capacity_w": source.capacity_w,
+            "orientation": None if source.panels else source.orientation,
+            "tilt": None if source.panels else source.tilt,
+            "measurement_boundary": source.measurement_boundary,
+            "can_curtail": source.can_curtail,
+            "inverter": _inverter_configuration(inverters, source.inverter_id),
+        },
+    }
 
 
 def catalogue(store, solar, snapshot=None):
@@ -37,67 +96,10 @@ def catalogue(store, solar, snapshot=None):
         battery.device_id: battery.battery
         for battery in getattr(getattr(snapshot, "problem", None), "batteries", ())
     }
-    devices = [
-        {
-            "id": battery.device_id,
-            "kind": "battery",
-            "name": battery.device_id,
-            "can_follow_grid": battery.can_follow_grid,
-            "energy_entity": battery.energy_entity,
-            "configured": True,
-            "calibration": store.calibration.document(battery, datetime.now(UTC))
-            if battery.calibration_enabled
-            else {"status": "disabled"},
-            "reserve_status": (
-                "measurement_unavailable"
-                if battery.device_id not in measured
-                else "reserve_satisfied"
-                if measured[battery.device_id].initial_kwh
-                >= measured[battery.device_id].minimum_kwh
-                else "recovery_required"
-                if battery.recover_reserve
-                else "below_reserve"
-            ),
-            "configuration": {
-                **asdict(battery),
-                "inverter": asdict(
-                    next(
-                        inverter_item
-                        for inverter_item in store.current.inverters
-                        if inverter_item.inverter_id == battery.inverter_id
-                    )
-                ),
-            },
-        }
-        for battery in store.current.batteries
-    ]
+    devices = [_battery_device(store, battery, measured) for battery in store.current.batteries]
     if solar.configuration:
         devices.extend(
-            {
-                "id": source.source_id,
-                "kind": "solar",
-                "name": source.source_id,
-                "energy_entity": source.entity_id,
-                "configured": True,
-                "can_curtail": source.can_curtail,
-                "configuration": {
-                    "source_id": source.source_id,
-                    "entity_id": source.entity_id,
-                    "inverter_id": source.inverter_id,
-                    "capacity_w": source.capacity_w,
-                    "orientation": None if source.panels else source.orientation,
-                    "tilt": None if source.panels else source.tilt,
-                    "measurement_boundary": source.measurement_boundary,
-                    "can_curtail": source.can_curtail,
-                    "inverter": asdict(
-                        next(
-                            inverter_item
-                            for inverter_item in solar.configuration.inverters
-                            if inverter_item.inverter_id == source.inverter_id
-                        )
-                    ),
-                },
-            }
+            _solar_device(source, solar.configuration.inverters)
             for source in solar.configuration.sources
         )
     return devices
@@ -130,23 +132,14 @@ def register(app, store, solar, live, lock, persist, snapshot, membership):
                 inverter_item.inverter_id: inverter_item
                 for inverter_item in solar.configuration.inverters
             }
+            shared = shared_inverter_ids(candidate.batteries, solar.configuration.sources)
             for inverter in candidate.inverters:
                 if (
                     inverter.inverter_id in converters
                     and converters[inverter.inverter_id] != inverter
                 ):
                     raise ValueError("Linked inverter definitions disagree")
-                if (
-                    not inverter.hybrid
-                    and any(
-                        source.inverter_id == inverter.inverter_id
-                        for source in solar.configuration.sources
-                    )
-                    and any(
-                        battery.inverter_id == inverter.inverter_id
-                        for battery in candidate.batteries
-                    )
-                ):
+                if not inverter.hybrid and inverter.inverter_id in shared:
                     raise ValueError("PV and storage sharing requires hybrid connection")
 
     async def preview(request):
