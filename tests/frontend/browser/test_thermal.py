@@ -234,6 +234,22 @@ def test_space_heating_area_controls_source_filter_and_preserves_boiler(thermal_
     assert document["configuration"]["stores"] == saved_boiler
     assert document["configuration"]["applications"][0]["climate_entity"] == "climate.central"
     assert document["configuration"]["applications"][0]["sources"][0]["full_load_power_w"] == 1200
+    room_id = document["configuration"]["applications"][0]["id"]
+    document["applications"] = [
+        {
+            "id": room_id,
+            "name": "Living room",
+            "actual": {"target_c": 20},
+            "preheat_limit_c": 20.5,
+            "planning_status": "Forecast only",
+        }
+    ]
+    page.get_by_label("More thermal actions").click()
+    page.get_by_role("button", name="Reload saved settings", exact=True).click()
+    summary = page.locator("#thermal-summary")
+    expect(summary.get_by_text("20 °C", exact=True)).to_be_visible()
+    expect(summary.get_by_text("20.5 °C", exact=True)).to_be_visible()
+    expect(summary.get_by_text("Forecast only", exact=True)).to_be_visible()
     page.get_by_role("button", name="Add application", exact=True).click()
     page.get_by_role("button", name="Continue", exact=True).click()
     assert (

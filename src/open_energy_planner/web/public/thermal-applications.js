@@ -166,7 +166,7 @@ function renderHeatSource(source, option, context) {
     return section;
 }
 
-function applicationFields(app, catalogue, metadata, draft, hasScheduling, rerender, changed) {
+function applicationFields(app, {catalogue, metadata, draft, hasScheduling, rerender, changed}) {
     const fields = node("div");
     fields.className = "settings-fields";
     if (app.kind === SPACE_HEATING) {
@@ -219,10 +219,16 @@ function applicationFacts(app, projected, metadata, hasScheduling) {
         ["Temperature and target", metadata.get(app.climate_entity)?.name || app.climate_entity || "No thermostat linked"],
         ["Outdoor temperature", "Automatic from weather data"]];
     if (hasScheduling) facts.push(["Maximum preheating", `+${app.maximum_preheat_c} °C`]);
-    if (projected?.actual) facts.push(["Current thermostat target", `${projected.actual.target_c} °C`]);
-    if (projected?.preheat_limit_c != null) facts.push(["Current preheating limit", `${projected.preheat_limit_c} °C`]);
-    if (projected?.planning_status) facts.push(["Planning status", projected.planning_status]);
-    return [["Home Assistant sources", facts]];
+    return [["Home Assistant sources", [...facts, ...projectedRoomFacts(projected)]]];
+}
+
+function projectedRoomFacts(projected) {
+    if (!projected) return [];
+    const facts = [];
+    if (projected.actual) facts.push(["Current thermostat target", `${projected.actual.target_c} °C`]);
+    if (projected.preheat_limit_c != null) facts.push(["Current preheating limit", `${projected.preheat_limit_c} °C`]);
+    if (projected.planning_status) facts.push(["Planning status", projected.planning_status]);
+    return facts;
 }
 
 /** Retain invalid entered power for normal draft validation until it is cleared. */
@@ -307,7 +313,7 @@ export function renderApplication({app, current, draft, editor, summary, dialog,
     if (!app.sources.length) heatSources.append(node("p", "No heat sources linked."));
     if (!editing) return;
 
-    const fields = applicationFields(app, catalogue, metadata, draft, hasScheduling, rerender, changed);
+    const fields = applicationFields(app, {catalogue, metadata, draft, hasScheduling, rerender, changed});
     heatSources.className = "thermal-heat-source-editor";
     heatSources.prepend(node("h3", "Heat sources"));
     editor.append(fields, heatSources);

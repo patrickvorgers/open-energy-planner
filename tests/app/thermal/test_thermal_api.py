@@ -295,6 +295,21 @@ def test_shared_heat_source_keeps_one_weather_forecast_and_configured_boiler(tmp
             ) as response:
                 assert response.status == 400
                 assert "Heater power requires whole watts" in (await response.text())
+            invalid_binding = deepcopy(body)
+            invalid_binding["expected_version"] = saved["configuration_version"]
+            candidate = invalid_binding["configuration"]["applications"][0]
+            candidate["area_id"] = "missing-area"
+            candidate["climate_entity"] = "climate.missing"
+            for error in (
+                "Select an available Home Assistant area",
+                "Select an available Home Assistant climate entity",
+            ):
+                async with client.post(
+                    url + "/v1/thermal/configuration", json=invalid_binding
+                ) as response:
+                    assert response.status == 400
+                    assert await response.text() == error
+                candidate["area_id"] = "living"
             for target, reporting_age in ((20, timedelta(minutes=30)), (21.5, timedelta())):
                 now = datetime.now(UTC)
                 observed_at = (now - reporting_age).isoformat()
