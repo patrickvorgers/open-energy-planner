@@ -14,7 +14,11 @@ from aiohttp import ClientResponseError
 
 from open_energy_planner.solar.calculation.model import version
 from open_energy_planner.solar.storage import SolarStore
-from open_energy_planner.weather.provider import OpenMeteoWeatherSource, forecast_weather_query
+from open_energy_planner.weather.provider import (
+    MAX_MISSING_RUN_RESPONSE_BYTES,
+    OpenMeteoWeatherSource,
+    forecast_weather_query,
+)
 from open_energy_planner.weather.run import ForecastWeatherRun
 from open_energy_planner.weather.run_cache import ForecastWeatherCache
 from tests.app.demand.test_demand_weather import Response
@@ -79,7 +83,9 @@ class FrozenRunSession:
         return Response(raw)
 
 
-@pytest.mark.parametrize("reason_kind", ["matching", "other-run", "invalid-query"])
+@pytest.mark.parametrize(
+    "reason_kind", ["matching", "other-run", "invalid-query", "malformed-json", "oversized"]
+)
 def test_original_run_http_400_only_skips_provider_confirmed_gap(reason_kind):
     """Import past the exact ECMWF error while preserving global backoff for other 400s."""
     newest = RECEIVED.replace(hour=12) - timedelta(days=3)
@@ -106,7 +112,12 @@ def test_original_run_http_400_only_skips_provider_confirmed_gap(reason_kind):
                 if reason_kind == "invalid-query"
                 else f"The requested model run is not available. Model: ecmwf_ifs, run: {stated_run}Z"
             )
-            return RejectedRun(json.dumps({"error": True, "reason": reason}).encode())
+            provider_error = json.dumps({"error": True, "reason": reason}).encode()
+            bodies = {
+                "malformed-json": b"{",
+                "oversized": b" " * (MAX_MISSING_RUN_RESPONSE_BYTES + 1),
+            }
+            return RejectedRun(bodies.get(reason_kind, provider_error))
 
     session = Session()
     source = OpenMeteoWeatherSource(session, history_start=lambda: newest - timedelta(days=7))
@@ -739,6 +750,72 @@ def test_live_response_from_previous_location_is_never_admitted():
             await runner.cleanup()
 
     asyncio.run(scenario())
+
+
+def test_original_run_worker_rechecks_site_and_retries_before_publication(caplog):
+    """Discard old-site results and recover an independent original-run import failure."""
+    from types import SimpleNamespace
+
+    from aiohttp import web
+
+    from open_energy_planner.weather.service import register
+
+    async def scenario():
+        """Observe the history worker without enabling live forecast fetches."""
+        current = replace(SITE, latitude=53)
+        live = SimpleNamespace(report=SimpleNamespace(location=SITE))
+        lock = asyncio.Lock()
+        attempts, accepted = [], []
+        published = asyncio.Event()
+        old_runs, current_runs = (object(),), (object(),)
+
+        class ChangingSource(OpenMeteoWeatherSource):
+            """Complete an old-site read, fail one current attempt, then recover."""
+
+            async def import_runs(self, location, now):
+                attempts.append(location)
+                if location == SITE:
+                    async with lock:
+                        live.report.location = current
+                    return old_runs
+                if len(attempts) == 2:
+                    raise ValueError("Invalid fixture original weather")
+                return current_runs
+
+        @asynccontextmanager
+        async def factory():
+            yield ChangingSource(None)
+
+        async def receive(location, runs):
+            assert lock.locked()
+            accepted.append((location, runs))
+            published.set()
+
+        app = web.Application()
+        register(
+            app,
+            live,
+            lock,
+            factory,
+            None,
+            lambda: None,
+            lambda: False,
+            lambda *_args: None,
+            lambda: not accepted,
+            receive,
+            0.001,
+        )
+        runner = web.AppRunner(app)
+        await runner.setup()
+        try:
+            await asyncio.wait_for(published.wait(), timeout=2)
+            assert attempts == [SITE, current, current]
+            assert accepted == [(current, current_runs)]
+        finally:
+            await runner.cleanup()
+
+    asyncio.run(scenario())
+    assert "invalid original forecast data" in caplog.text
 
 
 def test_a_known_missing_run_does_not_block_older_training_and_is_retried_independently():
