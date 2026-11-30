@@ -25,15 +25,22 @@ def original_radiation(documents, forecast, start, end):
     for block in manifest["blocks"]:
         if not start.date().isoformat() <= block["day"] <= end.date().isoformat():
             continue
-        hours = documents.read("block-" + block["block"] + ".json")["hours"]
-        receipts = dict(block["receipts"])
-        received = None
-        for index, row in enumerate(hours):
-            if index in receipts:
-                received = datetime.fromisoformat(receipts[index])
-            instant = datetime.fromisoformat(row["start"])
-            if start <= instant and instant + HOUR <= end and received and received <= issued:
-                values[instant] = row["ghi"]
+        values.update(_received_radiation(documents, block, start, end, issued))
+    return values
+
+
+def _received_radiation(documents, block, start, end, issued):
+    """Project one original weather block using its publication-time receipt boundaries."""
+    values = {}
+    hours = documents.read("block-" + block["block"] + ".json")["hours"]
+    receipts = dict(block["receipts"])
+    received = None
+    for index, row in enumerate(hours):
+        if index in receipts:
+            received = datetime.fromisoformat(receipts[index])
+        instant = datetime.fromisoformat(row["start"])
+        if start <= instant and instant + HOUR <= end and received and received <= issued:
+            values[instant] = row["ghi"]
     return values
 
 
@@ -136,38 +143,42 @@ class RadiationArchive:
                     return self.result(cached)
             except (KeyError, TypeError, ValueError, OverflowError):
                 cached = {}
-            if self.source is None:
-                return (
-                    cached,
-                    "Satellite observations are unavailable. Refresh after the weather connection is restored.",
-                )
-            if key in self.retry_after and now < self.retry_after[key]:
-                return (
-                    cached,
-                    "Satellite refresh failed. Retained observations are shown. Retry after ten minutes.",
-                )
-            try:
-                hours = await self.source.read(location, start, end, now)
-                receipt = {
-                    "location": location,
-                    "start": start.isoformat(),
-                    "end": end.isoformat(),
-                    "dataset": SATELLITE_MODEL,
-                    "received_at": now.isoformat(),
-                    "hours": [{"start": row.start.isoformat(), "ghi": row.ghi} for row in hours],
-                }
-                cancellation = await complete_write(self.save, key, receipt)
-                if cancellation:
-                    raise cancellation
-            except (ClientError, OSError, TypeError, ValueError, TimeoutError):
-                self.retry_after[key] = now + timedelta(minutes=SATELLITE_REFRESH_MINUTES)
-                self.status.exception(
-                    "Forecast quality retains earlier satellite evidence. Energy evaluation and planning continue. Refresh again after ten minutes.",
-                    expected=True,
-                )
-                return (
-                    cached,
-                    "Satellite refresh failed. Retained observations are shown. Retry after ten minutes.",
-                )
-            self.retry_after.pop(key, None)
-            return self.result(receipt)
+            return await self._refresh(key, cached, location, start, end, now)
+
+    async def _refresh(self, key, cached, location, start, end, now):
+        """Refresh one stale site/day under its existing lock and retain it on provider failure."""
+        if self.source is None:
+            return (
+                cached,
+                "Satellite observations are unavailable. Refresh after the weather connection is restored.",
+            )
+        if key in self.retry_after and now < self.retry_after[key]:
+            return (
+                cached,
+                "Satellite refresh failed. Retained observations are shown. Retry after ten minutes.",
+            )
+        try:
+            hours = await self.source.read(location, start, end, now)
+            receipt = {
+                "location": location,
+                "start": start.isoformat(),
+                "end": end.isoformat(),
+                "dataset": SATELLITE_MODEL,
+                "received_at": now.isoformat(),
+                "hours": [{"start": row.start.isoformat(), "ghi": row.ghi} for row in hours],
+            }
+            cancellation = await complete_write(self.save, key, receipt)
+            if cancellation:
+                raise cancellation
+        except (ClientError, OSError, TypeError, ValueError, TimeoutError):
+            self.retry_after[key] = now + timedelta(minutes=SATELLITE_REFRESH_MINUTES)
+            self.status.exception(
+                "Forecast quality retains earlier satellite evidence. Energy evaluation and planning continue. Refresh again after ten minutes.",
+                expected=True,
+            )
+            return (
+                cached,
+                "Satellite refresh failed. Retained observations are shown. Retry after ten minutes.",
+            )
+        self.retry_after.pop(key, None)
+        return self.result(receipt)

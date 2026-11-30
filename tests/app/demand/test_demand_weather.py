@@ -76,6 +76,7 @@ class AnnualSession:
         self.failure_start = None
         self.recent_offset = 0
         self.recent_missing = None
+        self.recent_unordered = False
 
     def get(self, url, **kwargs):
         """Serve every requested historical hour with a location-specific Celsius value."""
@@ -99,6 +100,8 @@ class AnnualSession:
                 None if stamp == self.recent_missing else temperature + self.recent_offset
                 for stamp in times
             ]
+            if self.recent_unordered:
+                times[0], times[1] = times[1], times[0]
         return Response(
             json.dumps(
                 {
@@ -298,5 +301,40 @@ def test_cached_training_temperatures_survive_restart_and_refresh_in_place(weath
         assert refreshed[-1].celsius == 7
         assert refreshed[-1].known_at == now + timedelta(minutes=30)
         assert len(list(reopened.iter_prefix("temperature-day-"))) == first_count
+
+    asyncio.run(scenario())
+
+
+def test_invalid_recent_response_leaves_valid_receipts_until_a_corrected_retry(weather_documents):
+    """Validate the complete response before updating changed hours and retaining omitted evidence."""
+
+    async def scenario():
+        """Exercise normalized HTTP values through mutable SQL days and a fresh reader."""
+        session = AnnualSession()
+        location = SiteLocation(52, 6, "Europe/Amsterdam")
+        now = datetime(2026, 6, 1, 12, tzinfo=UTC)
+        source = OpenMeteoTemperatureSource(session, weather_documents)
+        original = await source.read(location, now)
+        stored = list(weather_documents.iter_prefix("temperature-day-"))
+
+        session.recent_offset = 2
+        session.recent_missing = int(original[-1].start.timestamp())
+        session.recent_unordered = True
+        with pytest.raises(ValueError, match="Unordered weather timestamps"):
+            await source.read(location, now + timedelta(minutes=15))
+        assert list(weather_documents.iter_prefix("temperature-day-")) == stored
+
+        session.recent_unordered = False
+        observed = now + timedelta(minutes=30)
+        updated = await source.read(location, observed)
+        assert updated[0] == original[0]
+        assert updated[-1] == original[-1]
+        assert updated[-2].start == original[-2].start
+        assert updated[-2].celsius == 7
+        assert updated[-2].known_at == observed
+
+        documents = SqlDocuments(weather_documents.engine, "weather")
+        reopened = OpenMeteoTemperatureSource(session, documents)
+        assert await reopened.read(location, now + timedelta(minutes=45)) == updated
 
     asyncio.run(scenario())
