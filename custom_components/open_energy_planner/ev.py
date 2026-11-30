@@ -39,6 +39,20 @@ def vehicle_status(hass, entity_id, now, *, location=False):
     if value is None:
         return None
     attribute = sample_attribute(state, location=location)
+    timestamps = _vehicle_status_timestamps(state, attribute, now)
+    if timestamps is None:
+        return None
+    observed, reported = timestamps
+    return {
+        "value": value,
+        "observed_at": observed.isoformat(),
+        "reported_at": reported.isoformat(),
+        "timestamp_kind": "device_sample" if attribute else "ha_report",
+    }
+
+
+def _vehicle_status_timestamps(state, attribute, now):
+    """Retain an original sample and HA report time only when both are valid."""
     reported = getattr(state, "last_reported", state.last_updated)
     try:
         observed = datetime.fromisoformat(state.attributes[attribute]) if attribute else reported
@@ -49,12 +63,7 @@ def vehicle_status(hass, entity_id, now, *, location=False):
             return None
     except (ValueError, TypeError, OverflowError):
         return None
-    return {
-        "value": value,
-        "observed_at": observed.isoformat(),
-        "reported_at": reported.isoformat(),
-        "timestamp_kind": "device_sample" if attribute else "ha_report",
-    }
+    return observed, reported
 
 
 def energy_reading(hass, point, now):

@@ -812,7 +812,7 @@ def test_background_feedback_failure_does_not_block_another_source(monkeypatch):
                 entered.set()
                 await release.wait()
                 raise OSError("private-provider-error")
-            return {"source": request["entity_id"]}
+            return {"source": request["entity_id"], "start": request["start"]}
 
         async def send(method, path, body):
             """Record only successful accepted normalized transport."""
@@ -820,6 +820,7 @@ def test_background_feedback_failure_does_not_block_another_source(monkeypatch):
             received.append(body)
 
         monkeypatch.setattr(solar_feedback, "capture", read)
+        monkeypatch.setattr(solar_feedback.dt_util, "utcnow", lambda: now)
         coordinator = SimpleNamespace(
             closed=False,
             data={"solar": {"feedback_requests": requests}},
@@ -838,6 +839,12 @@ def test_background_feedback_failure_does_not_block_another_source(monkeypatch):
         await coordinator.solar_feedback_task
         await solar_feedback.synchronize(coordinator, coordinator.data)
         await coordinator.solar_feedback_task
-        assert received == [{"source": "binary_sensor.usable"}]
+        assert received == [{"source": "binary_sensor.usable", "start": requests[1]["start"]}]
+        advanced = (now - timedelta(hours=23)).isoformat()
+        requests[1]["start"] = advanced
+        await solar_feedback.synchronize(coordinator, coordinator.data)
+        await coordinator.solar_feedback_task
+        assert received[-1] == {"source": "binary_sensor.usable", "start": advanced}
+        assert len(received) == 2
 
     asyncio.run(scenario())

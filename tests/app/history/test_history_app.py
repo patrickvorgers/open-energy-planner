@@ -7,12 +7,19 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from aiohttp import ClientSession
 
+from open_energy_planner.build_info import BUILD_INFO
 from open_energy_planner.home_assistant.observation_wire import parse_configuration
 from open_energy_planner.storage.counters import CounterStore
 from tests.app.contract.support.settings import settings
 from tests.app.contract.test_contract_app import running
 from tests.app.planning.test_live_app import wait_ready
-from tests.database.support.archive import corrupt_document, read_current, read_document
+from tests.database.support.archive import (
+    corrupt_document,
+    make_store,
+    read_current,
+    read_document,
+    read_plan,
+)
 from tests.ha_contract.test_observation_inputs import (
     configuration,
     configuration_document,
@@ -114,7 +121,10 @@ async def prepare(session, url, *, draft=False, multiple=False, statistics=True,
     }
 
 
-def test_annual_history_over_http_persists_seed_and_supplies_measured_plan_budget(tmp_path):
+@pytest.mark.parametrize("commands_view", [False, True])
+def test_annual_history_over_http_persists_seed_and_supplies_measured_plan_budget(
+    tmp_path, commands_view
+):
     """Accept a bounded annual transfer. 2 kWh/hour without a physical live tail becomes the planner's actual starting quota."""
 
     async def scenario():
@@ -128,15 +138,34 @@ def test_annual_history_over_http_persists_seed_and_supplies_measured_plan_budge
                 anonymous.post(url + "/v1/history", json=body) as response,
             ):
                 assert response.status == 401
-            async with session.post(url + "/v1/history", json=body) as response:
+            headers = (
+                {
+                    "X-OEP-View": "commands",
+                    "X-OEP-Release": BUILD_INFO["version"],
+                    "X-OEP-Build": BUILD_INFO["build"] or "",
+                }
+                if commands_view
+                else None
+            )
+            async with session.post(url + "/v1/history", json=body, headers=headers) as response:
                 assert response.status == 200, await response.text()
-                assert (await response.json())["bonus_history"]["request"] is None
-            book = read_current(tmp_path, CounterStore)
+                result = await response.json()
+                if commands_view:
+                    assert result == {"accepted": True, "issue": None}
+                else:
+                    assert result["bonus_history"]["request"] is None
+            store = make_store(tmp_path, CounterStore)
+            book = store.current
             expected = 2 * (len(body["statistics"][0]["hours"]) - 1)
             assert book.seeds[0].used_kwh == expected
             assert book.seeds[0].observed_at.isoformat() == request["end"]
             plan = (await wait_ready(session, url))["plan"]
-            assert plan["input_snapshot"]["bonus_evidence"][0]["initial_kwh"] == expected
+            evidence = plan["input_snapshot"]["bonus_evidence"][0]
+            assert evidence["initial_kwh"] == expected
+            assert evidence["counter_version"] == book.version
+            paid_kwh = sum(plan["expected_bonuses"][0]["quota_kwh"])
+            assert paid_kwh > 0
+            assert plan["independent_costs"]["bonus_income"] == pytest.approx(0.04 * paid_kwh)
             archive = read_document(tmp_path, "bonus-counters", f"{book.version}.json")
             async with session.get(url + "/v1/contracts/budgets") as response:
                 budget = (await response.json())["budgets"][0]
@@ -146,12 +175,33 @@ def test_annual_history_over_http_persists_seed_and_supplies_measured_plan_budge
                 assert budget["statistics"]["latest_at"] == request["end"]
                 assert budget["export_since_opening_kwh"] == pytest.approx(expected)
                 assert budget["confirmation"] is None
+            await assert_bad_origin_preserves_bonus(session, url, tmp_path, store, budget, plan)
             async with session.post(url + "/v1/history", json=body) as response:
                 assert response.status == 409
         assert read_current(tmp_path, CounterStore).version == book.version
         assert read_document(tmp_path, "bonus-counters", f"{book.version}.json") == archive
 
     asyncio.run(scenario())
+
+
+async def assert_bad_origin_preserves_bonus(session, url, tmp_path, store, budget, plan):
+    """Reject a mismatched explanation while retaining the active budget and archived valuation."""
+    [seed] = store.current.seeds
+    name, _identity = store._origin_identity(seed)
+    origin = store.provenance(seed)
+    assert budget["opening"]["recorded_at"] == origin["recorded_at"]
+    original_plan = read_plan(tmp_path, plan["plan_id"])
+
+    corrupt_document(tmp_path, "bonus-counters", name, json.dumps({**origin, "statistics": {}}))
+    assert store.provenance(seed) is None
+    async with session.get(url + "/v1/contracts/budgets") as response:
+        assert response.status == 200
+        after = (await response.json())["budgets"][0]
+    assert after["opening"]["source"] == "home_assistant_history"
+    assert "recorded_at" not in after["opening"]
+    for field in ("used_kwh", "remaining_kwh", "statistics"):
+        assert after[field] == budget[field]
+    assert read_plan(tmp_path, plan["plan_id"]) == original_plan
 
 
 def test_invalid_history_preserves_manual_fallback_and_old_requests_cannot_overwrite_it(tmp_path):

@@ -72,6 +72,27 @@ def test_vehicle_status_keeps_original_time_without_private_location():
     }
 
 
+@pytest.mark.parametrize(
+    "position_updated_at,reported",
+    [
+        ("2026-10-26T11:00:00", NOW),
+        ("2026-10-26T12:00:01+00:00", NOW),
+        ("2026-10-26T11:00:00+00:00", NOW + timedelta(seconds=1)),
+    ],
+)
+def test_vehicle_status_rejects_bad_original_or_report_timestamps(position_updated_at, reported):
+    """Do not replace an invalid location sample or HA report with capture time."""
+    state = SimpleNamespace(
+        state="home",
+        attributes={"position_updated_at": position_updated_at},
+        last_updated=NOW,
+        last_reported=reported,
+    )
+    hass = SimpleNamespace(states=SimpleNamespace(get=lambda _entity: state))
+
+    assert ev.vehicle_status(hass, "device_tracker.synthetic_car", NOW, location=True) is None
+
+
 def test_capture_preserves_meter_observation_time(monkeypatch):
     """A current HA packet retains a one-minute-old meter observation instead of retiming it."""
     observed = NOW - timedelta(minutes=1)
