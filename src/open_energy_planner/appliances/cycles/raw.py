@@ -92,29 +92,30 @@ def _detect_completed_cycles(segments, conserved, *, synthetic):
                 active += seconds
                 last_active = finish
             quiet = 0.0
-        else:
-            quiet += seconds
-            if started is not None and quiet >= quiet_seconds:
-                if active >= active_minimum and timedelta(
-                    seconds=active_minimum
-                ) <= last_active - started <= timedelta(hours=MAX_CYCLE_HOURS):
-                    candidate = {
+            continue
+        quiet += seconds
+        if started is None or quiet < quiet_seconds:
+            continue
+        if active >= active_minimum and timedelta(
+            seconds=active_minimum
+        ) <= last_active - started <= timedelta(hours=MAX_CYCLE_HOURS):
+            candidate = {
+                "started_at": started.isoformat(),
+                "completed_at": last_active.isoformat(),
+                "profile": None,
+            }
+            runs.append(candidate)
+            if conserved(started, last_active):
+                learned = _completed_profile(segments, started, last_active, synthetic)
+                cycles.append(
+                    {
                         "started_at": started.isoformat(),
                         "completed_at": last_active.isoformat(),
-                        "profile": None,
+                        "profile": learned,
                     }
-                    runs.append(candidate)
-                    if conserved(started, last_active):
-                        learned = _completed_profile(segments, started, last_active, synthetic)
-                        cycles.append(
-                            {
-                                "started_at": started.isoformat(),
-                                "completed_at": last_active.isoformat(),
-                                "profile": learned,
-                            }
-                        )
-                        candidate["profile"] = learned
-                started, active, last_active = None, 0.0, None
+                )
+                candidate["profile"] = learned
+        started, active, last_active = None, 0.0, None
     return cycles, runs, started, active, quiet >= quiet_seconds and started is None
 
 

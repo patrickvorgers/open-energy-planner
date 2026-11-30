@@ -173,6 +173,21 @@ def test_fine_extension_and_batch_failures_keep_both_frontiers_and_real_coverage
     assert progress["usable_intervals"] == progress["detected_cycles"] == 0
 
 
+def test_out_of_range_fine_samples_leave_the_current_request_unexamined(service):
+    """A syntactically valid sample outside the read window cannot move either cursor."""
+    start_fine(service, NOW - timedelta(days=12), NOW, NOW)
+    before = deepcopy(service.state)
+    pending = history.request(before["devices"][ENTITY], resolution="5minute")
+    assert pending is not None
+    unexpected = instant(pending["read_start"]) - timedelta(minutes=5)
+    rows = [{"at": unexpected.isoformat(), "power_w": 0, "kwh": 5}]
+    with pytest.raises(ValueError, match="samples exceed the requested batch"):
+        history.batch(service, ENTITY, POWER, rows, False, **pending, now=NOW, resolution="5minute")
+    assert service.state == before
+    assert history.request(service.state["devices"][ENTITY], resolution="5minute") == pending
+    assert not list(service.documents.iter_prefix("appliance-detected-"))
+
+
 def test_failed_new_evidence_retries_refinement_without_poisoning_warm_cache(service, monkeypatch):
     """Failed new evidence is rebuilt on retry, then reused after the successful commit."""
     service.learn_history(ENTITY, POWER, readings(cycles=1), False, NOW)
