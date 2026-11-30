@@ -567,8 +567,17 @@ def test_authenticated_supervisor_bootstrap_migrates_without_user_steps(tmp_path
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("mode", ["upgrade", "supervisor", "standalone"])
-def test_authenticated_app_replacement_reconciles_one_entry(mode, monkeypatch):
+@pytest.mark.parametrize(
+    ("mode", "malformed_history"),
+    [
+        pytest.param("upgrade", False, id="upgrade"),
+        pytest.param("supervisor", False, id="supervisor"),
+        pytest.param("standalone", False, id="standalone"),
+        pytest.param("supervisor", True, id="supervisor-malformed-history"),
+        pytest.param("standalone", True, id="standalone-malformed-history"),
+    ],
+)
+def test_authenticated_app_replacement_reconciles_one_entry(mode, malformed_history, monkeypatch):
     """Keep current registry identities on upgrade and rebuild them only for a trusted reset."""
     from types import MappingProxyType, SimpleNamespace
 
@@ -578,6 +587,7 @@ def test_authenticated_app_replacement_reconciles_one_entry(mode, monkeypatch):
     from homeassistant.helpers import entity_registry as er
     from homeassistant.helpers.storage import Store
 
+    from custom_components.open_energy_planner import appliance_history, client
     from open_energy_planner.app import create_app
     from open_energy_planner.discovery import certificate, connection_app
     from open_energy_planner.pairing import PAIRING_KEY
@@ -699,8 +709,25 @@ def test_authenticated_app_replacement_reconciles_one_entry(mode, monkeypatch):
                     """Record a connection error just before the old coordinator unloads."""
                     raise ClientConnectionError("Synthetic app disconnection")
 
-                coordinator.appliance_history_task = asyncio.create_task(failed_history())
-                await asyncio.wait([coordinator.appliance_history_task])
+                if malformed_history:
+                    read_response = client._read_response_object
+
+                    async def invalid_history_response(response, path):
+                        """Fail decoding the old coordinator's actual appliance request."""
+                        if path == "/v1/appliances":
+                            raise ValueError("Invalid app response")
+                        return await read_response(response, path)
+
+                    with monkeypatch.context() as patch:
+                        patch.setattr(client, "_read_response_object", invalid_history_response)
+                        await appliance_history.synchronize(coordinator)
+                        await asyncio.wait([coordinator.appliance_history_task])
+                        assert isinstance(
+                            coordinator.appliance_history_task.exception(), ValueError
+                        )
+                else:
+                    coordinator.appliance_history_task = asyncio.create_task(failed_history())
+                    await asyncio.wait([coordinator.appliance_history_task])
                 monkeypatch.setattr(manager, "async_setup", interrupted_setup)
                 if mode == "standalone":
                     result = await discover(None)
