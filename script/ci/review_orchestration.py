@@ -988,72 +988,48 @@ def _coderabbit_availability_reply(fresh):
 def _advance_coderabbit(repository, number, state, subject, client, now, publisher, checks, fresh):
     """Handle availability replies or let an active review reach its completion check."""
     parsed = _coderabbit_availability_reply(fresh)
-    if parsed:
-        reply, availability, resume = parsed
-        if availability == "unknown":
-            raise VerificationError("Unknown CodeRabbit availability. No provider was selected")
-        if now - instant(reply["created_at"]) > REPLY_TIMEOUT:
-            if provider_active(checks):
-                return True
-            send_command(
-                repository,
-                number,
-                state,
-                "quota",
-                subject,
-                client,
-                now,
-                publisher,
-                availability_reply=reply,
-            )
-            return True
-        if availability == "limited":
-            if provider_active(checks):
-                return True
-            state["resume"] = resume.isoformat() if resume is not None else None
-            if not state["greptile_used"] and not state["kody_used"]:
-                send_command(
-                    repository,
-                    number,
-                    state,
-                    greptile_fallback_target(),
-                    subject,
-                    client,
-                    now,
-                    publisher,
-                    availability_reply=reply,
-                )
-            elif resume is not None:
-                state.update(
-                    phase="waiting",
-                    message=f"CodeRabbit quota is exhausted. Recheck at {state['resume']}.",
-                )
-                save_state(state, subject, client)
-            else:
-                raise VerificationError("CodeRabbit supplied no usable retry interval")
-            return True
-        if state["phase"] == "quota":
-            if availability != "available":
-                raise VerificationError("Unknown CodeRabbit availability. No provider was selected")
-            send_command(
-                repository,
-                number,
-                state,
-                "coderabbit",
-                subject,
-                client,
-                now,
-                publisher,
-                availability_reply=reply,
-            )
-            return True
-    if state["phase"] == "quota":
+    if not parsed:
+        if state["phase"] != "quota":
+            return False
         if now - instant(state["sent"]) > REPLY_TIMEOUT:
             raise VerificationError(
                 "CodeRabbit availability reply timed out. No fallback was inferred"
             )
         return True
-    return False
+
+    reply, availability, resume = parsed
+    if availability == "unknown":
+        raise VerificationError("Unknown CodeRabbit availability. No provider was selected")
+    expired = now - instant(reply["created_at"]) > REPLY_TIMEOUT
+    if expired:
+        if provider_active(checks):
+            return True
+        target = "quota"
+    elif availability == "limited":
+        if provider_active(checks):
+            return True
+        state["resume"] = resume.isoformat() if resume is not None else None
+        if state["greptile_used"] or state["kody_used"]:
+            if resume is None:
+                raise VerificationError("CodeRabbit supplied no usable retry interval")
+            state.update(
+                phase="waiting",
+                message=f"CodeRabbit quota is exhausted. Recheck at {state['resume']}.",
+            )
+            save_state(state, subject, client)
+            return True
+        target = greptile_fallback_target()
+    elif state["phase"] == "quota":
+        if availability != "available":
+            raise VerificationError("Unknown CodeRabbit availability. No provider was selected")
+        target = "coderabbit"
+    else:
+        return False
+
+    send_command(
+        repository, number, state, target, subject, client, now, publisher, availability_reply=reply
+    )
+    return True
 
 
 def _terminal_provider_check(checks, phase, checks_after):

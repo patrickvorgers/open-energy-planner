@@ -1311,11 +1311,12 @@ def test_repeated_stale_quota_rechecks_keep_the_original_query_budget():
     assert client.state()["phase"] == "blocked"
 
 
-def test_stale_quota_does_not_requery_while_a_provider_is_active():
+@pytest.mark.parametrize("answer", [AVAILABLE, LIMITED])
+def test_stale_quota_does_not_requery_while_a_provider_is_active(answer):
     """Delayed evidence cannot start another command while a genuine provider check remains active."""
     client = GitHubEvidence()
     client.run(explicit=True)
-    client.reply(AVAILABLE)
+    client.reply(answer)
     client.checks.append(
         {
             "id": 20,
@@ -1328,6 +1329,7 @@ def test_stale_quota_does_not_requery_while_a_provider_is_active():
     )
     client.run(minutes=20)
     assert client.state()["phase"] == "quota"
+    assert client.state()["resume"] is None
     assert client.provider_commands() == ["@coderabbitai rate limit"]
 
 
