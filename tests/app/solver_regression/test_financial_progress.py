@@ -1,8 +1,10 @@
 """Financial telemetry is bounded, honest and cannot replace or block independently checked plans."""
 
+from dataclasses import replace
 from time import perf_counter
 from types import SimpleNamespace
 
+import highspy
 import pytest
 
 from open_energy_planner.installation.validation import validate
@@ -16,8 +18,11 @@ def test_progress_preserves_first_latest_and_real_zero_without_infinite_bounds()
     """Retain zero as a candidate and unknown bounds as null, compacting intermediate observations."""
     progress = FinancialProgress(perf_counter())
     progress.record(float("inf"), -1, 0)
+    progress.record(1e30, -1, 0)
     assert progress.samples == []
-    progress.record(0, float("inf"), 1)
+    progress.record(0, -1e30, 1)
+    progress.record(0, float("inf"), 2)
+    assert len(progress.samples) == 1
     for sample_index in range(1, 1000):
         progress.record(-sample_index / 1000, -1, sample_index + 1)
     assert len(progress.samples) <= 256
@@ -56,6 +61,36 @@ def test_native_progress_leaves_independent_negative_cost_and_budget_unchanged(m
         assert result.first_candidate_seconds is not None
         assert result.first_candidate_seconds >= result.financial_started_seconds
         assert result.first_candidate_seconds == result.progress[0].elapsed_seconds
+
+
+def test_financial_telemetry_begins_only_after_proved_reserve(monkeypatch):
+    """Use the real native stages and verify the money result after restoring a 0.25 kWh reserve."""
+    base = CORE[0].problem
+    unit = base.batteries[0]
+    battery = replace(unit.battery, minimum_kwh=0.25, recover_reserve=True)
+    problem = replace(base, batteries=(replace(unit, battery=battery),))
+    phases = []
+    native_run, subscribe = highspy.Highs.run, FinancialProgress.subscribe
+
+    def run(native):
+        """Record precision at each actual native run."""
+        phases.append(("run", native.getOptionValue("mip_rel_gap")[1]))
+        return native_run(native)
+
+    def observe_start(progress, native):
+        """Leave native callbacks intact and capture their stage boundary."""
+        phases.append(("subscribe", native.getOptionValue("mip_rel_gap")[1]))
+        subscribe(progress, native)
+
+    monkeypatch.setattr(highspy.Highs, "run", run)
+    monkeypatch.setattr(FinancialProgress, "subscribe", observe_start)
+    result = HighsSolver().solve(problem)
+    assert result.status == Status.OPTIMAL
+    assert phases == [("run", 0), ("subscribe", 0.005), ("run", 0.005)]
+    assert validate(problem, result.plan).objective == pytest.approx(-0.18)
+    assert result.plan.flows[-1].batteries[0].end_kwh == pytest.approx(0.25)
+    assert result.progress[-1].objective == pytest.approx(-0.18)
+    assert result.progress[0].elapsed_seconds >= result.financial_started_seconds
 
 
 def test_broken_sample_collection_does_not_reject_native_candidate(monkeypatch):

@@ -157,6 +157,8 @@ a ten-minute retry delay. Neither satellite gaps nor outages change production
 scores, automatic source selection or planning inputs.
 
 New model builds retain same-issue household and solar candidate references.
+Each stored candidate must match the version named by its reference. An unreadable
+candidate set leaves the original forecast and its measurements available.
 Each alternative uses the same configuration, issue time and measurement boundary
 as its original selected forecast. Missing historical candidate references are
 not reconstructed. An absent alternative means no retained comparison is

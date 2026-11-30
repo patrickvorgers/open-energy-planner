@@ -51,7 +51,9 @@ def test_changed_identity_blocks_exchanges_until_original_installation_returns(r
                 await unconfirmed.request("POST", "/v1/ha/source-choices", {"failed": True})
             assert requests == ["/v1/ha/plan-status"]
             requests.clear()
-            assert (await client.plan_status())["instance_id"] == original
+            assert await client.request("POST", "/v1/ha/source-choices", {}) == {"accepted": True}
+            assert requests == ["/v1/ha/plan-status", "/v1/ha/source-choices"]
+            requests.clear()
             snapshot.clear()
             if replacement is not None:
                 snapshot["instance_id"] = replacement
@@ -59,7 +61,7 @@ def test_changed_identity_blocks_exchanges_until_original_installation_returns(r
                 await client.plan_status()
             with pytest.raises(InstallationMismatchError):
                 await client.request("POST", "/v1/ha/source-choices", {"failed": True})
-            assert requests == ["/v1/ha/plan-status", "/v1/ha/plan-status"]
+            assert requests == ["/v1/ha/plan-status"]
             snapshot["instance_id"] = original
             await client.plan_status()
             assert (await client.request("POST", "/v1/ha/source-choices", {"failed": True}))[

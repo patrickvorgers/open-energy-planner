@@ -30,17 +30,18 @@ from .client import (
     ReleaseMismatchError,
     SupersededInstallationExchangeError,
 )
+from .command_projection import command_event, guard_local_commands
 from .const import DOMAIN, RELEASE, projection_id
 from .history import HistoryBridge
 from .market_prices import MarketPriceBridge
 from .observation_bridge import ObservationBridge
 from .observation_push import ObservationPush
 from .plan_status_watch import watch_plan_status
-from .protocol import RevokedPlan, Schedule, identifier, timestamp, validate_device_configuration
+from .protocol import RevokedPlan, Schedule, identifier, timestamp
+from .service_projection import service_devices, service_grid_configuration
 from .settlement import SettlementBridge
 from .snapshot_notifications import select_snapshot_notification
 from .solar_forecasts import SolarForecastBridge
-from .wire_limits import MAX_SNAPSHOT_RESPONSE_BYTES, validate_projection_size
 
 CATALOGUE_RETRY_MINUTES = 5
 CATALOGUE_CONFIRM_SECONDS = 60
@@ -78,6 +79,28 @@ def _plan_status_fields(status):
     if type(suspended) is not bool or suspended and (not enabled or plan_id is not None):
         raise ValueError("Invalid temporary command suspension")
     return enabled, revision, measurements_required, plan_id, suspended
+
+
+def _expected_command_devices(plan, devices, ev_points):
+    """Build the permitted plan membership from installation capabilities and frozen work."""
+    expected = {
+        device_item["id"]: device_item["kind"]
+        for device_item in devices
+        if device_item.get("configured", True)
+        and (device_item["kind"] == "battery" or device_item.get("can_curtail", True))
+    }
+    ev_points = {point["id"]: point for point in ev_points}
+    for work in plan.get("ev_context", {}).get("work", []):
+        point = ev_points.get(work["point_id"])
+        if not point or point["control"] == "read_only":
+            raise ValueError("Plan uses an unconfigured charge point")
+        expected[work["point_id"]] = "ev"
+    # The immutable plan owns thermal membership. Protocol parsing
+    # validates its complete context. Optional metadata faults or
+    # changed bindings suppress only each heater's local guard.
+    for heater in plan.get("thermal_context", {}).get("devices", []):
+        expected[heater["id"]] = "thermal"
+    return expected
 
 
 class PlanCoordinator:
@@ -190,65 +213,8 @@ class PlanCoordinator:
         now = now or dt_util.utcnow()
         previous = self.projection
         self.projection = self.schedule.project(now)
-        if self.projection.command and any(
-            target.kind == "thermal" for target in self.projection.command.devices
-        ):
-            from .thermal import command as thermal_command
-
-            targets = tuple(
-                replace(target, power_w=None)
-                if target.kind == "thermal" and thermal_command(self, target.device_id) is None
-                else target
-                for target in self.projection.command.devices
-            )
-            self.projection = replace(
-                self.projection, command=replace(self.projection.command, devices=targets)
-            )
-        if self.projection.command and any(
-            target.kind == "ev" for target in self.projection.command.devices
-        ):
-            from .ev import command as ev_command
-
-            points = {point["id"]: point for point in self.ev.get("points", [])}
-            targets = tuple(
-                replace(target, power_w=None)
-                if target.kind == "ev"
-                and (
-                    target.device_id not in points
-                    or ev_command(self, points[target.device_id]) is None
-                )
-                else target
-                for target in self.projection.command.devices
-            )
-            self.projection = replace(
-                self.projection, command=replace(self.projection.command, devices=targets)
-            )
-        # All entity properties read this one immutable projection before any write.
-        for listener in tuple(self.listeners):
-            listener()
-        if self.projection != previous:
-            command = self.projection.command
-            self.hass.bus.async_fire(
-                f"{DOMAIN}_command",
-                {
-                    "entry_id": self.entry.entry_id,
-                    "available": command is not None,
-                    "status": self.projection.status,
-                    "mode": command.mode if command else None,
-                    "grid_control_mode": command.grid_control_mode if command else None,
-                    "devices": {
-                        device_item.device_id: {
-                            "kind": device_item.kind,
-                            "power_w": device_item.power_w,
-                            "enabled": device_item.enabled,
-                        }
-                        for device_item in command.devices
-                    }
-                    if command
-                    else {},
-                    "plan_id": self.schedule.plan.plan_id if self.schedule.plan else None,
-                },
-            )
+        guard_local_commands(self)
+        self._publish_projection(previous)
         if self.boundary_cancel:
             self.boundary_cancel()
             self.boundary_cancel = None
@@ -256,6 +222,31 @@ class PlanCoordinator:
         if boundary:
             self.boundary_cancel = async_track_point_in_utc_time(self.hass, self.refresh, boundary)
         self.watch_thermal()
+
+    @callback
+    def withdraw_ev_commands(self, point_ids):
+        """Withdraw only the selected EV grants without projecting new commands."""
+        previous = self.projection
+        command = previous.command
+        if command is None:
+            return
+        devices = tuple(
+            replace(target, power_w=None)
+            if target.kind == "ev" and target.device_id in point_ids
+            else target
+            for target in command.devices
+        )
+        self.projection = replace(previous, command=replace(command, devices=devices))
+        self._publish_projection(previous)
+
+    @callback
+    def _publish_projection(self, previous):
+        """Update native entities and emit a command event when the projection changed."""
+        # All entity properties read this one immutable projection before any write.
+        for listener in tuple(self.listeners):
+            listener()
+        if self.projection != previous:
+            self.hass.bus.async_fire(f"{DOMAIN}_command", command_event(self))
 
     @callback
     def watch_thermal(self):
@@ -308,35 +299,23 @@ class PlanCoordinator:
         """
         from .catalogue_transfer import prepare_catalogue
 
-        if self.closed or self.catalogue_bindings_rejected:
+        if not self._catalogue_writable():
             return
         catalogue = await self.catalogue_discovery.capture(force=force, now=now)
-        if self.closed or self.catalogue_bindings_rejected or catalogue is None:
+        if not self._catalogue_writable() or catalogue is None:
             return
         generation = self.catalogue_discovery.captured_generation
         prepared = await self.hass.async_add_executor_job(prepare_catalogue, catalogue)
-        if self.closed or self.catalogue_bindings_rejected:
+        if not self._catalogue_writable():
             return
         if generation != self.catalogue_discovery.generation:
             self.catalogue_confirmed_at = None
             return
         command_revision = self.schedule.config_revision
-        for page in prepared.pages:
-            if self.closed or self.catalogue_bindings_rejected:
-                return
-            membership = await self.client.request("POST", "/v1/ha/catalogue", page)
-        if membership.get("accepted") is not True:
-            raise ValueError("Catalogue snapshot was not accepted")
-        if self.closed:
+        membership = await self._send_catalogue_pages(prepared.pages)
+        if membership is None or self.closed:
             return
-        # A changed watch affects freshness. Only replacement of the evaluated command
-        # authority makes a genuine rejection obsolete.
-        if (
-            membership.get("configuration_issue")
-            and self.schedule.config_revision != command_revision
-            and self.schedule.config_revision != membership["config_revision"]
-        ):
-            membership = {**membership, "configuration_issue": None}
+        membership = self._current_catalogue_membership(membership, command_revision)
         if generation != self.catalogue_discovery.generation:
             self.catalogue_confirmed_at = None
             return membership
@@ -347,20 +326,36 @@ class PlanCoordinator:
         self.solar_forecast_attempted_at = None
         return membership
 
+    def _current_catalogue_membership(self, membership, requested_revision):
+        """Keep a binding rejection if the current authority was requested or evaluated."""
+        if not membership.get("configuration_issue"):
+            return membership
+        current = self.schedule.config_revision
+        if current == requested_revision or current == membership["config_revision"]:
+            return membership
+        return {**membership, "configuration_issue": None}
+
+    def _catalogue_writable(self):
+        """Permit transfers only while the entry and its source bindings are usable."""
+        return not self.closed and not self.catalogue_bindings_rejected
+
+    async def _send_catalogue_pages(self, pages):
+        """Send prepared pages in order and require acceptance of the completed snapshot."""
+        for page in pages:
+            if not self._catalogue_writable():
+                return
+            membership = await self.client.request("POST", "/v1/ha/catalogue", page)
+        if membership.get("accepted") is not True:
+            raise ValueError("Catalogue snapshot was not accepted")
+        return membership
+
     async def _confirm_catalogue(self, now):
         """Confirm healthy watched metadata even when independent command transport fails.
 
         The app also checks current source bindings before advancing freshness.
         Changed watches and rejected bindings never authorize this fallback.
         """
-        if (
-            self.closed
-            or self.catalogue_bindings_rejected
-            or self.catalogue_context is None
-            or not self.catalogue_discovery.healthy
-            or self.catalogue_confirmed_at is not None
-            and now - self.catalogue_confirmed_at < timedelta(seconds=CATALOGUE_CONFIRM_SECONDS)
-        ):
+        if not self._catalogue_confirmation_due(now):
             return
         generation = self.catalogue_discovery.generation
         try:
@@ -374,8 +369,7 @@ class PlanCoordinator:
             if generation != self.catalogue_discovery.generation:
                 self.catalogue_confirmed_at = None
                 return await self._publish_catalogue(now)
-            else:
-                self.catalogue_confirmed_at = now
+            self.catalogue_confirmed_at = now
         except (
             AuthenticationError,
             InstallationMismatchError,
@@ -388,6 +382,17 @@ class PlanCoordinator:
                 self.catalogue_discovery.repair()
                 self.catalogue_failed_at = None
             _LOGGER.debug("Setup catalogue confirmation failed", exc_info=True)
+
+    def _catalogue_confirmation_due(self, now):
+        """Only a healthy, previously accepted catalogue can renew its freshness."""
+        if not self._catalogue_writable() or self.catalogue_context is None:
+            return False
+        if not self.catalogue_discovery.healthy:
+            return False
+        return (
+            self.catalogue_confirmed_at is None
+            or now - self.catalogue_confirmed_at >= timedelta(seconds=CATALOGUE_CONFIRM_SECONDS)
+        )
 
     async def write_ev(self, operation, body):
         """Withhold EV permission throughout uncertain intent and reconcile only from fresh state."""
@@ -425,32 +430,7 @@ class PlanCoordinator:
             if self.closed:
                 return False
             try:
-                if self.observation_bridge and not self._capture_required_sources():
-                    self.revoke_observation_authority()
-                generation = (self.schedule.resume_after, self.ev_intent_generation)
-                if self.pending_enabled is not None:
-                    await self.client.enabled(
-                        self.pending_enabled, self.schedule.resume_after.isoformat()
-                    )
-                    if not self._same_intent(generation):
-                        return False
-                    self.pending_enabled = None
-                    return True
-                status = await self.client.plan_status()
-                if not self._same_intent(generation):
-                    return False
-                authorization = await self._apply_plan_status(status)
-                if status.get("command_suspended") is True:
-                    return True
-                try:
-                    return await self._reconcile_authorized_plan(status, authorization, generation)
-                except RevokedPlan:
-                    return False
-                except ClientResponseError as error:
-                    if error.status != HTTPStatus.CONFLICT:
-                        raise
-                    self.schedule.invalidate()
-                    return False
+                return await self._sync_current_plan()
             except SupersededInstallationExchangeError:
                 return False
             except (
@@ -469,6 +449,33 @@ class PlanCoordinator:
                 # A temporary outage is not itself an action-required notification.
             finally:
                 self.refresh()
+            return False
+
+    async def _sync_current_plan(self):
+        """Reconcile one frozen local intent while the caller owns the command lock."""
+        if self.observation_bridge and not self._capture_required_sources():
+            self.revoke_observation_authority()
+        generation = (self.schedule.resume_after, self.ev_intent_generation)
+        if self.pending_enabled is not None:
+            await self.client.enabled(self.pending_enabled, self.schedule.resume_after.isoformat())
+            if not self._same_intent(generation):
+                return False
+            self.pending_enabled = None
+            return True
+        status = await self.client.plan_status()
+        if not self._same_intent(generation):
+            return False
+        authorization = await self._apply_plan_status(status)
+        if status.get("command_suspended") is True:
+            return True
+        try:
+            return await self._reconcile_authorized_plan(status, authorization, generation)
+        except RevokedPlan:
+            return False
+        except ClientResponseError as error:
+            if error.status != HTTPStatus.CONFLICT:
+                raise
+            self.schedule.invalidate()
             return False
 
     async def _sync_plan_measurements(self, revision, measurements_required, generation):
@@ -503,42 +510,37 @@ class PlanCoordinator:
             return False
         observation_generation = self.observation_generation
         if self.schedule.plan and self.schedule.plan.plan_id == plan_id:
-            if status.get("acknowledged_plan") != plan_id:
-                await self.client.acknowledge(plan_id)
-            if (
-                not self._same_intent(generation)
-                or observation_generation != self.observation_generation
-            ):
-                return False
-            if measurements_required and not self._capture_required_sources():
-                self.revoke_observation_authority()
-                return False
-            self.schedule.suspended = False
-            return self.schedule.plan is not None
+            return await self._confirm_existing_plan(
+                status, authorization, generation, observation_generation
+            )
         return await self._install_received_plan(
-            status,
-            revision,
-            measurements_required,
-            plan_id,
-            generation,
-            observation_generation,
+            status, authorization, generation, observation_generation
         )
 
+    async def _confirm_existing_plan(
+        self, status, authorization, generation, observation_generation
+    ):
+        """Keep an installed plan only while its acknowledgement and local evidence are current."""
+        _, _, measurements_required, plan_id = authorization
+        if status.get("acknowledged_plan") != plan_id:
+            await self.client.acknowledge(plan_id)
+        if not self._same_observation_authority(generation, observation_generation):
+            return False
+        if measurements_required and not self._capture_required_sources():
+            self.revoke_observation_authority()
+            return False
+        self.schedule.suspended = False
+        return self.schedule.plan is not None
+
     async def _install_received_plan(
-        self, status, revision, measurements_required, plan_id, generation, observation_generation
+        self, status, authorization, generation, observation_generation
     ):
         """Confirm the candidate and current command authority before replacing the installed plan."""
+        _, revision, measurements_required, plan_id = authorization
         reply = await self.client.plan(plan_id)
-        if (
-            not self._same_intent(generation)
-            or observation_generation != self.observation_generation
-        ):
+        if not self._same_observation_authority(generation, observation_generation):
             return False
-        plan = reply["plan"]
-        if plan.get("plan_id") != plan_id:
-            raise ValueError("Command plan identity mismatch")
-        self._validate_command_plan(plan, reply.get("devices"), reply.get("ev_points", []))
-        candidate = self.schedule.validate_candidate(plan, dt_util.utcnow())
+        candidate, plan = self._validated_plan_candidate(reply, plan_id)
         if self.schedule.resume_after and candidate.generated_at <= self.schedule.resume_after:
             return False
         if status.get("acknowledged_plan") != plan_id:
@@ -546,10 +548,7 @@ class PlanCoordinator:
         if not self._same_intent(generation):
             return False
         latest = await self.client.plan_status()
-        if (
-            not self._same_intent(generation)
-            or observation_generation != self.observation_generation
-        ):
+        if not self._same_observation_authority(generation, observation_generation):
             return False
         authorization = await self._apply_plan_status(latest)
         if (
@@ -563,6 +562,14 @@ class PlanCoordinator:
         self.schedule.install_candidate(candidate, plan, dt_util.utcnow())
         self.schedule.suspended = False
         return True
+
+    def _validated_plan_candidate(self, reply, plan_id):
+        """Validate the requested plan identity, admitted devices and command document."""
+        plan = reply["plan"]
+        if plan.get("plan_id") != plan_id:
+            raise ValueError("Command plan identity mismatch")
+        self._validate_command_plan(plan, reply.get("devices"), reply.get("ev_points", []))
+        return self.schedule.validate_candidate(plan, dt_util.utcnow()), plan
 
     async def _apply_plan_status(self, status):
         """Apply durable enable intent and fail closed independently of publication acceptance."""
@@ -594,6 +601,12 @@ class PlanCoordinator:
         return not self.closed and generation == (
             self.schedule.resume_after,
             self.ev_intent_generation,
+        )
+
+    def _same_observation_authority(self, generation, observation_generation):
+        """An observation change can invalidate commands without changing user intent."""
+        return (
+            self._same_intent(generation) and observation_generation == self.observation_generation
         )
 
     def _connection_failure(self, error):
@@ -647,41 +660,25 @@ class PlanCoordinator:
 
     def _validate_command_plan(self, plan, devices, ev_points):
         """Reject commands that exceed independently reported installation capabilities."""
-        if devices is not None:
-            expected = {
-                device_item["id"]: device_item["kind"]
-                for device_item in devices
-                if device_item.get("configured", True)
-                and (device_item["kind"] == "battery" or device_item.get("can_curtail", True))
-            }
-            ev_points = {point["id"]: point for point in ev_points}
-            for work in plan.get("ev_context", {}).get("work", []):
-                point = ev_points.get(work["point_id"])
-                if not point or point["control"] == "read_only":
-                    raise ValueError("Plan uses an unconfigured charge point")
-                expected[work["point_id"]] = "ev"
-            # The immutable plan owns thermal membership. Protocol parsing
-            # validates its complete context. Optional metadata faults or
-            # changed bindings suppress only each heater's local guard.
-            for heater in plan.get("thermal_context", {}).get("devices", []):
-                expected[heater["id"]] = "thermal"
-            followers = {
-                device_item["id"]
-                for device_item in devices
-                if device_item.get("can_follow_grid") is True
-            }
-            if plan.get("device_commands") is not True or any(
-                {key: value.get("kind") for key, value in step.get("devices", {}).items()}
-                != expected
-                for step in plan.get("steps", [])
-            ):
-                raise ValueError("Plan does not match configured device capabilities")
-            if any(
-                value.get("mode") == "follow_grid_target" and key not in followers
-                for step in plan.get("steps", [])
-                for key, value in step.get("devices", {}).items()
-            ):
-                raise ValueError("Plan uses an unconfigured grid-following capability")
+        if devices is None:
+            return
+        expected = _expected_command_devices(plan, devices, ev_points)
+        followers = {
+            device_item["id"]
+            for device_item in devices
+            if device_item.get("can_follow_grid") is True
+        }
+        if plan.get("device_commands") is not True or any(
+            {key: value.get("kind") for key, value in step.get("devices", {}).items()} != expected
+            for step in plan.get("steps", [])
+        ):
+            raise ValueError("Plan does not match configured device capabilities")
+        if any(
+            value.get("mode") == "follow_grid_target" and key not in followers
+            for step in plan.get("steps", [])
+            for key, value in step.get("devices", {}).items()
+        ):
+            raise ValueError("Plan uses an unconfigured grid-following capability")
 
     def _configure_measurements(self, configuration):
         """Install the current revision of app-owned HA source bindings."""
@@ -736,16 +733,7 @@ class PlanCoordinator:
                 self.revoke_observation_authority()
             try:
                 receipt = await self.client.observations(report)
-                if self.closed or bridge is not self.observation_bridge:
-                    return False
-                if (
-                    receipt.get("accepted") is not True
-                    or receipt.get("config_revision") != bridge.revision
-                ):
-                    self.revoke_observation_authority()
-                    return False
-                self.observations = receipt.get("observations")
-                self._update_snapshot_notification(self.service_diagnostics)
+                return self._accept_observation_receipt(bridge, receipt)
             except SupersededInstallationExchangeError:
                 return False
             except InstallationMismatchError as error:
@@ -762,86 +750,111 @@ class PlanCoordinator:
             except (ClientError, TimeoutError, ValueError, TypeError, KeyError):
                 _LOGGER.debug("Current observations transfer did not complete", exc_info=True)
                 return False
-            return True
+
+    def _accept_observation_receipt(self, bridge, receipt):
+        """Only accept diagnostics belonging to the current local observation bridge."""
+        if self.closed or bridge is not self.observation_bridge:
+            return False
+        if receipt.get("accepted") is not True or receipt.get("config_revision") != bridge.revision:
+            self.revoke_observation_authority()
+            return False
+        self.observations = receipt.get("observations")
+        self._update_snapshot_notification(self.service_diagnostics)
+        return True
+
+    def _configure_catalogue_sources(self, entities):
+        """Reconfigure source identity evidence and reset backoff after recovery."""
+        try:
+            self.catalogue_discovery.configure(entities)
+        except (ValueError, TypeError):
+            if not self.catalogue_bindings_rejected:
+                self.catalogue_discovery.repair()
+                _LOGGER.warning(
+                    "Home Assistant source bindings cannot be used for metadata refresh. "
+                    "Previous metadata is retained without freshness confirmation. "
+                    "Check the configured source identities in settings"
+                )
+            self.catalogue_bindings_rejected = True
+        else:
+            if self.catalogue_bindings_rejected:
+                self.catalogue_failed_at = None
+                _LOGGER.info("Home Assistant source bindings accepted. Metadata refresh can resume")
+            self.catalogue_bindings_rejected = False
 
     async def _sync_service_catalogue(self, data, now):
         """Refresh Energy metadata while preserving rejection, retry and close behaviour."""
         if data.get("source") == "home_assistant":
-            try:
-                self.catalogue_discovery.configure(
-                    data.get("installation", {}).get("setup_source_entities", [])
-                )
-            except (ValueError, TypeError):
-                if not self.catalogue_bindings_rejected:
-                    self.catalogue_discovery.repair()
-                    _LOGGER.warning(
-                        "Home Assistant source bindings cannot be used for metadata refresh. "
-                        "Previous metadata is retained without freshness confirmation. "
-                        "Check the configured source identities in settings"
-                    )
-                self.catalogue_bindings_rejected = True
-            else:
-                if self.catalogue_bindings_rejected:
-                    self.catalogue_failed_at = None
-                    _LOGGER.info(
-                        "Home Assistant source bindings accepted. Metadata refresh can resume"
-                    )
-                self.catalogue_bindings_rejected = False
+            self._configure_catalogue_sources(
+                data.get("installation", {}).get("setup_source_entities", [])
+            )
         catalogue_request = data.get("installation", {}).get("setup_discovery_requested")
         forced_catalogue = self.catalogue_sent is None or (
             catalogue_request and catalogue_request != self.catalogue_request
         )
+        if data.get("source") != "home_assistant" or self.catalogue_bindings_rejected:
+            return True
         if (
-            data.get("source") == "home_assistant"
-            and not self.catalogue_bindings_rejected
-            and (
-                forced_catalogue
-                or self.catalogue_failed_at is None
-                or now - self.catalogue_failed_at >= timedelta(minutes=CATALOGUE_RETRY_MINUTES)
-            )
+            not forced_catalogue
+            and self.catalogue_failed_at is not None
+            and now - self.catalogue_failed_at < timedelta(minutes=CATALOGUE_RETRY_MINUTES)
         ):
-            try:
-                membership = await self._publish_catalogue(now, force=bool(forced_catalogue))
-                if membership is None:
-                    membership = await self._confirm_catalogue(now)
-                if self.closed:
-                    return False
-                if membership is not None:
-                    if membership.get("devices") is not None:
-                        data["installation"]["devices"] = membership["devices"]
-                    if membership.get("configuration_issue"):
-                        self.revoke_observation_authority()
-                        self.planning_status = {
-                            "status": "not_ready",
-                            "reason": membership["configuration_issue"],
-                        }
-                self.catalogue_failed_at = None
-            except (
-                AuthenticationError,
-                InstallationMismatchError,
-                ReleaseMismatchError,
-                ServerFingerprintMismatch,
-            ):
-                raise
-            except (ClientError, TimeoutError, ValueError, TypeError, KeyError):
-                self.catalogue_discovery.repair()
-                self.catalogue_failed_at = now
-                _LOGGER.debug("Setup catalogue refresh failed", exc_info=True)
-                if catalogue_request:
-                    try:
-                        await self.client.request(
-                            "POST",
-                            "/v1/ha/catalogue",
-                            {"refresh_failed": catalogue_request},
-                        )
-                    except (ClientError, TimeoutError, ValueError, TypeError, KeyError):
-                        _LOGGER.debug("Source refresh outcome could not be confirmed")
-            finally:
-                self.catalogue_sent, self.catalogue_request = now, catalogue_request
+            return True
+        return await self._refresh_service_catalogue(
+            data, now, catalogue_request, bool(forced_catalogue)
+        )
+
+    async def _refresh_service_catalogue(self, data, now, catalogue_request, force):
+        """Publish or renew metadata and record the outcome of this refresh attempt."""
+        try:
+            membership = await self._publish_catalogue(now, force=force)
+            if membership is None:
+                membership = await self._confirm_catalogue(now)
+            if self.closed:
+                return False
+            if membership is not None:
+                self._apply_catalogue_membership(data, membership)
+            self.catalogue_failed_at = None
+        except (
+            AuthenticationError,
+            InstallationMismatchError,
+            ReleaseMismatchError,
+            ServerFingerprintMismatch,
+        ):
+            raise
+        except (ClientError, TimeoutError, ValueError, TypeError, KeyError):
+            self.catalogue_discovery.repair()
+            self.catalogue_failed_at = now
+            _LOGGER.debug("Setup catalogue refresh failed", exc_info=True)
+            if catalogue_request:
+                await self._report_catalogue_refresh_failure(catalogue_request)
+        finally:
+            self.catalogue_sent, self.catalogue_request = now, catalogue_request
         return True
 
-    async def _sync_service_histories(self, data, intent_at_request, ev_intent_at_request):
-        """Transfer optional Recorder histories without taking command authority."""
+    def _apply_catalogue_membership(self, data, membership):
+        """Apply any returned membership and withdraw authority on a binding rejection."""
+        if membership.get("devices") is not None:
+            data["installation"]["devices"] = membership["devices"]
+        if membership.get("configuration_issue"):
+            self.revoke_observation_authority()
+            self.planning_status = {
+                "status": "not_ready",
+                "reason": membership["configuration_issue"],
+            }
+
+    async def _report_catalogue_refresh_failure(self, catalogue_request):
+        """Report the failed explicit refresh when the app is still reachable."""
+        try:
+            await self.client.request(
+                "POST",
+                "/v1/ha/catalogue",
+                {"refresh_failed": catalogue_request},
+            )
+        except (ClientError, TimeoutError, ValueError, TypeError, KeyError):
+            _LOGGER.debug("Source refresh outcome could not be confirmed")
+
+    async def _sync_quality_and_settlement(self, data, intent_at_request, ev_intent_at_request):
+        """Publish received control decisions before capturing quality or settlement evidence."""
         for request_key, bridge, endpoint, label in (
             (
                 "forecast_quality_request",
@@ -859,7 +872,7 @@ class PlanCoordinator:
             try:
                 historical = await bridge.capture(pending_history)
                 if self.closed:
-                    return
+                    return False
                 if historical is not None:
                     await self.client.request("POST", endpoint, historical)
             except AuthenticationError:
@@ -877,7 +890,33 @@ class PlanCoordinator:
                 or self.schedule.resume_after != intent_at_request
                 or self.ev_intent_generation != ev_intent_at_request
             ):
+                return False
+        return True
+
+    async def _sync_diagnostic_history(self, domain, bridge, endpoint, pending):
+        """Transfer one history and apply only the admitted diagnostic result."""
+        try:
+            historical = await bridge.capture(pending)
+            if self.closed or historical is None:
                 return
+            receipt = await self.client.request("POST", endpoint, historical)
+            diagnostics = receipt.get("diagnostics")
+            if domain == "bonus_history" and "issue" in receipt:
+                diagnostics = {"issue": receipt["issue"]}
+            if not self.closed and isinstance(diagnostics, dict):
+                self.service_diagnostics[domain] = diagnostics
+                self._update_snapshot_notification(self.service_diagnostics)
+        except (InstallationMismatchError, ReleaseMismatchError, AuthenticationError):
+            raise
+        except (ClientError, TimeoutError, ValueError, TypeError, KeyError):
+            _LOGGER.debug("Optional history transfer did not complete", exc_info=True)
+
+    async def _sync_service_histories(self, data, intent_at_request, ev_intent_at_request):
+        """Transfer optional Recorder histories without taking command authority."""
+        if not await self._sync_quality_and_settlement(
+            data, intent_at_request, ev_intent_at_request
+        ):
+            return
         for domain, bridge, endpoint in (
             (
                 "bonus_history",
@@ -899,59 +938,19 @@ class PlanCoordinator:
                 return
             pending = data.get(domain, {}).get("request")
             if pending:
-                try:
-                    historical = await bridge.capture(pending)
-                    if self.closed:
-                        return
-                    if historical is not None:
-                        receipt = await self.client.request("POST", endpoint, historical)
-                        diagnostics = receipt.get("diagnostics")
-                        if domain == "bonus_history" and "issue" in receipt:
-                            diagnostics = {"issue": receipt["issue"]}
-                        if not self.closed and isinstance(diagnostics, dict):
-                            self.service_diagnostics[domain] = diagnostics
-                            self._update_snapshot_notification(self.service_diagnostics)
-                except (
-                    InstallationMismatchError,
-                    ReleaseMismatchError,
-                    AuthenticationError,
-                ):
-                    raise
-                except (ClientError, TimeoutError, ValueError, TypeError, KeyError):
-                    _LOGGER.debug("Optional history transfer did not complete", exc_info=True)
+                await self._sync_diagnostic_history(domain, bridge, endpoint, pending)
 
     async def _sync_thermal_projection(self, projection, intent_at_request, ev_intent_at_request):
         """Apply optional heating state and reject observation replies after authority changes."""
-        from .thermal import capture as capture_thermal
         from .thermal import receive as receive_thermal
 
         try:
             self.thermal = receive_thermal(projection)
             self.refresh()
             if self.thermal["devices"] or self.thermal.get("climate_bindings"):
-                try:
-                    thermal_reply = await self.client.request(
-                        "POST",
-                        "/v1/thermal/observations",
-                        capture_thermal(self, self.thermal, dt_util.utcnow()),
-                    )
-                except (
-                    AuthenticationError,
-                    InstallationMismatchError,
-                    ReleaseMismatchError,
-                ):
-                    raise
-                except (ClientError, TimeoutError):
-                    # A transport outage retains only locally fresh, guarded permissions.
-                    _LOGGER.debug("Thermal observations transfer failed", exc_info=True)
-                else:
-                    if (
-                        self.closed
-                        or self.schedule.resume_after != intent_at_request
-                        or self.ev_intent_generation != ev_intent_at_request
-                    ):
-                        return False
-                    self.thermal = receive_thermal(thermal_reply)
+                return await self._sync_thermal_observations(
+                    (intent_at_request, ev_intent_at_request)
+                )
         except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
             raise
         except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
@@ -960,37 +959,110 @@ class PlanCoordinator:
             _LOGGER.warning("Invalid thermal projection. Heating commands withdrawn")
         return True
 
+    async def _sync_thermal_observations(self, generation):
+        """Update heating evidence only from an observation accepted for the current intent."""
+        from .thermal import capture, receive
+
+        try:
+            reply = await self.client.request(
+                "POST", "/v1/thermal/observations", capture(self, self.thermal, dt_util.utcnow())
+            )
+        except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
+            raise
+        except (ClientError, TimeoutError):
+            # A transport outage retains only locally fresh, guarded permissions.
+            _LOGGER.debug("Thermal observations transfer failed", exc_info=True)
+            return True
+        if not self._same_intent(generation):
+            return False
+        self.thermal = receive(reply)
+        return True
+
     async def _sync_service_solar_forecasts(self, now):
         """Refresh forecasts when due and stop the service pass if capture outlives HA unload."""
-        if (
-            self.catalogue_context is not None
-            and self.catalogue_discovery.healthy
-            and (
-                self.solar_forecast_attempted_at is None
-                or self.solar_forecast_generation != self.solar_forecast_bridge.generation
-                or now - self.solar_forecast_attempted_at
-                >= timedelta(minutes=SOLAR_FORECAST_REFRESH_MINUTES)
+        if not self._solar_forecast_due(now):
+            return True
+        generation = self.solar_forecast_bridge.generation
+        self.solar_forecast_attempted_at = now
+        self.solar_forecast_generation = generation
+        try:
+            predictions = await self.solar_forecast_bridge.capture(
+                self.catalogue_context.snapshot["suggestions"].get("solar_configurations", []),
+                now,
             )
-        ):
-            self.solar_forecast_attempted_at = now
-            self.solar_forecast_generation = self.solar_forecast_bridge.generation
-            try:
-                generation = self.solar_forecast_bridge.generation
-                predictions = await self.solar_forecast_bridge.capture(
-                    self.catalogue_context.snapshot["suggestions"].get("solar_configurations", []),
-                    now,
-                )
-                if self.closed:
-                    return False
-                if self.catalogue_discovery.healthy:
-                    await self.client.request("POST", "/v1/solar/ha-forecasts", predictions)
-                    self.solar_forecast_sent = now
-                    self.solar_forecast_generation = generation
-            except (InstallationMismatchError, ReleaseMismatchError):
-                raise
-            except (ClientError, TimeoutError, ValueError, TypeError, KeyError):
-                _LOGGER.debug("Solar forecast refresh failed", exc_info=True)
+            if self.closed:
+                return False
+            if self.catalogue_discovery.healthy:
+                await self.client.request("POST", "/v1/solar/ha-forecasts", predictions)
+                self.solar_forecast_sent = now
+                self.solar_forecast_generation = generation
+        except (InstallationMismatchError, ReleaseMismatchError):
+            raise
+        except (ClientError, TimeoutError, ValueError, TypeError, KeyError):
+            _LOGGER.debug("Solar forecast refresh failed", exc_info=True)
         return True
+
+    def _solar_forecast_due(self, now):
+        """Reuse accepted Energy metadata until watched forecasts change or need refreshing."""
+        if self.catalogue_context is None or not self.catalogue_discovery.healthy:
+            return False
+        return (
+            self.solar_forecast_attempted_at is None
+            or self.solar_forecast_generation != self.solar_forecast_bridge.generation
+            or now - self.solar_forecast_attempted_at
+            >= timedelta(minutes=SOLAR_FORECAST_REFRESH_MINUTES)
+        )
+
+    async def _sync_service_ev(self, data, ev_intent_at_request):
+        """Accept an observation reply only under the EV intent that requested it."""
+        if self.ev_intent_generation != ev_intent_at_request:
+            return False
+        if "ev" not in data:
+            return True
+        from .ev import capture, watch_inputs
+
+        if not self._accept_service_ev_projection(data["ev"]):
+            return True
+        watch_inputs(self)
+        if not (self.ev["vehicles"] or self.ev["points"]):
+            return True
+        reply = await self.client.request(
+            "POST", "/v1/ev/observations", capture(self, self.ev, dt_util.utcnow())
+        )
+        if self.closed or self.ev_intent_generation != ev_intent_at_request:
+            return False
+        self._accept_service_ev_projection(reply)
+        return True
+
+    def _accept_service_ev_projection(self, projection):
+        """Withdraw only EV authority for a malformed response and retain registered devices."""
+        from .ev import receive
+
+        try:
+            self.ev = receive(projection)
+        except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+            self.ev = {**self.ev, "revision": None}
+            self.refresh()
+            _LOGGER.warning("Invalid EV projection. Charging commands withdrawn")
+            return False
+        return True
+
+    def _accept_optional_service_projections(self, data):
+        """Apply optional forecasts and tasks with independent failure boundaries."""
+        from .consumer_sensors import validate as validate_consumers
+
+        try:
+            self.consumer_forecasts = validate_consumers(data.get("consumers", {}))
+        except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+            self.consumer_forecasts = {}
+            _LOGGER.warning("Invalid optional consumer forecasts. Continuing plan synchronization")
+        try:
+            from .appliances import receive
+
+            receive(self, data.get("appliances", {}))
+        except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+            self.appliances = {}
+            _LOGGER.warning("Invalid optional appliance projection. Commands withdrawn")
 
     async def sync_services(self, _now=None):
         """Service setup, optional virtual projections and Recorder away from plan reconciliation."""
@@ -1019,75 +1091,18 @@ class PlanCoordinator:
                     return
                 if not await self._sync_service_solar_forecasts(now):
                     return
-                if self.ev_intent_generation != ev_intent_at_request:
+                if not await self._sync_service_ev(data, ev_intent_at_request):
                     return
-                if "ev" in data:
-                    from .ev import capture as capture_ev
-                    from .ev import receive as receive_ev
-                    from .ev import watch_connections
-
-                    self.ev = receive_ev(data["ev"])
-                    watch_connections(self)
-                    if self.ev["vehicles"] or self.ev["points"]:
-                        ev_reply = await self.client.request(
-                            "POST",
-                            "/v1/ev/observations",
-                            capture_ev(self, self.ev, dt_util.utcnow()),
-                        )
-                        if self.closed or self.ev_intent_generation != ev_intent_at_request:
-                            return
-                        self.ev = receive_ev(ev_reply)
-                devices = data.get("installation", {}).get("devices")
-                if devices is not None:
-                    validate_projection_size(devices, MAX_SNAPSHOT_RESPONSE_BYTES)
-                    if not isinstance(devices, list) or any(
-                        not isinstance(device_item, dict)
-                        or device_item.get("kind") not in ("solar", "battery")
-                        for device_item in devices
-                    ):
-                        raise ValueError("Invalid device catalogue")
-                    keys = [identifier(device_item.get("id")) for device_item in devices]
-                    if len(set(keys)) != len(keys):
-                        raise ValueError("Duplicate device catalogue")
-                    for device in devices:
-                        validate_device_configuration(device)
-                self.devices = devices
-                from .consumer_sensors import validate as validate_consumers
-
-                try:
-                    self.consumer_forecasts = validate_consumers(data.get("consumers", {}))
-                except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
-                    self.consumer_forecasts = {}
-                    _LOGGER.warning(
-                        "Invalid optional consumer forecasts. Continuing plan synchronization"
-                    )
-                try:
-                    from .appliances import receive
-
-                    receive(self, data.get("appliances", {}))
-                except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
-                    self.appliances = {}
-                    _LOGGER.warning("Invalid optional appliance projection. Commands withdrawn")
+                installation = data.get("installation", {})
+                self.devices = service_devices(installation.get("devices"))
+                self._accept_optional_service_projections(data)
                 if not await self._sync_thermal_projection(
                     data.get("thermal"), intent_at_request, ev_intent_at_request
                 ):
                     return
-                physical = data.get("installation", {}).get("configuration")
-                if physical is not None and not isinstance(physical, dict):
-                    raise ValueError("Invalid grid configuration")
-                grid = {
-                    key: physical[key]
-                    for key in (
-                        "grid_power_entity",
-                        "grid_power_inverted",
-                        "grid_export_entity",
-                        "import_limit_w",
-                        "export_limit_w",
-                    )
-                    if physical is not None and key in physical
-                }
-                validate_device_configuration({"configuration": grid})
-                self.grid_configuration = grid or None
+                self.grid_configuration = service_grid_configuration(
+                    installation.get("configuration")
+                )
                 self.service_diagnostics = {
                     key: data[key]
                     for key in (
@@ -1237,50 +1252,51 @@ class PlanCoordinator:
         await asyncio.gather(*exchange_tasks, return_exceptions=True)
         self.catalogue_discovery.close()
         await self.market_prices.close()
-        if self.solar_feedback_task:
-            self.solar_feedback_task.cancel()
-            try:
-                await self.solar_feedback_task
-            except (
-                asyncio.CancelledError,
-                AuthenticationError,
-                ClientError,
-                InstallationMismatchError,
-                ReleaseMismatchError,
-                TimeoutError,
-            ):
-                pass
+        await self._cancel_optional_transfer(self.solar_feedback_task)
         pending_feedback_reads = tuple(self.solar_feedback_reads.values())
         for task in pending_feedback_reads:
             task.cancel()
         await asyncio.gather(*pending_feedback_reads, return_exceptions=True)
         if self.appliance_history_cancel:
             self.appliance_history_cancel()
-        if self.appliance_history_task:
-            self.appliance_history_task.cancel()
-            try:
-                await self.appliance_history_task
-            except (
-                asyncio.CancelledError,
-                AuthenticationError,
-                ClientError,
-                InstallationMismatchError,
-                ReleaseMismatchError,
-                TimeoutError,
-            ):
-                pass
-        if self.boundary_cancel:
-            self.boundary_cancel()
-        if self.service_cancel:
-            self.service_cancel()
-        if self.startup_cancel:
-            self.startup_cancel()
-        if self.shutdown_cancel:
-            self.shutdown_cancel()
-        if self.ev_cancel:
-            self.ev_cancel()
-        if self.thermal_cancel:
-            self.thermal_cancel()
+        try:
+            await self._cancel_optional_transfer(self.appliance_history_task)
+        except ValueError:
+            # The optional read can finish with a malformed response before unload.
+            pass
+        self._cancel_subscriptions()
         async with self.services_lock, self.observations_lock, self.lock:
             self.solar_forecast_bridge.close()
             await self.save()
+
+    @staticmethod
+    async def _cancel_optional_transfer(task):
+        """Drain optional work, accepting the known shutdown and connection outcomes."""
+        if not task:
+            return
+        task.cancel()
+        try:
+            await task
+        except (
+            asyncio.CancelledError,
+            AuthenticationError,
+            ClientError,
+            InstallationMismatchError,
+            ReleaseMismatchError,
+            TimeoutError,
+        ):
+            return
+
+    def _cancel_subscriptions(self):
+        """Release timers and source subscriptions before taking the final locks."""
+        for attribute in (
+            "boundary_cancel",
+            "service_cancel",
+            "startup_cancel",
+            "shutdown_cancel",
+            "ev_cancel",
+            "thermal_cancel",
+        ):
+            cancel = getattr(self, attribute)
+            if cancel:
+                cancel()

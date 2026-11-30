@@ -158,12 +158,13 @@ The existing transactional revision check still rejects stale writes. Saved
 choices resume if the source becomes eligible again, unless the user explicitly
 saves a replacement. Unsupported recommendation state is likewise
 ignored in memory rather than deleted. An eligible winner survives when only its
-old comparison partner becomes ineligible. Obsolete pair scores and streaks are
-not presented as current evidence. A restoration failure remains visible in
-all markets until a successful reload confirms recovery. No comparison or global
-decision write may overwrite recovery evidence after an initial restoration
-failure. Temporary later assessment-write failures remain retryable and do not
-require a restart.
+old comparison partner becomes ineligible. When a recorded pair no longer
+supports the winner or challenger, the eligible winner stays active and OEP
+discards the scores and streak from the current assessment. A restoration
+failure remains visible in all markets until a successful reload confirms
+recovery. No comparison or global decision write may overwrite recovery
+evidence after an initial restoration failure. Temporary later assessment-write
+failures remain retryable and do not require a restart.
 Having no comparison to score does not establish successful storage recovery.
 A subsequent explicit preference save
 uses the original revision guard and preserves the old immutable revision.

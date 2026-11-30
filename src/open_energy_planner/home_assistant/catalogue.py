@@ -117,26 +117,31 @@ def _validate_entities(entities):
             for value_item in entity.values()
         ):
             raise ValueError("Invalid setup entity metadata")
-        if ("integration_domain" in entity) != ("integration_display_name" in entity) or (
-            "integration_domain" in entity
-            and (
-                not entity["integration_domain"].strip()
-                or not entity["integration_display_name"].strip()
-            )
-        ):
-            raise ValueError("Invalid setup entity metadata")
-        if "device_entry_type" in entity and entity["device_entry_type"] != "service":
-            raise ValueError("Invalid setup entity metadata")
-        if ("integration_id" in entity) != ("integration_name" in entity) or (
-            "integration_id" in entity and not entity["integration_id"].strip()
-        ):
-            raise ValueError("Invalid setup entity metadata")
+        _validate_entity_registration(entity)
         if not entity["entity_id"].startswith(
             ("sensor.", "binary_sensor.", "water_heater.", "device_tracker.", "climate.")
         ):
             raise ValueError(
                 "Only sensor, binary sensor, device tracker, water heater and climate metadata is supported"
             )
+
+
+def _validate_entity_registration(entity):
+    """Keep the integration type, configured account and device type coherent."""
+    if ("integration_domain" in entity) != ("integration_display_name" in entity) or (
+        "integration_domain" in entity
+        and (
+            not entity["integration_domain"].strip()
+            or not entity["integration_display_name"].strip()
+        )
+    ):
+        raise ValueError("Invalid setup entity metadata")
+    if "device_entry_type" in entity and entity["device_entry_type"] != "service":
+        raise ValueError("Invalid setup entity metadata")
+    if ("integration_id" in entity) != ("integration_name" in entity) or (
+        "integration_id" in entity and not entity["integration_id"].strip()
+    ):
+        raise ValueError("Invalid setup entity metadata")
 
 
 def _validate_energy_consumers(consumers):
@@ -178,15 +183,22 @@ def _validate_energy_grid(hints):
         ):
             raise ValueError("Invalid grid power suggestions")
     if "settlement" in hints:
-        roles = hints["settlement"]
-        terms = {energy_term["entity_id"]: energy_term["sign"] for energy_term in hints["terms"]}
-        if not isinstance(roles, dict) or set(roles) != {"imports", "exports"}:
-            raise ValueError("Invalid grid settlement roles")
-        for key, sign in (("imports", 1), ("exports", -1)):
-            if not isinstance(roles[key], list) or any(
-                terms.get(entity_item) != sign for entity_item in roles[key]
-            ):
-                raise ValueError("Invalid grid settlement bindings")
+        _validate_grid_settlement(hints["terms"], hints["settlement"])
+
+
+def _validate_grid_settlement(energy_terms, roles):
+    """Require distinct settlement meters with the matching sign in the Energy balance."""
+    if not isinstance(roles, dict) or set(roles) != {"imports", "exports"}:
+        raise ValueError("Invalid grid settlement roles")
+    terms = {term["entity_id"]: term["sign"] for term in energy_terms}
+    for role, sign in (("imports", 1), ("exports", -1)):
+        meters = roles[role]
+        if (
+            not isinstance(meters, list)
+            or any(not isinstance(meter, str) or terms.get(meter) != sign for meter in meters)
+            or len(set(meters)) != len(meters)
+        ):
+            raise ValueError("Invalid grid settlement bindings")
 
 
 def _validate_battery_suggestion(battery):
@@ -306,6 +318,10 @@ def _validate_energy_hints(hints, timezone):
     if (hints["energy_status"] == "ready") != bool(hints["terms"]):
         raise ValueError("Energy readiness requires a complete balance")
     _validate_energy_batteries(hints)
+    if hints["energy_status"] == "ready" and "settlement" in hints:
+        exports = hints["settlement"]["exports"]
+        if hints["grid_export"] != (exports[0] if exports else None):
+            raise ValueError("Primary grid export meter must match the Energy settlement order")
 
 
 def _validate_installed_grid(configuration, hints):

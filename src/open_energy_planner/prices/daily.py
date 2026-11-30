@@ -23,6 +23,96 @@ class DailyPriceStatus(StrEnum):
     FINAL = "final"
 
 
+def _complete_timeline_quarter(timeline, start, end):
+    """Translate only complete coverage into one duration-weighted quarter."""
+    selected = timeline(start, hours=QUARTER.total_seconds() / SECONDS_PER_HOUR)
+    entries = selected.entries
+    if selected.covered_until != end or not entries:
+        return None
+    rate = (
+        sum(entry.value * (entry.end - entry.start).total_seconds() for entry in entries)
+        / QUARTER.total_seconds()
+    )
+    kind = (
+        PriceKind.PUBLISHED
+        if all(entry.kind == PriceKind.PUBLISHED for entry in entries)
+        else PriceKind.FORECAST
+    )
+    return {
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "market_price": rate,
+        "price_kind": kind,
+    }
+
+
+def _retained_quarter(current, retained, end, now):
+    """Prefer published quarters and keep elapsed forecasts through source-cache gaps."""
+    if current is None:
+        if retained and (retained["price_kind"] == PriceKind.PUBLISHED or end <= now):
+            return retained
+        return None
+    if (
+        retained
+        and retained["price_kind"] == PriceKind.PUBLISHED
+        and current["price_kind"] != PriceKind.PUBLISHED
+    ):
+        return retained
+    return current
+
+
+def _build_quarters(timeline, previous, start, end, now):
+    """Rebuild the entire local day on its actual UTC timeline, including elapsed quarters."""
+    retained = {row["start"]: row for row in previous["quarters"]} if previous else {}
+    quarters = []
+    cursor = start
+    while cursor < end:
+        following = cursor + QUARTER
+        old = retained.get(cursor.isoformat())
+        current = _complete_timeline_quarter(timeline, cursor, following)
+        quarter = _retained_quarter(current, old, following, now)
+        if quarter is not None:
+            quarters.append(quarter)
+        cursor = following
+    return quarters
+
+
+def _rank_extremes(quarters):
+    """Rank disjoint cheapest and most expensive groups with chronological price ties."""
+    ranked = sorted(quarters, key=lambda row: (row["market_price"], row["start"]))
+    cheapest = [row["start"] for row in ranked[:EXTREME_QUARTERS]]
+    highest = sorted(
+        ranked[EXTREME_QUARTERS:], key=lambda row: (-row["market_price"], row["start"])
+    )
+    return cheapest, [row["start"] for row in highest[:EXTREME_QUARTERS]]
+
+
+def _daily_document(day, start, end, timezone, area, quarters):
+    """Project the retained day's readiness and rank only complete local-day coverage."""
+    complete = len(quarters) * QUARTER == end - start
+    status = DailyPriceStatus.INCOMPLETE
+    cheapest, most_expensive = [], []
+    if complete:
+        status = (
+            DailyPriceStatus.FINAL
+            if all(row["price_kind"] == PriceKind.PUBLISHED for row in quarters)
+            else DailyPriceStatus.PROVISIONAL
+        )
+        cheapest, most_expensive = _rank_extremes(quarters)
+    return {
+        "day": day.isoformat(),
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "timezone": timezone,
+        "market_area": area,
+        "currency": "EUR",
+        "status": status,
+        "quarters": quarters,
+        "cheapest": cheapest,
+        "most_expensive": most_expensive,
+    }
+
+
 class DailyPrices:
     """Archive daily quarter prices and freeze their first completely published ranking.
 
@@ -79,71 +169,8 @@ class DailyPrices:
                 if previous and previous["status"] == DailyPriceStatus.FINAL:
                     day += timedelta(days=1)
                     continue
-                retained = {row["start"]: row for row in previous["quarters"]} if previous else {}
-                quarters = []
-                cursor = start
-                while cursor < end:
-                    following = cursor + QUARTER
-                    old = retained.get(cursor.isoformat())
-                    selected = timeline(cursor, hours=QUARTER.total_seconds() / SECONDS_PER_HOUR)
-                    entries = selected.entries
-                    if selected.covered_until == following and entries:
-                        rate = (
-                            sum(
-                                entry.value * (entry.end - entry.start).total_seconds()
-                                for entry in entries
-                            )
-                            / QUARTER.total_seconds()
-                        )
-                        kind = (
-                            PriceKind.PUBLISHED
-                            if all(entry.kind == PriceKind.PUBLISHED for entry in entries)
-                            else PriceKind.FORECAST
-                        )
-                        row = {
-                            "start": cursor.isoformat(),
-                            "end": following.isoformat(),
-                            "market_price": rate,
-                            "price_kind": kind,
-                        }
-                        quarters.append(
-                            old
-                            if old
-                            and old["price_kind"] == PriceKind.PUBLISHED
-                            and kind != PriceKind.PUBLISHED
-                            else row
-                        )
-                    elif old and (old["price_kind"] == PriceKind.PUBLISHED or following <= now):
-                        quarters.append(old)
-                    cursor = following
-                complete = len(quarters) * QUARTER == end - start
-                document = {
-                    "day": day.isoformat(),
-                    "start": start.isoformat(),
-                    "end": end.isoformat(),
-                    "timezone": timezone,
-                    "market_area": area,
-                    "currency": "EUR",
-                    "status": DailyPriceStatus.FINAL
-                    if complete
-                    and all(row["price_kind"] == PriceKind.PUBLISHED for row in quarters)
-                    else DailyPriceStatus.PROVISIONAL
-                    if complete
-                    else DailyPriceStatus.INCOMPLETE,
-                    "quarters": quarters,
-                    "cheapest": [],
-                    "most_expensive": [],
-                }
-                if complete:
-                    ranked = sorted(quarters, key=lambda row: (row["market_price"], row["start"]))
-                    document["cheapest"] = [row["start"] for row in ranked[:EXTREME_QUARTERS]]
-                    document["most_expensive"] = [
-                        row["start"]
-                        for row in sorted(
-                            ranked[EXTREME_QUARTERS:],
-                            key=lambda row: (-row["market_price"], row["start"]),
-                        )[:EXTREME_QUARTERS]
-                    ]
+                quarters = _build_quarters(timeline, previous, start, end, now)
+                document = _daily_document(day, start, end, timezone, area, quarters)
                 if document != previous:
                     self.documents.write(name, document)
             day += timedelta(days=1)

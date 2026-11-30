@@ -24,6 +24,28 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
 from tests.app.savings.support.scenarios import END, START, bindings, contract, frame
 
 
+def test_daily_cash_advances_through_bounded_frame_pages(settlement, monkeypatch):
+    """One retained quarter per page preserves the ordering and the matched day totals."""
+    runtime, store, _documents, _engine, _plans = settlement
+    original_frames = store.frames
+    reads = []
+
+    def one_frame(cursor, *, end):
+        """Observe the chronological resume point through the real storage adapter."""
+        reads.append(cursor)
+        return original_frames(cursor, end=end, limit=1)
+
+    monkeypatch.setattr(store, "frames", one_frame)
+    result = DailySavings(runtime).calculate(
+        "2026-10-22", "UTC", contract(), END + timedelta(days=1), START
+    )
+
+    assert reads == [START, END, END + timedelta(minutes=15)]
+    assert result["cash"]["coverage_seconds"] == 1800
+    assert result["cash"]["actual_cost"] == pytest.approx(0.6)
+    assert result["cash"]["without_battery_cost"] == pytest.approx(0.6)
+
+
 def test_recovery_skips_all_97_retained_frames_when_a_configuration_splits_a_quarter(settlement):
     """A stale full-day gap must not re-request the 97th already accepted configuration fragment."""
     runtime, store, documents, _engine, _plans = settlement

@@ -24,6 +24,27 @@ PUBLIC_VALIDATION_MESSAGES = (
 )
 
 
+def _daily_prices_configured(prices, timezone):
+    """Use retained daily documents only for the currently admitted market configuration."""
+    return (
+        prices is not None
+        and timezone
+        and prices.market_area
+        and not getattr(prices, "configuration_issue", None)
+    )
+
+
+def _daily_price_period(query, now):
+    """Read optional aware endpoints while retaining the app's default horizon."""
+    start = datetime.fromisoformat(query.get("start", now.isoformat()))
+    end = datetime.fromisoformat(
+        query.get("end", (now + timedelta(hours=PLANNING_HORIZON_HOURS)).isoformat())
+    )
+    if start.utcoffset() is None or end.utcoffset() is None:
+        raise ValueError("Price timestamps require a timezone")
+    return start, end
+
+
 def register(app, current_prices, contracts, live, lock, daily_prices, price_timezone):
     """Register cached price projections and the peer market-price input route.
 
@@ -145,23 +166,11 @@ def register(app, current_prices, contracts, live, lock, daily_prices, price_tim
     async def daily_price_inputs(request):
         """Read precomputed daily rankings without repricing a plan or fetching a provider."""
         prices, timezone = current_prices(), price_timezone()
-        if (
-            prices is None
-            or not timezone
-            or not prices.market_area
-            or getattr(prices, "configuration_issue", None)
-        ):
+        if not _daily_prices_configured(prices, timezone):
             return web.json_response({"days": [], "issue": "daily_prices_unavailable"})
         now = datetime.now(UTC)
         try:
-            start = datetime.fromisoformat(request.query.get("start", now.isoformat()))
-            end = datetime.fromisoformat(
-                request.query.get(
-                    "end", (now + timedelta(hours=PLANNING_HORIZON_HOURS)).isoformat()
-                )
-            )
-            if start.utcoffset() is None or end.utcoffset() is None:
-                raise ValueError("Price timestamps require a timezone")
+            start, end = _daily_price_period(request.query, now)
             days = await asyncio.to_thread(
                 daily_prices.read, prices.market_area, timezone, start, end
             )

@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 
 from open_energy_planner.contracts.bonus import CounterBook, CounterSeed
 from open_energy_planner.contracts.compilation import BonusCompiler
-from open_energy_planner.contracts.export_meter import export_identity, export_sources
+from open_energy_planner.contracts.export_meter import export_identity, required_export_sources
 from open_energy_planner.planning_policy import PLANNING_HORIZON_HOURS
 
 
@@ -100,8 +100,8 @@ class BonusHistory:
         """Select the configured export source and allow one hour for HA statistics compilation."""
         if contract is None or configuration is None or not contract.bonuses:
             return None
-        specs = export_sources(configuration)
-        if not specs or any(not spec.required or spec.quantity != "energy" for spec in specs):
+        specs = required_export_sources(configuration)
+        if not specs:
             return None
         entity_id = export_identity(spec.entity_id for spec in specs)
         relevant = _relevant_rule_ids(contract, now)

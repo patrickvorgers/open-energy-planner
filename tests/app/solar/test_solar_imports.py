@@ -18,13 +18,16 @@ from open_energy_planner.solar.calculation.model import (
 from open_energy_planner.solar.calculation.predictor import PVWattsPredictor
 from open_energy_planner.solar.storage import SolarStore
 from open_energy_planner.solar.wire import document, parse_configuration
-from tests.app.solar.support import SITE, plant, weather
+from tests.app.solar.support import SITE, START, plant, weather
 from tests.database.support.archive import make_store
 
 
 @pytest.mark.parametrize("choice", ["automatic", "pvwatts", "ha", "ml"])
 @pytest.mark.parametrize("exact_geometry", [True, False])
-def test_imported_solar_settings_preserve_the_ha_device_contract(choice, exact_geometry):
+@pytest.mark.parametrize("can_curtail", [False, True])
+def test_imported_solar_settings_preserve_the_ha_device_contract(
+    choice, exact_geometry, can_curtail
+):
     """Exact planes cannot interrupt HA synchronization or expose unused coarse geometry as confirmed settings."""
     panel = SolarPanel("east", 3000, 90, 35)
     source = SolarSource(
@@ -37,6 +40,7 @@ def test_imported_solar_settings_preserve_the_ha_device_contract(choice, exact_g
         panels=(panel,) if exact_geometry else (),
         ha_imports=(SolarImport("forecast_solar", "entry", (panel,)),),
         forecast_source=choice,
+        can_curtail=can_curtail,
     )
     configuration = SolarConfiguration((source,), (SolarInverter("inverter", 2500),))
     devices = catalogue(
@@ -50,7 +54,9 @@ def test_imported_solar_settings_preserve_the_ha_device_contract(choice, exact_g
     assert devices[0]["configuration"]["inverter"]["ac_limit_w"] == 2500
     assert devices[0]["configuration"]["orientation"] == (None if exact_geometry else "west")
     assert devices[0]["configuration"]["tilt"] == (None if exact_geometry else 45)
-    assert devices[0]["can_curtail"] is False
+    assert devices[0]["configured"] is True
+    assert devices[0]["can_curtail"] is can_curtail
+    assert devices[0]["configuration"]["can_curtail"] is can_curtail
 
 
 def test_metered_group_preserves_distinct_planes_and_one_inverter_limit():
@@ -150,6 +156,44 @@ def test_unnamed_planes_keep_archived_versions_and_names_preserve_accuracy_famil
     assert replace(configuration, sources=(named,)).version != configuration.version
 
 
+def test_feedback_requests_reuse_the_exact_solar_configuration_identity(tmp_path, monkeypatch):
+    """Fingerprint all configured feedback requests once and refresh after an actual edit."""
+    from open_energy_planner.solar.calculation import model
+    from open_energy_planner.solar.runtime import SolarRuntime
+
+    base = plant(count=2)
+    configuration = replace(
+        base,
+        sources=tuple(
+            replace(source, curtailment_entity_id=f"binary_sensor.curtail_{index}")
+            for index, source in enumerate(base.sources)
+        ),
+    )
+    edits = []
+
+    def count_hash(body):
+        """Record real identity computation without changing the digest implementation."""
+        edits.append(body)
+        return version(body)
+
+    monkeypatch.setattr(model, "version", count_hash)
+    runtime = SolarRuntime(make_store(tmp_path, SolarStore))
+    runtime.configure(configuration)
+    first = runtime.feedback_requests(START)
+    assert len(first) == 2
+    assert runtime.feedback_requests(START) == first
+    assert {request["configuration_version"] for request in first} == {configuration.version}
+    assert len(edits) == 1
+
+    changed_source = replace(configuration.sources[0], forecast_source="ha")
+    changed = replace(configuration, sources=(changed_source, configuration.sources[1]))
+    runtime.configure(changed)
+    revised = runtime.feedback_requests(START)
+    assert revised == [dict(request, configuration_version=changed.version) for request in first]
+    assert changed.version != configuration.version
+    assert len(edits) == 2
+
+
 @pytest.mark.parametrize("name", [None, 42, "x" * 201])
 def test_panel_names_reject_invalid_wire_values(name):
     """Display labels accept bounded text only, independently of stable plane identities."""
@@ -207,3 +251,58 @@ def test_import_provenance_rejects_credentials():
     ]
     with pytest.raises(TypeError, match="api_key"):
         parse_configuration(body)
+
+
+def test_configured_geometry_keeps_history_boundaries_and_provider_evidence_distinct():
+    """Retain UTC learning input and immutable imported planes beside installed settings."""
+    panel = SolarPanel("east", 2500, 90, 35)
+    provider = SolarImport("forecast_solar", "roof", (replace(panel, capacity_w=3000),))
+    source = replace(
+        plant().sources[0],
+        capacity_w=2500,
+        panels=(panel,),
+        ha_imports=(provider,),
+        unrestricted_history_start="2026-01-01T00:00:00+01:00",
+        unrestricted_history_end="2026-02-01T00:00:00+01:00",
+        learning_start="2026-01-15T00:00:00+01:00",
+    )
+    assert source.unrestricted_history_start == "2025-12-31T23:00:00+00:00"
+    assert source.unrestricted_history_end == "2026-01-31T23:00:00+00:00"
+    assert source.learning_start == "2026-01-14T23:00:00+00:00"
+    assert source.geometry == (panel,)
+    assert source.ha_imports == (provider,)
+
+
+@pytest.mark.parametrize(
+    "changes,error",
+    [
+        (
+            {"unrestricted_history_start": "2026-01-01T00:00:00+00:00"},
+            "Confirm both unrestricted history boundaries",
+        ),
+        (
+            {
+                "unrestricted_history_start": "2026-01-01T00:00:00",
+                "unrestricted_history_end": "2026-02-01T00:00:00+00:00",
+            },
+            "Invalid unrestricted history period",
+        ),
+        (
+            {
+                "unrestricted_history_start": "2026-02-01T00:00:00+00:00",
+                "unrestricted_history_end": "2026-02-01T00:00:00+00:00",
+            },
+            "Unrestricted history must have a positive duration",
+        ),
+        ({"learning_start": "2026-01-01T00:00:00"}, "Invalid solar learning start"),
+        ({"panels": (SolarPanel("east", 2, 90, 35),)}, "capacities must equal"),
+        (
+            {"panels": (SolarPanel("east", 1, 90, 35), SolarPanel("east", 1, 90, 35))},
+            "Invalid solar panel geometry",
+        ),
+    ],
+)
+def test_invalid_solar_source_history_or_geometry_is_rejected(changes, error):
+    """Check distinct validation errors and retain their order when another field is invalid."""
+    with pytest.raises(ValueError, match=error):
+        replace(plant().sources[0], **{**changes, "ha_imports": ("invalid",)})
