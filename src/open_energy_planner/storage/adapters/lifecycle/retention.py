@@ -284,66 +284,65 @@ def recompress(documents):
     keys = list(table.primary_key.columns)
     with documents.transaction():
         connection = documents.pending.connection
-        query = select(*keys).where(
-            table.c.payload.is_not(None),
-            ~table.c.payload.like(COMPRESSED_PREFIX + "%"),
-            func.length(table.c.payload) >= COMPRESSION_MIN_BYTES,
-            func.length(table.c.payload) <= MAX_COMPRESSED_JSON_BYTES,
-        )
         cursor = progress.get("after") if progress.get("table") == table.name else None
-        if cursor:
-            from sqlalchemy import and_, or_
-
-            query = query.where(
-                or_(
-                    *(
-                        and_(
-                            *(keys[prior] == cursor[prior] for prior in range(position)),
-                            key > cursor[position],
-                        )
-                        for position, key in enumerate(keys)
-                    )
-                )
-            )
-        rows = (
-            connection.execute(query.order_by(*keys).limit(COMPRESSION_BATCH_ROWS)).mappings().all()
+        rows = _compression_rows(connection, table, keys, cursor)
+        changed = sum(
+            _recompress_row(connection, table, [key == row[key.name] for key in keys])
+            for row in rows
         )
-        changed = 0
-        for row in rows:
-            key_match = [key == row[key.name] for key in keys]
-            stored = connection.scalar(select(table.c.payload).where(*key_match))
-            if stored is None:
-                continue
-            original = decode_payload(stored)
-            compressed = encode_payload(original)
-            if compressed != stored:
-                if decode_payload(compressed) != original:
-                    raise ValueError("Lossless archive compression verification failed")
-                result = connection.execute(
-                    table.update()
-                    .where(
-                        *key_match,
-                        (
-                            table.c.payload.collate("utf8mb4_bin")
-                            if connection.dialect.name in ("mysql", "mariadb")
-                            else table.c.payload
-                        )
-                        == stored,
-                    )
-                    .values(payload=compressed)
-                )
-                changed += result.rowcount
+        full_batch = len(rows) == COMPRESSION_BATCH_ROWS
         documents.write(
             "compression.json",
             {
-                "table": table.name if len(rows) == COMPRESSION_BATCH_ROWS else None,
-                "after": [rows[-1][key.name] for key in keys]
-                if len(rows) == COMPRESSION_BATCH_ROWS
-                else None,
+                "table": table.name if full_batch else None,
+                "after": [rows[-1][key.name] for key in keys] if full_batch else None,
                 # New writes already use the codec. Finished tables need no repeated payload scan.
-                "completed": completed
-                if len(rows) == COMPRESSION_BATCH_ROWS
-                else [*completed, table.name],
+                "completed": completed if full_batch else [*completed, table.name],
             },
         )
     return changed
+
+
+def _compression_rows(connection, table, keys, cursor):
+    """Select a bounded page of keys for eligible payloads after the saved cursor."""
+    from sqlalchemy import and_, or_
+
+    query = select(*keys).where(
+        table.c.payload.is_not(None),
+        ~table.c.payload.like(COMPRESSED_PREFIX + "%"),
+        func.length(table.c.payload) >= COMPRESSION_MIN_BYTES,
+        func.length(table.c.payload) <= MAX_COMPRESSED_JSON_BYTES,
+    )
+    if cursor:
+        query = query.where(
+            or_(
+                *(
+                    and_(
+                        *(keys[prior] == cursor[prior] for prior in range(position)),
+                        key > cursor[position],
+                    )
+                    for position, key in enumerate(keys)
+                )
+            )
+        )
+    return connection.execute(query.order_by(*keys).limit(COMPRESSION_BATCH_ROWS)).mappings().all()
+
+
+def _recompress_row(connection, table, key_match):
+    """Replace one verified payload only while the stored text still matches the read."""
+    stored = connection.scalar(select(table.c.payload).where(*key_match))
+    if stored is None:
+        return 0
+    original = decode_payload(stored)
+    compressed = encode_payload(original)
+    if compressed == stored:
+        return 0
+    if decode_payload(compressed) != original:
+        raise ValueError("Lossless archive compression verification failed")
+    payload_column = table.c.payload
+    if connection.dialect.name in ("mysql", "mariadb"):
+        payload_column = payload_column.collate("utf8mb4_bin")
+    result = connection.execute(
+        table.update().where(*key_match, payload_column == stored).values(payload=compressed)
+    )
+    return result.rowcount
