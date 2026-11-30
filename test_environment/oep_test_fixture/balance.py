@@ -63,6 +63,17 @@ async def _resolve_interrupted_repair(store, journal, before, resolution, *, app
     return {"revision": resolution, "journal_status": status, "applied": False}
 
 
+def _statistics_payload(row, unit):
+    """Convert one kWh repair row to the Recorder counter's native units."""
+    converted = {"start": datetime.fromtimestamp(row["start"], UTC)}
+    for field in ("sum", "state"):
+        if row.get(field) is not None:
+            converted[field] = EnergyConverter.convert(row[field], "kWh", unit)
+    if row.get("last_reset") is not None:
+        converted["last_reset"] = datetime.fromtimestamp(row["last_reset"], UTC)
+    return converted
+
+
 def _prepare_repair_payloads(before, writes, metadata):
     """Retain original rows and convert replacements into Recorder units before journaling."""
     originals = {}
@@ -78,17 +89,41 @@ def _prepare_repair_payloads(before, writes, metadata):
         for entity, rows in writes[period].items():
             original_metadata = metadata[entity][1]
             unit = original_metadata["unit_of_measurement"]
-            normalized = []
-            for row in rows:
-                converted = {"start": datetime.fromtimestamp(row["start"], UTC)}
-                for field in ("sum", "state"):
-                    if row.get(field) is not None:
-                        converted[field] = EnergyConverter.convert(row[field], "kWh", unit)
-                if row.get("last_reset") is not None:
-                    converted["last_reset"] = datetime.fromtimestamp(row["last_reset"], UTC)
-                normalized.append(converted)
+            normalized = [_statistics_payload(row, unit) for row in rows]
             payloads.append((original_metadata, normalized, table))
     return originals, payloads
+
+
+def _repair_write_requested(data, journal, result):
+    """Validate an exact preview and enforce a quiet Recorder compilation window."""
+    if not data.get("apply"):
+        return False
+    if journal.get("status") == "applying":
+        raise ValueError(
+            "Previous correction outcome is ambiguous. Inspect Recorder before retrying"
+        )
+    if not result["repairs"]:
+        return False
+    if data.get("expected_revision") != result["revision"]:
+        raise ValueError("Preview changed. Inspect the current repair proposal first")
+    position = dt_util.utcnow().timestamp() % FINE_SECONDS
+    if min(position, FINE_SECONDS - position) < REPAIR_BOUNDARY_MARGIN_SECONDS:
+        raise ValueError(
+            "Close to Recorder compilation boundary. Retry the preview after twenty seconds"
+        )
+    return True
+
+
+def _check_replacement_sums(after, writes):
+    """Require each queued cumulative sum to appear in the Recorder readback."""
+    for period, entities in writes.items():
+        for entity, rows in entities.items():
+            actual = {row["start"]: row["sum"] for row in after[period][entity]}
+            if any(
+                abs(actual.get(row["start"], float("inf")) - row["sum"]) > ENERGY_TOLERANCE_KWH
+                for row in rows
+            ):
+                raise ValueError("Repair readback differs from the queued replacement")
 
 
 def declare_sources(hass, entry, roles, sample):
@@ -165,19 +200,8 @@ async def setup_balance(hass, entry):
             revision = sha256(json.dumps(writes, sort_keys=True).encode()).hexdigest()
             result = {"revision": revision, "repairs": repairs, "applied": False}
             result["journal_status"] = journal.get("status")
-            if call.data.get("apply") and journal.get("status") == "applying":
-                raise ValueError(
-                    "Previous correction outcome is ambiguous. Inspect Recorder before retrying"
-                )
-            if not call.data.get("apply") or not repairs:
+            if not _repair_write_requested(call.data, journal, result):
                 return result
-            if call.data.get("expected_revision") != revision:
-                raise ValueError("Preview changed. Inspect the current repair proposal first")
-            position = dt_util.utcnow().timestamp() % FINE_SECONDS
-            if min(position, FINE_SECONDS - position) < REPAIR_BOUNDARY_MARGIN_SECONDS:
-                raise ValueError(
-                    "Close to Recorder compilation boundary. Retry the preview after twenty seconds"
-                )
             metadata = await recorder.async_add_executor_job(
                 lambda: get_metadata(
                     hass, statistic_ids={entity for rows in writes.values() for entity in rows}
@@ -205,15 +229,7 @@ async def setup_balance(hass, entry):
             )
             if remaining:
                 raise ValueError("Repair readback failed. No automatic replay is permitted")
-            for period, entities in writes.items():
-                for entity, rows in entities.items():
-                    actual = {row["start"]: row["sum"] for row in after[period][entity]}
-                    if any(
-                        abs(actual.get(row["start"], float("inf")) - row["sum"])
-                        > ENERGY_TOLERANCE_KWH
-                        for row in rows
-                    ):
-                        raise ValueError("Repair readback differs from the queued replacement")
+            _check_replacement_sums(after, writes)
             result["applied"] = True
             result["journal_status"] = "completed"
             await store.async_save({**journal, "status": "completed", "proposal": result})

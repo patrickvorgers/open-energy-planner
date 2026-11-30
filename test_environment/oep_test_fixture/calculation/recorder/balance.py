@@ -132,13 +132,90 @@ def frame_replacements(originals, frames, fine_maps, entities):
     return writes
 
 
+def _source_reset_pairs(rows, width):
+    """Yield adjacent source rows that show a cumulative counter reset."""
+    for previous, current in pairwise(rows):
+        if current["sum"] - previous["sum"] >= -COUNTER_TOLERANCE_KWH:
+            continue
+        if current["start"] - previous["start"] != width:
+            raise ValueError("A simulated source reset across a history gap requires investigation")
+        yield previous, current
+
+
+def _previous_source_hour_differs(previous, previous_hour, hours, channel, expected):
+    """Check preceding hour totals against both native Recorder resolutions."""
+    hourly = hours[previous_hour]["sum"] - hours[previous_hour - HOUR_SECONDS]["sum"]
+    if abs(hourly - expected) > ENERGY_TOLERANCE_KWH:
+        return True
+    boundary = channel.get(previous_hour - FINE_SECONDS)
+    if not boundary:
+        return False
+    return abs(previous["sum"] - boundary["sum"] - expected) > ENERGY_TOLERANCE_KWH
+
+
+def _affected_source_hours(originals, entity, hours, channel, sample):
+    """Identify reset frames and any preceding hour whose total also changed."""
+    affected = {
+        row["start"] // HOUR_SECONDS * HOUR_SECONDS
+        for _, row in _source_reset_pairs(originals["hour"].get(entity, []), HOUR_SECONDS)
+    }
+    for previous, current in _source_reset_pairs(
+        originals["5minute"].get(entity, []), FINE_SECONDS
+    ):
+        start = current["start"] // HOUR_SECONDS * HOUR_SECONDS
+        affected.add(start)
+        previous_hour = previous["start"] // HOUR_SECONDS * HOUR_SECONDS
+        if (
+            previous_hour == start
+            or previous_hour not in hours
+            or previous_hour - HOUR_SECONDS not in hours
+        ):
+            continue
+        expected = sum(
+            sample(
+                datetime.fromtimestamp(previous_hour, UTC)
+                + timedelta(minutes=part * QUARTER_MINUTES)
+            )[entity]
+            for part in range(QUARTERS_PER_HOUR)
+        )
+        if _previous_source_hour_differs(previous, previous_hour, hours, channel, expected):
+            affected.add(previous_hour)
+    return affected
+
+
+def _source_frame(start, entity, hours, channel, sample):
+    """Reconstruct one complete origin frame from the simulated quarter energy."""
+    stamps = [
+        start - FINE_SECONDS,
+        *(start + part * FINE_SECONDS for part in range(PARTS_PER_HOUR)),
+    ]
+    if (
+        start not in hours
+        or start - HOUR_SECONDS not in hours
+        or any(stamp not in channel for stamp in stamps)
+    ):
+        raise ValueError(
+            "Complete source frames are required to reconstruct a simulated origin transition"
+        )
+    values = [
+        sample(quarter_start(datetime.fromtimestamp(stamp, UTC)))[entity] / PARTS_PER_QUARTER
+        for stamp in stamps[1:]
+    ]
+    total = sum(values)
+    return {
+        "values": values,
+        "hour_offset": total - (hours[start]["sum"] - hours[start - HOUR_SECONDS]["sum"]),
+        "fine_offset": total - (channel[stamps[-1]]["sum"] - channel[stamps[0]]["sum"]),
+    }, total
+
+
 def _normalize_source_frames(originals, roles, sample):
     """Return replacement views, notices and identities for simulated source counter resets.
 
     Source rows are left intact. Only complete affected frames can be reconstructed
     from the simulator's quarter energy.
     """
-    hourly, fine = originals["hour"], originals["5minute"]
+    fine = originals["5minute"]
     normalized = {}
     source_repairs = []
     corrected_sources = set()
@@ -147,67 +224,11 @@ def _normalize_source_frames(originals, roles, sample):
     for entity, role in roles.items():
         if role not in ("solar", "battery_charge", "battery_discharge"):
             continue
-        affected = set()
-        hours = {row["start"]: row for row in hourly.get(entity, [])}
-        for period, width in (("hour", HOUR_SECONDS), ("5minute", FINE_SECONDS)):
-            for previous, current in pairwise(originals[period].get(entity, [])):
-                if current["sum"] - previous["sum"] >= -COUNTER_TOLERANCE_KWH:
-                    continue
-                if current["start"] - previous["start"] != width:
-                    raise ValueError(
-                        "A simulated source reset across a history gap requires investigation"
-                    )
-                affected.add(current["start"] // HOUR_SECONDS * HOUR_SECONDS)
-                previous_hour = previous["start"] // HOUR_SECONDS * HOUR_SECONDS
-                if (
-                    period == "5minute"
-                    and previous_hour != current["start"] // HOUR_SECONDS * HOUR_SECONDS
-                    and previous_hour in hours
-                    and previous_hour - HOUR_SECONDS in hours
-                ):
-                    expected_previous = sum(
-                        sample(
-                            datetime.fromtimestamp(previous_hour, UTC)
-                            + timedelta(minutes=part * QUARTER_MINUTES)
-                        )[entity]
-                        for part in range(QUARTERS_PER_HOUR)
-                    )
-                    boundary = source_maps.get(entity, {}).get(previous_hour - FINE_SECONDS)
-                    if abs(
-                        hours[previous_hour]["sum"]
-                        - hours[previous_hour - HOUR_SECONDS]["sum"]
-                        - expected_previous
-                    ) > ENERGY_TOLERANCE_KWH or (
-                        boundary
-                        and abs(previous["sum"] - boundary["sum"] - expected_previous)
-                        > ENERGY_TOLERANCE_KWH
-                    ):
-                        affected.add(previous_hour)
-        for start in sorted(affected):
-            channel = source_maps.get(entity, {})
-            stamps = [
-                start - FINE_SECONDS,
-                *(start + part * FINE_SECONDS for part in range(PARTS_PER_HOUR)),
-            ]
-            if (
-                any(stamp not in channel for stamp in stamps)
-                or start not in hours
-                or start - HOUR_SECONDS not in hours
-            ):
-                raise ValueError(
-                    "Complete source frames are required to reconstruct a simulated origin transition"
-                )
-            values = [
-                sample(quarter_start(datetime.fromtimestamp(stamp, UTC)))[entity]
-                / PARTS_PER_QUARTER
-                for stamp in stamps[1:]
-            ]
-            total = sum(values)
-            source_frames.setdefault(start, {})[entity] = {
-                "values": values,
-                "hour_offset": total - (hours[start]["sum"] - hours[start - HOUR_SECONDS]["sum"]),
-                "fine_offset": total - (channel[stamps[-1]]["sum"] - channel[stamps[0]]["sum"]),
-            }
+        hours = {row["start"]: row for row in originals["hour"].get(entity, [])}
+        channel = source_maps.get(entity, {})
+        for start in sorted(_affected_source_hours(originals, entity, hours, channel, sample)):
+            frame, total = _source_frame(start, entity, hours, channel, sample)
+            source_frames.setdefault(start, {})[entity] = frame
             corrected_sources.add(entity)
             source_repairs.append(
                 {
