@@ -1013,9 +1013,10 @@ class PlanCoordinator:
             return False
         if "ev" not in data:
             return True
-        from .ev import capture, receive, watch_connections
+        from .ev import capture, watch_connections
 
-        self.ev = receive(data["ev"])
+        if not self._accept_service_ev_projection(data["ev"]):
+            return True
         watch_connections(self)
         if not (self.ev["vehicles"] or self.ev["points"]):
             return True
@@ -1024,7 +1025,20 @@ class PlanCoordinator:
         )
         if self.closed or self.ev_intent_generation != ev_intent_at_request:
             return False
-        self.ev = receive(reply)
+        self._accept_service_ev_projection(reply)
+        return True
+
+    def _accept_service_ev_projection(self, projection):
+        """Withdraw only EV authority for a malformed response and retain registered devices."""
+        from .ev import receive
+
+        try:
+            self.ev = receive(projection)
+        except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+            self.ev = {**self.ev, "revision": None}
+            self.refresh()
+            _LOGGER.warning("Invalid EV projection. Charging commands withdrawn")
+            return False
         return True
 
     def _accept_optional_service_projections(self, data):
