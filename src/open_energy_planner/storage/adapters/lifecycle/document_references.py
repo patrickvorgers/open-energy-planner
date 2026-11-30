@@ -60,14 +60,12 @@ def reference_hashes(value):
 
 def archive_family(namespace, name):
     """Recognize only explicitly admitted hash-addressed forecast and diagnostic families."""
-    if namespace in EXPIRING_NAMESPACES:
-        for kind in EXPIRING_KINDS:
-            prefix = kind + "-"
-            if name.startswith(prefix) and name.endswith(".json"):
-                identity = name[len(prefix) : -len(".json")]
-                if REFERENCE_PATTERN.fullmatch(identity):
-                    return kind, identity
-    return None, None
+    if namespace not in EXPIRING_NAMESPACES or not name.endswith(".json"):
+        return None, None
+    kind, _separator, identity = name.removesuffix(".json").rpartition("-")
+    if kind not in EXPIRING_KINDS or not REFERENCE_PATTERN.fullmatch(identity):
+        return None, None
+    return kind, identity
 
 
 def inline_native_weights(value):
