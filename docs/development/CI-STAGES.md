@@ -474,7 +474,7 @@ removed and renamed files. Split a 151-file PR. Do not hide files with provider
 path filters to fit the limit.
 
 This is the repository's PR ceiling, not a guarantee that every provider plan
-processes 150 files. CodeRabbit documents 150 files for Essentials and 100â€“300
+processes 150 files. CodeRabbit documents 150 files for Essentials and 100–300
 for open-source repositories depending on popularity. Inspect the actual review's
 processed and excluded files against the PR inventory. Split smaller when the
 provider's applicable limit would leave a partial review.
