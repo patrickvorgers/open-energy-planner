@@ -291,6 +291,13 @@ class BatteryState:
             raise ValueError("Calibration hold requires an aware deadline")
 
 
+def shared_inverter_ids(batteries, pv_sources):
+    """Return the converters connected to both battery storage and PV."""
+    return {battery.inverter_id for battery in batteries} & {
+        source.inverter_id for source in pv_sources
+    }
+
+
 def _validate_device_work(
     work: tuple, work_type: type, identity_fields: tuple[str, ...], error_message: str
 ) -> None:
@@ -428,12 +435,9 @@ class InstallationProblem:
 
     def _validate_shared_inverters(self):
         """Require hybrid capability where PV and batteries share an inverter."""
-        shared_inverter_ids = {state.inverter_id for state in self.batteries} & {
-            source.inverter_id for source in self.pv_sources
-        }
+        shared = shared_inverter_ids(self.batteries, self.pv_sources)
         if any(
-            not inverter.hybrid and inverter.inverter_id in shared_inverter_ids
-            for inverter in self.inverters
+            not inverter.hybrid and inverter.inverter_id in shared for inverter in self.inverters
         ):
             raise ValueError("PV and battery sharing requires a hybrid inverter")
 

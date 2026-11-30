@@ -2,8 +2,10 @@
 
 import hashlib
 import json
+from bisect import bisect_left
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
+from functools import cached_property
 from itertools import pairwise
 from math import isfinite
 
@@ -209,13 +211,14 @@ def parse_statistics(body, request):
     values = body["statistics"]
     if not isinstance(values, list) or not values:
         raise ValueError("Invalid statistics channel count")
-    channels = [_parse_statistics_channel(value, request) for value in values]
+    start = min(period_start for _rule_id, period_start in request.periods) - STATISTICS_HOUR
+    channels = [_parse_statistics_channel(value, start, request.end) for value in values]
     if sorted(channel.identity.statistic_id for channel in channels) != sorted(request.entity_ids):
         raise ValueError("Export statistics membership changed")
     return tuple(sorted(channels, key=lambda item: item.identity.statistic_id))
 
 
-def _parse_statistics_channel(value, request):
+def _parse_statistics_channel(value, start, end):
     """Build a bounded Recorder channel with an explicitly validated identity."""
     if not isinstance(value, dict) or set(value) != {
         "statistic_id",
@@ -228,7 +231,7 @@ def _parse_statistics_channel(value, request):
     rows = value["hours"]
     if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_HISTORY_HOURS:
         raise ValueError("Invalid statistics row count")
-    hours = _parse_statistics_hours(rows, request)
+    hours = _parse_statistics_hours(rows, start, end)
     identity = StatisticReference(
         **{key: value[key] for key in ("statistic_id", "metadata_id", "source", "unit")},
         reference_sum=hours[0][1],
@@ -237,21 +240,14 @@ def _parse_statistics_channel(value, request):
     return StatisticsChannel(identity, tuple(hours))
 
 
-def _parse_statistics_hours(rows, request):
+def _parse_statistics_hours(rows, start, end):
     """Validate ordered sums and optional physical states at requested UTC endpoints."""
     hours = []
     for row in rows:
         if not isinstance(row, list) or len(row) != 3 or type(row[0]) not in (float, int):
             raise ValueError("Invalid statistics row")
         instant = datetime.fromtimestamp(row[0], UTC)
-        if (
-            instant.minute
-            or instant.second
-            or instant.microsecond
-            or not min(start for _, start in request.periods) - STATISTICS_HOUR
-            <= instant
-            < request.end
-        ):
+        if instant.minute or instant.second or instant.microsecond or not start <= instant < end:
             raise ValueError("Statistics outside requested hour boundaries")
         total = energy(row[1])
         state = energy(row[2]) if row[2] is not None else None
@@ -286,12 +282,13 @@ def derive_statistics(request, channels, book, now):
         for seed in (book.seeds if book else ())
         if (seed.rule_id, seed.period_start) in active and seed.entity_id == request.entity_id
     }
+    endpoints = _StatisticsEndpoints(channels, request.end)
     for rule_id, start in request.periods:
         previous = seeds.get((rule_id, start))
         old = previous.statistics if previous else None
         try:
             seeds[rule_id, start] = _derive_statistics_seed(
-                request, channels, rule_id, start, old, now
+                request, channels, endpoints, rule_id, start, old, now
             )
         except (ValueError, KeyError):
             if old is None:
@@ -308,35 +305,36 @@ def derive_statistics(request, channels, book, now):
     return book if book is not None and result == book.seeds else CounterBook(now, result)
 
 
-def _statistics_endpoints(request, channels, start, old):
-    """Find a common opening or preserve the retained reference, then require the latest hour."""
-    maps = [{row[0]: row for row in channel.hours} for channel in channels]
-    first = (
-        old.reference_at - STATISTICS_HOUR
-        if old
-        else min(
-            (
-                instant
-                for instant in set.intersection(*(set(rows) for rows in maps))
-                if instant >= start - STATISTICS_HOUR
-            ),
-            default=request.end,
-        )
-    )
-    last = request.end - STATISTICS_HOUR
-    if last < first:
-        raise ValueError("No completed statistics endpoint")
-    selected = []
-    for rows in maps:
-        selected.append((rows[first], rows[last]))
-    return first, selected
+class _StatisticsEndpoints:
+    """Reuse one parsed Recorder hour index for all periods in the same accepted report."""
+
+    def __init__(self, channels, end):
+        self.by_channel = tuple({row[0]: row for row in channel.hours} for channel in channels)
+        self.end = end
+
+    @cached_property
+    def common_hours(self):
+        """Find shared hours lazily. An existing reference requires an exact lookup instead."""
+        return tuple(sorted(set.intersection(*(set(rows) for rows in self.by_channel))))
+
+    def selected(self, start, old):
+        """Keep a retained reference fixed. New periods require their first common hour."""
+        if old:
+            first = old.reference_at - STATISTICS_HOUR
+        else:
+            position = bisect_left(self.common_hours, start - STATISTICS_HOUR)
+            first = self.common_hours[position] if position < len(self.common_hours) else self.end
+        last = self.end - STATISTICS_HOUR
+        if last < first:
+            raise ValueError("No completed statistics endpoint")
+        return first, tuple((rows[first], rows[last]) for rows in self.by_channel)
 
 
-def _derive_statistics_seed(request, channels, rule_id, start, old, now):
+def _derive_statistics_seed(request, channels, endpoints, rule_id, start, old, now):
     """Advance one rule's measured checkpoint while retaining its reference and prefix."""
     from open_energy_planner.contracts.bonus import CounterSeed
 
-    first, selected = _statistics_endpoints(request, channels, start, old)
+    first, selected = endpoints.selected(start, old)
     identities = tuple(
         replace(channel.identity, reference_sum=points[0][1], latest_sum=points[-1][1])
         for channel, points in zip(channels, selected, strict=True)

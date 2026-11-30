@@ -73,6 +73,21 @@ def integrals(steps, windows):
         ValueError: Source steps are reordered or overlap, windows are invalid
             or overlap, or a window has missing source coverage.
     """
+    spans = _source_spans(steps)
+    source_index, previous_end, result = 0, None, []
+    for start, end in windows:
+        if end <= start or (previous_end is not None and start < previous_end):
+            raise ValueError("Household integration windows overlap or are invalid")
+        previous_end = end
+        # A source span can still supply the next window when it extends past this one.
+        while source_index < len(spans) and spans[source_index][1] <= start:
+            source_index += 1
+        result.append(_integrate_window(spans, source_index, start, end))
+    return tuple(result)
+
+
+def _source_spans(steps):
+    """Check all source ordering and overlaps before slicing to target windows."""
     spans = tuple(
         (step.start, step.start + timedelta(hours=step.duration_h), step.kwh) for step in steps
     )
@@ -81,26 +96,23 @@ def integrals(steps, windows):
             raise ValueError("Household component coverage out of order")
         if previous[1] > current[0]:
             raise ValueError("Household component coverage overlaps")
-    source_index, previous_end, result = 0, None, []
-    for start, end in windows:
-        if end <= start or (previous_end is not None and start < previous_end):
-            raise ValueError("Household integration windows overlap or are invalid")
-        previous_end = end
-        while source_index < len(spans) and spans[source_index][1] <= start:
-            source_index += 1
-        cursor, amounts, index = start, [], source_index
-        while index < len(spans) and spans[index][0] < end:
-            source_start, source_end, energy = spans[index]
-            left, right = max(start, source_start), min(end, source_end)
-            if left != cursor:
-                raise ValueError("Household component coverage missing")
-            amounts.append(energy * ((right - left) / (source_end - source_start)))
-            cursor = right
-            index += 1
-        if cursor != end:
+    return spans
+
+
+def _integrate_window(spans, index, start, end):
+    """Scale overlap within one window and require continuous source coverage here."""
+    cursor, amounts = start, []
+    while index < len(spans) and spans[index][0] < end:
+        source_start, source_end, energy = spans[index]
+        left, right = max(start, source_start), min(end, source_end)
+        if left != cursor:
             raise ValueError("Household component coverage missing")
-        result.append(fsum(amounts))
-    return tuple(result)
+        amounts.append(energy * ((right - left) / (source_end - source_start)))
+        cursor = right
+        index += 1
+    if cursor != end:
+        raise ValueError("Household component coverage missing")
+    return fsum(amounts)
 
 
 def replace_cycle(steps, work, horizon_start, horizon_end):
@@ -162,11 +174,21 @@ def validate_components(problem, components, *, controlled_entities=()):
         return
     if len(controlled_entities) != len(problem.ev_work) + len(problem.thermal_work):
         raise ValueError("Household component ownership unavailable")
+    _validate_component_identities(components, controlled)
+    _validate_component_energy(problem, components)
+
+
+def _validate_component_identities(components, controlled):
+    """Require one household remainder and one owner for each controlled source."""
     entities = [component.entity_id for component in components]
     if len(set(entities)) != len(entities) or entities.count(None) != 1:
         raise ValueError("Household component identities overlap")
     if len(set(controlled)) != len(controlled) or not set(controlled) <= set(entities):
         raise ValueError("Controlled household components overlap")
+
+
+def _validate_component_energy(problem, components):
+    """Check proposed energy against both the installation balance and original evidence."""
     windows = tuple(
         (interval.start, interval.start + timedelta(hours=interval.duration_h))
         for interval in problem.intervals

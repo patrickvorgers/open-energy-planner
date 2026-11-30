@@ -220,6 +220,11 @@ def test_budget_confirmation_uses_fixed_statistics_reference_despite_physical_up
                     url + "/v1/contracts/budgets", json=body | changes
                 ) as response:
                     assert response.status == status
+            async with session.get(url + "/v1/contracts/budgets") as response:
+                after_rejection = await response.json()
+            assert after_rejection["counter_version"] == saved["counter_version"]
+            assert after_rejection["budgets"][0]["confirmation"] == budget["confirmation"]
+            assert read_current(tmp_path, CounterStore).version == saved["counter_version"]
             async with session.get(url + "/v1/snapshot") as response:
                 config_body = (await response.json())["measurement_config"]
             config = parse_configuration(config_body, revision=config_body["revision"])

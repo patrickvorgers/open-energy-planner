@@ -51,7 +51,11 @@ def read_capture(documents, path, family, day, timezone):
     """Validate ownership, chronology and complete immutable forecast vectors before selection."""
     if not documents.exists(path):
         return None
-    envelope = documents.read(path)
+    return _checked_capture(documents.read(path), family, day, timezone)
+
+
+def _checked_capture(envelope, family, day, timezone):
+    """Validate one read envelope before its predictions become comparison evidence."""
     record = envelope["capture"]
     hours, _end = comparison_hours(day, timezone)
     start, _end = day_window(day.isoformat(), timezone)
@@ -87,7 +91,7 @@ def _update_pending_capture(documents, pointer, prefix, family, timezone, foreca
         pending = documents.read(pointer)
         pending_day = datetime.fromisoformat(pending["capture"]["day"]).date()
         # Apply the same evidence validation to mutable and frozen captures.
-        read_capture(documents, pointer, family, pending_day, timezone)
+        _checked_capture(pending, family, pending_day, timezone)
         if pending_day <= today:
             target = prefix + pending_day.isoformat() + ".json"
             if not documents.exists(target):
@@ -143,6 +147,32 @@ def _score_live_window(day, record, values, *, include_replay_metadata):
     }
 
 
+def _completed_capture_dates(prefix, today, timezone, now):
+    """Yield only completed local days newest first, with exact archive keys."""
+    for offset in range(MAX_ACCURACY_LOOKBACK_DAYS):
+        day = today - timedelta(days=offset)
+        hours, end = comparison_hours(day, timezone)
+        if end <= now:
+            yield day, hours, prefix + day.isoformat() + ".json"
+
+
+def _retained_live_captures(documents, dates, family, timezone, *, all_days):
+    """Batch a complete device scan. Leave the household's early exit lazy."""
+    envelopes = None
+    if all_days:
+        dates = tuple(dates)
+        envelopes = documents.read_many(path for _, _, path in dates)
+    for day, hours, path in dates:
+        if envelopes is None:
+            capture = read_capture(documents, path, family, day, timezone)
+        elif path in envelopes:
+            capture = _checked_capture(envelopes[path], family, day, timezone)
+        else:
+            continue
+        if capture is not None:
+            yield day, hours, capture
+
+
 def _live_windows(
     documents,
     prefix,
@@ -164,13 +194,11 @@ def _live_windows(
     the lookback and includes source and hour metadata for replay comparison.
     """
     windows = []
-    for offset in range(MAX_ACCURACY_LOOKBACK_DAYS):
-        day = today - timedelta(days=offset)
-        hours, end = comparison_hours(day, timezone)
-        if end > now:
-            continue
-        record = read_capture(documents, prefix + day.isoformat() + ".json", family, day, timezone)
-        if record is None or set(record["predictions"]) != set(forecasts):
+    dates = _completed_capture_dates(prefix, today, timezone, now)
+    for day, hours, record in _retained_live_captures(
+        documents, dates, family, timezone, all_days=include_replay_metadata
+    ):
+        if set(record["predictions"]) != set(forecasts):
             continue
         if "*" in excluded_dates or day.isoformat() in excluded_dates:
             result["excluded_reason"] = (

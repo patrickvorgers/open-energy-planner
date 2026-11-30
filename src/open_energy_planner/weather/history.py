@@ -1,6 +1,7 @@
 """Replaceable Open-Meteo temperature adapter. Numerical models never import provider payloads."""
 
 import asyncio
+import json
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from itertools import groupby, pairwise
@@ -62,21 +63,7 @@ class TemperatureDays:
 
     def save(self, first, last, rows, previous):
         """Replace corrected values while retaining accepted hours omitted by the provider."""
-        by_day = {
-            day: {row.start: row for row in previous.get(day, ())}
-            for day in (first + offset * DAY for offset in range((last - first).days + 1))
-        }
-        for row in rows:
-            hours = by_day.get(row.start.date())
-            if hours is not None:
-                original = hours.get(row.start)
-                if original is None or original.celsius != row.celsius:
-                    hours[row.start] = row
-        changed = {}
-        for day, hours in by_day.items():
-            accepted = tuple(hours[start] for start in sorted(hours))
-            if accepted != previous.get(day):
-                changed[day] = accepted
+        changed = _changed_temperature_days(first, last, rows, previous)
         if changed:
             with self.documents.transaction():
                 for day, hours in changed.items():
@@ -85,6 +72,26 @@ class TemperatureDays:
                         [[row.start.hour, row.celsius, row.known_at.isoformat()] for row in hours],
                     )
         return {**previous, **changed}
+
+
+def _changed_temperature_days(first, last, rows, previous):
+    """Reconcile the requested UTC days without relabelling unchanged observations."""
+    by_day = {
+        day: {row.start: row for row in previous.get(day, ())}
+        for day in (first + offset * DAY for offset in range((last - first).days + 1))
+    }
+    for row in rows:
+        hours = by_day.get(row.start.date())
+        if hours is not None:
+            original = hours.get(row.start)
+            if original is None or original.celsius != row.celsius:
+                hours[row.start] = row
+    changed = {}
+    for day, hours in by_day.items():
+        accepted = tuple(hours[start] for start in sorted(hours))
+        if accepted != previous.get(day):
+            changed[day] = accepted
+    return changed
 
 
 class OpenMeteoTemperatureSource:
@@ -184,32 +191,33 @@ class OpenMeteoTemperatureSource:
                 raw.extend(part)
                 if len(raw) > 2 * BYTES_PER_KIB * BYTES_PER_KIB:
                     raise ValueError("Weather response exceeds size limit")
-        import json
+        return _parse_temperature_rows(raw, now)
 
-        body = json.loads(raw)
-        if body.get("hourly_units", {}).get("temperature_2m") != "°C":
-            raise ValueError("Unsupported temperature unit")
-        hours = body["hourly"]
-        times, values = hours["time"], hours["temperature_2m"]
-        if (
-            not isinstance(times, list)
-            or not isinstance(values, list)
-            or len(times) != len(values)
-            or len(times) > MAX_WEATHER_HOURS
-        ):
-            raise ValueError("Invalid weather coverage")
-        result = []
-        for stamp, value in zip(times, values, strict=True):
-            if value is None:
-                continue
-            if type(stamp) not in (int, float):
-                raise ValueError("Invalid weather timestamp")
-            result.append(TemperatureHour(datetime.fromtimestamp(stamp, UTC), value, now))
-        if any(
-            previous_item.start >= next_item.start for previous_item, next_item in pairwise(result)
-        ):
-            raise ValueError("Unordered weather timestamps")
-        return tuple(result)
+
+def _parse_temperature_rows(raw, now):
+    """Normalize ordered Celsius observations and keep their shared receipt time."""
+    body = json.loads(raw)
+    if body.get("hourly_units", {}).get("temperature_2m") != "°C":
+        raise ValueError("Unsupported temperature unit")
+    hours = body["hourly"]
+    times, values = hours["time"], hours["temperature_2m"]
+    if (
+        not isinstance(times, list)
+        or not isinstance(values, list)
+        or len(times) != len(values)
+        or len(times) > MAX_WEATHER_HOURS
+    ):
+        raise ValueError("Invalid weather coverage")
+    result = []
+    for stamp, value in zip(times, values, strict=True):
+        if value is None:
+            continue
+        if type(stamp) not in (int, float):
+            raise ValueError("Invalid weather timestamp")
+        result.append(TemperatureHour(datetime.fromtimestamp(stamp, UTC), value, now))
+    if any(previous_item.start >= next_item.start for previous_item, next_item in pairwise(result)):
+        raise ValueError("Unordered weather timestamps")
+    return tuple(result)
 
 
 @asynccontextmanager
