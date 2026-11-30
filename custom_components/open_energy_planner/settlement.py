@@ -203,7 +203,6 @@ def _frame(usable, datasets, entities, cursor, right):
 def _read_settlement(hass, request, imports, exports, entities, start, end):
     """Scan bounded intervals and keep coverage open for missing or invalid evidence."""
     usable, datasets = _recorder_endpoints(hass, entities, start, end)
-    frames, cursor, unavailable = [], start, False
     base_report = {
         "request_version": request["version"],
         "imports": imports,
@@ -212,6 +211,15 @@ def _read_settlement(hass, request, imports, exports, entities, start, end):
         "scanned_until": end.isoformat(),
     }
     report_bytes = len(json.dumps(base_report).encode())
+    frames, cursor = _scan_settlement_frames(usable, datasets, entities, start, end, report_bytes)
+    if cursor <= start:
+        return None
+    return {**base_report, "frames": frames, "scanned_until": cursor.isoformat()}
+
+
+def _scan_settlement_frames(usable, datasets, entities, start, end, report_bytes):
+    """Advance the scanned cursor only through intervals that fit the existing report budget."""
+    frames, cursor, unavailable = [], start, False
     for _ in range(MAX_CAPTURE_INTERVALS):
         if cursor >= end:
             break
@@ -237,17 +245,20 @@ def _read_settlement(hass, request, imports, exports, entities, start, end):
                 )
             unavailable = True
         cursor = right
-    return (
-        {
-            "request_version": request["version"],
-            "imports": imports,
-            "exports": exports,
-            "frames": frames,
-            "scanned_until": cursor.isoformat(),
-        }
-        if cursor > start
-        else None
-    )
+    return frames, cursor
+
+
+def _capture_range(request, now):
+    """Admit only aware Recorder windows within the completed bounded history."""
+    start, end = (datetime.fromisoformat(request[key]) for key in ("start", "end"))
+    if (
+        start.utcoffset() is None
+        or end.utcoffset() is None
+        or not timedelta(0) < end - start <= timedelta(days=MAX_CAPTURE_DAYS)
+        or end > now
+    ):
+        raise ValueError("Invalid settlement capture range")
+    return start, end
 
 
 class SettlementBridge:
@@ -274,14 +285,7 @@ class SettlementBridge:
         now = dt_util.utcnow()
         if not self._claim_request(request, now):
             return None
-        start, end = (datetime.fromisoformat(request[key]) for key in ("start", "end"))
-        if (
-            start.utcoffset() is None
-            or end.utcoffset() is None
-            or not timedelta(0) < end - start <= timedelta(days=MAX_CAPTURE_DAYS)
-            or end > now
-        ):
-            raise ValueError("Invalid settlement capture range")
+        start, end = _capture_range(request, now)
         manager = await async_get_manager(self.hass)
         imports, exports = _grid_meters(manager.data)
         bindings = request["bindings"]
