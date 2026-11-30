@@ -22,14 +22,17 @@ def _validate_recovery_action(label, path):
     """
     if (label is None) != (path is None):
         raise ValueError("A recovery action needs both label and destination")
-    if path is not None and (
-        not _non_blank_text(label)
-        or not isinstance(path, str)
-        or not path.startswith("/")
-        or path.startswith("//")
-        or "\\" in path
-    ):
+    if path is None:
+        return
+    if not _non_blank_text(label) or not _is_installation_path(path):
         raise ValueError("A recovery action must stay in the current installation")
+
+
+def _is_installation_path(path):
+    """Recognize only the recovery path syntax accepted by this wire contract."""
+    if not isinstance(path, str) or not path.startswith("/"):
+        return False
+    return not path.startswith("//") and "\\" not in path
 
 
 class Severity(StrEnum):
@@ -105,19 +108,10 @@ class Notification:
                 a positive integer within the JSON safe range.
             TypeError: Diagnostic details are present but are not text.
         """
-        if self.since is not None and (
-            not isinstance(self.since, datetime) or self.since.utcoffset() is None
-        ):
-            raise ValueError("A notification start must include its timezone")
+        _validate_start_time(self.since)
         if self.detail is not None and not isinstance(self.detail, str):
             raise TypeError("Notification details must be text")
-        if self.auto_clear_minutes is not None and (
-            type(self.auto_clear_minutes) is not int
-            or not 0 < self.auto_clear_minutes <= MAX_NOTIFICATION_LIFETIME_MINUTES
-        ):
-            raise ValueError(
-                "A temporary notification needs a positive whole-minute lifetime within the JSON safe-integer range"
-            )
+        _validate_lifetime(self.auto_clear_minutes)
 
     def document(self, owner: str, *, stale: bool = False, fallback: bool = False) -> dict:
         """Serialize display fields and ownership without exposing executable actions."""
@@ -134,3 +128,21 @@ class Notification:
             "fallback": fallback,
             **({"auto_clear_minutes": self.auto_clear_minutes} if self.auto_clear_minutes else {}),
         }
+
+
+def _validate_start_time(since):
+    """Require an aware datetime for an optional episode start."""
+    if since is None:
+        return
+    if not isinstance(since, datetime) or since.utcoffset() is None:
+        raise ValueError("A notification start must include its timezone")
+
+
+def _validate_lifetime(minutes):
+    """Keep durations as positive whole minutes representable on both sides of JSON."""
+    if minutes is None:
+        return
+    if type(minutes) is not int or not 0 < minutes <= MAX_NOTIFICATION_LIFETIME_MINUTES:
+        raise ValueError(
+            "A temporary notification needs a positive whole-minute lifetime within the JSON safe-integer range"
+        )

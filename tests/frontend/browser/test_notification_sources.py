@@ -190,7 +190,7 @@ def test_invalid_source_metadata_cannot_clear_last_confirmed_problem(app_page, i
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
 @pytest.mark.parametrize(
     "previous_fallback,current_fallback,retain",
-    [(False, True, True), (True, True, False), (False, False, False)],
+    [(False, True, True), (True, True, False), (False, False, False), (True, False, False)],
 )
 def test_unknown_owner_retains_authoritative_advice_over_a_same_key_fallback(
     app_page, previous_fallback, current_fallback, retain
