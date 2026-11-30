@@ -14,8 +14,8 @@ from script.ci.ha_suites import HA_WORKERS
 from script.ci.pytest_suites import pytest_arguments
 
 
-def image_checks(profile, suites):
-    """Use execution's suite arguments and worker plugin without running fixtures or services."""
+def _base_collection_checks(profile, suites):
+    """Use the native and targeted HA arguments selected for the profile."""
     if profile.startswith("selected:"):
         yield "ci", "native", pytest_arguments("ci", collect_only=True)
         for suite in sorted(suites & PYTEST_AREAS.keys()):
@@ -32,6 +32,27 @@ def image_checks(profile, suites):
             "native",
             pytest_arguments(native_suite, collect_only=True, arguments=native_arguments),
         )
+
+
+def _ha_collection_checks():
+    """Collect every legacy HA integration worker and the separate contracts."""
+    yield "ha-contracts", "ha-tests", pytest_arguments("ha-contracts", collect_only=True)
+    for worker in range(HA_WORKERS):
+        yield (
+            f"ha-{worker}",
+            "ha-tests",
+            pytest_arguments(
+                "ha",
+                worker=worker,
+                collect_only=True,
+                arguments=("--ignore=tests/custom_component/integration/contracts",),
+            ),
+        )
+
+
+def image_checks(profile, suites):
+    """Use execution's suite arguments and worker plugin without running fixtures or services."""
+    yield from _base_collection_checks(profile, suites)
     for suite in sorted(suites & set(FUNCTIONAL_DATABASE_SUITES)):
         yield suite, "db-tests", pytest_arguments(suite, collect_only=True)
     if "performance-queries" in suites:
@@ -41,18 +62,7 @@ def image_checks(profile, suites):
             pytest_arguments("performance-queries", collect_only=True),
         )
     if "ha" in suites:
-        yield "ha-contracts", "ha-tests", pytest_arguments("ha-contracts", collect_only=True)
-        for worker in range(HA_WORKERS):
-            yield (
-                f"ha-{worker}",
-                "ha-tests",
-                pytest_arguments(
-                    "ha",
-                    worker=worker,
-                    collect_only=True,
-                    arguments=("--ignore=tests/custom_component/integration/contracts",),
-                ),
-            )
+        yield from _ha_collection_checks()
     if "ha" in suites or "provisioning" in suites:
         yield (
             "provisioning-imports",
