@@ -136,47 +136,46 @@ class DailySolarTraining:
         return withdrawn, revisions, site_revision
 
     @staticmethod
-    def _validate_pointer(pointer, binding, day, boundary):
-        """Accept an absent pointer or validate the stored reference without modifying it.
+    def _stored_digest(value):
+        """Identify a canonical hash-addressed archive reference."""
+        return isinstance(value, str) and fullmatch("[0-9a-f]{64}", value) is not None
 
-        The training day uses the installation calendar. The evidence boundary
-        is UTC midnight. Invalid persisted fields raise ValueError.
-        """
-        if pointer is not None and (
+    @classmethod
+    def _validate_pointer(cls, pointer, binding, day, boundary):
+        """Validate the retained report, bindings and completed local-day evidence."""
+        if pointer is None:
+            return
+        if (
             not isinstance(pointer, dict)
             or set(pointer) != {"binding", "day", "inputs", "report", "usable", "validation_end"}
             or pointer["binding"] != binding
             or not isinstance(pointer["day"], str)
             or pointer["day"] > day
-            or not isinstance(pointer["report"], str)
-            or fullmatch("[0-9a-f]{64}", pointer["report"]) is None
-            or not isinstance(pointer["inputs"], str)
-            or fullmatch("[0-9a-f]{64}", pointer["inputs"]) is None
-            or (
-                pointer["usable"] is not None
-                and (
-                    not isinstance(pointer["usable"], str)
-                    or fullmatch("[0-9a-f]{64}", pointer["usable"]) is None
-                )
-            )
+            or not cls._stored_digest(pointer["report"])
+            or not cls._stored_digest(pointer["inputs"])
+            or (pointer["usable"] is not None and not cls._stored_digest(pointer["usable"]))
             or not isinstance(pointer["validation_end"], str)
         ):
             raise ValueError("Invalid solar training pointer")
-        if pointer:
-            try:
-                validation_end = datetime.fromisoformat(pointer["validation_end"])
-                if (
-                    date.fromisoformat(pointer["day"]).isoformat() != pointer["day"]
-                    or validation_end.tzinfo is None
-                    or validation_end.utcoffset() != boundary.utcoffset()
-                    or validation_end
-                    != validation_end.replace(hour=0, minute=0, second=0, microsecond=0)
-                    or validation_end > boundary
-                    or validation_end.isoformat() != pointer["validation_end"]
-                ):
-                    raise ValueError("Invalid solar training pointer")
-            except ValueError:
-                raise ValueError("Invalid solar training pointer") from None
+        cls._validate_pointer_window(pointer, boundary)
+
+    @staticmethod
+    def _validate_pointer_window(pointer, boundary):
+        """Require a local calendar day and canonical, completed UTC evidence cutoff."""
+        try:
+            validation_end = datetime.fromisoformat(pointer["validation_end"])
+            if (
+                date.fromisoformat(pointer["day"]).isoformat() != pointer["day"]
+                or validation_end.tzinfo is None
+                or validation_end.utcoffset() != boundary.utcoffset()
+                or validation_end
+                != validation_end.replace(hour=0, minute=0, second=0, microsecond=0)
+                or validation_end > boundary
+                or validation_end.isoformat() != pointer["validation_end"]
+            ):
+                raise ValueError("Invalid solar training pointer")
+        except ValueError:
+            raise ValueError("Invalid solar training pointer") from None
 
     def prepare(
         self,
@@ -200,7 +199,43 @@ class DailySolarTraining:
         """
         local = now.astimezone(ZoneInfo(location.timezone))
         boundary = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-        binding = version(
+        binding = self._training_binding(
+            source, inverter, location, evidence_revision, run_evidence_revision
+        )
+        name = "training-current-" + binding + ".json"
+        pointer = self.store.documents.read(name) if self.store.documents.exists(name) else None
+        day = local.date().isoformat()
+        self._validate_pointer(pointer, binding, day, boundary)
+        previous = self.read(pointer["report"], binding) if pointer else None
+        token = {
+            "name": name,
+            "binding": binding,
+            "day": day,
+            "previous": pointer,
+            "validation_end": boundary.isoformat(),
+        }
+        if pointer and pointer["day"] == day and previous.summary.status not in RETRYABLE_TRAINING:
+            return self.usable(pointer, previous), token
+        inputs = self._completed_input_version(history, weather, runs, feedback, boundary)
+        token["inputs"] = inputs
+        if (
+            pointer
+            and pointer["inputs"] == inputs
+            and (
+                previous.summary.status not in RETRYABLE_TRAINING
+                or pointer["validation_end"] == token["validation_end"]
+            )
+        ):
+            if pointer["day"] != day:
+                self.store.documents.write(name, {**pointer, "day": day})
+            return self.usable(pointer, previous), token
+        return None, token
+
+    def _training_binding(
+        self, source, inverter, location, evidence_revision, run_evidence_revision
+    ):
+        """Bind training to current physical settings and durable evidence epochs."""
+        return version(
             {
                 "source": document(source),
                 "evidence_revision": self.revision(source.entity_id)
@@ -217,21 +252,11 @@ class DailySolarTraining:
                 "library_version": distribution_version("xgboost-cpu"),
             }
         )
-        name = "training-current-" + binding + ".json"
-        pointer = self.store.documents.read(name) if self.store.documents.exists(name) else None
-        day = local.date().isoformat()
-        self._validate_pointer(pointer, binding, day, boundary)
-        previous = self.read(pointer["report"], binding) if pointer else None
-        token = {
-            "name": name,
-            "binding": binding,
-            "day": day,
-            "previous": pointer,
-            "validation_end": boundary.isoformat(),
-        }
-        if pointer and pointer["day"] == day and previous.summary.status not in RETRYABLE_TRAINING:
-            return self.usable(pointer, previous), token
-        inputs = version(
+
+    @staticmethod
+    def _completed_input_version(history, weather, runs, feedback, boundary):
+        """Version the same admissible historical inputs without current-day leakage."""
+        return version(
             {
                 "hours": [document(row) for row in history.hours if row.start <= boundary],
                 "weather": [document(row) for row in weather if row.start < boundary],
@@ -244,19 +269,6 @@ class DailySolarTraining:
                 else None,
             }
         )
-        token["inputs"] = inputs
-        if (
-            pointer
-            and pointer["inputs"] == inputs
-            and (
-                previous.summary.status not in RETRYABLE_TRAINING
-                or pointer["validation_end"] == token["validation_end"]
-            )
-        ):
-            if pointer["day"] != day:
-                self.store.documents.write(name, {**pointer, "day": day})
-            return self.usable(pointer, previous), token
-        return None, token
 
     def read(self, reference, binding):
         """Cache a validated immutable result without changing its original creation time."""

@@ -472,11 +472,21 @@ def test_current_publication_failure_remains_a_planning_error(caplog):
 
 
 def test_publication_success_is_logged_only_after_acknowledgement(caplog):
-    """Hold a valid plan at persistence. Announce success only after that write is acknowledged."""
+    """Retain the blocker and publish available status only after persistence acknowledges the plan."""
+    from open_energy_planner.activities.events import Health
+    from open_energy_planner.notifications.model import NoticeText
 
     async def scenario():
         """Exercise real solving while delaying only the publication acknowledgement."""
         entered, accepted = asyncio.Event(), asyncio.Event()
+        availability = []
+        notice = NoticeText(
+            "Waiting for a required measurement",
+            "Check the selected battery power sensor.",
+            "Check installation",
+            "/setup",
+        )
+        explanations = iter((notice, None))
 
         async def publish(document):
             """Keep the complete validated document pending until persistence accepts it."""
@@ -484,16 +494,40 @@ def test_publication_success_is_logged_only_after_acknowledgement(caplog):
             entered.set()
             await accepted.wait()
 
-        coordinator = PlanningCoordinator(service(), publish)
+        coordinator = PlanningCoordinator(
+            service(), publish, clock=lambda: NOW, explain=lambda reason: next(explanations)
+        )
+        coordinator.events = SimpleNamespace(
+            start=AsyncMock(return_value=None),
+            availability=lambda *event: availability.append(event),
+        )
+        blocker = "required_measurement_unavailable"
+        coordinator.invalidate(blocker)
+        coordinator.invalidate(blocker)
+        unavailable = ("planning", Health.UNAVAILABLE, notice.message)
+        assert availability == [unavailable, unavailable]
         coordinator.submit(capture(NOW))
         await asyncio.wait_for(entered.wait(), 5)
         try:
             assert coordinator.published is None
+            assert coordinator.status == "calculating"
+            assert coordinator.blocked_since == NOW
+            assert coordinator.block_reason == blocker
+            assert coordinator.block_text == notice
+            assert availability == [unavailable, unavailable]
             assert not any("Plan published" in message for message in caplog.messages)
         finally:
             accepted.set()
             await coordinator.wait()
         assert coordinator.status == "ready"
+        assert coordinator.blocked_since is None
+        assert coordinator.block_reason is None
+        assert coordinator.block_text is None
+        assert availability == [
+            unavailable,
+            unavailable,
+            ("planning", Health.AVAILABLE, "A validated plan is available."),
+        ]
         messages = [message for message in caplog.messages if "Plan published" in message]
         assert len(messages) == 1
         assert "Validated forecast intervals: 192" in messages[0]
