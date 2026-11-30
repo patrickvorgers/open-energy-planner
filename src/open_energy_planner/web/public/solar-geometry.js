@@ -17,3 +17,15 @@ export function editableSolarPanels(source) {
     const azimuths = LEGACY_AZIMUTHS[source.orientation || "south"];
     return azimuths.map((azimuth, index) => ({panel_id: String(index), name: "", capacity_w: source.capacity_w ? source.capacity_w / azimuths.length : null, azimuth, tilt: source.tilt ?? DEFAULT_PANEL_TILT_DEGREES}));
 }
+
+/** Preserve untouched legacy geometry and serialize edited planes without changing their exact values. */
+export function solarGeometryForSave(source, originals, panels) {
+    if (!panels.length) throw new Error("Add at least one panel group for this production meter.");
+    const unchangedManual = !source.panels?.length && JSON.stringify(panels) === JSON.stringify(originals);
+    return {
+        capacity_w: unchangedManual ? source.capacity_w : panels.reduce((total, panel) => total + panel.capacity_w, 0),
+        orientation: source.orientation || "south",
+        tilt: source.tilt ?? DEFAULT_PANEL_TILT_DEGREES,
+        panels: unchangedManual ? [] : panels,
+    };
+}

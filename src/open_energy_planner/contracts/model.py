@@ -67,6 +67,11 @@ class ContractSchedule:
             for value in (self.contract_id, self.market_area, self.currency)
         ):
             raise ValueError("Explicit bounded contract identity is required")
+        self._validate_tariff_periods()
+        self._validate_bonus_versions()
+
+    def _validate_tariff_periods(self):
+        """Require ordered, contiguous tariff periods with an open-ended last period."""
         if not isinstance(self.periods, tuple) or not 1 <= len(self.periods) <= MAX_CONTRACT_ITEMS:
             raise ValueError("Contract requires 1-64 immutable periods")
         if not all(isinstance(period, ContractPeriod) for period in self.periods):
@@ -81,6 +86,9 @@ class ContractSchedule:
                 )
         if self.periods[-1].effective_until is not None:
             raise ValueError("The last price rule must remain active until replaced")
+
+    def _validate_bonus_versions(self):
+        """Check unique active dates and one counter calendar per bonus family."""
         if (
             not isinstance(self.bonuses, tuple)
             or len(self.bonuses) > MAX_CONTRACT_ITEMS
@@ -98,7 +106,7 @@ class ContractSchedule:
             raise ValueError("At most eight independent bonus rules are supported")
         for versions in families.values():
             first = versions[0]
-            if len({rule.effective_from for rule in versions}) != len(versions) or any(
+            if any(
                 (rule.timezone, rule.reset_month, rule.reset_day, rule.contract_start)
                 != (first.timezone, first.reset_month, first.reset_day, first.contract_start)
                 for rule in versions
