@@ -10,11 +10,11 @@ from script.ci.browser_suites import machine_workers
 
 
 def write_browser_evidence(directory, *, collected_only=False, machine=None):
-    """Describe one passing independent case and three genuinely empty peers without changing other suite oracles."""
+    """Describe one passing independent case and five genuinely empty peers without changing other suite oracles."""
     directory = Path(directory)
     identity = "tests/frontend/browser/test_example.py::test_example"
     combined = ElementTree.Element("testsuites")
-    for worker, selected in ((0, [identity]), (1, []), (2, []), (3, [])):
+    for worker, selected in ((0, [identity]), (1, []), (2, []), (3, []), (4, []), (5, [])):
         if machine is not None and worker // 2 != machine:
             continue
         location = directory / f"browser-{worker}"
