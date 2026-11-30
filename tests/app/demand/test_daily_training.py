@@ -1,5 +1,6 @@
 """Prove daily demand fitting is durable while forecasts and recovery remain responsive."""
 
+import json
 import logging
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -475,10 +476,36 @@ def test_interrupted_publication_rolls_back_new_weights_and_pointer(
     assert pointer(demand_store.documents) == before
 
 
-def test_component_rejects_overlapping_restored_weather_exclusions(
-    tmp_path, demand_store, configuration, fit_counts
+def _duplicate_weather_exclusion(weather):
+    """Repeat half of one exclusion so the total stays correct while chronology becomes invalid."""
+    warmup, *remaining = weather["excluded_periods"]
+    start, end, reason = warmup
+    assert remaining
+    first, last = datetime.fromisoformat(start), datetime.fromisoformat(end)
+    midpoint = first + (last - first) / 2
+    same_half = [start, midpoint.isoformat(), reason]
+    weather["excluded_periods"] = [same_half, same_half, *remaining]
+
+
+def _change_weather_objective(weather):
+    """Keep a valid inner digest while making the saved native model incompatible."""
+    document = json.loads(weather["model_json"])
+    document["learner"]["objective"]["name"] = "unsupported"
+    weather["model_json"] = json.dumps(document)
+    weather["model_digest"] = digest(weather["model_json"])
+
+
+@pytest.mark.parametrize(
+    ("alter_weather", "error"),
+    [
+        (_duplicate_weather_exclusion, "Invalid weather model training exclusion"),
+        (_change_weather_objective, "Unsupported weather model structure"),
+    ],
+)
+def test_component_rejects_invalid_restored_weather_model(
+    tmp_path, demand_store, configuration, fit_counts, alter_weather, error
 ):
-    """An overlapping coverage report cannot be reused as a complete daily fit."""
+    """Restore a valid daily fit on restart and reject changed archive evidence without refitting."""
     samples = samples_before(NOW, hours=42 * 24)
     temperatures = temperatures_for(samples, NOW)
     missing = samples[48].start
@@ -496,19 +523,12 @@ def test_component_rejects_overlapping_restored_weather_exclusions(
         name for name in list_documents(tmp_path, "demand") if name.startswith("active-training-")
     )
     document = reopened.read(name)
-    weather = document["models"]["weather"]
-    warmup, *remaining = weather["excluded_periods"]
-    start, end, reason = warmup
-    assert remaining
-    first, last = datetime.fromisoformat(start), datetime.fromisoformat(end)
-    midpoint = first + (last - first) / 2
-    same_half = [start, midpoint.isoformat(), reason]
-    weather["excluded_periods"] = [same_half, same_half, *remaining]
+    alter_weather(document["models"]["weather"])
     del document["checksum"]
     document["checksum"] = digest(document)
     reopened.write(name, document)
 
-    with pytest.raises(ValueError, match="Invalid weather model training exclusion"):
+    with pytest.raises(ValueError, match=error):
         component(configuration, samples, temperatures, NOW, True, documents=reopened)
     assert [learner.call_count for learner in fit_counts] == [1, 1, 1]
     assert reopened.read(name) == document
