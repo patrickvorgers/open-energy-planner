@@ -216,6 +216,117 @@ CAPTURE_REQUEST_FAILURE = "Settlement capture unavailable. Inspect application l
 _LOGGER = logging.getLogger(__name__)
 
 
+def _expected_projection(query):
+    """Read either a plan projection or both aware bounds of a financial period."""
+    view = query.get("view")
+    if view not in (None, "plan", "simulations", "evidence") or (
+        view is not None and ("start" in query or "end" in query)
+    ):
+        raise web.HTTPBadRequest(text="Choose a plan view or a financial period")
+    window = None
+    if "start" in query or "end" in query:
+        try:
+            start, end = (datetime.fromisoformat(query[key]) for key in ("start", "end"))
+            if start.utcoffset() is None or end.utcoffset() is None or start >= end:
+                raise ValueError
+            window = start, end
+        except (KeyError, ValueError):
+            raise web.HTTPBadRequest(
+                text="Choose an increasing, timezone-aware planning period"
+            ) from None
+    return view, window
+
+
+async def _expected_response(request, result):
+    """Encode the read-only response on the existing worker and diagnostic phase."""
+    import json
+
+    from ..planning import encode
+
+    with phase(request, "json"):
+        payload = await asyncio.to_thread(json.dumps, result, default=encode, allow_nan=False)
+    return web.Response(
+        text=payload,
+        content_type="application/json",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+async def _expected_scenarios(request, plan, scenario_views):
+    """Read or reproduce the original comparison and project its two independent scenarios."""
+    result = {}
+    try:
+        if plan.get("reference_forecast_issue"):
+            result["comparison_issue"] = plan["reference_forecast_issue"]
+        else:
+            result["comparison"] = plan.get("reference_forecast") or await asyncio.to_thread(
+                comparison, plan
+            )
+    except (ValueError, KeyError, TypeError) as error:
+        result["comparison_issue"] = request_error_message(
+            error,
+            logger=_LOGGER,
+            operation="Original plan comparison",
+            fallback="Original plan comparison is unavailable. Inspect application diagnostics. Measure-based settlement remains independent.",
+        )
+    with phase(request, "scenarios"):
+        result["scenarios"] = await asyncio.to_thread(
+            scenario_views.read, plan, result.get("comparison")
+        )
+    if result.get("comparison_issue"):
+        result["scenarios"]["self_consumption"]["issue"] = result["comparison_issue"]
+    return result
+
+
+async def _read_expected_plan(request, plans, catalogue, view):
+    """Load only the requested archive fields and attach current display names."""
+    projection_fields = (
+        (*PLAN_VIEW_FIELDS, "input_snapshot", *PLAN_DISPLAY_FIELDS)
+        if view == "plan"
+        else SIMULATION_FIELDS
+        if view == "simulations"
+        else None
+    )
+    with phase(request, "archive"):
+        plan = await asyncio.to_thread(
+            plans.get_plan,
+            request.match_info["plan_id"],
+            **(
+                {"fields": projection_fields, "snapshot_fields": PLAN_SNAPSHOT_FIELDS}
+                if projection_fields is not None
+                else {}
+            ),
+        )
+    if plan is None:
+        raise web.HTTPNotFound(text="Original plan not found")
+    return display_plan(plan, catalogue.value)
+
+
+async def _expected_original(plan, view, valuations, contracts):
+    """Read original advice and independent valuation only for full or simulation views."""
+    return {
+        **({"plan": plan} if view is None else {"plan_id": plan["plan_id"]}),
+        **({"evidence": await asyncio.to_thread(evidence, plan)} if view is None else {}),
+        **(await asyncio.to_thread(valuations.latest, plan["plan_id"])),
+        "current_contract_version": contracts.current.version if contracts.current else None,
+    }
+
+
+async def _expected_window(plan, scenario_rows, window):
+    """Project the original financial period, preserving a safe recovery response."""
+    try:
+        return await asyncio.to_thread(window_summary, plan, scenario_rows, *window)
+    except (ValueError, KeyError, TypeError, OverflowError) as error:
+        raise web.HTTPServiceUnavailable(
+            text=request_error_message(
+                error,
+                logger=_LOGGER,
+                operation="Planning period costs",
+                fallback="Expected costs for this period are unavailable. Inspect application diagnostics.",
+            )
+        ) from None
+
+
 def register(
     app,
     plans,
@@ -424,121 +535,25 @@ def register(
             web.HTTPServiceUnavailable: Period calculation cannot read usable
                 original evidence (503). Its explanation never exposes raw errors.
         """
-        view = request.query.get("view")
-        if view not in (None, "plan", "simulations", "evidence") or (
-            view is not None and ("start" in request.query or "end" in request.query)
-        ):
-            raise web.HTTPBadRequest(text="Choose a plan view or a financial period")
-        window = None
-        if "start" in request.query or "end" in request.query:
-            try:
-                start, end = (
-                    datetime.fromisoformat(request.query[key]) for key in ("start", "end")
-                )
-                if start.utcoffset() is None or end.utcoffset() is None or start >= end:
-                    raise ValueError
-                window = start, end
-            except (KeyError, ValueError):
-                raise web.HTTPBadRequest(
-                    text="Choose an increasing, timezone-aware planning period"
-                ) from None
-        projection_fields = (
-            (*PLAN_VIEW_FIELDS, "input_snapshot", *PLAN_DISPLAY_FIELDS)
-            if view == "plan"
-            else SIMULATION_FIELDS
-            if view == "simulations"
-            else None
-        )
-        with phase(request, "archive"):
-            plan = await asyncio.to_thread(
-                plans.get_plan,
-                request.match_info["plan_id"],
-                **(
-                    {"fields": projection_fields, "snapshot_fields": PLAN_SNAPSHOT_FIELDS}
-                    if projection_fields is not None
-                    else {}
-                ),
-            )
-        if plan is None:
-            raise web.HTTPNotFound(text="Original plan not found")
-        plan = display_plan(plan, catalogue.value)
-        if view in ("plan", "evidence"):
-            import json
-
-            from ..planning import encode
-
-            projection = (
-                {"plan": initial_plan_view(plan)}
-                if view == "plan"
-                else {
-                    "plan_id": plan["plan_id"],
-                    "evidence": await asyncio.to_thread(evidence, plan),
-                }
-            )
-            with phase(request, "json"):
-                payload = await asyncio.to_thread(
-                    json.dumps, projection, default=encode, allow_nan=False
-                )
-            return web.Response(
-                text=payload,
-                content_type="application/json",
-                headers={"Cache-Control": "no-store"},
-            )
-        result = {}
-        if not window:
-            result = {
-                **({"plan": plan} if view is None else {"plan_id": plan["plan_id"]}),
-                **({"evidence": await asyncio.to_thread(evidence, plan)} if view is None else {}),
-                **(await asyncio.to_thread(valuations.latest, plan["plan_id"])),
-                "current_contract_version": contracts.current.version
-                if contracts.current
-                else None,
+        view, window = _expected_projection(request.query)
+        plan = await _read_expected_plan(request, plans, catalogue, view)
+        if view == "plan":
+            return await _expected_response(request, {"plan": initial_plan_view(plan)})
+        if view == "evidence":
+            projection = {
+                "plan_id": plan["plan_id"],
+                "evidence": await asyncio.to_thread(evidence, plan),
             }
-        try:
-            if plan.get("reference_forecast_issue"):
-                result["comparison_issue"] = plan["reference_forecast_issue"]
-            else:
-                result["comparison"] = plan.get("reference_forecast") or await asyncio.to_thread(
-                    comparison, plan
-                )
-        except (ValueError, KeyError, TypeError) as error:
-            result["comparison_issue"] = request_error_message(
-                error,
-                logger=_LOGGER,
-                operation="Original plan comparison",
-                fallback="Original plan comparison is unavailable. Inspect application diagnostics. Measure-based settlement remains independent.",
-            )
-        with phase(request, "scenarios"):
-            result["scenarios"] = await asyncio.to_thread(
-                scenario_views.read, plan, result.get("comparison")
-            )
-        if result.get("comparison_issue"):
-            result["scenarios"]["self_consumption"]["issue"] = result["comparison_issue"]
+            return await _expected_response(request, projection)
         if window:
-            try:
-                result = await asyncio.to_thread(window_summary, plan, result["scenarios"], *window)
-            except (ValueError, KeyError, TypeError, OverflowError) as error:
-                raise web.HTTPServiceUnavailable(
-                    text=request_error_message(
-                        error,
-                        logger=_LOGGER,
-                        operation="Planning period costs",
-                        fallback="Expected costs for this period are unavailable. Inspect application diagnostics.",
-                    )
-                ) from None
-        import json
-
-        from ..planning import encode
-
+            comparison_views = await _expected_scenarios(request, plan, scenario_views)
+            result = await _expected_window(plan, comparison_views["scenarios"], window)
+            return await _expected_response(request, result)
+        result = await _expected_original(plan, view, valuations, contracts)
+        result.update(await _expected_scenarios(request, plan, scenario_views))
         if view == "simulations":
             result = await asyncio.to_thread(simulation_view, result)
-        with phase(request, "json"):
-            payload = await asyncio.to_thread(json.dumps, result, default=encode, allow_nan=False)
-        return web.Response(
-            text=payload,
-            content_type="application/json",
-            headers={"Cache-Control": "no-store"},
-        )
+        return await _expected_response(request, result)
 
     async def maintain_financial_archive(site, last_maintenance_failure):
         """Thin plans and recompress recipes without losing committed daily results."""

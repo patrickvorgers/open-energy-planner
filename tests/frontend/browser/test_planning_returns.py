@@ -186,6 +186,11 @@ def test_missing_self_consumption_keeps_optimizer_baseline_benefit(financial_pag
         ["Expected economic cost", "Expected benefit versus without battery"]
     )
     expect(page.locator("#ems-costs > dl dd")).to_have_text(["9,25 EUR", "4,96 EUR"])
+    expect(page.locator("#self-consumption-chart")).to_be_hidden()
+    expect(page.locator("#reference-chart")).to_be_visible()
+    expect(page.locator("#energy-chart-legend .planning-series")).to_have_text(
+        ["Optimizer", "Without battery: Baseline"]
+    )
 
 
 @pytest.mark.parametrize("app_site", ["savings"], indirect=True)
