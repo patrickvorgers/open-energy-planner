@@ -381,35 +381,51 @@ class CatalogueDiscovery:
         self._entities = set()
         self._full = self._energy = self._header = self._history = False
         try:
-            manager = await async_get_manager(self.hass)
-            if self._closed:
+            captured = await self._read_requested_catalogue(
+                full, dirty, energy=energy, history=history
+            )
+            if captured is None:
                 return None
-            names = catalogue.energy_display_names(manager.data)
-            active = catalogue.energy_entities(manager.data) | self._configured
-            self._active = active
-            self._watch_states()
-            if full:
-                body = await catalogue.setup_catalogue(self.hass, selected=active)
-            else:
-                body = await self._refresh_catalogue(
-                    active, names, dirty, energy=energy, history=history
-                )
-            if self._closed:
-                return None
-            if generation != self.generation:
-                self._full = True
-                return None
-            self.body = body
-            self.captured_generation = generation
-            self._names = names
-            self._index_catalogue(manager, body)
-            self._watch_states()
-            if full or history:
-                self._history_day = now.date()
-            if not force and self.accepted is not None and body == self.accepted:
-                self.accepted = body
-                return None
-            return body
+            return self._retain_current_capture(
+                captured, generation, now, refresh_history=full or history, force=force
+            )
         except BaseException:
             self._full = True
             raise
+
+    async def _read_requested_catalogue(self, full, dirty, *, energy, history):
+        """Read full or incremental metadata for the input generation without accepting it."""
+        manager = await async_get_manager(self.hass)
+        if self._closed:
+            return None
+        names = catalogue.energy_display_names(manager.data)
+        active = catalogue.energy_entities(manager.data) | self._configured
+        self._active = active
+        self._watch_states()
+        if full:
+            body = await catalogue.setup_catalogue(self.hass, selected=active)
+        else:
+            body = await self._refresh_catalogue(
+                active, names, dirty, energy=energy, history=history
+            )
+        return manager, names, body
+
+    def _retain_current_capture(self, captured, generation, now, *, refresh_history, force):
+        """Keep only a current-generation capture and return it when publication is due."""
+        if self._closed:
+            return None
+        manager, names, body = captured
+        if generation != self.generation:
+            self._full = True
+            return None
+        self.body = body
+        self.captured_generation = generation
+        self._names = names
+        self._index_catalogue(manager, body)
+        self._watch_states()
+        if refresh_history:
+            self._history_day = now.date()
+        if not force and self.accepted is not None and body == self.accepted:
+            self.accepted = body
+            return None
+        return body

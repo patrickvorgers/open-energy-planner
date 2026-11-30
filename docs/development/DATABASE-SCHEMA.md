@@ -448,6 +448,13 @@ existence is checked before protecting targets. Replacement/deletion of owners
 replaces/removes outgoing links atomically. Hash-shaped nonreferences may retain
 extra evidence. Cross-family cycles are retained conservatively.
 
+For plan publication, the writer deletes existing links in bounded groups for
+`owner_kind = value`, an empty `owner_namespace`, and the supplied value digests
+in `owner_name`. It inserts replacement links in separately bounded groups.
+Document owners have a separate identity and are untouched. The plan publication
+transaction commits or rolls back the shared leaves and all their link changes
+together.
+
 ### `oep_documents`
 
 | Field | Type / key | Meaning and use |
@@ -1129,6 +1136,12 @@ retain the exact tariff/source evidence they used, so old results remain explain
 Daily snapshot replay selects each frame with the same canonical UTC string
 overlap predicate as SQL before billing validates selected timestamps. A malformed
 candidate rejects its own interval without invalidating unrelated prices.
+
+Saving or reloading the SQL-backed normalized price cache reads existing
+published points in batches by area, currency and interval start. Sources are
+applied in their supplied order inside the owning transaction. A later source
+wins when receipt times match. Reload can repair missing or outdated projection
+rows. It records events for new points or changes to price or interval end.
 
 ### `oep_published_price_events`
 

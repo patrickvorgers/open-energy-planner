@@ -9,8 +9,59 @@ from .client import AuthenticationError, InstallationMismatchError, ReleaseMisma
 SOURCE_CHOICE_SCOPES = ("ev", "thermal")
 
 
+async def _publish_choice(coordinator, request):
+    """Capture one scope and send all pages before accepting its final receipt."""
+    captured = await source_choices(coordinator.hass, request["scope"])
+    if coordinator.closed:
+        return False
+    prepared = await coordinator.hass.async_add_executor_job(prepare_catalogue, captured)
+    for page in prepared.pages:
+        if coordinator.closed:
+            return False
+        reply = await coordinator.client.request(
+            "POST", "/v1/ha/source-choices", {**request, "page": page}
+        )
+    if reply.get("accepted") is not True:
+        raise ValueError("Source choice result was not accepted")
+    return True
+
+
+async def _report_choice_failure(coordinator, request):
+    """Report a retryable failure while still propagating actionable connection errors."""
+    try:
+        await coordinator.client.request(
+            "POST", "/v1/ha/source-choices", {**request, "failed": True}
+        )
+    except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
+        raise
+    except (ClientError, TimeoutError, ValueError, TypeError, KeyError):
+        # The app expires the request. A fresh explicit request can retry safely.
+        pass
+
+
 async def refresh_choices(coordinator, requests):
     """Attempt each finite request once and report failure without retrying all sources on every poll."""
+    identifiers = _validated_request_ids(requests)
+    coordinator.choice_requests.intersection_update(identifiers)
+    for request in requests:
+        if coordinator.closed:
+            return
+        if request["id"] in coordinator.choice_requests:
+            continue
+        coordinator.choice_requests.add(request["id"])
+        try:
+            if not await _publish_choice(coordinator, request):
+                return
+        except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
+            raise
+        except (ClientError, TimeoutError, ValueError, TypeError, KeyError):
+            if coordinator.closed:
+                return
+            await _report_choice_failure(coordinator, request)
+
+
+def _validated_request_ids(requests):
+    """Admit one complete set of unique request IDs and supported chooser scopes."""
     if not isinstance(requests, list) or len(requests) > len(SOURCE_CHOICE_SCOPES):
         raise ValueError("Invalid source choice requests")
     if any(
@@ -27,37 +78,4 @@ async def refresh_choices(coordinator, requests):
         requests
     ):
         raise ValueError("Duplicate source choice requests")
-    coordinator.choice_requests.intersection_update(identifiers)
-    for request in requests:
-        if coordinator.closed:
-            return
-        if request["id"] in coordinator.choice_requests:
-            continue
-        coordinator.choice_requests.add(request["id"])
-        try:
-            captured = await source_choices(coordinator.hass, request["scope"])
-            if coordinator.closed:
-                return
-            prepared = await coordinator.hass.async_add_executor_job(prepare_catalogue, captured)
-            for page in prepared.pages:
-                if coordinator.closed:
-                    return
-                reply = await coordinator.client.request(
-                    "POST", "/v1/ha/source-choices", {**request, "page": page}
-                )
-            if reply.get("accepted") is not True:
-                raise ValueError("Source choice result was not accepted")
-        except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
-            raise
-        except (ClientError, TimeoutError, ValueError, TypeError, KeyError):
-            if coordinator.closed:
-                return
-            try:
-                await coordinator.client.request(
-                    "POST", "/v1/ha/source-choices", {**request, "failed": True}
-                )
-            except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
-                raise
-            except (ClientError, TimeoutError, ValueError, TypeError, KeyError):
-                # The app expires the request. A fresh explicit request can retry safely.
-                pass
+    return identifiers

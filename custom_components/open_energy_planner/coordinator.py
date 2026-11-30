@@ -36,11 +36,11 @@ from .market_prices import MarketPriceBridge
 from .observation_bridge import ObservationBridge
 from .observation_push import ObservationPush
 from .plan_status_watch import watch_plan_status
-from .protocol import RevokedPlan, Schedule, identifier, timestamp, validate_device_configuration
+from .protocol import RevokedPlan, Schedule, identifier, timestamp
+from .service_projection import service_devices, service_grid_configuration
 from .settlement import SettlementBridge
 from .snapshot_notifications import select_snapshot_notification
 from .solar_forecasts import SolarForecastBridge
-from .wire_limits import MAX_SNAPSHOT_RESPONSE_BYTES, validate_projection_size
 
 CATALOGUE_RETRY_MINUTES = 5
 CATALOGUE_CONFIRM_SECONDS = 60
@@ -78,6 +78,28 @@ def _plan_status_fields(status):
     if type(suspended) is not bool or suspended and (not enabled or plan_id is not None):
         raise ValueError("Invalid temporary command suspension")
     return enabled, revision, measurements_required, plan_id, suspended
+
+
+def _expected_command_devices(plan, devices, ev_points):
+    """Build the permitted plan membership from installation capabilities and frozen work."""
+    expected = {
+        device_item["id"]: device_item["kind"]
+        for device_item in devices
+        if device_item.get("configured", True)
+        and (device_item["kind"] == "battery" or device_item.get("can_curtail", True))
+    }
+    ev_points = {point["id"]: point for point in ev_points}
+    for work in plan.get("ev_context", {}).get("work", []):
+        point = ev_points.get(work["point_id"])
+        if not point or point["control"] == "read_only":
+            raise ValueError("Plan uses an unconfigured charge point")
+        expected[work["point_id"]] = "ev"
+    # The immutable plan owns thermal membership. Protocol parsing
+    # validates its complete context. Optional metadata faults or
+    # changed bindings suppress only each heater's local guard.
+    for heater in plan.get("thermal_context", {}).get("devices", []):
+        expected[heater["id"]] = "thermal"
+    return expected
 
 
 class PlanCoordinator:
@@ -647,41 +669,25 @@ class PlanCoordinator:
 
     def _validate_command_plan(self, plan, devices, ev_points):
         """Reject commands that exceed independently reported installation capabilities."""
-        if devices is not None:
-            expected = {
-                device_item["id"]: device_item["kind"]
-                for device_item in devices
-                if device_item.get("configured", True)
-                and (device_item["kind"] == "battery" or device_item.get("can_curtail", True))
-            }
-            ev_points = {point["id"]: point for point in ev_points}
-            for work in plan.get("ev_context", {}).get("work", []):
-                point = ev_points.get(work["point_id"])
-                if not point or point["control"] == "read_only":
-                    raise ValueError("Plan uses an unconfigured charge point")
-                expected[work["point_id"]] = "ev"
-            # The immutable plan owns thermal membership. Protocol parsing
-            # validates its complete context. Optional metadata faults or
-            # changed bindings suppress only each heater's local guard.
-            for heater in plan.get("thermal_context", {}).get("devices", []):
-                expected[heater["id"]] = "thermal"
-            followers = {
-                device_item["id"]
-                for device_item in devices
-                if device_item.get("can_follow_grid") is True
-            }
-            if plan.get("device_commands") is not True or any(
-                {key: value.get("kind") for key, value in step.get("devices", {}).items()}
-                != expected
-                for step in plan.get("steps", [])
-            ):
-                raise ValueError("Plan does not match configured device capabilities")
-            if any(
-                value.get("mode") == "follow_grid_target" and key not in followers
-                for step in plan.get("steps", [])
-                for key, value in step.get("devices", {}).items()
-            ):
-                raise ValueError("Plan uses an unconfigured grid-following capability")
+        if devices is None:
+            return
+        expected = _expected_command_devices(plan, devices, ev_points)
+        followers = {
+            device_item["id"]
+            for device_item in devices
+            if device_item.get("can_follow_grid") is True
+        }
+        if plan.get("device_commands") is not True or any(
+            {key: value.get("kind") for key, value in step.get("devices", {}).items()} != expected
+            for step in plan.get("steps", [])
+        ):
+            raise ValueError("Plan does not match configured device capabilities")
+        if any(
+            value.get("mode") == "follow_grid_target" and key not in followers
+            for step in plan.get("steps", [])
+            for key, value in step.get("devices", {}).items()
+        ):
+            raise ValueError("Plan uses an unconfigured grid-following capability")
 
     def _configure_measurements(self, configuration):
         """Install the current revision of app-owned HA source bindings."""
@@ -764,29 +770,31 @@ class PlanCoordinator:
                 return False
             return True
 
+    def _configure_catalogue_sources(self, entities):
+        """Reconfigure source identity evidence and reset backoff after recovery."""
+        try:
+            self.catalogue_discovery.configure(entities)
+        except (ValueError, TypeError):
+            if not self.catalogue_bindings_rejected:
+                self.catalogue_discovery.repair()
+                _LOGGER.warning(
+                    "Home Assistant source bindings cannot be used for metadata refresh. "
+                    "Previous metadata is retained without freshness confirmation. "
+                    "Check the configured source identities in settings"
+                )
+            self.catalogue_bindings_rejected = True
+        else:
+            if self.catalogue_bindings_rejected:
+                self.catalogue_failed_at = None
+                _LOGGER.info("Home Assistant source bindings accepted. Metadata refresh can resume")
+            self.catalogue_bindings_rejected = False
+
     async def _sync_service_catalogue(self, data, now):
         """Refresh Energy metadata while preserving rejection, retry and close behaviour."""
         if data.get("source") == "home_assistant":
-            try:
-                self.catalogue_discovery.configure(
-                    data.get("installation", {}).get("setup_source_entities", [])
-                )
-            except (ValueError, TypeError):
-                if not self.catalogue_bindings_rejected:
-                    self.catalogue_discovery.repair()
-                    _LOGGER.warning(
-                        "Home Assistant source bindings cannot be used for metadata refresh. "
-                        "Previous metadata is retained without freshness confirmation. "
-                        "Check the configured source identities in settings"
-                    )
-                self.catalogue_bindings_rejected = True
-            else:
-                if self.catalogue_bindings_rejected:
-                    self.catalogue_failed_at = None
-                    _LOGGER.info(
-                        "Home Assistant source bindings accepted. Metadata refresh can resume"
-                    )
-                self.catalogue_bindings_rejected = False
+            self._configure_catalogue_sources(
+                data.get("installation", {}).get("setup_source_entities", [])
+            )
         catalogue_request = data.get("installation", {}).get("setup_discovery_requested")
         forced_catalogue = self.catalogue_sent is None or (
             catalogue_request and catalogue_request != self.catalogue_request
@@ -840,8 +848,8 @@ class PlanCoordinator:
                 self.catalogue_sent, self.catalogue_request = now, catalogue_request
         return True
 
-    async def _sync_service_histories(self, data, intent_at_request, ev_intent_at_request):
-        """Transfer optional Recorder histories without taking command authority."""
+    async def _sync_quality_and_settlement(self, data, intent_at_request, ev_intent_at_request):
+        """Publish received control decisions before capturing quality or settlement evidence."""
         for request_key, bridge, endpoint, label in (
             (
                 "forecast_quality_request",
@@ -859,7 +867,7 @@ class PlanCoordinator:
             try:
                 historical = await bridge.capture(pending_history)
                 if self.closed:
-                    return
+                    return False
                 if historical is not None:
                     await self.client.request("POST", endpoint, historical)
             except AuthenticationError:
@@ -877,7 +885,33 @@ class PlanCoordinator:
                 or self.schedule.resume_after != intent_at_request
                 or self.ev_intent_generation != ev_intent_at_request
             ):
+                return False
+        return True
+
+    async def _sync_diagnostic_history(self, domain, bridge, endpoint, pending):
+        """Transfer one history and apply only the admitted diagnostic result."""
+        try:
+            historical = await bridge.capture(pending)
+            if self.closed or historical is None:
                 return
+            receipt = await self.client.request("POST", endpoint, historical)
+            diagnostics = receipt.get("diagnostics")
+            if domain == "bonus_history" and "issue" in receipt:
+                diagnostics = {"issue": receipt["issue"]}
+            if not self.closed and isinstance(diagnostics, dict):
+                self.service_diagnostics[domain] = diagnostics
+                self._update_snapshot_notification(self.service_diagnostics)
+        except (InstallationMismatchError, ReleaseMismatchError, AuthenticationError):
+            raise
+        except (ClientError, TimeoutError, ValueError, TypeError, KeyError):
+            _LOGGER.debug("Optional history transfer did not complete", exc_info=True)
+
+    async def _sync_service_histories(self, data, intent_at_request, ev_intent_at_request):
+        """Transfer optional Recorder histories without taking command authority."""
+        if not await self._sync_quality_and_settlement(
+            data, intent_at_request, ev_intent_at_request
+        ):
+            return
         for domain, bridge, endpoint in (
             (
                 "bonus_history",
@@ -899,26 +933,7 @@ class PlanCoordinator:
                 return
             pending = data.get(domain, {}).get("request")
             if pending:
-                try:
-                    historical = await bridge.capture(pending)
-                    if self.closed:
-                        return
-                    if historical is not None:
-                        receipt = await self.client.request("POST", endpoint, historical)
-                        diagnostics = receipt.get("diagnostics")
-                        if domain == "bonus_history" and "issue" in receipt:
-                            diagnostics = {"issue": receipt["issue"]}
-                        if not self.closed and isinstance(diagnostics, dict):
-                            self.service_diagnostics[domain] = diagnostics
-                            self._update_snapshot_notification(self.service_diagnostics)
-                except (
-                    InstallationMismatchError,
-                    ReleaseMismatchError,
-                    AuthenticationError,
-                ):
-                    raise
-                except (ClientError, TimeoutError, ValueError, TypeError, KeyError):
-                    _LOGGER.debug("Optional history transfer did not complete", exc_info=True)
+                await self._sync_diagnostic_history(domain, bridge, endpoint, pending)
 
     async def _sync_thermal_projection(self, projection, intent_at_request, ev_intent_at_request):
         """Apply optional heating state and reject observation replies after authority changes."""
@@ -992,6 +1007,43 @@ class PlanCoordinator:
                 _LOGGER.debug("Solar forecast refresh failed", exc_info=True)
         return True
 
+    async def _sync_service_ev(self, data, ev_intent_at_request):
+        """Accept an observation reply only under the EV intent that requested it."""
+        if self.ev_intent_generation != ev_intent_at_request:
+            return False
+        if "ev" not in data:
+            return True
+        from .ev import capture, receive, watch_connections
+
+        self.ev = receive(data["ev"])
+        watch_connections(self)
+        if not (self.ev["vehicles"] or self.ev["points"]):
+            return True
+        reply = await self.client.request(
+            "POST", "/v1/ev/observations", capture(self, self.ev, dt_util.utcnow())
+        )
+        if self.closed or self.ev_intent_generation != ev_intent_at_request:
+            return False
+        self.ev = receive(reply)
+        return True
+
+    def _accept_optional_service_projections(self, data):
+        """Apply optional forecasts and tasks with independent failure boundaries."""
+        from .consumer_sensors import validate as validate_consumers
+
+        try:
+            self.consumer_forecasts = validate_consumers(data.get("consumers", {}))
+        except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+            self.consumer_forecasts = {}
+            _LOGGER.warning("Invalid optional consumer forecasts. Continuing plan synchronization")
+        try:
+            from .appliances import receive
+
+            receive(self, data.get("appliances", {}))
+        except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
+            self.appliances = {}
+            _LOGGER.warning("Invalid optional appliance projection. Commands withdrawn")
+
     async def sync_services(self, _now=None):
         """Service setup, optional virtual projections and Recorder away from plan reconciliation."""
         if self.closed or self.services_lock.locked():
@@ -1019,75 +1071,18 @@ class PlanCoordinator:
                     return
                 if not await self._sync_service_solar_forecasts(now):
                     return
-                if self.ev_intent_generation != ev_intent_at_request:
+                if not await self._sync_service_ev(data, ev_intent_at_request):
                     return
-                if "ev" in data:
-                    from .ev import capture as capture_ev
-                    from .ev import receive as receive_ev
-                    from .ev import watch_connections
-
-                    self.ev = receive_ev(data["ev"])
-                    watch_connections(self)
-                    if self.ev["vehicles"] or self.ev["points"]:
-                        ev_reply = await self.client.request(
-                            "POST",
-                            "/v1/ev/observations",
-                            capture_ev(self, self.ev, dt_util.utcnow()),
-                        )
-                        if self.closed or self.ev_intent_generation != ev_intent_at_request:
-                            return
-                        self.ev = receive_ev(ev_reply)
-                devices = data.get("installation", {}).get("devices")
-                if devices is not None:
-                    validate_projection_size(devices, MAX_SNAPSHOT_RESPONSE_BYTES)
-                    if not isinstance(devices, list) or any(
-                        not isinstance(device_item, dict)
-                        or device_item.get("kind") not in ("solar", "battery")
-                        for device_item in devices
-                    ):
-                        raise ValueError("Invalid device catalogue")
-                    keys = [identifier(device_item.get("id")) for device_item in devices]
-                    if len(set(keys)) != len(keys):
-                        raise ValueError("Duplicate device catalogue")
-                    for device in devices:
-                        validate_device_configuration(device)
-                self.devices = devices
-                from .consumer_sensors import validate as validate_consumers
-
-                try:
-                    self.consumer_forecasts = validate_consumers(data.get("consumers", {}))
-                except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
-                    self.consumer_forecasts = {}
-                    _LOGGER.warning(
-                        "Invalid optional consumer forecasts. Continuing plan synchronization"
-                    )
-                try:
-                    from .appliances import receive
-
-                    receive(self, data.get("appliances", {}))
-                except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
-                    self.appliances = {}
-                    _LOGGER.warning("Invalid optional appliance projection. Commands withdrawn")
+                installation = data.get("installation", {})
+                self.devices = service_devices(installation.get("devices"))
+                self._accept_optional_service_projections(data)
                 if not await self._sync_thermal_projection(
                     data.get("thermal"), intent_at_request, ev_intent_at_request
                 ):
                     return
-                physical = data.get("installation", {}).get("configuration")
-                if physical is not None and not isinstance(physical, dict):
-                    raise ValueError("Invalid grid configuration")
-                grid = {
-                    key: physical[key]
-                    for key in (
-                        "grid_power_entity",
-                        "grid_power_inverted",
-                        "grid_export_entity",
-                        "import_limit_w",
-                        "export_limit_w",
-                    )
-                    if physical is not None and key in physical
-                }
-                validate_device_configuration({"configuration": grid})
-                self.grid_configuration = grid or None
+                self.grid_configuration = service_grid_configuration(
+                    installation.get("configuration")
+                )
                 self.service_diagnostics = {
                     key: data[key]
                     for key in (

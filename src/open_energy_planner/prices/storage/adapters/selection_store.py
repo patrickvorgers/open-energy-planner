@@ -95,98 +95,110 @@ class SqlAlchemySelectionStore:
 
     def update(self, area, pairs, actuals, day, window_start, decide):
         """Commit paired evidence, truth and daily policy decisions atomically on any supported dialect."""
-        pair_table, decision_table = self.pairs, self.decisions
         try:
             self._initialize()
             with lifecycle_transaction(self.engine) as connection:
-                for actual in actuals:
-                    key = (ACTUALS.c.area == area) & (ACTUALS.c.target == actual.target.isoformat())
-                    values = {"price": actual.price, "version": actual.version}
-                    if connection.scalar(select(ACTUALS.c.target).where(key)) is not None:
-                        connection.execute(ACTUALS.update().where(key).values(**values))
-                    else:
-                        connection.execute(
-                            ACTUALS.insert().values(
-                                area=area, target=actual.target.isoformat(), **values
-                            )
-                        )
-                for pair in pairs:
-                    known = (ACTUALS.c.area == area) & (ACTUALS.c.target == pair.target.isoformat())
-                    key = (
-                        (pair_table.c.area == area)
-                        & (pair_table.c.bucket == pair.bucket)
-                        & (pair_table.c.cohort == pair.cohort.isoformat())
-                        & (pair_table.c.target == pair.target.isoformat())
-                    )
-                    if (
-                        connection.scalar(select(ACTUALS.c.target).where(known)) is not None
-                        or connection.scalar(
-                            select(pair_table.c.target).where(key, *self._scope(pair_table))
-                        )
-                        is not None
-                    ):
-                        continue
-                    connection.execute(
-                        pair_table.insert().values(
-                            **self.identities,
-                            area=area,
-                            bucket=pair.bucket,
-                            cohort=pair.cohort.isoformat(),
-                            target=pair.target.isoformat(),
-                            primary_price=pair.primary_price,
-                            alternative_price=pair.alternative_price,
-                            primary_version=pair.primary_version,
-                            alternative_version=pair.alternative_version,
-                        )
-                    )
-                states = load_states(connection, area, self.decisions, self.identities)
-                for bucket in range(LEAD_BUCKET_COUNT):
-                    old = states.get(bucket, {})
-                    if old.get("assessed_on") == day.date().isoformat():
-                        continue
-                    rows = connection.execute(
-                        select(
-                            pair_table.c.target,
-                            func.avg(func.abs(pair_table.c.primary_price - ACTUALS.c.price)),
-                            func.avg(func.abs(pair_table.c.alternative_price - ACTUALS.c.price)),
-                        )
-                        .join(
-                            ACTUALS,
-                            (pair_table.c.area == ACTUALS.c.area)
-                            & (pair_table.c.target == ACTUALS.c.target),
-                        )
-                        .where(
-                            *self._scope(pair_table),
-                            pair_table.c.area == area,
-                            pair_table.c.bucket == bucket,
-                            pair_table.c.target >= window_start.isoformat(),
-                            pair_table.c.target < day.isoformat(),
-                        )
-                        .group_by(pair_table.c.target)
-                    ).all()
-                    score = ForecastScore(
-                        sum(row[1] for row in rows) / len(rows) if rows else None,
-                        sum(row[2] for row in rows) / len(rows) if rows else None,
-                        len(rows),
-                        len({row[0][:10] for row in rows}),
-                    )
-                    decision = decide(old, score, day)
-                    connection.execute(
-                        decision_table.insert().values(
-                            **self.identities,
-                            area=area,
-                            bucket=bucket,
-                            day=decision["assessed_on"],
-                            preferred=decision["preferred_source"],
-                            challenger=decision["challenger"],
-                            streak=decision["streak"],
-                            primary_mae=decision["primary_mae"],
-                            alternative_mae=decision["alternative_mae"],
-                            hours=decision["matched_hours"],
-                            days=decision["settled_days"],
-                            reason=decision["reason"],
-                        )
-                    )
+                self._store_actuals(connection, area, actuals)
+                self._append_pairs(connection, area, pairs)
+                self._assess_pending_buckets(connection, area, day, window_start, decide)
                 return load_states(connection, area, self.decisions, self.identities)
         except SQLAlchemyError:
             raise OSError("forecast_selection_storage_unavailable") from None
+
+    @staticmethod
+    def _store_actuals(connection, area, actuals):
+        """Upsert published prices before admitting any new forecast pairs."""
+        for actual in actuals:
+            key = (ACTUALS.c.area == area) & (ACTUALS.c.target == actual.target.isoformat())
+            values = {"price": actual.price, "version": actual.version}
+            if connection.scalar(select(ACTUALS.c.target).where(key)) is not None:
+                connection.execute(ACTUALS.update().where(key).values(**values))
+            else:
+                connection.execute(
+                    ACTUALS.insert().values(area=area, target=actual.target.isoformat(), **values)
+                )
+
+    def _append_pairs(self, connection, area, pairs):
+        """Record each provider pair once and reject targets with known published prices."""
+        pair_table = self.pairs
+        for pair in pairs:
+            known = (ACTUALS.c.area == area) & (ACTUALS.c.target == pair.target.isoformat())
+            key = (
+                (pair_table.c.area == area)
+                & (pair_table.c.bucket == pair.bucket)
+                & (pair_table.c.cohort == pair.cohort.isoformat())
+                & (pair_table.c.target == pair.target.isoformat())
+            )
+            if (
+                connection.scalar(select(ACTUALS.c.target).where(known)) is not None
+                or connection.scalar(
+                    select(pair_table.c.target).where(key, *self._scope(pair_table))
+                )
+                is not None
+            ):
+                continue
+            connection.execute(
+                pair_table.insert().values(
+                    **self.identities,
+                    area=area,
+                    bucket=pair.bucket,
+                    cohort=pair.cohort.isoformat(),
+                    target=pair.target.isoformat(),
+                    primary_price=pair.primary_price,
+                    alternative_price=pair.alternative_price,
+                    primary_version=pair.primary_version,
+                    alternative_version=pair.alternative_version,
+                )
+            )
+
+    def _assess_pending_buckets(self, connection, area, day, window_start, decide):
+        """Append at most one daily assessment for each lead-time bucket."""
+        pair_table, decision_table = self.pairs, self.decisions
+        states = load_states(connection, area, self.decisions, self.identities)
+        for bucket in range(LEAD_BUCKET_COUNT):
+            old = states.get(bucket, {})
+            if old.get("assessed_on") == day.date().isoformat():
+                continue
+            rows = connection.execute(
+                select(
+                    pair_table.c.target,
+                    func.avg(func.abs(pair_table.c.primary_price - ACTUALS.c.price)),
+                    func.avg(func.abs(pair_table.c.alternative_price - ACTUALS.c.price)),
+                )
+                .join(
+                    ACTUALS,
+                    (pair_table.c.area == ACTUALS.c.area)
+                    & (pair_table.c.target == ACTUALS.c.target),
+                )
+                .where(
+                    *self._scope(pair_table),
+                    pair_table.c.area == area,
+                    pair_table.c.bucket == bucket,
+                    pair_table.c.target >= window_start.isoformat(),
+                    pair_table.c.target < day.isoformat(),
+                )
+                .group_by(pair_table.c.target)
+            ).all()
+            score = ForecastScore(
+                sum(row[1] for row in rows) / len(rows) if rows else None,
+                sum(row[2] for row in rows) / len(rows) if rows else None,
+                len(rows),
+                len({row[0][:10] for row in rows}),
+            )
+            decision = decide(old, score, day)
+            connection.execute(
+                decision_table.insert().values(
+                    **self.identities,
+                    area=area,
+                    bucket=bucket,
+                    day=decision["assessed_on"],
+                    preferred=decision["preferred_source"],
+                    challenger=decision["challenger"],
+                    streak=decision["streak"],
+                    primary_mae=decision["primary_mae"],
+                    alternative_mae=decision["alternative_mae"],
+                    hours=decision["matched_hours"],
+                    days=decision["settled_days"],
+                    reason=decision["reason"],
+                )
+            )
