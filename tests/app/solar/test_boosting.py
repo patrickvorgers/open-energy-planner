@@ -263,6 +263,64 @@ def test_restore_rejects_incompatible_or_unsafe_native_tree_data(damage):
         SolarBoostedModel.restore(body)
 
 
+@pytest.mark.parametrize(
+    "section,field,value,diagnosis",
+    [
+        ("learner", "num_target", "2", "Unsupported solar model structure"),
+        ("rounds", "iteration_indptr", [0], "Unsupported solar model structure"),
+        ("tree", "loss_changes", [], "Invalid solar tree arrays"),
+    ],
+)
+def test_model_archive_checks_learner_rounds_and_nodes_before_native_replay(
+    monkeypatch, section, field, value, diagnosis
+):
+    """Reject incompatible shapes independently and load the unchanged original for prediction."""
+    from xgboost import Booster
+
+    from open_energy_planner.solar.boosting import _booster
+
+    result, _history, _physical, _weather, before = fit_case()
+    weather = (WeatherHour(before + timedelta(hours=12), 600, 500, 100, 20, 2, before),)
+    expected = result.model.predict(weather, SITE, known_at=before)
+    assert expected and all(energy > 0 for energy in expected.values())
+    valid = document(result.model)
+    native = json.loads(valid["model_json"])
+    learner = native["learner"]
+    rounds = learner["gradient_booster"]["model"]
+    sections = {
+        "learner": learner["learner_model_param"],
+        "rounds": rounds,
+        "tree": rounds["trees"][0],
+    }
+    sections[section][field] = value
+    updated_json = json.dumps(native)
+    invalid = {
+        **valid,
+        "model_json": updated_json,
+        "model_digest": hashlib.sha256(updated_json.encode()).hexdigest(),
+    }
+
+    calls = []
+    load_model = Booster.load_model
+
+    def count_load(booster, model):
+        """Observe native deserialization and still execute the real loader."""
+        calls.append(model)
+        return load_model(booster, model)
+
+    _booster.cache_clear()
+    monkeypatch.setattr(Booster, "load_model", count_load)
+    with pytest.raises(ValueError, match="Invalid solar model archive") as error:
+        SolarBoostedModel.restore(invalid)
+    assert str(error.value.__cause__) == diagnosis
+    assert calls == []
+
+    restored = SolarBoostedModel.restore(valid)
+    assert restored.version == result.model.version
+    assert restored.predict(weather, SITE, known_at=before) == expected
+    assert len(calls) == 1
+
+
 @pytest.mark.parametrize("curtail,hybrid,boundary", [(True, False, "ac"), (False, True, "ac")])
 def test_pure_hybrid_pv_can_learn_while_actual_curtailment_still_excludes_hours(
     curtail, hybrid, boundary
