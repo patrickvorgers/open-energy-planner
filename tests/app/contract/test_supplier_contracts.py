@@ -74,8 +74,12 @@ def test_supplier_start_belongs_to_each_price_rule_and_owns_opaque_bonus_identit
     assert restored == contract and restored.version == contract.version
 
 
-def test_new_supplier_does_not_use_exports_before_its_start_or_require_a_future_seed():
+def test_new_supplier_does_not_use_exports_before_its_start_or_require_a_future_seed(tmp_path):
     """Nine old-contract exports before midnight cannot consume the new supplier's 10-kWh budget: three later exports earn 0.12 EUR."""
+    from open_energy_planner.installation.commands import plan_document
+    from open_energy_planner.planning import InputSnapshot
+    from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
+
     now = datetime(2027, 2, 28, 23, tzinfo=UTC)
     contract = parse_contract(supplier_terms(), now)
     config, report, book = measured_inputs(now=now, used=9)
@@ -120,6 +124,30 @@ def test_new_supplier_does_not_use_exports_before_its_start_or_require_a_future_
     assert by_rule[old.rule_id].counters_kwh == pytest.approx((18, 21))
     assert by_rule[future.rule_id].quota_kwh == pytest.approx((0, 3))
     assert by_rule[future.rule_id].counters_kwh == pytest.approx((9, 3))
+    snapshot = InputSnapshot(
+        "supplier-switch",
+        "configuration",
+        now,
+        "measurements",
+        "forecast",
+        "prices",
+        problem,
+        contract_version=contract.version,
+        bonus_evidence=evidence,
+    )
+    document = plan_document(snapshot, result, costs, now)
+    repository = SqlPlanRepository(tmp_path)
+    try:
+        repository.state["plan"] = document
+        repository.save()
+        retained = repository.get_plan(document["plan_id"])
+    finally:
+        repository.close()
+    assert retained["input_sha256"] == snapshot.digest
+    assert retained["input_snapshot"] == snapshot.record()
+    retained_by_rule = {item["rule_id"]: item for item in retained["expected_bonuses"]}
+    assert retained_by_rule[old.rule_id]["quota_kwh"] == pytest.approx((1, 0))
+    assert retained_by_rule[future.rule_id]["quota_kwh"] == pytest.approx((0, 3))
     assert (
         BonusCompiler().current_evidence(
             replace(contract, bonuses=(contract.bonuses[-1],)), now, None, None, None
