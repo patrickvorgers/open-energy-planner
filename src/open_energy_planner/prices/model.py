@@ -184,6 +184,46 @@ class PriceTimeline:
         )
 
 
+def _quarter_start(instant):
+    """Locate the UTC quarter that owns an exact source or horizon boundary."""
+    return instant.replace(
+        minute=instant.minute // FINE_INTERVAL_MINUTES * FINE_INTERVAL_MINUTES,
+        second=0,
+        microsecond=0,
+    )
+
+
+def _composition_boundaries(sources, start, end, market_area, currency, as_of):
+    """Collect native overlap boundaries and UTC quarter boundaries separately from source ranking."""
+    starts = {}
+    boundaries = {start, end}
+    quarter_duration = timedelta(minutes=FINE_INTERVAL_MINUTES)
+    quarter = _quarter_start(start) + quarter_duration
+    while quarter < end:
+        boundaries.add(quarter)
+        quarter += quarter_duration
+    for source_index, source in enumerate(sources):
+        if source.market_area != market_area or source.currency != currency:
+            raise ValueError("Price area/currency mismatch")
+        if source.expires_at is not None and source.expires_at <= as_of:
+            continue
+        for point in source.points:
+            if point.start < end and point.end > start:
+                left, right = max(start, point.start), min(end, point.end)
+                boundaries.update((left, right))
+                starts.setdefault(left, []).append((source_index, point, source))
+    return sorted(boundaries), starts
+
+
+def _lead_preference(preferred, instant, as_of):
+    """Apply lead preferences at UTC quarter boundaries, including clipped and off-grid pieces."""
+    if not preferred:
+        return None
+    lead_seconds = (_quarter_start(instant) - as_of).total_seconds()
+    bucket = int(lead_seconds // (LEAD_BUCKET_HOURS * SECONDS_PER_HOUR))
+    return preferred[min(max(0, bucket), len(preferred) - 1)]
+
+
 def combine(
     series: Iterable[PriceSeries],
     start: datetime,
@@ -229,32 +269,10 @@ def combine(
     sources = tuple(islice(series, MAX_PRICE_SERIES + 1))
     if len(sources) > MAX_PRICE_SERIES:
         raise ValueError("Too many price sources")
-    starts = {}
-    boundaries = {start, end}
-    quarter = start.replace(
-        minute=start.minute // FINE_INTERVAL_MINUTES * FINE_INTERVAL_MINUTES,
-        second=0,
-        microsecond=0,
-    ) + timedelta(minutes=FINE_INTERVAL_MINUTES)
-    while quarter < end:
-        boundaries.add(quarter)
-        quarter += timedelta(minutes=FINE_INTERVAL_MINUTES)
-    # Evaluate rolling source preferences at quarter boundaries, not extra off-grid instants.
-    for source_index, source in enumerate(sources):
-        if source.market_area != market_area or source.currency != currency:
-            raise ValueError("Price area/currency mismatch")
-        if source.expires_at is not None and source.expires_at <= as_of:
-            continue
-        for point in source.points:
-            # Expiry bounds when a forecast may be USED, not its delivery horizon.
-            until = point.end
-            if point.start < end and until > start:
-                left, right = max(start, point.start), min(end, until)
-                boundaries.update((left, right))
-                starts.setdefault(left, []).append((source_index, point, source))
+    boundaries, starts = _composition_boundaries(sources, start, end, market_area, currency, as_of)
     entries = []
     active = {}
-    for left, right in pairwise(sorted(boundaries)):
+    for left, right in pairwise(boundaries):
         # Ordered non-overlapping series have at most one active point each.
         # Scan only the bounded source set, not every point at every boundary.
         active = {key: value for key, value in active.items() if value[0].end > left}
@@ -262,27 +280,12 @@ def combine(
             active[source_index] = (point, source)
         if not active:
             break
+        preferred_source = _lead_preference(preferred, left, as_of)
         point, source = max(
             active.values(),
             key=lambda pair: (
                 pair[0].kind == PriceKind.PUBLISHED,
-                pair[1].source_id
-                == (
-                    preferred[
-                        min(
-                            max(
-                                0,
-                                int(
-                                    (left - as_of).total_seconds()
-                                    // (LEAD_BUCKET_HOURS * SECONDS_PER_HOUR)
-                                ),
-                            ),
-                            len(preferred) - 1,
-                        )
-                    ]
-                    if preferred
-                    else None
-                ),
+                pair[1].source_id == preferred_source,
                 pair[1].issued_at or pair[1].received_at,
                 pair[1].source_id,
             ),
