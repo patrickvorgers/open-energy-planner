@@ -174,9 +174,22 @@ class DemandRuntime:
         pending = self.request(now)
         if pending is None or request != pending["version"] or report is None:
             raise ValueError("Demand history request changed")
-        pending_histories = self.pending_histories.copy()
-        complete = False
         entities = self.configuration.entities
+        pending_histories, complete = self._commit_history_report(pending, report, now, entities)
+        self.pending_histories = pending_histories
+        entity = pending["entity_id"]
+        self.history_issues.pop(entity, None)
+        self.history_retry_after.pop(entity, None)
+        if complete:
+            self.histories = {entity: pending_histories[entity] for entity in entities}
+            self.data_versions = {
+                entity: digest(asdict(item)) for entity, item in self.histories.items()
+            }
+            self.history_quality = None
+
+    def _commit_history_report(self, pending, report, now, entities):
+        """Commit the source checkpoint and any complete household cohort in one transaction."""
+        pending_histories = self.pending_histories.copy()
         with self.history_import.transaction():
             accepted = self.history_import.receive(pending, report, now)
             entity = pending["entity_id"]
@@ -194,15 +207,7 @@ class DemandRuntime:
                     "household-history-cohort-" + self.configuration.version + ".json",
                     self.history_import.checkpoint(entities),
                 )
-        self.pending_histories = pending_histories
-        self.history_issues.pop(entity, None)
-        self.history_retry_after.pop(entity, None)
-        if complete:
-            self.histories = {entity: pending_histories[entity] for entity in entities}
-            self.data_versions = {
-                entity: digest(asdict(item)) for entity, item in self.histories.items()
-            }
-            self.history_quality = None
+        return pending_histories, complete
 
     def history_failed(self, pending, error, now):
         """Retain accepted evidence while a failed meter backs off and independent meters proceed."""
