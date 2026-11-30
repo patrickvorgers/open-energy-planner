@@ -73,6 +73,18 @@ def _settlement_frames(pending, body, now):
     if not isinstance(body, dict) or body.get("request_version") != pending["version"]:
         raise ValueError("Settlement request changed")
     sparse = "scanned_until" in body
+    frames = _parse_capture_frames(body, sparse=sparse)
+    start, end = (
+        datetime.fromisoformat(pending["start"]),
+        datetime.fromisoformat(pending["end"]),
+    )
+    scanned = datetime.fromisoformat(body["scanned_until"]) if sparse else frames[-1].end
+    _validate_reported_coverage(frames, (start, end), scanned, now, sparse=sparse)
+    return frames, start, scanned
+
+
+def _parse_capture_frames(body, *, sparse):
+    """Require the exact bounded response shape and decode each measured frame."""
     if set(body) != {"request_version", "frames", "imports", "exports"} | (
         {"scanned_until"} if sparse else set()
     ):
@@ -83,29 +95,21 @@ def _settlement_frames(pending, body, now):
         or not (0 if sparse else 1) <= len(frames) <= MAX_BATCH_INTERVALS
     ):
         raise ValueError("Invalid settlement batch")
-    frames = tuple(parse_frame(row) for row in frames)
-    start, end = (
-        datetime.fromisoformat(pending["start"]),
-        datetime.fromisoformat(pending["end"]),
-    )
-    scanned = datetime.fromisoformat(body["scanned_until"]) if sparse else frames[-1].end
-    _validate_reported_coverage(frames, start, end, scanned, now, sparse=sparse)
-    return frames, start, scanned
+    return tuple(parse_frame(row) for row in frames)
 
 
-def _validate_reported_coverage(frames, start, end, scanned, now, *, sparse):
+def _reported_frames_ordered(frames, *, sparse):
+    """Allow gaps only for an acknowledged sparse scan. Neither mode permits overlaps."""
+    if sparse:
+        return all(previous.end <= current.start for previous, current in pairwise(frames))
+    return all(previous.end == current.start for previous, current in pairwise(frames))
+
+
+def _validate_reported_coverage(frames, bounds, scanned, now, *, sparse):
     """Enforce request bounds, frame order and UTC quarter alignment before archiving."""
-    if (
-        scanned.utcoffset() is None
-        or not start < scanned <= min(end, now)
-        or any(frame.start < start or frame.end > scanned for frame in frames)
-        or (not sparse and frames[0].start != start)
-    ):
-        raise ValueError("Settlement response outside requested coverage")
-    if any(
-        previous_item.end > next_item.start or (not sparse and previous_item.end != next_item.start)
-        for previous_item, next_item in pairwise(frames)
-    ):
+    start, end = bounds
+    _validate_scan_window(frames, bounds, scanned, now, sparse=sparse)
+    if not _reported_frames_ordered(frames, sparse=sparse):
         raise ValueError("Settlement batch has gaps or overlaps")
     # Only request edges may split a quarter when physical configuration changes.
     if not _is_capture_boundary(scanned, end) or any(
@@ -113,6 +117,18 @@ def _validate_reported_coverage(frames, start, end, scanned, now, *, sparse):
         for frame in frames
     ):
         raise ValueError("Settlement frame does not end on a requested quarter boundary")
+
+
+def _validate_scan_window(frames, bounds, scanned, now, *, sparse):
+    """Require reported frames to belong to the requested and completed scan window."""
+    start, end = bounds
+    message = "Settlement response outside requested coverage"
+    if scanned.utcoffset() is None or not start < scanned <= min(end, now):
+        raise ValueError(message)
+    if any(frame.start < start or frame.end > scanned for frame in frames):
+        raise ValueError(message)
+    if not sparse and frames[0].start != start:
+        raise ValueError(message)
 
 
 def _is_capture_boundary(instant, request_edge):
@@ -129,20 +145,29 @@ def _market_identity(original):
     )
 
 
-def _validate_meter_bindings(bindings, body, frames):
-    """Require the submitted roles and channels to match the requested Energy configuration."""
-    terms = {energy_term["entity_id"]: energy_term["sign"] for energy_term in bindings["terms"]}
+def _grid_ids_match_direction(ids, terms, sign):
+    """Require a list of distinct known meters for one direction."""
+    if not isinstance(ids, list) or len(ids) != len(set(ids)):
+        return False
+    return all(terms.get(entity) == sign for entity in ids)
+
+
+def _validate_grid_meter_roles(bindings, body, terms):
+    """Validate disjoint directional meter roles against the captured Energy configuration."""
     for kind, sign in (("imports", 1), ("exports", -1)):
         ids = body[kind]
-        if (
-            not isinstance(ids, list)
-            or len(ids) != len(set(ids))
-            or any(terms.get(device_id) != sign for device_id in ids)
-            or (kind in bindings and set(ids) != set(bindings[kind]))
+        if not _grid_ids_match_direction(ids, terms, sign) or (
+            kind in bindings and set(ids) != set(bindings[kind])
         ):
             raise ValueError("Grid settlement meters do not match Energy configuration")
     if not body["imports"]:
         raise ValueError("Grid import measurement is required")
+
+
+def _validate_meter_bindings(bindings, body, frames):
+    """Require the submitted roles and channels to match the requested Energy configuration."""
+    terms = {energy_term["entity_id"]: energy_term["sign"] for energy_term in bindings["terms"]}
+    _validate_grid_meter_roles(bindings, body, terms)
     allowed = (
         set(terms)
         | {solar_flow["entity_id"] for solar_flow in bindings["solar"]}
@@ -260,6 +285,26 @@ class SavingsRuntime:
         today = now.astimezone(ZoneInfo(location.timezone)).date()
         last, _ = day_window(today.isoformat(), location.timezone)
         initial = capture_start(datetime.fromisoformat(self.store.first_activation()))
+        checkpoint, cursor = self._recovery_origin(initial)
+        wrapped = False
+        for _ in range(MAX_RECOVERY_DAYS_PER_READ):
+            report = self._next_recovery_day(cursor, last, location.timezone)
+            if report is None:
+                if wrapped:
+                    return None
+                cursor, wrapped = initial, True
+                report = self._next_recovery_day(initial, last, location.timezone)
+                if report is None:
+                    return None
+            gap = self._recoverable_gap(report, cursor, quarter(now - SETTLEMENT_RECORDER_DELAY))
+            if gap is not None:
+                return gap
+            cursor = datetime.fromisoformat(report["end"])
+            self._recovery_search = checkpoint, cursor
+        return None
+
+    def _recovery_origin(self, initial):
+        """Reuse a paged cursor only while the acknowledged receipt is unchanged."""
         checkpoint = (
             self.documents.read("recovery.json")["end"]
             if self.documents.exists("recovery.json")
@@ -269,29 +314,13 @@ class SavingsRuntime:
         cursor = (
             cached_cursor if cached_checkpoint == checkpoint else datetime.fromisoformat(checkpoint)
         )
-        wrapped = False
-        for _ in range(MAX_RECOVERY_DAYS_PER_READ):
-            first, _ = day_window(
-                cursor.astimezone(ZoneInfo(location.timezone)).date().isoformat(), location.timezone
-            )
-            report = self.store.day(after=first, before=last, finalized=False)
-            if report is None:
-                if wrapped:
-                    return None
-                cursor, wrapped = initial, True
-                first, _ = day_window(
-                    initial.astimezone(ZoneInfo(location.timezone)).date().isoformat(),
-                    location.timezone,
-                )
-                report = self.store.day(after=first, before=last, finalized=False)
-                if report is None:
-                    return None
-            gap = self._recoverable_gap(report, cursor, quarter(now - SETTLEMENT_RECORDER_DELAY))
-            if gap is not None:
-                return gap
-            cursor = datetime.fromisoformat(report["end"])
-            self._recovery_search = checkpoint, cursor
-        return None
+        return checkpoint, cursor
+
+    def _next_recovery_day(self, cursor, last, timezone):
+        """Read the next unfinalized local-day report within the existing recovery window."""
+        day = cursor.astimezone(ZoneInfo(timezone)).date()
+        first, _ = day_window(day.isoformat(), timezone)
+        return self.store.day(after=first, before=last, finalized=False)
 
     def _recoverable_gap(self, report, cursor, recorded_until):
         """Find the first absent measurement span in this report's bounded recovery window."""

@@ -133,6 +133,18 @@ def _record_frame(scenarios, paired, matched_components, frame, accepted, missin
     _include_matched_cash(paired, matched_components, accepted, frame, estimated)
 
 
+def _complete_measured_coverage(scenarios, start, end):
+    """Label each scenario against the actual duration of its local day."""
+    expected = (end - start).total_seconds()
+    for scenario in scenarios.values():
+        covered = scenario["coverage_seconds"]
+        if covered == expected:
+            scenario["status"] = "complete"
+        else:
+            scenario["status"] = "partial" if covered else "unavailable"
+    return expected
+
+
 def _market_check(store, plans, start, end):
     """Validate a frame's market, reading historical plan metadata only when needed."""
     historical_market = _historical_market_lookup(store, plans, start, end)
@@ -388,15 +400,7 @@ class DailySavings:
             cursor = frame.end
         if cursor < end:
             _record_missing_interval(scenarios, cursor, end, MISSING_MEASUREMENTS)
-        expected = (end - start).total_seconds()
-        for scenario in scenarios.values():
-            scenario["status"] = (
-                "complete"
-                if scenario["coverage_seconds"] == expected
-                else "partial"
-                if scenario["coverage_seconds"]
-                else "unavailable"
-            )
+        expected = _complete_measured_coverage(scenarios, start, end)
         return {
             "day": day,
             "timezone": timezone,
