@@ -98,14 +98,7 @@ class ForecastWeatherCache:
 
     def _read_values(self, query, data_reference):
         """Verify the bounded manifest and the digest of all stored hours in their original order."""
-        manifest = self.store.documents.read("forecast-weather-data-" + data_reference + ".json")
-        if not isinstance(manifest, dict) or set(manifest) != {"entity_id", "blocks"}:
-            raise ValueError("Invalid frozen solar forecast manifest")
-        if manifest["entity_id"] is not None:
-            raise ValueError("Invalid frozen solar forecast manifest")
-        blocks = manifest["blocks"]
-        if not isinstance(blocks, list) or not 1 <= len(blocks) <= MAX_RUN_BLOCKS:
-            raise ValueError("Invalid frozen solar forecast manifest")
+        blocks = self._read_manifest_blocks(data_reference)
         values = []
         for block in blocks:
             values.extend(self._read_block(block))
@@ -114,6 +107,18 @@ class ForecastWeatherCache:
         if version({"query": query, "hours": values}) != data_reference:
             raise ValueError("Frozen solar forecast values changed")
         return values
+
+    def _read_manifest_blocks(self, data_reference):
+        """Admit only a bounded manifest of original unowned weather blocks."""
+        manifest = self.store.documents.read("forecast-weather-data-" + data_reference + ".json")
+        if not isinstance(manifest, dict) or set(manifest) != {"entity_id", "blocks"}:
+            raise ValueError("Invalid frozen solar forecast manifest")
+        if manifest["entity_id"] is not None:
+            raise ValueError("Invalid frozen solar forecast manifest")
+        blocks = manifest["blocks"]
+        if not isinstance(blocks, list) or not 1 <= len(blocks) <= MAX_RUN_BLOCKS:
+            raise ValueError("Invalid frozen solar forecast manifest")
+        return blocks
 
     def _read_block(self, block):
         """Require an immutable value block without entity ownership or observation receipts."""
@@ -135,9 +140,7 @@ class ForecastWeatherCache:
         """Reject source/model/time substitution even when its physical values happen to match."""
         if (
             query["url"] != SINGLE_RUNS_URL
-            or query["params"]["models"] != run.model
-            or query["params"]["run"] != run.initialized_at.strftime("%Y-%m-%dT%H:%M")
-            or query["params"]["forecast_hours"] != FORECAST_RUN_RESPONSE_HOURS
+            or not ForecastWeatherCache._matches_provider_parameters(query["params"], run)
             or query["model"] != run.model
             or query["initialized_at"] != run.initialized_at.isoformat()
             or query["location_version"] != run.location_version
@@ -145,6 +148,15 @@ class ForecastWeatherCache:
         ):
             raise ValueError("Frozen solar forecast request mismatch")
         ForecastWeatherCache._require_original_hours(run)
+
+    @staticmethod
+    def _matches_provider_parameters(parameters, run):
+        """Bind the provider's original request parameters to the frozen run."""
+        return (
+            parameters["models"] == run.model
+            and parameters["run"] == run.initialized_at.strftime("%Y-%m-%dT%H:%M")
+            and parameters["forecast_hours"] == FORECAST_RUN_RESPONSE_HOURS
+        )
 
     @staticmethod
     def _require_original_hours(run):
