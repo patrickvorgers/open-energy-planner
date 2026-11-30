@@ -111,38 +111,63 @@ def _connection_session(coordinator, point_id, connected):
     return session, True
 
 
-def watch_connections(coordinator):
-    """Rotate identity on every physical transition, including reconnects hidden between HTTP polls."""
-    sources = tuple(
+def _soc_withdrawals(coordinator, vehicle_ids):
+    """Recheck a positive command only for charge points assigned to the updated SoC source."""
+    projection = coordinator.projection
+    for point in coordinator.ev.get("points", []):
+        if point.get("vehicle_id") not in vehicle_ids:
+            continue
+        target = _connected_target(coordinator, point, projection)
+        if target and target.power_w > 0 and command(coordinator, point) is None:
+            yield point["id"]
+
+
+def _connection_changed(coordinator, point_id, state):
+    """Rotate the session on every physical transition, even between app polls."""
+    connected = {"on": True, "off": False}.get(state.state) if state else None
+    _session, rotated = _connection_session(coordinator, point_id, connected)
+    return rotated
+
+
+def watch_inputs(coordinator):
+    """Watch local EV authority for every configured charge point and vehicle."""
+    connections = tuple(
         sorted(
             (point["connected_entity"], point["id"]) for point in coordinator.ev.get("points", [])
         )
     )
+    soc_sources = tuple(
+        sorted((car["soc_entity"], car["id"]) for car in coordinator.ev.get("vehicles", []))
+    )
+    sources = (connections, soc_sources)
     if sources == coordinator.ev_watch:
         return
     if coordinator.ev_cancel:
         coordinator.ev_cancel()
         coordinator.ev_cancel = None
     coordinator.ev_watch = sources
-    if not sources:
+    by_connection = dict(connections)
+    by_soc = {}
+    for entity_id, vehicle_id in soc_sources:
+        by_soc.setdefault(entity_id, set()).add(vehicle_id)
+    entities = sorted(by_connection.keys() | by_soc.keys())
+    if not entities:
         return
-    by_entity = dict(sources)
 
     @callback
     def changed(event):
-        """Withdraw the previous nonce immediately without a successful app connection."""
+        """Withdraw permission locally when a connection transitions or its car reaches target."""
         if coordinator.closed:
             return
-        point_id = by_entity[event.data["entity_id"]]
-        state = event.data.get("new_state")
-        connected = {"on": True, "off": False}.get(state.state) if state else None
-        _session, rotated = _connection_session(coordinator, point_id, connected)
-        if rotated:
+        entity_id = event.data["entity_id"]
+        point_id = by_connection.get(entity_id)
+        withdrawals = set(_soc_withdrawals(coordinator, by_soc.get(entity_id, ())))
+        if withdrawals:
+            coordinator.withdraw_ev_commands(withdrawals)
+        if point_id and _connection_changed(coordinator, point_id, event.data.get("new_state")):
             coordinator.refresh()
 
-    coordinator.ev_cancel = async_track_state_change_event(
-        coordinator.hass, list(by_entity), changed
-    )
+    coordinator.ev_cancel = async_track_state_change_event(coordinator.hass, entities, changed)
 
 
 def _vehicle_observation(hass, vehicle, now):
@@ -443,9 +468,8 @@ def _request_is_current(coordinator, request, now):
     )
 
 
-def command(coordinator, point):
-    """Gate a current plan by the same car/session and current local SoC/connection, including outages."""
-    projection = coordinator.projection
+def _connected_target(coordinator, point, projection):
+    """Match the published target to a currently connected local session without a pending write."""
     local = coordinator.ev_sessions.get(point["id"], {})
     state = coordinator.hass.states.get(point["connected_entity"])
     if (
@@ -456,7 +480,12 @@ def command(coordinator, point):
         or local.get("connected") is not True
     ):
         return None
-    target = _session_target(projection.command.devices, point, local.get("session_id"))
+    return _session_target(projection.command.devices, point, local.get("session_id"))
+
+
+def command(coordinator, point):
+    """Gate a current plan by the same car/session and current local SoC/connection, including outages."""
+    target = _connected_target(coordinator, point, coordinator.projection)
     if target is None:
         return None
     vehicle = next(

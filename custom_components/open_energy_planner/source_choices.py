@@ -1,5 +1,7 @@
 """Serve explicit bounded source chooser requests without changing active discovery or forecasts."""
 
+import logging
+
 from aiohttp import ClientError
 
 from .catalogue import source_choices
@@ -7,6 +9,7 @@ from .catalogue_transfer import prepare_catalogue
 from .client import AuthenticationError, InstallationMismatchError, ReleaseMismatchError
 
 SOURCE_CHOICE_SCOPES = ("ev", "thermal")
+_LOGGER = logging.getLogger(__name__)
 
 
 async def _publish_choice(coordinator, request):
@@ -41,7 +44,11 @@ async def _report_choice_failure(coordinator, request):
 
 async def refresh_choices(coordinator, requests):
     """Attempt each finite request once and report failure without retrying all sources on every poll."""
-    identifiers = _validated_request_ids(requests)
+    try:
+        identifiers = _validated_request_ids(requests)
+    except ValueError:
+        _LOGGER.debug("Invalid source choice request batch. Existing attempts are retained.")
+        return
     coordinator.choice_requests.intersection_update(identifiers)
     for request in requests:
         if coordinator.closed:
