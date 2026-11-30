@@ -17,6 +17,7 @@ from open_energy_planner.contracts.planning_basis import ContractBasisSource
 from open_energy_planner.contracts.storage import ContractStore
 from open_energy_planner.core.units import BYTES_PER_KIB
 from open_energy_planner.home_assistant.observation_wire import (
+    RepeatedGridMeter,
     parse_configuration,
     parse_report,
 )
@@ -460,10 +461,19 @@ def _restore_live_configuration(live, installation, repository):
     saved = repository.state.get("measurement_config")
     if installation.current:
         live.install_configuration(installation_sources(installation.current))
-    elif saved:
-        live.configure(parse_configuration(saved, revision=saved["revision"]))
-    else:
-        live.refresh()
+        return
+    if saved:
+        try:
+            configuration = parse_configuration(saved, revision=saved["revision"])
+        except RepeatedGridMeter:
+            logging.getLogger(__name__).warning(
+                "Stored measurement sources contain a repeated grid meter. Select distinct meters "
+                "in installation settings before resuming planning."
+            )
+        else:
+            live.configure(configuration)
+            return
+    live.refresh()
 
 
 def _register_archive_lifecycle(app, repository, lock, save_state):
