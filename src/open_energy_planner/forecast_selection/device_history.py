@@ -204,6 +204,39 @@ def _retained_replays(documents, path, lookback):
     return retained
 
 
+def _window_sources(windows):
+    """Index original comparison windows by the date attached to each score."""
+    return {day.isoformat(): (origin, run) for day, origin, run in windows}
+
+
+def _window_identity(source):
+    """Bind one score to its actual origin and original weather version."""
+    origin, run = source
+    return origin, run.version if run is not None else None
+
+
+def current_replays(evidence, family, windows):
+    """Admit only scores tied to the currently selected source for their day."""
+    scores = (evidence or {}).get(family, ())
+    if not scores:
+        return ()
+    sources = _window_sources(windows)
+    return tuple(
+        score
+        for identity, score in scores
+        if score["day"] in sources and identity == _window_identity(sources[score["day"]])
+    )
+
+
+def evaluate(documents, configuration, samples, temperatures, windows, models, excluded, **options):
+    """Return historical comparison scores with their transient source binding."""
+    scores = replay_scores(
+        documents, configuration, samples, temperatures, windows, models, excluded, **options
+    )
+    sources = _window_sources(windows)
+    return tuple((_window_identity(sources[score["day"]]), score) for score in scores)
+
+
 def replay_scores(
     documents,
     configuration,

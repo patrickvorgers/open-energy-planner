@@ -426,3 +426,141 @@ def test_replay_retains_unloaded_weather_days_and_admits_only_current_evidence(
     assert [row["day"] for row in score(reopened, updated, expired)] == [newer_day.isoformat()]
     assert set(reopened.read(path)["replays"]) == {newer_day.isoformat()}
     assert fits == [older_origin + timedelta(hours=6)]
+
+
+def test_runtime_only_admits_replays_of_current_weather_windows(tmp_path, monkeypatch):
+    """Reject an obsolete first result without discarding equal, unrelated or calendar evidence."""
+    from dataclasses import replace
+    from threading import Event
+
+    from open_energy_planner.appliances.forecasting import parse_selection
+    from open_energy_planner.demand.runtime import DemandRuntime
+    from open_energy_planner.forecast_selection import device_history
+    from open_energy_planner.weather.model import TemperatureHour
+    from tests.app.demand.test_demand import channel, config
+    from tests.app.forecast.support.weather_learning import START, history
+
+    heat, calendar = "sensor.heat", "sensor.laundry"
+    measured, observations = history(90 * 24)
+    now = START + timedelta(days=90)
+    configuration = replace(config(), timezone="UTC")
+    store = make_store(tmp_path, DemandStore)
+    store.save(configuration)
+    runtime = DemandRuntime(store)
+    runtime.consumers.sync(
+        {
+            "entities": [{"entity_id": entity} for entity in (heat, calendar)],
+            "suggestions": {
+                "consumers": [
+                    {"entity_id": entity, "upstream": None} for entity in (heat, calendar)
+                ],
+            },
+        }
+    )
+    runtime.consumers.save(
+        parse_selection(
+            [
+                {"entity_id": heat, "weather_sensitive": True},
+                {"entity_id": calendar, "weather_sensitive": False},
+            ]
+        ),
+        runtime.consumers.version,
+    )
+    runtime.histories["sensor.house"] = channel(
+        "sensor.house", [row.residual_kwh + 0.5 for row in measured]
+    )
+    runtime.data_versions["sensor.house"] = "household evidence"
+    runtime.consumers.histories[heat] = channel(heat, [row.residual_kwh for row in measured])
+    runtime.consumers.histories[calendar] = channel(calendar, [0.1] * len(measured))
+    runtime.weather(observations)
+    runtime.set_weather_location((52.0, 5.0))
+    runtime.set_live_weather(
+        tuple(TemperatureHour(now + timedelta(hours=hour), 8, now) for hour in range(73)),
+        "b" * 64,
+        now + timedelta(hours=2),
+    )
+
+    def original(days_ago, *, delay=0, temperature=6):
+        """Generate separate original receipts for a fixed installation."""
+        initial = now - timedelta(days=days_ago) + timedelta(hours=delay)
+        return ForecastWeatherRun(
+            initialized_at=initial,
+            received_at=now,
+            location_version="a" * 64,
+            hours=tuple(
+                WeatherHour(initial + timedelta(hours=hour), 0, 0, 0, temperature, 0, now)
+                for hour in range(95)
+            ),
+        )
+
+    def build(elapsed):
+        """Advance the real forecasting path and project the admitted historic versions."""
+        when = now + timedelta(seconds=elapsed)
+        jobs = []
+        job = runtime.job(when)
+        assert job is not None and runtime.install(runtime.build(job, jobs), when)
+        scores = {
+            device["entity_id"]: {
+                window["day"]: window["forecast_version"]
+                for window in device["model_selection"]["windows"]
+                if window["source"] == "historical_replay"
+            }
+            for device in runtime.consumers.result["devices"]
+        }
+        return jobs, scores
+
+    def score(jobs):
+        """Run the real learner and preserve the current pending batch receipt."""
+        return runtime.evaluate_replays(
+            runtime.replay_binding(), jobs, configuration.timezone, Event()
+        )
+
+    first, unrelated, replacement = original(29), original(8), original(29, delay=6, temperature=11)
+    first_day = replay_days(now, configuration.timezone, (first,))[0][0].isoformat()
+    other_day = replay_days(now, configuration.timezone, (unrelated,))[0][0].isoformat()
+    runtime.set_original_weather_runs((first,), now)
+    pending, initial = build(0)
+    assert initial == {heat: {}, calendar: {}}
+    first_score = score(pending)
+
+    # The pending score stayed valid when the same receipt is reloaded and a
+    # separately initialized run becomes available for another comparison day.
+    runtime.set_original_weather_runs((replace(first), unrelated), now)
+    extra, _ = build(5)
+    runtime.install_replays(*first_score)
+    _, existing = build(10)
+    assert set(existing[heat]) == {first_day}
+    assert existing[calendar]
+    both_scores = score(extra)
+
+    runtime.set_original_weather_runs((first, unrelated, replacement), now)
+    new_jobs, waiting = build(15)
+    assert waiting == {heat: {}, calendar: existing[calendar]}
+    runtime.install_replays(*both_scores)
+    _, late = build(20)
+    assert set(late[heat]) == {other_day}
+    assert late[calendar] == existing[calendar]
+
+    runtime.install_replays(*score(new_jobs))
+    _, corrected = build(25)
+    assert corrected[heat][first_day] != existing[heat][first_day]
+    assert corrected[heat][other_day] == late[heat][other_day]
+
+    saved = list(store.documents.iter_prefix("device-replay-"))
+    runtime.set_original_weather_runs((), now)
+    absent_jobs, absent = build(30)
+    assert absent == {heat: {}, calendar: corrected[calendar]}
+    runtime.install_replays(*score(absent_jobs))
+    assert list(store.documents.iter_prefix("device-replay-")) == saved
+
+    def redundant_fit(*args, **kwargs):
+        raise AssertionError("The same durable forecast evidence must be reused")
+
+    monkeypatch.setattr(device_history, "daily_models", redundant_fit)
+    runtime.set_original_weather_runs((first, unrelated, replacement), now)
+    recovered_jobs, recovering = build(35)
+    assert recovering == absent
+    runtime.install_replays(*score(recovered_jobs))
+    _, recovered = build(40)
+    assert recovered == corrected
+    assert list(store.documents.iter_prefix("device-replay-")) == saved
