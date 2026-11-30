@@ -50,7 +50,7 @@ def test_provisioned_dishwasher_action_updates_the_live_grid_meter(tmp_path):
     from test_environment.oep_test_fixture.dishwasher import DATA_KEY, setup_dishwasher
     from test_environment.oep_test_fixture.grid import prepare_grid, quarter_start
     from test_environment.oep_test_fixture.profiles import DURATION_SECONDS
-    from tests.provisioning.unit.test_device_examples import NOW, ProductBoundary
+    from tests.provisioning.support.device_examples import NOW, ProductBoundary
 
     async def scenario():
         """Use the generated service with real Home Assistant and its synthetic energy sensors."""
