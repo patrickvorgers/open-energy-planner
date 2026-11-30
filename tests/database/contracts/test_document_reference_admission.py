@@ -3,7 +3,9 @@
 from sqlalchemy import select
 
 from open_energy_planner.storage.adapters.documents import SqlDocuments
+from open_energy_planner.storage.adapters.lifecycle.document_retention import maintain_documents
 from open_energy_planner.storage.adapters.lifecycle.schema import DOCUMENT_LINKS, DOCUMENT_METADATA
+from tests.database.support.document_retention import NOW, archived, finish_index
 
 
 def test_reference_index_admits_only_exact_families_without_losing_evidence_links(settlement):
@@ -47,3 +49,45 @@ def test_reference_index_admits_only_exact_families_without_losing_evidence_link
         }
     assert metadata == expected
     assert links == {(namespace, name, target) for namespace, name in expected}
+
+
+def test_written_family_tags_drive_expiry_without_deleting_outgoing_roots(settlement):
+    """Expire the admitted orphan and retain an ambiguous name protecting another old family."""
+    _runtime, _store, maintenance, engine, _plans = settlement
+    solar = SqlDocuments(engine, "solar")
+    orphan_identity, protected_identity = "a" * 64, "b" * 64
+    orphan = archived(solar, "historical-assessment-current", orphan_identity, {"input": "c" * 64})
+    protected_value = {"assessment": "retained"}
+    protected = archived(solar, "historical-assessment", protected_identity, protected_value)
+    root_value = {"evidence": {protected_identity: True}}
+    root = archived(solar, "historical-assessment-current-extra", "d" * 64, root_value)
+
+    with engine.connect() as connection:
+        before = {
+            row.name: (row.kind, row.identity)
+            for row in connection.execute(
+                select(DOCUMENT_METADATA).where(DOCUMENT_METADATA.c.namespace == "solar")
+            )
+        }
+    assert before == {
+        orphan: ("historical-assessment-current", orphan_identity),
+        protected: ("historical-assessment", protected_identity),
+        root: (None, None),
+    }
+
+    finish_index(maintenance)
+    assert maintain_documents(maintenance, NOW) == 1
+    assert not solar.exists(orphan)
+    assert solar.read(protected) == protected_value
+    assert solar.read(root) == root_value
+    with engine.connect() as connection:
+        assert set(
+            connection.scalars(
+                select(DOCUMENT_METADATA.c.name).where(DOCUMENT_METADATA.c.namespace == "solar")
+            )
+        ) == {protected, root}
+        assert connection.execute(
+            select(DOCUMENT_LINKS.c.owner_name, DOCUMENT_LINKS.c.target_hash).where(
+                DOCUMENT_LINKS.c.owner_namespace == "solar"
+            )
+        ).all() == [(root, protected_identity)]
