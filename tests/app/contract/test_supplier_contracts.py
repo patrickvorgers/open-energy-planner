@@ -114,6 +114,12 @@ def test_new_supplier_does_not_use_exports_before_its_start_or_require_a_future_
     assert costs.bonus_income == pytest.approx(
         0.16
     )  # 1 remaining old kWh plus 3 new kWh, each at 0.04.
+    assert [flow.grid_export for flow in result.plan.flows] == pytest.approx((9, 3))
+    by_rule = {item.rule_id: item for item in result.plan.export_bonus_results}
+    assert by_rule[old.rule_id].quota_kwh == pytest.approx((1, 0))
+    assert by_rule[old.rule_id].counters_kwh == pytest.approx((18, 21))
+    assert by_rule[future.rule_id].quota_kwh == pytest.approx((0, 3))
+    assert by_rule[future.rule_id].counters_kwh == pytest.approx((9, 3))
     assert (
         BonusCompiler().current_evidence(
             replace(contract, bonuses=(contract.bonuses[-1],)), now, None, None, None
