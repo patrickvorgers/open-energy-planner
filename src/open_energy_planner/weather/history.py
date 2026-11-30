@@ -63,21 +63,7 @@ class TemperatureDays:
 
     def save(self, first, last, rows, previous):
         """Replace corrected values while retaining accepted hours omitted by the provider."""
-        by_day = {
-            day: {row.start: row for row in previous.get(day, ())}
-            for day in (first + offset * DAY for offset in range((last - first).days + 1))
-        }
-        for row in rows:
-            hours = by_day.get(row.start.date())
-            if hours is not None:
-                original = hours.get(row.start)
-                if original is None or original.celsius != row.celsius:
-                    hours[row.start] = row
-        changed = {}
-        for day, hours in by_day.items():
-            accepted = tuple(hours[start] for start in sorted(hours))
-            if accepted != previous.get(day):
-                changed[day] = accepted
+        changed = _changed_temperature_days(first, last, rows, previous)
         if changed:
             with self.documents.transaction():
                 for day, hours in changed.items():
@@ -86,6 +72,26 @@ class TemperatureDays:
                         [[row.start.hour, row.celsius, row.known_at.isoformat()] for row in hours],
                     )
         return {**previous, **changed}
+
+
+def _changed_temperature_days(first, last, rows, previous):
+    """Reconcile the requested UTC days without relabelling unchanged observations."""
+    by_day = {
+        day: {row.start: row for row in previous.get(day, ())}
+        for day in (first + offset * DAY for offset in range((last - first).days + 1))
+    }
+    for row in rows:
+        hours = by_day.get(row.start.date())
+        if hours is not None:
+            original = hours.get(row.start)
+            if original is None or original.celsius != row.celsius:
+                hours[row.start] = row
+    changed = {}
+    for day, hours in by_day.items():
+        accepted = tuple(hours[start] for start in sorted(hours))
+        if accepted != previous.get(day):
+            changed[day] = accepted
+    return changed
 
 
 class OpenMeteoTemperatureSource:
