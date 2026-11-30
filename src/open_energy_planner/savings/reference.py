@@ -107,7 +107,14 @@ def _discharge_deficit(unit, inverter, step, stored, ac_output, surplus):
 
 
 def _charge_surplus(unit, inv, step, dc, ac, surplus, room, charge_limit, charge):
-    """Use available DC first, then charge through any remaining shared AC capacity."""
+    """Charge from local DC first, then through remaining shared AC capacity.
+
+    Update the converter entries in dc and ac in place so later batteries
+    use the remaining supply. Surplus is AC-bus kWh. Room, charge_limit and
+    charge are battery-terminal kWh.
+
+    Return the updated battery-terminal charge and remaining AC-bus surplus.
+    """
     key = unit.inverter_id
     if inv.hybrid and dc[key] > 0:
         extra = min(
