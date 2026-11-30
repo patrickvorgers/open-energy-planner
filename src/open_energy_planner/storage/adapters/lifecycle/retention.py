@@ -106,60 +106,12 @@ def thin(plans, documents, now, timezone):
     deleted = 0
     with documents.transaction():
         connection = documents.pending.connection
-        query = select(PLANS).where(
-            PLANS.c.generated_at < stamp(now - timedelta(hours=ALL_PLANS_HOURS))
-        )
-        if progress.get("after"):
-            generated, identity = progress["after"]
-            query = query.where(
-                (PLANS.c.generated_at > generated)
-                | ((PLANS.c.generated_at == generated) & (PLANS.c.plan_id > identity))
-            )
-        rows = (
-            connection.execute(
-                query.order_by(PLANS.c.generated_at, PLANS.c.plan_id).limit(RETENTION_BATCH_PLANS)
-            )
-            .mappings()
-            .all()
-        )
+        rows = _thin_candidates(connection, now, progress.get("after"))
         for row in rows:
             identity = row["plan_id"]
-            left, right = bucket(datetime.fromisoformat(row["generated_at"]), now, timezone)
-            keeper = connection.scalar(
-                select(PLANS.c.plan_id)
-                .where(PLANS.c.generated_at >= stamp(left), PLANS.c.generated_at < stamp(right))
-                .order_by(PLANS.c.generated_at, PLANS.c.plan_id)
-                .limit(1)
-            )
-            active = connection.scalar(select(STATE.c.plan_id).where(STATE.c.plan_id == identity))
-            if identity == keeper or active:
+            if _protected_plan(connection, row, now, timezone):
                 continue
-            context = (
-                connection.execute(select(PLAN_CONTEXTS).where(PLAN_CONTEXTS.c.plan_id == identity))
-                .mappings()
-                .first()
-            )
-            if context is None:
-                continue
-            # Verify copied evidence before the irreversible removal of its original.
-            if context["payload"] is not None and (
-                digest(json.loads(decode_payload(context["payload"]))) != context["payload_hash"]
-            ):
-                raise ValueError("Historical calculation context hash mismatch")
-            unmapped = connection.scalar(
-                select(ACTIVATIONS.c.activated_at)
-                .where(
-                    ACTIVATIONS.c.plan_id == identity,
-                    ~select(ACTIVATION_CONTEXTS.c.activated_at)
-                    .where(
-                        ACTIVATION_CONTEXTS.c.activated_at == ACTIVATIONS.c.activated_at,
-                        ACTIVATION_CONTEXTS.c.plan_id == identity,
-                    )
-                    .exists(),
-                )
-                .limit(1)
-            )
-            if unmapped is not None:
+            if not _historical_plan_preserved(connection, identity):
                 continue
             connection.execute(
                 ACTIVATIONS.update().where(ACTIVATIONS.c.plan_id == identity).values(plan_id=None)
@@ -178,23 +130,92 @@ def thin(plans, documents, now, timezone):
                 "garbage_pending": garbage_pending,
             },
         )
-        sealed = (
-            connection.execute(
-                select(SAVINGS_DAYS)
-                .where(SAVINGS_DAYS.c.finalized_at.is_not(None))
-                .order_by(SAVINGS_DAYS.c.start.desc())
-                .limit(1)
-            )
-            .mappings()
-            .first()
-        )
-        if sealed:
-            report = json.loads(decode_payload(sealed["payload"]))
-            if digest(report) != sealed["payload_hash"] or report.get("finalized_at") is None:
-                raise ValueError("Daily savings archive hash mismatch")
-            # The verified report, not a mutable lookup column, authorizes detail expiry.
-            expire_evidence(connection, report["end"])
+        _expire_verified_day(connection)
     return deleted
+
+
+def _thin_candidates(connection, now, cursor):
+    """Read one bounded page of plans beyond the durable timestamp and identity cursor."""
+    query = select(PLANS).where(
+        PLANS.c.generated_at < stamp(now - timedelta(hours=ALL_PLANS_HOURS))
+    )
+    if cursor:
+        generated, identity = cursor
+        query = query.where(
+            (PLANS.c.generated_at > generated)
+            | ((PLANS.c.generated_at == generated) & (PLANS.c.plan_id > identity))
+        )
+    return (
+        connection.execute(
+            query.order_by(PLANS.c.generated_at, PLANS.c.plan_id).limit(RETENTION_BATCH_PLANS)
+        )
+        .mappings()
+        .all()
+    )
+
+
+def _protected_plan(connection, row, now, timezone):
+    """Keep the first publication in the age bucket and every active plan."""
+    identity = row["plan_id"]
+    left, right = bucket(datetime.fromisoformat(row["generated_at"]), now, timezone)
+    keeper = connection.scalar(
+        select(PLANS.c.plan_id)
+        .where(PLANS.c.generated_at >= stamp(left), PLANS.c.generated_at < stamp(right))
+        .order_by(PLANS.c.generated_at, PLANS.c.plan_id)
+        .limit(1)
+    )
+    active = connection.scalar(select(STATE.c.plan_id).where(STATE.c.plan_id == identity))
+    return identity == keeper or bool(active)
+
+
+def _historical_plan_preserved(connection, identity):
+    """Prove the independent context and every activation link before removing a full plan."""
+    context = (
+        connection.execute(select(PLAN_CONTEXTS).where(PLAN_CONTEXTS.c.plan_id == identity))
+        .mappings()
+        .first()
+    )
+    if context is None:
+        return False
+    # Verify copied evidence before the irreversible removal of its original.
+    if context["payload"] is not None and (
+        digest(json.loads(decode_payload(context["payload"]))) != context["payload_hash"]
+    ):
+        raise ValueError("Historical calculation context hash mismatch")
+    unmapped = connection.scalar(
+        select(ACTIVATIONS.c.activated_at)
+        .where(
+            ACTIVATIONS.c.plan_id == identity,
+            ~select(ACTIVATION_CONTEXTS.c.activated_at)
+            .where(
+                ACTIVATION_CONTEXTS.c.activated_at == ACTIVATIONS.c.activated_at,
+                ACTIVATION_CONTEXTS.c.plan_id == identity,
+            )
+            .exists(),
+        )
+        .limit(1)
+    )
+    return unmapped is None
+
+
+def _expire_verified_day(connection):
+    """Discard temporary financial evidence only behind a verified sealed day."""
+    sealed = (
+        connection.execute(
+            select(SAVINGS_DAYS)
+            .where(SAVINGS_DAYS.c.finalized_at.is_not(None))
+            .order_by(SAVINGS_DAYS.c.start.desc())
+            .limit(1)
+        )
+        .mappings()
+        .first()
+    )
+    if sealed:
+        report = json.loads(decode_payload(sealed["payload"]))
+        if digest(report) != sealed["payload_hash"] or report.get("finalized_at") is None:
+            raise ValueError("Daily savings archive hash mismatch")
+        # The verified report, not a mutable lookup column, authorizes detail expiry.
+        expire_evidence(connection, report["end"])
 
 
 def expire_evidence(connection, before):
