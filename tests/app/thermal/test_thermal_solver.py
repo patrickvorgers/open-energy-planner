@@ -12,7 +12,8 @@ from open_energy_planner.appliances.thermal.model import ThermalWork
 from open_energy_planner.appliances.thermal.validation import validate as validate_thermal
 from open_energy_planner.installation.model import BatteryState, InstallationProblem, PVUnit
 from open_energy_planner.installation.validation import validate
-from open_energy_planner.optimization.adapters.highs import HighsSolver
+from open_energy_planner.optimization.adapters.highs import HighsSolver, solver, thermal
+from open_energy_planner.optimization.adapters.highs.progress import FinancialProgress
 from open_energy_planner.optimization.domain import (
     Battery,
     Interval,
@@ -399,6 +400,53 @@ def test_unreachable_thermal_draw_keeps_joint_pv_battery_ev_plan_feasible():
     assert sum(flow.ev[0].stored_kwh for flow in plan.flows) == pytest.approx(0.1, abs=2e-7)
     assert sum(flow.batteries[0].discharge_kwh for flow in plan.flows) >= 0.125 - 2e-7
     assert all(flow.grid_import == pytest.approx(0) for flow in plan.flows)
+
+
+@pytest.mark.parametrize("grid_limit,first_heat_kwh,cash_cost", [(6000, 0.5, 15), (4000, 0, 10)])
+def test_financial_search_preserves_thermal_service_after_reserve(
+    monkeypatch, grid_limit, first_heat_kwh, cash_cost
+):
+    """A shared quarter proves reserve and thermal service before starting the cost search."""
+    inputs = replace(
+        problem(work(2, demand_kwh=(0.5, 0)), prices=(10, 0), limit=grid_limit),
+        inverters=(SolarInverter("inv", 4000, 1),),
+        batteries=(
+            BatteryState(
+                "battery",
+                "inv",
+                Battery(2, 0, minimum_kwh=1, charge_limit_w=4000, recover_reserve=True),
+            ),
+        ),
+    )
+    stages = []
+
+    def record_stage(owner, name, stage):
+        """Record the native call without changing its arguments or return value."""
+        method = getattr(owner, name)
+
+        def observed(*arguments):
+            result = method(*arguments)
+            stages.append(stage)
+            return result
+
+        monkeypatch.setattr(owner, name, observed)
+
+    record_stage(solver, "prioritize_reserve", "reserve")
+    record_stage(thermal, "prioritize_service", "thermal")
+    record_stage(FinancialProgress, "subscribe", "financial")
+    result = HighsSolver().solve(inputs)
+    assert result.status == Status.OPTIMAL, result.stop_reason
+    assert stages == ["reserve", "thermal", "financial"]
+
+    validation = validate(inputs, result.plan)
+    first, final = result.plan.flows
+    # The first quarter must restore 1 kWh of reserve. Only the 6 kW grid
+    # then has room for the heater, which needs another 0.5 kWh.
+    assert first.batteries[0].end_kwh == pytest.approx(1)
+    assert first.thermal[0].ac_kwh == pytest.approx(first_heat_kwh, abs=2e-7)
+    assert final.thermal[0].end_c == pytest.approx(40)
+    assert result.plan.costs.cash_cost == pytest.approx(cash_cost)
+    assert result.progress[-1].objective == pytest.approx(validation.objective)
 
 
 @pytest.mark.parametrize("initial_temperature", [0, 40])
