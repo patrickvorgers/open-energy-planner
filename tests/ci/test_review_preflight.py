@@ -147,7 +147,10 @@ def run(client):
 def test_final_command_requires_no_separate_codex_review_or_provider_write():
     """A tested Draft can prepare its independent CodeRabbit review without a Codex attestation."""
     client = Evidence()
-    assert run(client) == 3
+    summary = run(client)
+    assert "CodeRabbit provides the independent review." in summary
+    assert f"@coderabbitai review\n<!-- oep-coderabbit-head:{HEAD} -->" in summary
+    assert "No review has been requested." in summary
     assert client.pr_reads == 2
     assert all(method in {"GET", "QUERY"} for method, _ in client.calls)
 
@@ -184,14 +187,14 @@ def test_old_formal_change_request_does_not_prevent_fresh_review():
         return response
 
     client.post = old_formal_objection
-    assert run(client) == 3
+    assert "No review has been requested." in run(client)
     assert client.current["draft"] is True
 
 
 def test_exactly_150_changed_files_include_binary_deleted_and_renamed_files():
     """All changed file types count, and the final 50 files are read from the second page."""
     client = Evidence(150)
-    assert run(client) == 150
+    assert "Changed files: 150" in run(client)
     assert any(path.endswith("files?per_page=100&page=2") for _, path in client.calls)
 
 
@@ -210,7 +213,7 @@ def test_frozen_head_can_be_on_the_second_complete_history_page():
     client.commits = [{"sha": f"{number:040x}"} for number in range(1, 101)]
     client.commits.extend([{"sha": EARLIER}, {"sha": HEAD}])
     client.current["commits"] = 102
-    assert run(client) == 3
+    assert "No review has been requested." in run(client)
     assert any(path.endswith("commits?per_page=100&page=2") for _, path in client.calls)
 
 
@@ -322,7 +325,7 @@ def test_contributor_fork_uses_only_base_repository_metadata_without_execution()
     """A public fork needs no secret or fork checkout to obtain the same read-only review preflight."""
     client = Evidence()
     client.current["head"]["repo"]["full_name"] = "contributor/fork"
-    assert run(client) == 3
+    assert "No review has been requested." in run(client)
     assert all(
         path == "graphql" or path.startswith(f"repos/{REPOSITORY}/") for _, path in client.calls
     )
@@ -391,7 +394,7 @@ def test_successful_but_skipped_provider_check_is_not_a_completed_review():
     review = completed_review()
     review["output"]["title"] = "Review rate limited"
     client.checks.append(review)
-    assert run(client) == 3
+    assert "No review has been requested." in run(client)
     with pytest.raises(VerificationError):
         require_coderabbit_review(client.checks)
 
@@ -417,7 +420,7 @@ def test_automatic_skip_preserves_only_existing_same_head_review_evidence(review
     else:
         with pytest.raises(VerificationError):
             require_coderabbit_review(client.checks)
-        assert run(client) == 3
+        assert "No review has been requested." in run(client)
     assert any("check-runs?filter=all&" in path for _, path in client.calls)
 
 
@@ -453,7 +456,7 @@ def test_manual_head_marker_is_only_trusted_for_repository_participants(trusted)
         with pytest.raises(VerificationError, match="already exists"):
             run(client)
     else:
-        assert run(client) == 3
+        assert "No review has been requested." in run(client)
 
 
 @pytest.mark.parametrize("fault", ["duplicate", "malformed", "unbounded"])
@@ -567,6 +570,7 @@ def test_dispatch_requires_main_identities_and_affirmative_attestations(
         assert "PR: 12" in text
         assert f"Head: `{HEAD}`" in text
         assert f"Base: `{BASE}`" in text
+        assert "Changed files: 3" in text
         assert "test-token" not in text
 
 

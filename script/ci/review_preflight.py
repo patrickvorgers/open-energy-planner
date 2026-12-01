@@ -153,7 +153,7 @@ def _require_no_provider_review(repository, number, head, checks, client):
 
 
 def preflight(repository, number, head, base, client):
-    """Verify current prerequisites and return the validated file count, without API writes."""
+    """Require current prerequisites and identity before emitting a manual command, without API writes."""
     if (
         not isinstance(repository, str)
         or not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+", repository)
@@ -196,14 +196,10 @@ def preflight(repository, number, head, base, client):
         or final["commits"] != current.get("commits")
     ):
         raise VerificationError("PR changed during review preflight")
-    return file_count
-
-
-def _review_summary(number, head, base):
-    """Render the manual command from the validated dispatch identifiers."""
     return (
         f"## Manual CodeRabbit review preflight\n\nPR: {number}\n\n"
         f"Head: `{head}`\n\nBase: `{base}`\n\n"
+        f"Changed files: {file_count}\n\n"
         "The operator attests that existing findings are dispositioned. "
         "This is not machine proof of their correctness. CodeRabbit provides the independent review. "
         "No review has been requested.\n\n"
@@ -215,8 +211,8 @@ def _review_summary(number, head, base):
     )
 
 
-def _trusted_dispatch_inputs(event, repository):
-    """Read the dispatch inputs only after verifying the trusted main workflow identity."""
+def _require_trusted_dispatch(event, repository):
+    """Require a trusted main workflow identity before reading dispatch inputs."""
     if not isinstance(event, dict) or not isinstance(event.get("repository"), dict):
         raise VerificationError("Invalid workflow event")
     if (
@@ -231,7 +227,6 @@ def _trusted_dispatch_inputs(event, repository):
     inputs = event["inputs"]
     if not isinstance(inputs, dict):
         raise VerificationError("Invalid workflow inputs")
-    return inputs
 
 
 def _attested_review_request(inputs):
@@ -252,10 +247,9 @@ def main():
     try:
         event = json.loads(Path(environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
         repository = environ["GITHUB_REPOSITORY"]
-        inputs = _trusted_dispatch_inputs(event, repository)
-        number, head, base = _attested_review_request(inputs)
-        preflight(repository, number, head, base, GitHub(environ["GITHUB_TOKEN"]))
-        summary = _review_summary(number, head, base)
+        _require_trusted_dispatch(event, repository)
+        number, head, base = _attested_review_request(event["inputs"])
+        summary = preflight(repository, number, head, base, GitHub(environ["GITHUB_TOKEN"]))
         Path(environ["GITHUB_STEP_SUMMARY"]).write_text(summary, encoding="utf-8")
     except VerificationError as error:
         print(f"Review preflight failed: {error}. No review was requested.")
