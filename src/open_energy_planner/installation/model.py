@@ -13,6 +13,7 @@ from open_energy_planner.appliances.thermal.model import (
 from open_energy_planner.core.units import FULL_SOC_PERCENT, SECONDS_PER_HOUR
 from open_energy_planner.solar.calculation.model import SolarInverter, identity, number, version
 
+from ..appliances.ev.ere import BookingCredit
 from ..optimization.domain import Battery, Costs, Interval, nonnegative
 from ..optimization.export_bonus import ExportBonus
 from .calibration import (
@@ -327,6 +328,7 @@ class InstallationProblem:
     ev_work: tuple[EVWork, ...] = ()
     reserve_checkpoints: tuple[datetime, ...] = ()
     thermal_work: tuple[ThermalWork, ...] = ()
+    ere_credits: tuple[BookingCredit, ...] = ()
 
     def __post_init__(self):
         """Validate immutable installation structure, limits and aligned billing inputs.
@@ -538,6 +540,7 @@ class InstallationPlan:
     costs: Costs
     export_bonus_results: tuple = ()
     appliance_starts: tuple[tuple[str, object], ...] = ()
+    ere_timing: tuple[tuple[str, str], ...] = ()
 
 
 def slice_interval(step, start, end):

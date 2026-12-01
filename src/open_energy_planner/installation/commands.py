@@ -256,6 +256,24 @@ def _ev_schedule(work_items, flows):
     return schedule
 
 
+def _ere_schedule(problem, plan):
+    """Expose timing evidence only for eligible sessions with a projected booking cap."""
+    return {
+        "periods": [
+            {
+                "start": credit.start.isoformat(),
+                "end": credit.end.isoformat(),
+                "sessions": [
+                    work.session_id for work in problem.ev_work if work.point_id in credit.point_ids
+                ],
+            }
+            for credit in problem.ere_credits
+        ],
+        "timing": dict(plan.ere_timing),
+        "expected_income": plan.costs.ere_income,
+    }
+
+
 def plan_document(snapshot, result, costs, now):
     """Build a complete compatible envelope with typed commands and immutable physical evidence.
 
@@ -302,6 +320,7 @@ def plan_document(snapshot, result, costs, now):
         "steps": steps,
         "appliance_schedule": _appliance_schedule(problem, starts),
         "ev_schedule": _ev_schedule(problem.ev_work, plan.flows),
+        **({"ere": _ere_schedule(problem, plan)} if problem.ere_credits else {}),
     }
 
 

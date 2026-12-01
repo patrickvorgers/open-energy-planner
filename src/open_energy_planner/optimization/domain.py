@@ -120,6 +120,7 @@ class Costs:
     cash_cost: float
     terminal_value: float
     objective: float
+    ere_income: float = 0
 
 
 class Status(StrEnum):

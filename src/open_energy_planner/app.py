@@ -5,12 +5,14 @@ import hmac
 import logging
 import os
 from contextlib import suppress
+from dataclasses import replace
 from datetime import UTC, datetime
 from functools import partial
 from uuid import uuid4
 
 from aiohttp import web
 
+from open_energy_planner.appliances.ev.ere import meter_evidence
 from open_energy_planner.contracts.api import ContractAPI
 from open_energy_planner.contracts.bonus_history import BonusBudgetPreview, BonusHistory
 from open_energy_planner.contracts.planning_basis import ContractBasisSource
@@ -1020,7 +1022,7 @@ def _register_configuration_endpoints(
     )
     from open_energy_planner.appliances.ev.api import register as register_ev
 
-    register_ev(app, ev, setup_catalogue, repository, live, lock, thermal)
+    register_ev(app, ev, setup_catalogue, repository, live, lock, thermal, demand)
     from open_energy_planner.appliances.thermal.api import register as register_thermal
 
     register_thermal(app, thermal, setup_catalogue, repository, live, lock)
@@ -1079,7 +1081,7 @@ def _restore_app_live_inputs(
     thermal,
     demand,
     installation,
-    get_setup_catalogue,
+    get_appliance_context,
     publish_plan_status,
 ):
     """Restore live configuration while leaving command authority suspended until fresh reports."""
@@ -1090,14 +1092,26 @@ def _restore_app_live_inputs(
     repository.save()
     live = LiveInputs(planner, repository, basis_source, ev=ev)
     live.command_authority_changed = publish_plan_status
-    live.prepare_snapshot = lambda snapshot, now: thermal.prepare(
-        snapshot,
-        demand,
-        now,
-        (get_setup_catalogue().value or {}).get("timezone", "UTC"),
+    live.prepare_snapshot = lambda snapshot, now: _prepare_live_appliances(
+        snapshot, now, thermal, ev, demand, *get_appliance_context()
     )
     _restore_live_configuration(live, installation, repository)
     return live
+
+
+def _prepare_live_appliances(snapshot, now, thermal, ev, demand, catalogue, contract):
+    """Freeze paired ERE evidence with the same prepared EV and household forecast."""
+    prepared = thermal.prepare(snapshot, demand, now, (catalogue or {}).get("timezone", "UTC"))
+    if not prepared.problem.ev_work or not contract or contract.currency != "EUR":
+        return prepared
+    evidence = meter_evidence(ev.state["points"], catalogue, demand, ev.consumers)
+    if evidence is None or not any(
+        work.point_id in evidence.point_ids for work in prepared.problem.ev_work
+    ):
+        return prepared
+    return replace(
+        prepared, problem=replace(prepared.problem, ere_credits=evidence.project(prepared.problem))
+    )
 
 
 def _set_ingress_peer(app, ingress_peer):
@@ -1355,7 +1369,7 @@ def create_app(
         thermal=thermal,
         demand=demand,
         installation=installation,
-        get_setup_catalogue=lambda: setup_catalogue,
+        get_appliance_context=lambda: (setup_catalogue.value, contracts.current),
         publish_plan_status=publish_plan_status,
     )
 

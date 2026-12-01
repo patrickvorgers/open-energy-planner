@@ -466,9 +466,9 @@ def add_ev_appliance(page, kind, energy_entity=None):
         choice.click()
 
 
-def discover_charging_sources(page, url):
+def discover_charging_sources(page, url, *, country="NL"):
     """Expose one Energy-owned charge point and two vehicle SoC sources through the normal API."""
-    body = discover(page, url, history=True)
+    body = discover(page, url, history=True, country=country)
     for entity, name, unit, kind, state_class in (
         ("sensor.charger_energy", "Wallbox", "kWh", "energy", "total_increasing"),
         ("sensor.charger_power", "Wallbox power", "W", "power", "measurement"),
@@ -743,7 +743,9 @@ def _save_ev_settings_with_typed_sources(app_page):
         point.locator(f'[data-field="{field}"]').select_option(value)
     point.locator('[data-field="minimum_w"]').fill("1.4")
     point.locator('[data-field="maximum_w"]').fill("22")
-    for checkbox in point.locator('input[type="checkbox"]').all():
+    for checkbox in (
+        point.get_by_role("group", name="Allowed vehicles").get_by_role("checkbox").all()
+    ):
         checkbox.check()
     page.get_by_role("button", name="Save settings", exact=True).click()
     expect(page.locator("#dirty")).to_have_text("All changes saved.")

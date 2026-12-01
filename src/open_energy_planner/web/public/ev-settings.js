@@ -1,5 +1,5 @@
 /** Type-specific configuration reuses versioned app settings and shared save controls. */
-import {percentage, percentageInput, inputNumber, optionLabel, useHomeAssistantTimezone, sourceName} from "./display.js";
+import {when, money, percentage, percentageInput, inputNumber, optionLabel, useHomeAssistantTimezone, sourceName} from "./display.js";
 import {settingsSummary} from "./appliance-settings-detail.js";
 import {identity} from "./identity.js";
 import {SaveBar} from "./save-bar.js";
@@ -18,7 +18,7 @@ const VEHICLE_SECTIONS = [
     ["profile", "Charging profile"],
     ["preferences", "Charging preferences"],
 ];
-const POINT_FIELDS = ["id", "energy_entity", "power_entity", "connected_entity", "minimum_w", "maximum_w", "control", "vehicle_ids"];
+const POINT_FIELDS = ["id", "energy_entity", "power_entity", "connected_entity", "minimum_w", "maximum_w", "control", "vehicle_ids", "ere"];
 const WATTS_PER_KW = 1000;
 const DEFAULT_VEHICLE_PREFERENCES = {target_soc: 80, departure_time: "07:00"};
 const NO_DEVICE = "sources-without-device";
@@ -102,7 +102,7 @@ function lockDraftControls(locked) {
     for (const section of document.querySelectorAll("#vehicles > section, #points > section")) {
         for (const control of section.querySelectorAll("input, select, button")) {
             const sourceOwned = control.dataset.energyOwned === "true" || control.dataset.stageLimit === "true";
-            control.disabled = locked || !editing || section.hidden || sourceOwned;
+            control.disabled = locked || !editing || section.hidden || sourceOwned || Boolean(control.closest("[data-ere-fields][hidden]"));
         }
     }
 }
@@ -547,7 +547,54 @@ function renderChargePointEditor(row) {
     input(card, row, "maximum_w", "Maximum charging power (kW)", "Point/cable upper limit, not a required vehicle rating. An 11 kW point can charge a 3.68 kW car at 3.68 kW. Set each car's actual AC limit under Vehicles.", "number", {min: 0.001, max: 100, step: 0.001});
     const group = node("fieldset"); group.append(node("legend", "Allowed vehicles"));
     for (const car of draft.vehicles) { const label = node("label"), check = node("input"); check.type = "checkbox"; check.checked = row.vehicle_ids.includes(car.id); check.onchange = () => { row.vehicle_ids = check.checked ? [...row.vehicle_ids, car.id] : row.vehicle_ids.filter((id) => id !== car.id); changed(); }; label.append(check, node("span", current.vehicles.find((vehicle) => vehicle.id === car.id)?.name || car.soc_entity || "New vehicle")); group.append(label); }
-    card.append(group); find("points").append(card);
+    card.append(group);
+    if (current.ere_available) renderEreEditor(card, row);
+    find("points").append(card);
+}
+
+/** Use the existing charger form and save bar for a Dutch installation's ERE policy. */
+function renderEreEditor(card, row) {
+    const group = node("fieldset"), label = node("label"), enabled = node("input");
+    group.append(node("legend", "Renewable charging credits (ERE)"));
+    enabled.type = "checkbox"; enabled.checked = Boolean(row.ere);
+    label.append(enabled, node("span", "Include ERE in planning")); group.append(label);
+    const fields = node("div"); fields.className = "settings-fields"; fields.dataset.ereFields = ""; group.append(fields);
+    const shared = draft.points.find(point => point.id !== row.id && point.ere)?.ere;
+    const settings = row.ere || (shared ? {...shared} : {period: "quarter", rate: null});
+    const period = select(fields, settings, "period", "Booking period",
+        "Use the period your ERE provider books. Participating charge points share the period and rate.", [["quarter", "Calendar quarter"], ["year", "Calendar year"]]);
+    const rate = input(fields, settings, "rate", "Net compensation (EUR/kWh)",
+        "Enter the amount you receive per eligible kWh, after provider costs.", "number", {min: 0.000001, max: 100, step: "any"});
+    function applyEnabled() {
+        fields.hidden = !enabled.checked;
+        period.disabled = rate.disabled = !enabled.checked;
+    }
+    enabled.onchange = () => { row.ere = enabled.checked ? settings : null; applyEnabled(); changed(); };
+    applyEnabled(); card.append(group);
+}
+
+/** Show measured progress under the selected charge point and label the shared cap explicitly. */
+function ereFacts(row) {
+    const booking = current.ere_booking;
+    if (!row.ere) return [["Status", "Off"]];
+    const facts = [
+        ["Booking period", row.ere.period === "quarter" ? "Calendar quarter" : "Calendar year"],
+        ["Net compensation", row.ere.rate.toLocaleString(undefined, {maximumFractionDigits: 8}) + " EUR/kWh"],
+    ];
+    if (booking) {
+        const dates = {dateStyle: "medium", timeStyle: undefined};
+        const lastDay = new Date(Date.parse(booking.end) - 1);
+        facts.push(["Current period", `${when(booking.start, dates)} – ${when(lastDay, dates)}`]);
+    }
+    if (!booking?.through) return [...facts, ["Period totals", "Waiting for matching Home Assistant meter history"]];
+    const energy = value => value.toLocaleString(undefined, {maximumFractionDigits: 2}) + " kWh";
+    return [...facts,
+        ["Measured through", when(booking.through)],
+        ["Charged at this point", energy(booking.chargers[row.id])],
+        ["Gross grid import · installation", energy(booking.gross_import_kwh)],
+        ["Eligible charging · installation", energy(booking.eligible_kwh)],
+        ["Estimated compensation · installation", `${money(booking.estimated_income)} EUR`],
+    ];
 }
 
 /** Record the same stable OEP identity in both saved categories' selector options. */
@@ -611,7 +658,9 @@ function renderSavedChargePoint(overview, row) {
     }).join(", ") || "None";
     limits.push(["Allowed vehicles", vehicles]);
     delete overview.dataset.vehicleId;
-    settingsSummary(overview, [["Home Assistant sources", sourceFacts], ["Charging capability", limits]]);
+    const sections = [["Home Assistant sources", sourceFacts], ["Charging capability", limits]];
+    if (current.ere_available) sections.push(["Renewable charging credits (ERE)", ereFacts(row)]);
+    settingsSummary(overview, sections);
 }
 
 /** Use confirmed vehicle preferences or charge-point status, with fallbacks for unsaved devices. */
@@ -648,7 +697,7 @@ async function load(selection = selectedId) {
         integrationSelections.clear();
         integrationTypeSelections.clear();
         deviceSelections.clear();
-        draft = {vehicles: current.vehicles.map((row) => Object.fromEntries(VEHICLE_FIELDS.map((key) => [key, structuredClone(row[key])]))), points: current.points.map((row) => Object.fromEntries(POINT_FIELDS.map((key) => [key, row[key]])))};
+        draft = {vehicles: current.vehicles.map((row) => Object.fromEntries(VEHICLE_FIELDS.map((key) => [key, structuredClone(row[key])]))), points: current.points.map((row) => Object.fromEntries(POINT_FIELDS.map((key) => [key, structuredClone(row[key])])))};
         find("vehicles").replaceChildren(); find("ev-summary").replaceChildren();
         selectedId = selection; editing = false; find("connect").hidden = true; find("settings").hidden = false; find("status").textContent = current.issue || ""; render(); saveState.loaded(); syncEditor();
     } catch (error) { find("status").textContent = error.message; saveState.update(error.message); }
@@ -744,7 +793,14 @@ find("settings").addEventListener("invalid", event => {
     // Native validation can run microtasks between invalid events in the same submission.
     setTimeout(() => { openingInvalidSection = false; }, 0);
 }, true);
-find("settings").onsubmit = async (event) => { event.preventDefault(); if (saveState.busy || !editing) return; saveState.begin(); syncEditor(); try { await api("v1/ev/configuration", {configuration: draft, expected_version: current.configuration_version}); await load(); } catch (error) { find("status").textContent = error.message; saveState.update(error.message); } finally { saveState.end(); syncEditor(); } };
+/** Save one shared booking policy when the selected charge point participates. */
+function configurationToSave() {
+    const policy = current.ere_available && selected()?.ere;
+    if (!policy) return draft;
+    return {...draft, points: draft.points.map(point => point.ere ? {...point, ere: policy} : point)};
+}
+
+find("settings").onsubmit = async (event) => { event.preventDefault(); if (saveState.busy || !editing) return; saveState.begin(); syncEditor(); try { await api("v1/ev/configuration", {configuration: configurationToSave(), expected_version: current.configuration_version}); await load(); } catch (error) { find("status").textContent = error.message; saveState.update(error.message); } finally { saveState.end(); syncEditor(); } };
 find("refresh").onclick = () => saveState.refresh(() => load(editOriginId), {discard: true}).finally(syncEditor);
 find("refresh-evidence").onclick = () => saveState.refresh(load);
 find("connect").onsubmit = (event) => { event.preventDefault(); token = find("token").value; load(); };

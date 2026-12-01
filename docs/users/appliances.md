@@ -153,6 +153,28 @@ It does not reject an otherwise valid cycle solely because its duration or
 energy differs from previous cycles. Different appliance programs can have
 different consumption. Historical statistics cannot establish continuous reporting.
 
+## Renewable charging credits (ERE)
+
+For a Home Assistant installation in the Netherlands, open **Settings >
+Appliances > EV charging**, select your charge point and choose **Edit settings**.
+Enable **Include ERE in planning**, select your provider's calendar quarter or
+calendar year, and enter the net amount you receive in EUR per eligible kWh.
+Save with the existing **Save settings** button. Participating charge points
+share one booking period, rate and gross import limit for the connection.
+
+The saved charge point shows its measured charging, the installation's gross
+grid import, the volume eligible under the estimate, the expected compensation
+and the last shared measurement time. The eligible volume is the smaller of
+the participating charge points' measured energy and gross grid import in the
+same period. Grid export does not reduce gross import. Manual and planned
+sessions both count through the charge point meter. If matching history is
+missing, OEP waits for it and plans charging using ordinary electricity costs.
+
+Check that your provider accepts your meter and installation. The page shows an
+estimate from Home Assistant readings and your supplied rate. Your provider
+handles eligibility verification, booking and payment.
+[NEa guidance for home charging](https://www.emissieautoriteit.nl/documenten/2026/02/02/inboeken-elektriciteit-particulieren).
+
 ## Prepare EV charging
 
 Add/Edit fetches matching Home Assistant sources on demand, including cars that

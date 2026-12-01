@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from open_energy_planner.appliances.ev.ere import credit_income
 from open_energy_planner.core.units import WATTS_PER_KW
 
 from ....installation.model import (
@@ -18,6 +19,7 @@ from .context import HighsModelContext
 
 if TYPE_CHECKING:
     from ....installation.model import InstallationProblem
+from .ere import credit_objective
 from .export_bonus import ExportBonusModel
 
 
@@ -79,32 +81,7 @@ class BuiltInstallationModel:
             )
             for interval_index in range(len(installation_problem.intervals))
         )
-        costs = Costs(
-            *(
-                float(input_value)
-                if isinstance(input_value, (float, int))
-                else float(model_context.native.val(input_value))
-                for input_value in self.financial
-            )
-        )
-        # Complete continuous valuation allocation for feasible time-limited
-        # incumbents too. It cannot change any physical command or cash flow.
-        final = {
-            battery_item.device_id: battery_item.end_kwh for battery_item in flows[-1].batteries
-        }
-        terminal = sum(
-            curve.value(final[curve.device_id])
-            for curve in installation_problem.terminal_valuations
-        )
-        costs = Costs(
-            costs.import_cost,
-            costs.export_income,
-            costs.bonus_income,
-            costs.wear_cost,
-            costs.cash_cost,
-            terminal,
-            costs.cash_cost - terminal,
-        )
+        costs = _candidate_costs(installation_problem, flows, model_context.native, self.financial)
         bonuses = tuple(
             ExportBonusResult(
                 identity.removeprefix("export_bonus:"),
@@ -213,32 +190,66 @@ class InstallationModelFactory:
             for interval_index in range(len(problem.intervals))
         )
         cash = purchase - sale - revenue + wear
-        terminal = 0
-        for valuation in problem.terminal_valuations:
-            energy = context.native.addVariable(
-                lb=0,
-                ub=valuation.usable_kwh,
-                name=f"terminal:{valuation.device_id}",
-            )
-            battery = next(
-                battery_item.battery
-                for battery_item in problem.batteries
-                if battery_item.device_id == valuation.device_id
-            )
-            end = batteries[valuation.device_id]["energy"][-1]
-            if battery.initial_kwh < battery.minimum_kwh:
-                eligible = context.native.addBinary()
-                context.native.addConstr(energy <= valuation.usable_kwh * eligible)
-                context.native.addConstr(
-                    energy <= end - valuation.reserve_kwh + valuation.reserve_kwh * (1 - eligible)
-                )
-            else:
-                context.native.addConstr(energy <= end - valuation.reserve_kwh)
-            terminal += valuation.rate * energy
-        context.native.setObjective(cash - terminal)
+        terminal = _terminal_objective(context, problem, batteries)
+        ere = credit_objective(context, problem, grid["import"])
+        context.native.setObjective(cash - terminal - ere)
         return BuiltInstallationModel(
             context,
             problem,
             (purchase, sale, revenue, wear, cash, terminal, cash - terminal),
             tuple(bonus_model.device_id for bonus_model in models),
         )
+
+
+def _candidate_costs(problem, flows, native, financial):
+    """Price detached physical flows and finish optional continuous valuation allocation."""
+    costs = Costs(
+        *(
+            float(input_value)
+            if isinstance(input_value, (float, int))
+            else float(native.val(input_value))
+            for input_value in financial
+        )
+    )
+    # Complete continuous valuation allocation for feasible time-limited
+    # incumbents too. It cannot change any physical command or cash flow.
+    final = {battery_item.device_id: battery_item.end_kwh for battery_item in flows[-1].batteries}
+    terminal = sum(curve.value(final[curve.device_id]) for curve in problem.terminal_valuations)
+    ere_income = sum(income for _charging, income in credit_income(problem, flows))
+    return Costs(
+        costs.import_cost,
+        costs.export_income,
+        costs.bonus_income,
+        costs.wear_cost,
+        costs.cash_cost,
+        terminal,
+        costs.cash_cost - terminal - ere_income,
+        ere_income,
+    )
+
+
+def _terminal_objective(context, problem, batteries):
+    """Value the usable energy above each battery's reserve at the end of the horizon."""
+    terminal = 0
+    for valuation in problem.terminal_valuations:
+        energy = context.native.addVariable(
+            lb=0,
+            ub=valuation.usable_kwh,
+            name=f"terminal:{valuation.device_id}",
+        )
+        battery = next(
+            battery_item.battery
+            for battery_item in problem.batteries
+            if battery_item.device_id == valuation.device_id
+        )
+        end = batteries[valuation.device_id]["energy"][-1]
+        if battery.initial_kwh < battery.minimum_kwh:
+            eligible = context.native.addBinary()
+            context.native.addConstr(energy <= valuation.usable_kwh * eligible)
+            context.native.addConstr(
+                energy <= end - valuation.reserve_kwh + valuation.reserve_kwh * (1 - eligible)
+            )
+        else:
+            context.native.addConstr(energy <= end - valuation.reserve_kwh)
+        terminal += valuation.rate * energy
+    return terminal

@@ -3,6 +3,7 @@
 from datetime import time
 from uuid import UUID
 
+from open_energy_planner.appliances.ev import ere
 from open_energy_planner.appliances.ev.model import (
     AC_EFFICIENCY_DEFAULTS,
     MAX_EFFICIENCY_STAGES,
@@ -177,7 +178,7 @@ def _validate_charge_point_limits(row):
 
 def _charge_point(row, metadata, consumers, vehicle_ids, appliances):
     """Validate one Energy-owned charge point and its permitted vehicles."""
-    if not isinstance(row, dict) or set(row) != {
+    if not isinstance(row, dict) or set(row) - {"ere"} != {
         "id",
         "energy_entity",
         "power_entity",
@@ -201,7 +202,10 @@ def _charge_point(row, metadata, consumers, vehicle_ids, appliances):
         raise ValueError("Select the vehicles allowed at this charge point")
     if appliances.state["devices"].get(row["energy_entity"], {}).get("shiftable"):
         raise ValueError("A charge point cannot also be a shiftable cycle appliance")
-    return dict(row)
+    result = {key: value for key, value in row.items() if key != "ere"}
+    if row.get("ere") is not None:
+        result["ere"] = ere.settings(row["ere"])
+    return result
 
 
 def _vehicle_identities(vehicles):
@@ -245,6 +249,11 @@ def configuration(body, catalogue, consumers, appliances, previous_points):
         _charge_point(row, metadata, consumers, vehicle_ids, appliances) for row in body["points"]
     ]
     _validate_point_ownership(points, vehicle_ids)
+    policies = {
+        (point["ere"]["period"], point["ere"]["rate"]) for point in points if "ere" in point
+    }
+    if len(policies) > 1:
+        raise ValueError(ere.SHARED_CONFIGURATION_ERROR)
     from open_energy_planner.appliances.forecasting import parse_selection
     from open_energy_planner.appliances.sources import replacement_selection, validate_membership
 

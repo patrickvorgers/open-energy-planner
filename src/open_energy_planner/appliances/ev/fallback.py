@@ -58,6 +58,7 @@ def _uncontrolled_problem(problem, expected, retained, bounds):
         grid_export_limit_w=export_limit,
         batteries=tuple(replace(battery, can_follow_grid=False) for battery in problem.batteries),
         ev_work=(),
+        ere_credits=(),
     )
 
 

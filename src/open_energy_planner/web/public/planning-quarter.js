@@ -53,7 +53,8 @@ function quarterReadout(start, parts) {
     const includesBonus = parts.some(({step}) => Number.isFinite(step.exportWithBonus) && step.exportWithBonus !== step.sellRate);
     const priceStatus = parts.every(({step}) => step.priceStatus === firstStep.priceStatus)
         ? firstStep.priceStatus : "Market rate provenance varies within the covered quarter";
-    return {...quarter, priceStatus, includesBonus,
+    const ereNotes = [...new Set(parts.flatMap(({step}) => step.ereNotes || []))];
+    return {...quarter, priceStatus, includesBonus, ereNotes,
         spotRate: meanRate(parts, step => step.spotRate, duration),
         buyRate: meanRate(parts, importRate, duration),
         sellRate: meanRate(parts, baseExportRate, duration),

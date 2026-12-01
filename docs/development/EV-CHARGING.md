@@ -415,6 +415,48 @@ Execution advice is shown only for a still-usable published plan with the curren
 EV revision. Missing, expired or invalidated plans cannot retain stale advice.
 Replacing configuration clears obsolete forecast-boundary diagnostics.
 
+## Dutch ERE booking estimate
+
+The optional charge point configuration `ere` contains a booking `period`
+(`quarter` or `year`) and a net rate in EUR per eligible kWh. Opt-in is available
+only when the installation's Home Assistant catalogue declares country `NL`.
+The optimizer also requires an EUR contract. All opted-in points share the same
+period and rate on the installation connection. The `/v1/ev` read model publishes
+the period, common measurement end and measured totals when available.
+
+OEP reuses the accepted Home Assistant Recorder statistics for the selected
+charge point meters and the Energy catalogue's gross import meters. The period is
+bounded at local midnight in the Home Assistant timezone. OEP subtracts the
+cumulative readings at the start from the readings at a common completed endpoint.
+The eligible actual volume is the smaller of total participating charger energy
+and gross import. Cumulative meter sums include manually charged energy. Missing
+opening readings, unavailable sources or a mismatched measurement end can leave
+totals pending. Local period boundaries and forecast evidence are handled
+independently when a solve spans a new quarter or year.
+[NEa examples and data requirements](https://www.emissieautoriteit.nl/regelgeving/hernieuwbare-energie-voor-vervoer-eres/inboeken-hernieuwbare-energie-vervoer/inboekdienstverleners/vraag-en-antwoord/elektriciteit-inboeken/elektriciteit-inboeken).
+
+For planning, OEP projects time outside the solve from the latest 28 days of
+paired history. It conservatively subtracts historical charging from total grid
+import when estimating background import. Within the solve it credits at most
+the eligible EV AC energy exceeding the available solar surplus and the planned
+grid import left after stationary converter charging. This conservative
+attribution is a planning assumption. It keeps PV curtailment or extra battery
+charging from creating a renewable charging incentive. The period reward is the
+increment above the baseline minimum of both projected period totals. The normal
+EV service proof and hard limits still run first. A period opening can start at
+zero and use the trailing projection. Incomplete history leaves EV service and
+ordinary tariff optimization available. Estimated ERE affects the final
+objective while supplier cash, export bonuses and measured Savings stay
+separate.
+
+When the optimized plan has a material ERE reward, OEP can use up to two seconds
+of remaining solver time to solve the same physical and service model with
+ERE removed. A timing change is shown only when matched service and costs
+establish an ERE trade-off. The browser uses the archived interval charging and
+comparison evidence in the Optimizer tooltip. A skipped or inconclusive
+comparison keeps the selected plan and reports that the timing effect could not
+be established.
+
 ## Default charging losses
 
 Each car can declare the number of AC phases used at its charge point and save

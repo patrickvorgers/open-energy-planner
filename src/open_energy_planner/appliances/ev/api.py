@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 
 from aiohttp import web
 
+from open_energy_planner.appliances.ev import ere
 from open_energy_planner.appliances.ev.model import MAX_EFFICIENCY_STAGES
 from open_energy_planner.appliances.sources import (
     SOURCE_ALREADY_ASSIGNED,
@@ -64,6 +65,9 @@ PUBLIC_VALIDATION_MESSAGES = (
     "Invalid SoC sample timestamp attribute",
     "Invalid charge-point control mode",
     "Invalid charge-point fields",
+    ere.CONFIGURATION_ERROR,
+    ere.SHARED_CONFIGURATION_ERROR,
+    ere.COUNTRY_ERROR,
     "Invalid vehicle fields",
     "Maximum charging power requires whole watts",
     "No valid daily departure in the next three local days",
@@ -94,7 +98,7 @@ PUBLIC_VALIDATION_MESSAGES = (
 )
 
 
-def register(app, service, catalogue, repository, live, lock, thermal):
+def register(app, service, catalogue, repository, live, lock, thermal, demand):
     """Serialize EV writes with publication and reuse the installation authentication middleware."""
 
     def timezone():
@@ -103,6 +107,16 @@ def register(app, service, catalogue, repository, live, lock, thermal):
         if not value.get("timezone"):
             raise web.HTTPConflict(text="Connect Home Assistant before configuring EV charging")
         return value["timezone"]
+
+    def ere_document(now):
+        """Expose meter evidence independently of command authority."""
+        evidence = ere.meter_evidence(
+            service.state["points"], catalogue.value, demand, service.consumers
+        )
+        return {
+            "ere_available": ere.eligible_country(catalogue.value),
+            "ere_booking": evidence.summary(now) if evidence else None,
+        }
 
     async def state(_request):
         """Expose current evidence and the authoritative selection catalogue."""
@@ -117,10 +131,28 @@ def register(app, service, catalogue, repository, live, lock, thermal):
                         choices,
                         repository.state["plan"],
                     ),
+                    **ere_document(now),
                     "catalogue": choices,
                     "energy_consumers": list(service.consumers.options),
                 }
             )
+
+    def configure_operation(body, now):
+        """Admit versioned edits and keep country and Energy ownership checks together."""
+        if body["expected_version"] != service.configuration_version:
+            raise ValueError("EV settings changed. Refresh before saving")
+        points = body["configuration"]["points"]
+        if not ere.eligible_country(catalogue.value):
+            previous = {row["id"]: row.get("ere") for row in service.state["points"]}
+            if any(
+                row.get("ere") is not None and row["ere"] != previous.get(row["id"])
+                for row in points
+            ):
+                raise ValueError(ere.COUNTRY_ERROR)
+        validate_new_assignments(
+            points, service.state["points"], service.consumers.selected, thermal.state["stores"]
+        )
+        return body["configuration"], catalogue.choices.catalogue("ev", catalogue.value, now), now
 
     async def mutate(request):
         """Finish durable operations before refreshing planning. Malformed writes change nothing."""
@@ -136,22 +168,7 @@ def register(app, service, catalogue, repository, live, lock, thermal):
                     "configuration",
                     "expected_version",
                 }:
-                    if body["expected_version"] != service.configuration_version:
-                        raise ValueError("EV settings changed. Refresh before saving")
-                    validate_new_assignments(
-                        body["configuration"]["points"],
-                        service.state["points"],
-                        service.consumers.selected,
-                        thermal.state["stores"],
-                    )
-                    function, arguments = (
-                        service.configure,
-                        (
-                            body["configuration"],
-                            catalogue.choices.catalogue("ev", catalogue.value, now),
-                            now,
-                        ),
-                    )
+                    function, arguments = service.configure, configure_operation(body, now)
                 elif operation == "observations":
                     function, arguments = service.receive, (body, now, zone)
                 elif operation == "requests":
@@ -187,7 +204,10 @@ def register(app, service, catalogue, repository, live, lock, thermal):
                 if cancellation:
                     raise cancellation
                 return web.json_response(
-                    service.document(now, zone, catalogue.value, repository.state["plan"])
+                    {
+                        **service.document(now, zone, catalogue.value, repository.state["plan"]),
+                        **ere_document(now),
+                    }
                 )
         except (ValueError, TypeError, KeyError, OverflowError) as error:
             raise web.HTTPBadRequest(

@@ -88,6 +88,7 @@ PLAN_VIEW_FIELDS = (
     "independent_costs",
     "comparison_names",
     "appliance_schedule",
+    "ere",
 )
 PLAN_SNAPSHOT_FIELDS = (
     "problem",

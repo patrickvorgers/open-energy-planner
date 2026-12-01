@@ -972,7 +972,9 @@ usable `capacity_kwh`, AC `maximum_w`, default `target_soc` and local default
 `departure_time`, optional `soc_timestamp_attribute` and nullable recognition
 bindings `connected_entity`, `charging_entity` and `location_entity`. Point records contain opaque ID, Energy `energy_entity`, AC
 `power_entity`, binary `connected_entity`, active `minimum_w`/`maximum_w`,
-`control` capability and allowed `vehicle_ids`. Current scheduling requires the
+`control` capability and allowed `vehicle_ids`. The optional `ere` object holds the
+Dutch booking `period` (`quarter` or `year`) and the net EUR-per-kWh `rate`.
+Absent settings leave ERE off. Current scheduling requires the
 point's meter/power pair to match Home Assistant Energy. Retained archives may
 contain a former pair and are never rewritten to match current Energy.
 `minimum_w` is the variable-control lower bound. On/off work uses the lower
