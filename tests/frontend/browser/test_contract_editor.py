@@ -1052,20 +1052,23 @@ def test_contract_information_dialogs_explain_zonneplan_without_changing_the_dra
     information.press("Enter")
     dialog = page.get_by_role("dialog", name="Price rule examples", exact=True)
     expect(dialog).to_be_visible()
-    expect(dialog).to_contain_text("published 2026 amounts")
-    expect(dialog).to_contain_text("(market + 0.09161) * 1.21 + 0.02")
-    expect(dialog).to_contain_text("not taxed twice")
+    expect(dialog).to_contain_text("2027-01-01")
+    expect(dialog).to_contain_text("€0.1065/kWh including VAT")
     expect(dialog.get_by_role("link")).to_have_count(0)
     expect(dialog).to_contain_text("must be on or after Contract starts")
     expect(dialog.get_by_role("button", name="Close", exact=True)).to_be_focused()
     zonneplan = dialog.get_by_role("tabpanel", name="Zonneplan", exact=True)
     expect(zonneplan.get_by_role("heading")).to_have_count(0)
     base_export = zonneplan.locator("dd .example-value").last
-    expect(base_export).to_have_text("market + 0.02")
-    assert Formula(base_export.inner_text()).evaluate(0.06) == pytest.approx(0.08)
-    assert Formula(base_export.inner_text()).evaluate(-0.03) == pytest.approx(-0.01)
-    expect(zonneplan).to_contain_text("base export income is €0.08/kWh")
+    import_rate = zonneplan.locator("dd").filter(has_text="0.088").locator(".example-value")
+    expect(import_rate).to_have_text("(market + 0.088) * 1.21 + 0.02")
+    assert Formula(import_rate.inner_text()).evaluate(0.10) == pytest.approx(0.24748)
+    expect(base_export).to_have_text("market")
+    assert Formula(base_export.inner_text()).evaluate(0.06) == pytest.approx(0.06)
+    assert Formula(base_export.inner_text()).evaluate(-0.03) == pytest.approx(-0.03)
+    expect(zonneplan).to_contain_text("base export income is €0.06/kWh")
     check_layout(zonneplan)
+    page.screenshot(path=f"results/ci/zonneplan-2027-price-{page.viewport_size['width']}.png")
     nextenergy = dialog.get_by_role("tab", name="NextEnergy", exact=True)
     nextenergy.click()
     expect(nextenergy).to_have_attribute("aria-selected", "true")
@@ -1119,14 +1122,18 @@ def test_contract_information_dialogs_explain_zonneplan_without_changing_the_dra
     expect(dialog).to_be_visible()
     expect(dialog).not_to_contain_text("Base export formula")
     expect(dialog.locator("dt").first).to_have_text("Extra export rate")
-    expect(dialog).to_contain_text("0.10 * (market + 0.02)")
-    expect(dialog).to_contain_text("Enable price condition")
-    expect(dialog).to_contain_text("Greater than")
     expect(dialog).not_to_contain_text("Alternative:")
     expect(dialog.get_by_role("link")).to_have_count(0)
     expect(dialog.get_by_text("Worked example and supplier limits", exact=True)).to_have_count(0)
     expect(dialog).to_contain_text("Source exclusions are unsupported")
     zonneplan_bonus = dialog.get_by_role("tabpanel", name="Zonneplan", exact=True)
+    extra_rate = zonneplan_bonus.locator(".example-value").first
+    expect(extra_rate).to_have_text("0.02 + 0.10 * max(market + 0.02, 0)")
+    assert Formula(extra_rate.inner_text()).evaluate(-0.03) == pytest.approx(0.02)
+    assert Formula(extra_rate.inner_text()).evaluate(0.06) == pytest.approx(0.028)
+    expect(zonneplan_bonus).to_contain_text("7,500 kWh calendar-year cap")
+    expect(zonneplan_bonus).to_contain_text("At night or after the cap")
+    expect(zonneplan_bonus).to_contain_text("De Bilt")
     expect(
         zonneplan_bonus.get_by_text("Prevent battery export during paid window", exact=True)
     ).to_be_visible()
@@ -1157,17 +1164,14 @@ def test_contract_information_dialogs_explain_zonneplan_without_changing_the_dra
             "Annual export cap",
             "Prevent battery export during paid window",
             "Enable price condition",
-            "Price expression",
-            "Comparison",
-            "Threshold",
             "Annual reset",
             "Paid window",
         ]
     )
-    expect(
-        zonneplan_bonus.get_by_role("group", name="Price condition", exact=True).locator("dt")
-    ).to_have_count(4)
+    condition = zonneplan_bonus.get_by_role("group", name="Price condition", exact=True)
+    expect(condition.locator(".example-value")).to_have_text("Disabled")
     check_layout(zonneplan_bonus)
+    page.screenshot(path=f"results/ci/zonneplan-2027-bonus-{page.viewport_size['width']}.png")
     nextenergy = dialog.get_by_role("tab", name="NextEnergy", exact=True)
     nextenergy.click()
     panel = dialog.get_by_role("tabpanel", name="NextEnergy", exact=True)
