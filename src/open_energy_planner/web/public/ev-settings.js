@@ -574,26 +574,28 @@ function renderEreEditor(card, row) {
 }
 
 /** Show measured progress under the selected charge point and label the shared cap explicitly. */
-function ereFacts(row) {
+function ereFacts(pointId) {
+    const saved = current.points.find(point => point.id === pointId);
     const booking = current.ere_booking;
-    if (!row.ere) return [["Status", "Off"]];
+    if (!saved?.ere) return [["Status", "Off"]];
     const facts = [
-        ["Booking period", row.ere.period === "quarter" ? "Calendar quarter" : "Calendar year"],
-        ["Net compensation", row.ere.rate.toLocaleString(undefined, {maximumFractionDigits: 8}) + " EUR/kWh"],
+        ["Booking period", saved.ere.period === "quarter" ? "Calendar quarter" : "Calendar year"],
+        ["Net compensation", saved.ere.rate.toLocaleString(undefined, {maximumFractionDigits: 8}) + " EUR/kWh"],
     ];
     if (booking) {
         const dates = {dateStyle: "medium", timeStyle: undefined};
         const lastDay = new Date(Date.parse(booking.end) - 1);
         facts.push(["Current period", `${when(booking.start, dates)} – ${when(lastDay, dates)}`]);
     }
-    if (!booking?.through) return [...facts, ["Period totals", "Waiting for matching Home Assistant meter history"]];
+    const charged = booking?.chargers?.[pointId];
+    if (!booking?.through || !Number.isFinite(charged)) return [...facts, ["Period totals", "Waiting for matching Home Assistant meter history"]];
     const energy = value => value.toLocaleString(undefined, {maximumFractionDigits: 2}) + " kWh";
     return [...facts,
         ["Measured through", when(booking.through)],
-        ["Charged at this point", energy(booking.chargers[row.id])],
-        ["Gross grid import · installation", energy(booking.gross_import_kwh)],
-        ["Eligible charging · installation", energy(booking.eligible_kwh)],
-        ["Estimated compensation · installation", `${money(booking.estimated_income)} EUR`],
+        ["Charged at this point", energy(charged)],
+        ["Gross grid import for installation", energy(booking.gross_import_kwh)],
+        ["Eligible charging for installation", energy(booking.eligible_kwh)],
+        ["Estimated compensation for installation", `${money(booking.estimated_income)} EUR`],
     ];
 }
 
@@ -659,7 +661,7 @@ function renderSavedChargePoint(overview, row) {
     limits.push(["Allowed vehicles", vehicles]);
     delete overview.dataset.vehicleId;
     const sections = [["Home Assistant sources", sourceFacts], ["Charging capability", limits]];
-    if (current.ere_available) sections.push(["Renewable charging credits (ERE)", ereFacts(row)]);
+    if (current.ere_available) sections.push(["Renewable charging credits (ERE)", ereFacts(row.id)]);
     settingsSummary(overview, sections);
 }
 

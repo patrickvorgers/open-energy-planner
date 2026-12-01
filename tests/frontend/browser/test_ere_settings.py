@@ -23,6 +23,14 @@ def test_dutch_ere_settings_use_the_existing_save_flow_and_hide_for_other_countr
     expect(status.get_by_text("Off", exact=True)).to_be_visible()
     page.get_by_role("button", name="Edit settings", exact=True).click()
     section.get_by_role("checkbox", name="Include ERE in planning").check()
+    javascript_errors = []
+    page.on("pageerror", lambda error: javascript_errors.append(error.message))
+    control = page.get_by_role("combobox", name="Control capability")
+    control.select_option("on_off")
+    expect(control).to_have_value("on_off")
+    assert not javascript_errors
+    expect(section.get_by_role("checkbox", name="Include ERE in planning")).to_be_checked()
+    expect(section.get_by_role("spinbutton", name="Net compensation (EUR/kWh)")).to_have_value("")
     section.get_by_role("combobox", name="Booking period").select_option("year")
     section.get_by_role("spinbutton", name="Net compensation (EUR/kWh)").fill("0.083")
     page.get_by_role("button", name="Save settings", exact=True).click()

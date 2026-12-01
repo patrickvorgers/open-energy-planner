@@ -277,6 +277,7 @@ Current calculations freeze an `InstallationProblem` under
 | `terminal_valuations` | Per-device bounded usable inventory, reserve and terminal rate. |
 | `appliances`, `ev_work`, `thermal_work` | Immutable work/session/comfort inputs governed by their independent validators. |
 | `reserve_checkpoints` | Original interval boundaries used for ordered reserve recovery after billing/command refinement. |
+| `ere_credits` | Frozen Dutch ERE projections for the booking periods covered by the plan. Each entry has aware `start` and exclusive `end` instants, participating `point_ids`, net `rate` in EUR per eligible kWh, measured `measured_charge_kwh` and `measured_import_kwh`, projected `future_charge_kwh` outside the plan, and projected `background_import_kwh`. The latter estimates gross import excluding charging attributed to the eligible charge points. An empty array indicates the round has no usable ERE projection. |
 
 Common `Interval`, `Battery`, `Costs`, `Status`, `SolveOptions` and `SolveResult`
 Python contracts remain shared. Former single-network/shared-bus problem builders
@@ -284,6 +285,20 @@ and source-to-sink flow facades are not an alternate current JSON contract. Each
 `expected_flows` entry retains aggregate grid import/export and identified
 battery, inverter, solar, EV and thermal outcomes. Original `independent_costs`,
 bonus results, immutable input hash and version evidence remain auditable.
+
+`independent_costs.ere_income` records the estimated incremental ERE proceeds
+in EUR for the selected plan, with zero when the round has no ERE proceeds.
+`cash_cost` retains supplier purchase, sale and export bonus amounts and
+battery wear. The optimized `objective` subtracts terminal inventory value
+and estimated ERE income from `cash_cost`.
+
+Plans with an ERE projection include `ere.periods`, an array of booking
+`start` and exclusive `end` instants and eligible session IDs in `sessions`.
+`ere.expected_income` repeats the estimated `independent_costs.ere_income`
+for inspection. `ere.timing` maps session IDs to `same` or `changed` when
+the tariff-only comparison establishes the result. A missing session entry
+means its timing effect is unconfirmed. This evidence is optional in retained
+plans.
 
 Schema-3 `steps[].devices` contains authoritative typed per-device commands.
 `steps[].grid_control_mode` is `zero_grid` or `inactive` and is stored in

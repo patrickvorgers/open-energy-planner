@@ -11,6 +11,9 @@ from open_energy_planner.core.units import WATTS_PER_KW
 HOUR = timedelta(hours=1)
 PERIOD_MONTHS = {"quarter": 3, "year": 12}
 REFERENCE_WINDOW = timedelta(days=28)
+MAX_PLANNING_HISTORY_AGE = timedelta(days=2)
+MAX_SHARED_ENDPOINT_ROWS = 24
+MAX_ERE_RATE_EUR_PER_KWH = 100
 CONFIGURATION_ERROR = "Choose a booking period and enter a positive ERE rate in EUR per kWh"
 SHARED_CONFIGURATION_ERROR = (
     "Use the same ERE booking period and rate for participating charge points"
@@ -33,7 +36,7 @@ def settings(row):
         or row["period"] not in PERIOD_MONTHS
         or type(rate) not in (int, float)
         or not isfinite(rate)
-        or not 0 < rate <= 100
+        or not 0 < rate <= MAX_ERE_RATE_EUR_PER_KWH
     ):
         raise ValueError(CONFIGURATION_ERROR)
     return {"period": row["period"], "rate": float(rate)}
@@ -81,8 +84,9 @@ def _shared_end(channels, limit):
     limit = min(min(hours[-1].start for hours in channels), limit - HOUR)
     shortest = min(channels, key=len)
     index = bisect_right(shortest, limit, key=lambda row: row.start)
-    for row_index in range(index - 1, max(-1, index - 25), -1):
-        boundary = shortest[row_index].start + HOUR
+    first = max(0, index - MAX_SHARED_ENDPOINT_ROWS)
+    for reading in reversed(shortest[first:index]):
+        boundary = reading.start + HOUR
         if all(_endpoint(hours, boundary) is not None for hours in channels):
             return boundary
     return None
@@ -129,7 +133,7 @@ class MeterEvidence:
         last = problem.intervals[-1]
         end = last.start + timedelta(hours=last.duration_h)
         through = _shared_end(self.channels, start)
-        if through is None or not self.imports or start - through > timedelta(days=2):
+        if through is None or not self.imports or start - through > MAX_PLANNING_HISTORY_AGE:
             return ()
         history = _totals(self.channels, through - REFERENCE_WINDOW, through)
         if history is None:
@@ -150,7 +154,7 @@ class MeterEvidence:
             _totals(self.channels, period_start, through) if through >= period_start else None
         )
         if measured is None and (
-            through >= period_start or period_start < start - timedelta(days=2)
+            through >= period_start or period_start < start - MAX_PLANNING_HISTORY_AGE
         ):
             return None
         split = len(self.point_ids)
