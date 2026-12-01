@@ -15,7 +15,7 @@ from open_energy_planner.home_assistant.catalogue import (
 )
 from open_energy_planner.home_assistant.setup_catalogue import SetupDiscovery
 from open_energy_planner.installation.api import catalogue as installation_catalogue
-from open_energy_planner.installation.api import warnings
+from open_energy_planner.installation.api import places, warnings
 from open_energy_planner.installation.calculation.annual_estimate import annual_estimate
 from open_energy_planner.installation.model import InstallationProblem, PVUnit, shared_inverter_ids
 from open_energy_planner.installation.storage import document, parse, sources
@@ -184,12 +184,16 @@ def register(
     def settings_view():
         """Project definitions, current discovery metadata and bounded estimate under the setup lock."""
         data = catalogue.value
+        report = live.report if live else None
         country = data.get("country") if data else None
         return {
             "mode": "home_assistant" if live else "synthetic",
             "panel_settings": discovery_handler.panel_settings(),
             **setup_definitions(),
             "catalogue": catalogue.current(datetime.now(UTC)),
+            "installation_location": asdict(report.location)
+            if report and report.location
+            else None,
             "market_area_options": COUNTRY_BIDDING_AREA_OPTIONS.get(country, ()),
             "market_area_hint": COUNTRY_BIDDING_AREA_HINTS.get(country),
             "devices": catalogue.devices(
@@ -427,6 +431,7 @@ def register(
     app.router.add_post("/v1/ha/catalogue", discovery_handler.discovery)
     app.router.add_get("/v1/ha/catalogue/refresh", source_refresh)
     app.router.add_post("/v1/ha/catalogue/refresh", source_refresh)
+    places.register(app, catalogue)
     app.router.add_get("/v1/setup", settings)
     app.router.add_put("/v1/setup", configure)
     app.router.add_post("/v1/setup/preview", preview)

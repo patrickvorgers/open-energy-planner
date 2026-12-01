@@ -2393,6 +2393,77 @@ def test_bonus_battery_export_option_round_trips_without_creating_a_second_date(
     )
 
 
+def test_daylight_reference_defaults_to_installation_and_round_trips(app_page):
+    """Desktop and mobile change a fixed place, save it and return to the installation."""
+    page, url = app_page
+    discover(page, url)
+    place = {
+        "name": "De Bilt",
+        "country": "NL",
+        "region": "Utrecht",
+        "latitude": 52.11,
+        "longitude": 5.18056,
+        "timezone": "Europe/Amsterdam",
+    }
+    page.route(
+        "**/v1/locations/search?q=De%20Bi", lambda route: route.fulfill(json={"places": [place]})
+    )
+    page.goto(url + "/contract")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    edit_price_rule(page)
+    page.get_by_label("Contract starts", exact=True).fill("2026-01-01")
+    page.get_by_label("Price rule starts", exact=True).fill("2026-01-01")
+    page.get_by_label("Import formula", exact=True).fill("market + 0.10")
+    page.get_by_label("Export formula", exact=True).fill("market")
+    page.get_by_role("checkbox", name="Include export bonus", exact=True).check()
+    page.get_by_label("Extra export rate", exact=True).fill("0.04")
+    page.get_by_label("Annual export cap (kWh)", exact=True).fill("7500")
+    change = page.get_by_role("button", name="Change location", exact=True)
+    expect(change).to_be_hidden()
+    page.get_by_label("Paid window", exact=True).select_option("daylight")
+    expect(page.get_by_text("Installation location · Netherlands", exact=True)).to_be_visible()
+    change.click()
+    dialog = page.get_by_role("dialog", name="Change location", exact=True)
+    dialog.get_by_role("searchbox", name="Search for a place").fill("De Bi")
+    option = dialog.get_by_role("button", name="De Bilt · Utrecht · Netherlands", exact=True)
+    expect(option).to_be_visible()
+    dialog.screenshot(path=f"results/ci/daylight-location-{page.viewport_size['width']}.png")
+    option.click()
+    expect(change).to_be_focused()
+    page.get_by_role("button", name="Preview rates", exact=True).click()
+    save = page.get_by_role("button", name="Save contract", exact=True)
+    expect(save).to_be_enabled()
+    save.click()
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    expect(page.locator("#contract-status")).to_contain_text("Contract saved")
+    assert (
+        page.request.get(url + "/v1/contracts", headers=headers).json()["bonuses"][0][
+            "daylight_location"
+        ]
+        == place
+    )
+    page.reload()
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    edit_price_rule(page)
+    bonus = page.get_by_role("region", name="Export bonus settings")
+    expect(bonus.get_by_text("De Bilt · Utrecht · Netherlands", exact=True)).to_be_visible()
+    change.click()
+    dialog.get_by_role("button", name="Use installation location").click()
+    page.get_by_role("button", name="Preview rates", exact=True).click()
+    expect(save).to_be_enabled()
+    save.click()
+    expect(page.locator("#contract-status")).to_contain_text("Contract saved")
+    assert (
+        "daylight_location"
+        not in page.request.get(url + "/v1/contracts", headers=headers).json()["bonuses"][0]
+    )
+
+
+@pytest.mark.parametrize(
+    "app_page", [{"width": 1280, "height": 900}, {"width": 390, "height": 844}], indirect=True
+)
 def test_saved_bonus_history_refreshes_without_manual_reload(app_page):
     """First and subsequent saves show the arriving measured budget without clicking Refresh budget."""
     page, url = app_page

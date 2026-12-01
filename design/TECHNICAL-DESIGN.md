@@ -1517,7 +1517,9 @@ frames remain separate and immutable.
 ### Shared bonus payment windows
 
 `contracts/windows.py` owns one rate-independent `BonusWindow` resolver for
-Always, Clock, Daylight and Monthly schedule. `BonusRule` composes payment edges
+Always, Clock, Daylight and Monthly schedule. Daylight uses the HA site unless a
+rule stores a reference place. Installation-owned geocoding searches by typed
+name and HA country. Only the editor calls that service. `BonusRule` composes payment edges
 with dated activation, contract start and annual reset edges. The existing
 compiler continues to pass plain rate/cap/period arrays to the optimizer.
 Monthly schedule adds twelve opening-month clock ranges, with null for disabled

@@ -142,7 +142,9 @@ flowchart TD
     ADAPTERS --> MARKET["prices/service.py<br/>Cache source data and assemble contiguous spot prices"]
     PREF["prices/selection.py<br/>Evaluate forecasts and set daily preferences"] --> MARKET
     MARKET -->|Selected version, native resolution and coverage| CONTRACT["contracts/<br/>Build effective import and export rates"]
-    TERMS["Contract configuration<br/>Market area, supplier rules, taxes and bonuses"] --> CONTRACT
+    GEO["Open-Meteo geocoding"] -->|Named places in the installation country| PICKER["Installation place search"]
+    PICKER -->|Selected coordinates and timezone| TERMS["Contract configuration<br/>Market area, supplier rules, taxes and bonuses"]
+    TERMS --> CONTRACT
     CONTRACT -->|Effective buy and sell rates| LIVE["Live planning inputs"]
     MARKET -->|Source status and original market values| READ["Price API and plan evidence"]
 ```
