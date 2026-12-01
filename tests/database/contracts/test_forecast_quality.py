@@ -391,6 +391,24 @@ def test_quality_daily_api_uses_frozen_day_without_a_successful_plan(tmp_path):
             assert result["series"][0]["daily"]["predicted_kwh"] == 24
             assert result["series"][0]["daily"]["measured_kwh"] == 30
             assert result["series"][0]["daily"]["relative_error_percent"] == 20
+            async with client.post("/v1/mcp-access", headers=headers, json={}) as response:
+                assert response.status == 200
+                read_token = (await response.json())["token"]
+            credential = {"Authorization": f"Bearer {read_token}"}
+            async with client.post(
+                "/mcp",
+                headers=credential,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {"name": "get_forecast_quality", "arguments": {"day": "2026-10-23"}},
+                },
+            ) as response:
+                assert response.status == 200
+                quality = (await response.json())["result"]["structuredContent"]
+            assert quality["sources"][0]["daily"] == result["series"][0]["daily"]
+            assert "rows" not in quality["sources"][0]
             assert (
                 await client.get("/v1/forecast-quality/days/2026-02-30", headers=headers)
             ).status == 400

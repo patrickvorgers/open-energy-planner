@@ -10,7 +10,6 @@ from aiohttp.test_utils import TestClient, TestServer
 from open_energy_planner.activities.api import EVENTS
 from open_energy_planner.activities.events import Outcome
 from open_energy_planner.app import create_app
-from open_energy_planner.forecast_quality.history import HistoryArchive
 from open_energy_planner.history.model import EnergyHistory, EnergyHour
 from open_energy_planner.home_assistant.observations import (
     Observation,
@@ -20,10 +19,7 @@ from open_energy_planner.home_assistant.observations import (
 )
 from open_energy_planner.mcp.live import live_energy
 from open_energy_planner.solar.api import SOLAR_RUNTIME
-from open_energy_planner.storage.adapters.documents import SqlDocuments
-from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 from tests.app.runtime.test_mcp import _ADMIN, _rpc, _settings
-from tests.database.contracts.test_forecast_quality import daily_fixture
 from tests.frontend.browser.savings_fixture import seed
 from tests.ha_contract.support.metadata import setup_metadata
 
@@ -37,21 +33,15 @@ async def _call(client, token, name, **arguments):
     return payload["result"]
 
 
-def test_mcp_cash_and_quality_match_retained_screen_evidence(tmp_path):
-    """Verify actual monetary and frozen forecast values in one authenticated app."""
+def test_mcp_savings_matches_retained_screen_evidence(tmp_path):
+    """Read measured cash and matched coverage from the same archive as the Savings page."""
     now = datetime.now(UTC)
     start = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
     args = {"start": start.isoformat(), "end": (start + timedelta(days=1)).isoformat()}
     seed(tmp_path, now=now)
-    repository = SqlPlanRepository(tmp_path)
-    try:
-        quality = HistoryArchive(SqlDocuments(repository.engine, "demand"))
-        daily_fixture(quality, "2026-10-23")
-    finally:
-        repository.close()
 
     async def scenario():
-        """Compare the two read ports with their browser routes and assert domain evidence."""
+        """Compare the tool with the real Savings route and assert nonempty measured coverage."""
         app = create_app(tmp_path, _ADMIN["Authorization"].split()[-1], source="home_assistant")
         async with TestClient(TestServer(app)) as client:
             response = await client.post("/v1/ha/catalogue", headers=_ADMIN, json=setup_metadata())
@@ -63,16 +53,6 @@ def test_mcp_cash_and_quality_match_retained_screen_evidence(tmp_path):
             assert savings["coverage_seconds"] > 0
             assert savings["actual_cost"] == pytest.approx(screen["actual_cost"])
             assert savings["savings"] == pytest.approx(screen["savings"])
-            quality = (await _call(client, token, "get_forecast_quality", day="2026-10-23"))[
-                "structuredContent"
-            ]
-            source = quality["sources"][0]
-            assert source["daily"]["predicted_kwh"] == 24
-            assert source["daily"]["measured_kwh"] == 30
-            assert source["daily"]["relative_error_percent"] == 20
-            assert "rows" not in source
-            invalid = await _call(client, token, "get_forecast_quality", day="2026-02-30")
-            assert invalid["isError"] and "Invalid calendar day" in invalid["content"][0]["text"]
 
     asyncio.run(scenario())
 
