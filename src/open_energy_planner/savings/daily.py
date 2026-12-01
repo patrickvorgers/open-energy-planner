@@ -165,6 +165,18 @@ def _market_check(store, plans, start, end):
     return check
 
 
+def _historical_market_activations(store, start, end):
+    """Keep the plan at day start and each later activation with a plan identity."""
+    activations = [(start, store.context_plan(start))]
+    for item in store.activations(start, end):
+        if not item["plan_id"]:
+            continue
+        activated_at = datetime.fromisoformat(item["activated_at"])
+        if activated_at > start:
+            activations.append((activated_at, item["plan_id"]))
+    return activations
+
+
 def _historical_market_lookup(store, plans, start, end):
     """Reuse the first bounded activation read and each original plan's market metadata."""
     activations = None
@@ -174,14 +186,7 @@ def _historical_market_lookup(store, plans, start, end):
         """Find the active archived plan without guessing its market from prices."""
         nonlocal activations
         if activations is None:
-            activations = [
-                (start, store.context_plan(start)),
-                *(
-                    (datetime.fromisoformat(item["activated_at"]), item["plan_id"])
-                    for item in store.activations(start, end)
-                    if item["plan_id"] and datetime.fromisoformat(item["activated_at"]) > start
-                ),
-            ]
+            activations = _historical_market_activations(store, start, end)
         identity = next(
             (plan_id for instant, plan_id in reversed(activations) if instant <= frame_start),
             None,
