@@ -128,10 +128,10 @@ export class SaveBar {
             finally { setTimeout(() => { this.allowUnload = false; }, 0); }
         } finally { this.navigationPending = false; }
     }
-    /** Capture confirmed state. False leaves a null baseline. Lock newly rendered controls during reload. */
-    loaded(saved = true) {
+    /** Capture confirmed values from the form or a partial save. False leaves a null baseline. */
+    loaded(saved = true, confirmedValues) {
         this.ready = true;
-        this.baseline = saved ? JSON.stringify(this.read()) : null;
+        this.baseline = saved ? JSON.stringify(confirmedValues ?? this.read()) : null;
         this.detail = "";
         if (this.busy) this.lock();
         this.update();

@@ -15,7 +15,17 @@ const consumerChoices = new Map(), pending = new Map();
 let energySources;
 let selectedId = null, editing = false, evidenceEpoch = 0, evidenceRefreshing = false;
 bindSettingsActions();
-const saveState = new SaveBar({form: "appliance-settings", bar: "appliance-save-bar", save: "save-settings", discard: "discard-settings", status: "save-state", read: () => [...consumerChoices].map(([id, inputs]) => [id, inputs.enabled.checked, inputs.weather.checked, inputs.permission.checked, inputs.additional.checked, inputs.duration.value, inputs.energy.value])});
+const saveState = new SaveBar({
+    form: "appliance-settings",
+    bar: "appliance-save-bar",
+    save: "save-settings",
+    discard: "discard-settings",
+    status: "save-state",
+    read: () => [...consumerChoices].map(([id, inputs]) => [
+        id, inputs.enabled.checked, inputs.enabled.checked && inputs.weather.checked,
+        inputs.permission.checked, inputs.additional.checked, inputs.duration.value, inputs.energy.value,
+    ]),
+});
 /** Build labels as text so source names cannot inject markup. */
 function node(tag, text) { const item = document.createElement(tag); if (text !== undefined) item.textContent = text; return item; }
 /** A settled task no longer blocks changes to cycle permission or membership. */
@@ -103,6 +113,17 @@ function selectedConsumers() {
     return [...retainedSpecialized, ...applianceMembers].sort((left, right) => left.entity_id.localeCompare(right.entity_id));
 }
 
+/** Rebuild the comparison baseline from the settings acknowledged by their respective APIs. */
+function confirmedApplianceSettings() {
+    const consumers = new Map(JSON.parse(savedConsumers).map(item => [item.entity_id, item]));
+    return [...consumerChoices].map(([id, {appliance}]) => [
+        id, consumers.has(id), Boolean(consumers.get(id)?.weather_sensitive),
+        Boolean(appliance?.shiftable), Boolean(appliance?.learn_additional_profile),
+        String(appliance?.manual_profile?.duration_minutes ?? ""),
+        String(appliance?.manual_profile?.energy_kwh ?? ""),
+    ]);
+}
+
 function changedManualProfiles() {
     return [...consumerChoices].filter(([, inputs]) => {
         if (!inputs.enabled.checked) return false;
@@ -122,6 +143,8 @@ async function savePermissions({revokingOnly = false} = {}) {
     for (const [entity_id, shiftable] of pending) {
         if (revokingOnly && shiftable) continue;
         await writeApplianceSettings("device", {entity_id, shiftable});
+        const inputs = consumerChoices.get(entity_id);
+        inputs.appliance = {...inputs.appliance, shiftable};
         pending.delete(entity_id);
     }
 }
@@ -178,6 +201,7 @@ find("appliance-settings").onsubmit = async (event) => {
         await saveManualProfiles(manualChanges);
         if (!await load()) throw new Error("Settings were saved but could not be reloaded.");
     } catch (error) {
+        saveState.loaded(true, confirmedApplianceSettings());
         saveState.update(`Some settings may already be saved. Remaining changes are retained. ${error.message}`);
     } finally {
         saveState.end();
