@@ -145,17 +145,22 @@ class SourceSelection:
         """Reject an invalid bucket, source, streak or date before applying any recommendation."""
         buckets = {str(index) for index in range(LEAD_BUCKET_COUNT)}
         if not isinstance(loaded, dict) or any(
-            str(bucket) not in buckets
-            or not isinstance(state, dict)
-            or state.get("preferred_source") not in self.known_sources
-            or state.get("challenger") not in (None, *self.known_sources)
-            or type(state.get("streak")) is not int
-            or state["streak"] < 0
+            str(bucket) not in buckets or not self._valid_saved_recommendation(state)
             for bucket, state in loaded.items()
         ):
             raise ValueError("Invalid saved forecast recommendation")
         for state in loaded.values():
             date.fromisoformat(state["assessed_on"])
+
+    def _valid_saved_recommendation(self, state):
+        """Check source and streak fields before validating the document's dates."""
+        if not isinstance(state, dict):
+            return False
+        if state.get("preferred_source") not in self.known_sources:
+            return False
+        if state.get("challenger") not in (None, *self.known_sources):
+            return False
+        return type(state.get("streak")) is int and state["streak"] >= 0
 
     def _recommendation_for_current_pairs(self, state, current_pairs):
         """Keep the preferred source when its saved comparison cannot support the evidence."""
@@ -164,10 +169,10 @@ class SourceSelection:
         if not current_pairs or challenger not in (None, *self.sources):
             return {"preferred_source": preferred}
         identity = state.get("primary_source"), state.get("alternative_source")
-        if identity == (None, None) or (
-            identity in current_pairs
-            and preferred in identity
-            and (challenger is None or challenger in identity and challenger != preferred)
+        if identity == (None, None):
+            return state
+        if identity in current_pairs and _covers_current_comparison(
+            identity, preferred, challenger
         ):
             return state
         return {"preferred_source": preferred}
@@ -194,28 +199,37 @@ class SourceSelection:
             ValueError: The shape, count or source identity is invalid, or an
                 enforced source horizon cannot span its selected window.
         """
-        if (
-            not isinstance(preferences, (list, tuple))
-            or len(preferences) != LEAD_BUCKET_COUNT
-            or any(
-                source is not None
-                and source not in (self.known_sources if restoring else self.sources)
-                and not (retain_inactive and source == self.manual[bucket])
-                for bucket, source in enumerate(preferences)
-            )
+        if not self._eligible_preferences(
+            preferences, restoring=restoring, retain_inactive=retain_inactive
         ):
             raise ValueError(
                 "Choose Automatic or an available forecast source for every lead period"
             )
-        if enforce_horizons and any(
-            source is not None
-            and source in self.sources
-            and min((bucket + 1) * LEAD_BUCKET_HOURS, PRICE_COVERAGE_HOURS)
-            > self.source_horizons[source]
-            for bucket, source in enumerate(preferences)
-        ):
+        if enforce_horizons and not self._supported_preference_horizons(preferences):
             raise ValueError("Forecast source does not support the selected lead period")
         return tuple(preferences)
+
+    def _eligible_preferences(self, preferences, *, restoring, retain_inactive):
+        """Accept available sources or unchanged historical choices in their original buckets."""
+        if not isinstance(preferences, (list, tuple)) or len(preferences) != LEAD_BUCKET_COUNT:
+            return False
+        available = self.known_sources if restoring else self.sources
+        for bucket, source in enumerate(preferences):
+            if source is None or source in available:
+                continue
+            if not retain_inactive or source != self.manual[bucket]:
+                return False
+        return True
+
+    def _supported_preference_horizons(self, preferences):
+        """Require complete lead coverage for each active source the user selected."""
+        for bucket, source in enumerate(preferences):
+            if source is None or source not in self.sources:
+                continue
+            hours = min((bucket + 1) * LEAD_BUCKET_HOURS, PRICE_COVERAGE_HOURS)
+            if hours > self.source_horizons[source]:
+                return False
+        return True
 
     def save_preferences(self, preferences, expected_version):
         """Atomically save an immutable preference revision before installing it."""
@@ -326,3 +340,10 @@ class SourceSelection:
         if candidates:
             return max(candidates, key=lambda candidate: (candidate[0], candidate[1]))[2]
         return max(retained, key=lambda decision: decision["matched_hours"])
+
+
+def _covers_current_comparison(identity, preferred, challenger):
+    """Keep pair-specific evidence only for the eligible winner and challenger."""
+    if preferred not in identity:
+        return False
+    return challenger is None or (challenger in identity and challenger != preferred)
