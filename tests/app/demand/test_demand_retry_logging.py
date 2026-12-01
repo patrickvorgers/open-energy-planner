@@ -22,14 +22,18 @@ NOW = datetime(2026, 11, 3, 12, tzinfo=UTC)
 
 
 @pytest.mark.parametrize("location_changed", [False, True])
+@pytest.mark.parametrize("initial_failure", [False, True])
 def test_empty_temperature_evidence_waits_for_usable_recovery(
-    tmp_path, monkeypatch, caplog, location_changed
+    tmp_path, monkeypatch, caplog, location_changed, initial_failure
 ):
     """Empty successful reads stay unavailable until usable hours arrive, with unchanged hourly refresh."""
     runtimes, live_inputs, calls = [], [], []
     original_live_inputs = app_module.LiveInputs
     location = SiteLocation(52, 6, "Europe/Amsterdam")
     temperatures = (TemperatureHour(NOW, 8, NOW),)
+    attempts = [(3600, ()), (3600, ()), (3600, temperatures)]
+    if initial_failure:
+        attempts.insert(0, (1800, ValueError("Invalid fixture temperature response")))
 
     def runtime_factory(store, **options):
         """Configure a real demand runtime whose accepted weather can be inspected."""
@@ -53,11 +57,14 @@ def test_empty_temperature_evidence_waits_for_usable_recovery(
             """Observe actual refresh requests without contacting a weather service."""
             assert site == location
             calls.append(now)
-            if len(calls) == 3 and location_changed:
+            result = attempts[len(calls) - 1][1]
+            if isinstance(result, ValueError):
+                raise result
+            if result and location_changed:
                 live_inputs[0].report = SimpleNamespace(
                     location=SiteLocation(51, 6, "Europe/Amsterdam")
                 )
-            return () if len(calls) < 3 else temperatures
+            return result
 
     @asynccontextmanager
     async def factory():
@@ -100,13 +107,14 @@ def test_empty_temperature_evidence_waits_for_usable_recovery(
         )(application)
         await anext(lifecycle)
         try:
-            for attempt in range(3):
-                assert await asyncio.wait_for(sleeps.get(), 3) == 3600
+            final_attempt = len(attempts) - 1
+            for attempt, (delay, _result) in enumerate(attempts):
+                assert await asyncio.wait_for(sleeps.get(), 3) == delay
                 assert len(calls) == attempt + 1
                 assert runtimes[0].temperatures == (
-                    () if attempt < 2 or location_changed else temperatures
+                    () if attempt < final_attempt or location_changed else temperatures
                 )
-                if attempt < 2:
+                if attempt < final_attempt:
                     resume.put_nowait(None)
             events = application[EVENTS]
             await events.flush()
@@ -142,6 +150,11 @@ def test_empty_temperature_evidence_waits_for_usable_recovery(
     records = [
         record for record in caplog.records if "Historical temperature refresh" in record.message
     ]
+    if initial_failure:
+        failed, *records = records
+        assert failed.levelno == logging.WARNING
+        assert "invalid weather data" in failed.message
+        assert "Retrying in 30 minutes." in failed.message
     assert [record.levelno for record in records] == (
         [logging.WARNING, logging.DEBUG]
         if location_changed

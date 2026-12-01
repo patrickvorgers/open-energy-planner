@@ -123,7 +123,7 @@ def main():
                 *execute,
                 "pytest",
                 "-q",
-                "tests/app/forecast/test_forecast_selection.py::test_future_issued_challenger_cannot_create_historical_decision_evidence",
+                "tests/app/forecast/test_forecast_selection.py::test_invalid_challenger_is_rejected_before_either_shadow_solve",
                 "tests/app/forecast/test_forecast_selection.py::test_three_real_shadow_windows_promote_and_a_later_loss_restores_baseline",
                 "tests/app/forecast/test_forecast_selection.py::test_estimated_or_missing_measurements_cannot_promote_a_model",
                 "--junitxml=results/ci/supervisor-replay.xml",
