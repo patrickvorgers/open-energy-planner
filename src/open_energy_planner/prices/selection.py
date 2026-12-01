@@ -212,6 +212,17 @@ class ForecastSelection:
                 )
         return tuple(pairs)
 
+    def _qualifying_challenger(self, preferred, score):
+        """Compare the other forecast against the incumbent on both MAE thresholds."""
+        if preferred == self.primary:
+            challenger, current, other = self.alternative, score.primary_mae, score.alternative_mae
+        else:
+            challenger, current, other = self.primary, score.alternative_mae, score.primary_mae
+        threshold = max(
+            current * MIN_RELATIVE_MAE_IMPROVEMENT, MIN_ABSOLUTE_MAE_IMPROVEMENT_EUR_PER_KWH
+        )
+        return challenger if current - other >= threshold - MAE_THRESHOLD_TOLERANCE else None
+
     def decide(self, old: dict, score: ForecastScore, day: datetime) -> dict:
         """Apply both improvement thresholds for consecutive daily assessments. Ties retain preference."""
         if old.get("preferred_source", self.primary) not in (self.primary, self.alternative):
@@ -219,20 +230,9 @@ class ForecastSelection:
         preferred = old.get("preferred_source", self.primary)
         challenger, streak, reason = None, 0, "insufficient_evidence"
         if score.settled_days >= MIN_SETTLED_DAYS and score.matched_hours >= MIN_MATCHED_HOURS:
-            current, other = (
-                (score.primary_mae, score.alternative_mae)
-                if preferred == self.primary
-                else (score.alternative_mae, score.primary_mae)
-            )
             reason = "retained_within_threshold"
-            if (
-                current - other
-                >= max(
-                    current * MIN_RELATIVE_MAE_IMPROVEMENT, MIN_ABSOLUTE_MAE_IMPROVEMENT_EUR_PER_KWH
-                )
-                - MAE_THRESHOLD_TOLERANCE
-            ):
-                challenger = self.alternative if preferred == self.primary else self.primary
+            challenger = self._qualifying_challenger(preferred, score)
+            if challenger is not None:
                 consecutive = old.get("assessed_on") == (day - timedelta(days=1)).date().isoformat()
                 streak = (
                     old.get("streak", 0) + 1

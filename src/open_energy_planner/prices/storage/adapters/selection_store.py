@@ -1,8 +1,9 @@
 """SQLAlchemy storage adapter for matched forecasts and atomic daily assessments."""
 
+from itertools import batched
 from pathlib import Path
 
-from sqlalchemy import create_engine, func, inspect, select
+from sqlalchemy import case, create_engine, func, inspect, select, tuple_
 from sqlalchemy.engine import URL, Engine
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -22,6 +23,8 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
 from open_energy_planner.storage.adapters.lifecycle.transactions import lifecycle_transaction
 
 SQLITE_BUSY_TIMEOUT_SECONDS = 5
+# A source-identified pair binds ten values. Keep each statement below 999 parameters.
+EVIDENCE_BATCH_ROWS = 96
 
 
 class SqlAlchemySelectionStore:
@@ -105,51 +108,91 @@ class SqlAlchemySelectionStore:
         except SQLAlchemyError:
             raise OSError("forecast_selection_storage_unavailable") from None
 
+    def _store_actuals(self, connection, area, actuals):
+        """Upsert published prices in bounded groups, keeping the final observation per target."""
+        latest = {actual.target.isoformat(): actual for actual in actuals}
+        scope = ACTUALS.c.area == area
+        target = ACTUALS.c.target
+        for keys in batched(latest, EVIDENCE_BATCH_ROWS):
+            existing = set(connection.scalars(select(target).where(scope, target.in_(keys))))
+            inserts = [
+                {
+                    "area": area,
+                    "target": key,
+                    "price": latest[key].price,
+                    "version": latest[key].version,
+                }
+                for key in keys
+                if key not in existing
+            ]
+            if inserts:
+                connection.execute(ACTUALS.insert().values(inserts))
+            if replacements := {key: latest[key] for key in existing}:
+                self._replace_actuals(connection, scope, replacements)
+
     @staticmethod
-    def _store_actuals(connection, area, actuals):
-        """Upsert published prices before admitting any new forecast pairs."""
-        for actual in actuals:
-            key = (ACTUALS.c.area == area) & (ACTUALS.c.target == actual.target.isoformat())
-            values = {"price": actual.price, "version": actual.version}
-            if connection.scalar(select(ACTUALS.c.target).where(key)) is not None:
-                connection.execute(ACTUALS.update().where(key).values(**values))
-            else:
-                connection.execute(
-                    ACTUALS.insert().values(area=area, target=actual.target.isoformat(), **values)
-                )
+    def _replace_actuals(connection, scope, replacements):
+        """Apply different corrections to one bounded group in a single statement."""
+        target = ACTUALS.c.target
+        connection.execute(
+            ACTUALS.update()
+            .where(scope, target.in_(list(replacements)))
+            .values(
+                price=case(
+                    {key: actual.price for key, actual in replacements.items()}, value=target
+                ),
+                version=case(
+                    {key: actual.version for key, actual in replacements.items()}, value=target
+                ),
+            )
+        )
 
     def _append_pairs(self, connection, area, pairs):
-        """Record each provider pair once and reject targets with known published prices."""
-        pair_table = self.pairs
+        """Retain the first receipt for each pair and reject targets with published truth."""
+        first = {}
         for pair in pairs:
-            known = (ACTUALS.c.area == area) & (ACTUALS.c.target == pair.target.isoformat())
-            key = (
-                (pair_table.c.area == area)
-                & (pair_table.c.bucket == pair.bucket)
-                & (pair_table.c.cohort == pair.cohort.isoformat())
-                & (pair_table.c.target == pair.target.isoformat())
-            )
-            if (
-                connection.scalar(select(ACTUALS.c.target).where(known)) is not None
-                or connection.scalar(
-                    select(pair_table.c.target).where(key, *self._scope(pair_table))
-                )
-                is not None
-            ):
-                continue
-            connection.execute(
-                pair_table.insert().values(
+            key = pair.bucket, pair.cohort.isoformat(), pair.target.isoformat()
+            first.setdefault(key, pair)
+        for keys in batched(first, EVIDENCE_BATCH_ROWS):
+            inserts = [
+                {
                     **self.identities,
-                    area=area,
-                    bucket=pair.bucket,
-                    cohort=pair.cohort.isoformat(),
-                    target=pair.target.isoformat(),
-                    primary_price=pair.primary_price,
-                    alternative_price=pair.alternative_price,
-                    primary_version=pair.primary_version,
-                    alternative_version=pair.alternative_version,
+                    "area": area,
+                    "bucket": key[0],
+                    "cohort": key[1],
+                    "target": key[2],
+                    "primary_price": first[key].primary_price,
+                    "alternative_price": first[key].alternative_price,
+                    "primary_version": first[key].primary_version,
+                    "alternative_version": first[key].alternative_version,
+                }
+                for key in self._unseen_pair_keys(connection, area, keys)
+            ]
+            if inserts:
+                connection.execute(self.pairs.insert().values(inserts))
+
+    def _unseen_pair_keys(self, connection, area, keys):
+        """Read truth and existing receipts before inserting this bounded group."""
+        target = ACTUALS.c.target
+        known = set(
+            connection.scalars(
+                select(target).where(ACTUALS.c.area == area, target.in_({key[2] for key in keys}))
+            )
+        )
+        candidates = tuple(key for key in keys if key[2] not in known)
+        if not candidates:
+            return ()
+        table = self.pairs
+        identity = table.c.bucket, table.c.cohort, table.c.target
+        retained = {
+            tuple(row)
+            for row in connection.execute(
+                select(*identity).where(
+                    table.c.area == area, tuple_(*identity).in_(candidates), *self._scope(table)
                 )
             )
+        }
+        return tuple(key for key in candidates if key not in retained)
 
     def _assess_pending_buckets(self, connection, area, day, window_start, decide):
         """Append at most one daily assessment for each lead-time bucket."""
