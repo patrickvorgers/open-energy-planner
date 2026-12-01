@@ -153,30 +153,35 @@ def _merge_nonoverlapping_ranges(coarse, fine):
     return fine + [record for record in coarse if not overlaps_fine(record)]
 
 
-def _reconcile_cycle_ranges(records):
-    """Retain separate resolution summaries and select independent evidence for the model."""
-    fine = [record for record in records if record.get("quality") != "hourly_estimate"]
-
-    coarse = distinct_ranges(
-        [record for record in records if record.get("quality") == "hourly_estimate"]
-    )
-    observed = [record for record in fine if record.get("observation_coverage") is True]
-    if observed:
-        fine = [
+def _preferred_fine_evidence(fine):
+    """Keep explicitly reported runs and prefer fully observed runs over legacy views."""
+    observed = any(record.get("observation_coverage") is True for record in fine)
+    if not observed:
+        return fine, False
+    return (
+        [
             record
             for record in fine
             if record.get("observation_coverage") is True
             or record.get("quality") == "explicit_completion"
-        ]
+        ],
+        True,
+    )
+
+
+def _reconcile_cycle_ranges(records):
+    """Retain separate resolution summaries and select independent evidence for the model."""
+    fine = [record for record in records if record.get("quality") != "hourly_estimate"]
+    coarse = distinct_ranges(
+        [record for record in records if record.get("quality") == "hourly_estimate"]
+    )
+    fine, observed = _preferred_fine_evidence(fine)
     fine = distinct_ranges(fine)
-    distinct = fine if observed else _merge_nonoverlapping_ranges(coarse, fine)
     explicit_only = bool(fine) and all(
         record.get("quality") == "explicit_completion" for record in fine
     )
-    if explicit_only:
-        # An explicit completed profile takes precedence over coarse-only fallback learning.
-        distinct = fine
-    return coarse, fine, distinct, bool(observed), explicit_only
+    distinct = fine if observed or explicit_only else _merge_nonoverlapping_ranges(coarse, fine)
+    return coarse, fine, distinct, observed, explicit_only
 
 
 def _fine_timing_profile(fine_profile, combined, fine, distinct):
@@ -267,6 +272,19 @@ def _record_hourly_learning(settings, coarse, hourly, hourly_weight):
         )
 
 
+def _publish_cycle_profile(settings, combined, fine, fine_profile):
+    """Publish the selected profile when its evidence can replace the active estimate."""
+    previous = settings.get("profile", {})
+    if fine_profile or (
+        not settings.get("manual_profile") and previous.get("evidence") in (None, "hourly_estimate")
+    ):
+        settings["profile"] = asdict(combined)
+    settings["profile_sources"] = {
+        "hourly_cycles": combined.samples - len(fine),
+        "fine_cycles": len(fine),
+    }
+
+
 def refine(settings, records):
     """Use all distinct cycles for energy and available fine cycles for the timing shape.
 
@@ -303,15 +321,7 @@ def refine(settings, records):
             last_detected_end=max((record["completed_at"] for record in fine), key=instant),
         )
         combined, distinct = _fine_timing_profile(fine_profile, combined, fine, distinct)
-    previous = settings.get("profile", {})
-    if fine_profile or (
-        not settings.get("manual_profile") and previous.get("evidence") in (None, "hourly_estimate")
-    ):
-        settings["profile"] = asdict(combined)
-    settings["profile_sources"] = {
-        "hourly_cycles": combined.samples - len(fine),
-        "fine_cycles": len(fine),
-    }
+    _publish_cycle_profile(settings, combined, fine, fine_profile)
     _set_profile_basis(settings, observed, explicit_only, fine)
     _apply_program_profiles(settings, fine)
     settings["recent_cycles"] = _recent_cycle_rows(distinct)
