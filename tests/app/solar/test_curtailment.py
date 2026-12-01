@@ -307,8 +307,11 @@ def test_later_feedback_cannot_reclassify_an_earlier_curtailed_hour():
     assert history.unrestricted(START + timedelta(hours=2), START + timedelta(hours=3))
 
 
-def test_unchanged_feedback_refresh_does_not_trigger_another_model_fit(tmp_path):
-    """Refreshing checked coverage inside the same completed hour preserves the active forecast and training revision."""
+@pytest.mark.parametrize("minutes, revision_change", [(10, 0), (65, 1)])
+def test_empty_feedback_refresh_withdraws_forecast_only_at_an_hour_boundary(
+    tmp_path, minutes, revision_change
+):
+    """An empty range crossing a completed hour changes forecast inputs without revoking trained evidence."""
     configuration = plant()
     source = replace(configuration.sources[0], curtailment_entity_id="binary_sensor.curtailed")
     configuration = replace(configuration, sources=(source,))
@@ -320,19 +323,26 @@ def test_unchanged_feedback_refresh_does_not_trigger_another_model_fit(tmp_path)
     save_feedback(store, None, first, START - timedelta(hours=1))
     runtime = SolarRuntime(store)
     original = runtime.feedback_revision
+    original_training = runtime.evidence_revisions
     active = object()
+    baseline = object()
     runtime.forecast = active
+    runtime.baseline = baseline
+    until = START + timedelta(minutes=minutes)
     runtime.receive_feedback(
         {
             "configuration_version": configuration.version,
             "start": first.checked_until.isoformat(),
             "feedback": {
                 "entity_id": source.curtailment_entity_id,
-                "checked_until": (START + timedelta(minutes=10)).isoformat(),
+                "checked_until": until.isoformat(),
                 "readings": [],
             },
         },
-        START + timedelta(minutes=11),
+        until + timedelta(minutes=1),
     )
-    assert runtime.feedback_revision == original
-    assert runtime.forecast is active
+    assert runtime.feedback_revision == original + revision_change
+    assert runtime.forecast is (baseline if revision_change else active)
+    assert runtime.evidence_revisions == original_training
+    stored = load_feedback(store.documents, source.curtailment_entity_id, until)
+    assert stored.checked_until == until

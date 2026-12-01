@@ -13,37 +13,58 @@ export function bindNotifications(connectionToken = "") {
     if (!main || banner || center) return;
     token = connectionToken;
     if (document.body.classList.contains("workspace-shell")) {
-        bindCenter();
-        const frame = document.getElementById("workspace-content");
-        let source;
-        frame.addEventListener("oep-notifications-loading", event => {
-            if (event.detail.source !== frame.contentDocument) return;
-            source = event.detail.source;
-        });
-        frame.addEventListener("oep-notifications", event => {
-            if (event.detail.source !== frame.contentDocument) return;
-            source = event.detail.source;
-            renderCenter(event.detail.payload, event.detail.warning);
-        });
-        /** Recover a display update delivered before this optional shell module was ready. */
-        function synchronizeContent() {
-            const content = frame.contentDocument, state = content?.oepNotificationState;
-            if (state) {
-                source = content;
-                renderCenter(state.payload, state.warning);
-            } else if (source !== content && !content?.querySelector(".workspace-main")) {
-                renderCenter({notifications: []}, "Notification status is unavailable. Check the app connection.");
-            }
-        }
-        frame.addEventListener("load", synchronizeContent);
-        if (frame.contentDocument?.readyState === "complete" && frame.contentDocument.URL !== "about:blank") synchronizeContent();
+        bindWorkspaceCenter();
         return;
     }
-    try {
-        const frame = parent !== window && parent.document.getElementById("workspace-content");
-        if (frame?.contentWindow === window && parent.document.body.classList.contains("workspace-shell")) hostFrame = frame;
-    } catch { /* A standalone page keeps all notification state in its own document. */ }
+    hostFrame = owningWorkspaceFrame();
     if (!hostFrame) bindCenter();
+    bindContentNotifications(main);
+}
+
+/** Accept display data only from the iframe's current document. */
+function bindWorkspaceCenter() {
+    bindCenter();
+    const frame = document.getElementById("workspace-content");
+    let source;
+    frame.addEventListener("oep-notifications-loading", event => {
+        if (event.detail.source === frame.contentDocument) source = event.detail.source;
+    });
+    frame.addEventListener("oep-notifications", event => {
+        if (event.detail.source !== frame.contentDocument) return;
+        source = event.detail.source;
+        renderCenter(event.detail.payload, event.detail.warning);
+    });
+
+    /** Recover a display update delivered before this optional shell module was ready. */
+    function synchronizeContent() {
+        const content = frame.contentDocument, state = content?.oepNotificationState;
+        if (state) {
+            source = content;
+            renderCenter(state.payload, state.warning);
+            return;
+        }
+        if (source === content || content?.querySelector(".workspace-main")) return;
+        renderCenter({notifications: []}, "Notification status is unavailable. Check the app connection.");
+    }
+
+    frame.addEventListener("load", synchronizeContent);
+    const content = frame.contentDocument;
+    if (content?.readyState === "complete" && content.URL !== "about:blank") synchronizeContent();
+}
+
+function owningWorkspaceFrame() {
+    if (parent === window) return null;
+    try {
+        const frame = parent.document.getElementById("workspace-content");
+        if (frame?.contentWindow !== window) return null;
+        return parent.document.body.classList.contains("workspace-shell") ? frame : null;
+    } catch {
+        // An inaccessible parent is not an owning workspace. Keep notices in this document.
+        return null;
+    }
+}
+
+function bindContentNotifications(main) {
     banner = document.createElement("section");
     banner.id = "planning-notifications";
     banner.className = "planning-notifications";
@@ -75,11 +96,19 @@ function bindCenter() {
     center.className = "notification-center";
     center.setAttribute("aria-live", "polite");
     center.hidden = true;
-    notificationButton = document.createElement("button");
-    notificationButton.type = "button";
-    notificationButton.className = "secondary notification-toggle";
-    notificationButton.setAttribute("popovertarget", "notification-center-panel");
-    notificationButton.setAttribute("aria-expanded", "false");
+    notificationButton = createNotificationToggle();
+    center.append(notificationButton);
+    popup = createNotificationPopup();
+    document.body.append(popup);
+    bindCenterPlacement();
+}
+
+function createNotificationToggle() {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "secondary notification-toggle";
+    button.setAttribute("popovertarget", "notification-center-panel");
+    button.setAttribute("aria-expanded", "false");
     const icon = document.createElementNS("http://www.w3.org/2000/svg", "svg"), label = document.createElement("span");
     icon.setAttribute("aria-hidden", "true");
     icon.setAttribute("viewBox", "0 0 24 24");
@@ -94,14 +123,17 @@ function bindCenter() {
     notificationCount = document.createElement("span");
     notificationCount.className = "notification-count";
     notificationCount.setAttribute("aria-hidden", "true");
-    notificationButton.append(icon, label, notificationCount);
-    center.append(notificationButton);
-    popup = document.createElement("section");
-    popup.id = "notification-center-panel";
-    popup.className = "notification-popup";
-    popup.setAttribute("popover", "auto");
-    popup.setAttribute("role", "dialog");
-    popup.setAttribute("aria-label", "Notifications");
+    button.append(icon, label, notificationCount);
+    return button;
+}
+
+function createNotificationPopup() {
+    const panel = document.createElement("section");
+    panel.id = "notification-center-panel";
+    panel.className = "notification-popup";
+    panel.setAttribute("popover", "auto");
+    panel.setAttribute("role", "dialog");
+    panel.setAttribute("aria-label", "Notifications");
     const header = document.createElement("header"), heading = document.createElement("h2"), close = document.createElement("button");
     heading.textContent = "Notifications";
     close.type = "button";
@@ -109,14 +141,17 @@ function bindCenter() {
     close.className = "secondary";
     close.textContent = "Close";
     close.setAttribute("aria-label", "Close notifications");
-    close.addEventListener("click", () => popup.hidePopover());
+    close.addEventListener("click", () => panel.hidePopover());
     header.append(heading, close);
     centerWarning = document.createElement("p");
     centerWarning.className = "notification-stale";
     centerWarning.hidden = true;
     centerItems = document.createElement("ul");
-    popup.append(header, centerWarning, centerItems);
-    document.body.append(popup);
+    panel.append(header, centerWarning, centerItems);
+    return panel;
+}
+
+function bindCenterPlacement() {
     const mobileViewport = window.matchMedia("(max-width: 640px)");
     const placeCenter = () => {
         popup.hidePopover();
@@ -163,32 +198,42 @@ function renderCenter(payload, warning = "") {
     const signature = JSON.stringify([payload, warning]);
     if (signature === centerSignature) return;
     centerSignature = signature;
-    const count = payload.notifications.length;
+    renderCenterStatus(payload.notifications.length, warning);
+    const focusedItem = centerItems.contains(document.activeElement);
+    centerItems.replaceChildren();
+    for (const notice of payload.notifications) centerItems.append(renderCenterItem(notice));
+    if (center.hidden) popup.hidePopover();
+    else if (focusedItem) popup.querySelector("button").focus();
+}
+
+/** Keep the count and unavailable marker consistent with the center's visibility. */
+function renderCenterStatus(count, warning) {
     center.hidden = !count && !warning;
     notificationButton.setAttribute("aria-label", count ? `Notifications: ${count} active` : "Notifications: Status unavailable");
     notificationCount.textContent = count || "!";
     centerWarning.hidden = !warning;
     centerWarning.textContent = warning;
-    const focusedItem = centerItems.contains(document.activeElement);
-    centerItems.replaceChildren();
-    for (const notice of payload.notifications) {
-        const item = document.createElement("li"), target = recoveryTarget(notice);
-        const title = document.createElement(target ? "a" : "strong");
-        title.textContent = notice.title;
-        if (target) {
-            title.href = target.href;
-            if (document.body.classList.contains("workspace-shell")) title.target = "oep-workspace-content";
-        }
-        const heading = document.createElement("div");
-        heading.className = "notification-heading";
-        heading.append(title);
-        appendTemporaryIndicator(heading, notice);
-        item.append(heading);
-        appendExplanation(item, notice.message);
-        centerItems.append(item);
+}
+
+function renderCenterItem(notice) {
+    const item = document.createElement("li"), target = recoveryTarget(notice);
+    const title = document.createElement(target ? "a" : "strong");
+    if (target) {
+        title.href = target.href;
+        if (document.body.classList.contains("workspace-shell")) title.target = "oep-workspace-content";
     }
-    if (center.hidden) popup.hidePopover();
-    else if (focusedItem) popup.querySelector("button").focus();
+    appendNoticeHeading(item, notice, title);
+    appendExplanation(item, notice.message);
+    return item;
+}
+
+function appendNoticeHeading(container, notice, title) {
+    const heading = document.createElement("div");
+    heading.className = "notification-heading";
+    title.textContent = notice.title;
+    heading.append(title);
+    appendTemporaryIndicator(heading, notice);
+    container.append(heading);
 }
 
 /** Explain a source-owned temporary lifetime without hiding unresolved or unreadable notices. */
@@ -278,27 +323,28 @@ function render(payload, warning = "") {
         stale.textContent = warning;
         banner.append(stale);
     }
-    for (const notice of notices) {
-        const article = window.document.createElement("article"), title = window.document.createElement("h2");
-        article.className = `planning-notice${notice.level === "info" ? " informational" : notice.level === "error" ? " notification-error" : ""}`;
-        title.textContent = notice.title;
-        const heading = document.createElement("div");
-        heading.className = "notification-heading";
-        heading.append(title);
-        appendTemporaryIndicator(heading, notice);
-        article.append(heading);
-        appendExplanation(article, notice.message);
-        if (notice.since) {
-            const since = window.document.createElement("p");
-            since.className = "notification-since";
-            const started = metadata.timezone ? when(notice.since, {}, metadata.timezone) : when(notice.since, {}, "UTC") + " UTC";
-            const label = notice.blocks?.length === 0 ? "Active since" : "Blocked since";
-            since.textContent = `${label}: ${started}`;
-            article.append(since);
-        }
-        banner.append(article);
-    }
+    for (const notice of notices) banner.append(renderPageNotice(notice));
     focusDetail();
+}
+
+function renderPageNotice(notice) {
+    const article = document.createElement("article");
+    article.className = `planning-notice${notice.level === "info" ? " informational" : notice.level === "error" ? " notification-error" : ""}`;
+    appendNoticeHeading(article, notice, document.createElement("h2"));
+    appendExplanation(article, notice.message);
+    if (notice.since) appendNoticeStart(article, notice);
+    return article;
+}
+
+function appendNoticeStart(article, notice) {
+    const since = document.createElement("p");
+    since.className = "notification-since";
+    const started = metadata.timezone
+        ? when(notice.since, {}, metadata.timezone)
+        : when(notice.since, {}, "UTC") + " UTC";
+    const label = notice.blocks?.length === 0 ? "Active since" : "Blocked since";
+    since.textContent = `${label}: ${started}`;
+    article.append(since);
 }
 
 function invalidNotificationText(item) {
@@ -317,54 +363,81 @@ function invalidNotificationLifecycle({state, since, auto_clear_minutes: lifetim
 /** Reject malformed operation and lifecycle fields before using them in the notification panel. */
 function invalidNotificationState(item) {
     return (item.level != null && !["info", "warning", "error"].includes(item.level)) ||
-        (item.blocks != null && (!Array.isArray(item.blocks) || item.blocks.some(value => typeof value !== "string" || !value.trim()))) ||
+        invalidBlockedOperations(item.blocks) ||
         [item.stale, item.fallback].some(value => value != null && typeof value !== "boolean") ||
         invalidNotificationLifecycle(item);
 }
 
+function invalidBlockedOperations(blocks) {
+    if (blocks == null) return false;
+    return !Array.isArray(blocks) || blocks.some(value => typeof value !== "string" || !value.trim());
+}
+
+function invalidNoticeRows(rows) {
+    return !Array.isArray(rows) || rows.some(item =>
+        !item || invalidNotificationText(item) || invalidNotificationState(item));
+}
+
 function validateNotificationDocument(result) {
-    if (!Array.isArray(result.notifications) || result.notifications.some(item => !item || invalidNotificationText(item) || invalidNotificationState(item))) {
-        throw new Error("Invalid planning status");
-    }
+    const notices = result.notifications;
+    if (invalidNoticeRows(notices)) throw new Error("Invalid planning status");
     const unavailable = result.unavailable_sources ?? [];
     if (!Array.isArray(unavailable) || unavailable.some(value => typeof value !== "string" || !value.trim())) throw new Error("Invalid notification sources");
-    const keys = result.notifications.flatMap(notice => notice.key ? [notice.key] : []);
-    if (new Set(keys).size !== keys.length) throw new Error("Duplicate notification causes");
+    validateUniqueCauses(notices);
     return unavailable;
 }
 
+function validateUniqueCauses(notices) {
+    const keys = notices.flatMap(notice => notice.key ? [notice.key] : []);
+    if (new Set(keys).size !== keys.length) throw new Error("Duplicate notification causes");
+}
+
 function mergeNotifications(result, unavailable, previousDocument) {
+    const unavailableOwners = new Set(unavailable);
     const retained = new Map(result.notifications.map(notice => [notice.key || notice.code, notice]));
     for (const previous of previousDocument?.notifications || []) {
+        if (!unavailableOwners.has(previous.owner)) continue;
         const key = previous.key || previous.code;
-        const current = retained.get(key);
-        if (unavailable.includes(previous.owner) &&
-            (!current || previous.fallback !== true && current.fallback === true)) {
+        if (retainsUnavailableCause(previous, retained.get(key))) {
             retained.set(key, {...previous, stale: true});
         }
     }
     return {...result, notifications: [...retained.values()]};
 }
 
+function retainsUnavailableCause(previous, current) {
+    return !current || (current.fallback === true && previous.fallback !== true);
+}
+
 /** Start a new read generation while preserving the authority of an explicit focused request. */
 function beginNotificationRead(session, focus) {
     if (!banner) return;
     if (session) metadata = session;
-    // Pending session discovery is not confirmed authentication loss during workspace navigation.
-    if (metadata.ingress === undefined && !token) return;
-    if (!focus && focusedReadGeneration && (metadata.ingress || token)) return;
+    const authenticated = metadata.ingress || token;
+    if (!canBeginNotificationRead(focus, authenticated)) return;
     const requestGeneration = ++generation;
     controller?.abort();
-    if (!metadata.ingress && !token) {
-        lastDocument = lastSignature = undefined;
-        banner.replaceChildren();
-        banner.hidden = true;
-        presentCenter({notifications: []});
+    if (!authenticated) {
+        clearUnauthenticatedNotices();
         return;
     }
     controller = new AbortController();
     if (focus) focusedReadGeneration = requestGeneration;
     return requestGeneration;
+}
+
+/** Wait for session discovery and give an explicit focused read priority over polling. */
+function canBeginNotificationRead(focus, authenticated) {
+    // Pending session discovery is not confirmed authentication loss during workspace navigation.
+    if (metadata.ingress === undefined && !token) return false;
+    return focus || !focusedReadGeneration || !authenticated;
+}
+
+function clearUnauthenticatedNotices() {
+    lastDocument = lastSignature = undefined;
+    banner.replaceChildren();
+    banner.hidden = true;
+    presentCenter({notifications: []});
 }
 
 /** Read the current notification document with the active session and bounded cancellation signal. */
@@ -407,13 +480,7 @@ export async function refreshNotifications(session, focus = false) {
     if (requestGeneration === undefined) return;
     try {
         const response = await requestNotifications();
-        if (requestGeneration !== generation) return;
-        if ([401, 403].includes(response.status)) {
-            lastDocument = undefined;
-            render({notifications: []}, "Sign in again to read notifications.");
-            return;
-        }
-        if (!response.ok) throw new Error("Notification status unavailable");
+        if (!acceptNotificationResponse(response, requestGeneration)) return;
         const result = await response.json();
         if (requestGeneration !== generation) return;
         connectEvents(document.querySelector('meta[name="oep-api-base"]').content, token);
@@ -424,4 +491,16 @@ export async function refreshNotifications(session, focus = false) {
     } finally {
         if (focusedReadGeneration === requestGeneration) focusedReadGeneration = 0;
     }
+}
+
+/** Reject obsolete or unauthorized responses before decoding and publishing private data. */
+function acceptNotificationResponse(response, requestGeneration) {
+    if (requestGeneration !== generation) return false;
+    if ([401, 403].includes(response.status)) {
+        lastDocument = undefined;
+        render({notifications: []}, "Sign in again to read notifications.");
+        return false;
+    }
+    if (!response.ok) throw new Error("Notification status unavailable");
+    return true;
 }
