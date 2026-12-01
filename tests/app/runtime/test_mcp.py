@@ -171,6 +171,11 @@ def test_mcp_discovers_and_reads_one_quarter_of_the_active_plan(tmp_path):
                 "get_active_plan",
                 "get_plan_interval",
                 "get_planning_status",
+                "get_savings",
+                "get_forecast_quality",
+                "get_energy_prices",
+                "get_recent_activity",
+                "get_live_energy",
             }
             await _verify_quarter(client, token)
             _, response = await _rpc(client, "replan", credential=token)
@@ -221,7 +226,7 @@ def test_supervisor_listener_only_proxies_mcp(tmp_path):
                 address + "/mcp", headers={"Authorization": f"Bearer {token}"}, json=body
             ) as response:
                 assert response.status == 200
-                assert len((await response.json())["result"]["tools"]) == 3
+                assert len((await response.json())["result"]["tools"]) == 8
 
     asyncio.run(scenario())
 

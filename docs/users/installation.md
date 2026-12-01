@@ -130,11 +130,35 @@ After saving, check the saved summary and then **Planning**. If the setup cannot
 
 ## MCP access
 
-Connect a compatible MCP client to read the active plan, one quarter of original
-planning evidence, or current planning status. Each response identifies the
-installation and relevant plan. EV observations are separate from planned actions
-and Home Assistant's acknowledgement. Acknowledgement means that Home Assistant
-received the plan. Measured power comes from the latest accepted EV report.
+Connect a compatible MCP client to read OEP data on your local network. The
+client sends a dedicated read token with every call. OEP reads its active plan,
+cached prices, retained reports and accepted Home Assistant measurements.
+Home Assistant's plan acknowledgement confirms receipt of the plan.
+
+### How the connection works
+
+```mermaid
+flowchart TD
+    Browser["Browser"] --> HA["Home Assistant"]
+    Client["MCP client on your LAN"] -->|"HTTP and read token"| Host["Home Assistant host port 61531"]
+
+    subgraph App["Open Energy Planner app"]
+        Web["Web interface · port 8099"]
+        MCP["MCP · /mcp on port 8100"]
+        Plan["Active plan and cached prices"]
+        Reports["Savings, Forecast Quality and Activity"]
+        Measurements["Battery, solar and EV evidence"]
+        MCP --> Plan
+        MCP --> Reports
+        MCP --> Measurements
+    end
+
+    HA -->|"Ingress"| Web
+    HA -->|"Measurements and Recorder history"| Measurements
+    Host -->|"Supervisor port mapping"| MCP
+```
+
+### Connect a client
 
 1. Connect your MCP client to the same trusted local network as OEP. In Home
    Assistant OS, the OEP app uses LAN port `61531` by default. If that port is
@@ -155,10 +179,23 @@ received the plan. Measured power comes from the latest accepted EV report.
    bearer_token_env_var = "OEP_MCP_TOKEN"
    ```
 
-4. Ask for the active plan or ask why it imports in a specific quarter. Supply a
-   date and time with a UTC offset if you ask for a historical or future clock
-   time. The interval tool describes the active plan's original prices and
-   expected flows within that quarter.
+### Available tools
+
+| Tool | What it returns |
+| --- | --- |
+| `get_active_plan` | Active plan, planning horizon and economic costs. |
+| `get_plan_interval` | Original prices and expected energy flows for one quarter of the active plan. |
+| `get_planning_status` | Planner readiness, accepted measurements and Home Assistant acknowledgement. |
+| `get_savings` | Measured costs, the without-battery reference and matched coverage over up to 32 days. Use quarter-aligned endpoints covering the local days you want to compare. |
+| `get_forecast_quality` | Frozen forecast totals, measured totals, accuracy and coverage for one local day. Defaults to yesterday. |
+| `get_energy_prices` | Cached import and export tariffs, including available export bonuses, for up to six hours. Defaults to the upcoming six hours. |
+| `get_recent_activity` | Up to 20 retained executions for one local day. Defaults to today and uses the seven-day Activity retention. |
+| `get_live_energy` | Recent battery and EV readings and the latest complete measured solar hour per source. Solar readings include the recorded interval and can lag behind live measurements. |
+
+Use an ISO timestamp with a UTC offset for the quarter or period tools. When
+asking about a particular calendar day, use the installation's local date.
+For example, ask “How much did OEP save last week?”, “Why is tomorrow’s export
+price different from the active plan?” or “Is the EV charging now?”.
 
 Choose **Replace token** to invalidate the previous token and issue a new one.
 Choose **Revoke and disable** to turn access off. The URL and installation ID can

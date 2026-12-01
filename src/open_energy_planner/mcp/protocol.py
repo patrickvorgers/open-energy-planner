@@ -2,6 +2,7 @@
 
 import json
 from functools import partial
+from inspect import isawaitable
 
 from aiohttp import web
 
@@ -9,6 +10,7 @@ from ..core.units import BYTES_PER_KIB
 from ..runtime.settings_reads import mark_command_free
 from .access import MCP_PATH, NO_STORE, MCPAccess, register_settings
 from .planning import PlanningToolError
+from .reports import REPORT_TOOLS, ReportTools
 
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 DEFAULT_PROTOCOL = "2025-03-26"
@@ -39,6 +41,7 @@ TOOLS = (
         "description": "Read planning status, latest observations and Home Assistant acknowledgement.",
         "inputSchema": _EMPTY_SCHEMA,
     },
+    *REPORT_TOOLS,
 )
 _SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in TOOLS}
 
@@ -79,20 +82,23 @@ def _tool_result(content=None, *, error=None):
     body = json.dumps(content, ensure_ascii=True, allow_nan=False)
     result = {"content": [{"type": "text", "text": body}], "structuredContent": content}
     if len(json.dumps(result, ensure_ascii=True)) > _OUTPUT_LIMIT_BYTES:
-        return _tool_result(error="Planning evidence exceeds the response limit.")
+        return _tool_result(error="OEP evidence exceeds the response limit.")
     return result
 
 
-def _call(identifier, params, handlers):
+async def _call(identifier, params, handlers):
     """Dispatch an allowlisted read and report ordinary domain errors to the model."""
     try:
         name, arguments = _tool_args(params)
     except ValueError:
         return _error(identifier, -32602, "Invalid tool or arguments")
     try:
-        result = _tool_result(handlers[name](**arguments))
+        output = handlers[name](**arguments)
+        result = _tool_result(await output if isawaitable(output) else output)
     except PlanningToolError as error:
         result = _tool_result(error=str(error))
+    except (web.HTTPBadRequest, web.HTTPConflict, web.HTTPServiceUnavailable) as error:
+        result = _tool_result(error=error.text)
     return _reply(identifier, result=result)
 
 
@@ -120,8 +126,10 @@ def _valid_message(body):
     return "id" not in body or type(body["id"]) in (str, int)
 
 
-def _invoke(identifier, method, params, handlers):
+async def _invoke(identifier, method, params, handlers):
     """Route one MCP method through the stateless, read-only protocol."""
+    if method == "tools/call":
+        return await _call(identifier, params, handlers)
     path = {
         "initialize": partial(_initialize, identifier, params),
         "ping": partial(_reply, identifier, result={}),
@@ -130,12 +138,11 @@ def _invoke(identifier, method, params, handlers):
             identifier,
             result={"tools": [{**tool, "annotations": {"readOnlyHint": True}} for tool in TOOLS]},
         ),
-        "tools/call": partial(_call, identifier, params, handlers),
     }.get(method)
     return path() if path else _error(identifier, -32601, "Method not found")
 
 
-def _dispatch(body, handlers):
+async def _dispatch(body, handlers):
     """Accept individual JSON-RPC requests or notifications without server sessions."""
     if not _valid_message(body):
         return _error(None, -32600, "Invalid request")
@@ -144,7 +151,7 @@ def _dispatch(body, handlers):
     params = body.get("params", {})
     if not isinstance(params, dict):
         return _error(body["id"], -32602, "Invalid parameters")
-    return _invoke(body["id"], body["method"], params, handlers)
+    return await _invoke(body["id"], body["method"], params, handlers)
 
 
 async def _read(request):
@@ -162,7 +169,11 @@ async def _read(request):
 def _register_endpoint(app, access, planning):
     """Register one bearer-only endpoint separately from browser and HA administration."""
 
-    handlers = {name: getattr(planning, name) for name in _SCHEMAS}
+    reports = ReportTools(app, planning)
+    report_names = {tool["name"] for tool in REPORT_TOOLS}
+    handlers = {
+        name: getattr(reports if name in report_names else planning, name) for name in _SCHEMAS
+    }
 
     async def endpoint(request):
         """Require native clients and the dedicated credential before processing protocol data."""
@@ -181,7 +192,7 @@ def _register_endpoint(app, access, planning):
             body = await _read(request)
         except (ValueError, RecursionError):
             return _error(None, -32700, "Invalid JSON")
-        return _dispatch(body, handlers)
+        return await _dispatch(body, handlers)
 
     app.router.add_route("*", MCP_PATH, endpoint)
 

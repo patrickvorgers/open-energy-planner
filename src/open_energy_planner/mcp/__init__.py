@@ -1,1 +1,1 @@
-"""Read-only MCP access to OEP planning evidence."""
+"""Read-only MCP access to OEP planning, reports and energy evidence."""

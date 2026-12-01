@@ -410,6 +410,24 @@ def test_current_price_inputs_need_no_plan_or_bonus_counter_and_follow_saved_rul
             assert first["contract_version"] == saved["version"]
             assert first["intervals"][0]["buy_price"] == pytest.approx(0.242)
             assert first["intervals"][0]["total_export_price"] == pytest.approx(0.092)
+            async with session.post(url + "/v1/mcp-access", json={}) as response:
+                assert response.status == 200
+                read_token = (await response.json())["token"]
+            window = {key: first["intervals"][0][key] for key in ("start", "end")}
+            request = {
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "get_energy_prices", "arguments": window},
+            }
+            headers = {"Authorization": f"Bearer {read_token}"}
+            async with session.post(url + "/mcp", headers=headers, json=request) as response:
+                assert response.status == 200
+                prices = (await response.json())["result"]["structuredContent"]
+            assert len(prices["intervals"]) == 1
+            assert prices["currency"] == "EUR"
+            assert prices["intervals"][0]["buy_price"] == pytest.approx(0.242)
+            assert prices["intervals"][0]["total_export_price"] == pytest.approx(0.092)
             body["expected_version"] = saved["version"]
             body["bonuses"][0]["rate_formula"] = "0.02"
             async with session.put(url + "/v1/contracts", json=body) as response:

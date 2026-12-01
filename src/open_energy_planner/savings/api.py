@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from collections.abc import Callable
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -34,6 +35,8 @@ from .runtime import SavingsRuntime, quarter
 from .scenarios import ScenarioViews
 from .storage.adapters.sqlalchemy import SettlementStore
 from .windows import window_summary
+
+DAILY_SAVINGS = web.AppKey("daily_savings", Callable)
 
 # Only these reviewed owned literals may cross the public error boundary.
 PUBLIC_VALIDATION_MESSAGES = (
@@ -353,6 +356,7 @@ def register(
         SettlementStore(plans.engine), SqlDocuments(plans.engine, "savings"), plans
     )
     daily = DailySavings(runtime)
+    app[DAILY_SAVINGS] = daily.overview
 
     valuations = PlanValuations(runtime.documents, plans)
     scenario_views = ScenarioViews()

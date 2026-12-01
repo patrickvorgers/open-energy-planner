@@ -2,8 +2,10 @@
 
 import asyncio
 import logging
+from collections.abc import Callable
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
 
 from aiohttp import web
 
@@ -53,6 +55,7 @@ PUBLIC_VALIDATION_MESSAGES = (
 )
 
 MAX_HISTORY_BODY_BYTES = 1024 * 1024
+DAILY_FORECAST_EVIDENCE = web.AppKey("daily_forecast_evidence", Callable)
 
 
 def capture_sources(plan, demand, solar, catalogue, ev, thermal=None):
@@ -327,18 +330,20 @@ def register(
             raise web.HTTPServiceUnavailable(text="Daily forecast index unavailable") from None
         return await response_with_models(result)
 
-    async def day_view(request):
+    async def read_day(day=None):
         """Evaluate only the frozen midnight baseline and completed-day measurements."""
         async with lock:
             zone = timezone()
             now = datetime.now(UTC)
             solar_feedback = feedback_snapshot()
+        if day is None:
+            day = (now.astimezone(ZoneInfo(zone)).date() - timedelta(days=1)).isoformat()
         try:
-            day_window(request.match_info["day"], zone)
+            day_window(day, zone)
         except ValueError:
             raise web.HTTPBadRequest(text="Invalid calendar day") from None
         try:
-            record = await asyncio.to_thread(daily.read, request.match_info["day"], zone)
+            record = await asyncio.to_thread(daily.read, day, zone)
             if record.get("context"):
                 context = display_plan(record["context"], catalogue.value)
                 labels = {**context["forecast_quality_names"], **context["comparison_names"]}
@@ -347,7 +352,7 @@ def register(
                     for row in context.get("expected_sources", ())
                 ]
                 record = {**record, "context": context}
-            result = await asyncio.to_thread(
+            return await asyncio.to_thread(
                 daily_evidence,
                 record,
                 archive,
@@ -366,12 +371,17 @@ def register(
             )
         except (OSError, KeyError, TypeError, ValueError):
             raise web.HTTPServiceUnavailable(text="Daily forecast evidence unavailable") from None
-        start, end = (datetime.fromisoformat(record[key]) for key in ("start", "end"))
+
+    async def day_view(request):
+        """Add browser-specific model diagnostics and optional satellite context to a read."""
+        result = await read_day(request.match_info["day"])
+        start, end = (datetime.fromisoformat(result[key]) for key in ("start", "end"))
         await _attach_satellite_radiation(
             result["series"], radiation, start, end, datetime.now(UTC)
         )
         return await response_with_models(result)
 
+    app[DAILY_FORECAST_EVIDENCE] = read_day
     app.router.add_post("/v1/forecast-quality/history", receive)
     app.router.add_get("/v1/forecast-quality/days", days)
     app.router.add_get("/v1/forecast-quality/days/{day}", day_view)
