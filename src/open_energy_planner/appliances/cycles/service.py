@@ -935,22 +935,12 @@ class ApplianceService:
             settings["raw_history"]["cycle_completed_at"] = None
         settings["raw_history"]["curve_revision"] = digest(settings["raw_history"])
 
-    def learn_raw_history(self, body, now, *, processing_started=None):
-        """Atomically retain original Recorder frames, conserved cycles and bounded current curves.
-
-        Capture-age validation uses the explicit UTC operation-entry now. Running
-        observation admission additionally includes monotonic elapsed executor,
-        archive and refinement work. Expiring running evidence cannot discard
-        the accepted curve or conserved training history. Direct callers start
-        timing here unless the HTTP owner supplied processing_started.
-        """
+    def _validate_raw_history_capture(self, body, now):
+        """Require a bounded, fresh Recorder response from the current power sensor."""
         import json
 
-        from .evidence import refine
-        from .raw import MAX_RAW_BODY_BYTES, analyze
-        from .report_coverage import advance
+        from .raw import MAX_RAW_BODY_BYTES
 
-        processing_started = monotonic() if processing_started is None else processing_started
         entity, power_entity = body["entity_id"], body["power_entity"]
         self.member(entity)
         if not power_entity or power_entity != self.source(entity):
@@ -960,6 +950,23 @@ class ApplianceService:
         end = instant(body["end"])
         if not end <= now or now - end > timedelta(seconds=2 * SAMPLE_SECONDS):
             raise ValueError("Raw appliance history capture is stale or future dated")
+        return entity, power_entity, end
+
+    def learn_raw_history(self, body, now, *, processing_started=None):
+        """Atomically retain original Recorder frames, conserved cycles and bounded current curves.
+
+        Capture-age validation uses the explicit UTC operation-entry now. Running
+        observation admission additionally includes monotonic elapsed executor,
+        archive and refinement work. Expiring running evidence cannot discard
+        the accepted curve or conserved training history. Direct callers start
+        timing here unless the HTTP owner supplied processing_started.
+        """
+        from .evidence import refine
+        from .raw import analyze
+        from .report_coverage import advance
+
+        processing_started = monotonic() if processing_started is None else processing_started
+        entity, power_entity, end = self._validate_raw_history_capture(body, now)
         result = analyze(body)
         self.sync_sources()
         records, _, changed = self.collect_cycles(entity, power_entity, (), body["synthetic"])
