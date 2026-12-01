@@ -51,6 +51,19 @@ def test_zonneplan_example_uses_explicit_condition_with_equivalent_formula_only_
     assert alternative.extra_rate(market, NOW, check_window=False) == pytest.approx(expected)
 
 
+@pytest.mark.parametrize(
+    "market,expected", [(-0.03, 0.02), (-0.02, 0.02), (-0.01, 0.021), (0, 0.022), (0.06, 0.028)]
+)
+def test_zonneplan_2027_purchase_fee_refund_survives_nonpositive_percentage_basis(market, expected):
+    """The fee stays payable in the paid window while only the percentage uses the positive price test."""
+    bonus = replace(
+        rule(),
+        rate_formula=Formula("0.02 + 0.10 * max(market + 0.02, 0)"),
+        price_condition=None,
+    )
+    assert bonus.extra_rate(market, NOW, check_window=False) == pytest.approx(expected)
+
+
 @pytest.mark.parametrize("market,expected", [(-0.01, 0), (0, 0), (0.06, 0.03), (0.1, 0.05)])
 def test_nextenergy_example_separates_positive_price_eligibility_from_its_half_market_rate(
     market, expected
