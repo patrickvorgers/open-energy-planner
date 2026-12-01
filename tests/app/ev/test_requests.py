@@ -212,6 +212,34 @@ def test_stale_noop_edit_must_still_validate_the_saved_version():
     )
 
 
+def test_creation_retry_after_edit_preserves_the_new_readiness_boundary():
+    """An old creation retry leaves its edited target, version and meter eligibility intact."""
+    state, body = create()
+    original = active_request(state, CAR)
+    edited_at = NOW + timedelta(minutes=5)
+    edited = save_request(
+        state,
+        {**body, "target_soc": 75, "expected_version": request_document(original)["version"]},
+        edited_at,
+        "Europe/Amsterdam",
+    )
+    request = active_request(edited, CAR)
+    assert request["target_soc"] == 75
+    assert request["created_at"] == original["created_at"]
+    assert request["creation_digest"] == original["creation_digest"]
+    assert request["ready_at"] == edited_at.isoformat()
+    received = edited_at + timedelta(minutes=1)
+    assert save_request(edited, body, received, "Europe/Amsterdam") is edited
+    earlier = report(edited_at - timedelta(seconds=1), soc=80)
+    earlier["vehicles"][0]["soc_basis"] = "estimated_from_meter"
+    assert advance_requests(edited, earlier, received) is edited
+    recent = report(edited_at, soc=80)
+    recent["vehicles"][0]["soc_basis"] = "estimated_from_meter"
+    completed = advance_requests(edited, recent, received)["requests"][request["id"]]
+    assert completed["status"] == "completed"
+    assert completed["updated_at"] == edited_at.isoformat()
+
+
 def test_creation_id_conflict_takes_precedence_over_vehicle_and_schedule_validation():
     """Reusing a request ID cannot change a saved creation, even with invalid replacement inputs."""
     state, body = create()

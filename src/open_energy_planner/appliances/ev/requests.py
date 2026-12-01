@@ -126,6 +126,39 @@ def _request_edit_needed(existing, expected, vehicle_id, schedule):
     )
 
 
+def _request_write_needed(state, existing, body, schedule):
+    """Admit an edit at the saved revision or a new request for an idle vehicle."""
+    expected = body.get("expected_version")
+    vehicle_id = body["vehicle_id"]
+    if existing:
+        return _request_edit_needed(existing, expected, vehicle_id, schedule)
+    if expected is not None:
+        raise ValueError("Charging request no longer exists")
+    if active_request(state, vehicle_id):
+        raise ValueError("This vehicle already has a planned charging request")
+    return True
+
+
+def _request_ready_at(existing, now, deadline):
+    """Keep edits from consuming evidence collected before their valid readiness window."""
+    ready_at = max(now, instant(existing["ready_at"])) if existing else now
+    if deadline <= ready_at:
+        raise ValueError("Charging departure must be after this request's readiness")
+    return ready_at
+
+
+def _request_origin(existing, now, creation_digest):
+    """Preserve the creation receipt and preceding occurrence through later edits."""
+    origin = {
+        "created_at": existing["created_at"] if existing else now.isoformat(),
+        "updated_at": now.isoformat(),
+        "creation_digest": existing["creation_digest"] if existing else creation_digest,
+    }
+    if existing and existing.get("previous_request_id"):
+        origin["previous_request_id"] = existing["previous_request_id"]
+    return origin
+
+
 def save_request(state, body, now, timezone):
     """Create or atomically edit one request. Retried creation never revives a terminal request."""
     creation_digest = _creation_digest(body)
@@ -139,17 +172,10 @@ def save_request(state, body, now, timezone):
     if vehicle is None:
         raise ValueError("Unknown vehicle")
     schedule = _requested_schedule(body, vehicle, now, timezone)
-    if existing:
-        if not _request_edit_needed(existing, expected, vehicle["id"], schedule):
-            return state
-    elif expected is not None:
-        raise ValueError("Charging request no longer exists")
-    elif active_request(state, vehicle["id"]):
-        raise ValueError("This vehicle already has a planned charging request")
+    if not _request_write_needed(state, existing, body, schedule):
+        return state
     target, deadline, weekdays = schedule
-    ready_at = max(now, instant(existing["ready_at"])) if existing else now
-    if deadline <= ready_at:
-        raise ValueError("Charging departure must be after this request's readiness")
+    ready_at = _request_ready_at(existing, now, deadline)
     updated = deepcopy(state)
     record = {
         "id": body["request_id"],
@@ -161,12 +187,8 @@ def save_request(state, body, now, timezone):
         "repeat_time": deadline.astimezone(ZoneInfo(timezone)).strftime("%H:%M"),
         "timezone": timezone,
         "status": RequestStatus.PLANNED,
-        "created_at": existing["created_at"] if existing else now.isoformat(),
-        "updated_at": now.isoformat(),
-        "creation_digest": existing["creation_digest"] if existing else creation_digest,
+        **_request_origin(existing, now, creation_digest),
     }
-    if existing and existing.get("previous_request_id"):
-        record["previous_request_id"] = existing["previous_request_id"]
     updated.setdefault("requests", {})[record["id"]] = record
     updated.setdefault("active_requests", {})[vehicle["id"]] = record["id"]
     return updated
