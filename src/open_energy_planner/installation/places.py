@@ -1,8 +1,10 @@
 """Look up named reference locations independently of the installed site's coordinates."""
 
+from dataclasses import asdict
+
 from aiohttp import ClientSession, ClientTimeout
 
-from .location import ReferencePlace
+from .location import MAX_PLACE_NAME, ReferencePlace
 
 GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
 MAX_PLACE_RESULTS = 8
@@ -31,8 +33,17 @@ def _provider_places(payload, country):
             )
         except (ValueError, KeyError, TypeError):
             continue
-        places.setdefault(place, None)
-    return list(places)
+        places.setdefault(place, _district_name(row))
+    return [{**asdict(place), "district": district} for place, district in places.items()]
+
+
+def _district_name(row):
+    """Use a provider-supplied administrative name only as a search hint."""
+    for key in ("admin3", "admin2"):
+        value = row.get(key)
+        if isinstance(value, str) and 1 <= len(value.strip()) <= MAX_PLACE_NAME:
+            return value.strip()
+    return ""
 
 
 async def search_places(query, country):

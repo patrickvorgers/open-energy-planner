@@ -184,16 +184,12 @@ def register(
     def settings_view():
         """Project definitions, current discovery metadata and bounded estimate under the setup lock."""
         data = catalogue.value
-        report = live.report if live else None
         country = data.get("country") if data else None
         return {
             "mode": "home_assistant" if live else "synthetic",
             "panel_settings": discovery_handler.panel_settings(),
             **setup_definitions(),
             "catalogue": catalogue.current(datetime.now(UTC)),
-            "installation_location": asdict(report.location)
-            if report and report.location
-            else None,
             "market_area_options": COUNTRY_BIDDING_AREA_OPTIONS.get(country, ()),
             "market_area_hint": COUNTRY_BIDDING_AREA_HINTS.get(country),
             "devices": catalogue.devices(
