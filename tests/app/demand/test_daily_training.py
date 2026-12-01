@@ -1,13 +1,19 @@
 """Prove daily demand fitting is durable while forecasts and recovery remain responsive."""
 
+import asyncio
 import json
 import logging
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from aiohttp import web
 
+from open_energy_planner.activities.api import EVENTS
+from open_energy_planner.activities.events import Events
 from open_energy_planner.appliances.forecasting import component
 from open_energy_planner.appliances.weather_model import WeatherDemandModel
 from open_energy_planner.demand.calculation.forecasting import (
@@ -25,7 +31,10 @@ from open_energy_planner.demand.runtime import DemandRuntime
 from open_energy_planner.demand.storage import DemandStore
 from open_energy_planner.demand.training import daily_models
 from open_energy_planner.history.model import EnergyHistory, EnergyHour
+from open_energy_planner.installation.location import SiteLocation
+from open_energy_planner.storage.adapters.activities import ActivityStore
 from open_energy_planner.storage.adapters.documents import SqlDocuments
+from open_energy_planner.weather import service as weather_service
 from tests.app.demand.daily_training_support import NOW, samples_before, temperatures_for
 from tests.database.support.archive import list_documents, make_store
 
@@ -622,6 +631,84 @@ def household_runtime(store, configuration):
     runtime.histories["sensor.house"] = EnergyHistory("sensor.house", tuple(rows))
     runtime.data_versions["sensor.house"] = "complete"
     return runtime
+
+
+def test_recovered_provider_history_reaches_the_daily_fit(
+    demand_store, configuration, fit_counts, monkeypatch
+):
+    """The real Weather worker accepts history and the real learner fits with those rows."""
+    runtime = household_runtime(demand_store, configuration)
+    temperatures = tuple(
+        row for row in temperatures_for(samples_before(NOW), NOW) if row.start < NOW
+    )
+    location = SiteLocation(52, 6, configuration.timezone)
+
+    class Provider:
+        """Return a successful cohort after one failed provider attempt."""
+
+        async def read(self, site, _now):
+            assert site == location
+            result = responses.pop(0)
+            if isinstance(result, ValueError):
+                raise result
+            return result
+
+    responses = [ValueError("Invalid fixture temperature response"), temperatures]
+
+    @asynccontextmanager
+    async def factory():
+        yield Provider()
+
+    async def scenario():
+        waits, resume = asyncio.Queue(), asyncio.Queue()
+
+        async def sleep(seconds):
+            waits.put_nowait(seconds)
+            await resume.get()
+
+        monkeypatch.setattr(
+            weather_service,
+            "asyncio",
+            SimpleNamespace(
+                create_task=asyncio.create_task,
+                current_task=asyncio.current_task,
+                CancelledError=asyncio.CancelledError,
+                sleep=sleep,
+            ),
+        )
+        app = web.Application()
+        events = Events(ActivityStore(demand_store.documents.engine))
+        app[EVENTS] = events
+        live = SimpleNamespace(report=SimpleNamespace(location=location))
+        weather_service.register_history(
+            app,
+            live,
+            asyncio.Lock(),
+            factory,
+            demand_store.documents,
+            None,
+            lambda: runtime.configuration is not None,
+            runtime.weather,
+            1,
+        )
+        lifecycle = app.cleanup_ctx[0](app)
+        await anext(lifecycle)
+        try:
+            assert await asyncio.wait_for(waits.get(), 3) == 1800
+            assert runtime.temperatures == ()
+            resume.put_nowait(None)
+            assert await asyncio.wait_for(waits.get(), 3) == 3600
+            assert runtime.temperatures == temperatures
+        finally:
+            await lifecycle.aclose()
+            await events.close()
+
+    asyncio.run(scenario())
+    assert runtime.install(runtime.build(runtime.job(NOW)), NOW)
+    assert [learner.call_count for learner in fit_counts] == [1, 1, 0]
+    accepted_weather = fit_counts[1].call_args.kwargs["temperatures"]
+    assert accepted_weather and set(accepted_weather) <= set(temperatures)
+    assert pointer(demand_store.documents)["complete"]
 
 
 def test_household_runtime_uses_one_daily_binding_without_weather_candidate(
