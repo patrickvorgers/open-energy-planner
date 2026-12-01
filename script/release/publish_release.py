@@ -32,6 +32,80 @@ def _verify_tested_assets(bundle, expected, previous, existing):
         raise ValueError("Existing release asset differs from the original tested bundle")
 
 
+def _release_status(tag):
+    """Read draft visibility, prerelease status and staged assets from GitHub."""
+    return json.loads(
+        subprocess.check_output(
+            ["gh", "release", "view", tag, "--json", "assets,isDraft,isPrerelease"], text=True
+        )
+    )
+
+
+def _admit_release(tag):
+    """Check release visibility and channel before reading staged assets."""
+    release = _release_status(tag)
+    version = version_from_tag(tag)
+    if "-" in version and not release["isPrerelease"]:
+        raise ValueError("Mark a semantic prerelease as a GitHub prerelease before publication")
+    existing = {asset["name"] for asset in release["assets"]} & set(ASSET_NAMES)
+    if not release["isDraft"] and existing != set(ASSET_NAMES):
+        raise ValueError("Create a draft release before publishing its installation channels")
+    return release, version, existing
+
+
+def _download_existing_assets(tag, existing, previous):
+    """Read the staged copies in a fixed order for byte-exact retry verification."""
+    previous.mkdir()
+    for name in sorted(existing):
+        subprocess.run(
+            ["gh", "release", "download", tag, "--pattern", name, "--dir", str(previous)],
+            check=True,
+        )
+
+
+def _retained_attempt(previous, existing, run_number):
+    """Use the attempt bound by the first uploaded asset from this workflow run."""
+    if "release-manifest.json" not in existing:
+        raise ValueError("Existing release assets have no bundle manifest")
+    original = json.loads((previous / "release-manifest.json").read_text(encoding="utf-8"))
+    build = original.get("build", "")
+    parts = build.split(".") if isinstance(build, str) else []
+    if len(parts) != 2 or parts[0] != str(run_number) or not parts[1].isdigit():
+        raise ValueError("Release assets belong to another workflow run")
+    return parts[1]
+
+
+def _download_tested_bundle(run_id, attempt, bundle):
+    """Retrieve the immutable output of the selected quality job attempt."""
+    subprocess.run(
+        [
+            "gh",
+            "run",
+            "download",
+            str(run_id),
+            "--name",
+            f"installation-bundle-amd64-{attempt}",
+            "--dir",
+            str(bundle),
+        ],
+        check=True,
+    )
+
+
+def _upload_missing_assets(tag, bundle, existing):
+    """Stage the manifest first so a partial upload retains the producer identity."""
+    for name in ASSET_NAMES:
+        if name not in existing:
+            subprocess.run(["gh", "release", "upload", tag, str(bundle / name)], check=True)
+
+
+def _publish_draft(tag):
+    """Require GitHub to confirm that the verified draft became public."""
+    subprocess.run(["gh", "release", "edit", tag, "--draft=false"], check=True)
+    if _release_status(tag)["isDraft"]:
+        raise ValueError("GitHub has not completed release publication")
+
+
 def publish(tag, run_id, run_number, attempt):
     """Publish a matched release after preserving its original tested assets.
 
@@ -42,71 +116,30 @@ def publish(tag, run_id, run_number, attempt):
     GitHub CLI supplies authentication through its existing environment.
     """
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-    release = json.loads(
-        subprocess.check_output(
-            ["gh", "release", "view", tag, "--json", "assets,isDraft,isPrerelease"], text=True
-        )
-    )
-    if "-" in version_from_tag(tag) and not release["isPrerelease"]:
-        raise ValueError("Mark a semantic prerelease as a GitHub prerelease before publication")
-    existing = {asset["name"] for asset in release["assets"]} & set(ASSET_NAMES)
-    if not release["isDraft"] and existing != set(ASSET_NAMES):
-        raise ValueError("Create a draft release before publishing its installation channels")
+    release, version, existing = _admit_release(tag)
+
     with TemporaryDirectory() as temporary:
         root = Path(temporary)
         previous = root / "previous"
-        previous.mkdir()
-        for name in sorted(existing):
-            subprocess.run(
-                ["gh", "release", "download", tag, "--pattern", name, "--dir", str(previous)],
-                check=True,
-            )
+        _download_existing_assets(tag, existing, previous)
         if existing:
-            if "release-manifest.json" not in existing:
-                raise ValueError("Existing release assets have no bundle manifest")
-            original = json.loads((previous / "release-manifest.json").read_text(encoding="utf-8"))
-            build = original.get("build", "")
-            parts = build.split(".") if isinstance(build, str) else []
-            if len(parts) != 2 or parts[0] != str(run_number) or not parts[1].isdigit():
-                raise ValueError("Release assets belong to another workflow run")
-            attempt = parts[1]
+            attempt = _retained_attempt(previous, existing, run_number)
+
         bundle = root / "bundle"
-        subprocess.run(
-            [
-                "gh",
-                "run",
-                "download",
-                str(run_id),
-                "--name",
-                f"installation-bundle-amd64-{attempt}",
-                "--dir",
-                str(bundle),
-            ],
-            check=True,
-        )
+        _download_tested_bundle(run_id, attempt, bundle)
         expected = {
-            "version": version_from_tag(tag),
+            "version": version,
             "release_tag": tag,
             "revision": revision,
             "build": f"{run_number}.{attempt}",
             "source_state": "commit",
         }
         _verify_tested_assets(bundle, expected, previous, existing)
-        for name in ASSET_NAMES:
-            if name not in existing:
-                subprocess.run(["gh", "release", "upload", tag, str(bundle / name)], check=True)
+        _upload_missing_assets(tag, bundle, existing)
         if not release["isPrerelease"]:
             publish_app_repository(bundle, os.environ["GH_REPO"])
         if release["isDraft"]:
-            subprocess.run(["gh", "release", "edit", tag, "--draft=false"], check=True)
-            published = json.loads(
-                subprocess.check_output(
-                    ["gh", "release", "view", tag, "--json", "assets,isDraft,isPrerelease"],
-                    text=True,
-                )
-            )
-            if published["isDraft"]:
-                raise ValueError("GitHub has not completed release publication")
+            _publish_draft(tag)
 
 
 if __name__ == "__main__":

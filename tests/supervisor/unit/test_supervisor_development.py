@@ -277,6 +277,59 @@ def test_supervisor_lifecycle_does_not_restart_initial_or_unchanged_core(
         )
 
 
+@pytest.mark.parametrize(
+    ("component", "expected_calls"),
+    [
+        ("Supervisor", [("supervisor", "info")]),
+        (
+            "Core",
+            [
+                ("supervisor", "info"),
+                ("supervisor", "options", "--auto-update=false"),
+                ("core", "info"),
+            ],
+        ),
+    ],
+)
+def test_unexpected_platform_version_leaves_retained_sources_and_stops_before_onboarding(
+    tmp_path, monkeypatch, component, expected_calls
+):
+    """Reject the first unsupported platform version without announcing new active sources."""
+    previous = {"app": "original"}
+    (tmp_path / "source.json").write_text(json.dumps(previous), encoding="utf-8")
+    calls = []
+    versions = {
+        "supervisor": provision_supervisor.SUPERVISOR_VERSION,
+        "core": provision_supervisor.CORE_VERSION,
+    }
+    versions[component.lower()] = "unexpected"
+
+    def ha(*arguments):
+        """Return the version observed through the usual readiness probe."""
+        calls.append(arguments)
+        if arguments[1:] == ("info",):
+            return {"version": versions[arguments[0]]}
+        assert arguments == ("supervisor", "options", "--auto-update=false")
+
+    monkeypatch.setattr(provision_supervisor, "DEVELOPER_ROOT", tmp_path)
+    monkeypatch.setattr(provision_supervisor, "require_private_engine", lambda: True)
+    monkeypatch.setattr(provision_supervisor, "prepare_sources", lambda _previous: {"app": "new"})
+    monkeypatch.setattr(provision_supervisor, "prepare_core_image", lambda: None)
+    monkeypatch.setattr(provision_supervisor, "start_supervisor", lambda: None)
+    monkeypatch.setattr(provision_supervisor, "ha", ha)
+    monkeypatch.setattr(
+        provision_supervisor.provision_ha,
+        "provision",
+        lambda: pytest.fail("An unverified platform cannot enter Home Assistant onboarding"),
+    )
+
+    with pytest.raises(RuntimeError, match=f"^Unexpected {component} version"):
+        provision_supervisor.main()
+
+    assert calls == expected_calls
+    assert json.loads((tmp_path / "source.json").read_text(encoding="utf-8")) == previous
+
+
 def test_host_launcher_cannot_create_another_nested_environment(monkeypatch):
     """Calling the host launcher from the Dev Container must fail before touching either Docker engine."""
     monkeypatch.setenv("OEP_DEVELOPER_ENVIRONMENT", "1")
