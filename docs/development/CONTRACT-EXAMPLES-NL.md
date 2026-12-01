@@ -76,7 +76,7 @@ and [Zonnebonus details](https://www.zonneplan.nl/energie/zonnebonus).
 | Base export price | `market` |
 | Separate bonus rate | `0.02 + 0.10 * max(market + 0.02, 0)` |
 | Price condition | Disabled. The formula applies the positive-price test to the percentage alone |
-| Paid window | Daylight. OEP uses HA coordinates and timezone |
+| Paid window | Daylight. Choose **Change location** and select **De Bilt** |
 | Annual cap | 7,500 kWh shared by both components |
 | Battery protection | Enabled |
 | Annual reset | Calendar year (1 January, Europe/Amsterdam in this example) |
@@ -102,7 +102,15 @@ netting ends. Keep the previous dated rule for terms through 2026.
     "timezone": "Europe/Amsterdam",
     "reset_month": 1,
     "reset_day": 1,
-    "window": "daylight"
+    "window": "daylight",
+    "daylight_location": {
+      "name": "De Bilt",
+      "region": "Utrecht",
+      "country": "NL",
+      "latitude": 52.11,
+      "longitude": 5.18056,
+      "timezone": "Europe/Amsterdam"
+    }
   }]
 }
 ```
@@ -126,8 +134,8 @@ quota left, the same export earns `0.2 * 0.028 = 0.0056` bonus plus 0.06 EUR bas
 
 This example models marginal contract rates and leaves Zonneplan's minimum
 quarter-hour compensation and monthly settlement floor outside the calculation.
-OEP counts all grid export towards the cap and determines daylight from the HA
-location. Its battery protection applies to every battery in the plan. Actual
+OEP counts all grid export towards the cap. The example uses the selected De Bilt
+reference for daylight. Its battery protection applies to every battery in the plan. Actual
 enforcement belongs to the inverter or HA automation. Use the signed contract
 and supplier settlement for billing.
 
