@@ -330,7 +330,7 @@ def test_native_test_data_reuses_energy_ids_units_and_preferences(power_config):
                 statistics_during_period,
                 hass,
                 start,
-                None,
+                history_end,
                 {consumer_id},
                 "hour",
                 {"energy": "kWh"},
@@ -430,6 +430,24 @@ def test_native_test_data_reuses_energy_ids_units_and_preferences(power_config):
                 ):
                     assert first[entity][-1]["sum"] > first[entity][0]["sum"]
                 assert 50 <= float(hass.states.get("sensor.oep_test_battery_soc").state) <= 62
+            retained_consumer_history = await get_instance(hass).async_add_executor_job(
+                statistics_during_period,
+                hass,
+                start,
+                history_end,
+                {consumer_id},
+                "hour",
+                {"energy": "kWh"},
+                {"sum"},
+            )
+            assert retained_consumer_history == consumer_history
+            assert (
+                sum(
+                    item["stat_consumption"] == consumer_id
+                    for item in manager.data["device_consumption"]
+                )
+                == 1
+            )
             # Existing fixture timers restore native_import. Use an external meter they do not own.
             missing_units = deepcopy(extended)
             next(source for source in missing_units if source["type"] == "grid")[

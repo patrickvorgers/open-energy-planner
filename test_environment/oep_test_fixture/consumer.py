@@ -31,9 +31,9 @@ CONSUMER_ENERGY_TOLERANCE_KWH = 0.00001
 LOGGER = logging.getLogger(__name__)
 
 
-async def setup_consumer(hass, entry):
-    """Add only a labelled synthetic Energy consumer, preserving other devices and source history."""
-    from . import DOMAIN, quarter_energy
+def _register_consumer(hass, entry):
+    """Register the forecast-only consumption meter on its labelled test device."""
+    from . import DOMAIN
 
     physical = dr.async_get(hass).async_get_or_create(
         config_entry_id=entry.entry_id,
@@ -50,6 +50,101 @@ async def setup_consumer(hass, entry):
         device_id=physical.id,
         suggested_object_id="oep_test_heat_pump_energy",
     ).entity_id
+    return registry, entity
+
+
+async def _consumer_history_anchor(hass, entry, end):
+    """Retain the original consumer history start across fixture reloads."""
+    store = Store(hass, 1, "oep_test_consumer." + entry.entry_id)
+    saved = await store.async_load()
+    if saved:
+        return datetime.fromisoformat(saved["anchor"])
+    anchor = end.replace(hour=0, minute=0) - timedelta(days=CONSUMER_HISTORY_DAYS)
+    await store.async_save({"anchor": anchor.isoformat()})
+    return anchor
+
+
+async def _setup_consumer_devices(hass, entry):
+    """Complete fixture setup before reading their measured histories."""
+    from .balance import setup_balance
+    from .dishwasher import setup_dishwasher, setup_laundry
+    from .ev import setup_ev
+    from .thermal import async_setup as setup_thermal
+
+    await setup_dishwasher(hass, entry)
+    await setup_laundry(hass, entry)
+    await setup_ev(hass, entry)
+    await setup_thermal(hass, entry)
+    await setup_balance(hass, entry)
+
+
+def _hourly_sums(rows, sources):
+    """Index only the original cumulative sums returned by Recorder."""
+    return {
+        source: {
+            row["start"]: row["sum"] for row in rows.get(source, []) if row.get("sum") is not None
+        }
+        for source in sources
+    }
+
+
+def _measured_household(roles, deltas):
+    """Apply the existing sign of each physical source before removing appliance demand."""
+    return sum(
+        amount * (-1 if roles[source] in ("grid_export", "battery_charge") else 1)
+        for source, amount in deltas.items()
+        if source in roles
+    )
+
+
+def _consumer_fine_hour(start, total, energy):
+    """Keep the original fine sample weighting and order for one measured hour."""
+    fine = []
+    for quarter, weight in enumerate(QUARTER_WEIGHTS):
+        for part in range(PARTS_PER_QUARTER):
+            total += energy * weight / len(QUARTER_WEIGHTS) / PARTS_PER_QUARTER
+            fine.append(
+                {
+                    "start": start
+                    + timedelta(minutes=quarter * QUARTER_MINUTES + part * STATISTIC_MINUTES),
+                    "sum": total,
+                    "state": total,
+                }
+            )
+    return fine
+
+
+def _controlled_meter_ids(registry, entry):
+    """Select the fixture meters whose measured demand is excluded from consumer history."""
+    from . import DOMAIN
+
+    return {
+        registered.entity_id
+        for registered in er.async_entries_for_config_entry(registry, entry.entry_id)
+        if registered.platform == DOMAIN
+        and (
+            registered.unique_id == "dishwasher_energy"
+            or registered.unique_id == "boiler_energy"
+            or registered.unique_id.startswith("ev_wallbox_")
+            and registered.unique_id.endswith("_energy")
+        )
+    }
+
+
+def _laundry_meter_anchors(hass):
+    """Allow only measured laundry usage after each fixture's retained start."""
+    return {
+        fixture["ids"]["energy"]: datetime.fromisoformat(fixture["data"]["anchor"]).timestamp()
+        for key in ("oep_test_washing_machine", "oep_test_dryer")
+        if (fixture := hass.data.get(key))
+    }
+
+
+async def setup_consumer(hass, entry):
+    """Add only a labelled synthetic Energy consumer, preserving other devices and source history."""
+    from . import quarter_energy
+
+    registry, entity = _register_consumer(hass, entry)
     attributes = {
         "friendly_name": "Test heat pump energy",
         "unit_of_measurement": "kWh",
@@ -64,15 +159,7 @@ async def setup_consumer(hass, entry):
             {"device_consumption": [*consumers, {"stat_consumption": entity}]}
         )
     end = quarter_start(dt_util.utcnow())
-    store = Store(hass, 1, "oep_test_consumer." + entry.entry_id)
-    saved = await store.async_load()
-    anchor = (
-        datetime.fromisoformat(saved["anchor"])
-        if saved
-        else end.replace(hour=0, minute=0) - timedelta(days=CONSUMER_HISTORY_DAYS)
-    )
-    if not saved:
-        await store.async_save({"anchor": anchor.isoformat()})
+    anchor = await _consumer_history_anchor(hass, entry, end)
 
     def sample(instant):
         """Measure a disjoint fraction of the existing conserved synthetic household demand."""
@@ -85,36 +172,13 @@ async def setup_consumer(hass, entry):
         )
         return {entity: household * CONSUMER_LOAD_SHARE}
 
-    from .balance import setup_balance
-    from .dishwasher import setup_dishwasher, setup_laundry
-    from .ev import setup_ev
     from .existing import channels
-    from .thermal import async_setup as setup_thermal
 
-    await setup_dishwasher(hass, entry)
-    await setup_laundry(hass, entry)
-    await setup_ev(hass, entry)
-    await setup_thermal(hass, entry)
-    await setup_balance(hass, entry)
+    await _setup_consumer_devices(hass, entry)
 
     roles = channels((manager.data or {}).get("energy_sources", []))
-    controlled = {
-        registered.entity_id
-        for registered in er.async_entries_for_config_entry(registry, entry.entry_id)
-        if registered.platform == DOMAIN
-        and (
-            registered.unique_id == "dishwasher_energy"
-            or registered.unique_id == "boiler_energy"
-            or registered.unique_id.startswith("ev_wallbox_")
-            and registered.unique_id.endswith("_energy")
-        )
-    }
-
-    laundry = {
-        fixture["ids"]["energy"]: datetime.fromisoformat(fixture["data"]["anchor"]).timestamp()
-        for key in ("oep_test_washing_machine", "oep_test_dryer")
-        if (fixture := hass.data.get(key))
-    }
+    controlled = _controlled_meter_ids(registry, entry)
+    laundry = _laundry_meter_anchors(hass)
 
     def historical():
         """Derive only from complete valid measured household hours, preserving old offline gaps/resets."""
@@ -127,22 +191,8 @@ async def setup_consumer(hass, entry):
             {"energy": "kWh"},
             {"sum", "state"},
         )
-        series = {
-            source: {
-                row["start"]: row["sum"]
-                for row in rows.get(source, [])
-                if row.get("sum") is not None
-            }
-            for source in (*roles, *controlled)
-        }
-        laundry_series = {
-            source: {
-                row["start"]: row["sum"]
-                for row in rows.get(source, [])
-                if row.get("sum") is not None
-            }
-            for source in laundry
-        }
+        series = _hourly_sums(rows, (*roles, *controlled))
+        laundry_series = _hourly_sums(rows, laundry)
         stamps = sorted(set.intersection(*(set(values) for values in series.values())))
         previous = [row["state"] for row in rows.get(entity, []) if row.get("state") is not None]
         hourly, fine, total = [], [], CONSUMER_BASELINE_KWH
@@ -158,11 +208,7 @@ async def setup_consumer(hass, entry):
                     )
                     return [], [], {entity: previous[-1]}
                 continue
-            household = sum(
-                amount * (-1 if roles[source] in ("grid_export", "battery_charge") else 1)
-                for source, amount in deltas.items()
-                if source in roles
-            )
+            household = _measured_household(roles, deltas)
             extra = recorded_additions(laundry_series, laundry, before, after)
             if extra is None:
                 continue
@@ -177,21 +223,8 @@ async def setup_consumer(hass, entry):
                 continue
             energy = household * CONSUMER_LOAD_SHARE
             start = datetime.fromtimestamp(after, UTC)
-            initial = total
-            for quarter, weight in enumerate(QUARTER_WEIGHTS):
-                for part in range(PARTS_PER_QUARTER):
-                    total += energy * weight / len(QUARTER_WEIGHTS) / PARTS_PER_QUARTER
-                    fine.append(
-                        {
-                            "start": start
-                            + timedelta(
-                                minutes=quarter * QUARTER_MINUTES + part * STATISTIC_MINUTES
-                            ),
-                            "sum": total,
-                            "state": total,
-                        }
-                    )
-            total = initial + energy
+            fine.extend(_consumer_fine_hour(start, total, energy))
+            total += energy
             hourly.append({"start": start, "sum": total, "state": total})
         return hourly, fine, {entity: total}
 
