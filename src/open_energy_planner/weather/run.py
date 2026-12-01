@@ -23,11 +23,18 @@ _INVALID_RUN_IDENTITY = "Invalid frozen solar forecast identity"
 _INCOMPLETE_RUN_HORIZON = "Incomplete frozen solar forecast horizon"
 
 
+def _is_whole_hour(instant):
+    return instant.minute == instant.second == instant.microsecond == 0
+
+
+def valid_run_initialization(initialized):
+    """Use the same UTC provider run grid for network queries and frozen archives."""
+    return initialized.hour % RUN_CYCLE_HOURS == 0 and _is_whole_hour(initialized)
+
+
 def _validate_run_clocks(initialized, received, origin, available):
     """Require aligned initialization and origin with consistent receipt and publication times."""
-    if initialized.hour % RUN_CYCLE_HOURS or any(
-        instant.minute or instant.second or instant.microsecond for instant in (initialized, origin)
-    ):
+    if not valid_run_initialization(initialized) or not _is_whole_hour(origin):
         raise ValueError(_INVALID_RUN_IDENTITY)
     if received < initialized or origin < initialized:
         raise ValueError(_INVALID_RUN_IDENTITY)
