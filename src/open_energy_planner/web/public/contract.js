@@ -9,7 +9,7 @@ const find = (id) => document.getElementById(id);
 let token = "", version = null, timezone = "UTC", revision = 0, previewed = -1, busy = false;
 const AUTO_PREVIEW_DELAY_MS = 600;
 const BONUS_HISTORY_REFRESH_MS = 3000;
-let previewTimer = null, loading = false;
+let previewTimer = null, previewGeneration = 0, loading = false;
 let contractId = null, selectedPeriod = 0, editing = false;
 bindSettingsActions();
 const periods = [];
@@ -470,22 +470,24 @@ function renderContractPreview(result, proposed) {
     });
 }
 
-/** A failed or stale preview cannot authorize saving a newer draft revision. */
+/** Only the latest request for the current draft may publish preview results. */
 async function preview() {
     clearTimeout(previewTimer);
     if (busy || loading) return;
     const requestRevision = revision;
+    const requestGeneration = ++previewGeneration;
+    const ownsPreview = () => requestRevision === revision && requestGeneration === previewGeneration;
     try {
         const proposed = payload();
         const result = await api("v1/contracts/preview", "POST", proposed);
-        if (revision !== requestRevision) return;
+        if (!ownsPreview()) return;
         renderContractPreview(result, proposed);
         previewed = revision;
         find("save-contract").disabled = false;
         say(saveState.dirty ? "Rates validated. Check the examples, then Save contract." : "Saved rates validated.");
         if (result.bonus_history_pending) previewTimer = setTimeout(preview, BONUS_HISTORY_REFRESH_MS);
     } catch (error) {
-        if (revision !== requestRevision) return;
+        if (!ownsPreview()) return;
         previewed = -1;
         find("save-contract").disabled = true;
         say(`${error.message}. Changes remain unsaved.`);
@@ -860,7 +862,10 @@ find("bonus-budget-actions").onsubmit = event => event.preventDefault();
 find("contract-editor").onsubmit = async (event) => {
     event.preventDefault();
     if (busy || previewed !== revision) return;
-    busy = true; saveState.begin(); syncEditor();
+    busy = true;
+    // The save attempt owns feedback once it starts.
+    previewGeneration += 1;
+    saveState.begin(); syncEditor();
     const savedRevision = revision;
     try {
         const result = await api("v1/contracts", "PUT", payload()); version = result.version;
