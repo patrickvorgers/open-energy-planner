@@ -105,28 +105,13 @@ def capture_pair(original, variant, now):
         "start_stored": stored,
         "opening_counters": opening,
     }
-    for scenario in COMPARISON_SCENARIOS:
+    # Admit both original-horizon variants before spending either native solve.
+    scenario_problems = {
+        scenario: _shadow_problem(physical, variant, variant[scenario], now)
+        for scenario in COMPARISON_SCENARIOS
+    }
+    for scenario, inputs in scenario_problems.items():
         forecast = variant[scenario]
-        if forecast.issued_at > now:
-            raise ValueError("Future forecast knowledge is forbidden")
-        rows = (
-            forecast.steps
-            if variant["kind"] == "demand"
-            else tuple(row for row in forecast.energies if row.source_id == variant["source_id"])
-        )
-        series = EnergySeries(rows, "kwh" if variant["kind"] == "demand" else "dc_kwh")
-        intervals = []
-        for step in physical.intervals:
-            amount = series.integral(step.start, step.start + timedelta(hours=step.duration_h))
-            if variant["kind"] == "demand":
-                intervals.append(replace(step, load_kwh=amount))
-            else:
-                pv = dict(step.pv_sources)
-                pv[variant["source_id"]] = amount
-                intervals.append(
-                    replace(step, pv_kwh=sum(pv.values()), pv_sources=tuple(pv.items()))
-                )
-        inputs = replace(physical, intervals=tuple(intervals))
         solved = HighsSolver().solve(
             inputs, SolveOptions(SHADOW_SOLVE_TIME_LIMIT_SECONDS, original["strategy"])
         )
@@ -150,6 +135,29 @@ def capture_pair(original, variant, now):
             "steps": document["steps"],
         }
     return result
+
+
+def _shadow_problem(physical, variant, forecast, now):
+    """Project only the intended forecast and require every original interval to be covered."""
+    if forecast.issued_at > now:
+        raise ValueError("Future forecast knowledge is forbidden")
+    demand = variant["kind"] == "demand"
+    rows = (
+        forecast.steps
+        if demand
+        else tuple(row for row in forecast.energies if row.source_id == variant["source_id"])
+    )
+    series = EnergySeries(rows, "kwh" if demand else "dc_kwh")
+    intervals = []
+    for step in physical.intervals:
+        amount = series.integral(step.start, step.start + timedelta(hours=step.duration_h))
+        if demand:
+            intervals.append(replace(step, load_kwh=amount))
+        else:
+            pv = dict(step.pv_sources)
+            pv[variant["source_id"]] = amount
+            intervals.append(replace(step, pv_kwh=sum(pv.values()), pv_sources=tuple(pv.items())))
+    return replace(physical, intervals=tuple(intervals))
 
 
 def calculate_in_child(payload, sender):
