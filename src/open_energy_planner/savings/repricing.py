@@ -5,6 +5,7 @@ import logging
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from functools import partial
 from hashlib import sha256
 
 from open_energy_planner.installation.location import SiteLocation
@@ -15,7 +16,7 @@ from ..contracts.export_meter import export_identity
 from ..contracts.model import TariffEvidence
 from ..installation.model import slice_interval
 from ..installation.valuation import derive
-from .accounting import bill, inventory
+from .accounting import bill, find_counter_seed, inventory
 from .context import physical_context
 from .forecast import comparison
 
@@ -42,22 +43,24 @@ def plan_activity_context(plan):
         context["plan_id"] = plan["plan_id"]
     if plan.get("generated_at"):
         context.update(plan_generated_at=plan["generated_at"], plan_strategy=plan.get("strategy"))
-    snapshot = plan.get("input_snapshot")
+    context.update(_activity_horizon(plan.get("input_snapshot")))
+    return context
+
+
+def _activity_horizon(snapshot):
+    """Treat unavailable optional horizon information as absent."""
     problem = snapshot.get("problem") if isinstance(snapshot, dict) else None
     intervals = problem.get("intervals") if isinstance(problem, dict) else None
-    if (
-        isinstance(intervals, list)
-        and intervals
-        and isinstance(intervals[0], dict)
-        and isinstance(intervals[-1], dict)
-    ):
-        try:
-            last = intervals[-1]
-            end = datetime.fromisoformat(last["start"]) + timedelta(hours=last["duration_h"])
-            context.update(start=intervals[0].get("start"), end=end.isoformat())
-        except (KeyError, TypeError, ValueError, OverflowError):
-            pass
-    return context
+    if not isinstance(intervals, list) or not intervals:
+        return {}
+    first, last = intervals[0], intervals[-1]
+    if not isinstance(first, dict) or not isinstance(last, dict):
+        return {}
+    try:
+        end = datetime.fromisoformat(last["start"]) + timedelta(hours=last["duration_h"])
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return {}
+    return {"start": first.get("start"), "end": end.isoformat()}
 
 
 @dataclass(frozen=True)
@@ -127,46 +130,45 @@ def _opening_export_reading(input_snapshot):
     return reading, components
 
 
-def _seed_counter(book, identity, period, reading, components):
+def _seed_counter(seed, reading, components):
     """Require a compatible historical seed when the plan did not freeze a bonus baseline."""
-    seed = (
-        next(
-            (
-                seed_item
-                for seed_item in book.seeds
-                if seed_item.rule_id == identity and seed_item.period_start == period
-            ),
-            None,
-        )
-        if book
-        else None
-    )
-    if (
-        not seed
-        or (seed.statistics and not seed.statistics.physical_settlement_ready)
-        or not reading
-        or seed.entity_id != reading["entity_id"]
-        or seed.observed_at > datetime.fromisoformat(reading["observed_at"])
-    ):
+    if not _seed_matches_opening(seed, reading):
         raise ValueError("Original bonus baseline is unavailable for this corrected rule")
     amount = seed.used_kwh + reading["value"] - seed.meter_kwh
-    if len(components) > 1:
-        meters = dict(seed.component_meters)
-        if set(meters) != {row["entity_id"] for row in components} or any(
-            row["value"] < meters[row["entity_id"]] for row in components
-        ):
-            raise ValueError("Original component meter baseline is unavailable or reset")
+    _require_component_baselines(seed, components)
     if amount < 0:
         raise ValueError("Meter reset prevents historical expected bonus valuation")
     return amount
 
 
-def initial_counters(plan, contract, book, original_reference):
-    """Reuse original actual/reference budgets. New bonus families require historical seed evidence."""
-    input_snapshot = plan["input_snapshot"]
+def _seed_matches_opening(seed, reading):
+    """Check that the seed identifies the original meter and is old enough."""
+    if not seed or not reading:
+        return False
+    if seed.statistics and not seed.statistics.physical_settlement_ready:
+        return False
+    return seed.entity_id == reading["entity_id"] and seed.observed_at <= datetime.fromisoformat(
+        reading["observed_at"]
+    )
+
+
+def _require_component_baselines(seed, components):
+    """Detect individual resets that an increasing aggregate can hide."""
+    if len(components) <= 1:
+        return
+    meters = dict(seed.component_meters)
+    if set(meters) != {row["entity_id"] for row in components} or any(
+        row["value"] < meters[row["entity_id"]] for row in components
+    ):
+        raise ValueError("Original component meter baseline is unavailable or reset")
+
+
+def _original_bonus_counters(input_snapshot, contract, book):
+    """Use frozen original EMS counters, seeding any newly applicable rule."""
     start = datetime.fromisoformat(input_snapshot["problem"]["intervals"][0]["start"])
     actual = {}
     evidence = input_snapshot.get("bonus_evidence", ())
+    seeds = book.seeds if book else ()
     reading, components = _opening_export_reading(input_snapshot)
     for identity, versions in BonusCompiler().families(contract).items():
         if start < versions[0].effective_from:
@@ -184,8 +186,15 @@ def initial_counters(plan, contract, book, original_reference):
         if original:
             amount = original["initial_kwh"]
         else:
-            amount = _seed_counter(book, identity, period, reading, components)
+            seed = find_counter_seed(seeds, identity, period)
+            amount = _seed_counter(seed, reading, components)
         actual[identity + "|" + period.isoformat()] = amount
+    return actual
+
+
+def initial_counters(plan, contract, book, original_reference):
+    """Reuse original actual/reference budgets. New bonus families require historical seed evidence."""
+    actual = _original_bonus_counters(plan["input_snapshot"], contract, book)
     origin = original_reference.get("reference_start", {}) if original_reference else {}
     if origin.get("stored") is not None:
         reference = origin.get("counters", {})
@@ -241,15 +250,8 @@ def corrected_problem(plan, contract):
     return adjusted, tariffs
 
 
-def _reprice_flow_costs(
-    plan, problem, contract, tariffs, original_reference, actual_counters, reference_counters
-):
-    """Bill saved EMS and reference flows with independent chronological bonus counters.
-
-    Pass separate mutable kWh mappings for actual and reference counters. Billing
-    can advance each mapping in place. If billing raises, earlier advances
-    remain in those mappings, so discard both before retrying.
-    """
+def _archived_billing(plan, contract, tariffs):
+    """Reuse the original location and corrected archived wholesale prices on every interval."""
     location_data = plan["input_snapshot"].get("site_location")
     location = SiteLocation(**location_data) if location_data else None
     prices = [
@@ -261,58 +263,51 @@ def _reprice_flow_costs(
         }
         for row_item in tariffs
     ]
+    return partial(bill, contract, market_rows=prices, location=location)
+
+
+def _reprice_flow_costs(expected_intervals, bill_interval, original_reference, counters):
+    """Bill saved EMS and reference flows with independent chronological bonus counters.
+
+    Billing advances the EMS and reference counter mappings in place. Discard both
+    mappings if billing fails.
+    """
     totals = {
         name: {"purchase": 0.0, "sale": 0.0, "bonus": 0.0, "grid_cash": 0.0}
         for name in ("ems", "reference")
     }
-    for index, (step, flow) in enumerate(
-        zip(problem.intervals, plan["expected_flows"], strict=True)
-    ):
+    for index, (step, flow) in enumerate(expected_intervals):
         window = BillingWindow(step.start, step.start + timedelta(hours=step.duration_h), {})
-        actual = bill(
-            contract,
-            window,
-            flow["grid_import"],
-            flow["grid_export"],
-            actual_counters,
-            (),
-            prices,
-            location,
+        actual = bill_interval(
+            window, flow["grid_import"], flow["grid_export"], counters["ems"], ()
         )
         for name in totals["ems"]:
             totals["ems"][name] += actual[name]
         if original_reference:
             ref = original_reference["reference"][index]
-            result = bill(
-                contract,
-                window,
-                ref["import_kwh"],
-                ref["export_kwh"],
-                reference_counters,
-                (),
-                prices,
-                location,
+            result = bill_interval(
+                window, ref["import_kwh"], ref["export_kwh"], counters["reference"], ()
             )
             for name in totals["reference"]:
                 totals["reference"][name] += result[name]
     return totals
 
 
-def reprice(plan, contract, book, now):
-    """Price identical original EMS/reference quantities using corrected rules, original prices and revalued inventory."""
-    problem = physical_context(plan)
-    adjusted, tariffs = corrected_problem(plan, contract)
+def _original_reference(plan):
+    """Use the archived reference or recover it only for plans without a recorded issue."""
     original_reference = plan.get("reference_forecast")
     if original_reference is None and not plan.get("reference_forecast_issue"):
         original_reference = comparison(plan)
     if original_reference and original_reference.get("financial_issue"):
-        original_reference = None
-    actual_counters, reference_counters = initial_counters(plan, contract, book, original_reference)
-    starting_counters = {"ems": dict(actual_counters), "reference": dict(reference_counters)}
-    totals = _reprice_flow_costs(
-        plan, problem, contract, tariffs, original_reference, actual_counters, reference_counters
-    )
-    actual_start = {battery.device_id: battery.battery.initial_kwh for battery in problem.batteries}
+        return None
+    return original_reference
+
+
+def _reprice_inventory(plan, adjusted, original_reference, totals):
+    """Apply corrected stored energy valuation to the original dispatch endpoints."""
+    actual_start = {
+        battery.device_id: battery.battery.initial_kwh for battery in adjusted.batteries
+    }
     actual_end = {
         battery["device_id"]: battery["end_kwh"]
         for battery in plan["expected_flows"][-1].get("batteries", ())
@@ -329,12 +324,24 @@ def reprice(plan, contract, book, now):
             inventory_change=inventory(adjusted, original_reference["reference"][-1]["stored"])
             - inventory(adjusted, ref_start),
         )
-    for name in ("ems", "reference"):
-        if name == "reference" and original_reference is None:
-            continue
-        totals[name]["economic_cost"] = (
-            totals[name]["grid_cash"] + totals[name]["wear"] - totals[name]["inventory_change"]
-        )
+    scenarios = ("ems",) if original_reference is None else ("ems", "reference")
+    for name in scenarios:
+        costs = totals[name]
+        costs["economic_cost"] = costs["grid_cash"] + costs["wear"] - costs["inventory_change"]
+
+
+def reprice(plan, contract, book, now):
+    """Price identical original EMS/reference quantities using corrected rules, original prices and revalued inventory."""
+    problem = physical_context(plan)
+    adjusted, tariffs = corrected_problem(plan, contract)
+    original_reference = _original_reference(plan)
+    actual_counters, reference_counters = initial_counters(plan, contract, book, original_reference)
+    counters = {"ems": actual_counters, "reference": reference_counters}
+    starting_counters = {name: dict(values) for name, values in counters.items()}
+    bill_interval = _archived_billing(plan, contract, tariffs)
+    expected_intervals = zip(problem.intervals, plan["expected_flows"], strict=True)
+    totals = _reprice_flow_costs(expected_intervals, bill_interval, original_reference, counters)
+    _reprice_inventory(plan, adjusted, original_reference, totals)
     return {
         "plan_id": plan["plan_id"],
         "contract_version": contract.version,
@@ -349,7 +356,7 @@ def reprice(plan, contract, book, now):
         if original_reference
         else None,
         "initial_counters": starting_counters,
-        "ending_counters": {"ems": actual_counters, "reference": reference_counters},
+        "ending_counters": counters,
         "terminal_values": [
             {
                 name: getattr(terminal_valuation, name)
@@ -382,11 +389,7 @@ class PlanValuations:
         if contract is None:
             return
         generation = key([contract.version, book.version if book else None, METHOD])
-        queue = (
-            self.documents.read("repricing.json") if self.documents.exists("repricing.json") else {}
-        )
-        if queue.get("generation") != generation:
-            queue = {"generation": generation, "before": None, "complete": False}
+        queue = self._queue_for(generation)
         if queue["complete"]:
             return
         rows = self.plans.list_plans(limit=REPRICING_BATCH_SIZE, before=queue["before"])
@@ -400,6 +403,14 @@ class PlanValuations:
             complete=len(rows) < REPRICING_BATCH_SIZE,
         )
         self.documents.write("repricing.json", queue)
+
+    def _queue_for(self, generation):
+        """Resume the saved cursor only for the same contract and counter generation."""
+        if self.documents.exists("repricing.json"):
+            queue = self.documents.read("repricing.json")
+            if queue.get("generation") == generation:
+                return queue
+        return {"generation": generation, "before": None, "complete": False}
 
     def _archive_contract_versions(self, rows):
         """Read contract versions in bulk and isolate corrupt evidence for per-plan handling."""
@@ -430,11 +441,9 @@ class PlanValuations:
             else nullcontext()
         )
         with activity_context as activity:
-            identity = key([row["plan_id"], generation])
-            pointer = "planvalue-" + key(row["plan_id"]) + ".json"
-            status_document = "valueissue-" + key(row["plan_id"]) + ".json"
+            plan_id = row["plan_id"]
             try:
-                plan = self.plans.get_plan(row["plan_id"])
+                plan = self.plans.get_plan(plan_id)
                 if plan is None:
                     raise ValueError("Archived plan unavailable")
                 context = plan_activity_context(plan)
@@ -443,19 +452,7 @@ class PlanValuations:
                     json.dumps(result, default=lambda value: value.isoformat(), allow_nan=False)
                 )
             except (ValueError, KeyError, TypeError) as error:
-                self.documents.write(
-                    status_document,
-                    {
-                        "contract_version": contract.version,
-                        "issue": request_error_message(
-                            error,
-                            logger=_LOGGER,
-                            operation="Plan repricing",
-                            fallback=REPRICING_FAILURE_MESSAGE,
-                        ),
-                        "evaluated_at": now.isoformat(),
-                    },
-                )
+                self._save_failure(plan_id, contract.version, now, error)
                 if activity:
                     from ..activities.events import Outcome
 
@@ -466,14 +463,7 @@ class PlanValuations:
                         context=context,
                     )
                 return
-            with self.documents.transaction():
-                name = "valuation-" + identity + ".json"
-                if not self.documents.exists(name):
-                    self.documents.write(name, result)
-                self.documents.write(pointer, name)
-                self.documents.write(
-                    status_document, {"contract_version": contract.version, "issue": None}
-                )
+            self._publish_valuation(plan_id, generation, result)
             if activity:
                 from ..activities.events import Outcome
 
@@ -484,6 +474,35 @@ class PlanValuations:
                     usable=True,
                     context=context,
                 )
+
+    def _save_failure(self, plan_id, contract_version, now, error):
+        """Record the failed attempt without changing the last successful valuation."""
+        self.documents.write(
+            "valueissue-" + key(plan_id) + ".json",
+            {
+                "contract_version": contract_version,
+                "issue": request_error_message(
+                    error,
+                    logger=_LOGGER,
+                    operation="Plan repricing",
+                    fallback=REPRICING_FAILURE_MESSAGE,
+                ),
+                "evaluated_at": now.isoformat(),
+            },
+        )
+
+    def _publish_valuation(self, plan_id, generation, result):
+        """Publish the immutable value and its success pointer in one transaction."""
+        plan_key = key(plan_id)
+        name = "valuation-" + key([plan_id, generation]) + ".json"
+        with self.documents.transaction():
+            if not self.documents.exists(name):
+                self.documents.write(name, result)
+            self.documents.write("planvalue-" + plan_key + ".json", name)
+            self.documents.write(
+                "valueissue-" + plan_key + ".json",
+                {"contract_version": result["contract_version"], "issue": None},
+            )
 
     def latest(self, plan_id):
         """Read the latest successful repricing separately from the latest attempted correction."""
