@@ -1756,6 +1756,26 @@ def test_solar_day_api_combines_original_weather_and_independent_satellite_cache
         """Inject only provider I/O while preserving real HTTP, projection and storage."""
         yield source
 
+    async def mcp_hourly(client, token):
+        """Read one selected solar source through the public MCP HTTP shape."""
+        async with client.post(
+            "/mcp",
+            headers={"Authorization": f"Bearer {token}"},
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "get_forecast_quality",
+                    "arguments": {"day": "2026-10-26", "source_id": "roof"},
+                },
+            },
+        ) as response:
+            assert response.status == 200
+            result = (await response.json())["result"]["structuredContent"]
+        assert len(result["sources"]) == 1
+        return result["sources"][0]
+
     async def scenario():
         """Verify authentication, real archived joins, cache reuse and restart on the app-owned database."""
         token = "satellite-quality-test-0123456789"
@@ -1772,6 +1792,15 @@ def test_solar_day_api_combines_original_weather_and_independent_satellite_cache
                 assert (
                     await client.post("/v1/ha/catalogue", headers=headers, json=setup_metadata())
                 ).status == 200
+                async with client.post("/v1/mcp-access", headers=headers, json={}) as response:
+                    assert response.status == 200
+                    read_token = (await response.json())["token"]
+                if restart == 0:
+                    uncached = await mcp_hourly(client, read_token)
+                    assert source.calls == 0
+                    assert uncached["hours"][0]["forecast_w_m2"] == 100
+                    assert uncached["hours"][0]["satellite_w_m2"] is None
+                    assert "No retained satellite" in uncached["irradiance"]["issue"]
                 response = await client.get(path, headers=headers)
                 assert response.status == 200
                 data = await response.json()
@@ -1786,6 +1815,15 @@ def test_solar_day_api_combines_original_weather_and_independent_satellite_cache
                 assert reference["rows"][0]["satellite_w_m2"] == 0
                 assert reference["rows"][1]["satellite_w_m2"] is None
                 assert reference["rows"][2]["satellite_w_m2"] == 300
+                hourly = await mcp_hourly(client, read_token)
+                assert [row["satellite_w_m2"] for row in hourly["hours"][:3]] == [0, None, 300]
+                assert hourly["hours"][0]["forecast_w_m2"] == 100
+                assert len(hourly["hours"]) == len(roof["rows"])
+                for actual, expected in zip(hourly["hours"], roof["rows"], strict=True):
+                    for key in ("start", "end", "predicted_kwh", "measured_kwh"):
+                        assert actual[key] == expected[key]
+                assert hourly["irradiance"]["observed_hours"] == 2
+                assert "weather_location" not in hourly
                 assert source.calls == (1 if restart == 0 else 4)
                 repeated = await (await client.get(path, headers=headers)).json()
                 assert repeated["series"][0]["rows"] == roof["rows"]

@@ -175,6 +175,7 @@ def test_mcp_discovers_and_reads_one_quarter_of_the_active_plan(tmp_path):
                 "get_forecast_quality",
                 "get_energy_prices",
                 "get_recent_activity",
+                "get_execution_status",
                 "get_live_energy",
             }
             await _verify_quarter(client, token)
@@ -226,7 +227,7 @@ def test_supervisor_listener_only_proxies_mcp(tmp_path):
                 address + "/mcp", headers={"Authorization": f"Bearer {token}"}, json=body
             ) as response:
                 assert response.status == 200
-                assert len((await response.json())["result"]["tools"]) == 8
+                assert len((await response.json())["result"]["tools"]) == 9
 
     asyncio.run(scenario())
 
@@ -293,5 +294,31 @@ def test_mcp_settings_use_the_confirmed_lan_port_for_home_assistant(tmp_path):
                 assert settings.status == 200
                 payload = await settings.json()
             assert payload["url"] is None and payload["host_port"] == 61742
+
+    asyncio.run(scenario())
+
+
+def test_mcp_execution_reports_the_committed_plan_and_its_receipt_separately(tmp_path):
+    """Use a real MCP caller and the independent authenticated Home Assistant receipt."""
+
+    async def scenario():
+        """Compare state before and after acknowledging the exact current plan."""
+        app = create_app(tmp_path, _ADMIN["Authorization"].split()[-1], solver=ImmediateSolver())
+        async with TestClient(TestServer(app)) as client:
+            token = (await _settings(client, "POST"))["token"]
+            summary, _ = await _active_plan(client, token)
+            plan_id = summary["plan"]["plan_id"]
+            call = {"name": "get_execution_status"}
+            _, response = await _rpc(client, "tools/call", call, credential=token)
+            before = response["result"]["structuredContent"]
+            assert before["plan"]["plan_id"] == plan_id
+            assert before["current_plan_acknowledged"] is False
+            async with client.post("/v1/ack", headers=_ADMIN, json={"plan_id": plan_id}) as ack:
+                assert ack.status == 200
+            _, response = await _rpc(client, "tools/call", call, credential=token)
+            after = response["result"]["structuredContent"]
+            assert after["home_assistant_acknowledged_plan_id"] == plan_id
+            assert after["current_plan_acknowledged"] is True
+            assert after["automation_result"] is None
 
     asyncio.run(scenario())

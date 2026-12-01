@@ -8,6 +8,7 @@ from ..forecast_quality.api import DAILY_FORECAST_EVIDENCE
 from ..prices.api import CURRENT_PRICE_INPUTS
 from ..savings.api import DAILY_SAVINGS
 from ..savings.runtime import quarter
+from .execution import execution_status
 from .live import live_energy
 from .planning import PlanningToolError, _instant
 
@@ -28,7 +29,17 @@ _PRICE_FIELDS = (
     "source_id",
 )
 _ACTIVITY_FIELDS = ("owner", "kind", "title", "state", "started_at", "finished_at")
-_QUALITY_FIELDS = ("id", "title", "model", "model_label", "coverage", "daily", "metrics")
+_QUALITY_FIELDS = (
+    "id",
+    "title",
+    "scope",
+    "model",
+    "model_label",
+    "coverage",
+    "daily",
+    "metrics",
+    "measurement_boundary",
+)
 _DATE = "Calendar day in YYYY-MM-DD in the installation timezone."
 _INSTANT = "ISO 8601 timestamp with an explicit UTC offset."
 _MAX_SAVINGS_PERIOD = timedelta(days=32)
@@ -63,8 +74,11 @@ REPORT_TOOLS = (
     ),
     _tool(
         "get_forecast_quality",
-        "Read frozen daily forecast accuracy and measurement coverage. Defaults to yesterday.",
-        {"day": _DATE},
+        "Read frozen daily forecast accuracy. Supply a solar source ID for an hourly production and irradiance comparison. Defaults to yesterday.",
+        {
+            "day": _DATE,
+            "source_id": "Solar ID from the daily summary. Returns hourly details for this source.",
+        },
     ),
     _tool(
         "get_energy_prices",
@@ -75,6 +89,13 @@ REPORT_TOOLS = (
         "get_recent_activity",
         "Read up to 20 retained OEP activities on one day. Defaults to today.",
         {"day": _DATE},
+    ),
+    _tool(
+        "get_execution_status",
+        "Compare current battery and EV commands, Home Assistant receipt and accepted measurements.",
+        {
+            "device_id": "Optional battery or EV charge-point ID. Omit to list observed or planned devices."
+        },
     ),
     _tool(
         "get_live_energy",
@@ -108,6 +129,36 @@ def _quality_source(source):
         "alternatives": [
             _fields(candidate, _QUALITY_FIELDS) for candidate in source.get("alternatives", ())[:4]
         ],
+    }
+
+
+def _hour_key(row):
+    """Pair only exactly matching aware hour boundaries, including repeated local hours."""
+    return _instant(row["start"]), _instant(row["end"])
+
+
+def _solar_hourly_source(source):
+    """Merge each production hour with matching independent irradiance evidence."""
+    radiation = source.get("radiation") or {}
+    irradiance = {_hour_key(row): row for row in radiation.get("rows", ())}
+    rows = []
+    for row in source["rows"]:
+        evidence = irradiance.get(_hour_key(row), {})
+        rows.append(
+            {
+                **_fields(
+                    row, ("start", "end", "predicted_kwh", "measured_kwh", "evaluation_issue")
+                ),
+                "forecast_w_m2": evidence.get("forecast_w_m2"),
+                "satellite_w_m2": evidence.get("satellite_w_m2"),
+            }
+        )
+    return {
+        **_quality_source(source),
+        "irradiance": _fields(
+            radiation, ("source", "unit", "received_at", "observed_hours", "issue")
+        ),
+        "hours": rows,
     }
 
 
@@ -145,15 +196,16 @@ class ReportTools:
             }
         )
 
-    async def get_forecast_quality(self, *, day=None):
+    async def get_forecast_quality(self, *, day=None, source_id=None):
         """Return one completed local day, preserving missing or incomplete comparisons."""
-        result = await self.app[DAILY_FORECAST_EVIDENCE](day)
+        result = await self.app[DAILY_FORECAST_EVIDENCE](day, solar_source_id=source_id)
         sources = result["series"]
+        project = _solar_hourly_source if source_id is not None else _quality_source
         return self._result(
             {
                 **_fields(result, ("day", "timezone", "start", "end", "captured_at")),
                 "issues": result["issues"][:_MAX_QUALITY_SOURCES],
-                "sources": [_quality_source(source) for source in sources[:_MAX_QUALITY_SOURCES]],
+                "sources": [project(source) for source in sources[:_MAX_QUALITY_SOURCES]],
                 "truncated": max(len(sources), len(result["issues"])) > _MAX_QUALITY_SOURCES,
             }
         )
@@ -189,6 +241,10 @@ class ReportTools:
                 "activities": [_fields(row, _ACTIVITY_FIELDS) for row in result["activities"]],
             }
         )
+
+    def get_execution_status(self, *, device_id=None):
+        """Return the committed control step, plan receipt and device observations together."""
+        return execution_status(self.planning, device_id=device_id)
 
     def get_live_energy(self):
         """Keep recent battery and EV evidence distinct from hourly Recorder data."""

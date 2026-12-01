@@ -97,7 +97,7 @@ def capture_sources(plan, demand, solar, catalogue, ev, thermal=None):
         )
 
 
-async def _attach_satellite_radiation(series, archive, start, end, now):
+async def _attach_satellite_radiation(series, read_satellite, start, end, now):
     """Add independent satellite evidence to eligible daily solar comparisons."""
     for source in series:
         location = source.pop("weather_location", None)
@@ -108,7 +108,7 @@ async def _attach_satellite_radiation(series, archive, start, end, now):
             datetime.fromisoformat(row["start"]): row["forecast_w_m2"] for row in original["rows"]
         }
         try:
-            satellite, issue = await archive.read(location, start, end, now)
+            satellite, issue = await read_satellite(location, start, end, now)
             source["radiation"] = radiation_view(
                 forecast,
                 satellite,
@@ -377,11 +377,34 @@ def register(
         result = await read_day(request.match_info["day"])
         start, end = (datetime.fromisoformat(result[key]) for key in ("start", "end"))
         await _attach_satellite_radiation(
-            result["series"], radiation, start, end, datetime.now(UTC)
+            result["series"], radiation.read, start, end, datetime.now(UTC)
         )
         return await response_with_models(result)
 
-    app[DAILY_FORECAST_EVIDENCE] = read_day
+    async def read_mcp_day(day, *, solar_source_id=None):
+        """Attach only the selected source's retained satellite evidence for hourly reads."""
+        result = await read_day(day)
+        if solar_source_id is None:
+            return result
+        selected = next(
+            (
+                row
+                for row in result["series"]
+                if row["id"] == solar_source_id and row.get("scope") == "solar"
+            ),
+            None,
+        )
+        if selected is None:
+            raise web.HTTPBadRequest(
+                text="Choose a solar source ID from the selected day's forecast summary."
+            )
+        start, end = (datetime.fromisoformat(result[key]) for key in ("start", "end"))
+        await _attach_satellite_radiation(
+            [selected], radiation.read_cached, start, end, datetime.now(UTC)
+        )
+        return {**result, "series": [selected]}
+
+    app[DAILY_FORECAST_EVIDENCE] = read_mcp_day
     app.router.add_post("/v1/forecast-quality/history", receive)
     app.router.add_get("/v1/forecast-quality/days", days)
     app.router.add_get("/v1/forecast-quality/days/{day}", day_view)

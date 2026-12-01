@@ -17,6 +17,7 @@ from open_energy_planner.home_assistant.observations import (
     SourceConfiguration,
     SourceSpec,
 )
+from open_energy_planner.mcp.execution import execution_status
 from open_energy_planner.mcp.live import live_energy
 from open_energy_planner.solar.api import SOLAR_RUNTIME
 from tests.app.runtime.test_mcp import _ADMIN, _rpc, _settings
@@ -128,3 +129,64 @@ def test_live_energy_distinguishes_stale_battery_and_measured_solar_hours():
     assert result["ev"]["points"] == [
         {"charge_point_id": "charger", "connected": True, "power_w": 0}
     ]
+
+
+def test_execution_preserves_zero_advice_and_matches_the_next_ev_session():
+    """A charging measurement can differ from zero advice without proving automation behavior."""
+    now = datetime.now(UTC)
+    first, next_start = now - timedelta(minutes=5), now + timedelta(hours=4)
+    current = {"kind": "ev", "power_w": 0, "session_id": "current"}
+    prior = {"kind": "ev", "power_w": 3600, "session_id": "prior"}
+    planned = {"kind": "ev", "power_w": 3600, "session_id": "current"}
+    plan = {
+        "plan_id": "plan",
+        "config_revision": "demo-1",
+        "generated_at": first.isoformat(),
+        "valid_until": (now + timedelta(minutes=5)).isoformat(),
+        "steps": [
+            {
+                "start": start.isoformat(),
+                "end": (start + timedelta(minutes=15)).isoformat(),
+                "grid_control_mode": "inactive",
+                "devices": {"driveway": command},
+            }
+            for start, command in (
+                (first, current),
+                (now + timedelta(hours=1), prior),
+                (next_start, planned),
+            )
+        ],
+    }
+    state = {
+        "instance_id": "test-installation",
+        "plan": plan,
+        "acknowledged_plan": "plan",
+        "enabled": True,
+        "command_suspended": False,
+    }
+    point = {"id": "driveway", "connected": True, "session_id": "current", "power_w": 3600}
+    planning = SimpleNamespace(
+        repository=SimpleNamespace(committed_control_state=lambda: state),
+        live=None,
+        ev=SimpleNamespace(report={"at": now.isoformat()}, live=lambda _now: [point]),
+    )
+    result = execution_status(planning, device_id="driveway", now=now)
+    assert result["current_plan_acknowledged"] is True
+    assert result["automation_result"] is None
+    assert result["devices"] == [
+        {
+            "device_id": "driveway",
+            "kind": "ev",
+            "planned_now": {"power_w": 0},
+            "observed": {"captured_at": now.isoformat(), "connected": True, "power_w": 3600},
+            "observed_session_matches_command": True,
+            "next_planned_charge_at": next_start.isoformat(),
+        }
+    ]
+
+    state["command_suspended"] = True
+    suspended = execution_status(planning, now=now)
+    assert suspended["plan"] is None and suspended["current_plan_acknowledged"] is None
+    assert suspended["command_suspended"] is True
+    assert suspended["devices"][0]["planned_now"] is None
+    assert suspended["devices"][0]["observed"]["power_w"] == 3600

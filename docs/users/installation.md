@@ -187,15 +187,28 @@ flowchart TD
 | `get_plan_interval` | Original prices and expected energy flows for one quarter of the active plan. |
 | `get_planning_status` | Planner readiness, accepted measurements and Home Assistant acknowledgement. |
 | `get_savings` | Measured costs, the without-battery reference and matched coverage over up to 32 days. Use quarter-aligned endpoints covering the local days you want to compare. |
-| `get_forecast_quality` | Frozen forecast totals, measured totals, accuracy and coverage for one local day. Defaults to yesterday. |
+| `get_forecast_quality` | Frozen forecast totals, measured totals, accuracy and coverage for one local day. Pass a solar `source_id` from the daily summary for hourly production and irradiance. Defaults to yesterday. |
 | `get_energy_prices` | Cached import and export tariffs, including available export bonuses, for up to six hours. Defaults to the upcoming six hours. |
 | `get_recent_activity` | Up to 20 retained executions for one local day. Defaults to today and uses the seven-day Activity retention. |
+| `get_execution_status` | Current battery and EV advice, Home Assistant plan receipt, recent measurements and the next planned EV charge for the matching session. Optionally select a `device_id`. |
 | `get_live_energy` | Recent battery and EV readings and the latest complete measured solar hour per source. Solar readings include the recorded interval and can lag behind live measurements. |
 
 Use an ISO timestamp with a UTC offset for the quarter or period tools. When
 asking about a particular calendar day, use the installation's local date.
 For example, ask “How much did OEP save last week?”, “Why is tomorrow’s export
 price different from the active plan?” or “Is the EV charging now?”.
+
+For a question such as “Why is the car charging now when the plan shows tonight?”,
+compare the current command and its time window with the measurement timestamp.
+Home Assistant's receipt identifies the plan it received. The execution result of
+a user automation is unknown to OEP. An EV observation from a different charging
+session is marked separately. Upcoming advice can change with a new plan.
+
+For solar diagnosis, first ask for Forecast Quality for the day, then use the
+source ID to request hourly details. The tool shows forecast and measured
+production (kWh) alongside forecast irradiance and the retained satellite
+estimate (W/m²). Missing observations stay blank. Open the selected day in
+**Forecast Quality** to refresh satellite observations when they are unavailable.
 
 Choose **Replace token** to invalidate the previous token and issue a new one.
 Choose **Revoke and disable** to turn access off. The URL and installation ID can

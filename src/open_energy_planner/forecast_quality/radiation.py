@@ -89,6 +89,22 @@ def radiation_view(forecast, satellite, start, end, now, *, issue=None):
     }
 
 
+def _cache_key(location, start, end):
+    """Identify the same independent receipt for cached and refreshable reads."""
+    return (
+        "quality-satellite-"
+        + version(
+            {
+                "location": location,
+                "start": start.isoformat(),
+                "end": end.isoformat(),
+                "dataset": SATELLITE_MODEL,
+            }
+        )
+        + ".json"
+    )
+
+
 class RadiationArchive:
     """Serialize bounded cache refreshes without holding the planning lock or altering forecasts."""
 
@@ -119,20 +135,21 @@ class RadiationArchive:
         )
         return receipt, issue
 
+    async def read_cached(self, location, start, end, _now):
+        """Read the retained receipt without contacting the provider or mutating state."""
+        key = _cache_key(location, start, end)
+        exists = await asyncio.to_thread(self.documents.exists, key)
+        receipt = await asyncio.to_thread(self.documents.read, key) if exists else {}
+        issue = (
+            None
+            if receipt.get("hours")
+            else "No retained satellite observations. Open this day in Forecast Quality to refresh satellite data."
+        )
+        return receipt, issue
+
     async def read(self, location, start, end, now):
         """Cache one site/day for ten minutes and retain explicitly stale evidence on failure."""
-        key = (
-            "quality-satellite-"
-            + version(
-                {
-                    "location": location,
-                    "start": start.isoformat(),
-                    "end": end.isoformat(),
-                    "dataset": SATELLITE_MODEL,
-                }
-            )
-            + ".json"
-        )
+        key = _cache_key(location, start, end)
         async with self.locks.setdefault(key, asyncio.Lock()):
             exists = await asyncio.to_thread(self.documents.exists, key)
             cached = await asyncio.to_thread(self.documents.read, key) if exists else {}
