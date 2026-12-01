@@ -53,19 +53,19 @@ def release_version(root):
     return values[0]
 
 
+def _checked_out_revision():
+    """Identify a clean working tree before packaging a checked-out commit."""
+    if subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT, text=True).strip():
+        raise ValueError("Commit source changes before building a release bundle")
+    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+
+
 def _source_revision(revision, release_tag):
     """Require an immutable source and a matching tag before committed release builds."""
     source_state = "unverified" if revision is not None else "commit"
-    if (
-        revision is None
-        and subprocess.check_output(["git", "status", "--porcelain"], cwd=ROOT, text=True).strip()
-    ):
-        raise ValueError("Commit source changes before building a release bundle")
     if revision is None:
-        revision = subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True
-        ).strip()
-    if len(revision) != 40 or any(candidate not in "0123456789abcdef" for candidate in revision):
+        revision = _checked_out_revision()
+    if not re.fullmatch(r"[0-9a-f]{40}", revision):
         raise ValueError("An immutable Git revision is required")
     if source_state == "commit" and release_tag is not None:
         tagged_revision = subprocess.check_output(
@@ -78,27 +78,33 @@ def _source_revision(revision, release_tag):
     return revision, source_state
 
 
+def _integration_files(component):
+    """Yield releasable integration members in source order with their archive names."""
+    for path in sorted(component.rglob("*")):
+        relative = path.relative_to(component)
+        if (
+            path.is_file()
+            and "__pycache__" not in relative.parts
+            and not any(part.startswith(".") for part in relative.parts)
+            and path.suffix in (".py", ".json", ".yaml", ".png", ".svg")
+        ):
+            yield path, relative.as_posix()
+
+
 def _package_integration(destination, version, identity_bytes):
     """Write the integration archive in source order with the app's exact identity bytes."""
     integration = destination / (DOMAIN + ".zip")
     component = ROOT / "custom_components" / DOMAIN
     with zipfile.ZipFile(integration, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for path in sorted(component.rglob("*")):
-            relative = path.relative_to(component)
-            if (
-                path.is_file()
-                and "__pycache__" not in relative.parts
-                and not any(part.startswith(".") for part in relative.parts)
-                and path.suffix in (".py", ".json", ".yaml", ".png", ".svg")
-            ):
-                if relative.as_posix() == "build-info.json":
-                    archive.writestr("build-info.json", identity_bytes)
-                elif relative.as_posix() == "manifest.json":
-                    metadata = json.loads(path.read_text(encoding="utf-8"))
-                    metadata["version"] = version
-                    archive.writestr("manifest.json", json.dumps(metadata, indent=2) + "\n")
-                else:
-                    archive.write(path, relative.as_posix())
+        for path, name in _integration_files(component):
+            if name == "build-info.json":
+                archive.writestr(name, identity_bytes)
+            elif name == "manifest.json":
+                metadata = json.loads(path.read_text(encoding="utf-8"))
+                metadata["version"] = version
+                archive.writestr(name, json.dumps(metadata, indent=2) + "\n")
+            else:
+                archive.write(path, name)
         for name in ("LICENSE", "NOTICE"):
             archive.write(ROOT / name, name)
     return integration

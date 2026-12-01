@@ -111,15 +111,7 @@ def _reference_chart_inputs(plan, reference, without_battery):
     }
     basis = view["input_snapshot"]["problem"]
     service_flows = reference.get("service_flows", plan.get("expected_flows", ()))
-    if basis.get("appliances") or basis.get("ev_work") or basis.get("thermal_work"):
-        basis["intervals"] = deepcopy(reference["intervals"])
-        basis.pop("appliances", None)
-    if basis.get("ev_work") or basis.get("thermal_work"):
-        view["expected_flows"] = deepcopy(service_flows)
-        for step, flow in zip(basis["intervals"], service_flows, strict=True):
-            step["load_kwh"] -= sum(
-                row["ac_kwh"] for key in ("ev", "thermal") for row in flow.get(key, [])
-            )
+    _align_reference_services(view, reference, service_flows)
     if without_battery:
         basis["batteries"] = []
         basis["terminal_valuations"] = []
@@ -128,6 +120,21 @@ def _reference_chart_inputs(plan, reference, without_battery):
         for unit in basis["batteries"]:
             unit["battery"]["initial_kwh"] = initial[unit["device_id"]]
     return view, service_flows
+
+
+def _align_reference_services(view, reference, service_flows):
+    """Align the chart's physical basis with the original device-service schedule."""
+    basis = view["input_snapshot"]["problem"]
+    has_electrical_services = basis.get("ev_work") or basis.get("thermal_work")
+    if basis.get("appliances") or has_electrical_services:
+        basis["intervals"] = deepcopy(reference["intervals"])
+        basis.pop("appliances", None)
+    if has_electrical_services:
+        view["expected_flows"] = deepcopy(service_flows)
+        for step, flow in zip(basis["intervals"], service_flows, strict=True):
+            step["load_kwh"] -= sum(
+                row["ac_kwh"] for key in ("ev", "thermal") for row in flow.get(key, [])
+            )
 
 
 def _validate_reference_flow(flow, recorded):
@@ -160,36 +167,28 @@ def _restore_appliance_chart(plan, view):
             )
 
 
-def scenarios(plan, self_consumption):
-    """Keep reference outages independent. No-battery starts with the plan's original bonus budgets."""
-    result = {}
-    for name in ("without_battery", "self_consumption"):
-        try:
-            reference = (
-                comparison(plan, without_battery=True)
-                if name == "without_battery"
-                else self_consumption
-            )
-            if reference is None:
-                raise ValueError("Continuous self-consumption reference is unavailable")
-            result[name] = scenario(
-                plan,
-                reference,
-                without_battery=name == "without_battery",
-                calculated=name == "without_battery",
-            )
-        except (ValueError, KeyError, TypeError, OverflowError) as error:
-            result[name] = {"issue": str(error)}
-    baseline = result["without_battery"].get("comparison")
-    reference = result["self_consumption"].get("comparison")
-    if (
-        baseline is not None
-        and reference is not None
-        and baseline.get("reference_costs") is not None
-        and reference.get("reference_costs") is not None
-    ):
-        result["self_consumption"]["expected_savings_vs_without_battery"] = (
-            baseline["reference_costs"]["economic_cost"]
-            - reference["reference_costs"]["economic_cost"]
+def _scenario_outcome(plan, reference, *, without_battery=False):
+    """Return one chart and its financial evidence, or its existing isolated failure."""
+    try:
+        if without_battery:
+            reference = comparison(plan, without_battery=True)
+        if reference is None:
+            raise ValueError("Continuous self-consumption reference is unavailable")
+        return scenario(
+            plan, reference, without_battery=without_battery, calculated=without_battery
         )
-    return result
+    except (ValueError, KeyError, TypeError, OverflowError) as error:
+        return {"issue": str(error)}
+
+
+def scenarios(plan, self_consumption):
+    """Keep independent reference results and compare costs only when both exist."""
+    baseline = _scenario_outcome(plan, None, without_battery=True)
+    reference = _scenario_outcome(plan, self_consumption)
+    baseline_costs = (baseline.get("comparison") or {}).get("reference_costs")
+    reference_costs = (reference.get("comparison") or {}).get("reference_costs")
+    if baseline_costs is not None and reference_costs is not None:
+        reference["expected_savings_vs_without_battery"] = (
+            baseline_costs["economic_cost"] - reference_costs["economic_cost"]
+        )
+    return {"without_battery": baseline, "self_consumption": reference}

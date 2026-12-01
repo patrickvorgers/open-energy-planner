@@ -148,7 +148,7 @@ def test_failed_initialization_does_not_report_started(caplog):
 
 
 def test_app_stopped_waits_for_planner_cleanup(tmp_path, monkeypatch, caplog):
-    """Hold actual app planner cleanup. Stopped must appear only after the planner is fully drained."""
+    """Wait for real planner cleanup even when another resource logs before shutdown completes."""
 
     async def scenario():
         """Exercise create_app's real cleanup registration with an explicitly blocked close."""
@@ -162,8 +162,17 @@ def test_app_stopped_waits_for_planner_cleanup(tmp_path, monkeypatch, caplog):
             await original_close(coordinator)
             logging.getLogger("open_energy_planner.planning").info("planner drained")
 
+        async def independent_cleanup(_app):
+            """Make a later resource log after the planner drains."""
+            yield
+            logging.getLogger("open_energy_planner.test_resource").info(
+                "independent resource drained"
+            )
+
         monkeypatch.setattr(PlanningCoordinator, "close", close)
         app = create_app(tmp_path, "test-token-0123456789abcdef", source="home_assistant")
+        # Aiohttp unwinds contexts in reverse. The application log context at index zero exits last.
+        app.cleanup_ctx.insert(1, independent_cleanup)
         runner = web.AppRunner(app)
         await runner.setup()
         cleanup = asyncio.create_task(runner.cleanup())
@@ -173,7 +182,8 @@ def test_app_stopped_waits_for_planner_cleanup(tmp_path, monkeypatch, caplog):
         finally:
             release.set()
             await cleanup
-        assert caplog.messages[-2:] == ["planner drained", "Open Energy Planner stopped"]
+        markers = ("planner drained", "independent resource drained", "Open Energy Planner stopped")
+        assert [message for message in caplog.messages if message in markers] == list(markers)
 
     with caplog.at_level(logging.INFO, logger="open_energy_planner"):
         asyncio.run(scenario())

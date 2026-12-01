@@ -252,8 +252,15 @@ def test_without_battery_grid_limit_issue_does_not_break_self_consumption():
     """A zero export limit is feasible with storage absorbing 1 kWh, but impossible without it. Never clip for price."""
     plan = plan_document(replace(problem(pv_kwh=1, load_kwh=0), grid_export_limit_w=0))
     result = scenarios(plan, comparison(plan))
-    assert "grid limit" in result["without_battery"]["issue"]
-    assert "issue" not in result["self_consumption"]
+    assert result["without_battery"] == {
+        "issue": "Uncontrolled reference exceeds configured grid limit"
+    }
+    reference = result["self_consumption"]
+    assert "issue" not in reference
+    assert "expected_savings_vs_without_battery" not in reference
+    flow = reference["chart"]["expected_flows"][0]
+    assert flow["grid_export"] == 0
+    assert flow["batteries"][0]["charge_kwh"] == 1
 
 
 def test_unknown_bonus_budget_preserves_physical_reference_but_not_costs():
