@@ -237,20 +237,22 @@ class DailySolarTraining:
         }
         if pointer and pointer["day"] == day and previous.summary.status not in RETRYABLE_TRAINING:
             return self.usable(pointer, previous), token
-        inputs = self._completed_input_version(history, weather, runs, feedback, boundary)
-        token["inputs"] = inputs
-        if (
-            pointer
-            and pointer["inputs"] == inputs
-            and (
-                previous.summary.status not in RETRYABLE_TRAINING
-                or pointer["validation_end"] == token["validation_end"]
-            )
-        ):
+        token["inputs"] = self._completed_input_version(history, weather, runs, feedback, boundary)
+        if self._same_training_inputs(pointer, previous, token):
             if pointer["day"] != day:
                 self.store.documents.write(name, {**pointer, "day": day})
             return self.usable(pointer, previous), token
         return None, token
+
+    @staticmethod
+    def _same_training_inputs(pointer, previous, token):
+        """Retry incomplete training when the held-out boundary or completed inputs change."""
+        if not pointer or pointer["inputs"] != token["inputs"]:
+            return False
+        return (
+            previous.summary.status not in RETRYABLE_TRAINING
+            or pointer["validation_end"] == token["validation_end"]
+        )
 
     def _training_binding(
         self, source, inverter, location, evidence_revision, run_evidence_revision
