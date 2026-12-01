@@ -2,6 +2,7 @@ import {money, when, percentage, inputNumber, useHomeAssistantTimezone, sourceNa
 import {SaveBar} from "./save-bar.js";
 import {sessionResponse} from "./settings-actions.js";
 import {InstallationLayout} from "./installation-layout.js";
+import {mcpSettings} from "./mcp-settings.js";
 import {PriceSourceSettings} from "./price-sources.js";
 import {appendOptions, installationField, setupSensorChoices} from "./setup-fields.js";
 import {sourceRefresh} from "./source-refresh.js";
@@ -142,6 +143,7 @@ async function api(path, method = "GET", body, signal) {
     signal?.throwIfAborted();
     return value;
 }
+const refreshMCP = mcpSettings(api);
 /** Build one physical draft field with the current matching Home Assistant choices. */
 function field(parent, title, key, value, options = {}) {
     if (options.list) options.choices = sensorChoices(options.list, value);
@@ -1033,6 +1035,7 @@ $("connect").onsubmit = async (event) => {
         await load();
         $("token").value = "";
         refreshPairing();
+        refreshMCP();
     } catch (error) {
         status(error.message);
     }
@@ -1246,6 +1249,7 @@ async function initializeIngress() {
         $("connect").hidden = true;
         await load();
         refreshPairing();
+        refreshMCP();
     } catch (error) {
         status("Waiting for the Home Assistant app connection: " + error.message);
     }

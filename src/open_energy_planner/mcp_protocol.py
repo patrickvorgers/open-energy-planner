@@ -1,0 +1,177 @@
+"""Serve the read-only MCP tools over stateless Streamable HTTP."""
+
+import json
+from functools import partial
+
+from aiohttp import web
+
+from .core.units import BYTES_PER_KIB
+from .mcp_access import MCP_PATH, NO_STORE, MCPAccess, register_settings
+from .mcp_planning import PlanningToolError
+
+PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
+DEFAULT_PROTOCOL = "2025-03-26"
+INPUT_LIMIT_BYTES = 16 * BYTES_PER_KIB
+_OUTPUT_LIMIT_BYTES = 32 * BYTES_PER_KIB
+_EMPTY_SCHEMA = {"type": "object", "properties": {}, "additionalProperties": False}
+TOOLS = (
+    {
+        "name": "get_active_plan",
+        "description": "Read the active energy plan identity, horizon, strategy and economic costs.",
+        "inputSchema": _EMPTY_SCHEMA,
+    },
+    {
+        "name": "get_plan_interval",
+        "description": "Read planned energy and original prices for one quarter of the active plan.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "at": {"type": "string", "description": "ISO 8601 timestamp with UTC offset."},
+                "plan_id": {"type": "string", "description": "Expected active plan ID, if known."},
+            },
+            "required": ["at"],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "get_planning_status",
+        "description": "Read planning status, latest observations and Home Assistant acknowledgement.",
+        "inputSchema": _EMPTY_SCHEMA,
+    },
+)
+_SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in TOOLS}
+
+
+def _reply(identifier, **payload):
+    """Wrap one successful or failed call without exposing exception or request bodies."""
+    return web.json_response({"jsonrpc": "2.0", "id": identifier, **payload}, headers=NO_STORE)
+
+
+def _error(identifier, code, message):
+    """Return a JSON-RPC error for an invalid message, method or parameters."""
+    return _reply(identifier, error={"code": code, "message": message})
+
+
+def _tool_args(params):
+    """Verify the bounded tool name and its declared argument shape."""
+    name, arguments = params.get("name"), params.get("arguments", {})
+    schema = _SCHEMAS.get(name) if isinstance(name, str) else None
+    if schema is None or not isinstance(arguments, dict):
+        raise ValueError
+    if (
+        set(arguments) - schema["properties"].keys()
+        or set(schema.get("required", ())) - arguments.keys()
+    ):
+        raise ValueError
+    if any(not isinstance(value, str) or not 1 <= len(value) <= 64 for value in arguments.values()):
+        raise ValueError
+    return name, arguments
+
+
+def _tool_result(content=None, *, error=None):
+    """Provide the portable text result and structured content for newer MCP clients."""
+    if error is not None:
+        return {"content": [{"type": "text", "text": error}], "isError": True}
+    body = json.dumps(content, ensure_ascii=True, allow_nan=False)
+    result = {"content": [{"type": "text", "text": body}], "structuredContent": content}
+    if len(json.dumps(result, ensure_ascii=True)) > _OUTPUT_LIMIT_BYTES:
+        return _tool_result(error="Planning evidence exceeds the response limit.")
+    return result
+
+
+def _call(identifier, params, handlers):
+    """Dispatch an allowlisted read and report ordinary domain errors to the model."""
+    try:
+        name, arguments = _tool_args(params)
+    except ValueError:
+        return _error(identifier, -32602, "Invalid tool or arguments")
+    try:
+        result = _tool_result(handlers[name](**arguments))
+    except PlanningToolError as error:
+        result = _tool_result(error=str(error))
+    return _reply(identifier, result=result)
+
+
+def _initialize(identifier, params):
+    """Negotiate the latest supported protocol when the client proposes another version."""
+    version = params.get("protocolVersion")
+    if not isinstance(version, str):
+        return _error(identifier, -32602, "Missing protocol version")
+    return _reply(
+        identifier,
+        result={
+            "protocolVersion": version if version in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "Open Energy Planner", "version": "1.0"},
+        },
+    )
+
+
+def _dispatch(body, handlers):
+    """Accept individual JSON-RPC requests or notifications without server sessions."""
+    if not isinstance(body, dict) or body.get("jsonrpc") != "2.0":
+        return _error(None, -32600, "Invalid request")
+    identifier, method = body.get("id"), body.get("method")
+    if not isinstance(method, str) or ("id" in body and type(identifier) not in (str, int)):
+        return _error(None, -32600, "Invalid request")
+    if "id" not in body:
+        return web.Response(status=202, headers=NO_STORE)
+    params = body.get("params", {})
+    if not isinstance(params, dict):
+        return _error(identifier, -32602, "Invalid parameters")
+    path = {
+        "initialize": partial(_initialize, identifier, params),
+        "ping": partial(_reply, identifier, result={}),
+        "tools/list": partial(
+            _reply,
+            identifier,
+            result={"tools": [{**tool, "annotations": {"readOnlyHint": True}} for tool in TOOLS]},
+        ),
+        "tools/call": partial(_call, identifier, params, handlers),
+    }.get(method)
+    return path() if path else _error(identifier, -32601, "Method not found")
+
+
+async def _read(request):
+    """Bound even chunked bodies and parse them without accepting partial JSON."""
+    body = bytearray()
+    async for chunk in request.content.iter_chunked(INPUT_LIMIT_BYTES):
+        body.extend(chunk)
+        if len(body) > INPUT_LIMIT_BYTES:
+            raise web.HTTPRequestEntityTooLarge(
+                max_size=INPUT_LIMIT_BYTES, actual_size=len(body), headers=NO_STORE
+            )
+    return json.loads(body)
+
+
+def _register_endpoint(app, access, planning):
+    """Register one bearer-only endpoint separately from browser and HA administration."""
+
+    handlers = {name: getattr(planning, name) for name in _SCHEMAS}
+
+    async def endpoint(request):
+        """Require native clients and the dedicated credential before processing protocol data."""
+        if "Origin" in request.headers:
+            raise web.HTTPForbidden(headers=NO_STORE)
+        if not access.authorize(request.headers):
+            raise web.HTTPUnauthorized(headers={**NO_STORE, "WWW-Authenticate": "Bearer"})
+        if request.method != "POST":
+            raise web.HTTPMethodNotAllowed(request.method, ["POST"], headers=NO_STORE)
+        if request.headers.get("MCP-Protocol-Version", DEFAULT_PROTOCOL) not in PROTOCOL_VERSIONS:
+            raise web.HTTPBadRequest(text="Unsupported MCP protocol version", headers=NO_STORE)
+        if request.content_type != "application/json":
+            raise web.HTTPUnsupportedMediaType(headers=NO_STORE)
+        try:
+            body = await _read(request)
+        except (ValueError, RecursionError):
+            return _error(None, -32700, "Invalid JSON")
+        return _dispatch(body, handlers)
+
+    app.router.add_route("*", MCP_PATH, endpoint)
+
+
+def register(app, directory, url, planning):
+    """Share one credential store between the MCP and installation routes."""
+    access = MCPAccess(directory)
+    _register_endpoint(app, access, planning)
+    register_settings(app, access, planning.installation_id, url)

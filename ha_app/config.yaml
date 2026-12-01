@@ -14,6 +14,8 @@
   "timeout": 300,
   "ingress": true,
   "ingress_port": 8099,
+  "ports": {"8100/tcp": null},
+  "ports_description": {"8100/tcp": "Read-only MCP for a private HTTPS reverse proxy"},
   "panel_icon": "mdi:solar-power",
   "homeassistant_api": true,
   "hassio_api": true,
@@ -25,6 +27,7 @@
   "schema": {
     "database_url": "password?",
     "migrate_database": "bool?",
-    "recover_storage": "bool?"
+    "recover_storage": "bool?",
+    "mcp_url": "url?"
   }
 }

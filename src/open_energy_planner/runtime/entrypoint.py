@@ -11,6 +11,7 @@ from ..app import create_app
 from .maintenance import create_managed_app
 
 DEFAULT_APP_PORT = 8099
+SUPERVISOR_MCP_PORT = 8100
 HTTP_SHUTDOWN_TIMEOUT_SECONDS = 60
 # Supervisor forwards authenticated ingress requests from this bridge peer.
 SUPERVISOR_INGRESS_PEER = "172.30.32.2"
@@ -72,6 +73,8 @@ def main():
             if args.live
             else None,
             ingress_peer=SUPERVISOR_INGRESS_PEER if os.environ.get("SUPERVISOR_TOKEN") else None,
+            mcp_port=SUPERVISOR_MCP_PORT if os.environ.get("SUPERVISOR_TOKEN") else None,
+            mcp_url=os.environ.get("OEP_MCP_URL"),
         ),
         host=args.host,
         port=args.port,

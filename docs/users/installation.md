@@ -128,4 +128,41 @@ The **Home Assistant** area shows the detected sources and **Refresh Home Assist
 
 After saving, check the saved summary and then **Planning**. If the setup cannot proceed, use [troubleshooting](troubleshooting.md). Developer contracts for source ownership, topology and validation remain in [Installation planning](../development/INSTALLATION-PLANNING.md) and [Energy mapping](../development/ENERGY-DASHBOARD.md).
 
+## MCP access
+
+Connect a compatible MCP client to read the active plan, one quarter of original
+planning evidence, or current planning status. Each response identifies the
+installation and relevant plan. EV observations are separate from planned actions
+and Home Assistant's acknowledgement. Acknowledgement means that Home Assistant
+received the plan. Measured power comes from the latest accepted EV report.
+
+1. On Home Assistant, connect a private HTTPS reverse proxy to the OEP app's MCP
+   port, `8100/tcp`. Map that port under **Network** only if the proxy needs a
+   host port. Keep the port private and forward only `/mcp`, including the
+   `Authorization` and `MCP-Protocol-Version` headers. In the app configuration,
+   set `mcp_url` to the client-facing HTTPS URL, then restart the app. In a
+   standalone deployment you can set `OEP_MCP_URL` to override the displayed URL.
+2. In OEP, open **Settings → Installation → MCP access**. Copy the server URL
+   and choose **Enable and create token**. Copy the new read token while it is
+   displayed. The installation ID survives restarts and archive transfers.
+3. Set the token in an environment variable that Codex Desktop can read, such as
+   `OEP_MCP_TOKEN`. Add the connection to the Codex host configuration using the
+   URL shown in OEP. Restart Codex and use `/mcp` to verify the connection.
+
+   ```toml
+   [mcp_servers.oep]
+   url = "https://oep.example.test/mcp"
+   bearer_token_env_var = "OEP_MCP_TOKEN"
+   ```
+
+4. Ask for the active plan or ask why it imports in a specific quarter. Supply a
+   date and time with a UTC offset if you ask for a historical or future clock
+   time. The interval tool describes the active plan's original prices and
+   expected flows within that quarter.
+
+Choose **Replace token** to invalidate the previous token and issue a new one.
+Choose **Revoke and disable** to turn access off. The URL and installation ID can
+be viewed at any time after signing in to Installation settings. Changes to these
+credentials are independent of Home Assistant pairing.
+
 **Next:** [Contract and prices](contract.md).

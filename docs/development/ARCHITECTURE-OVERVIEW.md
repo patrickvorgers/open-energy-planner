@@ -38,6 +38,7 @@ flowchart LR
         ARCHIVE[("Shared database<br/>Configuration, history and plan archives")]
         INSIGHTS["Evaluate savings and forecast quality"]
         UI["Authenticated API and web UI<br/>Configuration, plans, insights and activity"]
+        MCP["Optional MCP interface<br/>Bounded read-only planning views"]
         ARCHIVE --> INSIGHTS --> UI
     end
 
@@ -50,12 +51,17 @@ flowchart LR
 
     SOURCES --> CORE
     CORE -->|Validated plan| REPORTING
+    CHECKS -->|Committed plan and input evidence| MCP
     CORE -->|Complete plan| EXECUTION
 
     style CORE fill:#eef5fc,stroke:#1c5a90,color:#172c41
     style REPORTING fill:#eef5fc,stroke:#1c5a90,color:#172c41
     style EXECUTION fill:#ecf8f3,stroke:#237558,color:#173a30
 ```
+
+MCP clients use a separate, revocable credential scoped to planning reads. The
+[MCP setup guide](../users/installation.md#mcp-access) explains the optional
+Home Assistant port and client connection.
 
 ## Internal module and data flows
 

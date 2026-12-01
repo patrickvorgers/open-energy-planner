@@ -178,9 +178,10 @@ def test_ha_app_package_enables_trusted_bootstrap_without_user_settings(tmp_path
         "database_url": "password?",
         "migrate_database": "bool?",
         "recover_storage": "bool?",
+        "mcp_url": "url?",
     }
     assert config["discovery"] == ["open_energy_planner"]
-    assert "ports" not in config and "map" not in config
+    assert config["ports"] == {"8100/tcp": None} and "map" not in config
     assert (output / "src/open_energy_planner/supervisor/__init__.py").is_file()
     assert not (output / ".local").exists()
     assert {path.name for path in (output / "script").iterdir()} == {"ha_app.py"}

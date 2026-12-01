@@ -22,6 +22,8 @@ def configure_database_options(data):
         os.environ["OEP_MIGRATE_DATABASE"] = "1"
     if settings.get("recover_storage") is True:
         os.environ["OEP_RECOVER_STORAGE"] = "1"
+    if isinstance(settings.get("mcp_url"), str):
+        os.environ["OEP_MCP_URL"] = settings["mcp_url"]
 
 
 def main():

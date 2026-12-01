@@ -1,0 +1,221 @@
+"""Verify the dedicated planning credential through the real app and MCP HTTP boundary."""
+
+import asyncio
+from datetime import datetime
+from uuid import UUID
+
+import pytest
+from aiohttp import ClientSession
+from aiohttp.test_utils import TestClient, TestServer, unused_port
+
+from open_energy_planner.app import create_app
+from open_energy_planner.runtime.maintenance import create_managed_app
+from tests.app.planning.test_planning_pipeline import ImmediateSolver
+
+_ADMIN = {"Authorization": "Bearer synthetic-planning-admin-token"}
+_SETTINGS = "/v1/mcp-access"
+
+
+async def _rpc(client, method, params=None, *, credential=None, identifier=7, headers=None):
+    """Send an MCP request as a native Streamable HTTP client."""
+    body = {"jsonrpc": "2.0", "method": method}
+    if params is not None:
+        body["params"] = params
+    if identifier is not None:
+        body["id"] = identifier
+    request_headers = {"Accept": "application/json, text/event-stream", **(headers or {})}
+    if credential:
+        request_headers["Authorization"] = "Bearer " + credential
+    async with client.post("/mcp", headers=request_headers, json=body) as response:
+        return (
+            response.status,
+            await response.json() if response.content_type == "application/json" else None,
+        )
+
+
+async def _settings(client, method="GET"):
+    """Read or update the credential through the existing administration path."""
+    kwargs = {"json": {}} if method == "POST" else {}
+    async with client.request(method, _SETTINGS, headers=_ADMIN, **kwargs) as response:
+        assert response.status == 200
+        assert response.headers["Cache-Control"] == "no-store"
+        return await response.json()
+
+
+def test_mcp_token_is_scoped_rotated_revocable_and_persistent(tmp_path):
+    """Verify default denial, one-time disclosure, isolated credentials and a stable installation ID."""
+
+    async def scenario():
+        """Exercise the actual maintenance gateway across two app runtimes."""
+        for started in (False, True):
+            app = create_managed_app(
+                tmp_path,
+                _ADMIN["Authorization"].split()[-1],
+                factory=create_app,
+                solver=ImmediateSolver(),
+                mcp_url="https://oep.example.test/mcp",
+            )
+            async with TestClient(TestServer(app)) as client:
+                if not started:
+                    state = await _settings(client)
+                    identity = state["installation_id"]
+                    assert UUID(identity).version == 4
+                    assert state == {
+                        "installation_id": identity,
+                        "url": "https://oep.example.test/mcp",
+                        "enabled": False,
+                    }
+                    assert (await _rpc(client, "tools/list"))[0] == 401
+                    assert (await _rpc(client, "tools/list", headers=_ADMIN))[0] == 401
+                    token = (await _settings(client, "POST"))["token"]
+                    assert token not in (tmp_path / "mcp-access").read_text()
+                    async with client.get(
+                        _SETTINGS, headers={"Authorization": "Bearer " + token}
+                    ) as response:
+                        assert response.status == 401
+                    assert "token" not in await _settings(client)
+                else:
+                    assert (await _settings(client))["installation_id"] == identity
+                    assert (await _rpc(client, "tools/list", credential=token))[0] == 200
+                    replacement = (await _settings(client, "POST"))["token"]
+                    assert replacement != token
+                    assert (await _rpc(client, "tools/list", credential=token))[0] == 401
+                    assert (await _rpc(client, "ping", credential=replacement))[0] == 200
+                    assert not (await _settings(client, "DELETE"))["enabled"]
+                    assert (await _rpc(client, "ping", credential=replacement))[0] == 401
+
+    asyncio.run(scenario())
+
+
+async def _active_plan(client, token):
+    """Wait for the synthetic planner and read the authorized immutable archive for comparison."""
+    for _ in range(100):
+        status, response = await _rpc(
+            client, "tools/call", {"name": "get_active_plan"}, credential=token
+        )
+        assert status == 200
+        summary = response["result"]["structuredContent"]
+        if plan := summary["plan"]:
+            async with client.get(f"/v1/plans/{plan['plan_id']}", headers=_ADMIN) as archived:
+                assert archived.status == 200
+                return summary, await archived.json()
+        await asyncio.sleep(0.03)
+    raise AssertionError("Synthetic planning did not publish an active plan")
+
+
+def test_mcp_discovers_and_reads_one_quarter_of_the_active_plan(tmp_path):
+    """Negotiate Streamable HTTP, compare with original evidence and reject stale access."""
+
+    async def scenario():
+        """Drive initialization and tool calls through the app listener."""
+        app = create_app(
+            tmp_path,
+            _ADMIN["Authorization"].split()[-1],
+            solver=ImmediateSolver(),
+            ingress_peer="127.0.0.1",
+        )
+        async with TestClient(TestServer(app)) as client:
+            token = (await _settings(client, "POST"))["token"]
+            assert (
+                await _rpc(
+                    client,
+                    "tools/list",
+                    headers={"X-Ingress-Path": "/api/hassio_ingress/test_token"},
+                )
+            )[0] == 401
+            status, response = await _rpc(
+                client, "initialize", {"protocolVersion": "2025-11-25"}, credential=token
+            )
+            assert status == 200 and response["result"]["protocolVersion"] == "2025-11-25"
+            assert (
+                await _rpc(client, "notifications/initialized", credential=token, identifier=None)
+            ) == (202, None)
+            _, response = await _rpc(client, "tools/list", credential=token)
+            assert {tool["name"] for tool in response["result"]["tools"]} == {
+                "get_active_plan",
+                "get_plan_interval",
+                "get_planning_status",
+            }
+            summary, archive = await _active_plan(client, token)
+            plan = summary["plan"]
+            assert plan["economic_costs"] == archive["independent_costs"]
+            assert plan["generated_at"] == archive["generated_at"]
+            sample = archive["input_snapshot"]["problem"]["intervals"][0]
+            args = {"at": sample["start"], "plan_id": plan["plan_id"]}
+            params = {"name": "get_plan_interval", "arguments": args}
+            _, response = await _rpc(client, "tools/call", params, credential=token)
+            quarter = response["result"]["structuredContent"]
+            assert quarter["installation_id"] == summary["installation_id"]
+            assert (
+                datetime.fromisoformat(quarter["end"]) - datetime.fromisoformat(quarter["start"])
+            ).total_seconds() == 900
+            assert quarter["segments"][0]["import_rate_per_kwh"] == sample["buy_price"]
+            segment = quarter["segments"][0]
+            covered_hours = (
+                datetime.fromisoformat(segment["end"]) - datetime.fromisoformat(segment["start"])
+            ).total_seconds() / 3600
+            assert segment["grid_import_kwh"] == pytest.approx(
+                archive["expected_flows"][0]["grid_import"] * covered_hours / sample["duration_h"]
+            )
+            assert "steps" not in quarter and "input_snapshot" not in quarter
+            _, response = await _rpc(
+                client, "tools/call", {"name": "get_planning_status"}, credential=token
+            )
+            assert response["result"]["structuredContent"]["plan"]["plan_id"] == plan["plan_id"]
+            args["plan_id"] = "superseded"
+            _, response = await _rpc(client, "tools/call", params, credential=token)
+            assert response["result"]["isError"]
+            args["at"] = "2026-12-01T12:00:00"
+            _, response = await _rpc(client, "tools/call", params, credential=token)
+            assert response["result"]["content"][0]["text"].endswith("UTC offset.")
+            _, response = await _rpc(client, "replan", credential=token)
+            assert response["error"]["code"] == -32601
+            assert (
+                await _rpc(
+                    client,
+                    "tools/list",
+                    credential=token,
+                    headers={"Origin": "https://untrusted.example.test"},
+                )
+            )[0] == 403
+            async with client.post(
+                "/mcp",
+                data=b" " * 16385,
+                headers={
+                    "Content-Type": "application/json",
+                    "Authorization": "Bearer " + token,
+                },
+            ) as oversized:
+                assert oversized.status == 413
+
+    asyncio.run(scenario())
+
+
+def test_supervisor_listener_only_proxies_mcp(tmp_path):
+    """Verify the optional port exposes MCP and rejects admin routes and ingress impersonation."""
+
+    async def scenario():
+        """Check the dedicated listening socket using either credential."""
+        port = unused_port()
+        app = create_managed_app(
+            tmp_path,
+            _ADMIN["Authorization"].split()[-1],
+            factory=create_app,
+            solver=ImmediateSolver(),
+            mcp_port=port,
+        )
+        async with TestClient(TestServer(app)) as client, ClientSession() as session:
+            token = (await _settings(client, "POST"))["token"]
+            address = f"http://127.0.0.1:{port}"
+            async with session.get(address + _SETTINGS, headers=_ADMIN) as response:
+                assert response.status == 404
+            body = {"jsonrpc": "2.0", "id": 7, "method": "tools/list"}
+            async with session.post(address + "/mcp", headers=_ADMIN, json=body) as response:
+                assert response.status == 401
+            async with session.post(
+                address + "/mcp", headers={"Authorization": f"Bearer {token}"}, json=body
+            ) as response:
+                assert response.status == 200
+                assert len((await response.json())["result"]["tools"]) == 3
+
+    asyncio.run(scenario())
