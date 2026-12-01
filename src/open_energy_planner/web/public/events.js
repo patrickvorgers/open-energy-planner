@@ -15,10 +15,12 @@ function deliver(message) {
     }
 }
 
+/** Keep unrelated rows in order and append a replacement if the delta supplies one. */
 function replaceSnapshotRow(rows, retained, replacement) {
     return [...rows.filter(retained), ...(replacement ? [replacement] : [])];
 }
 
+/** Apply a delta to the cached snapshot for listeners that attach after the event. */
 function projectEvent({topic, value: row}) {
     switch (topic) {
         case "notifications":
@@ -49,6 +51,7 @@ function update(message) {
     deliver(message);
 }
 
+/** Send the cursor and in-memory credentials with a deadline for this read. */
 function requestEvents(session, signal, cursor) {
     const url = new URL("v1/events", new URL(session.base, location.href));
     if (cursor) url.searchParams.set("cursor", cursor);
@@ -60,17 +63,20 @@ function requestEvents(session, signal, cursor) {
     });
 }
 
+/** Require an event list and a snapshot for resets before advancing the cursor. */
 function eventCursor(message) {
     if (typeof message.cursor !== "string" || !Array.isArray(message.events)) throw new Error("Invalid event response");
     if (message.reset && !message.snapshot) throw new Error("Invalid event response");
     return message.cursor;
 }
 
+/** Notify listeners of lost authorization and release only the affected session. */
 function endUnauthorized(session) {
     deliver({unavailable: true, unauthorized: true});
     if (current === session) current = undefined;
 }
 
+/** Wait after a failed read and finish early if the document session is cancelled. */
 function waitForRetry(signal) {
     return new Promise(resolve => {
         const done = () => {
@@ -83,6 +89,7 @@ function waitForRetry(signal) {
     });
 }
 
+/** Poll one authenticated session in sequence and apply each admitted replay batch. */
 async function pollEvents(session, signal) {
     let cursor;
     while (!signal.aborted) {
