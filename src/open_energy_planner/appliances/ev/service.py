@@ -215,35 +215,46 @@ class EVService:
         for vehicle in completion_report["vehicles"]:
             vehicle["soc"] = estimates.get(vehicle["id"], {}).get("soc")
             vehicle["soc_basis"] = estimates.get(vehicle["id"], {}).get("basis")
-        for point_id, assignment in completion_state["assignments"].items():
-            vehicle_id = assignment.get("vehicle_id")
-            request = active_request(completion_state, vehicle_id)
-            if request and instant(request["ready_at"]) <= at < instant(request["departure"]):
-                telemetry["sessions"][point_id]["request_ids"][vehicle_id] = request["id"]
+        self._attribute_completion_requests(completion_state, telemetry, at)
         current_assignments = state["assignments"]
         state = advance_requests(completion_state, completion_report, now, timezone)
         state["assignments"] = current_assignments
         if timezone:
-            for point in state["points"]:
-                session = telemetry["sessions"][point["id"]]
-                vehicle_id = session["vehicle_id"]
-                if not vehicle_id or point["control"] == "read_only":
-                    continue
-                request = active_request(state, vehicle_id)
-                if request is None and session["request_ids"].get(vehicle_id):
-                    continue
-                request_id = (
-                    request["id"]
-                    if request
-                    else str(uuid5(UUID(session["session_id"]), vehicle_id))
-                )
-                if request is None:
-                    state = save_request(
-                        state, {"request_id": request_id, "vehicle_id": vehicle_id}, now, timezone
-                    )
-                session["request_ids"][vehicle_id] = request_id
+            state = self._admit_session_requests(state, telemetry, now, timezone)
         self.commit(advance_requests(state, completion_report, now, timezone), telemetry=telemetry)
         self.report = deepcopy(body)
+
+    @staticmethod
+    def _attribute_completion_requests(state, telemetry, captured_at):
+        """Link observed charging to the request that owned the original capture."""
+        for point_id, assignment in state["assignments"].items():
+            vehicle_id = assignment.get("vehicle_id")
+            request = active_request(state, vehicle_id)
+            if request and instant(request["ready_at"]) <= captured_at < instant(
+                request["departure"]
+            ):
+                telemetry["sessions"][point_id]["request_ids"][vehicle_id] = request["id"]
+
+    @staticmethod
+    def _admit_session_requests(state, telemetry, now, timezone):
+        """Bind current controlled sessions to active intent or create one default per session."""
+        for point in state["points"]:
+            session = telemetry["sessions"][point["id"]]
+            vehicle_id = session["vehicle_id"]
+            if not vehicle_id or point["control"] == "read_only":
+                continue
+            request = active_request(state, vehicle_id)
+            if request is not None:
+                session["request_ids"][vehicle_id] = request["id"]
+                continue
+            if session["request_ids"].get(vehicle_id):
+                continue
+            request_id = str(uuid5(UUID(session["session_id"]), vehicle_id))
+            state = save_request(
+                state, {"request_id": request_id, "vehicle_id": vehicle_id}, now, timezone
+            )
+            session["request_ids"][vehicle_id] = request_id
+        return state
 
     @property
     def configuration_version(self):
