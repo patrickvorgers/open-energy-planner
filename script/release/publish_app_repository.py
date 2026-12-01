@@ -31,21 +31,24 @@ def github_api(endpoint, payload=None):
     return result
 
 
+def _repository_member_path(member):
+    """Admit only regular files and directories within the packaged repository root."""
+    path = PurePosixPath(member.name)
+    if path.is_absolute() or ".." in path.parts or "\\" in member.name:
+        raise ValueError("App repository archive contains an unsafe path or file type")
+    if not path.parts or path.parts[0] != "ha-app-repository":
+        raise ValueError("App repository archive contains an unsafe path or file type")
+    if not (member.isdir() or member.isfile()):
+        raise ValueError("App repository archive contains an unsafe path or file type")
+    return path
+
+
 def _repository_files(archive_path, manifest_bytes):
     """Read unique regular files beneath the packaged repository root without extracting them."""
     files = {"release-manifest.json": manifest_bytes}
     with tarfile.open(archive_path) as archive:
         for member in archive.getmembers():
-            path = PurePosixPath(member.name)
-            if (
-                path.is_absolute()
-                or ".." in path.parts
-                or "\\" in member.name
-                or not path.parts
-                or path.parts[0] != "ha-app-repository"
-                or not (member.isdir() or member.isfile())
-            ):
-                raise ValueError("App repository archive contains an unsafe path or file type")
+            path = _repository_member_path(member)
             if member.isfile():
                 relative = path.relative_to("ha-app-repository").as_posix()
                 if relative in files:
@@ -104,16 +107,8 @@ def verify_publication(repository, revision, expected):
         raise ValueError("Published app repository differs from the tested bundle")
 
 
-def publish_app_repository(bundle, repository):
-    """Advance the stable app channel atomically, never replacing an existing release.
-
-    GitHub creates and signs the generated commit through createCommitOnBranch.
-    The expected head protects concurrent publishers. Pre-releases retain their
-    downloadable assets but cannot replace the stable Supervisor channel.
-    """
-    manifest, files = bundle_files(bundle)
-    if "-" in manifest["version"]:
-        return
+def _app_store_head(repository, revision):
+    """Read the stable branch head or initialize it from the tested source revision."""
     owner, name = repository.split("/")
     result = github_api(
         "graphql",
@@ -137,39 +132,55 @@ def publish_app_repository(bundle, repository):
                     "input": {
                         "repositoryId": result["id"],
                         "name": f"refs/heads/{APP_STORE_BRANCH}",
-                        "oid": manifest["revision"],
+                        "oid": revision,
                     }
                 },
             },
         )
-        head = manifest["revision"]
-    else:
-        head = result["ref"]["target"]["oid"]
-    previous = repository_tree(repository, head)
-    # Keep the initial source scaffold, including workflows that this token must
-    # never edit. Only the generated app directory is built by Supervisor. Disable
-    # the source template so it cannot appear as a second installable app.
+        return revision
+    return result["ref"]["target"]["oid"]
+
+
+def _expected_tree(previous, files):
+    """Keep the original workflow scaffold and one generated installable app."""
+    replaced = files.keys() | {DISABLED_SOURCE_APP_CONFIG}
     scaffold = {
         path: identity
         for path, identity in previous.items()
-        if not path.startswith(APP_DIRECTORY) and path not in {*files, DISABLED_SOURCE_APP_CONFIG}
+        if not path.startswith(APP_DIRECTORY) and path not in replaced
     }
-    expected = {**scaffold, **{path: blob_hash(contents) for path, contents in files.items()}}
-    if previous == expected:
-        verify_publication(repository, head, expected)
+    return {**scaffold, **{path: blob_hash(contents) for path, contents in files.items()}}
+
+
+def _require_new_release(repository, head, manifest, previous):
+    """Admit a new stable version or the original scaffold at the tested revision."""
+    if "release-manifest.json" not in previous:
+        if head != manifest["revision"]:
+            raise ValueError("App repository branch has no recognized publication identity")
         return
-    if "release-manifest.json" in previous:
-        previous_blob = github_api(
-            f"repos/{repository}/git/blobs/{previous['release-manifest.json']}"
-        )
-        previous_manifest = json.loads(base64.b64decode(previous_blob["content"]))
-        previous_version = version_from_tag(previous_manifest["release_tag"])
-        if "-" in previous_version or tuple(map(int, previous_version.split("."))) >= tuple(
-            map(int, manifest["version"].split("."))
-        ):
-            raise ValueError("App repository cannot replace or downgrade a published version")
-    elif head != manifest["revision"]:
-        raise ValueError("App repository branch has no recognized publication identity")
+    previous_blob = github_api(f"repos/{repository}/git/blobs/{previous['release-manifest.json']}")
+    previous_manifest = json.loads(base64.b64decode(previous_blob["content"]))
+    previous_version = version_from_tag(previous_manifest["release_tag"])
+    if "-" in previous_version or tuple(map(int, previous_version.split("."))) >= tuple(
+        map(int, manifest["version"].split("."))
+    ):
+        raise ValueError("App repository cannot replace or downgrade a published version")
+
+
+def _file_changes(files, previous, expected):
+    """Send only changed original bytes and deletions in stable path order."""
+    return {
+        "additions": [
+            {"path": path, "contents": base64.b64encode(contents).decode()}
+            for path, contents in sorted(files.items())
+            if previous.get(path) != expected[path]
+        ],
+        "deletions": [{"path": path} for path in sorted(previous.keys() - expected.keys())],
+    }
+
+
+def _commit_app_files(repository, head, release_tag, changes):
+    """Create one GitHub-signed commit only if the stable branch has not advanced."""
     result = github_api(
         "graphql",
         {
@@ -183,20 +194,33 @@ def publish_app_repository(bundle, repository):
                         "branchName": APP_STORE_BRANCH,
                     },
                     "expectedHeadOid": head,
-                    "message": {"headline": f"Publish tested app {manifest['release_tag']}"},
-                    "fileChanges": {
-                        "additions": [
-                            {"path": path, "contents": base64.b64encode(contents).decode()}
-                            for path, contents in sorted(files.items())
-                            if previous.get(path) != expected[path]
-                        ],
-                        "deletions": [
-                            {"path": path} for path in sorted(previous.keys() - expected.keys())
-                        ],
-                    },
+                    "message": {"headline": f"Publish tested app {release_tag}"},
+                    "fileChanges": changes,
                 }
             },
         },
     )
-    published = result["data"]["createCommitOnBranch"]["commit"]["oid"]
+    return result["data"]["createCommitOnBranch"]["commit"]["oid"]
+
+
+def publish_app_repository(bundle, repository):
+    """Advance the stable app channel atomically, never replacing an existing release.
+
+    GitHub creates and signs the generated commit through createCommitOnBranch.
+    The expected head protects concurrent publishers. Pre-releases retain their
+    downloadable assets but cannot replace the stable Supervisor channel.
+    """
+    manifest, files = bundle_files(bundle)
+    if "-" in manifest["version"]:
+        return
+    head = _app_store_head(repository, manifest["revision"])
+    previous = repository_tree(repository, head)
+    expected = _expected_tree(previous, files)
+    if previous == expected:
+        verify_publication(repository, head, expected)
+        return
+    _require_new_release(repository, head, manifest, previous)
+    published = _commit_app_files(
+        repository, head, manifest["release_tag"], _file_changes(files, previous, expected)
+    )
     verify_publication(repository, published, expected)
