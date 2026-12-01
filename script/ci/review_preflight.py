@@ -153,7 +153,7 @@ def _require_no_provider_review(repository, number, head, checks, client):
 
 
 def preflight(repository, number, head, base, client):
-    """Require current prerequisites and identity before emitting a manual command, without API writes."""
+    """Verify current prerequisites and return the validated file count, without API writes."""
     if (
         not isinstance(repository, str)
         or not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+", repository)
@@ -196,10 +196,14 @@ def preflight(repository, number, head, base, client):
         or final["commits"] != current.get("commits")
     ):
         raise VerificationError("PR changed during review preflight")
+    return file_count
+
+
+def _review_summary(number, head, base):
+    """Render the manual command from the validated dispatch identifiers."""
     return (
         f"## Manual CodeRabbit review preflight\n\nPR: {number}\n\n"
         f"Head: `{head}`\n\nBase: `{base}`\n\n"
-        f"Changed files: {file_count}\n\n"
         "The operator attests that existing findings are dispositioned. "
         "This is not machine proof of their correctness. CodeRabbit provides the independent review. "
         "No review has been requested.\n\n"
@@ -250,7 +254,8 @@ def main():
         repository = environ["GITHUB_REPOSITORY"]
         inputs = _trusted_dispatch_inputs(event, repository)
         number, head, base = _attested_review_request(inputs)
-        summary = preflight(repository, number, head, base, GitHub(environ["GITHUB_TOKEN"]))
+        preflight(repository, number, head, base, GitHub(environ["GITHUB_TOKEN"]))
+        summary = _review_summary(number, head, base)
         Path(environ["GITHUB_STEP_SUMMARY"]).write_text(summary, encoding="utf-8")
     except VerificationError as error:
         print(f"Review preflight failed: {error}. No review was requested.")
