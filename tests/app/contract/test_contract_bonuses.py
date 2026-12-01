@@ -21,7 +21,12 @@ from open_energy_planner.contracts.calculation.condition import (
 from open_energy_planner.contracts.calculation.formula import Formula
 from open_energy_planner.contracts.storage import ContractStore
 from open_energy_planner.contracts.windows import ClockWindow
-from open_energy_planner.contracts.wire import counter_document, parse_contract, parse_counters
+from open_energy_planner.contracts.wire import (
+    contract_document,
+    counter_document,
+    parse_contract,
+    parse_counters,
+)
 from open_energy_planner.home_assistant.observation_wire import parse_configuration, parse_report
 from open_energy_planner.home_assistant.observations import InputsUnavailable, SnapshotAssembler
 from open_energy_planner.installation.location import SiteLocation
@@ -158,6 +163,54 @@ def test_daylight_uses_ha_coordinates_and_local_date(monkeypatch):
     )
     with pytest.raises(ValueError, match="location"):
         current.extra_rate(0.1, NOW)
+
+
+def test_saved_daylight_reference_controls_exact_bonus_edges(tmp_path):
+    """Reload a fixed reference from the saved contract and use it in daylight accounting."""
+    body = settings()
+    body["bonuses"] = [
+        {
+            "rule_id": "solar",
+            "effective_from": "2026-01-01T00:00:00Z",
+            "rate_formula": "0.04",
+            "cap_kwh": 100,
+            "window": "daylight",
+        }
+    ]
+    default = parse_contract(body, NOW)
+    assert "daylight_location" not in contract_document(default)["bonuses"][0]
+    place = {
+        "latitude": 52.11,
+        "longitude": 5.18056,
+        "timezone": "Europe/Amsterdam",
+        "name": "De Bilt",
+        "region": "Utrecht",
+        "country": "NL",
+    }
+    body["bonuses"][0]["daylight_location"] = place
+    fixed = parse_contract(body, NOW)
+    assert fixed.version != default.version
+    encoded = contract_document(fixed)
+    assert encoded["bonuses"][0]["daylight_location"] == place
+    store = make_store(tmp_path, ContractStore)
+    store.save(default)
+    store.save(fixed)
+    reopened = make_store(tmp_path, ContractStore)
+    assert reopened.load(default.version) == default
+    restored = reopened.current
+    assert restored.version == fixed.version
+    fixed_rule = restored.bonuses[0]
+    start = NOW.replace(hour=0, minute=0)
+    end = start + timedelta(days=1)
+    site = SiteLocation(52.11, 6.7, "Europe/Amsterdam")
+    rise, setting = fixed_rule.boundaries(start, end)
+    assert fixed_rule.boundaries(start, end, location=site) == (rise, setting)
+    assert default.bonuses[0].boundaries(start, end, location=site) != (rise, setting)
+    assert fixed_rule.extra_rate(0.1, rise) == 0.04
+    assert fixed_rule.extra_rate(0.1, setting) == 0
+    body["bonuses"][0]["window"] = "always"
+    with pytest.raises(ValueError, match="Only daylight"):
+        parse_contract(body, NOW)
 
 
 def test_real_local_sunrise_is_an_absolute_ordered_window():

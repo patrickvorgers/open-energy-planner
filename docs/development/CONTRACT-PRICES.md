@@ -127,6 +127,14 @@ silently changed. Leap-day anniversaries must satisfy the existing valid-every-y
 rule. Paid windows show **Always**, **Clock** and **Daylight**, with stable internal
 values. All visible selection labels use sentence case and readable spaces.
 
+**Daylight** starts with the Home Assistant installation location. Choose **Change
+location** to search for a place in the installation country. The search uses
+[Open-Meteo Geocoding](https://open-meteo.com/en/docs/geocoding-api) and
+[GeoNames](https://www.geonames.org/). OEP sends the typed place name and country
+code. After saving, the rule uses its stored coordinates and timezone for sunrise
+and sunset. **Use installation location** restores the Home Assistant default.
+The place search is only used while choosing a location.
+
 Monetary amounts and rates use exactly two displayed decimal places throughout the app.
 Formulas, solver inputs, stored prices and accounting retain full precision.
 Charts, datetime inputs and date-range boundaries use the HA timezone even when

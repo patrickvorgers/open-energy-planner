@@ -135,6 +135,8 @@ class ContractSchedule:
                 bonus.pop("prevent_battery_export")
             if not bonus["monthly_schedule"]:
                 bonus.pop("monthly_schedule")
+            if bonus["daylight_location"] is None:
+                bonus.pop("daylight_location")
             if bonus["contract_start"] is None:
                 bonus.pop("contract_start")
         if not self.bonuses:

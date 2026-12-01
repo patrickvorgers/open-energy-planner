@@ -14,6 +14,7 @@ from open_energy_planner.contracts.calculation.condition import (
 from open_energy_planner.contracts.calculation.formula import Formula
 from open_energy_planner.contracts.model import ContractPeriod, ContractSchedule
 from open_energy_planner.contracts.windows import MONTHS_PER_YEAR, ClockWindow
+from open_energy_planner.installation.location import ReferencePlace
 
 MAX_CONTRACT_RULE_ITEMS = 64
 RATE_EXAMPLE_PRICES_EUR_PER_KWH = (-0.2, -0.1, 0.0, 0.1, 0.2)
@@ -231,6 +232,7 @@ _BONUS_RULE_FIELDS = {
     "start_time",
     "end_time",
     "monthly_schedule",
+    "daylight_location",
     "prevent_battery_export",
 }
 
@@ -269,6 +271,8 @@ def _parse_bonus_definition(raw, installation_timezone, periods, contract_id):
         data["price_condition"] = _parse_bonus_condition(data["price_condition"])
     if "monthly_schedule" in data:
         data["monthly_schedule"] = _parse_monthly_bonus_schedule(data["monthly_schedule"])
+    if data.get("daylight_location") is not None:
+        data["daylight_location"] = ReferencePlace(**data["daylight_location"])
     return BonusRule(**data)
 
 
@@ -330,6 +334,8 @@ def bonus_document(rule):
         data["monthly_schedule"] = list(data["monthly_schedule"])
     else:
         data.pop("monthly_schedule")
+    if rule.daylight_location is None:
+        data.pop("daylight_location")
     data.pop("contract_start")  # Derived from the owning price rule, never an independent setting.
     data["effective_from"] = rule.effective_from.isoformat()
     data["rate_formula"] = rule.rate_formula.text
