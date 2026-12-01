@@ -207,9 +207,10 @@ def register(app, installation, demand, solar):
             html = html.replace('<body class="', '<body class="embedded-workspace ')
         if base:
             html = _hide_standalone_forms(html)
-        html = _render_navigation(html, filename, request.path)
-        html = _prefix_document_urls(html, base, asset_prefix)
-        return _keep_embedded_links(html, base, content_routes) if embedded else html
+        html = _render_navigation(html, filename, escape(request.path, quote=True))
+        escaped_base = escape(base, quote=True)
+        html = _prefix_document_urls(html, escaped_base, asset_prefix)
+        return _keep_embedded_links(html, escaped_base, content_routes) if embedded else html
 
     async def asset(request):
         """Serve the registered page with the same restrictive policy as public assets."""
