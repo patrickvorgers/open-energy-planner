@@ -9,6 +9,7 @@ import pytest
 
 from open_energy_planner.contracts.bonus import BonusRule, CounterBook, CounterSeed
 from open_energy_planner.contracts.calculation.formula import Formula
+from open_energy_planner.contracts.export_meter import export_identity
 from open_energy_planner.contracts.model import TariffEvidence
 from open_energy_planner.savings.forecast import comparison
 from open_energy_planner.savings.repricing import initial_counters, plan_activity_context, reprice
@@ -134,6 +135,36 @@ def test_archived_capture_keeps_unchanged_export_usable_without_retiming_origina
     actual, reference = initial_counters(plan, corrected, book, None)
     assert actual == reference == {"bonus|" + period.isoformat(): 1.5}
     assert plan == before
+
+
+def test_corrected_bonus_seed_rejects_component_reset_hidden_by_aggregate():
+    """An increase in overall export cannot establish prior usage after one meter reset."""
+    plan = original_plan(solar=True)
+    corrected = contract(bonus=True)
+    period = corrected.bonuses[0].period_start(START)
+    members = (("sensor.export_a", 10), ("sensor.export_b", 20))
+    seed = CounterSeed(
+        "bonus",
+        period,
+        1.5,
+        30,
+        export_identity(entity for entity, _ in members),
+        START - timedelta(hours=1),
+        component_meters=members,
+    )
+    plan["input_snapshot"]["measurement_evidence"] = [
+        {
+            "key": f"grid.export_energy.{index}",
+            "entity_id": entity,
+            "value": value,
+            "observed_at": START.isoformat(),
+        }
+        for index, (entity, value) in enumerate((("sensor.export_a", 2), ("sensor.export_b", 35)))
+    ]
+    with pytest.raises(
+        ValueError, match="Original component meter baseline is unavailable or reset"
+    ):
+        initial_counters(plan, corrected, CounterBook(START, (seed,)), None)
 
 
 def test_corrected_bonus_gate_cannot_move_first_volume_to_later_profitable_slot():
