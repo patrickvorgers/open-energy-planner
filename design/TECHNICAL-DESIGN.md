@@ -40,9 +40,12 @@ The [release scope](FIRST-RELEASE-SCOPE.md) and [requirements](REQUIREMENTS.md) 
 
 ## 1. Structure
 
-The optional MCP interface exposes small views of committed plan authority and
-accepted observations, cached tariffs, measured savings, retained forecast quality
-and activity. The app reuses its installation UUID and stores
+The optional MCP interface uses bounded read projections from the app owners for
+active and retained plans, device state, contract rules, forecasts, financial
+evidence and operational diagnostics. The tools use the same plan archive and
+accepted source data as the web interface. Reads do not refresh providers or
+create plans. They preserve the distinction between advice, receipt and measured
+outcomes. The app reuses its installation UUID and stores
 the MCP credential verifier in its private technical data directory, outside the
 transferable archive. The `open_energy_planner.mcp` package owns credential
 management, MCP protocol handling and projections of the existing read models. Home Assistant

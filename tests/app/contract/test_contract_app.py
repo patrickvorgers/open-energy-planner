@@ -257,6 +257,23 @@ def test_contract_preview_save_correction_and_plan_history_over_real_http(tmp_pa
             async with session.put(url + "/v1/contracts", json=body) as response:
                 assert response.status == 200
                 saved = await response.json()
+            async with session.post(url + "/v1/mcp-access", json={}) as response:
+                assert response.status == 200
+                read_token = (await response.json())["token"]
+            async with session.post(
+                url + "/mcp",
+                headers={"Authorization": f"Bearer {read_token}"},
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {"name": "get_contract"},
+                },
+            ) as response:
+                contract = (await response.json())["result"]["structuredContent"]
+                assert contract["version"] == saved["version"]
+                assert contract["price_rule"]["import_formula"] == "(market + 0.10) * 1.21"
+                assert contract["current_bonus_budget"] is None
             first = await wait_ready(session, url)
             plan = first["plan"]
             assert plan["input_snapshot"]["contract_version"] == saved["version"]

@@ -15,6 +15,7 @@ from open_energy_planner.runtime.diagnostics.logging import request_error_messag
 from .adapters.home_assistant import bridge
 
 CURRENT_PRICE_INPUTS = web.AppKey("current_price_inputs", Callable)
+CACHED_PRICE_STATUS = web.AppKey("cached_price_status", Callable)
 
 # Only these reviewed owned literals may cross the public error boundary.
 PUBLIC_VALIDATION_MESSAGES = (
@@ -187,6 +188,7 @@ def register(app, current_prices, contracts, live, lock, daily_prices, price_tim
 
     register_market_prices(app, current_prices)
     app[CURRENT_PRICE_INPUTS] = read_current_prices
+    app[CACHED_PRICE_STATUS] = cached_document
     app.router.add_get("/v1/prices", price_snapshot)
     app.router.add_put("/v1/prices/preferences", save_price_preferences)
     app.router.add_get("/v1/prices/inputs", current_price_inputs)

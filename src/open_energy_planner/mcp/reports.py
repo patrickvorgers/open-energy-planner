@@ -3,9 +3,9 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
 
-from ..activities.api import ACTIVITY_DAY
+from ..activities.api import ACTIVITY_DAY, EVENTS
 from ..forecast_quality.api import DAILY_FORECAST_EVIDENCE
-from ..prices.api import CURRENT_PRICE_INPUTS
+from ..prices.api import CACHED_PRICE_STATUS, CURRENT_PRICE_INPUTS
 from ..savings.api import DAILY_SAVINGS
 from ..savings.runtime import quarter
 from .execution import execution_status
@@ -27,8 +27,20 @@ _PRICE_FIELDS = (
     "total_export_price",
     "price_kind",
     "source_id",
+    "market_price",
+    "bonus_issue",
 )
-_ACTIVITY_FIELDS = ("owner", "kind", "title", "state", "started_at", "finished_at")
+_ACTIVITY_FIELDS = (
+    "owner",
+    "kind",
+    "title",
+    "state",
+    "started_at",
+    "finished_at",
+    "detail",
+    "usable",
+)
+_MAX_SAVINGS_GAPS = 12
 _QUALITY_FIELDS = (
     "id",
     "title",
@@ -56,7 +68,10 @@ def _tool(name, description, properties=None, *, required=()):
         "inputSchema": {
             "type": "object",
             "properties": {
-                key: {"type": "string", "description": value}
+                key: {
+                    "type": "string",
+                    **(value if isinstance(value, dict) else {"description": value}),
+                }
                 for key, value in (properties or {}).items()
             },
             "required": list(required),
@@ -74,10 +89,13 @@ REPORT_TOOLS = (
     ),
     _tool(
         "get_forecast_quality",
-        "Read frozen daily forecast accuracy. Supply a solar source ID for an hourly production and irradiance comparison. Defaults to yesterday.",
+        "Read frozen daily forecast accuracy. Supply a source ID for hourly actuals and forecasts, including irradiance for solar. Defaults to yesterday.",
         {
             "day": _DATE,
-            "source_id": "Solar ID from the daily summary. Returns hourly details for this source.",
+            "source_id": {
+                "description": "ID from the daily summary. Returns hourly details for this source.",
+                "maxLength": 255,
+            },
         },
     ),
     _tool(
@@ -87,8 +105,15 @@ REPORT_TOOLS = (
     ),
     _tool(
         "get_recent_activity",
-        "Read up to 20 retained OEP activities on one day. Defaults to today.",
-        {"day": _DATE},
+        "Read retained OEP activity with an optional filter and cursor, plus current and upcoming work.",
+        {
+            "day": _DATE,
+            "kind": "Activity type from a history row.",
+            "before": {
+                "description": "Use the next cursor returned in this result.",
+                "maxLength": 96,
+            },
+        },
     ),
     _tool(
         "get_execution_status",
@@ -137,8 +162,8 @@ def _hour_key(row):
     return _instant(row["start"]), _instant(row["end"])
 
 
-def _solar_hourly_source(source):
-    """Merge each production hour with matching independent irradiance evidence."""
+def _hourly_source(source):
+    """Include one source's hourly actuals, prediction and optional solar irradiance."""
     radiation = source.get("radiation") or {}
     irradiance = {_hour_key(row): row for row in radiation.get("rows", ())}
     rows = []
@@ -159,6 +184,30 @@ def _solar_hourly_source(source):
             radiation, ("source", "unit", "received_at", "observed_hours", "issue")
         ),
         "hours": rows,
+    }
+
+
+def _savings_day(report, left, right, detail):
+    """Describe gaps in the requested period without dropping the finalized date."""
+    missing = {}
+    truncated = False
+    for kind, scenario in report["scenarios"].items():
+        ranges = [
+            entry
+            for entry in scenario.get("missing", ())
+            if _instant(entry["start"]) < right and _instant(entry["end"]) > left
+        ]
+        if ranges:
+            truncated |= detail and len(ranges) > _MAX_SAVINGS_GAPS
+            missing[kind] = (
+                [_fields(entry, ("start", "end", "reason")) for entry in ranges[:_MAX_SAVINGS_GAPS]]
+                if detail
+                else sorted({entry["reason"] for entry in ranges})
+            )
+    return {
+        **_fields(report, ("day", "finalized_at", "evaluated_at")),
+        "missing": missing,
+        "missing_ranges_truncated": truncated,
     }
 
 
@@ -193,14 +242,19 @@ class ReportTools:
                 **_fields(result, ("start", "end", "currency", "issue")),
                 **_fields(cash, (*_SAVINGS_FIELDS, "expected_seconds", "aggregation", "breakdown")),
                 "periods": [_fields(row, ("period", *_SAVINGS_FIELDS)) for row in cash["chart"]],
+                "days": [
+                    _savings_day(report, left, right, len(result["days"]) <= 2)
+                    for report in result["days"]
+                ],
+                "details_truncated": result["details_truncated"],
             }
         )
 
     async def get_forecast_quality(self, *, day=None, source_id=None):
         """Return one completed local day, preserving missing or incomplete comparisons."""
-        result = await self.app[DAILY_FORECAST_EVIDENCE](day, solar_source_id=source_id)
+        result = await self.app[DAILY_FORECAST_EVIDENCE](day, source_id=source_id)
         sources = result["series"]
-        project = _solar_hourly_source if source_id is not None else _quality_source
+        project = _hourly_source if source_id is not None else _quality_source
         return self._result(
             {
                 **_fields(result, ("day", "timezone", "start", "end", "captured_at")),
@@ -218,9 +272,23 @@ class ReportTools:
         else:
             left, right = _period(start, end, _MAX_PRICE_PERIOD)
         result = await self.app[CURRENT_PRICE_INPUTS]()
+        source_status = self.app[CACHED_PRICE_STATUS]()
         return self._result(
             {
-                **_fields(result, ("as_of", "currency", "coverage", "issue")),
+                **_fields(result, ("as_of", "currency", "coverage", "issue", "contract_version")),
+                "source_status": _fields(
+                    source_status,
+                    (
+                        "status",
+                        "market_area",
+                        "requested_until",
+                        "covered_until",
+                        "source_status",
+                        "source_preferences",
+                        "forecast_selection",
+                        "published_source",
+                    ),
+                ),
                 "start": left.isoformat(),
                 "end": right.isoformat(),
                 "intervals": [
@@ -231,14 +299,34 @@ class ReportTools:
             }
         )
 
-    async def get_recent_activity(self, *, day=None):
-        """Return recent retained executions without flushing the activity writer."""
-        result = await self.app[ACTIVITY_DAY](day=day, limit=_MAX_RECENT_ACTIVITIES)
+    async def get_recent_activity(self, *, day=None, kind=None, before=None):
+        """Read a history page and snapshot current work without flushing or scheduling tasks."""
+        result = await self.app[ACTIVITY_DAY](
+            day=day, kind=kind, before=before, limit=_MAX_RECENT_ACTIVITIES
+        )
+        current = self.app[EVENTS].snapshot()
         return self._result(
             {
-                **_fields(result, ("day", "timezone")),
+                **_fields(result, ("day", "timezone", "next")),
                 "has_more": result["next"] is not None,
                 "activities": [_fields(row, _ACTIVITY_FIELDS) for row in result["activities"]],
+                "current": {
+                    **_fields(current, ("history_available", "lost_updates")),
+                    "health": [
+                        _fields(row, ("owner", "state", "detail"))
+                        for row in current["health"][:_MAX_RECENT_ACTIVITIES]
+                    ],
+                    "running": [
+                        _fields(row, _ACTIVITY_FIELDS)
+                        for row in current["running"][:_MAX_RECENT_ACTIVITIES]
+                    ],
+                    "scheduled": [
+                        _fields(row, ("owner", "kind", "title", "due_at"))
+                        for row in sorted(current["scheduled"], key=lambda row: row["due_at"])[
+                            :_MAX_RECENT_ACTIVITIES
+                        ]
+                    ],
+                },
             }
         )
 

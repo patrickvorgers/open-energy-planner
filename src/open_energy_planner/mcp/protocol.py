@@ -9,15 +9,18 @@ from aiohttp import web
 from ..core.units import BYTES_PER_KIB
 from ..runtime.settings_reads import mark_command_free
 from .access import MCP_PATH, NO_STORE, MCPAccess, register_settings
+from .forecasts import FORECAST_TOOLS, ForecastTools
+from .insights import INSIGHT_TOOLS, InsightTools
 from .planning import PlanningToolError
 from .reports import REPORT_TOOLS, ReportTools
+from .schedules import SCHEDULE_TOOLS, ScheduleTools
 
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 DEFAULT_PROTOCOL = "2025-03-26"
 INPUT_LIMIT_BYTES = 16 * BYTES_PER_KIB
 _OUTPUT_LIMIT_BYTES = 32 * BYTES_PER_KIB
 _EMPTY_SCHEMA = {"type": "object", "properties": {}, "additionalProperties": False}
-TOOLS = (
+_PLANNING_TOOLS = (
     {
         "name": "get_active_plan",
         "description": "Read the active energy plan identity, horizon, strategy and economic costs.",
@@ -41,7 +44,13 @@ TOOLS = (
         "description": "Read planning status, latest observations and Home Assistant acknowledgement.",
         "inputSchema": _EMPTY_SCHEMA,
     },
+)
+TOOLS = (
+    *_PLANNING_TOOLS,
     *REPORT_TOOLS,
+    *INSIGHT_TOOLS,
+    *SCHEDULE_TOOLS,
+    *FORECAST_TOOLS,
 )
 _SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in TOOLS}
 
@@ -72,7 +81,11 @@ def _valid_arguments(schema, arguments):
     fields = arguments.keys()
     if fields - schema["properties"].keys() or set(schema.get("required", ())) - fields:
         return False
-    return all(isinstance(value, str) and 1 <= len(value) <= 64 for value in arguments.values())
+    return all(
+        isinstance(value, str)
+        and 1 <= len(value) <= schema["properties"][field].get("maxLength", 64)
+        for field, value in arguments.items()
+    )
 
 
 def _tool_result(content=None, *, error=None):
@@ -169,11 +182,14 @@ async def _read(request):
 def _register_endpoint(app, access, planning):
     """Register one bearer-only endpoint separately from browser and HA administration."""
 
-    reports = ReportTools(app, planning)
-    report_names = {tool["name"] for tool in REPORT_TOOLS}
-    handlers = {
-        name: getattr(reports if name in report_names else planning, name) for name in _SCHEMAS
-    }
+    handlers = {tool["name"]: getattr(planning, tool["name"]) for tool in _PLANNING_TOOLS}
+    for definitions, owner in (
+        (REPORT_TOOLS, ReportTools(app, planning)),
+        (INSIGHT_TOOLS, InsightTools(app, planning)),
+        (SCHEDULE_TOOLS, ScheduleTools(app, planning)),
+        (FORECAST_TOOLS, ForecastTools(app, planning)),
+    ):
+        handlers.update({tool["name"]: getattr(owner, tool["name"]) for tool in definitions})
 
     async def endpoint(request):
         """Require native clients and the dedicated credential before processing protocol data."""

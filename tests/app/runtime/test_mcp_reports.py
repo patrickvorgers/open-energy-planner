@@ -54,6 +54,8 @@ def test_mcp_savings_matches_retained_screen_evidence(tmp_path):
             assert savings["coverage_seconds"] > 0
             assert savings["actual_cost"] == pytest.approx(screen["actual_cost"])
             assert savings["savings"] == pytest.approx(screen["savings"])
+            assert savings["days"][0]["day"] == start.date().isoformat()
+            assert "finalized_at" in savings["days"][0]
 
     asyncio.run(scenario())
 
@@ -81,7 +83,9 @@ def test_mcp_activity_prices_and_live_energy_handle_missing_evidence(tmp_path):
             row = next(
                 item for item in result["activities"] if item["title"] == "Synthetic MCP activity"
             )
-            assert row["state"] == "completed" and "detail" not in row
+            assert row["state"] == "completed"
+            assert row["detail"] == "Internal fixture detail"
+            assert row["usable"] is True
             assert len(result["activities"]) <= 20
 
     asyncio.run(scenario())

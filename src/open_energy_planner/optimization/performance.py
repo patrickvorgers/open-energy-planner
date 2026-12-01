@@ -3,6 +3,7 @@
 import asyncio
 import logging
 import re
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import UTC, date, datetime, time, timedelta
 from uuid import uuid4
@@ -12,6 +13,8 @@ from aiohttp import web
 
 from open_energy_planner.runtime.diagnostics.logging import failure_trace
 
+CALCULATION_DAY = web.AppKey("calculation_day", Callable)
+CALCULATION_DETAIL = web.AppKey("calculation_detail", Callable)
 MAX_PENDING_HISTORY_RECORDS = 32
 HISTORY_RETENTION_DAYS = 14
 HISTORY_PRUNE_BATCH_ROWS = 128
@@ -263,13 +266,13 @@ def register(app, documents, timezone):
 
     app.cleanup_ctx.append(lifecycle)
 
-    async def daily(request):
+    async def read_day(day=None):
         """Default to today's HA calendar day. Reject invalid dates and sanitize storage failures."""
         zone = timezone()
         if not zone:
             raise web.HTTPConflict(text="Home Assistant timezone is not available yet")
         now = datetime.now(UTC)
-        selected = request.query.get("day", now.astimezone(ZoneInfo(zone)).date().isoformat())
+        selected = day if day is not None else now.astimezone(ZoneInfo(zone)).date().isoformat()
         try:
             selected = date.fromisoformat(selected).isoformat()
         except ValueError:
@@ -283,22 +286,19 @@ def register(app, documents, timezone):
             )
         except (OSError, TypeError, KeyError, ValueError):
             raise web.HTTPServiceUnavailable(text="Calculation history unavailable") from None
-        return web.json_response(
-            {
-                "day": selected,
-                "timezone": zone,
-                "calculations": rows,
-                "retention": {
-                    "days": HISTORY_RETENTION_DAYS,
-                    "min_day": first.isoformat(),
-                    "max_day": last.isoformat(),
-                },
-            }
-        )
+        return {
+            "day": selected,
+            "timezone": zone,
+            "calculations": rows,
+            "retention": {
+                "days": HISTORY_RETENTION_DAYS,
+                "min_day": first.isoformat(),
+                "max_day": last.isoformat(),
+            },
+        }
 
-    async def detail(request):
-        """Return one authenticated calculation, with distinct missing and unavailable states."""
-        identity = request.match_info["identity"]
+    async def read_detail(identity):
+        """Read one retained calculation by its recorded identity."""
         if not re.fullmatch(r"[0-9a-f]{32}", identity):
             raise web.HTTPBadRequest(text="Invalid calculation identity")
         zone = timezone()
@@ -314,7 +314,15 @@ def register(app, documents, timezone):
             raise web.HTTPNotFound(text="Calculation not found") from None
         except (OSError, TypeError, KeyError, ValueError):
             raise web.HTTPServiceUnavailable(text="Calculation details unavailable") from None
-        return web.json_response(value)
+        return value
+
+    async def daily(request):
+        """Return the selected calculation day."""
+        return web.json_response(await read_day(request.query.get("day")))
+
+    async def detail(request):
+        """Return details for one retained calculation."""
+        return web.json_response(await read_detail(request.match_info["identity"]))
 
     async def record(snapshot, outcome, started, finished, reason):
         """Enqueue bounded detached data without making the next round wait for SQL."""
@@ -324,6 +332,8 @@ def register(app, documents, timezone):
         except asyncio.QueueFull:
             _LOGGER.warning("Calculation history queue is full. This observation was not recorded")
 
+    app[CALCULATION_DAY] = read_day
+    app[CALCULATION_DETAIL] = read_detail
     app.router.add_get("/v1/planning-performance", daily)
     app.router.add_get("/v1/planning-performance/{identity}", detail)
     return record

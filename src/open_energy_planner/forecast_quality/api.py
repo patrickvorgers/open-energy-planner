@@ -381,27 +381,21 @@ def register(
         )
         return await response_with_models(result)
 
-    async def read_mcp_day(day, *, solar_source_id=None):
-        """Attach only the selected source's retained satellite evidence for hourly reads."""
+    async def read_mcp_day(day, *, source_id=None):
+        """Read one selected source and only its already retained satellite evidence."""
         result = await read_day(day)
-        if solar_source_id is None:
+        if source_id is None:
             return result
-        selected = next(
-            (
-                row
-                for row in result["series"]
-                if row["id"] == solar_source_id and row.get("scope") == "solar"
-            ),
-            None,
-        )
+        selected = next((row for row in result["series"] if row["id"] == source_id), None)
         if selected is None:
             raise web.HTTPBadRequest(
-                text="Choose a solar source ID from the selected day's forecast summary."
+                text="Choose a source ID from the selected day's forecast summary."
             )
-        start, end = (datetime.fromisoformat(result[key]) for key in ("start", "end"))
-        await _attach_satellite_radiation(
-            [selected], radiation.read_cached, start, end, datetime.now(UTC)
-        )
+        if selected.get("scope") == "solar":
+            start, end = (datetime.fromisoformat(result[key]) for key in ("start", "end"))
+            await _attach_satellite_radiation(
+                [selected], radiation.read_cached, start, end, datetime.now(UTC)
+            )
         return {**result, "series": [selected]}
 
     app[DAILY_FORECAST_EVIDENCE] = read_mcp_day

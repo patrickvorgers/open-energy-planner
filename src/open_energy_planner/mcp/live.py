@@ -11,7 +11,12 @@ _MAX_SOURCES = 24
 
 
 def _battery_readings(live, now):
-    """Omit stale or missing values without manufacturing battery measurements."""
+    """Read fresh battery roles independently of other live energy channels."""
+    return _observed_readings(live, now, ("battery.",))
+
+
+def _observed_readings(live, now, prefixes):
+    """Keep accepted normalized values and explicit nulls for stale captures."""
     report = live.report if live else None
     if report is None or live.configuration is None:
         return {"captured_at": None, "readings": []}
@@ -28,12 +33,12 @@ def _battery_readings(live, now):
                 "observed_at": reading.observed_at.isoformat(),
             }
             for reading in report.readings
-            if reading.key.startswith("battery.") and reading.key in bindings
+            if reading.key.startswith(prefixes) and reading.key in bindings
         ][:_MAX_SOURCES],
         "issues": [
             {"key": issue.key, "reason": issue.reason}
             for issue in report.issues
-            if issue.key.startswith("battery.")
+            if issue.key.startswith(prefixes)
         ][:_MAX_SOURCES],
     }
 
@@ -62,6 +67,7 @@ def live_energy(app, live, ev, *, now=None):
     return {
         "as_of": now.isoformat(),
         "battery": _battery_readings(live, now),
+        "grid_and_household": _observed_readings(live, now, ("grid.power", "household.power")),
         "solar": [
             {
                 "source_id": source.source_id,

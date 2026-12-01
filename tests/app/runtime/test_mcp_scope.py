@@ -1,0 +1,256 @@
+"""Check expanded question coverage through the actual scoped MCP listener."""
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+
+from aiohttp.test_utils import TestClient, TestServer
+
+from open_energy_planner.activities.api import EVENTS
+from open_energy_planner.app import create_app
+from open_energy_planner.appliances.cycles.api import CYCLE_STATUS
+from open_energy_planner.appliances.ev.api import EV_SETTINGS
+from open_energy_planner.appliances.thermal.api import THERMAL_STATUS
+from open_energy_planner.notifications.api import NOTIFICATIONS
+from open_energy_planner.notifications.model import NoticeText, Notification
+from tests.app.planning.test_planning_pipeline import ImmediateSolver
+from tests.app.runtime.test_mcp import _ADMIN, _active_plan, _settings
+from tests.app.runtime.test_mcp_reports import _call
+from tests.ha_contract.support.metadata import setup_metadata
+
+
+def test_window_uses_retained_plan_and_original_financial_comparison(tmp_path):
+    """The same published plan yields identical window costs and bounded flows via MCP."""
+
+    async def scenario():
+        """Compare a full day with the existing three-scenario Planning reader."""
+        app = create_app(tmp_path, _ADMIN["Authorization"].split()[-1], solver=ImmediateSolver())
+        async with TestClient(TestServer(app)) as client:
+            token = (await _settings(client, "POST"))["token"]
+            summary, archive = await _active_plan(client, token)
+            plan_id = summary["plan"]["plan_id"]
+            start = datetime.fromisoformat(summary["plan"]["start"])
+            arguments = {
+                "start": start.isoformat(),
+                "end": (start + timedelta(hours=24)).isoformat(),
+            }
+            result = (await _call(client, token, "get_plan_window", **arguments))[
+                "structuredContent"
+            ]
+            original = await client.get(
+                f"/v1/plans/{plan_id}/comparison", params=arguments, headers=_ADMIN
+            )
+            assert original.status == 200
+            assert result["scenarios"] == (await original.json())["scenarios"]
+            assert set(result["scenarios"]) == {"optimizer", "without_battery", "self_consumption"}
+            first = dict(
+                zip(result["optimizer_columns"], result["optimizer_intervals"][0], strict=True)
+            )
+            assert first["start_offset_seconds"] == 0
+            assert (
+                first["import_rate_per_kwh"]
+                == archive["input_snapshot"]["problem"]["intervals"][0]["buy_price"]
+            )
+            history = (await _call(client, token, "get_plan_history"))["structuredContent"]
+            assert history["plans"][0]["plan_id"] == plan_id
+            explicit = await _call(client, token, "get_plan_window", plan_id=plan_id, **arguments)
+            assert explicit["structuredContent"] == result
+            invalid = await _call(client, token, "get_plan_window", plan_id="absent", **arguments)
+            assert invalid["isError"] and "not found" in invalid["content"][0]["text"]
+
+    asyncio.run(scenario())
+
+
+def test_diagnostics_and_operating_tools_avoid_private_configuration(tmp_path):
+    """Current app evidence supplies actionable notices and distinguishes unconfigured domains."""
+
+    async def scenario():
+        """Query actual app ownership seams without starting additional work."""
+        app = create_app(tmp_path, _ADMIN["Authorization"].split()[-1], source="home_assistant")
+        app[NOTIFICATIONS].register(
+            "fixture",
+            lambda: (
+                Notification(
+                    "input",
+                    "missing_meter",
+                    NoticeText(
+                        "Grid meter unavailable",
+                        "Check the meter in Home Assistant.",
+                        "Open installation",
+                        "/installation",
+                    ),
+                    blocks=("planning",),
+                    detail="private-diagnostic-sentinel",
+                ),
+            ),
+        )
+        async with TestClient(TestServer(app)) as client:
+            assert (
+                await client.post("/v1/ha/catalogue", headers=_ADMIN, json=setup_metadata())
+            ).status == 200
+            token = (await _settings(client, "POST"))["token"]
+            diagnostics = (await _call(client, token, "get_diagnostics"))["structuredContent"]
+            notice = next(
+                row for row in diagnostics["notifications"] if row["code"] == "missing_meter"
+            )
+            assert notice["message"] == "Check the meter in Home Assistant."
+            assert notice["blocks"] == ["planning"] and notice["action_path"] == "/installation"
+            assert "private-diagnostic-sentinel" not in repr(diagnostics)
+            contract = (await _call(client, token, "get_contract"))["structuredContent"]
+            assert contract["status"] == "not_configured"
+            installation = (await _call(client, token, "get_installation"))["structuredContent"]
+            assert installation["configured"] is False
+            forecasts = (await _call(client, token, "get_current_forecasts"))["structuredContent"]
+            assert forecasts["sources"][0]["source_id"] == "household"
+            assert forecasts["sources"][0]["available"] is False
+            for kind, field in (("cycle", "devices"), ("ev", "vehicles"), ("thermal", "devices")):
+                device = (await _call(client, token, "get_device_status", kind=kind))[
+                    "structuredContent"
+                ]
+                assert device[field] == []
+            performance = (await _call(client, token, "get_planning_performance"))[
+                "structuredContent"
+            ]
+            assert performance["count"] == 0 and performance["slowest"] is None
+            storage = (await _call(client, token, "get_data_storage", period="week"))[
+                "structuredContent"
+            ]
+            assert storage["capacity"]["backend"] == "sqlite"
+            assert storage["capacity"]["database_bytes"] > 0
+            assert str(tmp_path) not in repr(storage)
+
+    asyncio.run(scenario())
+
+
+def test_activity_cursor_and_current_work(tmp_path):
+    """Stored outcomes page without duplicates and scheduled work stays separately labeled."""
+
+    async def scenario():
+        """Publish owned activity through Events and read pages over MCP."""
+        app = create_app(tmp_path, _ADMIN["Authorization"].split()[-1])
+        async with TestClient(TestServer(app)) as client:
+            token = (await _settings(client, "POST"))["token"]
+            events = app[EVENTS]
+            for index in range(22):
+                await events.start("fixture", "mcp-fixture", f"Activity {index}")
+            events.scheduled(
+                "fixture", "fixture-next", "Next check", datetime.now(UTC) + timedelta(hours=1)
+            )
+            await events.flush()
+            first = (await _call(client, token, "get_recent_activity", kind="mcp-fixture"))[
+                "structuredContent"
+            ]
+            assert len(first["activities"]) == 20
+            second = (
+                await _call(
+                    client, token, "get_recent_activity", kind="mcp-fixture", before=first["next"]
+                )
+            )["structuredContent"]
+            assert len(second["activities"]) == 2 and second["next"] is None
+            assert {row["title"] for row in first["activities"]}.isdisjoint(
+                row["title"] for row in second["activities"]
+            )
+            assert any(row["title"] == "Next check" for row in first["current"]["scheduled"])
+
+    asyncio.run(scenario())
+
+
+def test_device_question_answers_keep_predictions_and_commands_separate(tmp_path):
+    """Selected devices expose expected outcomes and omit command claims."""
+
+    async def ev_status():
+        """Provide the app owner's selected-vehicle and charge-point projections."""
+        return {
+            "points": [
+                {
+                    "id": "charge-point",
+                    "vehicle_id": "vehicle",
+                    "status": "ready",
+                    "actual": {"connected": True, "power_w": 0},
+                    "schedule": {"target_soc": 80, "predicted_soc": 72, "shortfall_kwh": 4.8},
+                }
+            ],
+            "vehicles": [
+                {
+                    "id": "vehicle",
+                    "name": "Test vehicle",
+                    "target_soc": 80,
+                    "next_departure": "2026-12-02T07:00:00+01:00",
+                    "actual": {"soc": 55, "basis": "measured"},
+                }
+            ],
+        }
+
+    async def boiler_status():
+        """Provide one original boiler interval beside a measured temperature."""
+        return {
+            "applications": [],
+            "devices": [
+                {
+                    "id": "boiler",
+                    "minimum_c": 50,
+                    "actual": {"temperature_c": 44},
+                    "planned": [
+                        {
+                            "start": "2026-12-02T03:00:00+00:00",
+                            "end": "2026-12-02T03:15:00+00:00",
+                            "power_w": 2000,
+                            "end_c": 46,
+                            "shortfall_kwh": 0.3,
+                        }
+                    ],
+                }
+            ],
+        }
+
+    async def cycle_status():
+        """Provide learning and execution evidence plus an excluded command claim."""
+        return {
+            "devices": [
+                {
+                    "entity_id": "sensor.washer",
+                    "shiftable": True,
+                    "learning_status": "ready",
+                    "learned_profile": {"samples": 5},
+                    "task": {
+                        "status": "running",
+                        "attempt": {
+                            "status": "confirmed",
+                            "id": "private-claim-sentinel",
+                        },
+                    },
+                    "request": {"attempt_id": "private-claim-sentinel"},
+                }
+            ]
+        }
+
+    async def scenario():
+        """Exercise focused device lookup with the real MCP selection and response boundary."""
+        app = create_app(tmp_path, _ADMIN["Authorization"].split()[-1])
+        app[EV_SETTINGS], app[THERMAL_STATUS], app[CYCLE_STATUS] = (
+            ev_status,
+            boiler_status,
+            cycle_status,
+        )
+        async with TestClient(TestServer(app)) as client:
+            token = (await _settings(client, "POST"))["token"]
+            ev = (await _call(client, token, "get_device_status", kind="ev", device_id="vehicle"))[
+                "structuredContent"
+            ]
+            assert ev["vehicles"][0]["actual"]["soc"] == 55
+            assert ev["points"][0]["schedule"]["predicted_soc"] == 72
+            assert ev["points"][0]["schedule"]["shortfall_kwh"] == 4.8
+            boiler = (
+                await _call(client, token, "get_device_status", kind="thermal", device_id="boiler")
+            )["structuredContent"]
+            assert boiler["devices"][0]["actual"]["temperature_c"] == 44
+            assert boiler["timeline"]["rows"][0][2:] == [2000, 46, 0.3]
+            cycle = (
+                await _call(
+                    client, token, "get_device_status", kind="cycle", device_id="sensor.washer"
+                )
+            )["structuredContent"]
+            assert cycle["devices"][0]["task"]["status"] == "running"
+            assert cycle["devices"][0]["learned_profile"]["samples"] == 5
+            assert "private-claim-sentinel" not in repr(cycle)
+
+    asyncio.run(scenario())
