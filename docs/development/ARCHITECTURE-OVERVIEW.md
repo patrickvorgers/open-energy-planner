@@ -38,6 +38,7 @@ flowchart LR
         ARCHIVE[("Shared database<br/>Configuration, history and plan archives")]
         INSIGHTS["Evaluate savings and forecast quality"]
         UI["Authenticated API and web UI<br/>Configuration, plans, insights and activity"]
+        MCP["Optional MCP interface<br/>Bounded read-only OEP views"]
         ARCHIVE --> INSIGHTS --> UI
     end
 
@@ -50,12 +51,17 @@ flowchart LR
 
     SOURCES --> CORE
     CORE -->|Validated plan| REPORTING
+    CHECKS -->|Committed plan and input evidence| MCP
     CORE -->|Complete plan| EXECUTION
 
     style CORE fill:#eef5fc,stroke:#1c5a90,color:#172c41
     style REPORTING fill:#eef5fc,stroke:#1c5a90,color:#172c41
     style EXECUTION fill:#ecf8f3,stroke:#237558,color:#173a30
 ```
+
+MCP clients use a separate, revocable credential. The tools reuse the app’s planning,
+reporting and measurement owners. The
+[MCP setup guide](../users/installation.md#mcp-access) explains the Home Assistant LAN port and local HTTP client connection.
 
 ## Internal module and data flows
 
@@ -142,7 +148,9 @@ flowchart TD
     ADAPTERS --> MARKET["prices/service.py<br/>Cache source data and assemble contiguous spot prices"]
     PREF["prices/selection.py<br/>Evaluate forecasts and set daily preferences"] --> MARKET
     MARKET -->|Selected version, native resolution and coverage| CONTRACT["contracts/<br/>Build effective import and export rates"]
-    TERMS["Contract configuration<br/>Market area, supplier rules, taxes and bonuses"] --> CONTRACT
+    GEO["Open-Meteo geocoding"] -->|Named places in the installation country| PICKER["Installation place search"]
+    PICKER -->|Selected coordinates and timezone| TERMS["Contract configuration<br/>Market area, supplier rules, taxes and bonuses"]
+    TERMS --> CONTRACT
     CONTRACT -->|Effective buy and sell rates| LIVE["Live planning inputs"]
     MARKET -->|Source status and original market values| READ["Price API and plan evidence"]
 ```

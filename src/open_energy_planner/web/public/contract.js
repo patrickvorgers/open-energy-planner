@@ -3,21 +3,24 @@ import {bindSettingsActions, sessionResponse} from "./settings-actions.js";
 import {SaveBar} from "./save-bar.js";
 import {confirmAction} from "./confirmation.js";
 import {refreshNotifications} from "./notifications.js";
+import {createLocationSelector, locationLabel} from "./location-selector.js";
 /** Edit app-owned dated rules. Arithmetic and money validation stay on the server. */
 const base = document.querySelector('meta[name="oep-api-base"]').content;
 const find = (id) => document.getElementById(id);
 let token = "", version = null, timezone = "UTC", revision = 0, previewed = -1, busy = false;
 const AUTO_PREVIEW_DELAY_MS = 600;
 const BONUS_HISTORY_REFRESH_MS = 3000;
-let previewTimer = null, loading = false;
+let previewTimer = null, previewGeneration = 0, loading = false;
 let contractId = null, selectedPeriod = 0, editing = false;
 bindSettingsActions();
 const periods = [];
 const bonusEditors = new WeakMap();
 const conditionEditors = new WeakMap();
 const monthlyEditors = new WeakMap();
+const locationEditors = new WeakMap();
+let installationPlace = {};
 const activeStarts = {};
-const saveState = new SaveBar({form: "contract-editor", bar: "contract-save-bar", save: "save-contract", discard: "reload-contract", status: "contract-save-state", canSave: () => editing && periods.length > 0 && previewed === revision, read: () => [...document.querySelectorAll("#contract-identity input, #contract-identity select, #contract-periods input, #contract-periods select")].map(input => [input.type, input.type === "checkbox" ? input.checked : input.value])});
+const saveState = new SaveBar({form: "contract-editor", bar: "contract-save-bar", save: "save-contract", discard: "reload-contract", status: "contract-save-state", canSave: () => editing && periods.length > 0 && previewed === revision, read: () => [...document.querySelectorAll("#contract-identity input, #contract-identity select, #contract-periods input, #contract-periods select")].filter(input => !input.hasAttribute("data-location-query")).map(input => [input.type, input.type === "checkbox" ? input.checked : input.value])});
 const say = (message) => { find("contract-status").textContent = message; saveState.update(message); };
 
 async function api(path, method = "GET", body) {
@@ -310,14 +313,27 @@ function addBonusEditor(parent, period, value, isEnabled) {
     inputs.end_time = field(timing, "Window end", value.end_time, "HH:MM, excluded. Clock windows may cross midnight.");
     inputs.start_time.type = inputs.end_time.type = "time";
     const monthly = monthlyEditor(box, value.monthly_schedule); monthlyEditors.set(inputs, monthly);
+    const location = attachDaylightLocation(box, inputs, value);
     const update = () => {
         monthly.setActive(inputs.window.value === "monthly_schedule");
+        location.setActive(enabled.checked && inputs.window.value === "daylight");
         box.hidden = !enabled.checked; box.disabled = !enabled.checked;
         for (const key of ["start_time", "end_time"]) { inputs[key].disabled = inputs.window.value !== "clock"; inputs[key].parentElement.hidden = inputs[key].disabled; }
     };
     enabled.addEventListener("change", () => { update(); changed(); });
     inputs.window.addEventListener("change", update); update();
     return {inputs, enabled, box};
+}
+
+/** Attach the reusable place picker to the draft of this bonus rule. */
+function attachDaylightLocation(parent, inputs, value) {
+    const selector = createLocationSelector(parent, {
+        initial: value.daylight_location, installation: installationPlace,
+        search: async name => (await api('v1/locations/search?q=' + encodeURIComponent(name))).places,
+        onChange: changed,
+    });
+    locationEditors.set(inputs, selector);
+    return selector;
 }
 
 /** Keep the saved reset day until the user supplies a replacement policy. */
@@ -336,6 +352,10 @@ function readAnnualReset(inputs, value, validate) {
 function readBonusWindow(value, inputs) {
     if (value.window !== "clock") value.start_time = value.end_time = null;
     if (value.window === "monthly_schedule") value.monthly_schedule = monthlyEditors.get(inputs).read();
+    if (value.window === "daylight") {
+        const place = locationEditors.get(inputs).read();
+        if (place) value.daylight_location = place;
+    }
 }
 
 /** Capture the optional terms separately from the supplier's base tariff. */
@@ -373,6 +393,7 @@ function zeroBonusAtRule(previous, period, previousContract) {
         prevent_battery_export: false, price_condition: null, window: "always", start_time: null, end_time: null,
     };
     delete value.monthly_schedule;
+    delete value.daylight_location;
     if (previousContract !== period.contract_start.value) delete value.rule_id;
     return value;
 }
@@ -470,22 +491,24 @@ function renderContractPreview(result, proposed) {
     });
 }
 
-/** A failed or stale preview cannot authorize saving a newer draft revision. */
+/** Only the latest request for the current draft may publish preview results. */
 async function preview() {
     clearTimeout(previewTimer);
     if (busy || loading) return;
     const requestRevision = revision;
+    const requestGeneration = ++previewGeneration;
+    const ownsPreview = () => requestRevision === revision && requestGeneration === previewGeneration;
     try {
         const proposed = payload();
         const result = await api("v1/contracts/preview", "POST", proposed);
-        if (revision !== requestRevision) return;
+        if (!ownsPreview()) return;
         renderContractPreview(result, proposed);
         previewed = revision;
         find("save-contract").disabled = false;
         say(saveState.dirty ? "Rates validated. Check the examples, then Save contract." : "Saved rates validated.");
         if (result.bonus_history_pending) previewTimer = setTimeout(preview, BONUS_HISTORY_REFRESH_MS);
     } catch (error) {
-        if (revision !== requestRevision) return;
+        if (!ownsPreview()) return;
         previewed = -1;
         find("save-contract").disabled = true;
         say(`${error.message}. Changes remain unsaved.`);
@@ -732,6 +755,7 @@ async function budgets(refreshed = false) {
 /** Bind saved rules to the current installation before rebuilding the editor. */
 function prepareContractEditor(result, setup) {
     timezone = setup.catalogue?.data?.timezone;
+    installationPlace = {country: setup.catalogue?.data?.country};
     if (!timezone) throw new Error("Connect Home Assistant before editing contract dates: its installation timezone is required.");
     useHomeAssistantTimezone(timezone);
     if (!result.contract_id) throw new Error("The app contract identity is unavailable. Reload before editing.");
@@ -860,7 +884,10 @@ find("bonus-budget-actions").onsubmit = event => event.preventDefault();
 find("contract-editor").onsubmit = async (event) => {
     event.preventDefault();
     if (busy || previewed !== revision) return;
-    busy = true; saveState.begin(); syncEditor();
+    busy = true;
+    // The save attempt owns feedback once it starts.
+    previewGeneration += 1;
+    saveState.begin(); syncEditor();
     const savedRevision = revision;
     try {
         const result = await api("v1/contracts", "PUT", payload()); version = result.version;
@@ -959,6 +986,9 @@ function appendBonusTerms(summary, bonus) {
         ["Annual reset", bonus.reset_basis.selectedOptions[0].textContent],
         ["Battery export during paid window", bonus.prevent_battery_export.checked ? "Prevented in planning" : "Allowed"],
     ];
+    if (bonus.window.value === "daylight") {
+        facts.splice(3, 0, ["Reference location", locationLabel(locationEditors.get(bonus).read())]);
+    }
     for (const [label, value] of facts) contractFact(summary, label, value);
 }
 

@@ -532,33 +532,38 @@ def _validate_space_heating_quantities(row):
         raise ValueError("Invalid space heating execution bounds")
 
 
+def _parse_plan_step(raw, previous_end):
+    """Validate the next contiguous interval and its concrete device commands."""
+    if not isinstance(raw, dict):
+        raise ValueError("Invalid step")  # noqa: TRY004 - Preserve the existing ValueError validation contract.
+    start, end = timestamp(raw.get("start")), timestamp(raw.get("end"))
+    grid_control_mode = raw.get("grid_control_mode")
+    if grid_control_mode not in ("zero_grid", "inactive") or start >= end:
+        raise ValueError("Invalid interval or grid control mode")
+    if previous_end not in (None, start):
+        raise ValueError("Plan intervals must be contiguous")
+    devices = device_commands(raw.get("devices"))
+    has_grid_follower = any(
+        device_item.kind == "battery" and device_item.mode == "follow_grid_target"
+        for device_item in devices
+    )
+    if has_grid_follower != (grid_control_mode == "zero_grid"):
+        raise ValueError("Grid command and battery follower modes disagree")
+    return Step(start, end, Command(grid_control_mode, devices))
+
+
 def _parse_plan_steps(raw_steps):
-    """Validate contiguous steps and stable device capabilities inside one plan."""
-    steps = []
-    if not isinstance(raw_steps, list) or not 1 <= len(raw_steps) <= (MAX_INSTALLATION_STEPS):
+    """Check that the ordered device capabilities remain stable across valid steps."""
+    if not isinstance(raw_steps, list) or not 1 <= len(raw_steps) <= MAX_INSTALLATION_STEPS:
         raise ValueError("Invalid step count")
-    for raw in raw_steps:
-        if not isinstance(raw, dict):
-            raise ValueError("Invalid step")  # noqa: TRY004 - Preserve the existing ValueError validation contract.
-        start, end = timestamp(raw.get("start")), timestamp(raw.get("end"))
-        grid_control_mode = raw.get("grid_control_mode")
-        if grid_control_mode not in ("zero_grid", "inactive") or start >= end:
-            raise ValueError("Invalid interval or grid control mode")
-        if steps and start != steps[-1].end:
-            raise ValueError("Plan intervals must be contiguous")
-        devices = device_commands(raw.get("devices"))
-        if any(
-            device_item.kind == "battery" and device_item.mode == "follow_grid_target"
-            for device_item in devices
-        ) != (grid_control_mode == "zero_grid"):
-            raise ValueError("Grid command and battery follower modes disagree")
-        if steps and tuple(
-            (device_item.device_id, device_item.kind) for device_item in devices
-        ) != tuple(
-            (device_item.device_id, device_item.kind) for device_item in steps[0].command.devices
-        ):
+    first = _parse_plan_step(raw_steps[0], None)
+    membership = tuple((item.device_id, item.kind) for item in first.command.devices)
+    steps = [first]
+    for raw in raw_steps[1:]:
+        step = _parse_plan_step(raw, steps[-1].end)
+        if tuple((item.device_id, item.kind) for item in step.command.devices) != membership:
             raise ValueError("Plan device capabilities changed within one revision")
-        steps.append(Step(start, end, Command(grid_control_mode, devices)))
+        steps.append(step)
     return steps
 
 
@@ -659,6 +664,18 @@ class Schedule:
 
     def _check_candidate(self, candidate, document, now):
         """Keep plan identity, revision and local validity checks independent of parsing."""
+        self._check_candidate_validity(candidate, now)
+        if self.plan:
+            if candidate.plan_id == self.plan.plan_id:
+                if document != self.document:
+                    raise ValueError("Plan ID reused with different contents")
+                return False
+            if candidate.generated_at <= self.plan.generated_at:
+                raise ValueError("Older candidate cannot replace current plan")
+        return True
+
+    def _check_candidate_validity(self, candidate, now):
+        """Check candidate configuration and timing before considering replacement."""
         if candidate.config_revision != self.config_revision:
             raise RevokedPlan("Plan was prepared for a different configuration")
         if (
@@ -670,14 +687,6 @@ class Schedule:
             raise ValueError("Future generation or expired candidate")
         if (now - candidate.generated_at).total_seconds() > self.max_age_seconds:
             raise ValueError("Candidate too old")
-        if self.plan:
-            if candidate.plan_id == self.plan.plan_id:
-                if document != self.document:
-                    raise ValueError("Plan ID reused with different contents")
-                return False
-            if candidate.generated_at <= self.plan.generated_at:
-                raise ValueError("Older candidate cannot replace current plan")
-        return True
 
     def invalidate(self):
         """Revoke commands and require a strictly newer generation, including after recovery."""

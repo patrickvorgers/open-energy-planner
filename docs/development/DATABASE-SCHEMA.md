@@ -1967,6 +1967,14 @@ Runtime manual preferences change only after commit. Normalized price documents,
 the existing `current.json` list, old hashes and historical plans are unchanged.
 
 
+### Fixed daylight location documents
+
+Export bonus JSON in the `contracts` document namespace may include
+`daylight_location` on a `daylight` window. It contains `name`, `country`,
+`region`, `latitude`, `longitude` and `timezone`. A saved place is part of the
+immutable contract revision. Omitted locations continue to use the installation
+location and preserve the original document identity. No SQL schema changes.
+
 ### Monthly bonus window documents
 
 The `contracts` namespace in `oep_documents` additionally accepts bonus JSON with

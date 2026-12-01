@@ -15,7 +15,7 @@ from open_energy_planner.home_assistant.catalogue import (
 )
 from open_energy_planner.home_assistant.setup_catalogue import SetupDiscovery
 from open_energy_planner.installation.api import catalogue as installation_catalogue
-from open_energy_planner.installation.api import warnings
+from open_energy_planner.installation.api import places, warnings
 from open_energy_planner.installation.calculation.annual_estimate import annual_estimate
 from open_energy_planner.installation.model import InstallationProblem, PVUnit, shared_inverter_ids
 from open_energy_planner.installation.storage import document, parse, sources
@@ -427,6 +427,7 @@ def register(
     app.router.add_post("/v1/ha/catalogue", discovery_handler.discovery)
     app.router.add_get("/v1/ha/catalogue/refresh", source_refresh)
     app.router.add_post("/v1/ha/catalogue/refresh", source_refresh)
+    places.register(app, catalogue)
     app.router.add_get("/v1/setup", settings)
     app.router.add_put("/v1/setup", configure)
     app.router.add_post("/v1/setup/preview", preview)

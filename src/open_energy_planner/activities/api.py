@@ -1,6 +1,7 @@
 """Authenticated activity history and cursor-based live subscriptions."""
 
 import asyncio
+from collections.abc import Callable
 from contextlib import suppress
 from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
@@ -11,6 +12,7 @@ from ..storage.adapters.activities import ActivityStore
 from .events import Events, Outcome
 
 EVENTS = web.AppKey("events", Events)
+ACTIVITY_DAY = web.AppKey("activity_day", Callable)
 
 
 def _history_before(value):
@@ -28,10 +30,10 @@ def _history_before(value):
     return parsed.astimezone(UTC).isoformat(), identity
 
 
-def _history_window(query, now, zone):
+def _history_window(day, limit, now, zone):
     """Convert both local midnights separately so daylight-saving days keep their actual length."""
-    selected = date.fromisoformat(query.get("day", now.astimezone(zone).date().isoformat()))
-    limit = int(query.get("limit", "100"))
+    selected = date.fromisoformat(day) if day is not None else now.astimezone(zone).date()
+    limit = int(limit)
     if not 1 <= limit <= 100:
         raise ValueError("Invalid page size")
     start = datetime.combine(selected, time(), zone).astimezone(UTC)
@@ -98,7 +100,7 @@ def register(app, engine, notifications, timezone):
                 )
             await events.close()
 
-    async def history(request):
+    async def read_day(*, day=None, limit=100, before=None, kind=None, flush=False):
         """Use installation-local days, including DST. History pages are bounded to 100 executions."""
         zone_name = timezone()
         if not zone_name:
@@ -106,32 +108,40 @@ def register(app, engine, notifications, timezone):
         zone = ZoneInfo(zone_name)
         now = events.clock()
         try:
-            selected, start, end, limit = _history_window(request.query, now, zone)
-            before = _history_before(request.query.get("before"))
+            selected, start, end, limit = _history_window(day, limit, now, zone)
+            before = _history_before(before)
         except (ValueError, OverflowError):
             raise web.HTTPBadRequest(
                 text="Choose a valid day, page size and activity cursor"
             ) from None
         start = max(start, now - timedelta(days=7))
-        kind = request.query.get("kind")
         if kind is not None and not 1 <= len(kind) <= 128:
             raise web.HTTPBadRequest(text="Invalid activity type")
         try:
-            await events.flush()
+            if flush:
+                await events.flush()
             rows = await asyncio.to_thread(store.read, start, end, before, limit + 1, kind)
         except (OSError, ValueError):
             raise web.HTTPServiceUnavailable(text="Activity history is unavailable") from None
-        return web.json_response(
-            {
-                "day": selected.isoformat(),
-                "timezone": zone_name,
-                "activities": rows[:limit],
-                "next": f"{rows[limit - 1]['started_at']}|{rows[limit - 1]['id']}"
-                if len(rows) > limit
-                else None,
-            },
-            headers={"Cache-Control": "no-store"},
+        return {
+            "day": selected.isoformat(),
+            "timezone": zone_name,
+            "activities": rows[:limit],
+            "next": f"{rows[limit - 1]['started_at']}|{rows[limit - 1]['id']}"
+            if len(rows) > limit
+            else None,
+        }
+
+    async def history(request):
+        """Return the browser history page after draining pending activity writes."""
+        result = await read_day(
+            day=request.query.get("day"),
+            limit=request.query.get("limit", "100"),
+            before=request.query.get("before"),
+            kind=request.query.get("kind"),
+            flush=True,
         )
+        return web.json_response(result, headers={"Cache-Control": "no-store"})
 
     async def subscribe(request):
         """A bounded long poll accepts bearer headers and keeps credentials out of URLs."""
@@ -153,6 +163,7 @@ def register(app, engine, notifications, timezone):
                 subscribed.clear()
 
     app.cleanup_ctx.append(lifecycle)
+    app[ACTIVITY_DAY] = read_day
     app.router.add_get("/v1/activities", history)
     app.router.add_get("/v1/events", subscribe)
     return events

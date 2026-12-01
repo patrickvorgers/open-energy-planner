@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from collections.abc import Callable
 from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -34,6 +35,9 @@ from .runtime import SavingsRuntime, quarter
 from .scenarios import ScenarioViews
 from .storage.adapters.sqlalchemy import SettlementStore
 from .windows import window_summary
+
+DAILY_SAVINGS = web.AppKey("daily_savings", Callable)
+PLAN_WINDOW = web.AppKey("plan_window", Callable)
 
 # Only these reviewed owned literals may cross the public error boundary.
 PUBLIC_VALIDATION_MESSAGES = (
@@ -353,6 +357,7 @@ def register(
         SettlementStore(plans.engine), SqlDocuments(plans.engine, "savings"), plans
     )
     daily = DailySavings(runtime)
+    app[DAILY_SAVINGS] = daily.overview
 
     valuations = PlanValuations(runtime.documents, plans)
     scenario_views = ScenarioViews()
@@ -507,6 +512,18 @@ def register(
             ) from None
         return web.json_response(result, headers={"Cache-Control": "no-store"})
 
+    async def read_window(plan_id, window, *, request=None, plan=None):
+        """Read the recorded plan and its independent financial comparison."""
+        if plan is None:
+            plan = await asyncio.to_thread(plans.get_plan, plan_id)
+        if plan is None:
+            raise web.HTTPNotFound(text="Original plan not found")
+        views = await _expected_scenarios(request, plan, scenario_views)
+        result = await _expected_window(plan, views["scenarios"], window)
+        return plan, result
+
+    app[PLAN_WINDOW] = read_window
+
     async def expected(request):
         """Read original comparisons or a financial period without activating advice.
 
@@ -546,8 +563,7 @@ def register(
             }
             return await _expected_response(request, projection)
         if window:
-            comparison_views = await _expected_scenarios(request, plan, scenario_views)
-            result = await _expected_window(plan, comparison_views["scenarios"], window)
+            _, result = await read_window(plan["plan_id"], window, request=request, plan=plan)
             return await _expected_response(request, result)
         result = await _expected_original(plan, view, valuations, contracts)
         result.update(await _expected_scenarios(request, plan, scenario_views))

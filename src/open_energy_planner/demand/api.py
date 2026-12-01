@@ -13,6 +13,7 @@ from open_energy_planner.history.importer import HistoryContinuityError, parse_r
 from open_energy_planner.runtime.diagnostics.logging import BackgroundLog, request_error_message
 from open_energy_planner.storage.writes import complete_write
 
+DEMAND_FORECAST_READ = web.AppKey("demand_forecast_read", object)
 PUBLIC_VALIDATION_MESSAGES = (
     "Complete the Home Assistant Energy dashboard first",
     "Timezone is managed in the Home Assistant installation settings",
@@ -24,6 +25,12 @@ _LOGGER = logging.getLogger(__name__)
 
 def register(app, demand, live, setup_catalogue, lock, persist_then_install, snapshot):
     """Register demand configuration and normalized history admission under the shared app lock."""
+
+    def read_forecasts(now):
+        """Read current demand and consumer forecasts without asking for history."""
+        return demand.document(now), demand.consumers.document(now=now)
+
+    app[DEMAND_FORECAST_READ] = read_forecasts
 
     async def demand_settings(_request):
         """Return cached model/quality/history status without fitting or fetching in this request."""

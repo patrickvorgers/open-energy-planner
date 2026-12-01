@@ -12,6 +12,18 @@ function hasMissingComponents(cash) {
     return cash?.coverage_seconds > 0 && (!cash.breakdown?.actual || !cash.breakdown?.without_battery);
 }
 
+/** Describe the coverage of the same matched amounts used by the period summary. */
+function resultStatus(cash, known, issue) {
+    let message = "No savings estimate is available for this period.";
+    if (known) {
+        message = cash.coverage_seconds === cash.expected_seconds
+            ? "All measured time in this period is included."
+            : "Partial period: Both costs include only the same available measured time. Missing intervals are excluded.";
+        if (cash.estimated_seconds > 0) message += " Includes reconstructed measurements.";
+    }
+    return issue ? `${message} ${issue}` : message;
+}
+
 /** Keep selection, loading and failed reads coherent across all amounts and the daily chart. */
 export function createSavingsView(host, api) {
     const find = id => host.querySelector(`#${id}`);
@@ -111,11 +123,7 @@ export function createSavingsView(host, api) {
         const known = cash?.savings != null && cash.coverage_seconds > 0;
         renderCosts(cash, currency, known);
         renderBreakdown(cash, currency);
-        const complete = known && cash.coverage_seconds === cash.expected_seconds;
-        const status = find("savings-status");
-        status.textContent = complete ? "All measured time in this period is included." : known ? "Partial period: Both costs include only the same available measured time. Missing intervals are excluded." : "No savings estimate is available for this period.";
-        if (known && cash.estimated_seconds > 0) status.textContent += " Includes reconstructed measurements.";
-        if (data.issue) status.textContent += " " + data.issue;
+        find("savings-status").textContent = resultStatus(cash, known, data.issue);
         draw(cash?.chart || [], currency, start, end, cash?.aggregation);
     }
     /** Read only stored results. Date changes never start a simulation or reset a bonus counter. */
