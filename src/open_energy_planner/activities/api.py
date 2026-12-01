@@ -13,6 +13,32 @@ from .events import Events, Outcome
 EVENTS = web.AppKey("events", Events)
 
 
+def _history_before(value):
+    """Normalize the exclusive page cursor without losing tied execution identities."""
+    if not value:
+        return value
+    stamp, identity = value.split("|", 1)
+    parsed = datetime.fromisoformat(stamp)
+    if (
+        parsed.utcoffset() is None
+        or len(identity) != 32
+        or any(character not in "0123456789abcdef" for character in identity)
+    ):
+        raise ValueError("Invalid cursor")
+    return parsed.astimezone(UTC).isoformat(), identity
+
+
+def _history_window(query, now, zone):
+    """Convert both local midnights separately so daylight-saving days keep their actual length."""
+    selected = date.fromisoformat(query.get("day", now.astimezone(zone).date().isoformat()))
+    limit = int(query.get("limit", "100"))
+    if not 1 <= limit <= 100:
+        raise ValueError("Invalid page size")
+    start = datetime.combine(selected, time(), zone).astimezone(UTC)
+    end = datetime.combine(selected + timedelta(days=1), time(), zone).astimezone(UTC)
+    return selected, start, end, limit
+
+
 def register(app, engine, notifications, timezone):
     """Compose global state after the archive lifecycle and before all domain workers."""
     store = ActivityStore(engine)
@@ -80,25 +106,8 @@ def register(app, engine, notifications, timezone):
         zone = ZoneInfo(zone_name)
         now = events.clock()
         try:
-            selected = date.fromisoformat(
-                request.query.get("day", now.astimezone(zone).date().isoformat())
-            )
-            limit = int(request.query.get("limit", "100"))
-            if not 1 <= limit <= 100:
-                raise ValueError("Invalid page size")
-            start = datetime.combine(selected, time(), zone).astimezone(UTC)
-            end = datetime.combine(selected + timedelta(days=1), time(), zone).astimezone(UTC)
-            before = request.query.get("before")
-            if before:
-                stamp, identity = before.split("|", 1)
-                parsed = datetime.fromisoformat(stamp)
-                if (
-                    parsed.utcoffset() is None
-                    or len(identity) != 32
-                    or any(character not in "0123456789abcdef" for character in identity)
-                ):
-                    raise ValueError("Invalid cursor")
-                before = (parsed.astimezone(UTC).isoformat(), identity)
+            selected, start, end, limit = _history_window(request.query, now, zone)
+            before = _history_before(request.query.get("before"))
         except (ValueError, OverflowError):
             raise web.HTTPBadRequest(
                 text="Choose a valid day, page size and activity cursor"
