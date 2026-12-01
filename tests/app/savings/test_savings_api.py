@@ -98,9 +98,10 @@ def test_archived_savings_selects_revision_and_pages_from_one_head(tmp_path):
         head_reads = []
 
         def observe(statement, parameters, **_unused):
-            """Count reads of the mutable savings archive head, including batch reads."""
+            """Count archive payload reads while startup can rebuild the metadata index."""
             if (
                 statement.startswith("SELECT")
+                and "oep_documents.payload" in statement
                 and "savings" in parameters
                 and "head.json" in parameters
             ):
