@@ -1,6 +1,8 @@
-"""Five retained years must not enlarge latest-state reads or the thirty-day scoring window."""
+"""Bound price evidence ingestion, current decision reads and the scoring window."""
 
 import json
+from dataclasses import replace
+from datetime import timedelta
 from itertools import islice
 from pathlib import Path
 from statistics import median
@@ -9,7 +11,7 @@ from time import perf_counter
 import pytest
 from sqlalchemy import event, func, select
 
-from open_energy_planner.prices.selection import ForecastSelection
+from open_energy_planner.prices.selection import ForecastPair, ForecastSelection, PublishedHour
 from open_energy_planner.prices.storage.adapters.selection_store import SqlAlchemySelectionStore
 from open_energy_planner.storage.adapters.lifecycle.schema import (
     ACTUALS,
@@ -192,3 +194,82 @@ def test_five_year_history_uses_bounded_reads_and_recent_scoring(selection_store
         output
         / f"price-history-{'identified-' if identified else ''}{adapter.engine.dialect.name}.json"
     ).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("identified", [False, True])
+def test_evidence_ingestion_batches_truth_and_first_receipts(selection_store, identified):
+    """Bound real write/query volume while preserving the original comparison and its decision."""
+    adapter, area = selection_store
+    if identified:
+        adapter = SqlAlchemySelectionStore(adapter.engine, sources=("primary", "alternative"))
+    selector = ForecastSelection(adapter, area, "primary", "alternative")
+    assert selector.states == {}
+    targets = tuple(END - timedelta(hours=hour) for hour in range(168, 0, -1))
+    pairs = tuple(
+        ForecastPair(1, target - timedelta(hours=30), target, 0.02, -0.01, "a" * 64, "b" * 64)
+        for target in targets
+    )
+    actuals = tuple(PublishedHour(target, 0.0, "c" * 64) for target in targets)
+    changed_pair = replace(pairs[0], primary_price=2.0, primary_version="d" * 64)
+    late_pair = replace(pairs[0], cohort=pairs[0].cohort + timedelta(hours=1))
+    altered_actual = replace(actuals[0], price=3.0, version="e" * 64)
+    corrected_actual = replace(actuals[0], version="f" * 64)
+    different_actual = replace(actuals[1], price=0.005, version="g" * 64)
+    statements = []
+
+    def capture(statement, **_unused):
+        """Count real pair and actual queries but exclude the independent daily aggregate."""
+        sql = statement.lower()
+        if "group by" not in sql and (ACTUALS.name in sql or adapter.pairs.name in sql):
+            statements.append(sql)
+
+    def update(pending_pairs, published_hours, day):
+        """Observe only one atomic admission round."""
+        statements.clear()
+        state = adapter.update(
+            area, pending_pairs, published_hours, day, day - timedelta(days=30), selector.decide
+        )
+        return state[1], len(statements)
+
+    event.listen(adapter.engine, "before_cursor_execute", capture, named=True)
+    try:
+        receipt = END - timedelta(days=8)
+        _, intake = update((pairs[0], changed_pair, *pairs[1:]), (), receipt)
+        _, retry = update((changed_pair, *pairs[1:]), (), receipt)
+        decision, truth = update((), (altered_actual, *actuals), END)
+        repeated, correction = update((late_pair,), (corrected_actual, different_actual), END)
+    finally:
+        event.remove(adapter.engine, "before_cursor_execute", capture)
+
+    assert repeated == decision
+    assert decision["streak"] == 1
+    assert decision["matched_hours"] == 168
+    assert decision["settled_days"] == 7
+    assert decision["primary_mae"] == pytest.approx(0.02)
+    assert decision["alternative_mae"] == pytest.approx(0.01)
+    next_day, _ = update((), (), END + timedelta(days=1))
+    assert next_day["primary_mae"] == pytest.approx((167 * 0.02 + 0.015) / 168)
+    assert next_day["alternative_mae"] == pytest.approx((167 * 0.01 + 0.015) / 168)
+    switched, _ = update((), (), END + timedelta(days=2))
+    assert switched["preferred_source"] == "alternative"
+    assert switched["reason"] == "switched_after_three_days"
+
+    pair_table = adapter.pairs
+    with adapter.engine.connect() as connection:
+        recorded_pairs = connection.execute(
+            select(pair_table.c.primary_price, pair_table.c.primary_version).where(
+                pair_table.c.area == area, pair_table.c.target == targets[0].isoformat()
+            )
+        ).all()
+        assert recorded_pairs == [(0.02, "a" * 64)]
+        recorded_actuals = connection.execute(
+            select(ACTUALS.c.price, ACTUALS.c.version)
+            .where(
+                ACTUALS.c.area == area,
+                ACTUALS.c.target.in_([target.isoformat() for target in targets[:2]]),
+            )
+            .order_by(ACTUALS.c.target)
+        ).all()
+        assert recorded_actuals == [(0.0, "f" * 64), (0.005, "g" * 64)]
+
+    assert (intake, retry, truth, correction) == (6, 4, 4, 3)
