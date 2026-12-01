@@ -48,7 +48,9 @@ def test_ingress_mcp_address_uses_the_mapped_lan_port(app_page):
     panel = page.get_by_role("region", name="MCP access")
     expect(panel).to_be_visible()
     expect(panel.locator("#mcp-address")).to_be_hidden()
-    expect(panel.locator("#mcp-url-help")).to_contain_text("Network settings")
+    expect(panel.locator("#mcp-url-help")).to_have_text(
+        "Use Home Assistant’s local hostname or IP address and the MCP port listed under Network on this app’s Home Assistant page."
+    )
 
     def with_mapped_port(route):
         """Supply Supervisor-side port evidence while keeping the real ingress session."""
