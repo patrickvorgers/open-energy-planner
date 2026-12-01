@@ -94,15 +94,11 @@ def history_evidence(rows, detected, *, sample_seconds=SAMPLE_SECONDS, start=Non
             "detected_cycles": detected,
         }
     first = start if start is not None else instant(rows[0]["at"])
-    until = end if end is not None else instant(rows[-1]["at"]) + timedelta(seconds=sample_seconds)
+    step = timedelta(seconds=sample_seconds)
+    until = end if end is not None else instant(rows[-1]["at"]) + step
     checked = [(instant(row["at"]), *history_quantities(row)) for row in rows]
     usable = sum(
-        current[1] is not None
-        and current[2] is not None
-        and previous[2] is not None
-        and current[2] >= previous[2]
-        and (current[0] - previous[0]).total_seconds() == sample_seconds
-        and first <= current[0] < until
+        first <= current[0] < until and _continuous_sample(previous, current, step)
         for previous, current in pairwise(checked)
     )
     return {
@@ -159,6 +155,16 @@ def statistics_profile(rows, started, completed, points, *, synthetic=False):
     )
 
 
+def _checked_sample_start(row, now, step_seconds):
+    """Require a complete sample on the declared measurement grid."""
+    if not isinstance(row, dict) or set(row) != {"at", "power_w", "kwh"}:
+        raise ValueError("Invalid appliance history sample")
+    at = instant(row["at"])
+    if at.timestamp() % step_seconds or at + timedelta(seconds=step_seconds) > now:
+        raise ValueError("History needs ordered completed intervals at the declared resolution")
+    return at
+
+
 def _checked_history(rows, now, sample_seconds):
     """Validate sample shape and chronology before normalizing unavailable measurements."""
     if sample_seconds not in (SAMPLE_SECONDS, HOURLY_SAMPLE_SECONDS):
@@ -167,14 +173,8 @@ def _checked_history(rows, now, sample_seconds):
         raise ValueError("Too many appliance history samples")
     checked = []
     for row in rows:
-        if not isinstance(row, dict) or set(row) != {"at", "power_w", "kwh"}:
-            raise ValueError("Invalid appliance history sample")
-        at = instant(row["at"])
-        if (
-            at.timestamp() % sample_seconds
-            or at + timedelta(seconds=sample_seconds) > now
-            or (checked and at <= checked[-1][0])
-        ):
+        at = _checked_sample_start(row, now, sample_seconds)
+        if checked and at <= checked[-1][0]:
             raise ValueError("History needs ordered completed intervals at the declared resolution")
         checked.append((at, *history_quantities(row)))
     return checked
@@ -216,8 +216,9 @@ def _record_live_activity(activity, checked, now, step, start_index, active, qui
     activity["quiet"] = quiet >= QUIET_SAMPLES and start_index is None and recent
 
 
-def _continuous_sample(previous, at, power, energy, step):
+def _continuous_sample(previous, current, step):
     """A time gap, invalid quantity or counter reset breaks the sampled cycle."""
+    at, power, energy = current
     return not (
         power is None
         or energy is None
@@ -227,18 +228,22 @@ def _continuous_sample(previous, at, power, energy, step):
     )
 
 
+def _first_quiet_sample(first, threshold):
+    """Use measured quiet power even though the first counter has no predecessor."""
+    _, power, energy = first
+    return int(power is not None and power <= threshold and energy is not None)
+
+
 def _scan_cycle_boundaries(checked, step, threshold, required_quiet, required_active):
     """Track quiet boundaries, interruptions and the unfinished tail by sample index."""
-    _, first_power, first_energy = checked[0]
-    # Its measured power proves quiet; only its energy delta is unknown.
-    quiet = int(first_power is not None and first_power <= threshold and first_energy is not None)
+    quiet = _first_quiet_sample(checked[0], threshold)
     active, start_index, last_active = 0, None, None
     candidates = []
-    for index, (previous, (at, power, energy)) in enumerate(pairwise(checked), start=1):
-        if not _continuous_sample(previous, at, power, energy, step):
+    for index, (previous, current) in enumerate(pairwise(checked), start=1):
+        if not _continuous_sample(previous, current, step):
             quiet, active, start_index, last_active = 0, 0, None, None
             continue
-        if power > threshold:
+        if current[1] > threshold:
             if start_index is None and quiet >= required_quiet:
                 start_index, active = index, 0
             if start_index is not None:
@@ -300,29 +305,42 @@ def detect_cycles(rows, now, *, sample_seconds=SAMPLE_SECONDS, activity=None):
     return cycles
 
 
-def hourly_profile(points, started_at, completed_at):
-    """Spread measured hourly energy uniformly into explicitly estimated quarter phases.
+def _finite_meter_counter(point):
+    """Accept only the existing numeric display bounds for an original meter value."""
+    value = point["kwh"]
+    return type(value) in (int, float) and isfinite(value) and abs(value) <= MAX_ENERGY_COUNTER_KWH
 
-    The full occupied hours form a conservative duration. Subhour start times,
-    heater peaks and multiple runs within an hour cannot be reconstructed.
-    """
+
+def _complete_hourly_counters(points, started_at, completed_at, duration):
+    """Check that original meter counters cover both occupied-hour boundaries."""
+    return (
+        len(points) == int(duration / HOURLY_SAMPLE_SECONDS) + 1
+        and instant(points[0]["at"]) == started_at
+        and instant(points[-1]["at"]) == completed_at
+        and all(_finite_meter_counter(point) for point in points)
+    )
+
+
+def _validate_hourly_bounds(points, started_at, completed_at):
+    """Check the occupied hour span and its bounding meter counters."""
     duration = (completed_at - started_at).total_seconds()
     if not HOURLY_SAMPLE_SECONDS <= duration <= MAX_CYCLE_HOURS * HOURLY_SAMPLE_SECONDS:
         raise ValueError("Invalid hourly cycle duration")
     if (
         started_at.timestamp() % HOURLY_SAMPLE_SECONDS
         or duration % HOURLY_SAMPLE_SECONDS
-        or len(points) != int(duration / HOURLY_SAMPLE_SECONDS) + 1
-        or instant(points[0]["at"]) != started_at
-        or instant(points[-1]["at"]) != completed_at
-        or any(
-            type(point["kwh"]) not in (int, float)
-            or not isfinite(point["kwh"])
-            or abs(point["kwh"]) > MAX_ENERGY_COUNTER_KWH
-            for point in points
-        )
+        or not _complete_hourly_counters(points, started_at, completed_at, duration)
     ):
         raise ValueError("Hourly estimate needs complete finite hourly counter evidence")
+
+
+def hourly_profile(points, started_at, completed_at):
+    """Spread measured hourly energy uniformly into explicitly estimated quarter phases.
+
+    The full occupied hours form a conservative duration. Subhour start times,
+    heater peaks and multiple runs within an hour cannot be reconstructed.
+    """
+    _validate_hourly_bounds(points, started_at, completed_at)
     powers = []
     for previous, current in pairwise(points):
         if (

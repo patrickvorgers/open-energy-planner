@@ -1862,6 +1862,68 @@ def test_ev_unchanged_fold_departures_keep_exact_latest_saved_instant(app_page):
     assert len(writes) == 3
 
 
+def test_partial_profile_save_keeps_reversal_pending(app_page):
+    """Use the accepted option as the baseline even when the later manual profile fails."""
+    page, url = app_page
+    entity = "sensor.washer_energy"
+    device = {
+        "entity_id": entity,
+        "name": "Washer",
+        "learn_additional_profile": False,
+        "manual_profile": {"duration_minutes": 60, "energy_kwh": 0.4},
+    }
+    state = {"revision": "initial", "devices": [device]}
+    page.route("**/v1/appliances", lambda route: route.fulfill(json=state))
+    page.route(
+        "**/v1/consumers?view=settings",
+        lambda route: route.fulfill(
+            json={
+                "version": "selection",
+                "thermal_meters": [],
+                "charging_meters": [],
+                "selected": [{"entity_id": entity, "weather_sensitive": False}],
+                "options": [{"entity_id": entity, "name": "Washer"}],
+            }
+        ),
+    )
+    writes = []
+
+    def save_option(route):
+        """Acknowledge the first write and then the user's compensating write."""
+        body = route.request.post_data_json
+        writes.append(body)
+        device["learn_additional_profile"] = body["learn_additional_profile"]
+        state["revision"] = f"option-{len(writes)}"
+        route.fulfill(json={"appliances": state})
+
+    page.route("**/v1/appliances/profile_options", save_option)
+    page.route("**/v1/appliances/manual_profile", lambda route: route.fulfill(status=503))
+    page.goto(url + "/appliance-settings")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    page.get_by_role("button", name="Edit appliance settings", exact=True).click()
+    additional = page.get_by_label("Learn one additional cycle profile", exact=True)
+    duration = page.get_by_label("Duration (minutes)", exact=True)
+    submit = page.get_by_role("button", name="Save appliance settings", exact=True)
+    additional.check()
+    duration.fill("90")
+    submit.click()
+    expect(page.locator("#save-state")).to_contain_text("Remaining changes are retained")
+
+    assert len(writes) == 1
+    assert device["learn_additional_profile"] is True
+    additional.uncheck()
+    duration.fill("60")
+    expect(page.locator("#save-state")).to_contain_text("Unsaved changes")
+    submit.click()
+    expect(page.locator("#save-state")).to_have_text("All changes saved.")
+    assert writes == [
+        {"entity_id": entity, "learn_additional_profile": True, "expected_version": "initial"},
+        {"entity_id": entity, "learn_additional_profile": False, "expected_version": "option-1"},
+    ]
+    expect(additional).not_to_be_checked()
+
+
 def test_appliance_learning_manual_save_failure_and_retained_evidence(app_page):
     """Desktop/mobile retain failed drafts, save explicit estimates and show learned simulated cycles."""
     page, url = app_page
