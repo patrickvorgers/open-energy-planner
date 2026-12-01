@@ -13,7 +13,6 @@ from ..runtime.settings_reads import mark_command_free
 from .access import MCP_PATH, NO_STORE, MCPAccess, register_settings
 from .forecasts import FORECAST_TOOLS, ForecastTools
 from .insights import INSIGHT_TOOLS, InsightTools
-from .planning import PlanningToolError
 from .reports import REPORT_TOOLS, ReportTools
 from .schedules import SCHEDULE_TOOLS, ScheduleTools
 
@@ -167,7 +166,7 @@ def _public_read_error(error):
 
 
 async def _call(identifier, params, handlers):
-    """Dispatch an allowlisted read and report ordinary domain errors to the model."""
+    """Dispatch an allowlisted read and sanitize read and serialization failures."""
     try:
         name, arguments = _tool_args(params)
     except ValueError:
@@ -175,12 +174,7 @@ async def _call(identifier, params, handlers):
     try:
         output = handlers[name](**arguments)
         result = _tool_result(await output if isawaitable(output) else output)
-    except (
-        PlanningToolError,
-        web.HTTPBadRequest,
-        web.HTTPConflict,
-        web.HTTPServiceUnavailable,
-    ) as error:
+    except Exception as error:  # noqa: BLE001 - Sanitize unexpected failures at the MCP boundary.
         result = _tool_result(error=_public_read_error(error))
     return _reply(identifier, result=result)
 

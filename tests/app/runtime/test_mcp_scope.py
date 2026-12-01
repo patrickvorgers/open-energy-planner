@@ -340,16 +340,20 @@ def test_cycle_profile_saved_over_http_is_readable_via_mcp(tmp_path):
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("http_error", [False, True])
-def test_private_tool_failure_is_omitted_from_mcp_and_logs(tmp_path, caplog, http_error):
-    """Report unknown failure messages through the shared, safe recovery boundary."""
+@pytest.mark.parametrize("failure", ["domain", "http", "storage", "serialization"])
+def test_private_tool_failure_is_omitted_from_mcp_and_logs(tmp_path, caplog, failure):
+    """Sanitize unknown read errors and reject nonfinite evidence in authenticated MCP results."""
     private = "private-reading-sentinel"
 
     async def unavailable():
-        """Provide a failure before any projection of the requested device."""
-        if http_error:
+        """Supply either a failing read or nonfinite evidence that fails serialization."""
+        if failure == "http":
             raise web.HTTPConflict(text=f"Home Assistant timezone unavailable {private}")
-        raise PlanningToolError(f"There is no active plan. {private}")
+        if failure == "domain":
+            raise PlanningToolError(f"There is no active plan. {private}")
+        if failure == "storage":
+            raise OSError(private)
+        return {"vehicles": [{"actual": {"soc": float("nan")}}], "points": [], "issue": private}
 
     async def scenario():
         """Call the failing owner through the real authenticated MCP route."""
