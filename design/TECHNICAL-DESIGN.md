@@ -40,6 +40,20 @@ The [release scope](FIRST-RELEASE-SCOPE.md) and [requirements](REQUIREMENTS.md) 
 
 ## 1. Structure
 
+The optional MCP interface uses bounded read projections from the app owners for
+active and retained plans, device state, contract rules, forecasts, financial
+evidence and operational diagnostics. The tools use the same plan archive and
+accepted source data as the web interface. Reads do not refresh providers or
+create plans. They preserve the distinction between advice, receipt and measured
+outcomes. The app reuses its installation UUID and stores
+the MCP credential verifier in its private technical data directory, outside the
+transferable archive. The `open_energy_planner.mcp` package owns credential
+management, MCP protocol handling and projections of the existing read models. Home Assistant
+maps host TCP port 61531 to the app’s separate MCP listener on TCP port 8100.
+Supervisor owns the configurable host mapping. OEP reads the active mapping for
+the Installation page. The management API uses the browser administration session.
+The MCP path requires its own bearer credential. See [MCP access](../docs/users/installation.md#mcp-access).
+
 Published-price composition automatically prefers a uniquely compatible loaded
 official HA Nord Pool entry. The integration owns discovery and public action
 calls in an unloadable background task. The app owns authenticated bounded

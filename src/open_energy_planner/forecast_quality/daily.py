@@ -366,10 +366,15 @@ def _score_daily_source(source, *, completed, boundary_issue):
         "evaluation_issue": issue,
     }
     if not eligible:
-        source["metrics"] = dict.fromkeys(source["metrics"])
-        for row in rows:
-            row["error_kwh"] = None
-            row["evaluation_issue"] = row["evaluation_issue"] or issue
+        _withhold_hourly_scores(source, issue)
+
+
+def _withhold_hourly_scores(source, issue):
+    """Withhold hourly errors while preserving earlier and more specific reasons."""
+    source["metrics"] = dict.fromkeys(source["metrics"])
+    for row in source["rows"]:
+        row["error_kwh"] = None
+        row["evaluation_issue"] = row["evaluation_issue"] or issue
 
 
 def _complete_daily_total(rows, field):

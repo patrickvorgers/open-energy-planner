@@ -1,6 +1,7 @@
 """Authenticated EV configuration, live reports and helper-free virtual controls."""
 
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 from aiohttp import web
@@ -13,6 +14,8 @@ from open_energy_planner.appliances.sources import (
 )
 from open_energy_planner.runtime.diagnostics.logging import request_error_message
 from open_energy_planner.storage.writes import complete_write
+
+EV_SETTINGS = web.AppKey("ev_settings", Callable)
 
 # Only these reviewed owned literals may cross the public error boundary.
 PUBLIC_VALIDATION_MESSAGES = (
@@ -104,23 +107,20 @@ def register(app, service, catalogue, repository, live, lock, thermal):
             raise web.HTTPConflict(text="Connect Home Assistant before configuring EV charging")
         return value["timezone"]
 
-    async def state(_request):
+    async def read_state():
         """Expose current evidence and the authoritative selection catalogue."""
         async with lock:
             now = datetime.now(UTC)
             choices = catalogue.choices.catalogue("ev", catalogue.value, now)
-            return web.json_response(
-                {
-                    **service.document(
-                        now,
-                        timezone(),
-                        choices,
-                        repository.state["plan"],
-                    ),
-                    "catalogue": choices,
-                    "energy_consumers": list(service.consumers.options),
-                }
-            )
+            return {
+                **service.document(now, timezone(), choices, repository.state["plan"]),
+                "catalogue": choices,
+                "energy_consumers": list(service.consumers.options),
+            }
+
+    async def state(_request):
+        """Return the current EV document to the app UI."""
+        return web.json_response(await read_state())
 
     async def mutate(request):
         """Finish durable operations before refreshing planning. Malformed writes change nothing."""
@@ -200,6 +200,7 @@ def register(app, service, catalogue, repository, live, lock, thermal):
                 )
             ) from None
 
+    app[EV_SETTINGS] = read_state
     app.router.add_get("/v1/ev", state)
 
     async def history(request):

@@ -1,4 +1,4 @@
-"""Supervisor-authenticated bootstrap only. No HA state/history client or planner logic."""
+"""Supervisor-authenticated bootstrap and app network information."""
 
 import asyncio
 import logging
@@ -12,6 +12,8 @@ CREDENTIAL_ENTROPY_BYTES = 48
 SUPERVISOR_TIMEOUT_SECONDS = 15
 WEBSOCKET_HEARTBEAT_SECONDS = 20
 MAX_SUPERVISOR_RESPONSE_BYTES = 262144
+NETWORK_LOOKUP_TIMEOUT_SECONDS = 2
+MAX_TCP_PORT = 65535
 PAIRING_RETRY_SECONDS = 10
 INTEGRATION_DISCOVERY_RETRY_SECONDS = 30
 
@@ -22,18 +24,36 @@ class SupervisorAuthenticationRejected(ValueError):
     """The Supervisor explicitly rejected the supplied app authentication token."""
 
 
-async def _supervisor_ui_url(session, token):
-    """Read the installation link from the authenticated add-on identity."""
+async def _supervisor_app_info(session, token):
+    """Read this app's own information through the authenticated Supervisor API."""
     async with session.get(
         "http://supervisor/addons/self/info",
         headers={"Authorization": "Bearer " + token},
         allow_redirects=False,
     ) as response:
         response.raise_for_status()
-        slug = (await response.json())["data"]["slug"]
-        if not isinstance(slug, str) or not slug.replace("_", "").replace("-", "").isalnum():
-            raise ValueError("Invalid Supervisor app identity")
-        return "/app/" + slug
+        return (await response.json())["data"]
+
+
+async def _supervisor_ui_url(session, token):
+    """Read the installation link from the authenticated add-on identity."""
+    slug = (await _supervisor_app_info(session, token))["slug"]
+    if not isinstance(slug, str) or not slug.replace("_", "").replace("-", "").isalnum():
+        raise ValueError("Invalid Supervisor app identity")
+    return "/app/" + slug
+
+
+async def mcp_host_port(token, container_port):
+    """Read the chosen LAN port and leave it unknown when Supervisor cannot confirm it."""
+    try:
+        async with ClientSession(
+            timeout=ClientTimeout(total=NETWORK_LOOKUP_TIMEOUT_SECONDS)
+        ) as session:
+            network = (await _supervisor_app_info(session, token))["network"]
+    except (ClientError, TimeoutError, KeyError, TypeError, ValueError):
+        return None
+    port = network.get(f"{container_port}/tcp") if isinstance(network, dict) else None
+    return port if type(port) is int and 1 <= port <= MAX_TCP_PORT else None
 
 
 async def _authenticate_supervisor_websocket(websocket, token):
