@@ -16,6 +16,16 @@ MAX_CONTRACT_ITEMS = 64
 MAX_CONTRACT_IDENTIFIER_LENGTH = 128
 
 
+def _omit_default_bonus_version_fields(bonus):
+    """Keep archived bonus hashes stable when default-valued fields are added."""
+    for field in ("prevent_battery_export", "monthly_schedule"):
+        if not bonus[field]:
+            bonus.pop(field)
+    for field in ("daylight_location", "contract_start"):
+        if bonus[field] is None:
+            bonus.pop(field)
+
+
 @dataclass(frozen=True)
 class ContractPeriod:
     """Half-open UTC rule period. Import is cost, export is revenue, both per kWh."""
@@ -131,14 +141,7 @@ class ContractSchedule:
             if period["contract_start"] is None:
                 period.pop("contract_start")
         for bonus in body["bonuses"]:
-            if not bonus["prevent_battery_export"]:
-                bonus.pop("prevent_battery_export")
-            if not bonus["monthly_schedule"]:
-                bonus.pop("monthly_schedule")
-            if bonus["daylight_location"] is None:
-                bonus.pop("daylight_location")
-            if bonus["contract_start"] is None:
-                bonus.pop("contract_start")
+            _omit_default_bonus_version_fields(bonus)
         if not self.bonuses:
             body.pop("bonuses")  # Existing immutable no-bonus archives retain their identity.
         return hashlib.sha256(json.dumps(body, default=str, sort_keys=True).encode()).hexdigest()

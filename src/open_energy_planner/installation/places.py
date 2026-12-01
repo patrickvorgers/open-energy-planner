@@ -17,24 +17,30 @@ def _provider_places(payload, country):
         raise TypeError("Invalid geocoding response")
     places = {}
     for row in rows[:MAX_PLACE_RESULTS]:
-        if not isinstance(row, dict) or row.get("country_code") != country:
-            continue
-        feature = row.get("feature_code")
-        if not isinstance(feature, str) or not feature.startswith("PPL"):
-            continue
-        try:
-            place = ReferencePlace(
-                latitude=row["latitude"],
-                longitude=row["longitude"],
-                timezone=row["timezone"],
-                name=row["name"],
-                country=country,
-                region=row.get("admin1") or "",
-            )
-        except (ValueError, KeyError, TypeError):
-            continue
-        places.setdefault(place, _district_name(row))
+        place = _provider_place(row, country)
+        if place is not None:
+            places.setdefault(place, _district_name(row))
     return [{**asdict(place), "district": district} for place, district in places.items()]
+
+
+def _provider_place(row, country):
+    """Admit one row only when it is a valid settlement in the requested country."""
+    if not isinstance(row, dict) or row.get("country_code") != country:
+        return None
+    feature = row.get("feature_code")
+    if not isinstance(feature, str) or not feature.startswith("PPL"):
+        return None
+    try:
+        return ReferencePlace(
+            latitude=row["latitude"],
+            longitude=row["longitude"],
+            timezone=row["timezone"],
+            name=row["name"],
+            country=country,
+            region=row.get("admin1") or "",
+        )
+    except (ValueError, KeyError, TypeError):
+        return None
 
 
 def _district_name(row):

@@ -85,21 +85,19 @@ class BonusWindow:
             ClockWindow(self.start_time, self.end_time)
         elif self.start_time is not None or self.end_time is not None:
             raise ValueError("Only clock windows accept top-level clock fields")
-        if (
-            not isinstance(self.monthly_schedule, tuple)
-            or (
-                self.kind == "monthly_schedule"
-                and (
-                    len(self.monthly_schedule) != MONTHS_PER_YEAR
-                    or any(
-                        entry is not None and not isinstance(entry, ClockWindow)
-                        for entry in self.monthly_schedule
-                    )
-                )
-            )
-            or (self.kind != "monthly_schedule" and self.monthly_schedule)
-        ):
+        if not self._valid_monthly_schedule():
             raise ValueError("Monthly schedule requires twelve clock ranges or nulls")
+
+    def _valid_monthly_schedule(self):
+        """Check the separately owned shape of a monthly schedule."""
+        schedule = self.monthly_schedule
+        if not isinstance(schedule, tuple):
+            return False
+        if self.kind != "monthly_schedule":
+            return not schedule
+        return len(schedule) == MONTHS_PER_YEAR and all(
+            entry is None or isinstance(entry, ClockWindow) for entry in schedule
+        )
 
     def clock_on(self, day):
         """Select the range by its opening date, without optimizer-specific logic."""
@@ -109,10 +107,14 @@ class BonusWindow:
             return self.monthly_schedule[day.month - 1]
         return None
 
+    def _reference_location(self, location):
+        """Use the stored reference in preference to the current installation."""
+        return self.daylight_location or location
+
     def zone(self, timezone, location):
         """Use the daylight reference timezone or the contract's zone for clock ranges."""
         if self.kind == "daylight":
-            reference = self.daylight_location or location
+            reference = self._reference_location(location)
             if reference is None:
                 raise ValueError("Home Assistant location is required for daylight")
             return ZoneInfo(reference.timezone)
@@ -121,7 +123,7 @@ class BonusWindow:
     def contains(self, instant, *, timezone, location=None):
         """Check a real instant against the selected half-open local payment range."""
         instant = aware(instant)
-        location = self.daylight_location or location
+        location = self._reference_location(location)
         local = instant.astimezone(self.zone(timezone, location))
         if self.kind == "always":
             return True
@@ -156,7 +158,7 @@ class BonusWindow:
             raise ValueError(
                 f"Bonus windows require a positive horizon of at most {PLANNING_HORIZON_HOURS} hours"
             )
-        location = self.daylight_location or location
+        location = self._reference_location(location)
         zone = self.zone(timezone, location)
         edges = set()
         day = start.astimezone(zone).date() - timedelta(days=1)
