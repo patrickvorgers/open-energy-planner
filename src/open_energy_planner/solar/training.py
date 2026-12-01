@@ -172,13 +172,21 @@ class DailySolarTraining:
             or pointer["binding"] != binding
             or not isinstance(pointer["day"], str)
             or pointer["day"] > day
-            or not cls._stored_digest(pointer["report"])
+        ):
+            raise ValueError("Invalid solar training pointer")
+        cls._validate_pointer_report(pointer)
+        cls._validate_pointer_window(pointer, boundary)
+
+    @classmethod
+    def _validate_pointer_report(cls, pointer):
+        """Verify the immutable report references and the serialized cutoff type."""
+        if (
+            not cls._stored_digest(pointer["report"])
             or not cls._stored_digest(pointer["inputs"])
             or (pointer["usable"] is not None and not cls._stored_digest(pointer["usable"]))
             or not isinstance(pointer["validation_end"], str)
         ):
             raise ValueError("Invalid solar training pointer")
-        cls._validate_pointer_window(pointer, boundary)
 
     @staticmethod
     def _validate_pointer_window(pointer, boundary):

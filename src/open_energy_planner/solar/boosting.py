@@ -385,7 +385,7 @@ def _checked_native_weights(model_json):
 
 
 def _validate_learner_header(body, learner):
-    """Require the saved library, feature schema and compatible regression objective."""
+    """Require the saved library and feature schema before checking the objective."""
     if (
         body["version"] != [3, 4, 1]
         or any(type(value) is not int for value in body["version"])
@@ -393,7 +393,15 @@ def _validate_learner_header(body, learner):
         or learner["feature_types"] != []
         or learner["attributes"] != {}
         or learner["gradient_booster"]["name"] != "gbtree"
-        or learner["objective"]["name"] != "reg:squarederror"
+    ):
+        raise ValueError("Unsupported solar model structure")
+    _validate_scalar_regression(learner)
+
+
+def _validate_scalar_regression(learner):
+    """Require a scalar numeric regression model for the same feature schema."""
+    if (
+        learner["objective"]["name"] != "reg:squarederror"
         or learner["learner_model_param"]["num_feature"] != str(len(FEATURE_NAMES))
         or learner["learner_model_param"]["num_class"] != "0"
         or learner["learner_model_param"]["num_target"] != "1"
@@ -403,11 +411,20 @@ def _validate_learner_header(body, learner):
 
 def _validate_ensemble(model, trees):
     """Require bounded scalar trees, with exactly one numeric tree per round."""
+    tree_count = len(trees)
+    if not 1 <= tree_count <= TREE_ROUNDS or model["gbtree_model_param"] != {
+        "num_parallel_tree": "1",
+        "num_trees": str(tree_count),
+    }:
+        raise ValueError("Unsupported solar model structure")
+    _validate_tree_rounds(model, tree_count)
+
+
+def _validate_tree_rounds(model, tree_count):
+    """Require one numeric tree per round without categorical encodings."""
     if (
-        not 1 <= len(trees) <= TREE_ROUNDS
-        or model["gbtree_model_param"] != {"num_parallel_tree": "1", "num_trees": str(len(trees))}
-        or model["iteration_indptr"] != list(range(len(trees) + 1))
-        or model["tree_info"] != [0] * len(trees)
+        model["iteration_indptr"] != list(range(tree_count + 1))
+        or model["tree_info"] != [0] * tree_count
         or any(type(value) is not int for value in model["tree_info"] + model["iteration_indptr"])
         or any(model["cats"].values())
     ):

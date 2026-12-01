@@ -170,17 +170,30 @@ def test_forecast_reuse_keeps_daily_validation_retry(tmp_path, monkeypatch, stat
 
 def test_native_model_survives_runtime_restart_and_new_weather(tmp_path, monkeypatch):
     """A restored runtime predicts a fresh issue using checked stored weights without another fit."""
+    from open_energy_planner.solar import boosting
+
     runtime, now = runtime_case(tmp_path)
     assert runtime.install(runtime.build(runtime.job(now)), now)
     original = runtime.learning["pv0"]
     assert original.model is not None
     references = list_documents(tmp_path, "solar")
+    later = now + timedelta(minutes=15)
+    probe_weather = weather(later, days=1)
+    expected = original.model.predict(probe_weather, SITE, known_at=later)
+    assert any(value > 0 for value in expected.values())
+    provenance = runtime.document(now)["learning"]["pv0"]
+    report = runtime.store.documents.read(f"ml-training-{original.archive_reference}.json")
+    weights_reference = report["model"]["weights_reference"]
+    stored = runtime.store.documents.read(f"ml-weights-{weights_reference}.json")
+    assert stored["model_json"] == original.model.model_json
 
     def unexpected_training(*arguments, **keywords):
         """Fail if current weather or an ordinary restart triggers native training again."""
         raise AssertionError("A same-day model must be restored")
 
     monkeypatch.setattr("open_energy_planner.solar.runtime.fit_boosted_model", unexpected_training)
+    boosting._booster.cache_clear()
+    boosting._checked_native_weights.cache_clear()
     restored = SolarRuntime(SolarStore(runtime.store.documents))
     assert restored.forecast is None
     restored.histories = runtime.histories
@@ -188,9 +201,12 @@ def test_native_model_survives_runtime_restart_and_new_weather(tmp_path, monkeyp
         SITE, tuple(replace(row, celsius=row.celsius + 1) for row in runtime.weather)
     )
     restored.set_forecast_runs(SITE, runtime.forecast_runs)
-    later = now + timedelta(minutes=15)
     assert restored.install(restored.build(restored.job(later)), later)
-    assert restored.learning["pv0"] == original
+    loaded = restored.learning["pv0"]
+    assert loaded == original
+    assert loaded.model.model_json == stored["model_json"]
+    assert loaded.model.predict(probe_weather, SITE, known_at=later) == expected
+    assert restored.document(later)["learning"]["pv0"] == provenance
     assert restored.forecast.issued_at == later
     assert len(
         [name for name in list_documents(tmp_path, "solar") if name.startswith("ml-training-")]
