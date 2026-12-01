@@ -214,7 +214,13 @@ def test_device_question_answers_keep_predictions_and_commands_separate(tmp_path
                     "entity_id": "sensor.washer",
                     "shiftable": True,
                     "learning_status": "ready",
-                    "learned_profile": {"samples": 5},
+                    "profile": {"samples": 1},
+                    "learned_profile": {
+                        "power_w": [1200, 3600],
+                        "samples": 5,
+                        "evidence": "measured",
+                        "phase_durations_seconds": [900, 300],
+                    },
                     "task": {
                         "status": "running",
                         "attempt": {
@@ -263,8 +269,73 @@ def test_device_question_answers_keep_predictions_and_commands_separate(tmp_path
                 )
             )["structuredContent"]
             assert cycle["devices"][0]["task"]["status"] == "running"
-            assert cycle["devices"][0]["learned_profile"]["samples"] == 5
+            profile = cycle["devices"][0]["learned_profile"]
+            assert profile == {
+                "samples": 5,
+                "evidence": "measured",
+                "duration_minutes": 20,
+                "energy_kwh": pytest.approx((1200 * 15 + 3600 * 5) / 60000),
+            }
+            assert cycle["devices"][0]["profile"] == {}
             assert "private-claim-sentinel" not in repr(cycle)
+
+    asyncio.run(scenario())
+
+
+def test_cycle_profile_saved_over_http_is_readable_via_mcp(tmp_path):
+    """The real cycle owner exposes the saved 90-minute, 0.6 kWh estimate without the power trace."""
+
+    async def scenario():
+        """Select a metered consumer and save a manual cycle through the installation API."""
+        app = create_app(tmp_path, _ADMIN["Authorization"].split()[-1], source="home_assistant")
+        entity = "sensor.washer_energy"
+        catalogue = setup_metadata()
+        catalogue["entities"].append(
+            {
+                **catalogue["entities"][1],
+                "entity_id": entity,
+                "name": "Washer",
+                "device_id": "washer",
+            }
+        )
+        catalogue["suggestions"]["consumers"] = [{"entity_id": entity, "upstream": None}]
+        async with TestClient(TestServer(app)) as client:
+            assert (
+                await client.post("/v1/ha/catalogue", headers=_ADMIN, json=catalogue)
+            ).status == 200
+            selection = await (await client.get("/v1/consumers", headers=_ADMIN)).json()
+            response = await client.put(
+                "/v1/consumers",
+                headers=_ADMIN,
+                json={
+                    "expected_version": selection["version"],
+                    "selected": [{"entity_id": entity, "weather_sensitive": False}],
+                },
+            )
+            assert response.status == 200
+            cycles = await (await client.get("/v1/appliances", headers=_ADMIN)).json()
+            response = await client.post(
+                "/v1/appliances/manual_profile",
+                headers=_ADMIN,
+                json={
+                    "entity_id": entity,
+                    "duration_minutes": 90,
+                    "energy_kwh": 0.6,
+                    "expected_version": cycles["revision"],
+                },
+            )
+            assert response.status == 200
+            token = (await _settings(client, "POST"))["token"]
+            result = await _call(client, token, "get_device_status", kind="cycle", device_id=entity)
+            (device,) = result["structuredContent"]["devices"]
+            assert device["entity_id"] == entity
+            assert device["profile"] == {
+                "duration_minutes": 90,
+                "energy_kwh": pytest.approx(0.6),
+                "evidence": "manual",
+                "samples": 1,
+            }
+            assert device["learned_profile"] == {}
 
     asyncio.run(scenario())
 

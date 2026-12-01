@@ -195,13 +195,13 @@ flowchart TD
 | `get_planning_status` | Planner readiness, accepted measurements and Home Assistant acknowledgement. |
 | `get_diagnostics` | Current notifications with affected operations and next steps, alongside planner status and Home Assistant build contact. |
 | `get_execution_status` | Current battery and EV advice, Home Assistant plan receipt, recent measurements and the next planned EV charge for the matching session. Optionally select a `device_id`. |
-| `get_device_status` | Select `ev`, `thermal` or `cycle`. Read departure intent and expected shortfall, boiler temperature and heating, or appliance learning and cycle progress. Select a device for its timeline where available. |
+| `get_device_status` | Select `ev`, `thermal` or `cycle`. Read departure intent and expected shortfall, boiler temperature and heating, or appliance cycle progress, duration and energy when a profile is available. Select a device for its timeline where available. |
 | `get_live_energy` | Latest accepted grid, household, battery and EV readings, plus each solar source's most recent complete measured hour. |
 | `get_installation` | Configured grid limits, energy devices, meter bindings, battery reserves and calibration. |
 | `get_savings` | Measured costs, without-battery reference, matched coverage and daily gaps and finalization over up to 32 days. Use quarter-aligned endpoints. Read a single day for timestamps of missing ranges. |
 | `get_forecast_quality` | Frozen daily accuracy and coverage. Select a source ID for hourly actuals and forecasts. A solar source also includes retained irradiance. Defaults to yesterday. |
 | `get_current_forecasts` | Current household, appliance and solar forecast models. Select a source and a window up to 25 hours for the original intervals. |
-| `get_energy_prices` | Cached tariffs, source coverage and preferences. Requests return up to six hours. Defaults to the upcoming six hours. |
+| `get_energy_prices` | Cached tariffs and coverage for the requested period, plus source status and preferences. Requests return up to six hours. Defaults to the upcoming six hours. |
 | `get_contract` | Saved price and bonus rules for the selected time and the currently measured annual bonus budget. |
 | `get_recent_activity` | Current and scheduled work and a page of up to 20 retained activities, including outcomes and explanations. Defaults to today and uses seven-day retention. |
 | `get_planning_performance` | Retained calculation times and outcome for a day, including the slowest run. Supply a calculation ID for its phases and recorded solver progress. |

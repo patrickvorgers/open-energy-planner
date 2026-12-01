@@ -6,6 +6,7 @@ from datetime import UTC, datetime, timedelta
 from ..activities.api import ACTIVITY_DAY, EVENTS
 from ..forecast_quality.api import DAILY_FORECAST_EVIDENCE
 from ..prices.api import CACHED_PRICE_STATUS, CURRENT_PRICE_INPUTS
+from ..prices.model import PriceCoverage
 from ..savings.api import DAILY_SAVINGS
 from ..savings.runtime import quarter
 from .execution import execution_status
@@ -147,6 +148,26 @@ def _period(start, end, maximum):
         ) from None
 
 
+def _price_window(result, left, right):
+    """Trim the ordered cache to overlapping rows and classify this window's usable coverage."""
+    rows = []
+    covered_until = left
+    for row in result["intervals"]:
+        start, end = _instant(row["start"]), _instant(row["end"])
+        if start >= right:
+            break
+        if end <= left:
+            continue
+        rows.append(_fields(row, _PRICE_FIELDS))
+        if start <= covered_until:
+            covered_until = max(covered_until, end)
+    if covered_until >= right:
+        return rows, PriceCoverage.READY, None
+    if rows:
+        return rows, PriceCoverage.SHORTENED_HORIZON, "price_window_incomplete"
+    return rows, PriceCoverage.UNAVAILABLE, result.get("issue") or "price_window_unavailable"
+
+
 def _quality_source(source):
     """Retain frozen scores and alternatives with their individual coverage."""
     return {
@@ -266,16 +287,20 @@ class ReportTools:
 
     async def get_energy_prices(self, *, start=None, end=None):
         """Return cached tariffs that overlap the requested window without repricing a plan."""
-        if start is None and end is None:
-            left = datetime.now(UTC)
-            right = left + _MAX_PRICE_PERIOD
-        else:
-            left, right = _period(start, end, _MAX_PRICE_PERIOD)
+        window = None if start is None and end is None else _period(start, end, _MAX_PRICE_PERIOD)
         result = await self.app[CURRENT_PRICE_INPUTS]()
+        if window is None:
+            as_of = result.get("as_of")
+            left = _instant(as_of) if as_of else datetime.now(UTC)
+            window = left, left + _MAX_PRICE_PERIOD
+        left, right = window
+        rows, coverage, issue = _price_window(result, left, right)
         source_status = self.app[CACHED_PRICE_STATUS]()
         return self._result(
             {
-                **_fields(result, ("as_of", "currency", "coverage", "issue", "contract_version")),
+                **_fields(result, ("as_of", "currency", "contract_version")),
+                "coverage": coverage,
+                "issue": issue,
                 "source_status": _fields(
                     source_status,
                     (
@@ -291,11 +316,7 @@ class ReportTools:
                 ),
                 "start": left.isoformat(),
                 "end": right.isoformat(),
-                "intervals": [
-                    _fields(row, _PRICE_FIELDS)
-                    for row in result["intervals"]
-                    if _instant(row["start"]) < right and _instant(row["end"]) > left
-                ],
+                "intervals": rows,
             }
         )
 

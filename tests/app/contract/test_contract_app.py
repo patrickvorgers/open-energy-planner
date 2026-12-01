@@ -430,7 +430,12 @@ def test_current_price_inputs_need_no_plan_or_bonus_counter_and_follow_saved_rul
             async with session.post(url + "/v1/mcp-access", json={}) as response:
                 assert response.status == 200
                 read_token = (await response.json())["token"]
-            window = {key: first["intervals"][0][key] for key in ("start", "end")}
+            start = datetime.fromisoformat(first["intervals"][0]["start"])
+            end = datetime.fromisoformat(first["intervals"][0]["end"])
+            window = {
+                "start": (start + (end - start) / 2).isoformat(),
+                "end": end.isoformat(),
+            }
             request = {
                 "jsonrpc": "2.0",
                 "id": 1,
@@ -442,9 +447,33 @@ def test_current_price_inputs_need_no_plan_or_bonus_counter_and_follow_saved_rul
                 assert response.status == 200
                 prices = (await response.json())["result"]["structuredContent"]
             assert len(prices["intervals"]) == 1
+            assert first["coverage"] == "shortened_horizon"
+            assert (prices["coverage"], prices["issue"]) == ("ready", None)
             assert prices["currency"] == "EUR"
             assert prices["intervals"][0]["buy_price"] == pytest.approx(0.242)
             assert prices["intervals"][0]["total_export_price"] == pytest.approx(0.092)
+            request["params"]["arguments"] = {}
+            async with session.post(url + "/mcp", headers=headers, json=request) as response:
+                assert response.status == 200
+                partial = (await response.json())["result"]["structuredContent"]
+            assert partial["start"] == partial["as_of"]
+            assert partial["intervals"]
+            assert (partial["coverage"], partial["issue"]) == (
+                "shortened_horizon",
+                "price_window_incomplete",
+            )
+            request["params"]["arguments"] = {
+                "start": partial["end"],
+                "end": (datetime.fromisoformat(partial["end"]) + timedelta(hours=1)).isoformat(),
+            }
+            async with session.post(url + "/mcp", headers=headers, json=request) as response:
+                assert response.status == 200
+                unavailable = (await response.json())["result"]["structuredContent"]
+            assert unavailable["intervals"] == []
+            assert (unavailable["coverage"], unavailable["issue"]) == (
+                "unavailable",
+                "price_window_unavailable",
+            )
             body["expected_version"] = saved["version"]
             body["bonuses"][0]["rate_formula"] = "0.02"
             async with session.put(url + "/v1/contracts", json=body) as response:

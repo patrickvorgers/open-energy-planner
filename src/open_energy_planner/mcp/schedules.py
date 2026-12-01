@@ -6,9 +6,12 @@ from datetime import timedelta
 from aiohttp import web
 
 from ..appliances.cycles.api import CYCLE_STATUS
+from ..appliances.cycles.model import restore_profile
 from ..appliances.ev.api import EV_SETTINGS
 from ..appliances.thermal.api import THERMAL_STATUS
+from ..core.units import HOURS_PER_DAY, MINUTES_PER_HOUR, SECONDS_PER_MINUTE
 from ..home_assistant.plan_api import command_mode
+from ..planning_policy import FINE_INTERVAL_MINUTES
 from ..savings.api import PLAN_WINDOW
 from .planning import PlanningToolError, _instant, _interval_segments
 from .reports import _INSTANT, _fields, _period, _tool
@@ -18,7 +21,7 @@ _MAX_PLAN_WINDOW = timedelta(hours=25)
 _MAX_DEVICES = 16
 _MAX_PLANS = 20
 _MAX_PLAN_SEGMENTS = 100
-_MAX_DEVICE_STEPS = 96
+_MAX_DEVICE_STEPS = HOURS_PER_DAY * MINUTES_PER_HOUR // FINE_INTERVAL_MINUTES
 _FLOW_COLUMNS = (
     "start_offset_seconds",
     "end_offset_seconds",
@@ -113,6 +116,20 @@ def _ev_point(row):
     }
 
 
+def _cycle_profile(value):
+    """Report complete cycle duration and AC energy without returning the power trace."""
+    try:
+        profile = restore_profile(value)
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return {}
+    return {
+        "duration_minutes": profile.duration_seconds / SECONDS_PER_MINUTE,
+        "energy_kwh": profile.energy_kwh,
+        "evidence": profile.evidence,
+        "samples": profile.samples,
+    }
+
+
 def _cycle_row(row):
     """Return cycle evidence with task status and no attempt authorization."""
     task = row.get("task") or {}
@@ -130,12 +147,8 @@ def _cycle_row(row):
                 "finish_before",
             ),
         ),
-        "profile": _fields(
-            row.get("profile") or {}, ("duration_minutes", "energy_kwh", "evidence", "samples")
-        ),
-        "learned_profile": _fields(
-            row.get("learned_profile") or {}, ("samples", "energy_kwh", "duration_minutes")
-        ),
+        "profile": _cycle_profile(row.get("profile")),
+        "learned_profile": _cycle_profile(row.get("learned_profile")),
         "observed_run": _fields(
             row.get("observed_run") or {}, ("status", "started_at", "observed_until", "energy_kwh")
         ),

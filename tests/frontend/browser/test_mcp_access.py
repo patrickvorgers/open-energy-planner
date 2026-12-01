@@ -17,6 +17,9 @@ def test_installation_mcp_access_shows_each_token_once_and_revokes(app_page):
     page, url = app_page
     _sign_in(page)
     panel = page.get_by_role("region", name="MCP access")
+    expect(panel).to_contain_text(
+        "Let an MCP client read your planning and energy data with a dedicated token."
+    )
     expect(panel.get_by_role("status")).to_have_text("MCP access is disabled.")
     expect(panel.locator("#mcp-url")).to_have_text(url + "/mcp")
     expect(panel.get_by_role("textbox")).to_have_count(0)
