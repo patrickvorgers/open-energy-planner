@@ -167,6 +167,20 @@ def test_chart_keyboard_access_preserves_all_records_and_detail_identity(daily_h
     assert detail_reads[-1] == "synthetic-calculation-095"
     page.keyboard.press("Escape")
     assert daily_reads == [evidence["day"]]
+    _assert_responsive_calculation_chart(page, canvas)
+    page.set_viewport_size({"width": width, "height": 900 if width > 500 else 844})
+    page.get_by_role("button", name="Refresh", exact=True).click()
+    expect(page.locator("#performance-status")).to_have_text("")
+    expect(selection).to_have_attribute("aria-valuenow", "95")
+    previous_day = (datetime.fromisoformat(evidence["day"]) - timedelta(days=1)).date().isoformat()
+    choose_day(page, previous_day)
+    expect(selection).to_have_attribute("aria-valuemax", "0")
+    choose_today(page)
+    expect(selection).to_have_attribute("aria-valuemax", "95")
+
+
+def _assert_responsive_calculation_chart(page, canvas):
+    """Reflow across repeated breakpoints without clipping or dropping history."""
     for resized_width in (768, 390, 1280, 768, 390, 1280):
         page.set_viewport_size({"width": resized_width, "height": 900})
         # A fitting old canvas can precede the next responsive resize frame.
@@ -185,15 +199,6 @@ def test_chart_keyboard_access_preserves_all_records_and_detail_identity(daily_h
             canvas.evaluate("canvas => Chart.getChart(canvas).data.datasets[0].data.length") == 96
         )
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-    page.set_viewport_size({"width": width, "height": 900 if width > 500 else 844})
-    page.get_by_role("button", name="Refresh", exact=True).click()
-    expect(page.locator("#performance-status")).to_have_text("")
-    expect(selection).to_have_attribute("aria-valuenow", "95")
-    previous_day = (datetime.fromisoformat(evidence["day"]) - timedelta(days=1)).date().isoformat()
-    choose_day(page, previous_day)
-    expect(selection).to_have_attribute("aria-valuemax", "0")
-    choose_today(page)
-    expect(selection).to_have_attribute("aria-valuemax", "95")
 
 
 @pytest.mark.parametrize("app_site", ["planning_performance"], indirect=True)

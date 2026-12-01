@@ -1416,7 +1416,14 @@ def test_late_activity_session_preserves_the_connected_day(app_page, late_status
     expect(page.locator("#connect")).to_be_visible()
     page.get_by_label("Installation API token").fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
+    # Establish the connected view while the original startup session is still held.
+    history = page.locator("#activity-list")
+    expect(day_trigger(page)).to_have_accessible_name("Choose day: 11/6/2026 ⌄")
+    weather = page.get_by_role("region", name="Weather", exact=True)
+    expect(weather).to_contain_text("Overview: Available")
+    expect(history).to_have_attribute("aria-busy", "false")
     page.get_by_label("Activity type").select_option("prices")
+    expect(history).to_have_attribute("aria-busy", "false")
     choose_day(page, "2026-11-05")
     expect(page.locator("#activity-list strong").first).to_have_text(
         "Earlier-day prices 31: Nord Pool"

@@ -45,28 +45,30 @@ class FencedBlock:
     closed: bool
 
 
+def _closes_fence(fence, information, opened):
+    """Require the opening character and enough delimiters, followed only by whitespace."""
+    return fence[0] == opened[0] and len(fence) >= len(opened) and not information.strip()
+
+
 def fenced_blocks(markdown):
     """Ignore nested examples until the matching fence character and length close."""
     opening = None
     offset = 0
     for line in markdown.splitlines(keepends=True):
-        match = FENCE.fullmatch(line.rstrip("\r\n"))
-        if match:
-            fence, information = match.groups()
-            if opening is None:
-                if fence[0] != "`" or "`" not in information:
-                    opening = (offset, offset + len(line), fence, information.strip())
-            elif (
-                fence[0] == opening[2][0]
-                and len(fence) >= len(opening[2])
-                and not information.strip()
-            ):
-                start, content_start, _, language = opening
-                yield FencedBlock(
-                    start, offset + len(line), language, markdown[content_start:offset], True
-                )
-                opening = None
+        line_start = offset
         offset += len(line)
+        match = FENCE.fullmatch(line.rstrip("\r\n"))
+        if match is None:
+            continue
+        fence, information = match.groups()
+        if opening is None:
+            if fence[0] != "`" or "`" not in information:
+                opening = (line_start, offset, fence, information.strip())
+            continue
+        start, content_start, opened, language = opening
+        if _closes_fence(fence, information, opened):
+            yield FencedBlock(start, offset, language, markdown[content_start:line_start], True)
+            opening = None
     if opening is not None:
         start, content_start, _, language = opening
         yield FencedBlock(start, len(markdown), language, markdown[content_start:], False)
