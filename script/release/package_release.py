@@ -53,10 +53,8 @@ def release_version(root):
     return values[0]
 
 
-def build(destination, *, revision=None, build_number=None, release_tag=None):
-    """Archive only release inputs, retain original sources and bind both artifacts to the same Git revision."""
-    release_version(ROOT)
-    version = DEVELOPMENT_VERSION if release_tag is None else version_from_tag(release_tag)
+def _source_revision(revision, release_tag):
+    """Require an immutable source and a matching tag before committed release builds."""
     source_state = "unverified" if revision is not None else "commit"
     if (
         revision is None
@@ -77,6 +75,40 @@ def build(destination, *, revision=None, build_number=None, release_tag=None):
         ).strip()
         if tagged_revision != revision:
             raise ValueError("Release tag must identify the packaged commit")
+    return revision, source_state
+
+
+def _package_integration(destination, version, identity_bytes):
+    """Write the integration archive in source order with the app's exact identity bytes."""
+    integration = destination / (DOMAIN + ".zip")
+    component = ROOT / "custom_components" / DOMAIN
+    with zipfile.ZipFile(integration, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for path in sorted(component.rglob("*")):
+            relative = path.relative_to(component)
+            if (
+                path.is_file()
+                and "__pycache__" not in relative.parts
+                and not any(part.startswith(".") for part in relative.parts)
+                and path.suffix in (".py", ".json", ".yaml", ".png", ".svg")
+            ):
+                if relative.as_posix() == "build-info.json":
+                    archive.writestr("build-info.json", identity_bytes)
+                elif relative.as_posix() == "manifest.json":
+                    metadata = json.loads(path.read_text(encoding="utf-8"))
+                    metadata["version"] = version
+                    archive.writestr("manifest.json", json.dumps(metadata, indent=2) + "\n")
+                else:
+                    archive.write(path, relative.as_posix())
+        for name in ("LICENSE", "NOTICE"):
+            archive.write(ROOT / name, name)
+    return integration
+
+
+def build(destination, *, revision=None, build_number=None, release_tag=None):
+    """Archive only release inputs, retain original sources and bind both artifacts to the same Git revision."""
+    release_version(ROOT)
+    version = DEVELOPMENT_VERSION if release_tag is None else version_from_tag(release_tag)
+    revision, source_state = _source_revision(revision, release_tag)
     if build_number is not None and (
         not isinstance(build_number, str)
         or not re.fullmatch(r"[1-9][0-9]*\.[1-9][0-9]*", build_number)
@@ -100,26 +132,7 @@ def build(destination, *, revision=None, build_number=None, release_tag=None):
     app_config.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8", newline="\n")
     identity_bytes = (json.dumps(identity, indent=2) + "\n").encode()
     (app / "src" / DOMAIN / "build-info.json").write_bytes(identity_bytes)
-    integration = destination / (DOMAIN + ".zip")
-    with zipfile.ZipFile(integration, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for path in sorted((ROOT / "custom_components" / DOMAIN).rglob("*")):
-            relative = path.relative_to(ROOT / "custom_components" / DOMAIN)
-            if (
-                path.is_file()
-                and "__pycache__" not in relative.parts
-                and not any(part.startswith(".") for part in relative.parts)
-                and path.suffix in (".py", ".json", ".yaml", ".png", ".svg")
-            ):
-                if relative.as_posix() == "build-info.json":
-                    archive.writestr("build-info.json", identity_bytes)
-                elif relative.as_posix() == "manifest.json":
-                    metadata = json.loads(path.read_text(encoding="utf-8"))
-                    metadata["version"] = version
-                    archive.writestr("manifest.json", json.dumps(metadata, indent=2) + "\n")
-                else:
-                    archive.write(path, relative.as_posix())
-        for name in ("LICENSE", "NOTICE"):
-            archive.write(ROOT / name, name)
+    integration = _package_integration(destination, version, identity_bytes)
     app_archive = destination / "ha-app-repository.tar.gz"
     with tarfile.open(app_archive, "w:gz") as archive:
         archive.add(app.parent, arcname="ha-app-repository")

@@ -21,9 +21,10 @@ const newestFirst = (left, right) => right.started_at.localeCompare(left.started
 
 /** Never expose raw response bodies or save credentials. */
 async function api(path) {
+    const requestGeneration = generation;
     try {
         const response = path === "setup/session" ? await sessionResponse(base) : await fetch(base + path, {headers: token ? {Authorization:`Bearer ${token}`} : {}, cache:"no-store", redirect:"error", signal:AbortSignal.timeout(10000)});
-        if ([401,403].includes(response.status)) find("connect").hidden = false;
+        if (requestGeneration === generation && [401,403].includes(response.status)) find("connect").hidden = false;
         if (!response.ok) {
             await response.body?.cancel();
             throw new Error();
@@ -228,9 +229,10 @@ function render() {
 /** Read the requested page with the selected day and filter using its existing history cursor. */
 function historyPagePath(page) {
     const day = activityDay.value.start;
+    const selected = day ? `day=${encodeURIComponent(day)}&` : "";
     const before = pageCursors[page] ? `&before=${encodeURIComponent(pageCursors[page])}` : "";
     const kind = find("activity-type").value;
-    return `v1/activities?day=${encodeURIComponent(day)}&limit=${pageSize}${kind ? `&kind=${encodeURIComponent(kind)}` : ""}${before}`;
+    return `v1/activities?${selected}limit=${pageSize}${kind ? `&kind=${encodeURIComponent(kind)}` : ""}${before}`;
 }
 
 /** Validate the rows and timezone before applying the page with its newer live outcomes. */
@@ -239,6 +241,9 @@ function applyHistoryPage(result, page) {
     const loadedTimezone = result.timezone || "UTC";
     new Intl.DateTimeFormat("en", {timeZone:loadedTimezone});
     useHomeAssistantTimezone(loadedTimezone);
+    if (!activityDay.value.start) {
+        activityDay.set({start: result.day, max: localDate(), selection: "today"});
+    }
     rows = loadedRows;
     if (page === 0) {
         for (const [identity, row] of pendingUpdates) if (matches(row)) rows.set(identity, row);
@@ -344,6 +349,43 @@ find("activity-type").addEventListener("change", resetHistory);
 find("activity-refresh").addEventListener("click", () => {if (!loading) resetHistory();});
 find("activity-previous").addEventListener("click", () => {if (!loading && pageIndex > 0) load(pageIndex - 1);});
 find("activity-next").addEventListener("click", () => {if (!loading && next) load(pageIndex + 1);});
-find("connect").addEventListener("submit", event => {event.preventDefault(); token = find("token").value; find("token").value = ""; find("connect").hidden = true; connectEvents(base, token); load();});
-api("setup/session").then(session => {useHomeAssistantTimezone(session.timezone); activityDay.set({start: localDate(), max: localDate(), selection: "today"}); find("connect").hidden = Boolean(session.ingress); if (session.ingress) {connectEvents(base); load();} else {loadProblem = "Connect to read activity history."; render();}}).catch(() => {loadProblem = historyFailure; render();});
+find("connect").addEventListener("submit", event => {
+    event.preventDefault();
+    token = find("token").value;
+    find("token").value = "";
+    find("connect").hidden = true;
+    connectEvents(base, token);
+    load();
+});
+
+/** Set Today only when there is no selected day yet. */
+function selectInitialDay() {
+    const today = localDate();
+    if (activityDay.value.start) activityDay.set({max: today});
+    else activityDay.set({start: today, max: today, selection: "today"});
+}
+
+/** A startup session can initialize the screen until a manual connection takes ownership. */
+async function initializeActivity() {
+    try {
+        const session = await api("setup/session");
+        if (token) return;
+        useHomeAssistantTimezone(session.timezone);
+        selectInitialDay();
+        find("connect").hidden = Boolean(session.ingress);
+        if (session.ingress) {
+            connectEvents(base);
+            load();
+        } else {
+            loadProblem = "Connect to read activity history.";
+            render();
+        }
+    } catch {
+        if (token) return;
+        loadProblem = historyFailure;
+        render();
+    }
+}
+
+initializeActivity();
 setInterval(render, 60000);

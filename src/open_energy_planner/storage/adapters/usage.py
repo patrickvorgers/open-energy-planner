@@ -84,23 +84,34 @@ def _measure_sqlite(engine, usage: StorageUsage) -> None:
         usage.measurement_failed = True
         return
     try:
-        usage.database_bytes = path.stat().st_size
-        for suffix in ("-wal", "-shm"):
-            try:
-                usage.database_bytes += Path(str(path) + suffix).stat().st_size
-            except FileNotFoundError:
-                pass
+        usage.database_bytes = _sqlite_file_bytes(path)
     except OSError:
         usage.database_bytes = None
         usage.measurement_failed = True
     try:
-        try:
-            disk = shutil.disk_usage(path)
-        except FileNotFoundError:
-            disk = shutil.disk_usage(path.parent)
+        disk = _sqlite_volume_usage(path)
         usage.disk_total_bytes, usage.disk_free_bytes = disk.total, disk.free
     except OSError:
         usage.measurement_failed = True
+
+
+def _sqlite_file_bytes(path: Path) -> int:
+    """Count the database and only its present WAL and shared-memory sidecars."""
+    total = path.stat().st_size
+    for suffix in ("-wal", "-shm"):
+        try:
+            total += Path(str(path) + suffix).stat().st_size
+        except FileNotFoundError:
+            pass
+    return total
+
+
+def _sqlite_volume_usage(path: Path):
+    """Measure the file's actual mount, falling back to the parent only if the file is missing."""
+    try:
+        return shutil.disk_usage(path)
+    except FileNotFoundError:
+        return shutil.disk_usage(path.parent)
 
 
 def _measure_server(engine, usage: StorageUsage) -> None:

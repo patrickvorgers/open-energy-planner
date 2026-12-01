@@ -144,6 +144,54 @@ def test_retry_before_any_upload_uses_successful_quality_attempt(release_cli, mo
     assert json.loads(state["assets"]["release-manifest.json"])["build"] == "42.1"
 
 
+def test_release_retry_feeds_original_packaged_bytes_to_repository_admission(
+    release_cli, monkeypatch
+):
+    """A final-release retry must decode the same staged app artifact and manifest bytes."""
+    from script.release import package_release, publish_app_repository
+
+    state, bundles = release_cli
+    original = bundles["1"].with_name("packaged-attempt-one")
+
+    def source_identity(arguments, **kwargs):
+        """Provide the immutable release revision while packaging repository sources locally."""
+        return "a" * 40 if arguments[:2] == ["git", "rev-parse"] else ""
+
+    with monkeypatch.context() as packaging:
+        packaging.setattr(package_release.subprocess, "check_output", source_identity)
+        package_release.build(original, build_number="42.1", release_tag="v1.2.3")
+    bundles["1"] = original
+    expected_manifest = (original / "release-manifest.json").read_bytes()
+    expected_archive = (original / "ha-app-repository.tar.gz").read_bytes()
+    expected_icon = (
+        package_release.ROOT / "custom_components/open_energy_planner/brand/icon.png"
+    ).read_bytes()
+    record_app_publication = publish_release.publish_app_repository
+
+    def admit_app(bundle, repository):
+        """Run the genuine bundle reader on the same bytes already staged in the draft release."""
+        manifest, files = publish_app_repository.bundle_files(bundle)
+        assert state["assets"]["ha-app-repository.tar.gz"] == expected_archive
+        assert files["release-manifest.json"] == state["assets"]["release-manifest.json"]
+        assert files["release-manifest.json"] == expected_manifest
+        assert files["open-energy-planner/icon.png"] == expected_icon
+        assert manifest["build"] == "42.1"
+        record_app_publication(bundle, repository)
+
+    monkeypatch.setattr(publish_release, "publish_app_repository", admit_app)
+    state["publication_failure"] = "before"
+    with pytest.raises(subprocess.CalledProcessError):
+        publish_release.publish("v1.2.3", "1001", "42", "1")
+    assert state["is_draft"]
+
+    state["publication_failure"] = None
+    publish_release.publish("v1.2.3", "1001", "42", "2")
+    assert state["downloads"] == ["installation-bundle-amd64-1"] * 2
+    assert state["events"] == ["publish-app", "publish-release"] * 2
+    assert len(state["uploads"]) == 4
+    assert not state["is_draft"]
+
+
 @pytest.mark.parametrize("fail_after", [None, 1, 2, 3, 4])
 def test_release_publication_resumes_same_bytes_even_after_full_workflow_retry(
     release_cli, fail_after

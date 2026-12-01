@@ -282,6 +282,23 @@ def test_archive_paths_and_links_are_rejected_before_publication(bundle, github,
     assert github["head"] is None
 
 
+def test_duplicate_repository_members_cannot_reach_publication(bundle, github):
+    """Even a correctly checksummed bundle cannot choose between duplicate files."""
+    folder, _ = bundle
+    archive_path = folder / "ha-app-repository.tar.gz"
+    with tarfile.open(archive_path, "w:gz") as archive:
+        member = tarfile.TarInfo("ha-app-repository/repository.json")
+        archive.addfile(member, io.BytesIO())
+        archive.addfile(member, io.BytesIO())
+    manifest_path = folder / "release-manifest.json"
+    manifest = json.loads(manifest_path.read_bytes())
+    manifest["artifacts"][archive_path.name] = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    with pytest.raises(ValueError, match="duplicate files"):
+        publisher.publish_app_repository(folder, "example/planner")
+    assert github["head"] is None
+
+
 def test_graphql_errors_fail_even_with_a_successful_http_response(monkeypatch):
     """GraphQL application errors never count as successful API operations."""
     monkeypatch.setattr(

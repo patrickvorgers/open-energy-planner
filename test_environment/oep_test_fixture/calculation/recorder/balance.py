@@ -98,6 +98,25 @@ def proposal(statistics, roles, consumers, controlled):
     return repairs
 
 
+def _replacement_total(period, row, entity, frames, fine_maps):
+    """Apply each affected frame's in-hour reconstruction or subsequent origin shift."""
+    stamp, original = row["start"], row["sum"]
+    value = original
+    for start, frame in frames.items():
+        if stamp < start or entity not in frame:
+            continue
+        change = frame[entity]
+        if period == "hour":
+            value += change["hour_offset"]
+        elif period == "5minute" and stamp >= start + HOUR_SECONDS:
+            value += change["fine_offset"]
+        elif period == "5minute":
+            part = int((stamp - start) // FINE_SECONDS)
+            origin = fine_maps[entity][start - FINE_SECONDS]["sum"]
+            value += origin + sum(change["values"][: part + 1]) - original
+    return value
+
+
 def frame_replacements(originals, frames, fine_maps, entities):
     """Replace complete known simulation frames and shift later sums without changing counter states."""
     writes = {"hour": {}, "5minute": {}}
@@ -105,23 +124,7 @@ def frame_replacements(originals, frames, fine_maps, entities):
         for period, original in originals.items():
             changed = []
             for row in original.get(entity, []):
-                stamp = row["start"]
-                value = row["sum"]
-                for start, frame in frames.items():
-                    if entity not in frame:
-                        continue
-                    if period == "hour" and stamp >= start:
-                        value += frame[entity]["hour_offset"]
-                    elif period == "5minute":
-                        if stamp >= start + HOUR_SECONDS:
-                            value += frame[entity]["fine_offset"]
-                        elif stamp >= start:
-                            part = int((stamp - start) // FINE_SECONDS)
-                            value += (
-                                fine_maps[entity][start - FINE_SECONDS]["sum"]
-                                + sum(frame[entity]["values"][: part + 1])
-                                - row["sum"]
-                            )
+                value = _replacement_total(period, row, entity, frames, fine_maps)
                 if abs(value - row["sum"]) > COUNTER_TOLERANCE_KWH:
                     changed.append({**row, "sum": value})
             if changed:
@@ -281,6 +284,115 @@ def _align_recorder_origins(writes, repairs, hours, maps, original_fine, entitie
         repairs[anchor].setdefault("fine_origin_shifts", {})[entity] = shift
 
 
+def _complete_frame_evidence(start, stamps, required, grid, maps):
+    """Infer only constant nongrid counter gaps and require every repair sample."""
+    inferred = []
+    for entity in required - grid.keys():
+        values = maps.get(entity, {})
+        known = sorted(values)
+        for stamp in stamps:
+            if stamp in values:
+                continue
+            previous_stamp = max((point for point in known if point < stamp), default=None)
+            following_stamp = min((point for point in known if point > stamp), default=None)
+            previous = values.get(previous_stamp)
+            following = values.get(following_stamp)
+            if (
+                previous
+                and following
+                and abs(previous["sum"] - following["sum"]) <= COUNTER_TOLERANCE_KWH
+            ):
+                # Equal bounding total-increasing counters prove no intervening consumption.
+                values[stamp] = {"start": stamp, "sum": previous["sum"]}
+                inferred.append(
+                    {
+                        "entity_id": entity,
+                        "start": datetime.fromtimestamp(stamp, UTC).isoformat(),
+                    }
+                )
+    missing = {}
+    for entity in required:
+        values = maps.get(entity, {})
+        absent = [stamp for stamp in stamps if stamp not in values]
+        if absent:
+            missing[entity] = [
+                datetime.fromtimestamp(stamp, UTC).isoformat() for stamp in absent[:2]
+            ]
+    if missing:
+        raise ValueError(
+            f"Complete five-minute evidence is required at {datetime.fromtimestamp(start, UTC).isoformat()}: {missing}"
+        )
+    return inferred
+
+
+def _grid_frame_values(stamps, required, maps, roles, controlled, grid):
+    """Recover import and export from the simulator baseline and recorded controlled use."""
+    from ..energy import quarter_energy
+
+    desired = {entity: [] for entity in grid}
+    for previous, current in pairwise(stamps):
+        delta = {
+            entity: maps[entity][current]["sum"] - maps[entity][previous]["sum"]
+            for entity in required
+        }
+        if any(
+            amount < -ENERGY_TOLERANCE_KWH for entity, amount in delta.items() if entity not in grid
+        ):
+            raise ValueError("Non-grid counter resets require separate investigation")
+        instant = datetime.fromtimestamp(current, UTC)
+        sample = quarter_energy(quarter_start(instant), include_dishwasher=False)
+        baseline = (
+            sample["grid_import"]
+            - sample["grid_export"]
+            + sample["solar_roof"]
+            + sample["solar_garage"]
+        ) / PARTS_PER_QUARTER
+        supplied = sum(
+            delta[entity] * (-1 if role == "battery_charge" else 1)
+            for entity, role in roles.items()
+            if entity not in grid
+        )
+        net = baseline + sum(max(0, delta[entity]) for entity in controlled) - supplied
+        for role, energy in (("grid_import", max(0, net)), ("grid_export", max(0, -net))):
+            members = [entity for entity, member_role in grid.items() if member_role == role]
+            if energy > ENERGY_TOLERANCE_KWH and not members:
+                raise ValueError("The simulated Energy dashboard cannot represent this flow")
+            for entity in members:
+                desired[entity].append(energy / len(members))
+    return desired
+
+
+def _grid_frame_offsets(start, stamps, desired, hours, maps):
+    """Compare the same repaired hour with the original hourly and fine evidence."""
+    frame = {}
+    for entity, values in desired.items():
+        if start not in hours.get(entity, {}) or start - HOUR_SECONDS not in hours[entity]:
+            raise ValueError("Complete hourly evidence is required for this simulated repair")
+        total = sum(values)
+        hour_delta = hours[entity][start]["sum"] - hours[entity][start - HOUR_SECONDS]["sum"]
+        fine_delta = maps[entity][stamps[-1]]["sum"] - maps[entity][stamps[0]]["sum"]
+        frame[entity] = {
+            "values": values,
+            "hour_offset": total - hour_delta,
+            "fine_offset": total - fine_delta,
+        }
+    return frame
+
+
+def _include_source_replacements(writes, originals, normalized, corrected_sources):
+    """Include changed source sums alongside the grid replacements."""
+    for period, entities in writes.items():
+        for entity in corrected_sources:
+            before = {row["start"]: row for row in originals[period].get(entity, [])}
+            changed = [
+                row
+                for row in normalized[period].get(entity, [])
+                if abs(row["sum"] - before[row["start"]]["sum"]) > COUNTER_TOLERANCE_KWH
+            ]
+            if changed:
+                entities[entity] = changed
+
+
 def repair_documents(hourly, fine, roles, consumers, controlled, *, sample):
     """Reconstruct simulated source frames and grid flows without inventing measured device use.
 
@@ -293,8 +405,6 @@ def repair_documents(hourly, fine, roles, consumers, controlled, *, sample):
     recorded consumption. Only equal bounding counters establish a constant gap.
     Return preview records and replacement sums, retaining original source states.
     """
-    from ..energy import quarter_energy
-
     originals = {"hour": hourly, "5minute": fine}
     normalized, source_repairs, corrected_sources = _normalize_source_frames(
         originals, roles, sample
@@ -318,103 +428,17 @@ def repair_documents(hourly, fine, roles, consumers, controlled, *, sample):
             *(start + part * FINE_SECONDS for part in range(PARTS_PER_HOUR)),
         ]
         required = {*roles, *controlled}
-        inferred = []
-        for entity in required - grid.keys():
-            values = maps.get(entity, {})
-            known = sorted(values)
-            for stamp in stamps:
-                previous_stamp = max((point for point in known if point < stamp), default=None)
-                following_stamp = min((point for point in known if point > stamp), default=None)
-                previous = values.get(previous_stamp)
-                following = values.get(following_stamp)
-                if (
-                    stamp not in values
-                    and previous
-                    and following
-                    and abs(previous["sum"] - following["sum"]) <= COUNTER_TOLERANCE_KWH
-                ):
-                    # Equal bounding total-increasing counters prove no intervening consumption.
-                    values[stamp] = {"start": stamp, "sum": previous["sum"]}
-                    inferred.append(
-                        {
-                            "entity_id": entity,
-                            "start": datetime.fromtimestamp(stamp, UTC).isoformat(),
-                        }
-                    )
+        inferred = _complete_frame_evidence(start, stamps, required, grid, maps)
         if inferred:
             repairs[start]["proven_constant_counter_points"] = inferred
-        if any(any(stamp not in maps.get(entity, {}) for stamp in stamps) for entity in required):
-            missing = {
-                entity: [
-                    datetime.fromtimestamp(stamp, UTC).isoformat()
-                    for stamp in stamps
-                    if stamp not in maps.get(entity, {})
-                ][:2]
-                for entity in required
-                if any(stamp not in maps.get(entity, {}) for stamp in stamps)
-            }
-            raise ValueError(
-                f"Complete five-minute evidence is required at {datetime.fromtimestamp(start, UTC).isoformat()}: {missing}"
-            )
-        desired = {entity: [] for entity in grid}
-        for previous, current in pairwise(stamps):
-            delta = {
-                entity: maps[entity][current]["sum"] - maps[entity][previous]["sum"]
-                for entity in required
-            }
-            if any(
-                amount < -ENERGY_TOLERANCE_KWH
-                for entity, amount in delta.items()
-                if entity not in grid
-            ):
-                raise ValueError("Non-grid counter resets require separate investigation")
-            instant = datetime.fromtimestamp(current, UTC)
-            sample = quarter_energy(quarter_start(instant), include_dishwasher=False)
-            baseline = (
-                sample["grid_import"]
-                - sample["grid_export"]
-                + sample["solar_roof"]
-                + sample["solar_garage"]
-            ) / PARTS_PER_QUARTER
-            supplied = sum(
-                delta[entity] * (-1 if role == "battery_charge" else 1)
-                for entity, role in roles.items()
-                if entity not in grid
-            )
-            net = baseline + sum(max(0, delta[entity]) for entity in controlled) - supplied
-            for role, energy in (("grid_import", max(0, net)), ("grid_export", max(0, -net))):
-                members = [entity for entity, member_role in grid.items() if member_role == role]
-                if energy > ENERGY_TOLERANCE_KWH and not members:
-                    raise ValueError("The simulated Energy dashboard cannot represent this flow")
-                for entity in members:
-                    desired[entity].append(energy / len(members))
-        frame = {}
-        for entity, values in desired.items():
-            if start not in hours.get(entity, {}) or start - HOUR_SECONDS not in hours[entity]:
-                raise ValueError("Complete hourly evidence is required for this simulated repair")
-            total = sum(values)
-            hour_delta = hours[entity][start]["sum"] - hours[entity][start - HOUR_SECONDS]["sum"]
-            fine_delta = maps[entity][stamps[-1]]["sum"] - maps[entity][stamps[0]]["sum"]
-            frame[entity] = {
-                "values": values,
-                "hour_offset": total - hour_delta,
-                "fine_offset": total - fine_delta,
-            }
+        desired = _grid_frame_values(stamps, required, maps, roles, controlled, grid)
+        frame = _grid_frame_offsets(start, stamps, desired, hours, maps)
         frames[start] = frame
         repairs[start]["adjustments"] = {
             entity: value["hour_offset"] for entity, value in frame.items()
         }
     writes = frame_replacements({"hour": hourly, "5minute": fine}, frames, maps, grid)
-    for period, entities in writes.items():
-        for entity in corrected_sources:
-            before = {row["start"]: row for row in originals[period].get(entity, [])}
-            changed = [
-                row
-                for row in normalized[period].get(entity, [])
-                if abs(row["sum"] - before[row["start"]]["sum"]) > COUNTER_TOLERANCE_KWH
-            ]
-            if changed:
-                entities[entity] = changed
+    _include_source_replacements(writes, originals, normalized, corrected_sources)
     _align_recorder_origins(
         writes, repairs, hours, maps, originals["5minute"], (*grid, *corrected_sources)
     )

@@ -18,6 +18,7 @@ from tests.frontend.browser.helpers import (
     discover,
     expect_day,
     show_installation_sources,
+    wait_for_product_reads,
 )
 from tests.frontend.browser.quality_helpers import show_hour
 
@@ -613,6 +614,72 @@ def test_quality_current_models_filter_without_midnight_history_and_clear_failur
     assert model_requests == []
     expect(page.locator("#forecast-models")).to_have_count(0)
     expect(page.get_by_label("Installation area")).to_contain_text("Price sources")
+
+
+@pytest.mark.parametrize("response_status", [200, 503])
+def test_late_forecast_day_index_preserves_the_selected_day(app_page, response_status):
+    """An older calendar request can add dates without taking over newer day evidence."""
+    page, url = app_page
+    newer, older = "2026-10-27", "2026-10-26"
+    household = {"model": "weekday-hour-v2", "status": "active", "issue": None}
+    page.route(
+        "**/v1/forecast-quality/days",
+        lambda route: route.fulfill(
+            json={"days": [newer, older], "next_before": older, "timezone": "UTC"}
+        ),
+    )
+    page.route("**/v1/models", lambda route: route.fulfill(json={"issue": None, "models": []}))
+    day_reads = []
+
+    def day_view(route):
+        day = route.request.url.rsplit("/", 1)[-1]
+        day_reads.append(day)
+        route.fulfill(
+            json={
+                "day": day,
+                "timezone": "UTC",
+                "end": day + "T23:59:59Z",
+                "as_of": day + "T23:59:59Z",
+                "issues": [],
+                "current_models": {"household": household},
+                "series": [],
+            }
+        )
+
+    page.route("**/v1/forecast-quality/days/*", day_view)
+    pending = []
+    older_days_url = f"**/v1/forecast-quality/days?before={older}"
+    page.route(older_days_url, lambda route: pending.append(route))
+    page.goto(url + "/quality")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    status = page.locator("#quality-status")
+    models = page.locator("#quality-models article")
+    load_older_days = page.get_by_role("button", name="Load older days", exact=True)
+    expect(status).to_contain_text("10/27/2026")
+    with page.expect_request(older_days_url):
+        load_older_days.click()
+    choose_day(page, older)
+    expect(status).to_contain_text("10/26/2026")
+    pending[0].fulfill(
+        status=response_status,
+        json={"days": ["2026-10-25"], "next_before": None, "timezone": "UTC"},
+    )
+    wait_for_product_reads(page)
+    expect(status).to_contain_text("10/26/2026")
+    expect(models).to_have_count(1)
+    assert day_reads == [newer, older]
+    if response_status == 200:
+        expect(load_older_days).to_be_hidden()
+        day_trigger(page).click()
+        expect(page.get_by_role("button", name="10/25/2026", exact=True)).to_be_enabled()
+        page.get_by_role("button", name="Close date selector").click()
+    else:
+        expect(load_older_days).to_be_enabled()
+        page.route("**/v1/forecast-quality/days", lambda route: route.fulfill(status=503))
+        page.get_by_role("button", name="Refresh evidence", exact=True).click()
+        expect(status).to_have_text("Cannot read forecast quality (503).")
+        expect(models).to_have_count(0)
 
 
 @pytest.mark.parametrize("app_site", ["savings"], indirect=True)

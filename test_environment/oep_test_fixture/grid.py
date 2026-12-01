@@ -29,6 +29,20 @@ class LiveGridMeter:
             return self.values()
         if dishwasher_total is None and self.data["dishwasher_kwh"] is not None:
             return self.values()
+
+        extra, consumers = self._consumer_delta(
+            dishwasher_total, dishwasher_initial, additional_totals
+        )
+        self._advance_counters(previous, now, extra)
+        self.data["at"] = now.isoformat()
+        if consumers:
+            self.data["additional_consumers"] = consumers
+        if dishwasher_total is not None:
+            self.data["dishwasher_kwh"] = dishwasher_total
+        return self.values()
+
+    def _consumer_delta(self, dishwasher_total, dishwasher_initial, additional_totals):
+        """Validate all new consumer totals before advancing any published grid counter."""
         before = self.data["dishwasher_kwh"]
         if before is None:
             before = dishwasher_initial
@@ -48,11 +62,18 @@ class LiveGridMeter:
                 )
             extra += delta
             consumers[identity] = total
+        return extra, consumers
+
+    def _advance_counters(self, previous, now, extra):
+        """Integrate the mean observed consumer delta with each crossed fixture quarter."""
         duration = (now - previous).total_seconds()
+        role_values = tuple(self.roles.values())
+        role_counts = {role: role_values.count(role) for role in GRID_ROLES}
         while previous < now:
-            end = min(now, quarter_start(previous) + timedelta(minutes=QUARTER_MINUTES))
+            quarter = quarter_start(previous)
+            end = min(now, quarter + timedelta(minutes=QUARTER_MINUTES))
             seconds = (end - previous).total_seconds()
-            baseline = self.sample(quarter_start(previous))
+            baseline = self.sample(quarter)
             net = (
                 sum(
                     amount * (1 if self.roles[entity] == "grid_import" else -1)
@@ -65,14 +86,8 @@ class LiveGridMeter:
             )
             for entity, role in self.roles.items():
                 amount = max(0, net) if role == "grid_import" else max(0, -net)
-                self.data["counters"][entity] += amount / list(self.roles.values()).count(role)
+                self.data["counters"][entity] += amount / role_counts[role]
             previous = end
-        self.data["at"] = now.isoformat()
-        if consumers:
-            self.data["additional_consumers"] = consumers
-        if dishwasher_total is not None:
-            self.data["dishwasher_kwh"] = dishwasher_total
-        return self.values()
 
     def values(self):
         """Convert each cumulative kWh counter once to its original entity unit."""
