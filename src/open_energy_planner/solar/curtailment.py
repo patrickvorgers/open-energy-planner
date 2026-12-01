@@ -137,23 +137,26 @@ def parse_feedback(body, now, *, maximum=MAX_FEEDBACK_READINGS):
     return CurtailmentHistory(entity, until, readings)
 
 
+def _parse_feedback_observation(row):
+    """Decode one Recorder transition while preserving the explicit unknown state."""
+    if not isinstance(row, list) or len(row) != 2:
+        raise ValueError("Invalid solar curtailment observation")
+    timestamp, state = row
+    if state is not None and type(state) is not bool:
+        raise ValueError("Invalid solar curtailment observation")
+    return aware(datetime.fromisoformat(timestamp)), state
+
+
 def _parse_feedback_readings(rows, until, maximum):
     """Read strictly ordered boolean or unknown transitions before the checked boundary."""
     if not isinstance(rows, list) or maximum is not None and len(rows) > maximum:
         raise ValueError("Invalid solar curtailment history size")
     readings = []
     for row in rows:
-        if (
-            not isinstance(row, list)
-            or len(row) != 2
-            or row[1] is not None
-            and type(row[1]) is not bool
-        ):
-            raise ValueError("Invalid solar curtailment observation")
-        at = aware(datetime.fromisoformat(row[0]))
+        at, state = _parse_feedback_observation(row)
         if not FEEDBACK_EPOCH <= at < until or readings and at <= readings[-1][0]:
             raise ValueError("Invalid solar curtailment observation time")
-        readings.append((at, row[1]))
+        readings.append((at, state))
     return tuple(readings)
 
 
@@ -201,18 +204,24 @@ def _feedback_segments(documents, entity, count):
         yield from enumerate((batch[name] for name in names), start=offset)
 
 
+def _validate_feedback_segment(block, entity, previous, index):
+    """Admit only the expected segment identity and predecessor for this sensor."""
+    if (
+        set(block) != {"entity_id", "previous", "index", "readings"}
+        or block["entity_id"] != entity
+        or block["previous"] != previous
+        or type(block["index"]) is not int
+        or block["index"] != index
+    ):
+        raise ValueError("Solar curtailment observations changed")
+
+
 def _restore_feedback_chain(documents, empty, count):
     """Verify the segment chain, chronological order and source of the retained transitions."""
     result = None
     for index, block in _feedback_segments(documents, empty.entity_id, count):
-        if (
-            set(block) != {"entity_id", "previous", "index", "readings"}
-            or block["entity_id"] != empty.entity_id
-            or block["previous"] != (result.tail if result is not None else None)
-            or type(block["index"]) is not int
-            or block["index"] != index
-        ):
-            raise ValueError("Solar curtailment observations changed")
+        previous = result.tail if result is not None else None
+        _validate_feedback_segment(block, empty.entity_id, previous, index)
         readings = _parse_feedback_readings(
             block["readings"], empty.checked_until, MAX_FEEDBACK_READINGS
         )
@@ -243,8 +252,8 @@ def archive_feedback(store, history):
     return history.reference
 
 
-def save_feedback(store, previous, incoming, start):
-    """Append a checked range atomically without moving the first observed state after purge."""
+def _validate_feedback_append(previous, incoming, start):
+    """Require the next contiguous bounded transfer before attempting a durable update."""
     if start >= incoming.checked_until or previous and start != previous.checked_until:
         raise ValueError("Solar curtailment request changed")
     if (incoming.checked_until - start).total_seconds() > MAX_FEEDBACK_RANGE_DAYS * 24 * 3600:
@@ -253,17 +262,27 @@ def save_feedback(store, previous, incoming, start):
         raise ValueError("Solar curtailment response precedes its request")
     if previous and previous.entity_id != incoming.entity_id:
         raise ValueError("Solar curtailment sensor changed")
+
+
+def _require_feedback_pointer(documents, pointer, previous):
+    """Reject replacement of a durable active receipt by an older reader."""
+    expected = (
+        {"reference": previous.reference, "receipt": previous.receipt()} if previous else None
+    )
+    current = documents.read(pointer) if documents.exists(pointer) else None
+    if current != expected:
+        raise ValueError("Solar curtailment request changed")
+
+
+def save_feedback(store, previous, incoming, start):
+    """Append a checked range atomically without moving the first observed state after purge."""
+    _validate_feedback_append(previous, incoming, start)
     result = _append_feedback(previous, incoming)
     body = result.receipt()
     reference = version(body)
     with store.transaction():
         pointer = "curtailment-current-" + version(result.entity_id) + ".json"
-        expected = (
-            {"reference": previous.reference, "receipt": previous.receipt()} if previous else None
-        )
-        current = store.documents.read(pointer) if store.documents.exists(pointer) else None
-        if current != expected:
-            raise ValueError("Solar curtailment request changed")
+        _require_feedback_pointer(store.documents, pointer, previous)
         if incoming.readings:
             store.archive(
                 "curtailment-segment",
