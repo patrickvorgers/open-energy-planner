@@ -154,3 +154,89 @@ def test_history_worker_survives_write_failure_and_bounds_pending_memory(monkeyp
         assert all("problem" not in observation for observation in attempts)
 
     asyncio.run(scenario())
+
+
+def test_calculation_capture_preserves_zero_seconds_and_worker_relative_progress():
+    """A first candidate at worker start is measured. An absent worker timestamp stays unknown."""
+    from dataclasses import replace
+
+    from open_energy_planner.optimization.domain import SolveResult, SolveSample, Status
+    from open_energy_planner.optimization.performance import CalculationHistory
+    from open_energy_planner.planning import PlanningOutcome
+
+    history = CalculationHistory(None)
+    snapshot = capture(NOW)
+    result = SolveResult(
+        Status.FEASIBLE,
+        None,
+        "time_limit",
+        0,
+        2,
+        None,
+        progress=(SolveSample(0.5, 1, None),),
+        first_candidate_seconds=0,
+        started_at=NOW + timedelta(seconds=3),
+    )
+    document = {"plan_id": "unpublished-plan", "currency": "EUR"}
+    finished = NOW + timedelta(seconds=5)
+    outcome = PlanningOutcome(document, "candidate_rejected", result)
+
+    row = history.capture(snapshot, outcome, NOW, finished, outcome.reason)
+
+    assert row["build_seconds"] == 0
+    assert row["duration_seconds"] == 5
+    assert row["worker_start_seconds"] == row["first_candidate_seconds"] == 3
+    assert row["progress"] == [{"elapsed_seconds": 3.5, "objective": 1, "best_bound": None}]
+    assert row["plan_id"] is None
+    assert row["currency"] == "EUR"
+
+    without_worker_start = replace(outcome, result=replace(result, started_at=None))
+    row = history.capture(snapshot, without_worker_start, NOW, finished, outcome.reason)
+
+    assert row["worker_start_seconds"] is None
+    assert row["first_candidate_seconds"] == 0
+    assert row["progress"][0]["elapsed_seconds"] == 0.5
+
+
+def test_history_worker_rechecks_retention_after_waiting_for_observation(monkeypatch):
+    """A timezone change during cleanup can expire a queued observation at the old boundary."""
+    from aiohttp import web
+
+    from open_energy_planner.optimization import performance
+
+    boundary_day = datetime(2026, 10, 25, tzinfo=UTC)
+    zone = "Europe/Amsterdam"
+    written = []
+
+    def prune(_history, cutoff):
+        """Switch to UTC at the first successful prune, advancing the retained boundary."""
+        nonlocal zone
+        if zone == "Europe/Amsterdam":
+            assert cutoff == boundary_day - timedelta(hours=2)
+            zone = "UTC"
+        return False
+
+    monkeypatch.setattr(
+        performance, "retained_days", lambda _now, _zone: (boundary_day.date(), None)
+    )
+    monkeypatch.setattr(performance.CalculationHistory, "prune", prune)
+    monkeypatch.setattr(
+        performance.CalculationHistory, "write", lambda _history, row: written.append(row)
+    )
+
+    async def scenario():
+        """Queue one record admitted by the old cutoff and one accepted at the new cutoff."""
+        app = web.Application()
+        record = performance.register(app, None, lambda: zone)
+        runner = web.AppRunner(app)
+        await runner.setup()
+        try:
+            expires = boundary_day - timedelta(minutes=30)
+            snapshot = capture(expires)
+            await record(snapshot, None, expires, expires, "planning_error")
+            await record(snapshot, None, boundary_day, boundary_day, "planning_error")
+        finally:
+            await runner.cleanup()
+
+    asyncio.run(scenario())
+    assert [row["started_at"] for row in written] == [boundary_day.isoformat()]

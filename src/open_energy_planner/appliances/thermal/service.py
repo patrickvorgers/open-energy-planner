@@ -724,12 +724,14 @@ class ThermalService:
         applications = self.state.get("applications", [])
         exclusive_meters = self._exclusive_room_meters(applications)
         outdoor = {row.start: row.celsius for row in demand.live_temperatures}
-        intervals = refine(problem, ready).intervals
+        intervals = None
         candidates = []
         for configured_application in applications:
             candidate = self._room_candidate(configured_application, exclusive_meters, demand, now)
             if candidate is None:
                 continue
+            if intervals is None:
+                intervals = refine(problem, ready).intervals
             application, reading, model, _meter = candidate
             if room_work(application, reading, model, outdoor, intervals, now, ready):
                 candidates.append(candidate)
