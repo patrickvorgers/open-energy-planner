@@ -429,6 +429,8 @@ modal. `period-selector.css` uses the existing Courtyard tokens. Date labels use
 HA locale and calendar arithmetic does not reinterpret dates in the browser timezone.
 Cancel closes the draft without changing the page filter. Native date fields retain
 platform input and validation behavior. Calendar buttons expose disabled boundaries.
+Updates to the page's selected dates and bounds preserve dates already edited in
+the open dialog. Apply validates the draft against the latest bounds and available days.
 
 Savings and Data storage offer standard periods and a custom inclusive range.
 Activity and Forecast quality select exactly one whole day. Forecast quality

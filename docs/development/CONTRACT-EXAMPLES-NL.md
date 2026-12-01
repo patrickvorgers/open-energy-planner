@@ -51,45 +51,52 @@ API requests: put `export_formula` in the applicable base-price period and
 `bonuses` at the contract root. Supply contract identity, import formula, base
 period dates and `expected_version` as described in [contract settings](CONTRACT-PRICES.md#configuration-api).
 
-The Zonneplan and NextEnergy `2027-01-01` effective dates illustrate the user's
-configuration, not supplier launch dates. Budget's example starts on its stated
+Zonneplan's revised terms apply from 1 January 2027. NextEnergy's effective date
+illustrates the customer's configuration. Budget's example starts on its stated
 1 January 2027 launch date. Always retain the customer's actual contract start.
 The supplier examples are alternatives, not rewards to enable together on one contract.
 
 ## Zonneplan Zonnebonus
 
-### What the bonus means
+### From 1 January 2027
 
-Public explanation checked on **20 October 2026**: the base export price includes
-0.02 EUR/kWh above the wholesale price. An additional 10% applies to that combined
-positive price during daylight, with a 7,500-kWh calendar-year limit. Export from
-a Zonneplan home battery is excluded. Source: [Zonneplan's explanation](https://www.zonneplan.nl/energie/zonnepanelen).
+Zonneplan continues to pay the quarter-hour market price for export. The purchase-fee
+refund and the extra 10% now share one allowance of 7,500 kWh per calendar year and
+apply during De Bilt daylight hours. Only the 10% part requires a positive market
+price plus purchase fee. Zonneplan excludes export from its own home battery. No
+separate export charge is included. [Product terms changes](https://www.zonneplan.nl/energie/wijzigingen-in-onze-productvoorwaarden-2027)
+and [Zonnebonus details](https://www.zonneplan.nl/energie/zonnebonus).
 
 ### Translation into OEP rules
 
 | Component | OEP configuration |
 |---|---|
-| Base export price | `export_formula: market + 0.02` |
-| Separate bonus rate | `rate_formula: 0.10 * (market + 0.02)` |
-| Price condition | Enable: expression `market + 0.02`, comparison `greater_than`, threshold `"0"` |
-| Daylight | `window: daylight`. Sunrise/sunset calculated from HA coordinates/timezone |
-| Annual cap | `cap_kwh: 7500` |
-| Battery protection | `prevent_battery_export: true` |
-| Calendar-year reset | January 1 in `Europe/Amsterdam` |
-| Activation | Customer's actual `effective_from`. Stable `rule_id` across revisions |
+| Price rule starts | 1 January 2027. Retain the original supplier contract start |
+| Import price | `(market + 0.088) * 1.21 + 0.02` |
+| Base export price | `market` |
+| Separate bonus rate | `0.02 + 0.10 * max(market + 0.02, 0)` |
+| Price condition | Disabled. The formula applies the positive-price test to the percentage alone |
+| Paid window | Daylight. OEP uses HA coordinates and timezone |
+| Annual cap | 7,500 kWh shared by both components |
+| Battery protection | Enabled |
+| Annual reset | Calendar year (1 January, Europe/Amsterdam in this example) |
+
+The [corrected 2027 tax table](https://www.rijksfinancien.nl/sites/default/files/bestanden/belastingplan-2027/pakket-belastingplan-2027/Fiscale-sleuteltabel-2027-incl-correctie-tarieven-energiebelasting-zelfstandigenaftrek.pdf)
+lists 0.0880 EUR/kWh before VAT for the first 10,000 kWh per year. That is about
+0.1065 EUR/kWh including VAT. The example applies VAT once and uses the example purchase fee of 0.02 EUR/kWh including VAT.
+At a market price of 0.10 EUR/kWh, the import price is 0.24748 EUR/kWh before display
+rounding. The annual tax reduction of EUR 628.69 and local network charges stay
+outside the marginal rates. Apply energy tax to all grid import from 2027 when
+netting ends. Keep the previous dated rule for terms through 2026.
 
 ```json
 {
-  "export_formula": "market + 0.02",
+  "import_formula": "(market + 0.088) * 1.21 + 0.02",
+  "export_formula": "market",
   "bonuses": [{
     "rule_id": "zonneplan-zonnebonus",
     "effective_from": "2027-01-01T00:00:00+01:00",
-    "rate_formula": "0.10 * (market + 0.02)",
-    "price_condition": {
-      "expression": "market + 0.02",
-      "operator": "greater_than",
-      "threshold": "0"
-    },
+    "rate_formula": "0.02 + 0.10 * max(market + 0.02, 0)",
     "cap_kwh": 7500,
     "prevent_battery_export": true,
     "timezone": "Europe/Amsterdam",
@@ -100,35 +107,29 @@ a Zonneplan home battery is excluded. Source: [Zonneplan's explanation](https://
 }
 ```
 
-The example uses the explicit price condition so eligibility remains separate from the rate. At a nonpositive combined price, the condition returns zero before evaluating the rate formula. Otherwise, `BonusRule.extra_rate()` validates the evaluated rate with `nonnegative()`. This validator rejects a negative rate as invalid. It does not clamp that rate to zero. Omitting the condition from the unbounded 10% formula would therefore fail validation at a combined price below zero. The separate bonus rule also applies the daylight window and annual cap. A per-kWh export formula alone cannot express those conditions, so it is not presented as an alternative to the complete bonus rule.
-
-The example enables battery protection as a conservative assumption that the described exclusion applies. The planning restriction covers all batteries. It does not identify exported energy from a particular supplier's battery or control equipment.
-
 ### Worked calculation
 
-Assume one exported kWh during daylight and sufficient remaining quota:
+Assume one exported kWh in daylight with at least one kWh of remaining quota:
 
 | Market | Base income | Separate bonus income | Total income |
 |---:|---:|---:|---:|
-| -0.03 | -0.01 | 0 | -0.01 |
-| -0.01 | 0.01 | 0.001 | 0.011 |
-| 0 | 0.02 | 0.002 | 0.022 |
-| 0.06 | 0.08 | 0.008 | 0.088 |
+| -0.03 | -0.03 | 0.02 | -0.01 |
+| -0.02 | -0.02 | 0.02 | 0 |
+| -0.01 | -0.01 | 0.021 | 0.011 |
+| 0 | 0 | 0.022 | 0.022 |
+| 0.06 | 0.06 | 0.028 | 0.088 |
 
-At night or after the cap, that last row pays only the base 0.08. With only
-0.2 kWh quota remaining, the same one-kWh export earns `0.2 * 0.008 = 0.0016`
-bonus, plus 0.08 base income. Displaying 0.09 would hide rounding. The unrounded
-calculation is 0.088.
+At night or after the cap, the last row earns 0.06 EUR. With just 0.2 kWh of
+quota left, the same export earns `0.2 * 0.028 = 0.0056` bonus plus 0.06 EUR base income.
 
 ### Exactness boundary
 
-OEP counts **all grid export**, including battery export and exports outside the
-payment window. It cannot enforce the stated Zonneplan-battery exclusion. The
-public summary also does not establish which excluded volumes advance the
-supplier's annual counter. Confirm signed terms and the tax/VAT basis before
-using the example for actual settlement. This fragment expresses the supported
-rate/window/cap structure. It is not an exact supplier preset when those
-attribution/counter differences apply.
+This example models marginal contract rates and leaves Zonneplan's minimum
+quarter-hour compensation and monthly settlement floor outside the calculation.
+OEP counts all grid export towards the cap and determines daylight from the HA
+location. Its battery protection applies to every battery in the plan. Actual
+enforcement belongs to the inverter or HA automation. Use the signed contract
+and supplier settlement for billing.
 
 ## NextEnergy Zonnebonus
 
