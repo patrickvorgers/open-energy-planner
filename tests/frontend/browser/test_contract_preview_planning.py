@@ -1,6 +1,7 @@
 """Follow the accepted dated tariff from Chromium through live planning."""
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -88,4 +89,6 @@ def test_late_contract_preview_keeps_saved_version_and_plan(tmp_path, viewport):
             finally:
                 await browser.close()
 
-    asyncio.run(scenario())
+    # The session-scoped sync Playwright fixture can own the pytest thread's event loop.
+    with ThreadPoolExecutor(max_workers=1) as worker:
+        worker.submit(asyncio.run, scenario()).result()
