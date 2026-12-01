@@ -472,6 +472,43 @@ def test_image_load_requires_exact_archive_build_and_candidate_identity(
         assert not archive.exists()
 
 
+def test_browser_image_load_copies_only_its_original_worker_inventory(hosted_identity, monkeypatch):
+    """Restore the selected machine's own preflight proof into the browser worker report paths."""
+    profile = "selected:browser,ci"
+    plan = prepare_plan(profile)
+    archive = parallel.PREPARED / "ui-tests.tar"
+    archive.write_bytes(b"prepared browser image")
+    plan["images"] = {
+        "ui-tests": {
+            "sha256": parallel.file_digest(archive),
+            "image_id": "sha256:expected",
+            "tags": ["oep-check-123-2-ui-tests"],
+        }
+    }
+    (parallel.PREPARED / "parallel-plan.json").write_text(json.dumps(plan))
+    preflight = parallel.PREPARED / "preflight"
+    write_browser_evidence(preflight, collected_only=True)
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: None)
+    monkeypatch.setattr(subprocess, "check_output", lambda *args: b'[{"Id": "sha256:expected"}]')
+    monkeypatch.setattr(completion, "REPORT", hosted_identity / "results/ci/suite-completion.json")
+
+    parallel.load_images(profile, "browser", browser_machine=1)
+
+    copied = {
+        path.relative_to(completion.REPORT.parent)
+        for path in completion.REPORT.parent.rglob("browser-collected.json")
+    }
+    worker_two = Path("browser-2/browser-collected.json")
+    worker_three = Path("browser-3/browser-collected.json")
+    assert copied == {worker_two, worker_three}
+    assert (completion.REPORT.parent / worker_two).read_bytes() == (
+        preflight / worker_two
+    ).read_bytes()
+    assert (completion.REPORT.parent / worker_three).read_bytes() == (
+        preflight / worker_three
+    ).read_bytes()
+
+
 @pytest.mark.parametrize(
     "fault",
     ["none", "missing", "extra", "tree", "attempt", "suite", "count", "failed", "foreign-report"],
@@ -534,26 +571,8 @@ def test_join_requires_every_original_lane_and_rechecks_actual_reports(
         }
 
 
-@pytest.mark.parametrize(
-    "fault",
-    [
-        "none",
-        "browser-extra",
-        "native-extra",
-        "missing-worker",
-        "missing-machine",
-        "machine-swap",
-        "preflight-inventory",
-    ],
-)
-def test_join_validates_nested_xml_without_rejecting_proven_browser_worker_reports(
-    hosted_identity, monkeypatch, fault
-):
-    """Expected worker reports retain identity proof while any unassigned nested XML blocks packaging."""
-    profile = "selected:browser,ci"
-    prepare_plan(profile)
-    lanes = Path(".local/ci-lanes")
-    write_browser_evidence(parallel.PREPARED / "preflight", collected_only=True)
+def _write_browser_join_lanes(profile, lanes, monkeypatch):
+    """Provide one receipt and the selected XML from every assigned machine."""
     for machine in parallel.machine_matrix(profile):
         lane = machine["lane"]
         location = lanes / f"ci-reports-{machine['name']}"
@@ -569,6 +588,34 @@ def test_join_validates_nested_xml_without_rejecting_proven_browser_worker_repor
             {"ci"} if lane == "native" else {"browser"},
             browser_machine=machine["browser_machine"],
         )
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "none",
+        "browser-extra",
+        "native-extra",
+        "missing-worker",
+        "missing-machine",
+        "machine-swap",
+        "preflight-inventory",
+        "preflight-collision",
+    ],
+)
+def test_join_validates_nested_xml_without_rejecting_proven_browser_worker_reports(
+    hosted_identity, monkeypatch, fault
+):
+    """Expected worker reports retain identity proof while any unassigned nested XML blocks packaging."""
+    profile = "selected:browser,ci"
+    prepare_plan(profile)
+    lanes = Path(".local/ci-lanes")
+    preflight = parallel.PREPARED / "preflight"
+    write_browser_evidence(preflight, collected_only=True)
+    (preflight / "browser-0/preflight.log").write_text(
+        "browser inventory checked", encoding="utf-8"
+    )
+    _write_browser_join_lanes(profile, lanes, monkeypatch)
     monkeypatch.setattr(completion, "REPORT", hosted_identity / "results/ci/suite-completion.json")
     if fault == "browser-extra":
         (lanes / "ci-reports-browser-0/browser-0/extra.xml").write_text(
@@ -592,6 +639,8 @@ def test_join_validates_nested_xml_without_rejecting_proven_browser_worker_repor
         record = json.loads(original.read_text())
         record["all"] = ["tests/frontend/browser/test_other.py::test_other"]
         original.write_text(json.dumps(record))
+    elif fault == "preflight-collision":
+        (preflight / "browser-0/ui.xml").write_text("conflicting report", encoding="utf-8")
     if fault != "none":
         with pytest.raises(RuntimeError):
             parallel.join_reports(profile, lanes)
@@ -603,6 +652,9 @@ def test_join_validates_nested_xml_without_rejecting_proven_browser_worker_repor
             "ci": 1,
             "browser": 1,
         }
+        assert (completion.REPORT.parent / "browser-0/preflight.log").read_text(
+            encoding="utf-8"
+        ) == "browser inventory checked"
         for worker in (0, 1, 2, 3, 4, 5):
             assert (completion.REPORT.parent / f"browser-{worker}/ui.xml").is_file()
 

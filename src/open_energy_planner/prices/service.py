@@ -74,13 +74,13 @@ def _selection_coverage(entries, left, right):
 
 def _selection_usage_reason(used, published, preferred, state):
     """Give actual fallback and published coverage priority over stored preferences."""
-    if used and preferred and any(source != preferred for source in used):
+    if not used:
+        return "published_prices" if published else state.get("reason", "no_forecast_coverage")
+    if preferred and any(source != preferred for source in used):
         return "available_source_fallback"
-    if published and not used:
-        return "published_prices"
-    if state.get("selection_mode") == "manual" and used:
+    if state.get("selection_mode") == "manual":
         return "manual_preference"
-    return state.get("reason", "available_forecast" if used else "no_forecast_coverage")
+    return state.get("reason", "available_forecast")
 
 
 class PriceStore(Protocol):

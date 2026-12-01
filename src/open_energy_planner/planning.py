@@ -465,6 +465,22 @@ def _planning_work_changed(original, current, original_ev):
     )
 
 
+def _publication_window_rejection(document, now, original, current):
+    """Bind a candidate to its exact snapshot before testing unexpired dispatch."""
+    if document["input_snapshot_id"] != original.snapshot_id:
+        return "candidate_input_mismatch"
+    if not original.current_at(now) or not current.current_at(now):
+        return "publication_inputs_expired"
+    if not battery_dispatch_available(document, original, current):
+        return "battery_dispatch_unavailable"
+    if any(
+        not work.initially_heating and work.ready_at <= now
+        for work in getattr(original.problem, "thermal_work", ())
+    ):
+        return "thermal_dispatch_window_elapsed"
+    return None
+
+
 class PlanningCoordinator:
     """Finish valid calculations while coalescing ordinary updates into the next round.
 
@@ -607,17 +623,9 @@ class PlanningCoordinator:
         original_ev = getattr(original.problem, "ev_work", ())
         if _planning_work_changed(original, current, original_ev):
             return "planning_work_changed"
-        if document["input_snapshot_id"] != original.snapshot_id:
-            return "candidate_input_mismatch"
-        if not original.current_at(now) or not current.current_at(now):
-            return "publication_inputs_expired"
-        if not battery_dispatch_available(document, original, current):
-            return "battery_dispatch_unavailable"
-        if any(
-            not work.initially_heating and work.ready_at <= now
-            for work in getattr(original.problem, "thermal_work", ())
-        ):
-            return "thermal_dispatch_window_elapsed"
+        reason = _publication_window_rejection(document, now, original, current)
+        if reason is not None:
+            return reason
         return _ev_dispatch_rejection(document, original.problem, original_ev, current)
 
     async def _run(self):

@@ -24,9 +24,9 @@ from open_energy_planner.weather.run import (
     FORECAST_WEATHER_MODEL,
     FORECAST_WEATHER_POLICY,
     MAX_LIVE_RUN_AGE_HOURS,
-    RUN_CYCLE_HOURS,
     SINGLE_RUNS_URL,
     ForecastWeatherRun,
+    valid_run_initialization,
 )
 from open_energy_planner.weather.run_cache import ForecastWeatherCache
 
@@ -77,12 +77,7 @@ class MissingOriginalRun(ClientResponseError):
 def forecast_weather_query(location, run_init):
     """Bind one public original run to fixed normalized fields without a simulation-origin cache key."""
     initialized = aware(run_init).astimezone(UTC)
-    if (
-        initialized.hour % RUN_CYCLE_HOURS
-        or initialized.minute
-        or initialized.second
-        or initialized.microsecond
-    ):
+    if not valid_run_initialization(initialized):
         raise ValueError("Invalid frozen solar forecast initialization")
     return {
         "url": SINGLE_RUNS_URL,
@@ -114,22 +109,38 @@ async def _raise_for_weather_status(response, url, params):
         # aiohttp releases the response on raise_for_status outside a context.
         if url != SINGLE_RUNS_URL or error.status != 400:
             raise
-        raw_error = bytearray()
-        async for part in response.content.iter_chunked(MAX_MISSING_RUN_RESPONSE_BYTES):
-            raw_error.extend(part)
-            if len(raw_error) > MAX_MISSING_RUN_RESPONSE_BYTES:
-                raise
-        try:
-            body = json.loads(raw_error)
-        except (UnicodeError, ValueError):
-            raise error from None
-        expected = (
-            "The requested model run is not available. "
-            f"Model: {params['models']}, run: {params['run']}Z"
-        )
-        if isinstance(body, dict) and body.get("error") is True and body.get("reason") == expected:
+        if await _confirms_missing_original_run(response, params):
             raise MissingOriginalRun(error.request_info, error.history, status=400) from None
         raise
+
+
+async def _confirms_missing_original_run(response, params):
+    """Recognize only a bounded JSON error naming the exact requested model and run."""
+    raw_error = bytearray()
+    async for part in response.content.iter_chunked(MAX_MISSING_RUN_RESPONSE_BYTES):
+        raw_error.extend(part)
+        if len(raw_error) > MAX_MISSING_RUN_RESPONSE_BYTES:
+            return False
+    try:
+        body = json.loads(raw_error)
+    except (UnicodeError, ValueError):
+        return False
+    expected = (
+        "The requested model run is not available. "
+        f"Model: {params['models']}, run: {params['run']}Z"
+    )
+    return isinstance(body, dict) and body.get("error") is True and body.get("reason") == expected
+
+
+def _aligned_weather_columns(hours, times):
+    """Validate the common provider grid before looking at individual hours."""
+    return (
+        isinstance(times, list)
+        and len(times) <= MAX_WEATHER_HOURS
+        and all(
+            isinstance(hours.get(key), list) and len(hours[key]) == len(times) for key in FIELDS
+        )
+    )
 
 
 def _weather_series(raw):
@@ -144,15 +155,25 @@ def _weather_series(raw):
     if any(units.get(key) != unit for key, unit in zip(FIELDS, expected, strict=True)):
         raise ValueError("Unsupported solar weather units")
     times = hours.get("time")
-    if (
-        not isinstance(times, list)
-        or len(times) > MAX_WEATHER_HOURS
-        or any(
-            not isinstance(hours.get(key), list) or len(hours[key]) != len(times) for key in FIELDS
-        )
-    ):
+    if not _aligned_weather_columns(hours, times):
         raise ValueError("Invalid solar weather series")
     return hours, times
+
+
+def _weather_hour_start(stamp, previous):
+    """Convert ordered provider end labels into the start of the preceding hour."""
+    if type(stamp) not in (int, float) or (previous is not None and stamp <= previous):
+        raise ValueError("Invalid solar weather order")
+    try:
+        return datetime.fromtimestamp(stamp, UTC) - timedelta(hours=1)
+    except (OverflowError, OSError, ValueError):
+        raise ValueError("Invalid solar weather timestamp") from None
+
+
+def _normalize_irradiance(value):
+    """Floor finite negative radiation while retaining invalid input for validation."""
+    numeric = type(value) is int or (type(value) is float and isfinite(value))
+    return 0.0 if numeric and value < 0 else value
 
 
 def _normalize_weather_hours(raw, now):
@@ -161,26 +182,44 @@ def _normalize_weather_hours(raw, now):
     result = []
     previous = None
     for index, stamp in enumerate(times):
-        if type(stamp) not in (int, float) or (previous is not None and stamp <= previous):
-            raise ValueError("Invalid solar weather order")
+        start = _weather_hour_start(stamp, previous)
         previous = stamp
-        try:
-            start = datetime.fromtimestamp(stamp, UTC) - timedelta(hours=1)
-        except (OverflowError, OSError, ValueError):
-            raise ValueError("Invalid solar weather timestamp") from None
         values = tuple(hours[key][index] for key in FIELDS)
         if None in values:
             continue
-        irradiance = tuple(
-            0.0
-            if (type(value) is int or type(value) is float and isfinite(value)) and value < 0
-            else value
-            for value in values[:3]
-        )
+        irradiance = tuple(_normalize_irradiance(value) for value in values[:3])
         # Radiation is the preceding-hour mean. Temperature/wind are sampled
         # at that hour's end and used as an explicit approximation for it.
         result.append(WeatherHour(start, *irradiance, *values[3:], now))
     return tuple(result)
+
+
+def _live_metadata_stamps(raw):
+    """Decode the provider's two finite publication timestamps before normalizing them."""
+    metadata = json.loads(raw)
+    if not isinstance(metadata, dict):
+        raise TypeError("Invalid solar forecast metadata")
+    stamps = tuple(
+        metadata.get(field)
+        for field in ("last_run_initialisation_time", "last_run_availability_time")
+    )
+    if any(type(stamp) not in (int, float) or not isfinite(stamp) for stamp in stamps):
+        raise ValueError("Invalid solar forecast metadata")
+    return stamps
+
+
+def _live_publication_clocks(raw, now):
+    """Require a genuinely published run still within the live age limit."""
+    stamps = _live_metadata_stamps(raw)
+    try:
+        initialized, available = (datetime.fromtimestamp(stamp, UTC) for stamp in stamps)
+    except (OverflowError, OSError, ValueError):
+        raise ValueError("Invalid solar forecast metadata") from None
+    if not initialized <= available <= now or now - initialized > timedelta(
+        hours=MAX_LIVE_RUN_AGE_HOURS
+    ):
+        raise ValueError("Solar forecast metadata is not current and available")
+    return initialized, available
 
 
 def _archive_month_ranges(first, last):
@@ -232,34 +271,7 @@ class OpenMeteoWeatherSource:
         """Select the newest actually published fixed IFS run and project its current 48-hour weather window."""
         now = aware(now).astimezone(UTC)
         site = self._select_site(location)
-        async with self.session.get(
-            LATEST_RUN_METADATA_URL,
-            timeout=ClientTimeout(total=WEATHER_TIMEOUT_SECONDS),
-            allow_redirects=False,
-        ) as response:
-            response.raise_for_status()
-            raw = bytearray()
-            async for part in response.content.iter_chunked(WEATHER_READ_CHUNK_BYTES):
-                raw.extend(part)
-                if len(raw) > MAX_METADATA_RESPONSE_BYTES:
-                    raise ValueError("Solar forecast metadata response too large")
-        metadata = json.loads(raw)
-        if not isinstance(metadata, dict):
-            raise TypeError("Invalid solar forecast metadata")
-        stamps = tuple(
-            metadata.get(field)
-            for field in ("last_run_initialisation_time", "last_run_availability_time")
-        )
-        if any(type(stamp) not in (int, float) or not isfinite(stamp) for stamp in stamps):
-            raise ValueError("Invalid solar forecast metadata")
-        try:
-            initialized, available = (datetime.fromtimestamp(stamp, UTC) for stamp in stamps)
-        except (OverflowError, OSError, ValueError):
-            raise ValueError("Invalid solar forecast metadata") from None
-        if not initialized <= available <= now or now - initialized > timedelta(
-            hours=MAX_LIVE_RUN_AGE_HOURS
-        ):
-            raise ValueError("Solar forecast metadata is not current and available")
+        initialized, available = _live_publication_clocks(await self._read_live_metadata(), now)
         origin = now.replace(minute=0, second=0, microsecond=0)
         run = await self.read_run(location, initialized, origin, now)
         if site != self._run_site:
@@ -276,6 +288,21 @@ class OpenMeteoWeatherSource:
         if len(run.hours) == FORECAST_RUN_RESPONSE_HOURS - 1:
             self._runs[initialized] = run.as_original()
         return run.hours
+
+    async def _read_live_metadata(self):
+        """Read the bounded publication metadata without following redirects."""
+        async with self.session.get(
+            LATEST_RUN_METADATA_URL,
+            timeout=ClientTimeout(total=WEATHER_TIMEOUT_SECONDS),
+            allow_redirects=False,
+        ) as response:
+            response.raise_for_status()
+            raw = bytearray()
+            async for part in response.content.iter_chunked(WEATHER_READ_CHUNK_BYTES):
+                raw.extend(part)
+                if len(raw) > MAX_METADATA_RESPONSE_BYTES:
+                    raise ValueError("Solar forecast metadata response too large")
+        return raw
 
     async def import_runs(self, location, now):
         """Load at most four daily original runs per batch, independently of current weather.
@@ -297,32 +324,30 @@ class OpenMeteoWeatherSource:
         first = max(aware(oldest).astimezone(UTC).date(), IFS_HISTORY_FIRST_DATE)
         self._refresh_history_queue(now)
         for _ in range(HISTORICAL_RUN_BATCH_SIZE):
-            retrying = next(
-                (
-                    initialized
-                    for initialized, retry in sorted(
-                        self._missing_run_retries.items(), reverse=True
-                    )
-                    if retry <= now and initialized.date() >= first
-                ),
-                None,
-            )
-            updating = retrying is None and bool(self._history_updates)
-            initialized = retrying or (
-                self._history_updates[0] if updating else self._history_cursor
-            )
+            initialized, queue = self._next_history_import(now, first)
             if initialized is None or initialized.date() < first:
                 break
             if not await self._import_historical_run(location, site, initialized, now):
                 return self.forecast_runs
-            if retrying is not None:
-                continue
-            if updating:
-                self._history_updates.popleft()
-            else:
-                self._history_cursor = initialized - timedelta(days=1)
+            self._advance_history_import(initialized, queue)
         self.history_retry_after = None
         return self.forecast_runs
+
+    def _next_history_import(self, now, first):
+        """Prefer due retries, then new completed runs, then descending backfill."""
+        for initialized, retry in sorted(self._missing_run_retries.items(), reverse=True):
+            if retry <= now and initialized.date() >= first:
+                return initialized, "retry"
+        if self._history_updates:
+            return self._history_updates[0], "recent"
+        return self._history_cursor, "backfill"
+
+    def _advance_history_import(self, initialized, queue):
+        """Consume new or backfill work independently of retries for existing gaps."""
+        if queue == "recent":
+            self._history_updates.popleft()
+        elif queue == "backfill":
+            self._history_cursor = initialized - timedelta(days=1)
 
     def _refresh_history_queue(self, now):
         """Queue newly complete daily initializations before the descending backfill."""
@@ -361,24 +386,15 @@ class OpenMeteoWeatherSource:
     async def _import_historical_run(self, location, site, initialized, now):
         """Import one run or schedule its retry. Return False when the active site changes."""
         try:
-            if initialized not in self._runs:
-                run = await self.read_run(location, initialized, None, now)
-                if len(run.hours) != FORECAST_RUN_RESPONSE_HOURS - 1:
-                    raise ValueError("Historical original forecast run is incomplete")
-                if site != self._run_site:
-                    return False
-                self._runs[initialized] = run
+            if not await self._load_historical_run(location, site, initialized, now):
+                return False
             self._missing_run_retries.pop(initialized, None)
             self._missing_run_attempts.pop(initialized, None)
             self.history_issues.pop(initialized, None)
         except (ClientResponseError, ValueError) as error:
             if site != self._run_site:
                 return False
-            if (
-                isinstance(error, ClientResponseError)
-                and error.status != 404
-                and not isinstance(error, MissingOriginalRun)
-            ):
+            if not self._is_original_run_gap(error):
                 self.history_retry_after = now + timedelta(minutes=HISTORICAL_RUN_RETRY_MINUTES)
                 raise
             self._defer_missing_run(initialized, now, error)
@@ -387,6 +403,25 @@ class OpenMeteoWeatherSource:
                 return False
             self.history_retry_after = now + timedelta(minutes=HISTORICAL_RUN_RETRY_MINUTES)
             raise
+        return True
+
+    @staticmethod
+    def _is_original_run_gap(error):
+        """Retry unusable or confirmed missing runs without blocking older imports."""
+        if isinstance(error, ClientResponseError):
+            return error.status == 404 or isinstance(error, MissingOriginalRun)
+        return True
+
+    async def _load_historical_run(self, location, site, initialized, now):
+        """Install a complete original only for the site that requested it."""
+        if initialized in self._runs:
+            return True
+        run = await self.read_run(location, initialized, None, now)
+        if len(run.hours) != FORECAST_RUN_RESPONSE_HOURS - 1:
+            raise ValueError("Historical original forecast run is incomplete")
+        if site != self._run_site:
+            return False
+        self._runs[initialized] = run
         return True
 
     async def read_run(self, location, run_init, origin, now):

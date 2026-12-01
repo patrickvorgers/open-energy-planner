@@ -120,6 +120,28 @@ def test_removed_charge_point_becomes_available_and_can_be_added_again(app_page,
         ).click()
         expect(page.locator("#dirty")).to_have_text("All changes saved.")
     assert page.request.get(url + "/v1/ev", headers=headers).json()["points"] == []
+    meter = _assert_released_ev_meter_available(app_page, before, reload_page)
+    meter.click()
+    page.get_by_label("Vehicle connected", exact=True).select_option(
+        "binary_sensor.charger_connected"
+    )
+    page.get_by_label("Maximum charging power (kW)", exact=True).fill("11")
+    page.get_by_role("checkbox", name="Car A", exact=True).check()
+    page.get_by_role("button", name="Save settings", exact=True).click()
+    expect(page.locator("#dirty")).to_have_text("All changes saved.")
+    saved = page.request.get(url + "/v1/ev", headers=headers).json()["points"]
+    assert len(saved) == 1 and saved[0]["id"] != point["id"]
+    assert saved[0]["energy_entity"] == "sensor.charger_energy"
+    assert saved[0]["power_entity"] == "sensor.charger_power"
+    consumers = page.request.get(url + "/v1/consumers", headers=headers).json()
+    assert sum(row["entity_id"] == "sensor.charger_energy" for row in consumers["selected"]) == 1
+    assert consumers["charging_meters"] == ["sensor.charger_energy"]
+
+
+def _assert_released_ev_meter_available(app_page, before, reload_page):
+    """A released EV meter is offered again while unrelated sources keep their ownership."""
+    page, url = app_page
+    headers = {"Authorization": f"Bearer {TOKEN}"}
     if reload_page:
         page.reload()
         page.get_by_label("Installation API token", exact=True).fill(TOKEN)
@@ -141,21 +163,7 @@ def test_removed_charge_point_becomes_available_and_can_be_added_again(app_page,
         page.screenshot(
             path=f"results/ci/ev-delete-readd/available-{page.viewport_size['width']}.png"
         )
-    meter.click()
-    page.get_by_label("Vehicle connected", exact=True).select_option(
-        "binary_sensor.charger_connected"
-    )
-    page.get_by_label("Maximum charging power (kW)", exact=True).fill("11")
-    page.get_by_role("checkbox", name="Car A", exact=True).check()
-    page.get_by_role("button", name="Save settings", exact=True).click()
-    expect(page.locator("#dirty")).to_have_text("All changes saved.")
-    saved = page.request.get(url + "/v1/ev", headers=headers).json()["points"]
-    assert len(saved) == 1 and saved[0]["id"] != point["id"]
-    assert saved[0]["energy_entity"] == "sensor.charger_energy"
-    assert saved[0]["power_entity"] == "sensor.charger_power"
-    consumers = page.request.get(url + "/v1/consumers", headers=headers).json()
-    assert sum(row["entity_id"] == "sensor.charger_energy" for row in consumers["selected"]) == 1
-    assert consumers["charging_meters"] == ["sensor.charger_energy"]
+    return meter
 
 
 @pytest.mark.parametrize("reload_page", [False, True])

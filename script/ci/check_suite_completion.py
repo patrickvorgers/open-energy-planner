@@ -40,32 +40,39 @@ def junit_reports(profile, directory=None):
     }
 
 
+def _read_test_cases(suite, reports):
+    """Read the selected suite's JUnit cases, including empty shards."""
+    cases = []
+    try:
+        for report in reports:
+            cases.extend(ElementTree.parse(report).findall(".//testcase"))
+    except (OSError, ElementTree.ParseError) as error:
+        raise RuntimeError(f"Missing or unreadable execution evidence for {suite}") from error
+    return cases
+
+
+def _executed_count(suite, cases):
+    """Reject failed, skipped or insufficient execution evidence."""
+    if any(case.find("failure") is not None or case.find("error") is not None for case in cases):
+        raise RuntimeError(f"Failed test evidence for {suite}")
+    if any(case.find("skipped") is not None for case in cases):
+        raise RuntimeError(f"Skipped test evidence for selected suite {suite}")
+    if not cases:
+        raise RuntimeError(f"No executed test cases for selected suite {suite}")
+    if suite == "performance-queries" and len(cases) < MINIMUM_PERFORMANCE_QUERY_CASES:
+        raise RuntimeError("Insufficient executed test cases for performance-queries")
+    return len(cases)
+
+
 def execution_counts(profile, directory=None, *, suites=None):
-    """Reject missing, failed, skipped or insufficient execution instead of trusting exit zero alone."""
+    """Count execution evidence instead of trusting an exit status alone."""
     counts = {}
     for suite, reports in junit_reports(profile, directory).items():
         if suites is not None and suite not in suites:
             continue
         if suite == "browser":
             execution_reports(reports[0].parent, combined=True)
-        cases = []
-        try:
-            for report in reports:
-                cases.extend(ElementTree.parse(report).findall(".//testcase"))
-        except (OSError, ElementTree.ParseError) as error:
-            raise RuntimeError(f"Missing or unreadable execution evidence for {suite}") from error
-        if any(
-            case.find("failure") is not None or case.find("error") is not None for case in cases
-        ):
-            raise RuntimeError(f"Failed test evidence for {suite}")
-        if any(case.find("skipped") is not None for case in cases):
-            raise RuntimeError(f"Skipped test evidence for selected suite {suite}")
-        executed = sum(case.find("skipped") is None for case in cases)
-        if not executed:
-            raise RuntimeError(f"No executed test cases for selected suite {suite}")
-        if suite == "performance-queries" and executed < MINIMUM_PERFORMANCE_QUERY_CASES:
-            raise RuntimeError("Insufficient executed test cases for performance-queries")
-        counts[suite] = executed
+        counts[suite] = _executed_count(suite, _read_test_cases(suite, reports))
     return counts
 
 
@@ -96,29 +103,40 @@ def write_completion(profile, completed):
             output.write("\n## Executed suites\n\n" + ", ".join(sorted(completed)) + "\n")
 
 
+def _matches_required_suites(completed, profile):
+    """Require each selected suite exactly once."""
+    if not isinstance(completed, list) or not all(isinstance(suite, str) for suite in completed):
+        return False
+    distinct = set(completed)
+    return len(completed) == len(distinct) and distinct == required_suites(profile)
+
+
+def _valid_counts(counts):
+    """Only positive integer case counts constitute execution evidence."""
+    return isinstance(counts, dict) and all(
+        type(count) is int and count > 0 for count in counts.values()
+    )
+
+
 def verify_completion(profile, source_tree, report=REPORT):
     """Reject stale, partial, differently scoped or malformed evidence before tree publication."""
     document = json.loads(report.read_text(encoding="utf-8"))
     if not isinstance(document, dict):
         raise TypeError("Suite completion report must be an object")
-    completed = document.get("completed")
+    counts = document.get("executed_tests")
+    identity_matches = (document.get("profile"), document.get("source_tree")) == (
+        profile,
+        source_tree,
+    )
     if (
-        document.get("profile") != profile
-        or document.get("source_tree") != source_tree
-        or not isinstance(completed, list)
-        or not all(isinstance(suite, str) for suite in completed)
-        or len(completed) != len(set(completed))
-        or set(completed) != required_suites(profile)
-        or not isinstance(document.get("executed_tests"), dict)
-        or not all(
-            type(count) is int and count > 0
-            for count in document.get("executed_tests", {}).values()
-        )
+        not identity_matches
+        or not _matches_required_suites(document.get("completed"), profile)
+        or not _valid_counts(counts)
     ):
         raise RuntimeError(
             "Selected suite completion is not proven for this source tree and profile"
         )
-    if document["executed_tests"] != execution_counts(profile, report.parent):
+    if counts != execution_counts(profile, report.parent):
         raise RuntimeError("Recorded execution counts differ from current test evidence")
 
 

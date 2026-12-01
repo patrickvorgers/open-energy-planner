@@ -238,6 +238,38 @@ def _lead_preference(preferred, instant, as_of):
     return preferred[min(max(0, bucket), len(preferred) - 1)]
 
 
+def _price_slices(boundaries, starts, preferred, as_of):
+    """Yield the highest-ranked price per subinterval until the first gap."""
+    active = {}
+    for left, right in pairwise(boundaries):
+        # Ordered non-overlapping series have at most one active point each.
+        # Scan only the bounded source set, not every point at every boundary.
+        active = {key: value for key, value in active.items() if value[0].end > left}
+        for source_index, point, source in starts.get(left, ()):
+            active[source_index] = (point, source)
+        if not active:
+            break
+        preferred_source = _lead_preference(preferred, left, as_of)
+        point, source = max(
+            active.values(),
+            key=lambda pair: (
+                pair[0].kind == PriceKind.PUBLISHED,
+                pair[1].source_id == preferred_source,
+                pair[1].issued_at or pair[1].received_at,
+                pair[1].source_id,
+            ),
+        )
+        yield PriceSlice(
+            left,
+            right,
+            point.value,
+            point.kind,
+            point.native_resolution_minutes,
+            source.source_id,
+            source.version,
+        )
+
+
 def combine(
     series: Iterable[PriceSeries],
     start: datetime,
@@ -284,35 +316,5 @@ def combine(
     if len(sources) > MAX_PRICE_SERIES:
         raise ValueError("Too many price sources")
     boundaries, starts = _composition_boundaries(sources, start, end, market_area, currency, as_of)
-    entries = []
-    active = {}
-    for left, right in pairwise(boundaries):
-        # Ordered non-overlapping series have at most one active point each.
-        # Scan only the bounded source set, not every point at every boundary.
-        active = {key: value for key, value in active.items() if value[0].end > left}
-        for source_index, point, source in starts.get(left, ()):
-            active[source_index] = (point, source)
-        if not active:
-            break
-        preferred_source = _lead_preference(preferred, left, as_of)
-        point, source = max(
-            active.values(),
-            key=lambda pair: (
-                pair[0].kind == PriceKind.PUBLISHED,
-                pair[1].source_id == preferred_source,
-                pair[1].issued_at or pair[1].received_at,
-                pair[1].source_id,
-            ),
-        )
-        entries.append(
-            PriceSlice(
-                left,
-                right,
-                point.value,
-                point.kind,
-                point.native_resolution_minutes,
-                source.source_id,
-                source.version,
-            )
-        )
-    return PriceTimeline(start, end, market_area, currency, tuple(entries))
+    entries = tuple(_price_slices(boundaries, starts, preferred, as_of))
+    return PriceTimeline(start, end, market_area, currency, entries)

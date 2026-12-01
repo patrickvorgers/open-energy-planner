@@ -710,6 +710,20 @@ def test_invalid_configuration_leaves_the_committed_database_unchanged(service, 
     assert EVService(service.documents, service.consumers, service.appliances).state == before
 
 
+@pytest.mark.parametrize("attribute", ["", " sampled_at", "sampled_at\n", "x" * 65, True])
+def test_invalid_vehicle_timestamp_attribute_preserves_saved_configuration(service, attribute):
+    """Reject malformed source attribute names before writing any typed or Energy settings."""
+    before = service.configuration_version
+    selected = service.consumers.selected
+    data = settings()
+    data["vehicles"][0]["soc_timestamp_attribute"] = attribute
+    with pytest.raises(ValueError, match="Invalid SoC sample timestamp attribute"):
+        service.configure(data, catalogue())
+    restored = EVService(service.documents, service.consumers, service.appliances)
+    assert service.configuration_version == restored.configuration_version == before
+    assert service.consumers.selected == selected
+
+
 def test_small_ha_clock_skew_is_fresh_but_never_extends_maximum_report_age(service):
     """A HA clock two seconds ahead stays usable. Six seconds ahead and age 120 seconds are rejected/unavailable."""
     ahead = NOW + timedelta(seconds=2)

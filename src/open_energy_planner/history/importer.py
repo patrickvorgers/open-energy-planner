@@ -59,6 +59,20 @@ def _finite(value):
         return False
 
 
+def _canonical_endpoint(stamp, total):
+    """Treat rounded Recorder times as whole hours only within the configured tolerance."""
+    if stamp is None or total is None or abs(total) > MAX_CUMULATIVE_ENERGY_KWH:
+        return None
+    canonical = (stamp + 1800) // 3600 * 3600
+    if abs(stamp - canonical) > MAX_ALIGNMENT_SECONDS:
+        return None
+    try:
+        instant = datetime.fromtimestamp(canonical, UTC)
+    except (OverflowError, OSError, ValueError):
+        return None
+    return EnergyEndpoint(instant, total) if instant >= HISTORY_EPOCH else None
+
+
 def _normalized_hours(rows):
     """Recover bounded timestamp rounding and exclude ambiguous sums independently of meter state."""
     if not isinstance(rows, list) or len(rows) > MAX_HISTORY_HOURS:
@@ -69,21 +83,12 @@ def _normalized_hours(rows):
             raise ValueError("Invalid energy history row")
         stamp, total, meter = (value if _finite(value) else None for value in row)
         raw.append((stamp, total, meter))
-        if stamp is None or total is None or abs(total) > MAX_CUMULATIVE_ENERGY_KWH:
+        hour = _canonical_endpoint(stamp, total)
+        if hour is None:
             continue
-        canonical = (stamp + 1800) // 3600 * 3600
-        if abs(stamp - canonical) > MAX_ALIGNMENT_SECONDS:
-            continue
-        try:
-            instant = datetime.fromtimestamp(canonical, UTC)
-        except (OverflowError, OSError, ValueError):
-            continue
-        if instant < HISTORY_EPOCH:
-            continue
-        hour = EnergyEndpoint(instant, total)
-        if instant in hours and hours[instant] != hour:
-            excluded.add(instant)
-        hours[instant] = hour
+        if hour.start in hours and hours[hour.start] != hour:
+            excluded.add(hour.start)
+        hours[hour.start] = hour
     return (
         tuple(hours[instant] for instant in sorted(hours) if instant not in excluded),
         tuple(raw),
@@ -106,6 +111,20 @@ def _statistics_identity(value):
     return dict(value)
 
 
+def _parse_available_start(value):
+    """Decode discovery boundaries without assigning a start when Recorder returned none."""
+    match value:
+        case None:
+            return None
+        case str():
+            first = aware(datetime.fromisoformat(value))
+        case _:
+            raise ValueError("Invalid energy availability start")
+    if first < HISTORY_EPOCH or first.minute or first.second or first.microsecond:
+        raise ValueError("Invalid energy availability boundary")
+    return first
+
+
 def parse_report(body, *, discovery_basis=DISCOVERY_BASIS, chunk_basis=CHUNK_BASIS):
     """Parse energy-only availability or hourly responses without expanding shared wire limits."""
     if not isinstance(body, dict):
@@ -123,13 +142,7 @@ def parse_report(body, *, discovery_basis=DISCOVERY_BASIS, chunk_basis=CHUNK_BAS
         raise ValueError("Invalid energy history source")
     identity = _statistics_identity(body["statistics_identity"])
     if basis == discovery_basis:
-        first = body["available_start"]
-        if first is not None:
-            if not isinstance(first, str):
-                raise ValueError("Invalid energy availability start")
-            first = aware(datetime.fromisoformat(first))
-            if first < HISTORY_EPOCH or first.minute or first.second or first.microsecond:
-                raise ValueError("Invalid energy availability boundary")
+        first = _parse_available_start(body["available_start"])
         return HistoryReport(basis, body["entity_id"], identity, available_start=first)
     if body["unit"] != "kWh":
         raise ValueError("Unsupported energy history unit")
@@ -138,6 +151,29 @@ def parse_report(body, *, discovery_basis=DISCOVERY_BASIS, chunk_basis=CHUNK_BAS
     return HistoryReport(
         basis, body["entity_id"], identity, history=history, raw_hours=raw, excluded_starts=excluded
     )
+
+
+def _has_reference(value):
+    """Recognize the expected shape of an immutable content reference."""
+    return isinstance(value, str) and len(value) == 64
+
+
+def _validate_conflict_endpoint(row):
+    """Reject malformed time and sum keys in retained disagreements."""
+    if (
+        not isinstance(row, list)
+        or len(row) != 2
+        or not _finite(row[0])
+        or row[0] % 3600
+        or not _finite(row[1])
+        or abs(row[1]) > MAX_CUMULATIVE_ENERGY_KWH
+    ):
+        raise ValueError("Invalid energy history conflict")
+    try:
+        if datetime.fromtimestamp(row[0], UTC) < HISTORY_EPOCH:
+            raise ValueError("Invalid energy history conflict")
+    except (OverflowError, OSError):
+        raise ValueError("Invalid energy history conflict") from None
 
 
 class HistoryImport:
@@ -242,7 +278,7 @@ class HistoryImport:
         if reference is None:
             self.issues.pop(entity, None)
             return
-        if not isinstance(reference, str) or len(reference) != 64:
+        if not _has_reference(reference):
             raise ValueError("Invalid energy history quarantine")
         fault = self.store.documents.read("history-import-fault-" + reference + ".json")
         if (
@@ -255,11 +291,20 @@ class HistoryImport:
             or fault.get("learning_start") != self.learning_starts.get(entity)
             or fault["issue"] != "history_continuity_unavailable"
             or fault["incoming_kind"] not in ("history-import-chunk", "history-import-discovery")
-            or not isinstance(fault["incoming_reference"], str)
-            or len(fault["incoming_reference"]) != 64
+            or not _has_reference(fault["incoming_reference"])
         ):
             raise ValueError("Invalid energy history quarantine")
         self.issues[entity] = fault["issue"]
+
+    def _load_state(self, entity, reference):
+        """Read an exact immutable manifest and validate it before cache admission."""
+        if not _has_reference(reference) or any(
+            character not in "0123456789abcdef" for character in reference
+        ):
+            raise ValueError("Invalid energy history pointer")
+        state = self.store.documents.read("history-import-" + reference + ".json")
+        self._validate_state(entity, reference, state)
+        return state
 
     def _state(self, entity, reference=None):
         """Read and cache the current source state, or validate a named immutable checkpoint."""
@@ -271,20 +316,31 @@ class HistoryImport:
         if not current or self.store.documents.exists(pointer):
             if current:
                 reference = self.store.documents.read(pointer)
-            if (
-                not isinstance(reference, str)
-                or len(reference) != 64
-                or any(character not in "0123456789abcdef" for character in reference)
-            ):
-                raise ValueError("Invalid energy history pointer")
-            state = self.store.documents.read("history-import-" + reference + ".json")
-            self._validate_state(entity, reference, state)
+            state = self._load_state(entity, reference)
         if current:
             self.states[entity] = state
         return state
 
     def _validate_state(self, entity, reference, state):
         """Verify immutable manifest identity, provenance, and retained coverage."""
+        self._validate_manifest_identity(entity, reference, state)
+        _statistics_identity(state["statistics_identity"])
+        if "conflicts" in state and not isinstance(state["conflicts"], list):
+            raise ValueError("Invalid energy history conflicts")
+        self._validate_retained_conflicts(state.get("conflicts", []))
+        aware(datetime.fromisoformat(state["discovered_at"]))
+        if state["available_start"] is not None:
+            first = aware(datetime.fromisoformat(state["available_start"]))
+            if first < HISTORY_EPOCH:
+                raise ValueError("Invalid energy history discovery")
+        years = [chunk["year"] for chunk in state["chunks"]]
+        if len(set(years)) != len(years) or any(
+            type(year) is not int or year < 1970 for year in years
+        ):
+            raise ValueError("Invalid energy history years")
+
+    def _validate_manifest_identity(self, entity, reference, state):
+        """Require the immutable manifest to belong to the requested meter and cohort."""
         if (
             not isinstance(state, dict)
             or set(state) - {"conflicts"}
@@ -302,39 +358,12 @@ class HistoryImport:
             or not isinstance(state["chunks"], list)
         ):
             raise ValueError("Invalid energy history import")
-        _statistics_identity(state["statistics_identity"])
-        if "conflicts" in state and not isinstance(state["conflicts"], list):
-            raise ValueError("Invalid energy history conflicts")
-        self._validate_retained_conflicts(state.get("conflicts", []))
-        aware(datetime.fromisoformat(state["discovered_at"]))
-        if state["available_start"] is not None:
-            first = aware(datetime.fromisoformat(state["available_start"]))
-            if first < HISTORY_EPOCH:
-                raise ValueError("Invalid energy history discovery")
-        years = [chunk["year"] for chunk in state["chunks"]]
-        if len(set(years)) != len(years) or any(
-            type(year) is not int or year < 1970 for year in years
-        ):
-            raise ValueError("Invalid energy history years")
 
     @staticmethod
     def _validate_retained_conflicts(conflicts):
         """Require unique UTC hour keys and representable cumulative sums in stored conflicts."""
         for row in conflicts:
-            if (
-                not isinstance(row, list)
-                or len(row) != 2
-                or not _finite(row[0])
-                or row[0] % 3600
-                or not _finite(row[1])
-                or abs(row[1]) > MAX_CUMULATIVE_ENERGY_KWH
-            ):
-                raise ValueError("Invalid energy history conflict")
-            try:
-                if datetime.fromtimestamp(row[0], UTC) < HISTORY_EPOCH:
-                    raise ValueError("Invalid energy history conflict")
-            except (OverflowError, OSError):
-                raise ValueError("Invalid energy history conflict") from None
+            _validate_conflict_endpoint(row)
         if len({row[0] for row in conflicts}) != len(conflicts):
             raise ValueError("Duplicate energy history conflict")
 
@@ -348,13 +377,32 @@ class HistoryImport:
             raise TypeError("Invalid energy history cohort")
         histories = {}
         for entity, reference in references.items():
-            if not isinstance(reference, str) or len(reference) != 64:
+            if not _has_reference(reference):
                 raise ValueError("Invalid energy history cohort reference")
             state = self._state(entity, reference=reference)
             history = self._history(state)
             if history is not None:
                 histories[entity] = history
         return histories
+
+    @staticmethod
+    def _cached_chunk_range(body, state, descriptor):
+        """Validate years, ranges, identity and the exact content hash before normalizing rows."""
+        if (
+            not isinstance(body, dict)
+            or set(body) - {"alignment"}
+            != {"entity_id", "statistics_identity", "year", "start", "end", "hours"}
+            or body.get("alignment", ALIGNMENT_POLICY) != ALIGNMENT_POLICY
+            or version(body) != descriptor["reference"]
+            or body["entity_id"] != state["entity_id"]
+            or body["statistics_identity"] != state["statistics_identity"]
+            or any(body[field] != descriptor[field] for field in ("year", "start", "end"))
+        ):
+            raise ValueError("Invalid cached energy history chunk")
+        start, end = (aware(datetime.fromisoformat(body[field])) for field in ("start", "end"))
+        if not timedelta(0) < end - start <= timedelta(days=MAX_REQUEST_DAYS):
+            raise ValueError("Invalid cached energy history range")
+        return start, end
 
     def _chunk(self, state, descriptor):
         """Verify a bounded immutable chunk before admitting any cached measurement."""
@@ -372,20 +420,7 @@ class HistoryImport:
         body = self.store.documents.read(
             "history-import-chunk-" + descriptor["reference"] + ".json"
         )
-        if (
-            not isinstance(body, dict)
-            or set(body) - {"alignment"}
-            != {"entity_id", "statistics_identity", "year", "start", "end", "hours"}
-            or body.get("alignment", ALIGNMENT_POLICY) != ALIGNMENT_POLICY
-            or version(body) != descriptor["reference"]
-            or body["entity_id"] != state["entity_id"]
-            or body["statistics_identity"] != state["statistics_identity"]
-            or any(body[field] != descriptor[field] for field in ("year", "start", "end"))
-        ):
-            raise ValueError("Invalid cached energy history chunk")
-        start, end = (aware(datetime.fromisoformat(body[field])) for field in ("start", "end"))
-        if not timedelta(0) < end - start <= timedelta(days=MAX_REQUEST_DAYS):
-            raise ValueError("Invalid cached energy history range")
+        start, end = self._cached_chunk_range(body, state, descriptor)
         report = parse_report(
             {
                 "request_version": "cached",
@@ -476,6 +511,10 @@ class HistoryImport:
                 "configuration_version": configuration_version,
             }
             return {**body, "version": version(body)}
+        return self._chunk_request(entity, state, target, configuration_version)
+
+    def _chunk_request(self, entity, state, target, configuration_version):
+        """Request the first incomplete yearly range using the current source boundaries."""
         first = datetime.fromisoformat(state["available_start"])
         first_endpoint = self._first_endpoint(entity)
         first = max(first, first_endpoint + HOUR if self.learning_starts.get(entity) else first)
@@ -545,19 +584,14 @@ class HistoryImport:
             "captured_at": aware(now).isoformat(),
         }
         self._archive_incoming("history-import-discovery", discovery, state)
-        available = [
-            value
-            for value in (
-                state["available_start"] if state else None,
-                discovery["available_start"],
-            )
-            if value is not None
-        ]
+        available = (state["available_start"] if state else None, discovery["available_start"])
         return {
             "entity_id": entity,
             **self._cohort_fields(entity),
             "statistics_identity": identity,
-            "available_start": min(available) if available else None,
+            "available_start": min(
+                (value for value in available if value is not None), default=None
+            ),
             "discovered_at": discovery["captured_at"],
             "chunks": list(state["chunks"]) if state else [],
             "conflicts": state.get("conflicts", []) if state else [],
@@ -604,6 +638,12 @@ class HistoryImport:
                 stamp = hour.start.timestamp()
                 if start <= hour.start < end and fresh.get(stamp) != hour.total_kwh:
                     conflicts.setdefault(stamp, hour.total_kwh)
+        return self._unresolved_chunk_conflicts(conflicts, fresh, bounds)
+
+    @staticmethod
+    def _unresolved_chunk_conflicts(conflicts, fresh, bounds):
+        """Clear a conflict only when its original sum returns in the refreshed range."""
+        start, end = bounds
         return {
             stamp: total
             for stamp, total in conflicts.items()

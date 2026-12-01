@@ -121,19 +121,21 @@ def test_comparison_restoration_failure_cannot_be_cleared_by_assessment(
 
 
 @pytest.mark.parametrize(
-    "source_ids,winner,challenger,recorded_pair",
+    "source_ids,winner,challenger,recorded_pair,retains_evidence",
     [
-        (("first",), "first", "third", ("first", "third")),
-        (("first", "second"), "second", "third", ("second", "third")),
-        (("first", "second", "third"), "third", None, ("first", "second")),
-        (("first", "second", "third"), "first", "third", ("first", "second")),
-        (("first", "second", "third"), "first", "first", ("first", "second")),
+        (("first",), "first", "third", ("first", "third"), False),
+        (("first", "second"), "second", "third", ("second", "third"), False),
+        (("first", "second", "third"), "third", None, ("first", "second"), False),
+        (("first", "second", "third"), "first", "third", ("first", "second"), False),
+        (("first", "second", "third"), "first", "first", ("first", "second"), False),
+        (("first", "second"), "first", "second", ("first", "second"), True),
+        (("first", "second"), "first", "second", (None, None), True),
     ],
 )
-def test_eligible_recommendation_survives_unsupported_comparison_evidence(
-    selection_store, source_ids, winner, challenger, recorded_pair
+def test_eligible_recommendation_preserves_only_supported_comparison_evidence(
+    selection_store, source_ids, winner, challenger, recorded_pair, retains_evidence
 ):
-    """Keep an eligible winner while withdrawing unsupported pair scores and streaks."""
+    """Keep an eligible winner and preserve scores only for applicable or legacy evidence."""
     store, area = selection_store
     original = make_selection(store.engine, area)
     saved = {
@@ -167,7 +169,8 @@ def test_eligible_recommendation_survives_unsupported_comparison_evidence(
     state = supported.state(0)
     assert state["recommended_source"] == winner
     assert state["selection_mode"] == "automatic"
-    assert set(state) == {"preferred_source", "recommended_source", "selection_mode", "comparisons"}
+    preserved = {key: state[key] for key in saved["0"] if key in state}
+    assert preserved == (saved["0"] if retains_evidence else {"preferred_source": winner})
     assert len(state["comparisons"]) == len(supported.comparisons)
     assert original.documents.read(original.state_name) == saved
 

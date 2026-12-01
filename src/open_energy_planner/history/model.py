@@ -37,6 +37,44 @@ class EnergyHour:
             raise ValueError("Invalid export meter")
 
 
+def _validated_hourly_evidence(hours):
+    """Require ordered, normalized, immutable hours before examining physical components."""
+    if not isinstance(hours, tuple) or not hours:
+        raise ValueError("Expected immutable hourly history")
+    if any(not isinstance(hour, EnergyHour) for hour in hours):
+        raise TypeError("Expected normalized energy hours")
+    if any(previous.start >= current.start for previous, current in pairwise(hours)):
+        raise ValueError("Unordered or duplicate history")
+
+
+def _component_meter(item, endpoint):
+    """Validate a component using the same measurement contract as its aggregate endpoint."""
+    if (
+        not isinstance(item, (tuple, list))
+        or len(item) != 2
+        or not isinstance(item[0], str)
+        or not item[0].startswith("sensor.")
+    ):
+        raise ValueError("Invalid history component")
+    EnergyHour(endpoint.start, item[1], item[1])
+    return tuple(item)
+
+
+def _component_meters(items, endpoint):
+    """Normalize endpoints and verify they add up to the aggregate physical reading."""
+    if not isinstance(items, (tuple, list)):
+        raise TypeError("Invalid history components")
+    components = tuple(_component_meter(item, endpoint) for item in items)
+    unique = len({entity for entity, _ in components}) == len(components)
+    if not unique or (
+        components
+        and abs(sum(value for _, value in components) - endpoint.meter_kwh)
+        > COMPONENT_METER_TOLERANCE_KWH
+    ):
+        raise ValueError("History components do not match aggregate meter")
+    return components
+
+
 @dataclass(frozen=True)
 class EnergyHistory:
     """Ordered aggregate-energy statistics. Gaps remain gaps, never synthetic zeros.
@@ -53,35 +91,9 @@ class EnergyHistory:
         """Require ordered, typed aggregate rows. Wire adapters separately bound each transfer."""
         if not isinstance(self.entity_id, str) or not self.entity_id.startswith("sensor."):
             raise ValueError("History requires a sensor identity")
-        if not isinstance(self.hours, tuple) or not self.hours:
-            raise ValueError("Expected immutable hourly history")
-        if any(not isinstance(hour, EnergyHour) for hour in self.hours):
-            raise TypeError("Expected normalized energy hours")
-        if any(
-            previous_item.start >= next_item.start
-            for previous_item, next_item in pairwise(self.hours)
-        ):
-            raise ValueError("Unordered or duplicate history")
-        if not isinstance(self.component_meters, (tuple, list)):
-            raise TypeError("Invalid history components")
-        components = []
-        for item in self.component_meters:
-            if (
-                not isinstance(item, (tuple, list))
-                or len(item) != 2
-                or not isinstance(item[0], str)
-                or not item[0].startswith("sensor.")
-            ):
-                raise ValueError("Invalid history component")
-            EnergyHour(self.hours[-1].start, item[1], item[1])
-            components.append(tuple(item))
-        if len({entity for entity, _value in components}) != len(components) or (
-            components
-            and abs(sum(value for _entity, value in components) - self.hours[-1].meter_kwh)
-            > COMPONENT_METER_TOLERANCE_KWH
-        ):
-            raise ValueError("History components do not match aggregate meter")
-        object.__setattr__(self, "component_meters", tuple(components))
+        _validated_hourly_evidence(self.hours)
+        components = _component_meters(self.component_meters, self.hours[-1])
+        object.__setattr__(self, "component_meters", components)
 
     def baseline(self, start, end):
         """Return measured period volume and final meter only with complete hourly coverage.
