@@ -263,6 +263,33 @@ def test_calibration_observation_completes_off_loop_without_forecasts(tmp_path, 
     asyncio.run(scenario())
 
 
+def _expired_snapshot(planning, previous_expiry):
+    """Retain the first expiry seen while this test waits for a new plan."""
+    # The first partial quarter can end while HiGHS is still solving.
+    if previous_expiry is None and planning["reason"] == "input_expired_during_solve":
+        return planning["requested_snapshot_id"]
+    return previous_expiry
+
+
+def _expired_demand_ready(state, expired_snapshot):
+    """Check that the still-requested expired snapshot now has a complete demand horizon."""
+    if not expired_snapshot or state["planning"]["requested_snapshot_id"] != expired_snapshot:
+        return False
+    forecast = state["demand"]["forecast"]
+    return bool(forecast and len(forecast["steps"]) >= MINIMUM_HORIZON_STEPS)
+
+
+async def _retry_expired_plan(session, url, configuration, state, expired_snapshot, capture_sent):
+    """Refresh observations once and request a solve after the next full demand horizon."""
+    if not _expired_demand_ready(state, expired_snapshot):
+        return capture_sent
+    if not capture_sent:
+        await observe(session, url, configuration)
+    async with session.post(url + "/v1/replan") as response:
+        assert response.ok, await response.text()
+    return True
+
+
 async def _wait_for_live_plan_snapshot(session, url, configuration, *, previous_plan_id=None):
     """Return the live plan snapshot, retrying an expired solve after demand recovers."""
     expired_snapshot = None
@@ -275,18 +302,10 @@ async def _wait_for_live_plan_snapshot(session, url, configuration, *, previous_
         if plan and plan["plan_id"] != previous_plan_id:
             return state
         planning = state["planning"]
-        if expired_snapshot is None and planning["reason"] == "input_expired_during_solve":
-            # The first partial quarter can end while HiGHS is still solving.
-            expired_snapshot = planning["requested_snapshot_id"]
-        if expired_snapshot and planning["requested_snapshot_id"] == expired_snapshot:
-            forecast = state["demand"]["forecast"]
-            # Wait for the next complete demand horizon before requesting a new plan.
-            if forecast and len(forecast["steps"]) >= MINIMUM_HORIZON_STEPS:
-                if not retry_capture_sent:
-                    await observe(session, url, configuration)
-                    retry_capture_sent = True
-                async with session.post(url + "/v1/replan") as response:
-                    assert response.ok, await response.text()
+        expired_snapshot = _expired_snapshot(planning, expired_snapshot)
+        retry_capture_sent = await _retry_expired_plan(
+            session, url, configuration, state, expired_snapshot, retry_capture_sent
+        )
         await asyncio.sleep(0.05)
     pytest.fail(f"Live plan was not published. Last planning state: {planning}")
 
