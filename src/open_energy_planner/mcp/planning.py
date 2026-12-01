@@ -2,8 +2,8 @@
 
 from datetime import UTC, datetime, timedelta
 
-from .home_assistant.plan_api import command_mode
-from .planning_policy import FINE_INTERVAL_MINUTES
+from ..home_assistant.plan_api import command_mode
+from ..planning_policy import FINE_INTERVAL_MINUTES
 
 
 class PlanningToolError(ValueError):

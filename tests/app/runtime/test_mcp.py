@@ -53,7 +53,6 @@ def test_mcp_token_is_scoped_rotated_revocable_and_persistent(tmp_path):
                 _ADMIN["Authorization"].split()[-1],
                 factory=create_app,
                 solver=ImmediateSolver(),
-                mcp_url="https://oep.example.test/mcp",
             )
             async with TestClient(TestServer(app)) as client:
                 if not started:
@@ -62,7 +61,8 @@ def test_mcp_token_is_scoped_rotated_revocable_and_persistent(tmp_path):
                     assert UUID(identity).version == 4
                     assert state == {
                         "installation_id": identity,
-                        "url": "https://oep.example.test/mcp",
+                        "url": "/mcp",
+                        "host_port": None,
                         "enabled": False,
                     }
                     assert (await _rpc(client, "tools/list"))[0] == 401
@@ -197,7 +197,7 @@ def test_mcp_discovers_and_reads_one_quarter_of_the_active_plan(tmp_path):
 
 
 def test_supervisor_listener_only_proxies_mcp(tmp_path):
-    """Verify the optional port exposes MCP and rejects admin routes and ingress impersonation."""
+    """Verify the LAN listener exposes MCP and rejects admin routes and ingress impersonation."""
 
     async def scenario():
         """Check the dedicated listening socket using either credential."""
@@ -260,5 +260,33 @@ def test_mcp_waiting_for_live_inputs_returns_status_without_a_plan(tmp_path):
                 "/mcp", headers={"Authorization": f"Bearer {token}"}, json=[]
             ) as response:
                 assert (await response.json())["error"]["code"] == -32600
+
+    asyncio.run(scenario())
+
+
+def test_mcp_settings_use_the_confirmed_lan_port_for_home_assistant(tmp_path):
+    """Report just the configured port on ingress and preserve the standalone URL."""
+
+    async def host_port():
+        """Provide the effective app network mapping."""
+        return 61742
+
+    async def scenario():
+        """Exercise both installation entry points on one real app."""
+        app = create_app(
+            tmp_path,
+            _ADMIN["Authorization"].split()[-1],
+            solver=ImmediateSolver(),
+            ingress_peer="127.0.0.1",
+            mcp_host_port=host_port,
+        )
+        async with TestClient(TestServer(app)) as client:
+            response = await _settings(client)
+            assert response["url"] == "/mcp" and response["host_port"] is None
+            headers = {**_ADMIN, "X-Ingress-Path": "/api/hassio_ingress/test_token"}
+            async with client.get(_SETTINGS, headers=headers) as settings:
+                assert settings.status == 200
+                payload = await settings.json()
+            assert payload["url"] is None and payload["host_port"] == 61742
 
     asyncio.run(scenario())

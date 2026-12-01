@@ -8,10 +8,9 @@ import secrets
 from pathlib import Path
 
 from aiohttp import web
-from yarl import URL
 
-from .ingress import prefix
-from .storage.adapters.lifecycle.files import atomic_json
+from ..ingress import prefix
+from ..storage.adapters.lifecycle.files import atomic_json
 
 MCP_PATH = "/mcp"
 SETTINGS_PATH = "/v1/mcp-access"
@@ -60,22 +59,21 @@ class MCPAccess:
         atomic_json(self.path, None, mode=0o600)
 
 
-def register_settings(app, access, installation_id, configured_url):
+def register_settings(app, access, installation_id, host_port):
     """Expose credential management through the existing authenticated installation routes."""
 
-    url = _client_url(configured_url)
-
-    def settings(request):
-        """Use an explicit client-facing URL when Supervisor provides an ingress-only UI."""
-        return {
-            "installation_id": installation_id,
-            "enabled": access.digest() is not None,
-            "url": url or (MCP_PATH if prefix(request) is None else None),
-        }
+    def settings():
+        """Report current access without returning the credential."""
+        return {"installation_id": installation_id, "enabled": access.digest() is not None}
 
     async def get(request):
-        """Read installation identity and access state without returning a secret."""
-        return web.json_response(settings(request), headers=NO_STORE)
+        """Read the Supervisor-confirmed LAN port only on an Installation page load."""
+        ingress = prefix(request) is not None
+        port = await host_port() if ingress and host_port is not None else None
+        return web.json_response(
+            {**settings(), "url": None if ingress else MCP_PATH, "host_port": port},
+            headers=NO_STORE,
+        )
 
     async def update(request):
         """Apply one authenticated credential change and return replacements once."""
@@ -84,7 +82,7 @@ def register_settings(app, access, installation_id, configured_url):
                 if request.content_type != "application/json" or await request.json() != {}:
                     raise web.HTTPBadRequest(headers=NO_STORE)
                 token = access.replace()
-                return web.json_response({**settings(request), "token": token}, headers=NO_STORE)
+                return web.json_response({**settings(), "token": token}, headers=NO_STORE)
             access.revoke()
         except ValueError:
             raise web.HTTPBadRequest(headers=NO_STORE) from None
@@ -93,21 +91,8 @@ def register_settings(app, access, installation_id, configured_url):
                 text="MCP access could not be saved. Check app storage and reload this section.",
                 headers=NO_STORE,
             ) from None
-        return web.json_response(settings(request), headers=NO_STORE)
+        return web.json_response(settings(), headers=NO_STORE)
 
     app.router.add_get(SETTINGS_PATH, get)
     app.router.add_post(SETTINGS_PATH, update)
     app.router.add_delete(SETTINGS_PATH, update)
-
-
-def _client_url(value):
-    """Expose just an HTTPS endpoint URL without embedded authentication or query parameters."""
-    if not value:
-        return None
-    try:
-        url = URL(value)
-    except ValueError:
-        return None
-    if url.scheme != "https" or not url.host or url.user is not None or url.query or url.fragment:
-        return None
-    return str(url)

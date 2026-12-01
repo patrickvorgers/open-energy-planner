@@ -58,9 +58,9 @@ from .installation.storage import (
     sources as installation_sources,
 )
 from .live_inputs import LiveInputs
-from .mcp_access import MCP_PATH
-from .mcp_planning import PlanningTools
-from .mcp_protocol import register as register_mcp
+from .mcp.access import MCP_PATH
+from .mcp.planning import PlanningTools
+from .mcp.protocol import register as register_mcp
 from .notifications.api import register as register_notifications
 from .notifications.collection import NotificationCenter
 from .optimization.storage import StrategyStore
@@ -1220,7 +1220,7 @@ def create_app(
     database_engine=None,
     database_url=DATABASE_URL_UNSET,
     migrate_database=False,
-    mcp_url=None,
+    mcp_host_port=None,
 ):
     """Create the authenticated local API for an explicit synthetic or HA input mode.
 
@@ -1377,7 +1377,7 @@ def create_app(
             raise cancellation
 
     app = _create_http_application(token, repository, lock, save_state)
-    register_mcp(app, directory, mcp_url, PlanningTools(repository, planner, live, ev))
+    register_mcp(app, directory, PlanningTools(repository, planner, live, ev), mcp_host_port)
     _register_runtime_status(app, notification_center, ha_lifecycle, source)
     _set_ingress_peer(app, ingress_peer)
 

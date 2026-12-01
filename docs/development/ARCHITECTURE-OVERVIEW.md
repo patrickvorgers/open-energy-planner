@@ -60,8 +60,7 @@ flowchart LR
 ```
 
 MCP clients use a separate, revocable credential scoped to planning reads. The
-[MCP setup guide](../users/installation.md#mcp-access) explains the optional
-Home Assistant port and client connection.
+[MCP setup guide](../users/installation.md#mcp-access) explains the Home Assistant LAN port and local HTTP client connection.
 
 ## Internal module and data flows
 

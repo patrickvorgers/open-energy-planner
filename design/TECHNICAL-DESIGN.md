@@ -43,10 +43,12 @@ The [release scope](FIRST-RELEASE-SCOPE.md) and [requirements](REQUIREMENTS.md) 
 The optional MCP interface exposes small views of committed plan authority and
 accepted planning observations. The app reuses its installation UUID and stores
 the MCP credential verifier in its private technical data directory, outside the
-transferable archive. The Home Assistant app has a separate, unpublished MCP port
-for an explicitly configured private HTTPS reverse proxy. The management API uses
-the existing browser administration session. The MCP path requires its own bearer
-credential. See [MCP access](../docs/users/installation.md#mcp-access).
+transferable archive. The `open_energy_planner.mcp` package owns credential
+management, MCP protocol handling and the planning read tools. Home Assistant
+maps host TCP port 61531 to the app’s separate MCP listener on TCP port 8100.
+Supervisor owns the configurable host mapping. OEP reads the active mapping for
+the Installation page. The management API uses the browser administration session.
+The MCP path requires its own bearer credential. See [MCP access](../docs/users/installation.md#mcp-access).
 
 Published-price composition automatically prefers a uniquely compatible loaded
 official HA Nord Pool entry. The integration owns discovery and public action

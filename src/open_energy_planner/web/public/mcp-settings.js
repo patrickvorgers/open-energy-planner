@@ -4,10 +4,26 @@ export function mcpSettings(api) {
     const issue = field("issue"), revoke = field("revoke"), status = field("status");
     let busy = false;
 
+    function renderAddress({url, host_port: hostPort}) {
+        const endpoint = url ? new URL(url, location.origin) : null;
+        if (endpoint) {
+            field("url").textContent = endpoint.href;
+        } else if (hostPort && location.protocol === "http:") {
+            const localEndpoint = new URL("/mcp", location.origin);
+            localEndpoint.port = hostPort;
+            field("url").textContent = localEndpoint.href;
+        } else {
+            field("url").textContent = "";
+        }
+        const hasAddress = Boolean(field("url").textContent);
+        field("address").hidden = !hasAddress;
+        field("port").textContent = hostPort ?? "";
+        field("port-row").hidden = hasAddress || !hostPort;
+        field("url-help").hidden = hasAddress;
+    }
+
     function render(state) {
-        field("url").value = state.url ? new URL(state.url, location.origin).href : "";
-        field("url-help").hidden = Boolean(state.url);
-        field("installation-id").value = state.installation_id;
+        field("installation-id").textContent = state.installation_id;
         issue.textContent = state.enabled ? "Replace token" : "Enable and create token";
         revoke.hidden = !state.enabled;
         status.textContent = state.enabled ? "Read-only access is enabled." : "MCP access is disabled.";
@@ -35,7 +51,9 @@ export function mcpSettings(api) {
     revoke.onclick = () => update("DELETE");
     return async () => {
         try {
-            render(await api("/v1/mcp-access"));
+            const state = await api("/v1/mcp-access");
+            renderAddress(state);
+            render(state);
             issue.disabled = false;
             field("access").hidden = false;
         } catch {

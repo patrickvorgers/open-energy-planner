@@ -134,9 +134,21 @@
 <section class="chart-card" id="mcp-access" hidden aria-labelledby="mcp-heading">
     <h2 id="mcp-heading">MCP access</h2>
     <p>Let an MCP client read planning results with a dedicated token.</p>
-    <label>MCP server URL<input id="mcp-url" type="url" readonly></label>
-    <p id="mcp-url-help" hidden>Set the MCP URL in the Home Assistant app configuration after connecting a private HTTPS reverse proxy.</p>
-    <label>Installation ID<input id="mcp-installation-id" readonly></label>
+    <dl id="mcp-details" class="settings-summary">
+        <div id="mcp-address">
+            <dt>Local MCP server URL</dt>
+            <dd id="mcp-url"></dd>
+        </div>
+        <div id="mcp-port-row" hidden>
+            <dt>LAN port</dt>
+            <dd id="mcp-port"></dd>
+        </div>
+        <div>
+            <dt>Installation ID</dt>
+            <dd id="mcp-installation-id"></dd>
+        </div>
+    </dl>
+    <p id="mcp-url-help" hidden>Use Home Assistant’s local hostname or IP address and the MCP port shown in the OEP app’s Network settings.</p>
     <p id="mcp-status" role="status" aria-live="polite"></p>
     <div class="settings-actions">
         <button id="mcp-issue" type="button" disabled>Enable and create token</button>

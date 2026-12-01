@@ -5,10 +5,10 @@ from functools import partial
 
 from aiohttp import web
 
-from .core.units import BYTES_PER_KIB
-from .mcp_access import MCP_PATH, NO_STORE, MCPAccess, register_settings
-from .mcp_planning import PlanningToolError
-from .runtime.settings_reads import mark_command_free
+from ..core.units import BYTES_PER_KIB
+from ..runtime.settings_reads import mark_command_free
+from .access import MCP_PATH, NO_STORE, MCPAccess, register_settings
+from .planning import PlanningToolError
 
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 DEFAULT_PROTOCOL = "2025-03-26"
@@ -186,8 +186,8 @@ def _register_endpoint(app, access, planning):
     app.router.add_route("*", MCP_PATH, endpoint)
 
 
-def register(app, directory, url, planning):
+def register(app, directory, planning, host_port=None):
     """Share one credential store between the MCP and installation routes."""
     access = MCPAccess(directory)
     _register_endpoint(app, access, planning)
-    register_settings(app, access, planning.installation_id, url)
+    register_settings(app, access, planning.installation_id, host_port)

@@ -15,8 +15,8 @@ from open_energy_planner.core.units import BYTES_PER_KIB
 from open_energy_planner.frontend.assets import is_public
 from open_energy_planner.frontend.assets import register as register_assets
 from open_energy_planner.ingress import INGRESS_PEER, prefix
-from open_energy_planner.mcp_access import MCP_PATH, NO_STORE
-from open_energy_planner.mcp_protocol import INPUT_LIMIT_BYTES
+from open_energy_planner.mcp.access import MCP_PATH, NO_STORE
+from open_energy_planner.mcp.protocol import INPUT_LIMIT_BYTES
 from open_energy_planner.runtime.diagnostics.logging import failure_trace, request_error_message
 from open_energy_planner.storage.adapters.lifecycle.files import BootstrapDurabilityError
 from open_energy_planner.storage.adapters.lifecycle.maintenance import (

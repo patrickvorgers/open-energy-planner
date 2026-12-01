@@ -2,12 +2,14 @@
 
 import argparse
 import os
+from functools import partial
 
 from aiohttp import web
 
 from open_energy_planner.runtime.diagnostics.logging import configure_logging
 
 from ..app import create_app
+from ..supervisor import mcp_host_port
 from .maintenance import create_managed_app
 
 DEFAULT_APP_PORT = 8099
@@ -59,6 +61,7 @@ def main():
     from ..weather.provider import live_weather_factory
     from ..weather.satellite import satellite_factory
 
+    supervisor = os.environ.get("SUPERVISOR_TOKEN")
     web.run_app(
         create_managed_app(
             args.data,
@@ -72,9 +75,11 @@ def main():
             discovery_options={"http_port": args.port, "ui_url": args.ui_url}
             if args.live
             else None,
-            ingress_peer=SUPERVISOR_INGRESS_PEER if os.environ.get("SUPERVISOR_TOKEN") else None,
-            mcp_port=SUPERVISOR_MCP_PORT if os.environ.get("SUPERVISOR_TOKEN") else None,
-            mcp_url=os.environ.get("OEP_MCP_URL"),
+            ingress_peer=SUPERVISOR_INGRESS_PEER if supervisor else None,
+            mcp_port=SUPERVISOR_MCP_PORT if supervisor else None,
+            mcp_host_port=partial(mcp_host_port, supervisor, SUPERVISOR_MCP_PORT)
+            if supervisor
+            else None,
         ),
         host=args.host,
         port=args.port,

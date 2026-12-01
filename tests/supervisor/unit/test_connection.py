@@ -178,10 +178,10 @@ def test_ha_app_package_enables_trusted_bootstrap_without_user_settings(tmp_path
         "database_url": "password?",
         "migrate_database": "bool?",
         "recover_storage": "bool?",
-        "mcp_url": "url?",
     }
     assert config["discovery"] == ["open_energy_planner"]
-    assert config["ports"] == {"8100/tcp": None} and "map" not in config
+    assert config["ports"] == {"8100/tcp": 61531} and "map" not in config
+    assert (output / "src/open_energy_planner/mcp/protocol.py").is_file()
     assert (output / "src/open_energy_planner/supervisor/__init__.py").is_file()
     assert not (output / ".local").exists()
     assert {path.name for path in (output / "script").iterdir()} == {"ha_app.py"}
@@ -227,7 +227,6 @@ def test_supervisor_database_options_keep_credentials_private(tmp_path, monkeypa
     monkeypatch.setenv("OEP_DATABASE_URL", "")
     monkeypatch.setenv("OEP_MIGRATE_DATABASE", "")
     monkeypatch.setenv("OEP_RECOVER_STORAGE", "")
-    monkeypatch.delenv("OEP_MCP_URL", raising=False)
     configure_database_options(tmp_path)
     assert not os.environ["OEP_DATABASE_URL"]
     options = tmp_path / "options.json"
@@ -238,14 +237,36 @@ def test_supervisor_database_options_keep_credentials_private(tmp_path, monkeypa
                 "database_url": url,
                 "migrate_database": True,
                 "recover_storage": True,
-                "mcp_url": "https://oep.example.test/mcp",
             }
         )
     )
     configure_database_options(tmp_path)
     assert os.environ["OEP_DATABASE_URL"] == url and os.environ["OEP_MIGRATE_DATABASE"] == "1"
     assert os.environ["OEP_RECOVER_STORAGE"] == "1"
-    assert os.environ["OEP_MCP_URL"] == "https://oep.example.test/mcp"
     options.write_text(json.dumps({"database_url": {"private-password": "bad type"}}))
     with pytest.raises(TypeError, match="^Invalid database options$"):
         configure_database_options(tmp_path)
+
+
+@pytest.mark.parametrize(
+    "ports, expected",
+    [
+        ({"8100/tcp": 61531}, 61531),
+        ({"8100/tcp": 61742}, 61742),
+        ({"8100/tcp": None}, None),
+        ({"8100/tcp": True}, None),
+        ({"8100/tcp": 65536}, None),
+        ({}, None),
+    ],
+)
+def test_mcp_host_port_reads_the_supervisor_mapping(monkeypatch, ports, expected):
+    """Use only the TCP host port Supervisor reports for OEP's fixed container port."""
+    from open_energy_planner import supervisor
+
+    async def app_info(_session, token):
+        """Supply the app info data used by the authenticated Supervisor client."""
+        assert token == "synthetic-supervisor-token"
+        return {"network": ports}
+
+    monkeypatch.setattr(supervisor, "_supervisor_app_info", app_info)
+    assert asyncio.run(supervisor.mcp_host_port("synthetic-supervisor-token", 8100)) == expected
