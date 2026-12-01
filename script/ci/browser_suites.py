@@ -96,29 +96,41 @@ def _matching_junit(path, expected, mismatch):
     return document
 
 
+def _matches_collected_cases(executed, collected):
+    """Check the worker identity and its original case lists."""
+    if not isinstance(executed, dict):
+        return False
+    worker = executed.get("worker")
+    return type(worker) is int and all(
+        executed.get(key) == collected[key] for key in ("worker", "all", "selected")
+    )
+
+
+def _passed_selected_cases(executed, selected):
+    """Require the exit status and all three passing phases for every selected case."""
+    code = executed.get("exit_code")
+    expected = 0 if selected else 5
+    if type(code) is not int or code != expected:
+        return False
+    return executed.get("outcomes") == {
+        identity: {"setup": "passed", "call": "passed", "teardown": "passed"}
+        for identity in selected
+    }
+
+
 def _worker_execution_report(directory, collected):
     """Match one worker's execution metadata and passing JUnit to its collected partition."""
     worker = collected["worker"]
     location = worker_directory(directory, worker)
     executed = json.loads((location / "browser-executed.json").read_text(encoding="utf-8"))
-    if (
-        not isinstance(executed, dict)
-        or type(executed.get("worker")) is not int
-        or executed.get("worker") != worker
-        or executed.get("all") != collected["all"]
-        or executed.get("selected") != collected["selected"]
-        or type(executed.get("exit_code")) is not int
-        or executed.get("exit_code") != (0 if collected["selected"] else 5)
-        or executed.get("outcomes")
-        != {
-            identity: {"setup": "passed", "call": "passed", "teardown": "passed"}
-            for identity in collected["selected"]
-        }
+    selected = collected["selected"]
+    if not _matches_collected_cases(executed, collected) or not _passed_selected_cases(
+        executed, selected
     ):
         raise ValueError(f"Browser worker {worker} execution differs from collection")
     return _matching_junit(
         location / "ui.xml",
-        collected["selected"],
+        selected,
         f"Browser worker {worker} JUnit differs from executed identities",
     )
 
