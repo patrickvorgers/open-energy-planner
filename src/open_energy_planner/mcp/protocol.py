@@ -1,12 +1,14 @@
 """Serve the read-only MCP tools over stateless Streamable HTTP."""
 
 import json
+import logging
 from functools import partial
 from inspect import isawaitable
 
 from aiohttp import web
 
 from ..core.units import BYTES_PER_KIB
+from ..runtime.diagnostics.logging import request_error_message
 from ..runtime.settings_reads import mark_command_free
 from .access import MCP_PATH, NO_STORE, MCPAccess, register_settings
 from .forecasts import FORECAST_TOOLS, ForecastTools
@@ -53,6 +55,50 @@ TOOLS = (
     *FORECAST_TOOLS,
 )
 _SCHEMAS = {tool["name"]: tool["inputSchema"] for tool in TOOLS}
+_LOGGER = logging.getLogger(__name__)
+_READ_ERROR_FALLBACK = (
+    "OEP could not read this evidence. Check the application diagnostics and retry."
+)
+_PUBLIC_TOOL_ERRORS = (
+    "Align the Savings period to quarter-hour boundaries.",
+    "Calculation not found in retained history.",
+    "Choose a retained plan-history cursor.",
+    "Choose a Savings period with one historical currency.",
+    "Choose an EV charge point or thermal device for the timeline.",
+    "Choose either a day or a calculation ID.",
+    "Choose ev, thermal or cycle for the device kind.",
+    "Choose increasing timestamps with UTC offsets within 6 hours.",
+    "Choose increasing timestamps with UTC offsets within 25 hours.",
+    "Choose increasing timestamps with UTC offsets within 768 hours.",
+    "Choose week, month or quarter for database growth.",
+    "Forecast source is not configured.",
+    "No current plan or measurement evidence for that device ID.",
+    "Original plan evidence is unavailable. Check storage and retry.",
+    "Original plan not found.",
+    "Plan archive unavailable. Check storage and retry.",
+    "Provide an ISO timestamp with an explicit UTC offset.",
+    "Select one forecast source for an interval window.",
+    "Settlement archive unavailable.",
+    "The requested plan is no longer active.",
+    "The selected quarter is outside the active plan.",
+    "There is no active plan.",
+)
+_PUBLIC_HTTP_ERRORS = (
+    "Activity history is unavailable",
+    "Calculation details unavailable",
+    "Calculation history unavailable",
+    "Choose a source ID from the selected day's forecast summary.",
+    "Choose a valid calendar day",
+    "Choose a valid day, page size and activity cursor",
+    "Connect Home Assistant before configuring EV charging",
+    "Daily forecast evidence unavailable",
+    "Expected costs for this period are unavailable. Inspect application diagnostics.",
+    "Home Assistant timezone is not available yet",
+    "Home Assistant timezone unavailable",
+    "Invalid activity type",
+    "Invalid calculation identity",
+    "Invalid calendar day",
+)
 
 
 def _reply(identifier, **payload):
@@ -99,6 +145,27 @@ def _tool_result(content=None, *, error=None):
     return result
 
 
+def _public_read_error(error):
+    """Admit fixed tool and app explanations without returning exception data."""
+    messages = _PUBLIC_TOOL_ERRORS
+    if isinstance(error, web.HTTPException):
+        text = error.text
+        canonical = next(
+            (message for message in _PUBLIC_HTTP_ERRORS if type(text) is str and text == message),
+            None,
+        )
+        messages = () if canonical is None else (canonical,)
+        if canonical is not None:
+            error = ValueError(canonical)
+    return request_error_message(
+        error,
+        logger=_LOGGER,
+        operation="MCP evidence read",
+        safe_messages=messages,
+        fallback=_READ_ERROR_FALLBACK,
+    )
+
+
 async def _call(identifier, params, handlers):
     """Dispatch an allowlisted read and report ordinary domain errors to the model."""
     try:
@@ -108,10 +175,13 @@ async def _call(identifier, params, handlers):
     try:
         output = handlers[name](**arguments)
         result = _tool_result(await output if isawaitable(output) else output)
-    except PlanningToolError as error:
-        result = _tool_result(error=str(error))
-    except (web.HTTPBadRequest, web.HTTPConflict, web.HTTPServiceUnavailable) as error:
-        result = _tool_result(error=error.text)
+    except (
+        PlanningToolError,
+        web.HTTPBadRequest,
+        web.HTTPConflict,
+        web.HTTPServiceUnavailable,
+    ) as error:
+        result = _tool_result(error=_public_read_error(error))
     return _reply(identifier, result=result)
 
 

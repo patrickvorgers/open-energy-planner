@@ -179,6 +179,11 @@ flowchart TD
    bearer_token_env_var = "OEP_MCP_TOKEN"
    ```
 
+   Local HTTP sends the read token without encryption. Anyone who can monitor
+   traffic on that network can read it. Use a trusted local network and keep
+   the port off your router's forwarding rules. If the token may have been
+   exposed, use **Replace token** in Installation settings.
+
 ### Available tools
 
 | Tool | What it returns |

@@ -310,7 +310,11 @@ class ScheduleTools:
         """Return EV intent and connect a requested charge point with its matched advice."""
         points = _select(document["points"], device_id)
         vehicle_id = points[0]["vehicle_id"] if device_id is not None and points else device_id
-        vehicles = _select(document["vehicles"], vehicle_id)
+        vehicles = (
+            []
+            if device_id is not None and vehicle_id is None
+            else _select(document["vehicles"], vehicle_id)
+        )
         if device_id is not None and not points:
             points = _select(document["points"], device_id, "vehicle_id")
         requested = points[0] if device_id is not None and len(points) == 1 else None

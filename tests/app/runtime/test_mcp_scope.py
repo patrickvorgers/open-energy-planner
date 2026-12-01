@@ -3,6 +3,8 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
 
+import pytest
+from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from open_energy_planner.activities.api import EVENTS
@@ -10,6 +12,7 @@ from open_energy_planner.app import create_app
 from open_energy_planner.appliances.cycles.api import CYCLE_STATUS
 from open_energy_planner.appliances.ev.api import EV_SETTINGS
 from open_energy_planner.appliances.thermal.api import THERMAL_STATUS
+from open_energy_planner.mcp.planning import PlanningToolError
 from open_energy_planner.notifications.api import NOTIFICATIONS
 from open_energy_planner.notifications.model import NoticeText, Notification
 from tests.app.planning.test_planning_pipeline import ImmediateSolver
@@ -167,7 +170,8 @@ def test_device_question_answers_keep_predictions_and_commands_separate(tmp_path
                     "status": "ready",
                     "actual": {"connected": True, "power_w": 0},
                     "schedule": {"target_soc": 80, "predicted_soc": 72, "shortfall_kwh": 4.8},
-                }
+                },
+                {"id": "idle-point", "vehicle_id": None},
             ],
             "vehicles": [
                 {
@@ -239,6 +243,15 @@ def test_device_question_answers_keep_predictions_and_commands_separate(tmp_path
             assert ev["vehicles"][0]["actual"]["soc"] == 55
             assert ev["points"][0]["schedule"]["predicted_soc"] == 72
             assert ev["points"][0]["schedule"]["shortfall_kwh"] == 4.8
+            idle = (
+                await _call(client, token, "get_device_status", kind="ev", device_id="idle-point")
+            )["structuredContent"]
+            assert [point["id"] for point in idle["points"]] == ["idle-point"]
+            assert idle["vehicles"] == []
+            all_devices = (await _call(client, token, "get_device_status", kind="ev"))[
+                "structuredContent"
+            ]
+            assert [vehicle["id"] for vehicle in all_devices["vehicles"]] == ["vehicle"]
             boiler = (
                 await _call(client, token, "get_device_status", kind="thermal", device_id="boiler")
             )["structuredContent"]
@@ -252,5 +265,58 @@ def test_device_question_answers_keep_predictions_and_commands_separate(tmp_path
             assert cycle["devices"][0]["task"]["status"] == "running"
             assert cycle["devices"][0]["learned_profile"]["samples"] == 5
             assert "private-claim-sentinel" not in repr(cycle)
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("http_error", [False, True])
+def test_private_tool_failure_is_omitted_from_mcp_and_logs(tmp_path, caplog, http_error):
+    """Report unknown failure messages through the shared, safe recovery boundary."""
+    private = "private-reading-sentinel"
+
+    async def unavailable():
+        """Provide a failure before any projection of the requested device."""
+        if http_error:
+            raise web.HTTPConflict(text=f"Home Assistant timezone unavailable {private}")
+        raise PlanningToolError(f"There is no active plan. {private}")
+
+    async def scenario():
+        """Call the failing owner through the real authenticated MCP route."""
+        app = create_app(tmp_path, _ADMIN["Authorization"].split()[-1])
+        app[EV_SETTINGS] = unavailable
+        async with TestClient(TestServer(app)) as client:
+            token = (await _settings(client, "POST"))["token"]
+            reply = await _call(client, token, "get_device_status", kind="ev")
+            assert reply == {
+                "isError": True,
+                "content": [
+                    {
+                        "type": "text",
+                        "text": "OEP could not read this evidence. Check the application diagnostics and retry.",
+                    }
+                ],
+            }
+
+    asyncio.run(scenario())
+    assert private not in caplog.text
+    assert "MCP evidence read failed" in caplog.text
+
+
+def test_owned_http_failure_keeps_its_public_mcp_explanation(tmp_path):
+    """Return the public setup message when EV reads have no Home Assistant timezone."""
+
+    async def scenario():
+        """Request EV evidence before Home Assistant has supplied its catalogue."""
+        app = create_app(tmp_path, _ADMIN["Authorization"].split()[-1], source="home_assistant")
+        async with TestClient(TestServer(app)) as client:
+            token = (await _settings(client, "POST"))["token"]
+            reply = await _call(client, token, "get_device_status", kind="ev")
+            assert reply["isError"] is True
+            assert reply["content"] == [
+                {
+                    "type": "text",
+                    "text": "Connect Home Assistant before configuring EV charging",
+                }
+            ]
 
     asyncio.run(scenario())
