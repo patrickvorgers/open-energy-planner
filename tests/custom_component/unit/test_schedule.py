@@ -203,6 +203,18 @@ def test_age_expiry_separate_from_horizon():
     assert schedule_item.project(NOW + timedelta(seconds=10)).status == "stale"
 
 
+def test_candidate_at_age_limit_is_valid_but_does_not_project_a_command():
+    """Keep admission and command freshness boundaries distinct at the exact age limit."""
+    schedule = Schedule(max_age_seconds=10)
+    document = command_plan(NOW)
+    boundary = NOW + timedelta(seconds=10)
+    candidate = schedule.validate_candidate(document, boundary)
+    assert schedule.install_candidate(candidate, document, boundary)
+    assert schedule.project(boundary).status == "stale"
+    with pytest.raises(ValueError, match="Candidate too old"):
+        schedule.install_candidate(candidate, document, boundary + timedelta(microseconds=1))
+
+
 def test_wrong_configuration_rejected():
     """Parse a plan for another configuration revision. Reject it before command projection."""
     with pytest.raises(ValueError):
