@@ -64,6 +64,24 @@ ACTIVE_PHASES = frozenset(
 )
 
 
+def _log_migration_phase(phase):
+    """Explain a phase after its recovery journal has been saved."""
+    if phase in {MigrationPhase.FAILED, MigrationPhase.INTERRUPTED}:
+        level = logging.WARNING
+        explanation = (
+            "Review database recovery options before retrying. Normal operation remains paused."
+        )
+    elif phase in {MigrationPhase.COMPLETED, MigrationPhase.RESTORED}:
+        level = logging.INFO
+        explanation = "The selected database is verified and the runtime has started."
+    else:
+        level = logging.INFO
+        explanation = (
+            "Normal operation resumes only after database verification and runtime startup."
+        )
+    logging.getLogger(__name__).log(level, "Database maintenance phase: %s. %s", phase, explanation)
+
+
 class MaintenanceHost:
     """Own one runtime, one serialized migration and a private journal. Never hot-swap its stores."""
 
@@ -119,20 +137,9 @@ class MaintenanceHost:
             )
             raise
         self.journal = journal
-        if journal.get("phase") != previous_phase:
-            phase = journal.get("phase")
-            logging.getLogger(__name__).log(
-                logging.WARNING
-                if phase in {MigrationPhase.FAILED, MigrationPhase.INTERRUPTED}
-                else logging.INFO,
-                "Database maintenance phase: %s. %s",
-                phase,
-                "Review database recovery options before retrying. Normal operation remains paused."
-                if phase in {MigrationPhase.FAILED, MigrationPhase.INTERRUPTED}
-                else "The selected database is verified and the runtime has started."
-                if phase in {MigrationPhase.COMPLETED, MigrationPhase.RESTORED}
-                else "Normal operation resumes only after database verification and runtime startup.",
-            )
+        phase = journal.get("phase")
+        if phase != previous_phase:
+            _log_migration_phase(phase)
 
     def record_failure(self, message):
         """Keep recovery reachable when recording a failure itself encounters a storage error."""
@@ -215,6 +222,17 @@ class MaintenanceHost:
             raise ValueError
         self.record(phase=MigrationPhase.RESTARTING, error=None)
         self.task = asyncio.create_task(self.restart(restore=True))
+
+    def _apply_migration_action(self, operation, body):
+        """Apply an admitted maintenance action while the caller owns the operation lock."""
+        if operation == "start":
+            self._begin_migration(body)
+        elif operation == "retry":
+            self._retry_migration(body)
+        elif operation == "restore":
+            self._restore_previous_database()
+        else:
+            raise ValueError
 
     def _status_error(self, journal):
         """Prefer a durability failure over the retained phase error."""
@@ -595,14 +613,7 @@ def create_managed_app(directory, token, *, factory, mcp_port=None, **options):
                 if operation == "check":
                     result = await host._check_migration_destination(body)
                     return web.json_response(result, headers={"Cache-Control": "no-store"})
-                if operation == "start":
-                    host._begin_migration(body)
-                elif operation == "retry":
-                    host._retry_migration(body)
-                elif operation == "restore":
-                    host._restore_previous_database()
-                else:
-                    raise ValueError
+                host._apply_migration_action(operation, body)
             except DestinationCheckError as error:
                 raise web.HTTPBadRequest(
                     text=request_error_message(
