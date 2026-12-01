@@ -1,5 +1,7 @@
 """Follow HA panel geometry through real setup without losing independent manual settings or drafts."""
 
+from datetime import UTC, datetime
+
 import pytest
 from playwright.sync_api import expect
 
@@ -326,7 +328,7 @@ def test_solar_panels_follow_ha_without_losing_physical_drafts(app_page):
 @pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
 @pytest.mark.parametrize("recovered_link", ["linked", "removed"])
 def test_first_unreadable_link_has_no_assumed_panel_geometry(app_page, recovered_link):
-    """Desktop/mobile keep first-link geometry blank until recovery, preserving physical drafts through updates and save."""
+    """Refresh geometry and annual evidence together without overwriting the physical draft."""
     page, url = app_page
     page.clock.install()
     body = discover(page, url)
@@ -361,6 +363,28 @@ def test_first_unreadable_link_has_no_assumed_panel_geometry(app_page, recovered
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     rating = source.get_by_label("Inverter AC rating (kW)", exact=True)
     rating.fill("2.4")
+    efficiency = source.get_by_label("Inverter efficiency (0–1)", exact=True)
+    efficiency.fill("0.91")
+    facts = page.locator("#ha-installation-facts")
+    expect(facts).not_to_contain_text("Annual household consumption")
+
+    def refresh_with_history(days, imported_kwh, produced_kwh):
+        """Let the scheduled setup read collect the provider update and real annual evidence."""
+        end = int(datetime.now(UTC).timestamp()) // 86_400 * 86_400
+        body["history"] = [
+            {"entity_id": meter, "points": [[end - days * 86_400, 0], [end, total_kwh]]}
+            for meter, total_kwh in (
+                ("sensor.incoming", imported_kwh),
+                ("sensor.roof", produced_kwh),
+            )
+        ]
+        assert page.request.post(
+            url + "/v1/ha/catalogue", headers={"Authorization": f"Bearer {TOKEN}"}, data=body
+        ).ok
+        wait_for_product_reads(page)
+        page.clock.fast_forward(31_000)
+        wait_for_product_reads(page)
+
     proposal = body["suggestions"]["solar_configurations"][0]
     proposal.update(
         issue=None,
@@ -375,27 +399,26 @@ def test_first_unreadable_link_has_no_assumed_panel_geometry(app_page, recovered
             }
         ],
     )
-    assert page.request.post(
-        url + "/v1/ha/catalogue", headers={"Authorization": f"Bearer {TOKEN}"}, data=body
-    ).ok
-    page.clock.fast_forward(31000)
+    refresh_with_history(365, 2500, 1150)
     panels = source.locator(".solar-panel")
     expect(panels).to_have_count(2)
     angle = panels.first.get_by_label("Azimuth (° clockwise from north)", exact=True)
     expect(angle).to_have_value("82")
     expect(angle).to_be_disabled()
     expect(rating).to_have_value("2.4")
+    expect(efficiency).to_have_value("0.91")
+    expect(facts).to_contain_text("3650 kWh/year. Measured over 365 complete days.")
     ownership = source.locator("[data-panel-ownership]")
     expect(ownership).to_contain_text("Managed by Home Assistant")
     expect(ownership).not_to_contain_text("Your draft is retained")
     assert read_settings(page, url)["solar"] is None
     proposal["providers"][0]["panels"][0]["azimuth"] = 91
-    assert page.request.post(
-        url + "/v1/ha/catalogue", headers={"Authorization": f"Bearer {TOKEN}"}, data=body
-    ).ok
-    page.clock.fast_forward(31000)
+    refresh_with_history(180, 1700, 460)
     expect(angle).to_have_value("91")
     expect(rating).to_have_value("2.4")
+    expect(efficiency).to_have_value("0.91")
+    expect(facts).to_contain_text("4380 kWh/year. Extrapolated from 180 complete days")
+    expect(facts).not_to_contain_text("Measured over 365 complete days")
     if recovered_link == "removed":
         proposal.update(issue="solar_configuration_not_available", providers=[])
         assert page.request.post(
@@ -425,6 +448,7 @@ def test_first_unreadable_link_has_no_assumed_panel_geometry(app_page, recovered
             (950, 277, 37),
         ]
     assert saved["inverters"][0]["ac_limit_w"] == 2400
+    assert saved["inverters"][0]["efficiency"] == 0.91
 
 
 @pytest.mark.parametrize(
