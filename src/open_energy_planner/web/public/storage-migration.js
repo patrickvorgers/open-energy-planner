@@ -4,6 +4,23 @@ import {confirmAction} from "./confirmation.js";
 const PHASES = {idle: "Ready to change database", preparing: "Preparing: Waiting for application tasks to stop", copying: "Copying application data", verifying: "Verifying copied data", checking: "Checking the new database and application", restarting: "Restarting the app", completed: "Migration complete: The app is using the new database", restored: "Previous database restored", interrupted: "Migration interrupted: Review recovery options", failed: "Migration needs attention"};
 const POLL_MILLISECONDS = 2000, STATUS_TIMEOUT_MILLISECONDS = 5000, ACTION_TIMEOUT_MILLISECONDS = 35000;
 
+/** Build the authenticated request without following redirects during a restart. */
+function migrationRequestOptions(token, body) {
+    const options = {
+        method: "GET",
+        headers: {Authorization: `Bearer ${token}`},
+        redirect: "error",
+        cache: "no-store",
+    };
+    if (body) {
+        options.method = "POST";
+        options.headers["Content-Type"] = "application/json";
+        options.body = JSON.stringify(body);
+    }
+    options.signal = AbortSignal.timeout(body ? ACTION_TIMEOUT_MILLISECONDS : STATUS_TIMEOUT_MILLISECONDS);
+    return options;
+}
+
 /** Bind one explicit editor and an independently reconnecting, authenticated maintenance status. */
 export function bindStorageMigration(getToken, onReady) {
     const find = id => document.getElementById(id);
@@ -16,11 +33,14 @@ export function bindStorageMigration(getToken, onReady) {
 
     /** Never surface database-driver errors or follow redirects carrying the administration token. */
     async function request(action = "", body = null) {
-        const response = await fetch(base + "v1/storage/migration" + (action ? "/" + action : ""), {method: body ? "POST" : "GET", headers: {Authorization: `Bearer ${getToken()}`, ...(body ? {"Content-Type": "application/json"} : {})}, ...(body ? {body: JSON.stringify(body)} : {}), redirect: "error", cache: "no-store", signal: AbortSignal.timeout(body ? ACTION_TIMEOUT_MILLISECONDS : STATUS_TIMEOUT_MILLISECONDS)});
+        const url = base + "v1/storage/migration" + (action ? "/" + action : "");
+        const response = await fetch(url, migrationRequestOptions(getToken(), body));
         if ([401, 404].includes(response.status)) enabled = false;
         if (response.status === 401) find("connect").hidden = false;
-        if (!response.ok) throw new Error(response.status === 404 ? "Maintenance controls are unavailable in this runtime." : [400, 503].includes(response.status) ? await response.text() : "The operation could not be completed. Check the connection, settings and confirmation.");
-        return response.json();
+        if (response.ok) return response.json();
+        if (response.status === 404) throw new Error("Maintenance controls are unavailable in this runtime.");
+        if ([400, 503].includes(response.status)) throw new Error(await response.text());
+        throw new Error("The operation could not be completed. Check the connection, settings and confirmation.");
     }
 
     /** Invalidate preflight whenever destination input changes. Stale consent cannot start a copy. */
@@ -44,10 +64,20 @@ export function bindStorageMigration(getToken, onReady) {
         const error = recoveryError || status.error || "";
         find("migration-error").hidden = !error;
         find("migration-error").textContent = error;
-        const meter = find("migration-meter"), counted = Number.isFinite(status.percent);
+        renderRowProgress(status, active);
+    }
+
+    /** Keep an active meter indeterminate until actual row counts arrive. */
+    function renderRowProgress(status, active) {
+        const meter = find("migration-meter");
         meter.hidden = !active;
-        if (counted) meter.value = status.percent; else meter.removeAttribute("value");
-        find("migration-count").textContent = counted ? `${status.done.toLocaleString()} of ${status.total.toLocaleString()} rows: ${percentage(status.percent)}` : "";
+        if (!Number.isFinite(status.percent)) {
+            meter.removeAttribute("value");
+            find("migration-count").textContent = "";
+            return;
+        }
+        meter.value = status.percent;
+        find("migration-count").textContent = `${status.done.toLocaleString()} of ${status.total.toLocaleString()} rows: ${percentage(status.percent)}`;
     }
 
     /** Show only progress from real counts. Retain recovery controls after a failed reconnect. */
@@ -115,29 +145,51 @@ export function bindStorageMigration(getToken, onReady) {
     find("destination-url").oninput = invalidate;
     find("destination-url").required = true;
     find("overwrite-destination").onchange = () => {find("start-migration").disabled = !checkId || !find("overwrite-destination").checked;};
+    function setDestinationCheckPending(pending) {
+        requestPending = pending;
+        for (const id of ["check-destination", "destination-kind", "destination-url"]) {
+            find(id).disabled = pending;
+        }
+    }
+
+    /** Bind consent to the checked destination and show what its existing data means. */
+    function showVerifiedDestination(result) {
+        checkId = result.check_id;
+        find("destination-result").textContent = result.contains_oep_data
+            ? "Connection verified: Existing data belonging to this app will be replaced."
+            : "Connection verified: No existing tables belonging to this app found.";
+        find("migration-route").textContent = `${latest.connection || latest.backend} → ${result.destination || result.backend}`;
+        find("migration-confirmation").hidden = false;
+    }
+
     find("migration-editor").onsubmit = async event => {
         event.preventDefault();
         if (requestPending) return;
-        invalidate(); requestPending = true; find("check-destination").disabled = true;
+        invalidate();
+        setDestinationCheckPending(true);
         const generation = checkGeneration;
-        find("destination-kind").disabled = true; find("destination-url").disabled = true;
         const kind = find("destination-kind").value;
         const url = kind === "sqlite" ? null : find("destination-url").value.trim();
         try {
             const result = await request("check", {url});
-            if (generation !== checkGeneration) return;
-            checkId = result.check_id;
-            find("destination-result").textContent = result.contains_oep_data ? "Connection verified: Existing data belonging to this app will be replaced." : "Connection verified: No existing tables belonging to this app found.";
-            find("migration-route").textContent = `${latest.connection || latest.backend} → ${result.destination || result.backend}`;
-            find("migration-confirmation").hidden = false;
-        } catch (error) {if (generation === checkGeneration) find("destination-result").textContent = error.message;}
-        finally {requestPending = false; find("check-destination").disabled = false; find("destination-kind").disabled = false; find("destination-url").disabled = false;}
+            if (generation === checkGeneration) showVerifiedDestination(result);
+        } catch (error) {
+            if (generation === checkGeneration) find("destination-result").textContent = error.message;
+        } finally {
+            setDestinationCheckPending(false);
+        }
     };
+
+    function canConfirmMigration() {
+        return !requestPending && checkId && find("overwrite-destination").checked;
+    }
+
     find("start-migration").onclick = async () => {
-        if (requestPending || !checkId || !find("overwrite-destination").checked) return;
+        if (!canConfirmMigration()) return;
         const openingCheck = checkId, generation = checkGeneration;
         if (!await confirmAction({title: "Change database?", message: `${find("migration-route").textContent}\n\nExisting tables belonging to this app in the destination will be replaced. Other applications' tables are kept. Planning pauses while data is copied and verified. The original database is retained.`, confirmLabel: "Change database"})) return;
-        if (requestPending || checkId !== openingCheck || checkGeneration !== generation || !latest.running || !find("overwrite-destination").checked) return;
+        if (!canConfirmMigration()) return;
+        if (checkId !== openingCheck || checkGeneration !== generation || !latest.running) return;
         find("migration-recovery").open = true;
         return action("start", {check_id: checkId, overwrite: true});
     };
