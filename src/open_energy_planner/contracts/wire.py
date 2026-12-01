@@ -263,22 +263,28 @@ def _parse_bonus_definition(raw, installation_timezone, periods, contract_id):
     if installation_timezone is not None:
         data["timezone"] = installation_timezone
     data["effective_from"] = effective_instant(data["effective_from"], installation_timezone)
-    owner = next(
-        (period for period in reversed(periods) if period.effective_from <= data["effective_from"]),
-        None,
-    )
-    if owner is not None and owner.contract_start is not None:
-        data["contract_start"] = owner.contract_start
-        if not data.get("rule_id"):
-            data["rule_id"] = uuid5(
-                NAMESPACE_URL, f"oep:{contract_id}:{owner.contract_start.isoformat()}"
-            ).hex
+    _bind_bonus_owner(data, periods, contract_id)
     data["rate_formula"] = Formula(data["rate_formula"])
     if data.get("price_condition") is not None:
         data["price_condition"] = _parse_bonus_condition(data["price_condition"])
     if "monthly_schedule" in data:
         data["monthly_schedule"] = _parse_monthly_bonus_schedule(data["monthly_schedule"])
     return BonusRule(**data)
+
+
+def _bind_bonus_owner(data, periods, contract_id):
+    """Derive the supplier identity from the tariff owning this bonus start."""
+    owner = next(
+        (period for period in reversed(periods) if period.effective_from <= data["effective_from"]),
+        None,
+    )
+    if owner is None or owner.contract_start is None:
+        return
+    data["contract_start"] = owner.contract_start
+    if not data.get("rule_id"):
+        data["rule_id"] = uuid5(
+            NAMESPACE_URL, f"oep:{contract_id}:{owner.contract_start.isoformat()}"
+        ).hex
 
 
 def _parse_bonus_condition(condition):

@@ -14,6 +14,7 @@ from open_energy_planner.contracts.bonus_statistics import (
 )
 from open_energy_planner.contracts.compilation import BonusCompiler
 from open_energy_planner.contracts.export_meter import export_identity
+from open_energy_planner.home_assistant.observation_wire import parse_configuration
 from open_energy_planner.storage.counters import CounterStore
 from tests.app.history.support.bonus import NOW, START, inputs
 from tests.database.support.archive import make_store
@@ -65,6 +66,27 @@ def test_complete_sum_history_counts_resets_without_live_physical_reading():
     assert evidence.initial_kwh == 8
     assert evidence.meter_kwh == 108
     assert BonusHistory().request(contract, config, book, NOW) is None
+
+
+def test_counter_seed_cannot_follow_a_changed_export_source():
+    """Valid recorded statistics from the old sensor do not open the new sensor's budget."""
+    contract, _ = inputs()
+    book = derive()
+    changed = parse_configuration(
+        {
+            "bindings": [
+                {"key": "grid.power", "entity_id": "sensor.grid", "quantity": "power"},
+                {
+                    "key": "grid.export_energy",
+                    "entity_id": "sensor.new_export",
+                    "quantity": "energy",
+                },
+            ]
+        },
+        revision="config-2",
+    )
+    with pytest.raises(ValueError, match="bonus_counter_baseline_required"):
+        BonusCompiler().current_evidence(contract, NOW, book, changed, None)
 
 
 @pytest.mark.parametrize(
