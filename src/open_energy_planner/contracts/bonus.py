@@ -200,24 +200,14 @@ class CounterSeed:
             or len(self.component_meters) > MAX_COUNTER_SEEDS
         ):
             raise ValueError("Invalid component meters")
-        components = []
-        for component in self.component_meters:
-            if (
-                not isinstance(component, (tuple, list))
-                or len(component) != 2
-                or not isinstance(component[0], str)
-                or not component[0].startswith("sensor.")
-            ):
-                raise ValueError("Invalid component meter")
-            nonnegative(component[1])
-            components.append(tuple(component))
-        if len({entity_id for entity_id, _ in components}) != len(components) or (
-            components
-            and abs(sum(value for _, value in components) - self.meter_kwh)
-            > COMPONENT_METER_TOLERANCE_KWH
-        ):
+        components = tuple(_component_meter_pair(component) for component in self.component_meters)
+        if len({entity_id for entity_id, _ in components}) != len(components):
             raise ValueError("Component meters do not match aggregate")
-        return tuple(components)
+        if components:
+            total = sum(value for _, value in components)
+            if abs(total - self.meter_kwh) > COMPONENT_METER_TOLERANCE_KWH:
+                raise ValueError("Component meters do not match aggregate")
+        return components
 
     def _validate_statistics(self, statistics):
         """Match the source period, accumulated volume and physical members to the seed."""
@@ -230,6 +220,10 @@ class CounterSeed:
             != self.entity_id
         ):
             raise ValueError("Counter statistics period mismatch")
+        self._validate_statistics_amounts(statistics)
+
+    def _validate_statistics_amounts(self, statistics):
+        """Check measured and physical quantities after source and period have matched."""
         expected = (
             statistics.prefix_kwh + sum(series.exported_kwh for series in statistics.series)
             if statistics.prefix_kwh is not None
@@ -237,10 +231,27 @@ class CounterSeed:
         )
         if expected is not None and abs(self.used_kwh - expected) > COMPONENT_METER_TOLERANCE_KWH:
             raise ValueError("Counter volume differs from statistics")
-        if statistics.physical_available and {
-            entity_id for entity_id, _ in self.component_meters
-        } != {series.statistic_id for series in statistics.series}:
+        self._validate_physical_statistics_members(statistics)
+
+    def _validate_physical_statistics_members(self, statistics):
+        """Check that the optional physical readings come from the same configured meters."""
+        if not statistics.physical_available:
+            return
+        physical = {entity_id for entity_id, _ in self.component_meters}
+        measured = {series.statistic_id for series in statistics.series}
+        if physical != measured:
             raise ValueError("Physical statistics members do not match")
+
+
+def _component_meter_pair(component):
+    """Require one sensor identity and a nonnegative reading before summing components."""
+    if not isinstance(component, (tuple, list)) or len(component) != 2:
+        raise ValueError("Invalid component meter")
+    entity_id, value = component
+    if not isinstance(entity_id, str) or not entity_id.startswith("sensor."):
+        raise ValueError("Invalid component meter")
+    nonnegative(value)
+    return entity_id, value
 
 
 @dataclass(frozen=True)

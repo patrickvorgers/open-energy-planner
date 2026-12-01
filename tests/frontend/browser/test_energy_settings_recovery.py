@@ -65,6 +65,50 @@ def test_appliance_session_failures_never_display_private_diagnostics(app_page, 
     expect(page.get_by_role("button", name="Connect", exact=True)).to_be_enabled()
 
 
+@pytest.mark.parametrize("late_status", [200, 503])
+def test_ev_settings_keeps_newer_connection_draft_when_the_first_read_finishes(
+    app_page, late_status
+):
+    """A delayed first connection cannot replace a newer settings draft or its status."""
+    page, url = app_page
+    discover_boiler_sources(page, url)
+    earlier = page.request.get(url + "/v1/ev", headers={"Authorization": "Bearer " + TOKEN}).json()
+    earlier["issue"] = "Outdated configuration response"
+    pending = []
+
+    def read_ev(route):
+        if not pending:
+            pending.append(route)
+        else:
+            route.continue_()
+
+    page.route("**/v1/ev", read_ev)
+    page.route(
+        "**/v1/ha/source-choices/ev",
+        lambda route: route.fulfill(json={"catalogue": {"entities": []}}),
+    )
+    page.goto(url + "/appliance-settings/ev")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    connect = page.get_by_role("button", name="Connect", exact=True)
+    with page.expect_request("**/v1/ev"):
+        connect.click()
+    connect.click()
+    add_ev_appliance(page, "vehicle")
+    capacity = page.get_by_label("Usable battery capacity (kWh)", exact=True)
+    capacity.fill("77.7")
+    bar = page.locator("#ev-save-bar")
+    expect(bar).to_have_attribute("data-save-state", "dirty")
+    status = page.locator("#status")
+    expect(status).to_contain_text("Home Assistant returned no sources")
+    original_status = status.text_content()
+
+    pending[0].fulfill(status=late_status, json=earlier)
+    wait_for_product_reads(page)
+    expect(capacity).to_have_value("77.7")
+    expect(bar).to_have_attribute("data-save-state", "dirty")
+    expect(status).to_have_text(original_status)
+
+
 @pytest.mark.parametrize("editor", ["ev", "thermal", "consumption"])
 @pytest.mark.parametrize("failed", ["editor", "consumers"])
 def test_failed_paired_read_holds_busy_until_peer_settles_and_retains_draft(

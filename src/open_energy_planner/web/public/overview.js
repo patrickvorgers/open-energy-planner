@@ -13,11 +13,13 @@ const savingsPage = createSavingsView($("savings-view"), api);
 const CONNECTED_MESSAGE = "Connected";
 const PLAN_REFRESH_MILLISECONDS = 15000;
 const PLAN_READ_TIMEOUT_MILLISECONDS = 5000;
+const PLAN_PUBLICATION_FAILURE_THRESHOLD = 2;
 const base = document.querySelector('meta[name="oep-api-base"]').content;
 let requestedPlan = new URL(location.href).searchParams.get("plan");
 let selectedLinkedPlan = false;
 let token = "", cursor = null, selectionRequest = 0, periodRequest = 0;
 let planRefreshEnabled = false, planRefreshBusy = false, overviewLoads = 0, renderedPlanId = null;
+let planPublicationFailures = 0;
 let overviewLoadRequest = 0;
 let planReadPending = false;
 let simulationReadPending = false;
@@ -1387,6 +1389,7 @@ function refreshVisibleOverview(selected) {
 function view() {
     const selected = location.hash === "#savings" ? "savings" : "planning";
     renderOverviewNavigation(selected);
+    if (selected === "savings") setPublicationFailures(0);
     for (const instance of charts.values()) instance.resize();
     for (const tooltip of document.querySelectorAll(".chart-tooltip")) tooltip.hidden = true;
     refreshVisibleOverview(selected);
@@ -2039,7 +2042,8 @@ function showOriginalReadFailure(error, retained) {
  * relevant supplemental reads before releasing the caller's shared loading state.
  */
 async function showPlan(signal, background = false) {
-    const request = ++selectionRequest, id = $("plan-version").value;
+    const selector = $("plan-version"), request = ++selectionRequest, id = selector.value;
+    if (!followsLatestPlan(selector)) setPublicationFailures(0);
     const sourceNamesAtRequest = sourceNamesGeneration;
     const retainDisplayedPlan = renderedPlanId && (background || renderedPlanId === id);
     if (retainDisplayedPlan) {
@@ -2088,7 +2092,10 @@ async function plans(older = false, signal) {
     const linkedPlan = requestedPlan || (selectedLinkedPlan ? $("plan-version").value : null);
     const data = await api(`v1/plans?limit=20${older && cursor ? `&before=${encodeURIComponent(cursor)}` : ""}`, signal);
     if (selectionGeneration !== selectionRequest) return false;
-    if (!older) $("plan-version").replaceChildren();
+    if (!older) {
+        setPublicationFailures(0);
+        $("plan-version").replaceChildren();
+    }
     for (const plan of data.plans) {
         $("plan-version").append(planVersionOption(plan));
     }
@@ -2127,6 +2134,41 @@ function isCurrentPublication(latest, selector, previousLatest) {
     return latest && !overviewLoads && previousLatest === (selector.options[0]?.value || "");
 }
 
+/** A link to original advice stays historical even when it points to the latest publication. */
+function followsLatestPlan(selector, latest = selector.options[0]?.value || "") {
+    return !selectedLinkedPlan && selector.value === latest;
+}
+
+/** Keep background availability separate from connection, plan and simulation messages. */
+function setPublicationFailures(count) {
+    planPublicationFailures = count;
+    const status = $("plan-publication-status"), hidden = count < PLAN_PUBLICATION_FAILURE_THRESHOLD;
+    if (status.hidden !== hidden) status.hidden = hidden;
+}
+
+/** Count failures only for the live Planning view that still owns this listing read. */
+function ownsPublicationStatus(selector, poll) {
+    return !document.hidden && location.hash !== "#savings" && !overviewLoads
+        && poll.selection === selectionRequest && poll.load === overviewLoadRequest
+        && poll.latest === (selector.options[0]?.value || "") && followsLatestPlan(selector, poll.latest);
+}
+
+/** Report repeated listing failures without dropping the selected plan or interrupting retries. */
+async function readLatestPublication(selector, previousLatest) {
+    const poll = {selection: selectionRequest, load: overviewLoadRequest, latest: previousLatest};
+    try {
+        const data = await api("v1/plans?limit=1", AbortSignal.timeout(PLAN_READ_TIMEOUT_MILLISECONDS));
+        const latest = data.plans[0];
+        if (ownsPublicationStatus(selector, poll)) setPublicationFailures(0);
+        return latest;
+    } catch {
+        if (renderedPlanId && ownsPublicationStatus(selector, poll)) {
+            setPublicationFailures(Math.min(planPublicationFailures + 1, PLAN_PUBLICATION_FAILURE_THRESHOLD));
+        }
+        return null;
+    }
+}
+
 /** A failed preview can retry independently while no explicit archive read owns the view. */
 function retryPendingPricePreview() {
     if (priceRefreshPending && !overviewLoads) {
@@ -2141,9 +2183,9 @@ async function refreshLatestPlan() {
     const selector = $("plan-version"), previousLatest = selector.options[0]?.value || "";
     let priceRead;
     try {
-        const data = await api("v1/plans?limit=1", AbortSignal.timeout(PLAN_READ_TIMEOUT_MILLISECONDS)), latest = data.plans[0];
+        const latest = await readLatestPublication(selector, previousLatest);
         if (!isCurrentPublication(latest, selector, previousLatest)) return;
-        const selected = selector.value, followingLatest = !selectedLinkedPlan && selected === previousLatest;
+        const selected = selector.value, followingLatest = followsLatestPlan(selector, previousLatest);
         if (latest.plan_id !== previousLatest) {
             priceRead ??= currentPrices(AbortSignal.timeout(PLAN_READ_TIMEOUT_MILLISECONDS));
             prependPublishedPlan(selector, latest, followingLatest ? latest.plan_id : selected);

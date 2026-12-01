@@ -119,7 +119,33 @@ function chooseSource(dialog, app, options, metadata, add) {
     dialog.showModal();
 }
 
-function renderHeatSource(source, option, {app, current, draft, editing}) {
+/** Report mode and attribution only when applications share this meter. */
+function sharedSourceFacts(meter, {app, current, draft}) {
+    const uses = draft.applications.filter(application => application.sources.some(link => link.energy_entity === meter));
+    if (uses.length < 2) return [];
+    const mode = current.source_modes?.[meter]?.application_id;
+    const savedMode = current.applications?.find(row => row.id === mode);
+    const draftMode = uses.find(application => application.id === mode);
+    const facts = [["Reported operating mode", savedMode?.name || draftMode?.name || "Not reported"]];
+    const attribution = current.mode_attribution?.[meter];
+    if (!attribution) return facts;
+    const energy = value => value.toLocaleString(undefined, {maximumFractionDigits: 2}) + " kWh";
+    const period = attribution.retained_from ? `Since ${when(attribution.retained_from)}` : "Last 30 days";
+    return [...facts, ["Attribution period", period],
+        ["Attributed electricity", energy(attribution.applications_kwh[app.id] ?? 0)],
+        ["Unattributed electricity at source", energy(attribution.unknown_kwh)]];
+}
+
+function savedSourceFacts(source, space) {
+    const facts = [["Planning permission", source.allow_scheduling ? "Allowed" : "Forecast only"]];
+    if (space && source.allow_scheduling && source.full_load_power_w !== undefined) {
+        facts.push(["Electrical input at full load", `${source.full_load_power_w.toLocaleString()} W`]);
+    }
+    return facts;
+}
+
+function renderHeatSource(source, option, context) {
+    const {app, draft, editing} = context;
     const meter = source.energy_entity;
     const power = option?.power_entity;
     const space = app.kind === SPACE_HEATING;
@@ -127,34 +153,20 @@ function renderHeatSource(source, option, {app, current, draft, editing}) {
     section.className = "thermal-heat-source settings-facts-group";
     section.append(node("h4", option?.name || meter), node("h5", "Energy source"), node("code", meter));
     if (power) section.append(node("h5", "Power source"), node("code", power));
-    const facts = editing ? [] : [["Planning permission", source.allow_scheduling ? "Allowed" : "Forecast only"]];
-    if (!editing && space && source.allow_scheduling && source.full_load_power_w !== undefined) {
-        facts.push(["Electrical input at full load", `${source.full_load_power_w.toLocaleString()} W`]);
+    const facts = editing ? [] : savedSourceFacts(source, space);
+    if (!space) {
+        const isBoiler = draft.stores.some(store => store.energy_entity === meter);
+        facts.push(["Scheduling model", isBoiler ? "Electric boiler" : "Forecast only"]);
     }
-    if (!space) facts.push(["Scheduling model", draft.stores.some(store => store.energy_entity === meter) ? "Electric boiler" : "Forecast only"]);
-    const mode = current.source_modes?.[meter]?.application_id;
-    const uses = draft.applications.filter(application => application.sources.some(link => link.energy_entity === meter));
-    if (uses.length > 1) {
-        const modeApplication = uses.find(application => application.id === mode);
-        facts.push(["Reported operating mode", current.applications?.find(row => row.id === mode)?.name || modeApplication?.name || "Not reported"]);
-        const attribution = current.mode_attribution?.[meter];
-        if (attribution) {
-            const energy = value => value.toLocaleString(undefined, {maximumFractionDigits: 2}) + " kWh";
-            const period = attribution.retained_from ? `Since ${when(attribution.retained_from)}` : "Last 30 days";
-            facts.push(["Attribution period", period],
-                ["Attributed electricity", energy(attribution.applications_kwh[app.id] ?? 0)],
-                ["Unattributed electricity at source", energy(attribution.unknown_kwh)]);
-        }
-    }
-    if (facts.length) {
-        const detail = node("div");
-        settingsSummary(detail, [["", facts]]);
-        section.append(detail);
-    }
+    facts.push(...sharedSourceFacts(meter, context));
+    if (!facts.length) return section;
+    const detail = node("div");
+    settingsSummary(detail, [["", facts]]);
+    section.append(detail);
     return section;
 }
 
-function applicationFields(app, catalogue, metadata, draft, hasScheduling, rerender, changed) {
+function applicationFields(app, {catalogue, metadata, draft, hasScheduling, rerender, changed}) {
     const fields = node("div");
     fields.className = "settings-fields";
     if (app.kind === SPACE_HEATING) {
@@ -207,10 +219,80 @@ function applicationFacts(app, projected, metadata, hasScheduling) {
         ["Temperature and target", metadata.get(app.climate_entity)?.name || app.climate_entity || "No thermostat linked"],
         ["Outdoor temperature", "Automatic from weather data"]];
     if (hasScheduling) facts.push(["Maximum preheating", `+${app.maximum_preheat_c} °C`]);
-    if (projected?.actual) facts.push(["Current thermostat target", `${projected.actual.target_c} °C`]);
-    if (projected?.preheat_limit_c != null) facts.push(["Current preheating limit", `${projected.preheat_limit_c} °C`]);
-    if (projected?.planning_status) facts.push(["Planning status", projected.planning_status]);
-    return [["Home Assistant sources", facts]];
+    return [["Home Assistant sources", [...facts, ...projectedRoomFacts(projected)]]];
+}
+
+function projectedRoomFacts(projected) {
+    if (!projected) return [];
+    const facts = [];
+    if (projected.actual) facts.push(["Current thermostat target", `${projected.actual.target_c} °C`]);
+    if (projected.preheat_limit_c != null) facts.push(["Current preheating limit", `${projected.preheat_limit_c} °C`]);
+    if (projected.planning_status) facts.push(["Planning status", projected.planning_status]);
+    return facts;
+}
+
+/** Retain invalid entered power for normal draft validation until it is cleared. */
+function fullLoadPowerField(source, changed) {
+    const power = node("input");
+    power.type = "number";
+    power.dataset.field = "full-load-power:" + source.energy_entity;
+    power.min = MINIMUM_FULL_LOAD_POWER_W;
+    power.max = MAXIMUM_FULL_LOAD_POWER_W;
+    power.step = "1";
+    power.value = source.full_load_power_w ?? "";
+    power.oninput = () => {
+        if (power.value === "" && !power.validity.badInput) delete source.full_load_power_w;
+        else source.full_load_power_w = power.valueAsNumber;
+        changed();
+    };
+    const label = field("Electrical input at full load (W)", power);
+    label.append(node("small", "Use the electrical power drawn at full load in heating mode. Leave blank for forecast only."));
+    return label;
+}
+
+/** Apply the scheduling permission before recalculating the application's draft controls. */
+function schedulingSwitch(source, space, updateSources) {
+    const permit = node("input"), label = node("label");
+    permit.type = "checkbox";
+    permit.dataset.field = "allow-scheduling:" + source.energy_entity;
+    permit.checked = source.allow_scheduling;
+    permit.onchange = () => {
+        source.allow_scheduling = permit.checked;
+        if (!permit.checked && !validFullLoadPower(source.full_load_power_w)) delete source.full_load_power_w;
+        updateSources();
+    };
+    label.className = "settings-switch";
+    const permission = node("span", "Allow scheduling");
+    permit.setAttribute("aria-label", "Allow scheduling");
+    permission.append(node("small", space
+        ? "Uses a validated model and a current thermostat target to plan preheating."
+        : "Saves your permission for future scheduling."));
+    label.append(permit, permission);
+    return label;
+}
+
+/** Keep each heat source's controls together with its read-only facts. */
+function renderSourceEditor(source, option, context, {changed, updateSources}) {
+    const {app} = context;
+    const space = app.kind === SPACE_HEATING;
+    const section = renderHeatSource(source, option, context);
+    section.append(schedulingSwitch(source, space, updateSources));
+    if (space && source.allow_scheduling) section.append(fullLoadPowerField(source, changed));
+    section.append(action("Remove " + (option?.name || source.energy_entity), () => {
+        app.sources = app.sources.filter(row => row !== source);
+        updateSources();
+    }));
+    return section;
+}
+
+function renderAddSourceAction({app, current, dialog, sourceActions, rerender}, options, metadata) {
+    const occupiedMeters = new Set(current.occupied_meters || []);
+    const add = action("Add heat source", () => chooseSource(dialog, app,
+        options.filter(option => !occupiedMeters.has(option.entity_id)), metadata, rerender));
+    add.id = "add-thermal-source";
+    add.classList.remove("secondary");
+    if (app.kind === SPACE_HEATING && !app.area_id) add.dataset.requiresArea = "";
+    sourceActions.prepend(add);
 }
 
 /** Render the saved application facts and the draft editor with shared OEP controls. */
@@ -221,17 +303,17 @@ export function renderApplication({app, current, draft, editor, summary, dialog,
     const optionById = new Map(options.map(option => [option.entity_id, option]));
     const projected = current.applications?.find(application => application.id === app.id);
     const space = app.kind === SPACE_HEATING;
-    const sourceName = source => optionById.get(source.energy_entity)?.name || source.energy_entity;
-    const renderSource = source => renderHeatSource(source, optionById.get(source.energy_entity), {app, current, draft, editing});
+    const sourceContext = {app, current, draft, editing};
+    const sourceOption = source => optionById.get(source.energy_entity);
     const hasScheduling = space && app.sources.some(source => source.allow_scheduling);
     settingsSummary(summary, applicationFacts(app, projected, metadata, hasScheduling));
     const heatSources = node("div");
-    if (!editing) heatSources.append(...app.sources.map(renderSource));
+    if (!editing) heatSources.append(...app.sources.map(source => renderHeatSource(source, sourceOption(source), sourceContext)));
     summary.append(node("h3", "Heat sources"), heatSources);
     if (!app.sources.length) heatSources.append(node("p", "No heat sources linked."));
     if (!editing) return;
 
-    const fields = applicationFields(app, catalogue, metadata, draft, hasScheduling, rerender, changed);
+    const fields = applicationFields(app, {catalogue, metadata, draft, hasScheduling, rerender, changed});
     heatSources.className = "thermal-heat-source-editor";
     heatSources.prepend(node("h3", "Heat sources"));
     editor.append(fields, heatSources);
@@ -242,52 +324,7 @@ export function renderApplication({app, current, draft, editor, summary, dialog,
         rerender();
     };
     for (const source of app.sources) {
-        const section = renderSource(source);
-        const permit = node("input"), label = node("label");
-        permit.type = "checkbox";
-        permit.dataset.field = "allow-scheduling:" + source.energy_entity;
-        permit.checked = source.allow_scheduling;
-        permit.onchange = () => {
-            source.allow_scheduling = permit.checked;
-            if (!permit.checked && !validFullLoadPower(source.full_load_power_w)) delete source.full_load_power_w;
-            updateSources();
-        };
-        label.className = "settings-switch";
-        const permission = node("span", "Allow scheduling");
-        permit.setAttribute("aria-label", "Allow scheduling");
-        permission.append(node("small", space
-            ? "Uses a validated model and a current thermostat target to plan preheating."
-            : "Saves your permission for future scheduling."));
-        label.append(permit, permission);
-        section.append(label);
-        if (space && source.allow_scheduling) {
-            const power = node("input");
-            power.type = "number";
-            power.dataset.field = "full-load-power:" + source.energy_entity;
-            power.min = MINIMUM_FULL_LOAD_POWER_W;
-            power.max = MAXIMUM_FULL_LOAD_POWER_W;
-            power.step = "1";
-            power.value = source.full_load_power_w ?? "";
-            power.oninput = () => {
-                if (power.value === "" && !power.validity.badInput) delete source.full_load_power_w;
-                else source.full_load_power_w = power.valueAsNumber;
-                changed();
-            };
-            const powerLabel = field("Electrical input at full load (W)", power);
-            powerLabel.append(node("small", "Use the electrical power drawn at full load in heating mode. Leave blank for forecast only."));
-            section.append(powerLabel);
-        }
-        section.append(action("Remove " + sourceName(source), () => {
-            app.sources = app.sources.filter(row => row !== source);
-            updateSources();
-        }));
-        heatSources.append(section);
+        heatSources.append(renderSourceEditor(source, sourceOption(source), sourceContext, {changed, updateSources}));
     }
-    const occupiedMeters = new Set(current.occupied_meters || []);
-    const add = action("Add heat source", () => chooseSource(dialog, app,
-        options.filter(option => !occupiedMeters.has(option.entity_id)), metadata, rerender));
-    add.id = "add-thermal-source";
-    add.classList.remove("secondary");
-    if (space && !app.area_id) add.dataset.requiresArea = "";
-    sourceActions.prepend(add);
+    renderAddSourceAction({app, current, dialog, sourceActions, rerender}, options, metadata);
 }
