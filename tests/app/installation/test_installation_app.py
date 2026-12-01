@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager, closing
+from copy import deepcopy
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -32,6 +33,8 @@ from tests.app.demand.test_demand_app import definition
 from tests.app.planning.test_live_app import TOKEN, Solver
 from tests.app.solar.support import SITE, fixture_weather
 from tests.database.support.archive import list_documents, make_store, read_plan
+
+MINIMUM_HORIZON_STEPS = 192
 
 
 def installation(count=0):
@@ -260,6 +263,147 @@ def test_calibration_observation_completes_off_loop_without_forecasts(tmp_path, 
     asyncio.run(scenario())
 
 
+def _expired_snapshot(planning, previous_expiry):
+    """Retain the first expiry seen while this test waits for a new plan."""
+    # The first partial quarter can end while HiGHS is still solving.
+    if previous_expiry is None and planning["reason"] == "input_expired_during_solve":
+        return planning["requested_snapshot_id"]
+    return previous_expiry
+
+
+def _expired_demand_ready(state, expired_snapshot):
+    """Check that the still-requested expired snapshot now has a complete demand horizon."""
+    if not expired_snapshot or state["planning"]["requested_snapshot_id"] != expired_snapshot:
+        return False
+    forecast = state["demand"]["forecast"]
+    return bool(forecast and len(forecast["steps"]) >= MINIMUM_HORIZON_STEPS)
+
+
+async def _retry_expired_plan(session, url, capture_configuration):
+    """Request a new solve, optionally after capturing fresh observations."""
+    if capture_configuration is not None:
+        await observe(session, url, capture_configuration)
+    async with session.post(url + "/v1/replan") as response:
+        assert response.ok, await response.text()
+
+
+async def _wait_for_live_plan_snapshot(session, url, configuration, *, previous_plan_id=None):
+    """Return the live plan snapshot, retrying an expired solve after demand recovers."""
+    expired_snapshot = None
+    capture_configuration = configuration
+    for _ in range(500):
+        async with session.get(url + "/v1/snapshot") as response:
+            assert response.ok, await response.text()
+            state = await response.json()
+        plan = state["plan"]
+        if plan and plan["plan_id"] != previous_plan_id:
+            return state
+        planning = state["planning"]
+        expired_snapshot = _expired_snapshot(planning, expired_snapshot)
+        if _expired_demand_ready(state, expired_snapshot):
+            await _retry_expired_plan(session, url, capture_configuration)
+            capture_configuration = None
+        await asyncio.sleep(0.05)
+    pytest.fail(f"Live plan was not published. Last planning state: {planning}")
+
+
+def test_replacement_plan_retries_expired_solve_with_fresh_observations():
+    """Keep waiting past the old plan and incomplete horizon, then request one fresh solve."""
+
+    async def scenario():
+        """Supply the publication states in order without depending on the wall-clock quarter."""
+        from aiohttp.test_utils import TestServer
+
+        previous = {"plan_id": "original"}
+        replacement = {"plan_id": "replacement"}
+        configuration = {"revision": "new-configuration", "bindings": []}
+        states = iter(((previous, 191), (previous, 192), (replacement, 192)))
+        events = []
+
+        async def snapshot(_):
+            plan, steps = next(states)
+            events.append(steps)
+            return web.json_response(
+                {
+                    "plan": plan,
+                    "planning": {
+                        "reason": "input_expired_during_solve",
+                        "requested_snapshot_id": "expired",
+                    },
+                    "demand": {"forecast": {"steps": [None] * steps}},
+                }
+            )
+
+        async def observations(request):
+            events.append((await request.json())["config_revision"])
+            return web.json_response({})
+
+        async def replan(_):
+            events.append("replan")
+            return web.json_response({})
+
+        app = web.Application()
+        app.router.add_get("/v1/snapshot", snapshot)
+        app.router.add_post("/v1/observations", observations)
+        app.router.add_post("/v1/replan", replan)
+        async with TestServer(app) as server, ClientSession() as session:
+            state = await _wait_for_live_plan_snapshot(
+                session,
+                str(server.make_url("/")).rstrip("/"),
+                configuration,
+                previous_plan_id=previous["plan_id"],
+            )
+        assert state["plan"] == replacement
+        assert events == [191, 192, configuration["revision"], "replan", 192]
+
+    asyncio.run(scenario())
+
+
+async def _assert_rebound_battery_plan(session, url, metadata, previous_plan):
+    """Republish from revised HA capacity and SoC while retaining user-owned reserve and power."""
+    updated = deepcopy(metadata)
+    first = updated["suggestions"]["batteries"][0]
+    first.update(capacity_kwh=3, soc_entity="sensor.rebound_battery_soc")
+    updated["entities"].append(
+        {
+            "entity_id": first["soc_entity"],
+            "name": "Synthetic replacement SoC",
+            "unit": "%",
+            "device_id": "bat0",
+            "device_class": "battery",
+            "state_class": "measurement",
+        }
+    )
+    async with session.post(url + "/v1/ha/catalogue", json=updated) as response:
+        assert response.ok, await response.text()
+    async with session.get(url + "/v1/setup") as response:
+        assert response.ok
+        edited = (await response.json())["installation"]["batteries"][0]
+    assert edited["capacity_kwh"] == 3
+    assert edited["soc_entity"] == first["soc_entity"]
+    assert edited["minimum_soc"] == 60 and edited["recover_reserve"]
+    assert edited["charge_limit_w"] == 1000
+
+    async with session.get(url + "/v1/snapshot") as response:
+        configuration = (await response.json())["measurement_config"]
+    assert configuration["revision"] != previous_plan["config_revision"]
+    bindings = {binding["key"]: binding["entity_id"] for binding in configuration["bindings"]}
+    assert bindings["battery.bat0.soc"] == first["soc_entity"]
+    await observe(session, url, configuration)
+    async with session.post(url + "/v1/replan") as response:
+        assert response.ok, await response.text()
+    snapshot = await _wait_for_live_plan_snapshot(
+        session, url, configuration, previous_plan_id=previous_plan["plan_id"]
+    )
+    revised = snapshot["plan"]
+    WirePlan.parse(revised, configuration["revision"])
+    cell = revised["input_snapshot"]["problem"]["batteries"][0]["battery"]
+    assert cell["initial_kwh"] == 1.5
+    assert cell["minimum_kwh"] == pytest.approx(1.8)
+    assert revised["expected_flows"][0]["batteries"][0]["charge_kwh"] > 0
+    assert revised["device_commands"] is True
+
+
 @pytest.mark.parametrize(
     "count,solar,reference_error",
     [
@@ -459,33 +603,7 @@ def test_live_bootstrap_builds_complete_plan_from_settings_forecasts_prices_and_
                 assert (config["revision"] != previous_revision) is bool(count)
                 assert len(config["bindings"]) == 1 + 2 * count
                 await observe(session, url, config)
-                expired_snapshot = None
-                retry_capture_sent = False
-                minimum_horizon_steps = 192
-                for _ in range(500):
-                    async with session.get(url + "/v1/snapshot") as response:
-                        state = await response.json()
-                    if state["plan"]:
-                        break
-                    planning = state["planning"]
-                    if (
-                        expired_snapshot is None
-                        and planning["reason"] == "input_expired_during_solve"
-                    ):
-                        # The first partial quarter can end while HiGHS is still solving.
-                        expired_snapshot = planning["requested_snapshot_id"]
-                    if expired_snapshot and planning["requested_snapshot_id"] == expired_snapshot:
-                        forecast = state["demand"]["forecast"]
-                        # Wait for the next complete demand horizon before requesting a new plan.
-                        if forecast and len(forecast["steps"]) >= minimum_horizon_steps:
-                            if not retry_capture_sent:
-                                await observe(session, url, config)
-                                retry_capture_sent = True
-                            async with session.post(url + "/v1/replan") as response:
-                                assert response.status == 200, await response.text()
-                    await asyncio.sleep(0.05)
-                else:
-                    raise AssertionError(state["planning"])
+                state = await _wait_for_live_plan_snapshot(session, url, config)
                 plan = state["plan"]
                 WirePlan.parse(plan, config["revision"])
                 assert plan["device_commands"] is True
@@ -563,7 +681,7 @@ def test_live_bootstrap_builds_complete_plan_from_settings_forecasts_prices_and_
                                         result = result["plan"]
                                     assert result["reference_forecast_issue"] == expected_issue
                             assert archive.get_plan(retained["plan_id"]) == retained
-                assert len(plan["steps"]) >= minimum_horizon_steps
+                assert len(plan["steps"]) >= MINIMUM_HORIZON_STEPS
                 assert len(plan["input_snapshot"]["problem"]["batteries"]) == count
                 values = plan["input_snapshot"]["problem"]["terminal_valuations"]
                 assert len(values) == count
@@ -635,6 +753,8 @@ def test_live_bootstrap_builds_complete_plan_from_settings_forecasts_prices_and_
                 assert len(definitions) == (3 if count else 2)
                 assert previous_revision + ".json" in definitions
                 assert config["revision"] + ".json" in definitions
+                if count == 2:
+                    await _assert_rebound_battery_plan(session, url, metadata, plan)
         finally:
             await runner.cleanup()
 

@@ -36,6 +36,15 @@ def panel_summary(source):
     )
 
 
+def _matches_retained_battery(battery, hint):
+    """Match the Energy meter or use legacy sensor matching for an unbound battery."""
+    if hint["energy_entity"] == battery.energy_entity:
+        return True
+    if battery.energy_entity is not None:
+        return False
+    return hint["soc_entity"] == battery.soc_entity or hint["power_entity"] == battery.power_entity
+
+
 def _retained_batteries(batteries, hints):
     """Bind retained settings to current Energy meters before applying supplied battery properties."""
     retained = []
@@ -44,14 +53,7 @@ def _retained_batteries(batteries, hints):
             (
                 battery_item
                 for battery_item in hints["batteries"]
-                if battery_item["energy_entity"] == battery.energy_entity
-                or (
-                    battery.energy_entity is None
-                    and (
-                        battery_item["soc_entity"] == battery.soc_entity
-                        or battery_item["power_entity"] == battery.power_entity
-                    )
-                )
+                if _matches_retained_battery(battery, battery_item)
             ),
             None,
         )

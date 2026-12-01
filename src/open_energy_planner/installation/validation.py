@@ -1,21 +1,36 @@
 """Independent arithmetic checks for multi-inverter physics, saturation and financial settlement."""
 
-from dataclasses import fields
+from dataclasses import dataclass, fields
 from datetime import timedelta
-from math import isfinite
+from math import ceil, isfinite
 
 from open_energy_planner.core.units import WATTS_PER_KW
 
 from ..optimization.domain import Costs
 from ..optimization.export_bonus import settle
-from .model import InstallationPlan
+from .model import BatteryFlow, InstallationPlan, InverterFlow, PVFlow
 
 DEFAULT_VALIDATION_TOLERANCE = 1e-07
 WHOLE_WATT_TOLERANCE = 1e-05
 
 
-def _validate_grid_exchange(problem, flow, duration_hours, interval_index, settled, tolerance):
-    """Enforce directional grid limits and the independent protected bonus boundary."""
+def _require(condition, reason):
+    """Reject invalid or incomplete evidence before it can become an HA command."""
+    if not condition:
+        raise ValueError(reason)
+
+
+def _previous_bonus_counter(bonus, result, interval_index):
+    """Use the accepted last counter only inside the same capped period."""
+    if interval_index == 0:
+        return bonus.initial_kwh
+    if bonus.periods[interval_index] == bonus.periods[interval_index - 1]:
+        return result.counters_kwh[interval_index - 1]
+    return 0
+
+
+def _validate_grid_exchange(problem, flow, duration_hours, tolerance):
+    """Enforce the physical limits and a single direction for each grid interval."""
     for value, limit in (
         (flow.grid_import, problem.grid_import_limit_w * duration_hours / WATTS_PER_KW),
         (flow.grid_export, problem.grid_export_limit_w * duration_hours / WATTS_PER_KW),
@@ -24,16 +39,14 @@ def _validate_grid_exchange(problem, flow, duration_hours, interval_index, settl
             raise ValueError("Grid bound")
     if not min(flow.grid_import, flow.grid_export) <= tolerance:
         raise ValueError("Grid direction")
-    for bonus, result in zip(problem.export_bonuses, settled, strict=True):
+
+
+def _validate_protected_export(bonuses, flow, interval_index, settled, tolerance):
+    """Keep battery export out of windows with protected unused bonus allowance."""
+    for bonus, result in zip(bonuses, settled, strict=True):
         if not bonus.prevent_battery_export or not bonus.prevent_battery_export[interval_index]:
             continue
-        previous_counter = (
-            bonus.initial_kwh
-            if interval_index == 0
-            else result.counters_kwh[interval_index - 1]
-            if bonus.periods[interval_index] == bonus.periods[interval_index - 1]
-            else 0
-        )
+        previous_counter = _previous_bonus_counter(bonus, result, interval_index)
         if bonus.caps_kwh[interval_index] - previous_counter > tolerance and not (
             min(flow.grid_export, sum(battery.discharge_kwh for battery in flow.batteries))
             <= tolerance
@@ -41,29 +54,29 @@ def _validate_grid_exchange(problem, flow, duration_hours, interval_index, settl
             raise ValueError("Battery export during protected bonus window")
 
 
-def _validate_appliance_starts(problem, plan, require):
+def _validate_appliance_starts(problem, plan):
     """Check identities and timing against fixed starts and scheduling windows."""
     starts = dict(plan.appliance_starts)
-    require(
+    _require(
         len(starts) == len(plan.appliance_starts)
         and set(starts) <= {work.task_id for work in problem.appliances},
         "Appliance start identities",
     )
     for work in problem.appliances:
         if work.task_id not in starts:
-            require(work.fixed_start is None, "Committed appliance disappeared")
+            _require(work.fixed_start is None, "Committed appliance disappeared")
             continue
         start = starts[work.task_id]
-        require(start.utcoffset() is not None, "Aware appliance start")
+        _require(start.utcoffset() is not None, "Aware appliance start")
         if work.fixed_start is not None:
-            require(start == work.fixed_start, "Committed appliance start changed")
+            _require(start == work.fixed_start, "Committed appliance start changed")
         else:
             from open_energy_planner.appliances.cycles.model import (
                 DURATION_ALLOWANCE_SECONDS,
                 PROFILE_STEP_SECONDS,
             )
 
-            require(
+            _require(
                 start >= max(work.ready_at, problem.intervals[0].start)
                 and start.timestamp() % PROFILE_STEP_SECONDS == 0
                 and start
@@ -76,20 +89,20 @@ def _validate_appliance_starts(problem, plan, require):
     return starts
 
 
-def _validate_bonus_settlement(problem, plan, settled, require, close):
+def _validate_bonus_settlement(problem, plan, settled, close):
     """Validate reported bonus evidence and price the independently settled export."""
-    require(len(settled) == len(plan.export_bonus_results), "Missing bonus evidence")
+    _require(len(settled) == len(plan.export_bonus_results), "Missing bonus evidence")
     revenue = 0
     for rule, expected, reported in zip(
         problem.export_bonuses, settled, plan.export_bonus_results, strict=True
     ):
-        require(
+        _require(
             expected.rule_id == reported.rule_id
             and len(expected.quota_kwh) == len(reported.quota_kwh)
             and len(expected.counters_kwh) == len(reported.counters_kwh),
             "Bonus result shape",
         )
-        require(
+        _require(
             all(
                 close(claimed_bonus, expected_bonus)
                 for claimed_bonus, expected_bonus in zip(
@@ -106,105 +119,115 @@ def _validate_bonus_settlement(problem, plan, settled, require, close):
     return revenue
 
 
-def _validate_batteries(
-    problem,
-    step,
-    interval_index,
-    battery_flows,
-    previous,
-    calibration_commands,
-    wear,
-    tolerance,
-    require,
-    close,
-):
-    """Validate stored energy, limits and constant calibration commands in plan order."""
-    duration_hours = step.duration_h
-    commands = []
-    for unit in problem.batteries:
-        battery, battery_flow = unit.battery, battery_flows[unit.device_id]
+class _BatteryTrajectories:
+    """Track stored energy, fixed calibration commands and wear for one plan check."""
+
+    def __init__(self, batteries, tolerance, close):
+        """Seed per-battery stored energy and empty calibration and wear totals for this check."""
+        self.batteries = batteries
+        self.tolerance = tolerance
+        self.close = close
+        self.stored = {unit.device_id: unit.battery.initial_kwh for unit in batteries}
+        self.calibration_commands = {}
+        self.wear = 0
+
+    def _checked_remaining_charge(self, unit, flow, duration_hours):
+        """Check terminal energy bounds and update the previous state for this battery."""
+        battery = unit.battery
+        tolerance = self.tolerance
+        previous = self.stored[unit.device_id]
         if unit.calibration_charge or unit.calibration_hold_until is not None:
-            require(
-                battery_flow.discharge_kwh <= tolerance,
-                "Battery calibration forbids active discharge",
+            _require(
+                flow.discharge_kwh <= tolerance, "Battery calibration forbids active discharge"
             )
-        require(
+        _require(
             all(
-                isfinite(value_item) and value_item >= -tolerance
-                for value_item in (
-                    battery_flow.charge_kwh,
-                    battery_flow.discharge_kwh,
-                    battery_flow.end_kwh,
-                )
+                isfinite(value) and value >= -tolerance
+                for value in (flow.charge_kwh, flow.discharge_kwh, flow.end_kwh)
             ),
             "Finite battery energy",
         )
-        require(
-            battery_flow.charge_kwh
-            <= battery.charge_limit_w * duration_hours / WATTS_PER_KW + tolerance
-            and battery_flow.discharge_kwh
+        _require(
+            flow.charge_kwh <= battery.charge_limit_w * duration_hours / WATTS_PER_KW + tolerance
+            and flow.discharge_kwh
             <= battery.discharge_limit_w * duration_hours / WATTS_PER_KW + tolerance
-            and min(battery_flow.charge_kwh, battery_flow.discharge_kwh) <= tolerance,
+            and min(flow.charge_kwh, flow.discharge_kwh) <= tolerance,
             "Battery terminal bounds",
         )
-        require(
-            min(battery.minimum_kwh, previous[unit.device_id]) - tolerance
-            <= battery_flow.end_kwh
+        _require(
+            min(battery.minimum_kwh, previous) - tolerance
+            <= flow.end_kwh
             <= battery.capacity_kwh + tolerance,
             "Battery reserve",
         )
-        require(
-            close(
-                battery_flow.end_kwh,
-                previous[unit.device_id]
-                + battery_flow.charge_kwh * battery.charge_efficiency
-                - battery_flow.discharge_kwh / battery.discharge_efficiency,
+        _require(
+            self.close(
+                flow.end_kwh,
+                previous
+                + flow.charge_kwh * battery.charge_efficiency
+                - flow.discharge_kwh / battery.discharge_efficiency,
             ),
             "Stored energy conservation",
         )
-        remaining_charge = (
-            battery.capacity_kwh - previous[unit.device_id]
-        ) / battery.charge_efficiency
-        previous[unit.device_id] = battery_flow.end_kwh
-        power = (
-            (battery_flow.discharge_kwh - battery_flow.charge_kwh) * WATTS_PER_KW / duration_hours
-        )
-        if unit.calibration_charge and close(battery_flow.end_kwh, battery.capacity_kwh):
-            from math import ceil
+        remaining_charge = (battery.capacity_kwh - previous) / battery.charge_efficiency
+        self.stored[unit.device_id] = flow.end_kwh
+        return remaining_charge
 
+    def _checked_power(self, unit, flow, duration_hours):
+        """Check rounding before the calibration group commits to its whole-watt request."""
+        battery = unit.battery
+        power = (flow.discharge_kwh - flow.charge_kwh) * WATTS_PER_KW / duration_hours
+        if unit.calibration_charge and self.close(flow.end_kwh, battery.capacity_kwh):
             power = -ceil(max(0, -power) - WHOLE_WATT_TOLERANCE)
-            require(
-                -power <= battery.charge_limit_w + tolerance,
+            _require(
+                -power <= battery.charge_limit_w + self.tolerance,
                 "Whole-watt calibration charge limit",
             )
         else:
-            require(abs(power - round(power)) <= WHOLE_WATT_TOLERANCE, "Whole-watt command")
-        if unit.calibration_charge:
-            group_key = (step.control_group or interval_index, unit.device_id)
-            power = calibration_commands.setdefault(group_key, round(power))
-            require(-battery.charge_limit_w <= power <= 0, "Whole-watt calibration charge limit")
-            require(
-                close(
-                    battery_flow.charge_kwh,
-                    min(-power * duration_hours / WATTS_PER_KW, remaining_charge),
-                ),
-                "Calibration charge must follow its whole-watt request until full",
+            _require(abs(power - round(power)) <= WHOLE_WATT_TOLERANCE, "Whole-watt command")
+        return power
+
+    def check_interval(self, step, interval_index, battery_flows):
+        """Build this interval's commands while checking reserve and accumulating wear."""
+        duration_hours = step.duration_h
+        commands = []
+        for unit in self.batteries:
+            battery, flow = unit.battery, battery_flows[unit.device_id]
+            remaining_charge = self._checked_remaining_charge(unit, flow, duration_hours)
+            power = self._checked_power(unit, flow, duration_hours)
+            if unit.calibration_charge:
+                group_key = (step.control_group or interval_index, unit.device_id)
+                power = self.calibration_commands.setdefault(group_key, round(power))
+                _require(
+                    -battery.charge_limit_w <= power <= 0, "Whole-watt calibration charge limit"
+                )
+                _require(
+                    self.close(
+                        flow.charge_kwh,
+                        min(-power * duration_hours / WATTS_PER_KW, remaining_charge),
+                    ),
+                    "Calibration charge must follow its whole-watt request until full",
+                )
+            commands.append((unit.device_id, round(power)))
+            self.wear += (
+                battery.wear_cost_per_kwh * flow.discharge_kwh / battery.discharge_efficiency
             )
-        commands.append((unit.device_id, round(power)))
-        wear += (
-            battery.wear_cost_per_kwh * battery_flow.discharge_kwh / battery.discharge_efficiency
-        )
-    return commands, wear
+        return commands
 
 
-def _validate_inverters(
-    problem, duration_hours, inverter_flows, battery_flows, solar_flows, tolerance, require, close
-):
+def _storage_acceptance_saturated(unit, flow, duration_hours, close):
+    """Clipping needs either a full attached battery or its full charge acceptance."""
+    return close(flow.end_kwh, unit.battery.capacity_kwh) or close(
+        flow.charge_kwh, unit.battery.charge_limit_w * duration_hours / WATTS_PER_KW
+    )
+
+
+def _validate_inverters(problem, duration_hours, flows, tolerance, close):
     """Validate DC conservation and the evidence required to declare clipping."""
     for inverter in problem.inverters:
-        inverter_flow = inverter_flows[inverter.inverter_id]
+        inverter_flow = flows.inverters[inverter.inverter_id]
         cap = inverter.ac_limit_w * duration_hours / WATTS_PER_KW
-        require(
+        _require(
             type(inverter_flow.clipping) is bool
             and all(
                 isfinite(value_item) and -tolerance <= value_item <= cap + tolerance
@@ -214,52 +237,91 @@ def _validate_inverters(
             "Converter bounds",
         )
         local = [
-            (battery_flows[battery_entry.device_id], battery_entry.dc_efficiency)
-            for battery_entry in problem.batteries
-            if battery_entry.inverter_id == inverter.inverter_id
+            (unit, flows.batteries[unit.device_id])
+            for unit in problem.batteries
+            if unit.inverter_id == inverter.inverter_id
         ]
-        require(
+        _require(
             close(
                 sum(
-                    solar_flows[pv_source.source_id].used_kwh
+                    flows.solar[pv_source.source_id].used_kwh
                     for pv_source in problem.pv_sources
                     if pv_source.inverter_id == inverter.inverter_id
                 )
-                + sum(
-                    battery_flow_entry.discharge_kwh * efficiency
-                    for battery_flow_entry, efficiency in local
-                )
+                + sum(flow.discharge_kwh * unit.dc_efficiency for unit, flow in local)
                 + inverter_flow.import_kwh * inverter.efficiency,
-                sum(
-                    battery_flow_entry.charge_kwh / efficiency
-                    for battery_flow_entry, efficiency in local
-                )
+                sum(flow.charge_kwh / unit.dc_efficiency for unit, flow in local)
                 + inverter_flow.export_kwh / inverter.efficiency,
             ),
             "DC conservation",
         )
         if inverter_flow.clipping:
-            require(close(inverter_flow.export_kwh, cap), "Clipping requires saturated AC output")
-            for unit in problem.batteries:
-                if unit.inverter_id == inverter.inverter_id:
-                    battery = battery_flows[unit.device_id]
-                    require(
-                        close(battery.end_kwh, unit.battery.capacity_kwh)
-                        or close(
-                            battery.charge_kwh,
-                            unit.battery.charge_limit_w * duration_hours / WATTS_PER_KW,
-                        ),
-                        "Clipping requires saturated storage acceptance",
-                    )
+            _require(close(inverter_flow.export_kwh, cap), "Clipping requires saturated AC output")
+            for unit, flow in local:
+                _require(
+                    _storage_acceptance_saturated(unit, flow, duration_hours, close),
+                    "Clipping requires saturated storage acceptance",
+                )
+
+
+@dataclass(frozen=True)
+class _IntervalFlows:
+    """Index one interval's battery, inverter and Solar flows by their physical IDs."""
+
+    batteries: dict[str, BatteryFlow]
+    inverters: dict[str, InverterFlow]
+    solar: dict[str, PVFlow]
+
+
+def _interval_flows(problem, flow):
+    """Bind the physical channels exactly once and reject duplicates before using their values."""
+    battery_flows = {battery_entry.device_id: battery_entry for battery_entry in flow.batteries}
+    inverter_flows = {inverter_flow.inverter_id: inverter_flow for inverter_flow in flow.inverters}
+    solar_flows = {solar_flow.source_id: solar_flow for solar_flow in flow.solar}
+    _require(
+        len(battery_flows) == len(flow.batteries) == len(problem.batteries)
+        and set(battery_flows) == {unit.device_id for unit in problem.batteries},
+        "Battery identities",
+    )
+    _require(
+        len(inverter_flows) == len(flow.inverters) == len(problem.inverters)
+        and set(inverter_flows)
+        == {inverter_item.inverter_id for inverter_item in problem.inverters},
+        "Inverter identities",
+    )
+    _require(
+        len(solar_flows) == len(flow.solar) == len(problem.pv_sources)
+        and set(solar_flows) == {pv_source.source_id for pv_source in problem.pv_sources},
+        "PV identities",
+    )
+    return _IntervalFlows(battery_flows, inverter_flows, solar_flows)
+
+
+def _pv_commands(problem, step, flows, tolerance):
+    """Check PV permission and energy before accepting clipping or building source commands."""
+    commands = []
+    for source in problem.pv_sources:
+        solar_flow = flows.solar[source.source_id]
+        available = dict(step.pv_sources)[source.source_id]
+        _require(
+            type(solar_flow.enabled) is bool and (source.can_curtail or solar_flow.enabled),
+            "PV control permission",
+        )
+        _require(
+            isfinite(solar_flow.used_kwh)
+            and -tolerance <= solar_flow.used_kwh <= available + tolerance,
+            "PV available energy",
+        )
+        if not solar_flow.enabled:
+            _require(abs(solar_flow.used_kwh) <= tolerance, "Disabled PV produces")
+        elif available - solar_flow.used_kwh > tolerance:
+            _require(flows.inverters[source.inverter_id].clipping, "Undeclared PV clipping")
+        commands.append((source.source_id, solar_flow.enabled))
+    return commands
 
 
 def validate(problem, plan, tolerance=DEFAULT_VALIDATION_TOLERANCE):
     """Recompute conservation, limits, reserve, whole commands and costs without importing solver code."""
-
-    def require(condition, reason):
-        """Reject invalid or incomplete evidence before it can become an HA command."""
-        if not condition:
-            raise ValueError(reason)
 
     def close(left_value, right_value):
         """Compare interval quantities using the same absolute numerical acceptance tolerance."""
@@ -269,7 +331,7 @@ def validate(problem, plan, tolerance=DEFAULT_VALIDATION_TOLERANCE):
             and abs(left_value - right_value) <= tolerance
         )
 
-    require(
+    _require(
         isinstance(plan, InstallationPlan) and len(plan.flows) == len(problem.intervals),
         "Installation plan shape",
     )
@@ -279,46 +341,23 @@ def validate(problem, plan, tolerance=DEFAULT_VALIDATION_TOLERANCE):
     from open_energy_planner.appliances.thermal.validation import validate as validate_thermal
 
     validate_thermal(problem, plan, tolerance)
-    starts = _validate_appliance_starts(problem, plan, require)
-    previous = {
-        battery_entry.device_id: battery_entry.battery.initial_kwh
-        for battery_entry in problem.batteries
-    }
-    purchase = sale = wear = 0
+    starts = _validate_appliance_starts(problem, plan)
+    batteries = _BatteryTrajectories(problem.batteries, tolerance, close)
+    purchase = sale = 0
     groups = {}
     settled = tuple(
         settle(export_bonus, tuple(flow_item.grid_export for flow_item in plan.flows))
         for export_bonus in problem.export_bonuses
     )
-    calibration_commands = {}
     for interval_index, (step, flow) in enumerate(zip(problem.intervals, plan.flows, strict=True)):
         duration_hours = step.duration_h
-        battery_flows = {battery_entry.device_id: battery_entry for battery_entry in flow.batteries}
-        inverter_flows = {
-            inverter_flow.inverter_id: inverter_flow for inverter_flow in flow.inverters
-        }
-        solar_flows = {solar_flow.source_id: solar_flow for solar_flow in flow.solar}
-        require(
-            len(battery_flows) == len(flow.batteries) == len(problem.batteries)
-            and set(battery_flows) == set(previous),
-            "Battery identities",
-        )
-        require(
-            len(inverter_flows) == len(flow.inverters) == len(problem.inverters)
-            and set(inverter_flows)
-            == {inverter_item.inverter_id for inverter_item in problem.inverters},
-            "Inverter identities",
-        )
-        require(
-            len(solar_flows) == len(flow.solar) == len(problem.pv_sources)
-            and set(solar_flows) == {pv_source.source_id for pv_source in problem.pv_sources},
-            "PV identities",
-        )
-        _validate_grid_exchange(problem, flow, duration_hours, interval_index, settled, tolerance)
-        require(
+        flows = _interval_flows(problem, flow)
+        _validate_grid_exchange(problem, flow, duration_hours, tolerance)
+        _validate_protected_export(problem.export_bonuses, flow, interval_index, settled, tolerance)
+        _require(
             close(
                 flow.grid_import
-                + sum(inverter_flow.export_kwh for inverter_flow in inverter_flows.values()),
+                + sum(inverter_flow.export_kwh for inverter_flow in flows.inverters.values()),
                 step.load_kwh
                 + sum(vehicle.ac_kwh for vehicle in flow.ev)
                 + sum(store.ac_kwh for store in flow.thermal)
@@ -332,61 +371,28 @@ def validate(problem, plan, tolerance=DEFAULT_VALIDATION_TOLERANCE):
                     if work.task_id in starts
                 )
                 + flow.grid_export
-                + sum(inverter_flow.import_kwh for inverter_flow in inverter_flows.values()),
+                + sum(inverter_flow.import_kwh for inverter_flow in flows.inverters.values()),
             ),
             "AC conservation",
         )
-        commands, wear = _validate_batteries(
-            problem,
-            step,
-            interval_index,
-            battery_flows,
-            previous,
-            calibration_commands,
-            wear,
-            tolerance,
-            require,
-            close,
-        )
-        for source in problem.pv_sources:
-            solar_flow = solar_flows[source.source_id]
-            available = dict(step.pv_sources)[source.source_id]
-            require(
-                type(solar_flow.enabled) is bool and (source.can_curtail or solar_flow.enabled),
-                "PV control permission",
-            )
-            require(
-                isfinite(solar_flow.used_kwh)
-                and -tolerance <= solar_flow.used_kwh <= available + tolerance,
-                "PV available energy",
-            )
-            if not solar_flow.enabled:
-                require(abs(solar_flow.used_kwh) <= tolerance, "Disabled PV produces")
-            elif available - solar_flow.used_kwh > tolerance:
-                require(inverter_flows[source.inverter_id].clipping, "Undeclared PV clipping")
-            commands.append((source.source_id, solar_flow.enabled))
-        _validate_inverters(
-            problem,
-            duration_hours,
-            inverter_flows,
-            battery_flows,
-            solar_flows,
-            tolerance,
-            require,
-            close,
-        )
+        commands = batteries.check_interval(step, interval_index, flows.batteries)
+        commands.extend(_pv_commands(problem, step, flows, tolerance))
+        _validate_inverters(problem, duration_hours, flows, tolerance, close)
         if step.control_group:
-            require(
+            _require(
                 groups.setdefault(step.control_group, commands) == commands,
                 "Control group command changed",
             )
         purchase += step.buy_price * flow.grid_import
         sale += step.sell_price * flow.grid_export
-    revenue = _validate_bonus_settlement(problem, plan, settled, require, close)
+    revenue = _validate_bonus_settlement(problem, plan, settled, close)
+    wear = batteries.wear
     cash = purchase - sale - revenue + wear
-    terminal = sum(curve.value(previous[curve.device_id]) for curve in problem.terminal_valuations)
+    terminal = sum(
+        curve.value(batteries.stored[curve.device_id]) for curve in problem.terminal_valuations
+    )
     costs = Costs(purchase, sale, revenue, wear, cash, terminal, cash - terminal)
-    require(
+    _require(
         all(
             close(getattr(costs, field.name), getattr(plan.costs, field.name))
             for field in fields(costs)

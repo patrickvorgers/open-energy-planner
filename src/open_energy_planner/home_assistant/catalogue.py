@@ -201,32 +201,28 @@ def _validate_grid_settlement(energy_terms, roles):
             raise ValueError("Invalid grid settlement bindings")
 
 
+def _valid_battery_sensor(value):
+    """Allow missing sensors and bounded entity identifiers in discovery hints."""
+    return value is None or (isinstance(value, str) and len(value) <= MAX_ENTITY_ID_LENGTH)
+
+
+def _valid_battery_capacity(value):
+    """Require a finite, positive usable capacity when Home Assistant provides it."""
+    return (
+        type(value) in (int, float) and isfinite(value) and 0 < value <= MAX_BATTERY_NUMERIC_SETTING
+    )
+
+
 def _validate_battery_suggestion(battery):
     """Check the typed metadata and bounded capacity of a discovered battery."""
-    if (
-        not isinstance(battery, dict)
-        or set(battery)
-        != {
-            "energy_entity",
-            "soc_entity",
-            "power_entity",
-            "charge_energy_entity",
-            "capacity_kwh",
-        }
-        or any(
-            value_item is not None
-            and (not isinstance(value_item, str) or len(value_item) > MAX_ENTITY_ID_LENGTH)
-            for key, value_item in battery.items()
-            if key != "capacity_kwh"
-        )
+    if not isinstance(battery, dict) or set(battery) != {"energy_entity", *BATTERY_ENERGY_FIELDS}:
+        raise ValueError("Invalid battery suggestion")
+    if not all(
+        _valid_battery_sensor(value) for key, value in battery.items() if key != "capacity_kwh"
     ):
         raise ValueError("Invalid battery suggestion")
     capacity = battery.get("capacity_kwh")
-    if capacity is not None and (
-        type(capacity) not in (int, float)
-        or not isfinite(capacity)
-        or not 0 < capacity <= MAX_BATTERY_NUMERIC_SETTING
-    ):
+    if capacity is not None and not _valid_battery_capacity(capacity):
         raise ValueError("Invalid Energy battery capacity")
 
 
@@ -269,6 +265,24 @@ def _validate_energy_batteries(hints):
         _validate_ready_battery_balance(hints)
 
 
+def _valid_setup_sources(values):
+    """Match the catalogue's bounded lists of suggested sensor names."""
+    return isinstance(values, list) and all(
+        isinstance(value, str) and len(value) <= MAX_CATALOGUE_FIELD_LENGTH for value in values
+    )
+
+
+def _validate_setup_suggestions(hints):
+    """Check setup-facing fields before judging Energy readiness."""
+    if (
+        not _valid_setup_sources(hints["soc"])
+        or not (hints["grid_power"] is None or isinstance(hints["grid_power"], str))
+        or type(hints["solar"]) is not bool
+        or not _valid_setup_sources(hints["solar_sources"])
+    ):
+        raise ValueError("Invalid setup suggestions")
+
+
 def _validate_energy_hints(hints, timezone):
     """Validate Energy suggestions in the order used by catalogue admission."""
     if not isinstance(hints, dict) or set(hints) - {
@@ -298,21 +312,7 @@ def _validate_energy_hints(hints, timezone):
             "exclusions": [],
         }
     )
-    if (
-        not isinstance(hints["soc"], list)
-        or any(
-            not isinstance(value_item, str) or len(value_item) > MAX_CATALOGUE_FIELD_LENGTH
-            for value_item in hints["soc"]
-        )
-        or not (hints["grid_power"] is None or isinstance(hints["grid_power"], str))
-        or type(hints["solar"]) is not bool
-        or not isinstance(hints["solar_sources"], list)
-        or any(
-            not isinstance(value_item, str) or len(value_item) > MAX_CATALOGUE_FIELD_LENGTH
-            for value_item in hints["solar_sources"]
-        )
-    ):
-        raise ValueError("Invalid setup suggestions")
+    _validate_setup_suggestions(hints)
     if hints["energy_status"] not in ("missing", "incomplete", "ready"):
         raise ValueError("Invalid Energy status")
     if (hints["energy_status"] == "ready") != bool(hints["terms"]):
@@ -358,19 +358,22 @@ def _validate_installed_batteries(batteries, hints):
             None,
         )
         if hint is not None and "capacity_kwh" in hint:
-            for key in BATTERY_ENERGY_FIELDS:
-                if hint.get(key) is None:
-                    raise ValueError(
-                        f"Configure battery {key} in the Home Assistant Energy dashboard"
-                    )
-                if getattr(battery, key) != hint[key]:
-                    raise ValueError(
-                        "Battery meters, SoC, power and capacity are managed in the Home Assistant Energy dashboard"
-                    )
-            if battery.power_inverted:
-                raise ValueError(
-                    "Battery power direction is managed in the Home Assistant Energy dashboard"
-                )
+            _validate_energy_owned_battery(battery, hint)
+
+
+def _validate_energy_owned_battery(battery, hint):
+    """Reject absent or changed Energy-owned fields before checking power direction."""
+    for key in BATTERY_ENERGY_FIELDS:
+        if hint.get(key) is None:
+            raise ValueError(f"Configure battery {key} in the Home Assistant Energy dashboard")
+        if getattr(battery, key) != hint[key]:
+            raise ValueError(
+                "Battery meters, SoC, power and capacity are managed in the Home Assistant Energy dashboard"
+            )
+    if battery.power_inverted:
+        raise ValueError(
+            "Battery power direction is managed in the Home Assistant Energy dashboard"
+        )
 
 
 class HACatalogue:
