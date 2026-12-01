@@ -152,6 +152,16 @@ def test_installation_problem_preserves_validation_precedence(earlier, later, er
             "Invalid additional grid power sensors",
         ),
         (
+            {"additional_grid_power_entities": ("switch.other",)},
+            ValueError,
+            "Grid measurements require sensors",
+        ),
+        (
+            {"additional_grid_export_entities": ("sensor.upperCase",)},
+            ValueError,
+            "Invalid additional grid export sensors",
+        ),
+        (
             {"additional_grid_export_entities": ("sensor.extra",)},
             ValueError,
             "Grid export requires its first cumulative meter",
