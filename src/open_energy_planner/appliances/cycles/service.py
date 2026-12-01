@@ -496,29 +496,21 @@ class ApplianceService:
 
     def _stage_sampled_cycle(self, pair, cycle, records, rows, hourly, synthetic):
         """Prepare one valid, distinct sampled cycle without writing or changing the cache."""
-        from .evidence import measured
-
         entity, power_entity = pair
         started, completed, points = cycle
-        statistical = None
+        statistics = None
         if not hourly and rows is not None:
             from .learning import statistics_profile
 
             try:
-                statistical = statistics_profile(
-                    rows, started, completed, points, synthetic=synthetic
-                )
+                profile = statistics_profile(rows, started, completed, points, synthetic=synthetic)
             except ValueError:
                 return None
-        identity = digest(
-            [
-                entity,
-                power_entity,
-                started.isoformat(),
-                completed.isoformat(),
-                *([asdict(statistical)] if statistical else []),
-            ]
-        )
+            statistics = asdict(profile)
+        parts = [entity, power_entity, started.isoformat(), completed.isoformat()]
+        if statistics is not None:
+            parts.append(statistics)
+        identity = digest(parts)
         # Resolution is part of archive identity even when both time ranges agree.
         prefix = "appliance-hourly-" if hourly else "appliance-detected-"
         record_key = prefix + identity
@@ -532,19 +524,30 @@ class ApplianceService:
             "completed_at": completed.isoformat(),
             "points": points,
             "synthetic": synthetic,
-            **({"quality": "hourly_estimate"} if hourly else {}),
-            **(
-                {
-                    "quality": "five_minute_statistics",
-                    "profile": asdict(statistical),
-                    "mean_power": [
-                        row for row in rows if started <= instant(row["at"]) < completed
-                    ],
-                }
-                if statistical
-                else {}
-            ),
+            **self._sampled_archive_metadata(cycle, hourly, rows, statistics),
         }
+        cached = self._cache_sampled_profile(body, hourly)
+        return (record_key, cached, body) if cached is not None else None
+
+    @staticmethod
+    def _sampled_archive_metadata(cycle, hourly, rows, statistics):
+        """Keep the original resolution and bounded statistics with the sampled archive."""
+        if hourly:
+            return {"quality": "hourly_estimate"}
+        if statistics is None:
+            return {}
+        started, completed, _points = cycle
+        return {
+            "quality": "five_minute_statistics",
+            "profile": statistics,
+            "mean_power": [row for row in rows if started <= instant(row["at"]) < completed],
+        }
+
+    @staticmethod
+    def _cache_sampled_profile(body, hourly):
+        """Keep the decoded profile in memory and write only the archive's original evidence."""
+        from .evidence import measured
+
         cached = dict(body)
         try:
             learned = measured(cached)
@@ -552,7 +555,18 @@ class ApplianceService:
             return None
         if not hourly:
             body["energy_kwh"] = learned.energy_kwh
-        return record_key, cached, body
+        return cached
+
+    def _require_sampled_history_source(self, entity, power_entity, synthetic):
+        """Require sampled measurements from the appliance's currently linked power sensor."""
+        self.member(entity)
+        if type(synthetic) is not bool or not power_entity or power_entity != self.source(entity):
+            raise ValueError("History must use the current Home Assistant Energy power sensor")
+
+    def _commit_sampled_history(self, data, pair, records, extra):
+        """Commit the archive and state before allowing the associated cache to advance."""
+        self.commit(data, extra=extra)
+        self._cycle_records[pair] = records
 
     def learn_history(
         self,
@@ -579,9 +593,7 @@ class ApplianceService:
         from .learning import HOURLY_SAMPLE_SECONDS
 
         processing_started = monotonic() if processing_started is None else processing_started
-        self.member(entity)
-        if type(synthetic) is not bool or not power_entity or power_entity != self.source(entity):
-            raise ValueError("History must use the current Home Assistant Energy power sensor")
+        self._require_sampled_history_source(entity, power_entity, synthetic)
         activity = {}
         cycles = detect_cycles(rows, now, sample_seconds=sample_seconds, activity=activity)
         self.sync_sources()
@@ -613,8 +625,7 @@ class ApplianceService:
         settings[
             "hourly_history" if sample_seconds == HOURLY_SAMPLE_SECONDS else "learning_history"
         ] = summary
-        self.commit(data, extra=extra)
-        self._cycle_records[(entity, power_entity)] = records
+        self._commit_sampled_history(data, (entity, power_entity), records, extra)
 
     def observe_history(
         self,
@@ -728,6 +739,34 @@ class ApplianceService:
                 if program == CycleProgram.ADDITIONAL:
                     run["profile"] = additional
 
+    @staticmethod
+    def _irregular_profile_phases(*profiles):
+        """Count variable phases only for profiles included in the projection."""
+        return sum(
+            len(profile["power_w"])
+            for profile in profiles
+            if profile and profile.get("phase_durations_seconds") is not None
+        )
+
+    def _raw_projection_phase_count(self, projected, data):
+        """Count retained and frozen irregular phases against the same active-device budget."""
+        active = {row["entity_id"] for row in self.consumers.selected}
+        return sum(
+            self._irregular_profile_phases(
+                device.get("profile"),
+                device.get("learned_profile"),
+                device.get("additional_profile"),
+                device.get("observed_run", {}).get("profile"),
+                device.get("observed_run", {}).get("additional_profile"),
+            )
+            for identity, device in projected.items()
+            if identity in active
+        ) + sum(
+            self._irregular_profile_phases(task["profile"], task.get("additional_profile"))
+            for identity, task in data["tasks"].items()
+            if identity in active
+        )
+
     def _validate_raw_profile_projection(self, data, entity, candidate):
         """Check the refined profile against phase and encoded projection limits before installation."""
         import json
@@ -735,26 +774,7 @@ class ApplianceService:
         from .model import MAX_PROFILE_STEPS, MAX_VARIABLE_PROFILE_STEPS
 
         projected = {**data["devices"], entity: candidate}
-        active = {row["entity_id"] for row in self.consumers.selected}
-        projected_phases = sum(
-            len(value["power_w"])
-            for identity, device in projected.items()
-            if identity in active
-            for value in (
-                device.get("profile"),
-                device.get("learned_profile"),
-                device.get("additional_profile"),
-                device.get("observed_run", {}).get("profile"),
-                device.get("observed_run", {}).get("additional_profile"),
-            )
-            if value and value.get("phase_durations_seconds") is not None
-        ) + sum(
-            len(value["power_w"])
-            for identity, task in data["tasks"].items()
-            if identity in active
-            for value in (task["profile"], task.get("additional_profile"))
-            if value and value.get("phase_durations_seconds") is not None
-        )
+        projected_phases = self._raw_projection_phase_count(projected, data)
         if projected_phases > MAX_PROJECTED_IRREGULAR_PHASES:
             raise ValueError("Cycle profile exceeds bounded phase complexity")
         projected_bytes = len(
@@ -782,32 +802,52 @@ class ApplianceService:
             return None
         return candidate
 
-    def _collect_raw_records(self, data, records, body, result, coverage):
-        """Stage original frames and admit conserved runs before one atomic commit."""
+    @staticmethod
+    def _raw_cycle_identity(entity, power_entity, cycle, coverage):
+        """Bind retained evidence to the exact cycle and whether it was continuously observed."""
         from .report_coverage import covers
 
+        followed = covers(
+            coverage,
+            instant(cycle["started_at"]) - timedelta(minutes=30),
+            instant(cycle["completed_at"]) + timedelta(minutes=30),
+        )
+        identity = digest(
+            [
+                entity,
+                power_entity,
+                cycle["started_at"],
+                cycle["completed_at"],
+                asdict(cycle["profile"]) if cycle["profile"] else None,
+                followed,
+            ]
+        )
+        return identity, followed
+
+    def _admit_raw_cycle(self, data, records, record):
+        """Install the refined profile only if its projected phases and bytes fit."""
+        if not record["training_usable"]:
+            return records
+        candidate_records = {**records, "appliance-raw-" + record["id"]: dict(record)}
+        entity = record["entity_id"]
+        candidate = self._raw_profile_candidate(
+            data, entity, data["devices"][entity], candidate_records
+        )
+        if candidate is None:
+            record.update(training_usable=False, rejection="complexity_limited")
+            return records
+        data["devices"][entity] = candidate
+        return candidate_records
+
+    def _collect_raw_records(self, data, records, body, result, coverage):
+        """Stage original frames and admit conserved runs before one atomic commit."""
         entity, power_entity = body["entity_id"], body["power_entity"]
-        settings = data["devices"][entity]
         extra = []
         frame = "appliance-state-history-" + digest(body) + ".json"
         for cycle in result["runs"]:
-            followed = covers(
-                coverage,
-                instant(cycle["started_at"]) - timedelta(minutes=30),
-                instant(cycle["completed_at"]) + timedelta(minutes=30),
-            )
+            identity, followed = self._raw_cycle_identity(entity, power_entity, cycle, coverage)
             if cycle["profile"] is not None and not followed:
                 result["status"] = "not_observed"
-            identity = digest(
-                [
-                    entity,
-                    power_entity,
-                    cycle["started_at"],
-                    cycle["completed_at"],
-                    asdict(cycle["profile"]) if cycle["profile"] else None,
-                    followed,
-                ]
-            )
             key = "appliance-raw-" + identity + ".json"
             if self.documents.exists(key):
                 retained = self.documents.read(key)
@@ -817,16 +857,9 @@ class ApplianceService:
             record = self._raw_cycle_record(
                 body, cycle, result["power_curve"], frame, identity, followed
             )
-            candidate_records = {**records, "appliance-raw-" + identity: dict(record)}
-            if record["training_usable"]:
-                candidate = self._raw_profile_candidate(data, entity, settings, candidate_records)
-                if candidate is None:
-                    record["training_usable"] = False
-                    record["rejection"] = "complexity_limited"
-                    result["status"] = "complexity_limited"
-                else:
-                    records, settings = candidate_records, candidate
-                    data["devices"][entity] = settings
+            records = self._admit_raw_cycle(data, records, record)
+            if record.get("rejection") == "complexity_limited":
+                result["status"] = "complexity_limited"
             extra.append((key, record))
         if extra:
             extra.insert(0, (frame, body))
@@ -902,22 +935,12 @@ class ApplianceService:
             settings["raw_history"]["cycle_completed_at"] = None
         settings["raw_history"]["curve_revision"] = digest(settings["raw_history"])
 
-    def learn_raw_history(self, body, now, *, processing_started=None):
-        """Atomically retain original Recorder frames, conserved cycles and bounded current curves.
-
-        Capture-age validation uses the explicit UTC operation-entry now. Running
-        observation admission additionally includes monotonic elapsed executor,
-        archive and refinement work. Expiring running evidence cannot discard
-        the accepted curve or conserved training history. Direct callers start
-        timing here unless the HTTP owner supplied processing_started.
-        """
+    def _validate_raw_history_capture(self, body, now):
+        """Require a bounded, fresh Recorder response from the current power sensor."""
         import json
 
-        from .evidence import refine
-        from .raw import MAX_RAW_BODY_BYTES, analyze
-        from .report_coverage import advance
+        from .raw import MAX_RAW_BODY_BYTES
 
-        processing_started = monotonic() if processing_started is None else processing_started
         entity, power_entity = body["entity_id"], body["power_entity"]
         self.member(entity)
         if not power_entity or power_entity != self.source(entity):
@@ -927,6 +950,23 @@ class ApplianceService:
         end = instant(body["end"])
         if not end <= now or now - end > timedelta(seconds=2 * SAMPLE_SECONDS):
             raise ValueError("Raw appliance history capture is stale or future dated")
+        return entity, power_entity, end
+
+    def learn_raw_history(self, body, now, *, processing_started=None):
+        """Atomically retain original Recorder frames, conserved cycles and bounded current curves.
+
+        Capture-age validation uses the explicit UTC operation-entry now. Running
+        observation admission additionally includes monotonic elapsed executor,
+        archive and refinement work. Expiring running evidence cannot discard
+        the accepted curve or conserved training history. Direct callers start
+        timing here unless the HTTP owner supplied processing_started.
+        """
+        from .evidence import refine
+        from .raw import analyze
+        from .report_coverage import advance
+
+        processing_started = monotonic() if processing_started is None else processing_started
+        entity, power_entity, end = self._validate_raw_history_capture(body, now)
         result = analyze(body)
         self.sync_sources()
         records, _, changed = self.collect_cycles(entity, power_entity, (), body["synthetic"])
@@ -1784,6 +1824,20 @@ def observed_run(state, options, entity):
     )
 
 
+def _history_evidence(settings, history_request):
+    """Project Recorder work and the age weighting shown with retained profiles."""
+    half_life = (
+        RECENCY_HALF_LIFE_DAYS
+        if "learning_weight" in settings or "hourly_weight" in settings
+        else None
+    )
+    return {
+        "history_request": history_request(settings),
+        "fine_history_request": history_request(settings, resolution="5minute"),
+        "learning_half_life_days": half_life,
+    }
+
+
 @dataclass(frozen=True, eq=False)
 class ApplianceView:
     """Read-only projection inputs. The service replaces accepted state instead of editing it."""
@@ -1828,9 +1882,11 @@ class ApplianceView:
         state = self.state if projection is None else projection
         names = {row["entity_id"]: row["name"] for row in self.options}
         active = {row["entity_id"] for row in self.selected}
+        if raw_entity is not None:
+            active.intersection_update((raw_entity,))
         devices = []
         for entity, settings in state["devices"].items():
-            if entity not in active or raw_entity is not None and entity != raw_entity:
+            if entity not in active:
                 continue
             power_entity = appliance_source(self.options, entity)
             settings_projection = _raw_history_projection(
@@ -1848,11 +1904,7 @@ class ApplianceView:
                     "planning_issue": "This cycle cannot currently be scheduled. Its measured curve is retained and ordinary consumption forecasts remain in use."
                     if entity in self.phase_limited_entities
                     else None,
-                    "history_request": history_request(settings),
-                    "fine_history_request": history_request(settings, resolution="5minute"),
-                    "learning_half_life_days": RECENCY_HALF_LIFE_DAYS
-                    if "learning_weight" in settings or "hourly_weight" in settings
-                    else None,
+                    **_history_evidence(settings, history_request),
                     "profile_kind": profile_kind,
                     "learning_status": learning_status,
                     "task": task,

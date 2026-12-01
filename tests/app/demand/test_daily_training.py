@@ -1,12 +1,19 @@
 """Prove daily demand fitting is durable while forecasts and recovery remain responsive."""
 
+import asyncio
+import json
 import logging
+from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from aiohttp import web
 
+from open_energy_planner.activities.api import EVENTS
+from open_energy_planner.activities.events import Events
 from open_energy_planner.appliances.forecasting import component
 from open_energy_planner.appliances.weather_model import WeatherDemandModel
 from open_energy_planner.demand.calculation.forecasting import (
@@ -24,7 +31,10 @@ from open_energy_planner.demand.runtime import DemandRuntime
 from open_energy_planner.demand.storage import DemandStore
 from open_energy_planner.demand.training import daily_models
 from open_energy_planner.history.model import EnergyHistory, EnergyHour
+from open_energy_planner.installation.location import SiteLocation
+from open_energy_planner.storage.adapters.activities import ActivityStore
 from open_energy_planner.storage.adapters.documents import SqlDocuments
+from open_energy_planner.weather import service as weather_service
 from tests.app.demand.daily_training_support import NOW, samples_before, temperatures_for
 from tests.database.support.archive import list_documents, make_store
 
@@ -475,10 +485,36 @@ def test_interrupted_publication_rolls_back_new_weights_and_pointer(
     assert pointer(demand_store.documents) == before
 
 
-def test_component_rejects_overlapping_restored_weather_exclusions(
-    tmp_path, demand_store, configuration, fit_counts
+def _duplicate_weather_exclusion(weather):
+    """Repeat half of one exclusion so the total stays correct while chronology becomes invalid."""
+    warmup, *remaining = weather["excluded_periods"]
+    start, end, reason = warmup
+    assert remaining
+    first, last = datetime.fromisoformat(start), datetime.fromisoformat(end)
+    midpoint = first + (last - first) / 2
+    same_half = [start, midpoint.isoformat(), reason]
+    weather["excluded_periods"] = [same_half, same_half, *remaining]
+
+
+def _change_weather_objective(weather):
+    """Keep a valid inner digest while making the saved native model incompatible."""
+    document = json.loads(weather["model_json"])
+    document["learner"]["objective"]["name"] = "unsupported"
+    weather["model_json"] = json.dumps(document)
+    weather["model_digest"] = digest(weather["model_json"])
+
+
+@pytest.mark.parametrize(
+    ("alter_weather", "error"),
+    [
+        (_duplicate_weather_exclusion, "Invalid weather model training exclusion"),
+        (_change_weather_objective, "Unsupported weather model structure"),
+    ],
+)
+def test_component_rejects_invalid_restored_weather_model(
+    tmp_path, demand_store, configuration, fit_counts, alter_weather, error
 ):
-    """An overlapping coverage report cannot be reused as a complete daily fit."""
+    """Restore a valid daily fit on restart and reject changed archive evidence without refitting."""
     samples = samples_before(NOW, hours=42 * 24)
     temperatures = temperatures_for(samples, NOW)
     missing = samples[48].start
@@ -496,19 +532,12 @@ def test_component_rejects_overlapping_restored_weather_exclusions(
         name for name in list_documents(tmp_path, "demand") if name.startswith("active-training-")
     )
     document = reopened.read(name)
-    weather = document["models"]["weather"]
-    warmup, *remaining = weather["excluded_periods"]
-    start, end, reason = warmup
-    assert remaining
-    first, last = datetime.fromisoformat(start), datetime.fromisoformat(end)
-    midpoint = first + (last - first) / 2
-    same_half = [start, midpoint.isoformat(), reason]
-    weather["excluded_periods"] = [same_half, same_half, *remaining]
+    alter_weather(document["models"]["weather"])
     del document["checksum"]
     document["checksum"] = digest(document)
     reopened.write(name, document)
 
-    with pytest.raises(ValueError, match="Invalid weather model training exclusion"):
+    with pytest.raises(ValueError, match=error):
         component(configuration, samples, temperatures, NOW, True, documents=reopened)
     assert [learner.call_count for learner in fit_counts] == [1, 1, 1]
     assert reopened.read(name) == document
@@ -602,6 +631,84 @@ def household_runtime(store, configuration):
     runtime.histories["sensor.house"] = EnergyHistory("sensor.house", tuple(rows))
     runtime.data_versions["sensor.house"] = "complete"
     return runtime
+
+
+def test_recovered_provider_history_reaches_the_daily_fit(
+    demand_store, configuration, fit_counts, monkeypatch
+):
+    """The real Weather worker accepts history and the real learner fits with those rows."""
+    runtime = household_runtime(demand_store, configuration)
+    temperatures = tuple(
+        row for row in temperatures_for(samples_before(NOW), NOW) if row.start < NOW
+    )
+    location = SiteLocation(52, 6, configuration.timezone)
+
+    class Provider:
+        """Return a successful cohort after one failed provider attempt."""
+
+        async def read(self, site, _now):
+            assert site == location
+            result = responses.pop(0)
+            if isinstance(result, ValueError):
+                raise result
+            return result
+
+    responses = [ValueError("Invalid fixture temperature response"), temperatures]
+
+    @asynccontextmanager
+    async def factory():
+        yield Provider()
+
+    async def scenario():
+        waits, resume = asyncio.Queue(), asyncio.Queue()
+
+        async def sleep(seconds):
+            waits.put_nowait(seconds)
+            await resume.get()
+
+        monkeypatch.setattr(
+            weather_service,
+            "asyncio",
+            SimpleNamespace(
+                create_task=asyncio.create_task,
+                current_task=asyncio.current_task,
+                CancelledError=asyncio.CancelledError,
+                sleep=sleep,
+            ),
+        )
+        app = web.Application()
+        events = Events(ActivityStore(demand_store.documents.engine))
+        app[EVENTS] = events
+        live = SimpleNamespace(report=SimpleNamespace(location=location))
+        weather_service.register_history(
+            app,
+            live,
+            asyncio.Lock(),
+            factory,
+            demand_store.documents,
+            None,
+            lambda: runtime.configuration is not None,
+            runtime.weather,
+            1,
+        )
+        lifecycle = app.cleanup_ctx[0](app)
+        await anext(lifecycle)
+        try:
+            assert await asyncio.wait_for(waits.get(), 3) == 1800
+            assert runtime.temperatures == ()
+            resume.put_nowait(None)
+            assert await asyncio.wait_for(waits.get(), 3) == 3600
+            assert runtime.temperatures == temperatures
+        finally:
+            await lifecycle.aclose()
+            await events.close()
+
+    asyncio.run(scenario())
+    assert runtime.install(runtime.build(runtime.job(NOW)), NOW)
+    assert [learner.call_count for learner in fit_counts] == [1, 1, 0]
+    accepted_weather = fit_counts[1].call_args.kwargs["temperatures"]
+    assert accepted_weather and set(accepted_weather) <= set(temperatures)
+    assert pointer(demand_store.documents)["complete"]
 
 
 def test_household_runtime_uses_one_daily_binding_without_weather_candidate(

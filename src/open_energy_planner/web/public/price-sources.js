@@ -50,32 +50,39 @@ export class PriceSourceSettings {
         if (!container) return;
         if (this.dirty && !discard) return;
         if (!settings?.available_sources?.length) {
-            container.replaceChildren();
-            this.controls = [];
-            this.baseline = null;
-            this.area = null;
-            this.version = null;
+            this.#clearPreferences(container);
             return;
         }
 
         const changedArea = this.area !== prices.market_area;
         this.area = prices.market_area;
         this.version = settings.configuration_version;
-        const stored = settings.stored_preferences || settings.preferences || [];
-        const inactive = stored.map(source => source && !settings.available_sources.includes(source) ? source : null);
-        const choices = JSON.stringify([settings.available_sources, settings.source_horizons_hours, inactive]);
-        if (!this.ready || changedArea || this.choices !== choices) {
-            container.replaceChildren();
-            this.controls = [];
-            this.choices = choices;
-            for (const row of prices.forecast_selection || []) {
-                this.#appendControl(container, row, settings, inactive[this.controls.length]);
-            }
-        }
+        const inactive = inactivePreferences(settings);
+        this.#refreshControls(container, prices.forecast_selection || [], settings, inactive, changedArea);
         this.controls.forEach((control, index) => {
             control.value = inactive[index] ? RETAIN_SAVED_SOURCE : settings.preferences[index] || "";
         });
         this.baseline = JSON.stringify(this.values);
+    }
+
+    #clearPreferences(container) {
+        container.replaceChildren();
+        this.controls = [];
+        this.baseline = null;
+        this.area = null;
+        this.version = null;
+    }
+
+    #refreshControls(container, rows, settings, inactive, changedArea) {
+        const choices = JSON.stringify([settings.available_sources, settings.source_horizons_hours, inactive]);
+        if (this.ready && !changedArea && this.choices === choices) return;
+
+        container.replaceChildren();
+        this.controls = [];
+        this.choices = choices;
+        for (const row of rows) {
+            this.#appendControl(container, row, settings, inactive[this.controls.length]);
+        }
     }
 
     /** Build one bucket, preserving inactive stored choices and source horizon limits. */
@@ -117,6 +124,12 @@ export class PriceSourceSettings {
     discard() { if (this.latest) this.update(this.latest, true, false); }
 }
 
+/** Mark saved preferences that cannot be offered as active choices in this market. */
+function inactivePreferences(settings) {
+    const stored = settings.stored_preferences || settings.preferences || [];
+    return stored.map(source => source && !settings.available_sources.includes(source) ? source : null);
+}
+
 /** Present recommendations separately from actual/manual use and pair-specific quality evidence.
  * Read chronological entries from now and stop published Nord Pool coverage at the first
  * forecast, other source or gap. Update coverage, replace source rows while preserving open
@@ -149,17 +162,21 @@ function renderPublishedSource(prices) {
 
 function renderPublishedCoverage(prices) {
     const coverage = document.getElementById("price-published-coverage");
-    if (coverage) {
-        let publishedUntil = null;
-        for (const entry of prices.entries || []) {
-            if (entry.kind !== "published" || entry.source_id !== "nord_pool"
-                || (publishedUntil !== null && Date.parse(entry.start) !== Date.parse(publishedUntil))) break;
-            publishedUntil = entry.end;
-        }
-        coverage.textContent = publishedUntil
-            ? `Known prices from now until ${when(publishedUntil)}. Forecasts fill only unpublished hours.`
-            : "No published Nord Pool prices available from now. Forecasts fill unpublished hours.";
+    if (!coverage) return;
+    const publishedUntil = contiguousPublishedUntil(prices.entries || []);
+    coverage.textContent = publishedUntil
+        ? `Known prices from now until ${when(publishedUntil)}. Forecasts fill only unpublished hours.`
+        : "No published Nord Pool prices available from now. Forecasts fill unpublished hours.";
+}
+
+function contiguousPublishedUntil(entries) {
+    let publishedUntil = null;
+    for (const entry of entries) {
+        if (entry.kind !== "published" || entry.source_id !== "nord_pool") break;
+        if (publishedUntil !== null && Date.parse(entry.start) !== Date.parse(publishedUntil)) break;
+        publishedUntil = entry.end;
     }
+    return publishedUntil;
 }
 
 function renderForecastComparisons(prices) {
@@ -170,16 +187,30 @@ function renderForecastComparisons(prices) {
     for (const row of prices.forecast_selection || []) {
         const item = document.createElement("li");
         text("h3", `${row.lead_start_hours}–${row.lead_end_hours} hours ahead`, item);
-        const active = [...(row.published_prices_used ? ["Nord Pool (published)"] : []), ...(row.active_sources || []).map(name)];
-        text("p", `Active: ${active.join(", ") || "Unavailable"}`, item);
-        text("p", `Mode: ${row.selection_mode === "manual" ? "Manual" : "Automatic"}: Preference: ${name(row.preferred_source) || "Unavailable"}`, item);
+        renderForecastUse(item, row);
         text("p", `Automatic recommendation: ${name(row.recommended_source || row.preferred_source) || "Collecting evidence"}`, item);
-        text("p", reasons[row.usage_reason] || "Waiting for prices", item);
-        if (row.reason && row.reason !== row.usage_reason) text("p", `Automatic assessment: ${reasons[row.reason] || row.reason}`, item);
-        if (row.challenger) text("p", `Challenger: ${name(row.challenger)}: ${row.streak}/${prices.selection_policy?.consecutive_days ?? "?"} daily assessments`, item);
+        renderForecastAssessment(item, row, prices.selection_policy);
         item.append(renderMatchedPredictions(row, expanded[container.children.length] || false));
         if (row.selection_issue) text("p", "Forecast comparison storage unavailable: The preference may be defaulted after restart", item);
         container.append(item);
+    }
+}
+
+function renderForecastUse(item, row) {
+    const active = (row.active_sources || []).map(name);
+    if (row.published_prices_used) active.unshift("Nord Pool (published)");
+    const mode = row.selection_mode === "manual" ? "Manual" : "Automatic";
+    text("p", `Active: ${active.join(", ") || "Unavailable"}`, item);
+    text("p", `Mode: ${mode}: Preference: ${name(row.preferred_source) || "Unavailable"}`, item);
+}
+
+function renderForecastAssessment(item, row, policy) {
+    text("p", reasons[row.usage_reason] || "Waiting for prices", item);
+    if (row.reason && row.reason !== row.usage_reason) {
+        text("p", `Automatic assessment: ${reasons[row.reason] || row.reason}`, item);
+    }
+    if (row.challenger) {
+        text("p", `Challenger: ${name(row.challenger)}: ${row.streak}/${policy?.consecutive_days ?? "?"} daily assessments`, item);
     }
 }
 
@@ -220,14 +251,19 @@ function renderForecastProvenance(prices) {
     text("p", "Available forecasts can fill unpublished hours. Actual use is shown in the horizon blocks below.", provenance);
     const sources = text("ul", "", provenance);
     sources.className = "price-source-status";
-    const sourceStatuses = new Map((prices.source_status || []).map(source => [source.source_id, source]));
-    const sourceIds = new Set([...(prices.source_preferences?.available_sources || []), ...sourceStatuses.keys()]);
-    if (!sourceIds.size) text("p", "No forecast source status available.", provenance);
-    for (const sourceId of sourceIds) {
-        const source = sourceStatuses.get(sourceId) || {source_id: sourceId, available: false};
+    const statuses = forecastSources(prices);
+    if (!statuses.length) text("p", "No forecast source status available.", provenance);
+    for (const source of statuses) {
         renderForecastSource(source, sources, expandedSources.has(source.source_id));
     }
     for (const [source, issue] of Object.entries(prices.issues || {})) text("p", `${name(source)}: ${issue}`, provenance);
+}
+
+/** Keep configuration order and include reported sources no longer in the available choices. */
+function forecastSources(prices) {
+    const statuses = new Map((prices.source_status || []).map(source => [source.source_id, source]));
+    const sourceIds = new Set([...(prices.source_preferences?.available_sources || []), ...statuses.keys()]);
+    return [...sourceIds].map(sourceId => statuses.get(sourceId) || {source_id: sourceId, available: false});
 }
 
 function renderForecastSource(source, sources, open) {
