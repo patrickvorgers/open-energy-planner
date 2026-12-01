@@ -97,7 +97,7 @@ def test_archived_savings_selects_revision_and_pages_from_one_head(tmp_path):
         headers = {"Authorization": f"Bearer {TOKEN}"}
         head_reads = []
 
-        def observe(_connection, _cursor, statement, parameters, _context, _many):
+        def observe(statement, parameters, **_unused):
             """Count reads of the mutable savings archive head, including batch reads."""
             if (
                 statement.startswith("SELECT")
@@ -107,7 +107,7 @@ def test_archived_savings_selects_revision_and_pages_from_one_head(tmp_path):
                 head_reads.append(statement)
 
         async with TestClient(TestServer(app), headers=headers) as client:
-            event.listen(engine, "before_cursor_execute", observe)
+            event.listen(engine, "before_cursor_execute", observe, named=True)
             try:
                 async with client.get("/v1/savings", params={"revision": revisions[0]}) as response:
                     assert response.status == 200
