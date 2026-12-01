@@ -170,25 +170,27 @@ def export_images(profile):
         output.write("report_download_path=" + report_download_path.as_posix() + "\n")
 
 
+def _load_prepared_image(target, expected):
+    """Load one exact archive, verify each tag and remove the archive after success."""
+    archive = PREPARED / f"{target}.tar"
+    if file_digest(archive) != expected["sha256"]:
+        raise RuntimeError("Transferred test image checksum mismatch")
+    subprocess.run(["docker", "image", "load", "-i", str(archive)], check=True)
+    actual = json.loads(subprocess.check_output(["docker", "image", "inspect", *expected["tags"]]))
+    if len(actual) != len(expected["tags"]) or any(
+        image["Id"] != expected["image_id"] for image in actual
+    ):
+        raise RuntimeError("Loaded test image differs from the prepared build")
+    archive.unlink()
+
+
 def load_images(profile, lane, *, browser_machine=None):
     """Verify transferred archive bytes and loaded image IDs before running any lane workload."""
     if lane != "browser" and browser_machine is not None:
         raise ValueError("Only browser lanes have a browser machine")
     plan = read_plan(profile)
     for target in lane_images(profile, lane):
-        archive = PREPARED / f"{target}.tar"
-        expected = plan["images"][target]
-        if file_digest(archive) != expected["sha256"]:
-            raise RuntimeError("Transferred test image checksum mismatch")
-        subprocess.run(["docker", "image", "load", "-i", str(archive)], check=True)
-        actual = json.loads(
-            subprocess.check_output(["docker", "image", "inspect", *expected["tags"]])
-        )
-        if len(actual) != len(expected["tags"]) or any(
-            image["Id"] != expected["image_id"] for image in actual
-        ):
-            raise RuntimeError("Loaded test image differs from the prepared build")
-        archive.unlink()
+        _load_prepared_image(target, plan["images"][target])
     if lane == "browser":
         for worker in machine_workers(browser_machine):
             source = worker_directory(PREPARED / "preflight", worker) / "browser-collected.json"
@@ -251,6 +253,37 @@ def _write_database_reports(database_reports):
         ElementTree.ElementTree(merged).write(target, encoding="utf-8", xml_declaration=True)
 
 
+def _validated_browser_reports(source, machine_index, document):
+    """Prove the assigned machine executed its original preflight browser inventory."""
+    reported_machine = document.get("browser_machine")
+    if type(reported_machine) is not int or reported_machine != machine_index:
+        raise RuntimeError("Browser machine evidence does not match its assignment")
+    counts = browser_counts(source, machine_index)
+    allowed_reports = set()
+    for worker in machine_workers(machine_index):
+        location = worker_directory(source, worker)
+        original = worker_directory(PREPARED / "preflight", worker) / "browser-collected.json"
+        expected = json.loads(original.read_text("utf-8"))
+        collected = json.loads((location / "browser-collected.json").read_text("utf-8"))
+        if collected != expected:
+            raise RuntimeError("Browser execution inventory differs from original preflight")
+        allowed_reports.add((location / "ui.xml").relative_to(source))
+    return counts, allowed_reports
+
+
+def _copy_preflight_reports(destination):
+    """Retain the original diagnostics after lane browser inventories are joined."""
+    preflight = PREPARED / "preflight"
+    for path in preflight.rglob("*"):
+        if not path.is_file() or path.name == "browser-collected.json":
+            continue
+        target = destination / path.relative_to(preflight)
+        if target.exists():
+            raise RuntimeError("Duplicate preflight report path")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(path, target)
+
+
 def join_reports(profile, directory):
     """Reject missing, duplicate or foreign lanes, then require the original whole-profile proof."""
     completion.REPORT.unlink(missing_ok=True)
@@ -273,26 +306,9 @@ def join_reports(profile, directory):
         source = directory / f"ci-reports-{name}"
         document = json.loads((source / f"lane-completion-{name}.json").read_text("utf-8"))
         if lane == "browser":
-            machine_index = machine["browser_machine"]
-            if (
-                type(document.get("browser_machine")) is not int
-                or document["browser_machine"] != machine_index
-            ):
-                raise RuntimeError("Browser machine evidence does not match its assignment")
-            counts = browser_counts(source, machine_index)
-            allowed_reports = set()
-            for worker in machine_workers(machine_index):
-                location = worker_directory(source, worker)
-                original = (
-                    worker_directory(PREPARED / "preflight", worker) / "browser-collected.json"
-                )
-                if json.loads(
-                    (location / "browser-collected.json").read_text("utf-8")
-                ) != json.loads(original.read_text("utf-8")):
-                    raise RuntimeError(
-                        "Browser execution inventory differs from original preflight"
-                    )
-                allowed_reports.add((location / "ui.xml").relative_to(source))
+            counts, allowed_reports = _validated_browser_reports(
+                source, machine["browser_machine"], document
+            )
         else:
             counts = completion.execution_counts(profile, source, suites=suites)
             allowed_reports = {
@@ -301,12 +317,13 @@ def join_reports(profile, directory):
                 if suite in suites
                 for path in paths
             }
-        if (
-            any(document.get(key) != value for key, value in expected_identity.items())
-            or document.get("lane") != lane
-            or document.get("completed") != sorted(suites)
-            or document.get("executed_tests") != counts
-        ):
+        expected_document = {
+            **expected_identity,
+            "lane": lane,
+            "completed": sorted(suites),
+            "executed_tests": counts,
+        }
+        if any(document.get(key) != value for key, value in expected_document.items()):
             raise RuntimeError("Parallel lane evidence does not match this candidate")
         actual_reports = {path.relative_to(source) for path in source.rglob("*.xml")}
         if actual_reports != allowed_reports:
@@ -319,13 +336,7 @@ def join_reports(profile, directory):
     _write_database_reports(database_reports)
     if "browser" in completed:
         combine_reports(destination)
-    for path in (PREPARED / "preflight").rglob("*"):
-        if path.is_file() and "browser-collected.json" != path.name:
-            target = destination / path.relative_to(PREPARED / "preflight")
-            if target.exists():
-                raise RuntimeError("Duplicate preflight report path")
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(path, target)
+    _copy_preflight_reports(destination)
     shutil.copyfile(PREPARED / "parallel-plan.json", destination / "parallel-plan.json")
     completion.write_completion(profile, completed)
     if plan["source_tree"] != checkout_tree():
