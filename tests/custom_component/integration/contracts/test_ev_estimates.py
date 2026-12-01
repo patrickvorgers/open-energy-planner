@@ -229,3 +229,25 @@ def test_projection_checks_point_capability_before_power_and_membership():
     point["maximum_w"] = 10000
     with pytest.raises(ValueError, match="Invalid EV vehicle membership"):
         ev.receive(projection)
+
+
+@pytest.mark.parametrize("binding", ["energy_entity", "power_entity", "connected_entity"])
+def test_projection_rejects_reuse_of_a_physical_source(binding):
+    """Two otherwise valid charge points cannot publish the same physical measurement source."""
+    projection = vehicle_projection()
+    first = projection["points"][0]
+    second = {
+        **first,
+        "id": "second-point",
+        "energy_entity": "sensor.second_energy",
+        "power_entity": "sensor.second_power",
+        "connected_entity": "binary_sensor.second_plug",
+    }
+    second[binding] = first[binding]
+    projection["points"].append(second)
+    original = deepcopy(projection)
+
+    with pytest.raises(ValueError, match="Ambiguous EV source or virtual device identities"):
+        ev.receive(projection)
+
+    assert projection == original
