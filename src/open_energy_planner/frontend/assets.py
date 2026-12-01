@@ -47,6 +47,7 @@ def is_public(request):
 
 
 def _module_preloads(html, filename):
+    """Insert the configured module preloads into the document head."""
     preloads = "".join(
         f'<link rel="modulepreload" href="/setup/{name}">'
         for name in MODULE_PRELOADS.get(filename, ())
@@ -71,6 +72,7 @@ def _hide_standalone_forms(html):
 
 
 def _navigation_partial(filename):
+    """Render build details and mark the active page when the server owns navigation."""
     navigation = (PARTIALS / "navigation.html").read_text(encoding="utf-8")
     navigation = navigation.replace(
         "__OEP_VERSION__",
@@ -91,6 +93,7 @@ def _navigation_partial(filename):
 
 
 def _render_navigation(html, filename, route):
+    """Insert both menus and keep the Workspace sidebar inert until startup."""
     html = html.replace("<!-- OEP_NAVIGATION -->", _navigation_partial(filename))
     if filename == "workspace.html":
         html = html.replace('class="sidebar"', 'class="sidebar" inert aria-busy="true"', 1)
@@ -128,6 +131,7 @@ def _prefix_document_urls(html, base, asset_prefix):
 
 
 def _keep_embedded_links(html, base, routes):
+    """Keep links to content pages embedded while preserving their fragments."""
     for route in routes:
         href = f'href="{base}{route}'
         html = html.replace(href + '"', href + '?embedded=1"')
@@ -185,6 +189,7 @@ def register(app, installation, demand, solar):
         return "/setup"
 
     def render_html(request, page, filename):
+        """Render the registered page with its ingress and embedding context."""
         from ..ingress import prefix
 
         base = prefix(request) or ""
