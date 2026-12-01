@@ -167,6 +167,20 @@ def test_chart_keyboard_access_preserves_all_records_and_detail_identity(daily_h
     assert detail_reads[-1] == "synthetic-calculation-095"
     page.keyboard.press("Escape")
     assert daily_reads == [evidence["day"]]
+    _assert_responsive_calculation_chart(page, canvas)
+    page.set_viewport_size({"width": width, "height": 900 if width > 500 else 844})
+    page.get_by_role("button", name="Refresh", exact=True).click()
+    expect(page.locator("#performance-status")).to_have_text("")
+    expect(selection).to_have_attribute("aria-valuenow", "95")
+    previous_day = (datetime.fromisoformat(evidence["day"]) - timedelta(days=1)).date().isoformat()
+    choose_day(page, previous_day)
+    expect(selection).to_have_attribute("aria-valuemax", "0")
+    choose_today(page)
+    expect(selection).to_have_attribute("aria-valuemax", "95")
+
+
+def _assert_responsive_calculation_chart(page, canvas):
+    """Reflow across repeated breakpoints without clipping or dropping history."""
     for resized_width in (768, 390, 1280, 768, 390, 1280):
         page.set_viewport_size({"width": resized_width, "height": 900})
         # A fitting old canvas can precede the next responsive resize frame.
@@ -185,15 +199,6 @@ def test_chart_keyboard_access_preserves_all_records_and_detail_identity(daily_h
             canvas.evaluate("canvas => Chart.getChart(canvas).data.datasets[0].data.length") == 96
         )
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-    page.set_viewport_size({"width": width, "height": 900 if width > 500 else 844})
-    page.get_by_role("button", name="Refresh", exact=True).click()
-    expect(page.locator("#performance-status")).to_have_text("")
-    expect(selection).to_have_attribute("aria-valuenow", "95")
-    previous_day = (datetime.fromisoformat(evidence["day"]) - timedelta(days=1)).date().isoformat()
-    choose_day(page, previous_day)
-    expect(selection).to_have_attribute("aria-valuemax", "0")
-    choose_today(page)
-    expect(selection).to_have_attribute("aria-valuemax", "95")
 
 
 @pytest.mark.parametrize("app_site", ["planning_performance"], indirect=True)
@@ -714,3 +719,38 @@ def test_retention_refresh_clamps_an_expired_selection_using_backend_bounds(dail
     dialog = page.get_by_role("dialog", name="Choose day", exact=True)
     expect(dialog.get_by_label("Day", exact=True)).to_have_attribute("max", new_last)
     dialog.get_by_role("button", name="Close date selector").click()
+
+
+@pytest.mark.parametrize("app_site", ["planning_performance"], indirect=True)
+def test_archive_refresh_preserves_edited_calendar_day(daily_history):
+    """Keep the unsaved day and focus through an archive refresh, then read the applied day."""
+    page, evidence, _, reads = daily_history
+    today = evidence["day"]
+    earlier = (datetime.fromisoformat(today) - timedelta(days=1)).date().isoformat()
+    oldest = datetime.fromisoformat(evidence["retention"]["min_day"]).date()
+    new_min = (oldest + timedelta(days=1)).isoformat()
+    initial_reads = len(reads)
+    held = []
+    refresh_pattern = f"**/v1/planning-performance?day={today}"
+    page.route(refresh_pattern, lambda route: held.append(route))
+    with page.expect_request(refresh_pattern):
+        page.get_by_role("button", name="Refresh", exact=True).click()
+    day_trigger(page).click()
+    dialog = page.get_by_role("dialog", name="Choose day", exact=True)
+    date_input = dialog.get_by_label("Day", exact=True)
+    date_input.fill(earlier)
+    selection = dialog.locator(f'[data-date="{earlier}"]')
+    expect(selection).to_have_attribute("aria-pressed", "true")
+
+    assert len(held) == 1
+    held[0].fulfill(json={**evidence, "retention": {**evidence["retention"], "min_day": new_min}})
+    expect(page.locator("#performance-status")).to_be_empty()
+    expect(date_input).to_have_attribute("min", new_min)
+    expect(date_input).to_have_value(earlier)
+    assert len(reads) == initial_reads
+    expect(date_input).to_be_focused()
+    expect(selection).to_have_attribute("aria-pressed", "true")
+    with page.expect_request(f"**/v1/planning-performance?day={earlier}"):
+        dialog.get_by_role("button", name="Apply day", exact=True).click()
+    expect(page.locator("#performance-summary")).to_contain_text("1 completed calculation")
+    assert reads[initial_reads:] == [earlier]
