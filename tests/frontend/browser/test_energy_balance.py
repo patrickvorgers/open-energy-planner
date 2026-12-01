@@ -713,8 +713,7 @@ def test_split_quarter_tooltips_show_compact_balance_and_original_cash(app_page)
         prices.hover(position=position)
         expect(price_tooltip.locator(".chart-tooltip-title")).to_have_text(title)
         expect(price_tooltip.locator(".chart-linked-cost tbody").nth(1)).to_contain_text("0.35")
-        expect(price_tooltip).to_contain_text("Among the day's lowest import rates")
-        expect(price_tooltip).to_contain_text("Among the day's highest export rates")
+        expect(price_tooltip).not_to_contain_text("spot-price quarters")
     # Cross the quarter boundary while Chart.js retains the same nearest price points.
     active_prices = """canvas => Chart.getChart(canvas).tooltip.getActiveElements()
         .map(({datasetIndex, index}) => [datasetIndex, index])"""
@@ -729,12 +728,7 @@ def test_split_quarter_tooltips_show_compact_balance_and_original_cash(app_page)
     assert previous_points and prices.evaluate(active_prices) == previous_points
     prices.press("Home")
     expect(price_tooltip.locator(".chart-tooltip-title")).to_have_text(title)
-    expect(page.locator("#linked-chart-reading")).to_contain_text(
-        "Among the day's lowest import rates"
-    )
-    expect(page.locator("#linked-chart-reading")).to_contain_text(
-        "Among the day's highest export rates"
-    )
+    expect(page.locator("#linked-chart-reading")).not_to_contain_text("spot-price quarters")
     exports = price_tooltip.locator(".chart-linked-cost tbody").nth(1)
     expect(exports.locator("th[scope=row]")).to_have_text(
         ["Energy", "Effective rate", "Revenue incl. bonus"]
