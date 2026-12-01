@@ -72,43 +72,17 @@ def parse_contract(
     periods = body.get("periods")
     if not isinstance(periods, list) or not 1 <= len(periods) <= MAX_CONTRACT_RULE_ITEMS:
         raise ValueError("Expected 1-64 contract periods")
-    converted = []
-    for period in periods:
-        required = {
-            "effective_from",
-            "effective_until",
-            "import_formula",
-            "export_formula",
-        }
-        if (
-            not isinstance(period, dict)
-            or not required <= set(period)
-            or set(period) - required - {"contract_start"}
-        ):
-            raise ValueError("Unsupported contract period")
-        converted.append(
-            ContractPeriod(
-                effective_instant(period["effective_from"], installation_timezone),
-                effective_instant(period["effective_until"], installation_timezone)
-                if period["effective_until"] is not None
-                else None,
-                Formula(period["import_formula"]),
-                Formula(period["export_formula"]),
-                effective_instant(period["contract_start"], installation_timezone)
-                if period.get("contract_start") is not None
-                else None,
-            )
-        )
+    converted = tuple(_parse_tariff_period(period, installation_timezone) for period in periods)
     result = ContractSchedule(
         body["contract_id"],
         body["market_area"],
         body["currency"],
         recorded_at,
-        tuple(converted),
+        converted,
         parse_bonuses(
             body.get("bonuses", []),
             installation_timezone=installation_timezone,
-            periods=tuple(converted),
+            periods=converted,
             contract_id=body["contract_id"],
         ),
     )
@@ -116,14 +90,46 @@ def parse_contract(
     # Every actual input is checked again. Samples cannot prove all prices valid.
     result.preview()
     if validate_examples:
-        document = contract_document(result)
-        samples = [sample for period in document["preview"] for sample in period]
-        samples.extend(
-            sample for bonus in document.get("bonus_preview", []) for sample in bonus["samples"]
-        )
-        if any(sample.get("issue") for sample in samples):
-            raise ValueError("Undefined illustrative contract rate")
+        _validate_rate_examples(result)
     return result
+
+
+def _parse_tariff_period(period, installation_timezone):
+    """Decode one period with its own rule and supplier start boundaries."""
+    required = {
+        "effective_from",
+        "effective_until",
+        "import_formula",
+        "export_formula",
+    }
+    if (
+        not isinstance(period, dict)
+        or not required <= set(period)
+        or set(period) - required - {"contract_start"}
+    ):
+        raise ValueError("Unsupported contract period")
+    return ContractPeriod(
+        effective_instant(period["effective_from"], installation_timezone),
+        effective_instant(period["effective_until"], installation_timezone)
+        if period["effective_until"] is not None
+        else None,
+        Formula(period["import_formula"]),
+        Formula(period["export_formula"]),
+        effective_instant(period["contract_start"], installation_timezone)
+        if period.get("contract_start") is not None
+        else None,
+    )
+
+
+def _validate_rate_examples(contract):
+    """Use all current display samples when admitting a new contract revision."""
+    document = contract_document(contract)
+    samples = [sample for period in document["preview"] for sample in period]
+    samples.extend(
+        sample for bonus in document.get("bonus_preview", []) for sample in bonus["samples"]
+    )
+    if any(sample.get("issue") for sample in samples):
+        raise ValueError("Undefined illustrative contract rate")
 
 
 def rate_example(market, calculators):
