@@ -103,6 +103,7 @@ function monday(day) {
 export function createPeriodSelector(host, {dayOnly = false, onChange, label = "Period", describedBy} = {}) {
     let start = null, end = null, minimum = null, maximum = null, available = null, preset = "custom";
     let month = null, anchor = null, disabled = true, openingPreset = "custom", committed = false;
+    let draftEdited = false;
     const unit = dayOnly ? "day" : "period", choose = "Choose " + unit;
     const control = make("div", "period-control"); control.setAttribute("role", "group"); control.setAttribute("aria-label", label);
     const previous = button("‹", "Previous " + unit, () => navigate(-1));
@@ -172,6 +173,7 @@ export function createPeriodSelector(host, {dayOnly = false, onChange, label = "
     function open() {
         if (disabled) return;
         openingPreset = preset; committed = false;
+        draftEdited = false;
         instruction.textContent = dayOnly ? "Choose one whole day." : "Choose a start date and an end date.";
         from.value = start || maximum || localDate(); to.value = end || from.value; month = (end || from.value).slice(0, 7); anchor = null; error.textContent = "";
         draw(); dialog.showModal();
@@ -179,6 +181,7 @@ export function createPeriodSelector(host, {dayOnly = false, onChange, label = "
     function moveMonth(direction) {month = new Date(Date.UTC(Number(month.slice(0, 4)), Number(month.slice(5)) - 1 + direction, 1)).toISOString().slice(0, 7); draw();}
     /** Manual date edits update the draft and display its month without committing it. */
     function editDate(value) {
+        draftEdited = true;
         preset = "custom";
         anchor = null;
         error.textContent = "";
@@ -192,6 +195,7 @@ export function createPeriodSelector(host, {dayOnly = false, onChange, label = "
             if (allowed(value, value)) {commit(value, value); dialog.close();}
             return;
         }
+        draftEdited = true;
         if (!anchor) {
             anchor = value;
             from.value = value;
@@ -208,20 +212,22 @@ export function createPeriodSelector(host, {dayOnly = false, onChange, label = "
     /** Build real date buttons with the same inclusive edges and interior range styling. */
     function drawDates(first, last, leading) {
         days.replaceChildren();
+        const draftStart = from.value, draftEnd = dayOnly ? draftStart : to.value;
         for (let index = 0; index < leading; index++) days.append(make("span"));
         for (let day = first; day <= last; day = shiftDay(day, 1)) {
             const element = button(String(Number(day.slice(-2))), dateLabel(day), () => selectDate(day));
             element.dataset.date = day;
             element.disabled = !allowed(day, day);
-            element.classList.toggle("period-edge", day === from.value || day === to.value);
-            element.classList.toggle("period-inside", day > from.value && day < to.value);
-            element.setAttribute("aria-pressed", String(day >= from.value && day <= (dayOnly ? from.value : to.value)));
+            element.classList.toggle("period-edge", day === draftStart || day === draftEnd);
+            element.classList.toggle("period-inside", day > draftStart && day < draftEnd);
+            element.setAttribute("aria-pressed", String(day >= draftStart && day <= draftEnd));
             days.append(element);
         }
     }
     /** Refresh shortcuts after date buttons so all entry points share the active limits. */
     function drawShortcuts() {
-        for (const [key, element] of presets) {const range = key === "custom" ? null : presetRange(key); element.disabled = Boolean(range && !allowed(range.start, range.end)); element.setAttribute("aria-pressed", String(key === preset));}
+        const activePreset = draftEdited ? "custom" : preset;
+        for (const [key, element] of presets) {const range = key === "custom" ? null : presetRange(key); element.disabled = Boolean(range && !allowed(range.start, range.end)); element.setAttribute("aria-pressed", String(key === activePreset));}
     }
     /** Restore the user's date focus after replacing the month, falling back to an enabled date. */
     function restoreCalendarFocus(focusedDate) {
@@ -266,7 +272,14 @@ export function createPeriodSelector(host, {dayOnly = false, onChange, label = "
         set({start: first = start, end: last = end, min = minimum, max = maximum, availableDays, enabled = true, selection = preset} = {}) {
             minimum = min; maximum = max; available = availableDays ? new Set(availableDays) : available; disabled = !enabled; preset = selection;
             updateDates(first, last);
-            refresh(); if (dialog.open) {from.value = start || ""; to.value = end || ""; draw();}
+            refresh();
+            if (dialog.open) {
+                if (!draftEdited) {
+                    from.value = start || "";
+                    to.value = end || "";
+                }
+                draw();
+            }
         },
     };
 }

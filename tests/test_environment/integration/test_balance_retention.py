@@ -17,6 +17,67 @@ from tests.custom_component.support.chain import (
 )
 
 
+async def _assert_repair_recovery(hass, repair_store, revision):
+    """Prove clean commit, mixed readback refusal and no-write rollback on one exact revision."""
+    from copy import deepcopy
+
+    completed = await repair_store.async_load()
+    assert completed["before"]["hour"]["sensor.test_export"][0]["state"] == pytest.approx(102)
+    await repair_store.async_save({**completed, "status": "applying"})
+    with pytest.raises(ValueError, match="outcome is ambiguous"):
+        await hass.services.async_call(
+            "oep_test_fixture",
+            "repair_energy_balance",
+            {"apply": True, "expected_revision": revision},
+            blocking=True,
+            return_response=True,
+        )
+    with pytest.raises(ValueError, match="exact interrupted revision"):
+        await hass.services.async_call(
+            "oep_test_fixture",
+            "repair_energy_balance",
+            {"resolve_ambiguous_revision": "stale"},
+            blocking=True,
+            return_response=True,
+        )
+    recovered = await hass.services.async_call(
+        "oep_test_fixture",
+        "repair_energy_balance",
+        {"resolve_ambiguous_revision": revision},
+        blocking=True,
+        return_response=True,
+    )
+    assert recovered["journal_status"] == "completed" and not recovered["applied"]
+    assert await repair_store.async_load() == completed
+    incomplete = deepcopy(completed)
+    incomplete["status"] = "applying"
+    for entities in incomplete["after"].values():
+        for rows in entities.values():
+            rows[0]["sum"] += 1
+    await repair_store.async_save(incomplete)
+    with pytest.raises(ValueError, match="mixed or unverifiable"):
+        await hass.services.async_call(
+            "oep_test_fixture",
+            "repair_energy_balance",
+            {"resolve_ambiguous_revision": revision},
+            blocking=True,
+            return_response=True,
+        )
+    assert await repair_store.async_load() == incomplete
+    # An interrupted operation that queued nothing can close without any write.
+    incomplete["before"] = completed["after"]
+    await repair_store.async_save(incomplete)
+    aborted = await hass.services.async_call(
+        "oep_test_fixture",
+        "repair_energy_balance",
+        {"resolve_ambiguous_revision": revision},
+        blocking=True,
+        return_response=True,
+    )
+    assert aborted["journal_status"] == "aborted" and not aborted["applied"]
+    await repair_store.async_save(completed)
+
+
 @pytest.mark.parametrize("origin_reset", [False, True])
 @pytest.mark.parametrize("source_spike", [False, True])
 def test_native_balance_preview_apply_keeps_preferences_and_both_statistics_resolutions(
@@ -345,63 +406,7 @@ def test_native_balance_preview_apply_keeps_preferences_and_both_statistics_reso
                 await Store(hass, 1, "oep_test_balance_repairs." + entry.entry_id).async_load()
             )["status"] == "completed"
             repair_store = Store(hass, 1, "oep_test_balance_repairs." + entry.entry_id)
-            completed = await repair_store.async_load()
-            assert completed["before"]["hour"]["sensor.test_export"][0]["state"] == pytest.approx(
-                102
-            )
-            await repair_store.async_save({**completed, "status": "applying"})
-            with pytest.raises(ValueError, match="outcome is ambiguous"):
-                await hass.services.async_call(
-                    "oep_test_fixture",
-                    "repair_energy_balance",
-                    {"apply": True, "expected_revision": preview["revision"]},
-                    blocking=True,
-                    return_response=True,
-                )
-            with pytest.raises(ValueError, match="exact interrupted revision"):
-                await hass.services.async_call(
-                    "oep_test_fixture",
-                    "repair_energy_balance",
-                    {"resolve_ambiguous_revision": "stale"},
-                    blocking=True,
-                    return_response=True,
-                )
-            recovered = await hass.services.async_call(
-                "oep_test_fixture",
-                "repair_energy_balance",
-                {"resolve_ambiguous_revision": preview["revision"]},
-                blocking=True,
-                return_response=True,
-            )
-            assert recovered["journal_status"] == "completed" and not recovered["applied"]
-            assert await repair_store.async_load() == completed
-            incomplete = deepcopy(completed)
-            incomplete["status"] = "applying"
-            for entities in incomplete["after"].values():
-                for rows in entities.values():
-                    rows[0]["sum"] += 1
-            await repair_store.async_save(incomplete)
-            with pytest.raises(ValueError, match="mixed or unverifiable"):
-                await hass.services.async_call(
-                    "oep_test_fixture",
-                    "repair_energy_balance",
-                    {"resolve_ambiguous_revision": preview["revision"]},
-                    blocking=True,
-                    return_response=True,
-                )
-            assert await repair_store.async_load() == incomplete
-            # An interrupted operation that queued nothing can close without any write.
-            incomplete["before"] = completed["after"]
-            await repair_store.async_save(incomplete)
-            aborted = await hass.services.async_call(
-                "oep_test_fixture",
-                "repair_energy_balance",
-                {"resolve_ambiguous_revision": preview["revision"]},
-                blocking=True,
-                return_response=True,
-            )
-            assert aborted["journal_status"] == "aborted" and not aborted["applied"]
-            await repair_store.async_save(completed)
+            await _assert_repair_recovery(hass, repair_store, preview["revision"])
             from test_environment.oep_test_fixture.consumer import setup_consumer
 
             await setup_consumer(hass, entry)

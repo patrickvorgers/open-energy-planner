@@ -44,41 +44,19 @@ class CalculationHistory:
         """Detach bounded observation data without retaining a snapshot, plan or native solver."""
         result = outcome.result if outcome else None
         document = outcome.document if outcome else None
-        worker_offset = (
-            max(0, (result.started_at - started).total_seconds())
-            if result and result.started_at
-            else 0
-        )
-        row = {
+        return {
             "id": uuid4().hex,
             "started_at": started.isoformat(),
             "finished_at": finished.isoformat(),
             "duration_seconds": max(0, (finished - started).total_seconds()),
-            "time_limit_seconds": result.time_limit_seconds if result else None,
             "snapshot_id": snapshot.snapshot_id,
             "strategy": snapshot.strategy,
             "intervals": len(snapshot.problem.intervals),
             "reason": reason,
-            "stop_reason": result.stop_reason if result else None,
             "plan_id": document["plan_id"] if document and reason == "published" else None,
             "currency": document.get("currency") if document else None,
-            "build_seconds": result.build_seconds if result else None,
-            "solve_seconds": result.solve_seconds if result else None,
-            "financial_started_seconds": result.financial_started_seconds if result else None,
-            "first_candidate_seconds": (
-                result.first_candidate_seconds + worker_offset
-                if result and result.first_candidate_seconds is not None
-                else None
-            ),
-            "worker_start_seconds": worker_offset if result and result.started_at else None,
-            "progress": [
-                {**asdict(sample), "elapsed_seconds": sample.elapsed_seconds + worker_offset}
-                for sample in result.progress
-            ]
-            if result
-            else [],
+            **_solver_measurements(result, started),
         }
-        return row
 
     def write(self, observation):
         """Atomically persist one detached observation and its lightweight daily summary."""
@@ -93,9 +71,7 @@ class CalculationHistory:
 
     def detail(self, identity):
         """Read one retained observation without transferring every curve for its day."""
-        if not re.fullmatch(r"[0-9a-f]{32}", identity):
-            raise ValueError("Invalid calculation identity")
-        return self.documents.read("calculation-" + identity + ".json")
+        return self.documents.read(_detail_key(identity))
 
     def prune(self, before):
         """Atomically remove at most 128 expired summaries and their curves before an aware UTC cutoff.
@@ -116,16 +92,19 @@ class CalculationHistory:
             if rows and not expired:
                 return False
             identities = {row["id"] for row in expired}
-            if any(not re.fullmatch(r"[0-9a-f]{32}", identity) for identity in identities):
-                raise ValueError("Invalid calculation identity")
-            for identity in identities:
-                self.documents.delete("calculation-" + identity + ".json")
-            remaining = [row for row in rows if row["id"] not in identities]
-            if remaining:
-                self.documents.write(name, remaining)
-            else:
-                self.documents.delete(name)
+            self._remove_expired(name, rows, identities)
             return True
+
+    def _remove_expired(self, name, rows, identities):
+        """Remove verified detail keys and update their index within the caller's transaction."""
+        keys = [_detail_key(identity) for identity in identities]
+        for key in keys:
+            self.documents.delete(key)
+        remaining = [row for row in rows if row["id"] not in identities]
+        if remaining:
+            self.documents.write(name, remaining)
+        else:
+            self.documents.delete(name)
 
     def day(self, selected, timezone):
         """Read UTC partitions surrounding a real local date, including 23-hour and 25-hour days."""
@@ -148,6 +127,107 @@ class CalculationHistory:
         return sorted(rows, key=lambda row: datetime.fromisoformat(row["started_at"]))
 
 
+def _solver_measurements(result, started):
+    """Detach native solver metrics and express progress on the whole-round clock."""
+    return {
+        "time_limit_seconds": result.time_limit_seconds if result else None,
+        "stop_reason": result.stop_reason if result else None,
+        "build_seconds": result.build_seconds if result else None,
+        "solve_seconds": result.solve_seconds if result else None,
+        "financial_started_seconds": result.financial_started_seconds if result else None,
+        **_worker_timing(result, started),
+    }
+
+
+def _worker_timing(result, started):
+    """Keep unknown timestamps distinct from measured zero-second offsets."""
+    if not result:
+        return {"first_candidate_seconds": None, "worker_start_seconds": None, "progress": []}
+
+    worker_start = None
+    if result.started_at:
+        worker_start = max(0, (result.started_at - started).total_seconds())
+    offset = worker_start or 0
+    candidate = result.first_candidate_seconds
+    return {
+        "first_candidate_seconds": candidate + offset if candidate is not None else None,
+        "worker_start_seconds": worker_start,
+        "progress": [
+            {**asdict(sample), "elapsed_seconds": sample.elapsed_seconds + offset}
+            for sample in result.progress
+        ],
+    }
+
+
+def _detail_key(identity):
+    """Validate an observation identifier before using it as a document key."""
+    if not re.fullmatch(r"[0-9a-f]{32}", identity):
+        raise ValueError("Invalid calculation identity")
+    return "calculation-" + identity + ".json"
+
+
+def _retention_cutoff(zone):
+    """Convert the first retained local midnight into a UTC boundary."""
+    if not zone:
+        return None
+    first, _ = retained_days(datetime.now(UTC), zone)
+    return datetime.combine(first, time(), ZoneInfo(zone)).astimezone(UTC)
+
+
+class _RetentionCleanup:
+    """Track cutoff coverage and rate-limit retries while the writer stays available."""
+
+    def __init__(self, history):
+        """Start with no completed cutoff and no retry delay."""
+        self.history = history
+        self.cleaned_before = None
+        self.failed = False
+        self.retry_at = 0.0
+
+    async def step(self, before):
+        """Prune at most one batch and return whether another pass may be useful."""
+        if before is None or before == self.cleaned_before:
+            return False
+        if asyncio.get_running_loop().time() < self.retry_at:
+            return False
+        try:
+            more = await asyncio.to_thread(self.history.prune, before)
+            if self.failed:
+                _LOGGER.info("Calculation history cleanup recovered. Automatic retention resumed")
+            self.failed = False
+            if not more:
+                self.cleaned_before = before
+            return more
+        except Exception as error:  # noqa: BLE001 - Isolate diagnostic maintenance and log only sanitized traces.
+            self._record_failure(error)
+            return False
+
+    def _record_failure(self, error):
+        """Log each failure episode once and back off independently of writes."""
+        if not self.failed:
+            _LOGGER.error(
+                "Calculation history cleanup failed (%s). Planning is unaffected. Retrying after the next clock check.\n%s",
+                type(error).__name__,
+                failure_trace(error),
+            )
+        self.failed = True
+        self.retry_at = asyncio.get_running_loop().time() + HISTORY_CLOCK_POLL_SECONDS
+
+
+async def _write_retained(history, observation, timezone):
+    """Check retention again after waiting for an observation to arrive."""
+    try:
+        before = _retention_cutoff(timezone())
+        if before is None or datetime.fromisoformat(observation["started_at"]) >= before:
+            await asyncio.to_thread(history.write, observation)
+    except Exception as error:  # noqa: BLE001 - Preserve optional recording isolation with sanitized traces.
+        _LOGGER.error(
+            "Calculation history write failed (%s). Planning is unaffected.\n%s",
+            type(error).__name__,
+            failure_trace(error),
+        )
+
+
 def register(app, documents, timezone):
     """Register an authenticated daily view and return the coordinator's nonblocking recorder."""
     history = CalculationHistory(documents)
@@ -155,37 +235,9 @@ def register(app, documents, timezone):
 
     async def write_pending():
         """Serialize bounded cleanup and writes off-loop, including startup and idle clock changes."""
-        cleaned_before, cleanup_failed, retry_at = None, False, 0.0
+        cleanup = _RetentionCleanup(history)
         while True:
-            zone = timezone()
-            first = retained_days(datetime.now(UTC), zone)[0] if zone else None
-            before = (
-                datetime.combine(first, time(), ZoneInfo(zone)).astimezone(UTC) if first else None
-            )
-            more = False
-            if (
-                before is not None
-                and before != cleaned_before
-                and asyncio.get_running_loop().time() >= retry_at
-            ):
-                try:
-                    more = await asyncio.to_thread(history.prune, before)
-                    if cleanup_failed:
-                        _LOGGER.info(
-                            "Calculation history cleanup recovered. Automatic retention resumed"
-                        )
-                    cleanup_failed = False
-                    if not more:
-                        cleaned_before = before
-                except Exception as error:  # noqa: BLE001 - Isolate diagnostic maintenance and log only sanitized traces.
-                    if not cleanup_failed:
-                        _LOGGER.error(
-                            "Calculation history cleanup failed (%s). Planning is unaffected. Retrying after the next clock check.\n%s",
-                            type(error).__name__,
-                            failure_trace(error),
-                        )
-                    cleanup_failed = True
-                    retry_at = asyncio.get_running_loop().time() + HISTORY_CLOCK_POLL_SECONDS
+            more = await cleanup.step(_retention_cutoff(timezone()))
             if more and pending.empty():
                 continue
             try:
@@ -195,22 +247,7 @@ def register(app, documents, timezone):
             try:
                 if observation is None:
                     return
-                # The calendar boundary can change while the queue is idle.
-                zone = timezone()
-                first = retained_days(datetime.now(UTC), zone)[0] if zone else None
-                before = (
-                    datetime.combine(first, time(), ZoneInfo(zone)).astimezone(UTC)
-                    if first
-                    else None
-                )
-                if before is None or datetime.fromisoformat(observation["started_at"]) >= before:
-                    await asyncio.to_thread(history.write, observation)
-            except Exception as error:  # noqa: BLE001 - Preserve optional recording isolation with sanitized traces.
-                _LOGGER.error(
-                    "Calculation history write failed (%s). Planning is unaffected.\n%s",
-                    type(error).__name__,
-                    failure_trace(error),
-                )
+                await _write_retained(history, observation, timezone)
             finally:
                 pending.task_done()
 
