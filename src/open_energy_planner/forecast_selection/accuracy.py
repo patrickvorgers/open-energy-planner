@@ -216,6 +216,18 @@ def _live_windows(
     return windows
 
 
+def _matches_measured_day(window, actual, day, timezone):
+    """Require unchanged energy measurements for every hour in the retained local day."""
+    hours, _ = comparison_hours(day, timezone)
+    measured = [actual.get(hour) for hour in hours]
+    # Drop a corrected day while its replacement score is computed off the live path.
+    return (
+        window["hours"] == len(hours)
+        and all(value is not None for value in measured)
+        and digest(measured) == window["actual_version"]
+    )
+
+
 def _matching_replays(replays, live_days, forecasts, actual, today, timezone, excluded_dates):
     """Yield historical days with current measurements and matching local-hour coverage."""
     from .device_history import REPLAY_HISTORY_DAYS
@@ -223,22 +235,13 @@ def _matching_replays(replays, live_days, forecasts, actual, today, timezone, ex
     for window in replays:
         day_text = window["day"]
         day = date.fromisoformat(day_text)
-        if (
-            not 0 < (today - day).days <= REPLAY_HISTORY_DAYS
-            or day_text in live_days
-            or day_text in excluded_dates
-            or "*" in excluded_dates
-            or set(window["mae_kwh"]) != set(forecasts)
-        ):
+        if not 0 < (today - day).days <= REPLAY_HISTORY_DAYS or day_text in live_days:
             continue
-        hours, _ = comparison_hours(day, timezone)
-        measured = [actual.get(hour) for hour in hours]
-        # Drop a corrected day while its replacement score is computed off the live path.
-        if (
-            window["hours"] == len(hours)
-            and all(value is not None for value in measured)
-            and digest(measured) == window["actual_version"]
-        ):
+        if day_text in excluded_dates or "*" in excluded_dates:
+            continue
+        if set(window["mae_kwh"]) != set(forecasts):
+            continue
+        if _matches_measured_day(window, actual, day, timezone):
             yield window
 
 
