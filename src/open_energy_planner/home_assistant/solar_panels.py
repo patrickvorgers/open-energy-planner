@@ -81,6 +81,19 @@ def follow_panels(source: SolarSource, settings: PanelSettings):
     return source
 
 
+def _validate_managed_panels(source, retained, settings):
+    """Require the latest authorized geometry or the retained geometry during an outage."""
+    if settings.state == PanelState.UNAVAILABLE and retained is None:
+        raise ValueError("Wait for complete Home Assistant panel settings")
+    expected = follow_panels(retained or source, settings)
+    if (source.capacity_w, source.geometry, source.ha_imports) != (
+        expected.capacity_w,
+        expected.geometry,
+        expected.ha_imports,
+    ):
+        raise ValueError("Panel settings are managed in Home Assistant. Reload before saving")
+
+
 def validate_panel_settings(candidate, current, catalogue):
     """Reject HTTP overrides of HA-owned geometry, including while its metadata is unavailable."""
     previous = {source.entity_id: source for source in current.sources} if current else {}
@@ -88,16 +101,6 @@ def validate_panel_settings(candidate, current, catalogue):
         retained = previous.get(source.entity_id)
         settings = panel_settings(catalogue, source.entity_id, retained)
         if settings.managed:
-            if settings.state == PanelState.UNAVAILABLE and retained is None:
-                raise ValueError("Wait for complete Home Assistant panel settings")
-            expected = follow_panels(retained or source, settings)
-            if (source.capacity_w, source.geometry, source.ha_imports) != (
-                expected.capacity_w,
-                expected.geometry,
-                expected.ha_imports,
-            ):
-                raise ValueError(
-                    "Panel settings are managed in Home Assistant. Reload before saving"
-                )
+            _validate_managed_panels(source, retained, settings)
         elif source.ha_imports:
             raise ValueError("The solar forecast link changed. Reload before saving")

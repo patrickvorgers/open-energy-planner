@@ -84,15 +84,14 @@ const MAX_TIME_AXIS_LABELS = 6;
 const DAILY_DATE_LABEL_MIN_WIDTH_PX = 120;
 const FORECAST_PRICE_DASH = [2, 4];
 const PRICE_EXTREME_COLORS = {cheapest: "#16816b", most_expensive: "#bf5c32"};
-const PLAN_RANK_NOTES = {
-    cheapest: "Among the day's lowest import rates in this plan",
-    most_expensive: "Among the day's highest export rates in this plan"
+const DAILY_PRICE_NOTES = {
+    cheapest: "One of this day's 12 cheapest spot-price quarters",
+    most_expensive: "One of this day's 12 most expensive spot-price quarters"
 };
 const LINKED_CHART_IDS = ["plan-chart", "price-chart"];
 const INTERVAL_POINTER_EVENTS = new Set(["mousemove", "touchstart", "touchmove"]);
 const LINKED_LEFT_AXIS_PX = 64;
 const LINKED_RIGHT_AXIS_PX = 58;
-const DAILY_HIGHLIGHT_QUARTERS = 12;
 const PRICE_SERIES = {
     spot: {name: "Spot market rate", color: "#d9a300"},
     buy: {name: "Import rate", color: "#d56788"},
@@ -401,7 +400,7 @@ function renderLinkedTooltip(chart, tooltip, interval, y, pinned = true) {
         title.className = "chart-tooltip-title";
         title.textContent = `From ${when(start)} to ${when(end)}`;
         tooltip.replaceChildren(title, linkedCostTable(interval));
-        const notes = [interval.priceStatus, ...planRankNotes(time, interval)].filter(Boolean);
+        const notes = [interval.priceStatus, ...dailyPriceNotes(time, interval)].filter(Boolean);
         if (interval.coveredStart !== start || interval.coveredEnd !== end) {
             notes.unshift(`Partial quarter: ${when(interval.coveredStart)} to ${when(interval.coveredEnd)} only.`);
         }
@@ -628,9 +627,6 @@ const dailyPriceExtremes = {id: "dailyPriceExtremes", beforeDatasetsDraw(instanc
 async function loadDailyPrices(instance) {
     const timestamps = instance.data.datasets.flatMap(dataset => dataset.data.map(point => point.x)).filter(Number.isFinite);
     const status = $("price-daily-status");
-    $("price-low-label").title = priceInputPlanId ? "Lowest import rates" : "Lowest spot prices";
-    $("price-high-label").title = priceInputPlanId ? "Highest export rates" : "Highest spot prices";
-    if (priceInputPlanId) { drawStoredPriceRankings(instance, status); return; }
     if (instance.dailyPricePending) return;
     if (!timestamps.length) { status.textContent = "Whole-day price rankings unavailable."; return; }
     instance.dailyPricePending = true;
@@ -664,7 +660,7 @@ function marketRankingStatus(days, descriptions) {
     return `Spot market prices ranked across each complete installation day, including elapsed quarters. ${provisional ? "Provisional selections can change with new prices. " : ""}${days.some(day => day.status === "final") ? "Final selections are retained. " : ""}${incomplete ? "Incomplete days have no ranking. " : ""}${descriptions.join(": ")}`;
 }
 
-/** Project the market preview selection and its accessible whole-day explanation. */
+/** Project the shared whole-day selections and their accessible explanation. */
 function updateMarketRankings(instance, status, days) {
     const dailyDocument = JSON.stringify(days);
     if (dailyDocument === instance.dailyPriceDocument) { status.textContent = instance.dailyPriceStatus; return; }
@@ -681,62 +677,21 @@ function updateMarketRankings(instance, status, days) {
     instance.update("none");
 }
 
-/** Rank once per original plan, including elapsed intervals outside the selected view. */
-function drawStoredPriceRankings(instance, status) {
-    if (instance.dailyPriceQuarters) return;
-    // Rank the stored plan, including elapsed intervals. Narrowing the view never changes the selection.
-    const days = new Map();
-    for (const interval of inspectSteps) {
-        if (!Number.isFinite(interval.start) || !(interval.end > interval.start)) continue;
-        const date = localDate(interval.start);
-        if (!days.has(date)) days.set(date, []);
-        days.get(date).push(interval);
-    }
-    instance.dailyPriceQuarters = [...days.values()].flatMap(intervals => [
-        ...rankPlanRates(intervals, "buyRate", "cheapest", 1),
-        ...rankPlanRates(intervals, "rankedExportRate", "most_expensive", -1)
-    ]);
-    status.textContent = "Up to 12 intervals per day within the original plan. The cheapest quarters use import rates. The most expensive quarters use export rates including eligible bonus before the volume cap.";
-    instance.draw();
-}
-
-/** Keep gaps out of the rate ranking and resolve equal rates consistently in time order. */
-function rankPlanRates(intervals, field, extreme, order) {
-    return intervals.filter(interval => Number.isFinite(interval[field]))
-        .sort((a, b) => order * (a[field] - b[field]) || a.start - b.start)
-        .slice(0, DAILY_HIGHLIGHT_QUARTERS).map(({start, end}) => ({start, end, extreme}));
-}
-
-/** Explain a quarter's rank only when selected intervals cover it continuously. */
-function planRankNotes(time, quarter = null) {
+/** Show a retained market rank only when it covers the selected time or full interval. */
+function dailyPriceNotes(time, interval = null) {
     const marks = charts.get("price-chart")?.dailyPriceQuarters ?? [];
-    if (!quarter) {
-        return marks.filter(mark => mark.start <= time && time < mark.end)
-            .map(mark => PLAN_RANK_NOTES[mark.extreme]);
-    }
-    const {coveredStart, coveredEnd} = quarter;
-    const overlapping = marks.filter(mark => mark.start < coveredEnd && mark.end > coveredStart)
-        .sort((first, second) => first.start - second.start);
-    return Object.entries(PLAN_RANK_NOTES).flatMap(([extreme, note]) => {
-        let coveredThrough = coveredStart;
-        for (const mark of overlapping) {
-            if (mark.start > coveredThrough) break;
-            if (mark.extreme === extreme) coveredThrough = Math.max(coveredThrough, mark.end);
-        }
-        return coveredThrough >= coveredEnd ? [note] : [];
-    });
+    const mark = marks.find(({start, end}) => interval
+        ? start <= interval.coveredStart && end >= interval.coveredEnd
+        : start <= time && time < end);
+    return mark ? [`${DAILY_PRICE_NOTES[mark.extreme]}: ${optionLabel(mark.status)}`] : [];
 }
-/** Explain the selected mark using the ranked contract rate or the spot preview's status. */
+
 function priceTooltipNotes(item, step, priceHoverTime) {
     const time = Number.isFinite(priceHoverTime) ? priceHoverTime : item.parsed.x;
-    if (priceInputPlanId) return [step?.priceStatus, ...planRankNotes(time)].filter(Boolean);
-    const quarter = item.chart.dailyPriceQuarters?.find(quarter => quarter.start <= time && time < quarter.end);
-    if (!quarter) return [];
-    const label = quarter.extreme === "cheapest" ? "12 cheapest spot-price quarters" : "12 most expensive spot-price quarters";
-    return [`One of this day's ${label}: ${optionLabel(quarter.status)}`];
+    return [priceInputPlanId ? step?.priceStatus : null, ...dailyPriceNotes(time)].filter(Boolean);
 }
 
-/** Supply interval evidence and identify the applicable market or plan ranking. */
+/** Supply interval evidence and identify any retained whole-day market ranking. */
 function chartTooltipNotes(items, {id, balance, axisTime, priceHoverTime}) {
     if (balance && items.length) {
         const bar = items.find(item => item.raw.start != null)?.raw;
@@ -1757,7 +1712,7 @@ function intervalContractRates({plan, bonusRules, index, start, end, prices, tar
     }
     const buyRate = tariff ? tariff.buy_price : prices.buy_price;
     const sellRate = tariff ? tariff.sell_price : prices.sell_price;
-    return {spotRate: tariff?.market_price, buyRate, sellRate, exportWithBonus, rankedExportRate: bonusRules.length ? exportWithBonus : sellRate};
+    return {spotRate: tariff?.market_price, buyRate, sellRate, exportWithBonus};
 }
 
 /** Clear only chart data owned by the prior plan; a running standalone preview can stay. */

@@ -143,17 +143,26 @@ def automatic_plan_overview(app_page, request):
 @pytest.mark.parametrize("app_site", ["savings"], indirect=True)
 @pytest.mark.parametrize("historical", [False, True])
 def test_price_poll_preserves_original_plan_markers(automatic_plan_overview, historical):
-    """Latest and historical plans retain their original rate bands during refresh polling."""
+    """Latest and historical plans retain their final daily marks during refresh polling."""
     state = automatic_plan_overview
     page = state["page"]
+    start = state["beginning"]
+    end = start + timedelta(minutes=15)
+    day = {
+        "day": start.date().isoformat(),
+        "status": "final",
+        "currency": "EUR",
+        "quarters": [{"start": start.isoformat(), "end": end.isoformat(), "market_price": 0.1}],
+        "cheapest": [start.isoformat()],
+        "most_expensive": [],
+    }
+    page.route("**/v1/prices/daily?*", lambda route: route.fulfill(json={"days": [day]}))
     if historical:
         page.locator("#plan-version").select_option("older-plan")
     else:
         page.get_by_role("button", name="Refresh overview", exact=True).click()
     wait_for_product_reads(page)
-    expect(page.locator("#price-daily-status")).to_contain_text(
-        "The most expensive quarters use export rates"
-    )
+    expect(page.locator("#price-daily-status")).to_contain_text("Final selections are retained")
     page.evaluate(
         "window.originalPriceChart = Chart.getChart(document.getElementById('price-chart'))"
     )
@@ -945,7 +954,7 @@ def test_hung_publication_read_times_out_before_the_next_completed_plan(
 
 @pytest.mark.parametrize("app_site", ["savings"], indirect=True)
 def test_hidden_page_resumes_once_and_slow_poll_keeps_user_selection(automatic_plan_overview):
-    """A late newest-plan response leaves the user's selected historical identity, exact rates and ranks intact."""
+    """A late newest-plan response leaves the user's selected historical identity, exact rates and chart state intact."""
     state = automatic_plan_overview
     page = state["page"]
     page.evaluate("window.forceHidden = true")
@@ -969,11 +978,14 @@ def test_hidden_page_resumes_once_and_slow_poll_keeps_user_selection(automatic_p
         return {rate: chart.data.datasets[1].data[0].y, ranks: chart.dailyPriceQuarters};
     }"""
     page.wait_for_function(
-        """() => Chart.getChart(document.getElementById('price-chart'))
-            ?.data.datasets[1]?.data[0]?.y === 0.17"""
+        """() => {
+            const chart = Chart.getChart(document.getElementById('price-chart'));
+            return chart?.data.datasets[1]?.data[0]?.y === 0.17
+                && !chart.dailyPricePending && Array.isArray(chart.dailyPriceQuarters);
+        }"""
     )
     frozen = page.evaluate(price_state)
-    assert frozen["rate"] == 0.17 and frozen["ranks"]
+    assert frozen["rate"] == 0.17
     reads = list(state["comparison_reads"])
     state["held_polls"][0].fulfill(json={"plans": state["plans"][:1], "next_before": None})
     expect(page.locator("#plan-version option")).to_have_count(3)
@@ -983,7 +995,7 @@ def test_hidden_page_resumes_once_and_slow_poll_keeps_user_selection(automatic_p
     assert page.evaluate(price_state) == frozen
     expect(page.locator("#current-price-status")).to_be_empty()
     expect(page.locator("#price-daily-status")).to_contain_text(
-        "The most expensive quarters use export rates"
+        "Spot market prices ranked across each complete installation day"
     )
 
 

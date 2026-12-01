@@ -385,7 +385,7 @@ def _checked_native_weights(model_json):
 
 
 def _validate_learner_header(body, learner):
-    """Require the saved library, feature schema and compatible regression objective."""
+    """Require the saved library and feature schema before checking the objective."""
     if (
         body["version"] != [3, 4, 1]
         or any(type(value) is not int for value in body["version"])
@@ -393,7 +393,15 @@ def _validate_learner_header(body, learner):
         or learner["feature_types"] != []
         or learner["attributes"] != {}
         or learner["gradient_booster"]["name"] != "gbtree"
-        or learner["objective"]["name"] != "reg:squarederror"
+    ):
+        raise ValueError("Unsupported solar model structure")
+    _validate_scalar_regression(learner)
+
+
+def _validate_scalar_regression(learner):
+    """Require a scalar numeric regression model for the same feature schema."""
+    if (
+        learner["objective"]["name"] != "reg:squarederror"
         or learner["learner_model_param"]["num_feature"] != str(len(FEATURE_NAMES))
         or learner["learner_model_param"]["num_class"] != "0"
         or learner["learner_model_param"]["num_target"] != "1"
@@ -403,11 +411,20 @@ def _validate_learner_header(body, learner):
 
 def _validate_ensemble(model, trees):
     """Require bounded scalar trees, with exactly one numeric tree per round."""
+    tree_count = len(trees)
+    if not 1 <= tree_count <= TREE_ROUNDS or model["gbtree_model_param"] != {
+        "num_parallel_tree": "1",
+        "num_trees": str(tree_count),
+    }:
+        raise ValueError("Unsupported solar model structure")
+    _validate_tree_rounds(model, tree_count)
+
+
+def _validate_tree_rounds(model, tree_count):
+    """Require one numeric tree per round without categorical encodings."""
     if (
-        not 1 <= len(trees) <= TREE_ROUNDS
-        or model["gbtree_model_param"] != {"num_parallel_tree": "1", "num_trees": str(len(trees))}
-        or model["iteration_indptr"] != list(range(len(trees) + 1))
-        or model["tree_info"] != [0] * len(trees)
+        model["iteration_indptr"] != list(range(tree_count + 1))
+        or model["tree_info"] != [0] * tree_count
         or any(type(value) is not int for value in model["tree_info"] + model["iteration_indptr"])
         or any(model["cats"].values())
     ):
@@ -731,6 +748,26 @@ def _trend_model(rows, trend):
     return _train(tuple((row[0], None, row[2] / trend.factor(row[0]), row[3]) for row in rows))
 
 
+def _row_coverage(rows):
+    """Count distinct outcome hours and days independent of weather sample multiplicity."""
+    return len({row[0] for row in rows}), len({row[0].date() for row in rows})
+
+
+def _trend_fold_rows(rows, start, end):
+    """Keep the fit strictly before its chronologically following fold."""
+    return (
+        tuple(row for row in rows if row[0] < start),
+        tuple(row for row in rows if start <= row[0] < end),
+    )
+
+
+def _prediction_error(rows, predictions):
+    """Compare predictions with measured outcomes on the same hourly basis."""
+    return _hourly_mae(
+        rows, [abs(predicted - row[2]) for row, predicted in zip(rows, predictions, strict=True)]
+    )
+
+
 @lru_cache(maxsize=16)
 def _choose_trend(rows, max_power_kw):
     """Keep trend estimation and eight seasonal tests entirely inside the training partition.
@@ -742,13 +779,9 @@ def _choose_trend(rows, max_power_kw):
     baseline_json = _train(rows)
     folds = []
     for start, end in quarterly_windows(rows):
-        earlier = tuple(row for row in rows if row[0] < start)
-        later = tuple(row for row in rows if start <= row[0] < end)
-        if (
-            not earlier
-            or len({row[0] for row in later}) < MIN_FOLD_HOURS
-            or len({row[0].date() for row in later}) < MIN_FOLD_DAYS
-        ):
+        earlier, later = _trend_fold_rows(rows, start, end)
+        hours, days = _row_coverage(later)
+        if not earlier or hours < MIN_FOLD_HOURS or days < MIN_FOLD_DAYS:
             break
         earlier_json = _train(earlier)
         try:
@@ -770,17 +803,18 @@ def _choose_trend(rows, max_power_kw):
                 earlier[-1][0] + timedelta(hours=1),
                 start,
                 end,
-                _hourly_mae(
-                    later, [abs(value - row[2]) for row, value in zip(later, plain, strict=True)]
-                ),
-                _hourly_mae(
-                    later, [abs(value - row[2]) for row, value in zip(later, adjusted, strict=True)]
-                ),
+                _prediction_error(later, plain),
+                _prediction_error(later, adjusted),
                 trend.annual_change,
-                len({row[0] for row in later}),
-                len({row[0].date() for row in later}),
+                hours,
+                days,
             )
         )
+    return _apply_validated_trend(rows, baseline_json, folds, max_power_kw)
+
+
+def _apply_validated_trend(rows, baseline_json, folds, max_power_kw):
+    """Use the final fit only when the seasonal folds support a safe trend."""
     try:
         final_trend = (
             estimate_trend(rows, _predict_rows(baseline_json, rows, max_power_kw))
@@ -843,9 +877,8 @@ def _weather_exclusion(conditions, known_at, over_meter_limit):
     return None
 
 
-def _training_rows(source, measured_hours, samples, geometry, known_at):
-    """Combine eligible measured hours with weather and preserve the owned exclusion order."""
-    rows, excluded, diagnostics = [], [], []
+def _daylight_meter_hours(measured_hours, geometry, excluded):
+    """Retain metering exclusions ahead of daylight and weather admission."""
     for instant, observed, reason, over_meter_limit in measured_hours:
         if reason is not None:
             excluded.append((instant, reason))
@@ -854,16 +887,28 @@ def _training_rows(source, measured_hours, samples, geometry, known_at):
         if hour_geometry[3] == 0:
             excluded.append((instant, "outside_daylight"))
             continue
+        yield instant, observed, over_meter_limit, hour_geometry
+
+
+def _physical_target(source, expected):
+    """Use the physical forecast at the same AC or DC boundary as the meter."""
+    if not expected:
+        return None
+    return expected.ac_kwh if source.measurement_boundary == "ac" else expected.dc_kwh
+
+
+def _training_rows(source, measured_hours, samples, geometry, known_at):
+    """Combine eligible measured hours with weather and preserve the owned exclusion order."""
+    rows, excluded, diagnostics = [], [], []
+    for instant, observed, over_meter_limit, hour_geometry in _daylight_meter_hours(
+        measured_hours, geometry, excluded
+    ):
         for conditions, expected in samples.get(instant, ((None, None),)):
             reason = _weather_exclusion(conditions, known_at, over_meter_limit)
             if reason is not None:
                 excluded.append((instant, reason))
                 continue
-            physical = (
-                (expected.ac_kwh if source.measurement_boundary == "ac" else expected.dc_kwh)
-                if expected
-                else None
-            )
+            physical = _physical_target(source, expected)
             rows.append(
                 (instant, physical, observed, _features(instant, conditions, hour_geometry))
             )
@@ -900,6 +945,95 @@ def _yield_anomalies(training, capacity_w):
     return anomalies
 
 
+type _TrainingRow = tuple[datetime, float | None, float, tuple[float, ...]]
+
+
+@dataclass(frozen=True)
+class _TrainingWindow:
+    """Keep the chronological split and its final-week bounds together."""
+
+    training: list[_TrainingRow]
+    validation: list[_TrainingRow]
+    validation_start: datetime
+    validation_end: datetime
+
+
+def _split_training_window(rows, before):
+    """Remove physical targets from training and retain them for the held-out comparison."""
+    end = before.replace(hour=0, minute=0, second=0, microsecond=0)
+    start = end - timedelta(days=VALIDATION_DAYS)
+    return _TrainingWindow(
+        [(row[0], None, row[2], row[3]) for row in rows if row[0] < start],
+        [row for row in rows if start <= row[0] < end],
+        start,
+        end,
+    )
+
+
+def _describe_training(source_hours, window, excluded, diagnostics, *, provider_weather):
+    """Describe admitted measured outcomes, sample counts and retained exclusion reasons."""
+    training, validation = window.training, window.validation
+    training_hours, training_days = _row_coverage(training)
+    validation_hours, validation_days = _row_coverage(validation)
+    return TrainingSummary(
+        TrainingStatus.INSUFFICIENT_HISTORY,
+        source_hours,
+        training_hours,
+        validation_hours,
+        dict(Counter(reason for _instant, reason in excluded)),
+        _periods(excluded),
+        validation_start=window.validation_start,
+        validation_end=window.validation_end,
+        training_days=training_days,
+        validation_days=validation_days,
+        diagnostic_counts=dict(Counter(reason for _instant, reason in diagnostics)),
+        diagnostic_periods=_periods(diagnostics),
+        training_start=training[0][0] if training else None,
+        training_end=training[-1][0] + timedelta(hours=1) if training else None,
+        weather_policy=FORECAST_WEATHER_POLICY if provider_weather else CONTROLLED_WEATHER_POLICY,
+        training_samples=len(training),
+        validation_samples=len(validation),
+    )
+
+
+def _incomplete_validation(summary, validation):
+    """Explain why the held-out week cannot compare PVWatts and the trained model."""
+    if summary.validation_hours < MIN_VALIDATION_HOURS or summary.validation_days < VALIDATION_DAYS:
+        return replace(summary, status=TrainingStatus.INSUFFICIENT_VALIDATION)
+    if any(row[1] is None for row in validation):
+        return replace(
+            summary,
+            status=TrainingStatus.INSUFFICIENT_VALIDATION,
+            issue="Historical model comparison needs matching PVWatts coverage.",
+        )
+    return None
+
+
+def _score_validation(model, validation, summary, baseline_error):
+    """Score the same measured week and retain the challenger even when the baseline wins."""
+    predictions = _predict_rows(model.model_json, validation, model.max_power_kw, model.time_trend)
+    tree_error = _prediction_error(validation, predictions)
+    preferred = baseline_error - tree_error >= max(
+        MIN_ABSOLUTE_GAIN_KWH, baseline_error * MIN_RELATIVE_GAIN
+    )
+    summary = replace(
+        summary,
+        status=TrainingStatus.NONLINEAR_SHADOW if preferred else TrainingStatus.BASELINE_PREFERRED,
+        baseline_mae_kwh=baseline_error,
+        tree_mae_kwh=tree_error,
+    )
+    return TrainingResult(model if preferred else None, summary, challenger=model)
+
+
+def _training_cutoffs(before, known_at):
+    """Require weather knowledge to extend at least as far as the outcome cutoff."""
+    before = aware(before)
+    known_at = aware(known_at) if known_at is not None else before
+    if known_at < before:
+        raise ValueError("Solar training knowledge precedes its outcome cutoff")
+    return before, known_at
+
+
 def fit_boosted_model(
     source,
     inverter,
@@ -921,11 +1055,7 @@ def fit_boosted_model(
     Raw cumulative history remains unchanged. Control declarations are bounded
     to their explicit historical UTC period and cannot authorize future outcomes.
     """
-    before = aware(before)
-    known_at = aware(known_at) if known_at is not None else before
-    if known_at < before:
-        raise ValueError("Solar training knowledge precedes its outcome cutoff")
-    source_hours = max(0, len(history.hours) - 1) if history else 0
+    before, known_at = _training_cutoffs(before, known_at)
     samples = _weather_samples(
         source, location, weather, physical_hours, forecast_runs, forecast_physical
     )
@@ -938,48 +1068,24 @@ def fit_boosted_model(
     )
     measured = _meter_hours(source, history, before, max_power_kw, feedback)
     rows, excluded, diagnostics = _training_rows(source, measured, samples, geometry, known_at)
-    validation_end = before.replace(hour=0, minute=0, second=0, microsecond=0)
-    cutoff = validation_end - timedelta(days=VALIDATION_DAYS)
-    training = [(row[0], None, row[2], row[3]) for row in rows if row[0] < cutoff]
-    validation = [row for row in rows if cutoff <= row[0] < validation_end]
+    window = _split_training_window(rows, before)
+    training, validation = window.training, window.validation
     diagnostics.extend(_yield_anomalies(training, source.capacity_w))
-    diagnostics = sorted(set(diagnostics))
-    training_days = len({row[0].date() for row in training})
-    validation_days = len({row[0].date() for row in validation})
-    summary = TrainingSummary(
-        TrainingStatus.INSUFFICIENT_HISTORY,
-        source_hours,
-        len({row[0] for row in training}),
-        len({row[0] for row in validation}),
-        dict(Counter(reason for _instant, reason in excluded)),
-        _periods(excluded),
-        validation_start=cutoff,
-        validation_end=validation_end,
-        training_days=training_days,
-        validation_days=validation_days,
-        diagnostic_counts=dict(Counter(reason for _instant, reason in diagnostics)),
-        diagnostic_periods=_periods(diagnostics),
-        training_start=training[0][0] if training else None,
-        training_end=training[-1][0] + timedelta(hours=1) if training else None,
-        weather_policy=FORECAST_WEATHER_POLICY
-        if forecast_runs is not None
-        else CONTROLLED_WEATHER_POLICY,
-        training_samples=len(training),
-        validation_samples=len(validation),
+    summary = _describe_training(
+        len(instants),
+        window,
+        excluded,
+        sorted(set(diagnostics)),
+        provider_weather=forecast_runs is not None,
     )
-    if summary.training_hours < MIN_CALIBRATION_SAMPLES or training_days < MIN_TRAINING_DAYS:
+    if (
+        summary.training_hours < MIN_CALIBRATION_SAMPLES
+        or summary.training_days < MIN_TRAINING_DAYS
+    ):
         return TrainingResult(None, summary)
-    if summary.validation_hours < MIN_VALIDATION_HOURS or validation_days < VALIDATION_DAYS:
-        return TrainingResult(None, replace(summary, status=TrainingStatus.INSUFFICIENT_VALIDATION))
-    if any(row[1] is None for row in validation):
-        return TrainingResult(
-            None,
-            replace(
-                summary,
-                status=TrainingStatus.INSUFFICIENT_VALIDATION,
-                issue="Historical model comparison needs matching PVWatts coverage.",
-            ),
-        )
+    incomplete = _incomplete_validation(summary, validation)
+    if incomplete is not None:
+        return TrainingResult(None, incomplete)
     baseline_error = _hourly_mae(validation, [abs(row[1] - row[2]) for row in validation])
     model_json, time_trend, trend_assessment = _choose_trend(tuple(training), max_power_kw)
     model = SolarBoostedModel(
@@ -998,19 +1104,5 @@ def fit_boosted_model(
         time_trend=time_trend,
         weather_policy=summary.weather_policy,
     )
-    predictions = _predict_rows(model_json, validation, max_power_kw, time_trend)
-    tree_error = _hourly_mae(
-        validation,
-        [abs(predicted - row[2]) for row, predicted in zip(validation, predictions, strict=True)],
-    )
-    preferred = baseline_error - tree_error >= max(
-        MIN_ABSOLUTE_GAIN_KWH, baseline_error * MIN_RELATIVE_GAIN
-    )
-    summary = replace(
-        summary,
-        status=TrainingStatus.NONLINEAR_SHADOW if preferred else TrainingStatus.BASELINE_PREFERRED,
-        baseline_mae_kwh=baseline_error,
-        tree_mae_kwh=tree_error,
-        time_trend=trend_assessment,
-    )
-    return TrainingResult(model if preferred else None, summary, challenger=model)
+    summary = replace(summary, time_trend=trend_assessment)
+    return _score_validation(model, validation, summary, baseline_error)

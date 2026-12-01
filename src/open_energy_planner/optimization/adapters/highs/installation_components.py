@@ -139,93 +139,110 @@ class BusBattery:
         )
 
     def add_constraints(self, context, binding):
-        """Apply storage losses once, and distinguish full storage from a voluntary charging stop during clipping."""
+        """Add physical storage limits and bind every segment to its command."""
         context.require_binding(binding, "bat:" + self.unit.device_id)
-        battery, variables = self.unit.battery, binding.variables
-        add_constraint = context.native.addConstr
+        variables = binding.variables
         clipping = context.binding("inv:" + self.unit.inverter_id).variables["clip"]
+        if self.unit.calibration_charge or self.unit.calibration_hold_until is not None:
+            for discharge in variables["discharge"]:
+                context.native.addConstr(discharge == 0)
         requested_powers = {}
-        for interval_index, step in enumerate(context.intervals):
-            if self.unit.calibration_charge or self.unit.calibration_hold_until is not None:
-                add_constraint(variables["discharge"][interval_index] == 0)
         for interval_index, (step, first) in enumerate(
             zip(context.intervals, controls(context.intervals), strict=True)
         ):
-            duration_hours = step.duration_h
-            previous = (
-                variables["energy"][interval_index - 1] if interval_index else battery.initial_kwh
+            self._add_storage_constraints(
+                context, variables, clipping[interval_index], interval_index, step.duration_h
             )
+            requested_powers[interval_index] = self._add_command_constraints(
+                context, variables, interval_index, first, requested_powers
+            )
+
+    def _add_storage_constraints(
+        self, context, variables, clipping, interval_index, duration_hours
+    ):
+        """Enforce power, storage energy, reserve and clipping limits for one segment."""
+        battery = self.unit.battery
+        add_constraint = context.native.addConstr
+        previous = (
+            variables["energy"][interval_index - 1] if interval_index else battery.initial_kwh
+        )
+        add_constraint(
+            variables["charge"][interval_index]
+            <= battery.charge_limit_w
+            * duration_hours
+            / WATTS_PER_KW
+            * variables["direction"][interval_index]
+        )
+        add_constraint(
+            variables["discharge"][interval_index]
+            <= battery.discharge_limit_w
+            * duration_hours
+            / WATTS_PER_KW
+            * (1 - variables["direction"][interval_index])
+        )
+        add_constraint(
+            variables["energy"][interval_index]
+            == previous
+            + battery.charge_efficiency * variables["charge"][interval_index]
+            - variables["discharge"][interval_index] / battery.discharge_efficiency
+        )
+        add_constraint(
+            variables["energy"][interval_index] >= min(battery.minimum_kwh, battery.initial_kwh)
+        )
+        if battery.initial_kwh < battery.minimum_kwh:
             add_constraint(
-                variables["charge"][interval_index]
-                <= battery.charge_limit_w
-                * duration_hours
-                / WATTS_PER_KW
-                * variables["direction"][interval_index]
+                variables["discharge"][interval_index] / battery.discharge_efficiency
+                <= previous
+                - battery.minimum_kwh
+                + battery.minimum_kwh * variables["direction"][interval_index]
             )
+        add_constraint(variables["energy"][interval_index] <= battery.capacity_kwh)
+        add_constraint(
+            variables["energy"][interval_index]
+            >= battery.capacity_kwh * variables["full"][interval_index]
+        )
+        add_constraint(
+            variables["charge"][interval_index]
+            >= battery.charge_limit_w
+            * duration_hours
+            / WATTS_PER_KW
+            * (clipping - variables["full"][interval_index])
+        )
+
+    def _add_command_constraints(self, context, variables, interval_index, first, requested_powers):
+        """Bind segment energy to a whole-watt command and keep that command across billing splits."""
+        battery = self.unit.battery
+        add_constraint = context.native.addConstr
+        duration_hours = context.intervals[interval_index].duration_h
+        power = context.native.addVariable(
+            lb=-battery.charge_limit_w,
+            ub=battery.discharge_limit_w,
+            type=highspy.HighsVarType.kInteger,
+            name=f"power:{self.unit.device_id}[{interval_index}]",
+        )
+        average = (
+            (variables["discharge"][interval_index] - variables["charge"][interval_index])
+            * WATTS_PER_KW
+            / duration_hours
+        )
+        if self.unit.calibration_charge:
+            # Full storage can stop accepting a whole-watt charge before the interval ends.
+            add_constraint(power <= average)
             add_constraint(
-                variables["discharge"][interval_index]
-                <= battery.discharge_limit_w
-                * duration_hours
-                / WATTS_PER_KW
-                * (1 - variables["direction"][interval_index])
+                average <= power + battery.charge_limit_w * variables["full"][interval_index]
             )
-            add_constraint(
-                variables["energy"][interval_index]
-                == previous
-                + battery.charge_efficiency * variables["charge"][interval_index]
-                - variables["discharge"][interval_index] / battery.discharge_efficiency
-            )
-            add_constraint(
-                variables["energy"][interval_index] >= min(battery.minimum_kwh, battery.initial_kwh)
-            )
-            if battery.initial_kwh < battery.minimum_kwh:
-                add_constraint(
-                    variables["discharge"][interval_index] / battery.discharge_efficiency
-                    <= previous
-                    - battery.minimum_kwh
-                    + battery.minimum_kwh * variables["direction"][interval_index]
-                )
-            add_constraint(variables["energy"][interval_index] <= battery.capacity_kwh)
-            add_constraint(
-                variables["energy"][interval_index]
-                >= battery.capacity_kwh * variables["full"][interval_index]
-            )
-            add_constraint(
-                variables["charge"][interval_index]
-                >= battery.charge_limit_w
-                * duration_hours
-                / WATTS_PER_KW
-                * (clipping[interval_index] - variables["full"][interval_index])
-            )
-            power = context.native.addVariable(
-                lb=-battery.charge_limit_w,
-                ub=battery.discharge_limit_w,
-                type=highspy.HighsVarType.kInteger,
-                name=f"power:{self.unit.device_id}[{interval_index}]",
-            )
-            requested_powers[interval_index] = power
-            average = (
-                (variables["discharge"][interval_index] - variables["charge"][interval_index])
-                * WATTS_PER_KW
-                / duration_hours
-            )
+        else:
+            add_constraint(power == average)
+        if first != interval_index:
             if self.unit.calibration_charge:
-                # Full storage can stop accepting a whole-watt charge before the interval ends.
-                add_constraint(power <= average)
-                add_constraint(
-                    average <= power + battery.charge_limit_w * variables["full"][interval_index]
-                )
+                add_constraint(power == requested_powers[first])
             else:
-                add_constraint(power == average)
-            if first != interval_index:
-                if self.unit.calibration_charge:
-                    add_constraint(power == requested_powers[first])
-                else:
-                    for name in ("charge", "discharge"):
-                        add_constraint(
-                            variables[name][interval_index] * context.intervals[first].duration_h
-                            == variables[name][first] * duration_hours
-                        )
+                for name in ("charge", "discharge"):
+                    add_constraint(
+                        variables[name][interval_index] * context.intervals[first].duration_h
+                        == variables[name][first] * duration_hours
+                    )
+        return power
 
 
 @dataclass(frozen=True)
