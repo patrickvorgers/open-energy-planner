@@ -485,6 +485,18 @@ def test_vehicle_basics_gate_and_collapsed_saved_overview(app_page):
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     page.evaluate("window.scrollTo(0, 0)")
     page.screenshot(path=f"results/ci/ev-overview-saved-{width}.png", full_page=True)
+    _assert_new_vehicle_refresh_preserves_basics_gate(app_page)
+    _assert_hidden_vehicle_sections_open_for_invalid_inputs(page)
+
+
+def _assert_new_vehicle_refresh_preserves_basics_gate(app_page):
+    """The refreshed catalogue must not turn a second incomplete car into a savable draft."""
+    page, url = app_page
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    vehicle = page.locator("#vehicles > section:visible")
+    groups = vehicle.locator(":scope > details")
+    save = page.get_by_role("button", name="Save settings", exact=True)
+    overview = page.locator("#ev-summary")
     catalogue = page.request.get(url + "/v1/setup", headers=headers).json()["catalogue"]["data"]
     with page.expect_response(
         lambda response: (
@@ -503,6 +515,14 @@ def test_vehicle_basics_gate_and_collapsed_saved_overview(app_page):
     expect(save).to_be_disabled()
     page.get_by_role("button", name="Cancel", exact=True).click()
     expect(overview.locator("summary").first).to_contain_text("60 kWh")
+
+
+def _assert_hidden_vehicle_sections_open_for_invalid_inputs(page):
+    """Keyboard selection and native validation open the exact hidden group and field."""
+    overview = page.locator("#ev-summary")
+    vehicle = page.locator("#vehicles > section:visible")
+    groups = vehicle.locator(":scope > details")
+    save = page.get_by_role("button", name="Save settings", exact=True)
     for section in ("recognition", "profile"):
         summary = overview.locator(f'details[data-ev-section="{section}"] > summary')
         summary.focus()

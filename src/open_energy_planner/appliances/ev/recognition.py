@@ -89,20 +89,28 @@ def _candidate_signals(vehicle_ids, cars, readings, point_reading, now):
     return candidates, positive
 
 
-def _session_owner(state, point, reading, candidates, positive, now):
-    """Prefer a positive signal, then compatible session continuity and planned intent."""
-    previous = state["assignments"].get(point["id"], {})
-    retained = (
-        previous.get("vehicle_id")
-        if previous.get("session_id") == reading["session_id"]
-        and previous.get("vehicle_id") in candidates
-        else None
-    )
-    planned = [
+def _retained_session_owner(previous, reading, candidates):
+    """Only keep an allowed owner bound to the exact same connection nonce."""
+    if previous.get("session_id") != reading["session_id"]:
+        return None
+    vehicle_id = previous.get("vehicle_id")
+    return vehicle_id if vehicle_id in candidates else None
+
+
+def _planned_session_candidates(state, candidates, now):
+    """Retain planned candidates whose original departure has not passed."""
+    return [
         vehicle_id
         for vehicle_id in candidates
         if (request := active_request(state, vehicle_id)) and instant(request["departure"]) > now
     ]
+
+
+def _session_owner(state, point, reading, candidates, positive, now):
+    """Prefer a positive signal, then compatible session continuity and planned intent."""
+    previous = state["assignments"].get(point["id"], {})
+    retained = _retained_session_owner(previous, reading, candidates)
+    planned = _planned_session_candidates(state, candidates, now)
     if len(positive) == 1:
         return positive[0], RecognitionReason.SIGNAL
     if retained and not positive:

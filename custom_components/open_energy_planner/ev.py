@@ -331,15 +331,24 @@ def _validate_point(row, maximum, vehicle_ids):
     minimum = row.get("minimum_w")
     if type(minimum) not in (int, float) or not isfinite(minimum) or not 0 <= minimum <= maximum:
         raise ValueError("Invalid EV minimum power")
+    _validate_point_membership(row, vehicle_ids)
+    _validate_point_connection(row)
+
+
+def _validate_point_membership(row, vehicle_ids):
+    """Require an explicit allowed vehicle set and any selected vehicle to belong to it."""
     allowed = row.get("vehicle_ids")
-    if (
-        not isinstance(allowed, list)
-        or not allowed
-        or len(set(allowed)) != len(allowed)
-        or not set(allowed) <= vehicle_ids
-        or (row.get("vehicle_id") is not None and row["vehicle_id"] not in allowed)
-    ):
+    if not isinstance(allowed, list) or not allowed:
         raise ValueError("Invalid EV vehicle membership")
+    permitted = set(allowed)
+    if len(permitted) != len(allowed) or not permitted <= vehicle_ids:
+        raise ValueError("Invalid EV vehicle membership")
+    if row.get("vehicle_id") is not None and row["vehicle_id"] not in allowed:
+        raise ValueError("Invalid EV vehicle membership")
+
+
+def _validate_point_connection(row):
+    """Keep 'unknown' distinct from a boolean state of a valid connection session."""
     actual = row.get("actual")
     if not isinstance(actual, dict):
         raise TypeError("Invalid EV connection projection")
@@ -358,11 +367,15 @@ def _validate_device_sources(row, identities, entity_fields):
         raise ValueError("Invalid EV identity or name")
     identities.add(identity)
     for field in entity_fields:
-        source = row.get(field)
-        domain = "binary_sensor." if field == "connected_entity" else "sensor."
-        if not isinstance(source, str) or not source.startswith(domain) or len(source) > 127:
-            raise ValueError("Invalid EV source entity")
+        _validate_device_source(row.get(field), field)
     return identity
+
+
+def _validate_device_source(source, field):
+    """Match the exact allowed HA entity domain for the projected binding."""
+    domain = "binary_sensor." if field == "connected_entity" else "sensor."
+    if not isinstance(source, str) or not source.startswith(domain) or len(source) > 127:
+        raise ValueError("Invalid EV source entity")
 
 
 def _validate_maximum_power(row):
@@ -385,15 +398,26 @@ def receive(value):
         raise TypeError("Invalid EV projection")
     identifier(value.get("configuration_version"))
     identifier(value.get("revision"))
-    vehicle_ids = {identifier(row.get("id")) for row in value["vehicles"] if isinstance(row, dict)}
+    vehicle_ids = _validate_projected_vehicles(value["vehicles"])
+    _validate_projected_points(value["points"], vehicle_ids)
+    return value
+
+
+def _validate_projected_vehicles(vehicles):
+    """Admit identity, EV evidence and vehicle limits before inspecting charge points."""
+    vehicle_ids = {identifier(row.get("id")) for row in vehicles if isinstance(row, dict)}
     vehicle_identities = set()
-    for vehicle in value["vehicles"]:
+    for vehicle in vehicles:
         identity = _validate_device_sources(vehicle, vehicle_identities, ("soc_entity",))
         _validate_vehicle(vehicle, identity)
         _validate_maximum_power(vehicle)
+    return vehicle_ids
 
+
+def _validate_projected_points(points, vehicle_ids):
+    """Admit all point rows before rejecting cross-device identity or source collisions."""
     point_identities = set()
-    for point in value["points"]:
+    for point in points:
         _validate_device_sources(
             point, point_identities, ("energy_entity", "power_entity", "connected_entity")
         )
@@ -401,12 +425,16 @@ def receive(value):
             raise ValueError("Invalid EV capability")
         _validate_point(point, _validate_maximum_power(point), vehicle_ids)
 
-    if vehicle_ids & {point["id"] for point in value["points"]} or any(
-        len({point[field] for point in value["points"]}) != len(value["points"])
-        for field in ("power_entity", "connected_entity", "energy_entity")
-    ):
+    if vehicle_ids & point_identities or _reuses_point_source(points):
         raise ValueError("Ambiguous EV source or virtual device identities")
-    return value
+
+
+def _reuses_point_source(points):
+    """Reject multiple charge points claiming one meter, power or connection source."""
+    return any(
+        len({point[field] for point in points}) != len(points)
+        for field in ("power_entity", "connected_entity", "energy_entity")
+    )
 
 
 def _sample_supersedes_estimate(measured, actual):

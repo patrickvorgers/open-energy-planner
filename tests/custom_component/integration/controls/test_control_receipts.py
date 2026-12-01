@@ -2,6 +2,7 @@
 
 import asyncio
 import threading
+from contextlib import asynccontextmanager
 
 import pytest
 
@@ -370,6 +371,167 @@ def test_candidate_requires_current_authority_after_acknowledgement(monkeypatch,
                 assert coordinator.schedule.plan.plan_id == candidate_id
                 assert coordinator.projection.command is not None
             gated.assert_awaited_once_with(candidate_id)
+
+    asyncio.run(scenario())
+
+
+@asynccontextmanager
+async def _manual_plan_sync():
+    """Keep the live app connected while only the test advances HA plan reconciliation."""
+    async with running_chain() as (hass, entry, _url, _root):
+        coordinator = entry.runtime_data
+        coordinator.plan_watch_task.cancel()
+        await asyncio.gather(coordinator.plan_watch_task, return_exceptions=True)
+        yield hass, coordinator
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"enabled": 1},
+        {"measurements_required": 1},
+        {"plan_id": 1},
+        {"command_suspended": 1},
+        {"command_suspended": True},
+        {"command_suspended": True, "enabled": False, "plan_id": None},
+    ],
+)
+def test_invalid_plan_status_leaves_accepted_commands_intact(monkeypatch, fields):
+    """Reject malformed authority before applying its revision, enable and planning fields."""
+    from unittest.mock import AsyncMock
+
+    async def scenario():
+        """Mutate one real status response while preserving its underlying connection."""
+        async with _manual_plan_sync() as (hass, coordinator):
+            read_status = coordinator.client.plan_status
+            status = await read_status()
+            previous = coordinator.schedule.plan
+            planning = coordinator.planning_status
+            malformed = {
+                **status,
+                "config_revision": "unexpected-revision",
+                "planning": {"status": "invalid-test"},
+                **fields,
+            }
+            with monkeypatch.context() as patch:
+                patch.setattr(coordinator.client, "plan_status", AsyncMock(return_value=malformed))
+                assert not await coordinator.sync_plan()
+                assert coordinator.issue == "synchronization_failed"
+                assert coordinator.schedule.plan is previous
+                assert coordinator.schedule.config_revision == status["config_revision"]
+                assert coordinator.planning_status is planning
+                assert coordinator.schedule.enabled
+                assert find(hass, "battery_power_target").state != "unavailable"
+            assert await coordinator.sync_plan()
+            assert coordinator.issue is None
+
+    asyncio.run(scenario())
+
+
+def test_temporary_suspension_retains_plan_but_withdraws_projection(monkeypatch):
+    """Pause commands without discarding the accepted plan or treating suspension as disabled."""
+    from unittest.mock import AsyncMock
+
+    async def scenario():
+        """Present the valid suspension response and restore the app's original status."""
+        async with _manual_plan_sync() as (hass, coordinator):
+            previous = coordinator.schedule.plan
+            status = await coordinator.client.plan_status()
+            suspended = {**status, "plan_id": None, "command_suspended": True}
+            with monkeypatch.context() as patch:
+                patch.setattr(coordinator.client, "plan_status", AsyncMock(return_value=suspended))
+                fetch = AsyncMock(wraps=coordinator.client.plan)
+                patch.setattr(coordinator.client, "plan", fetch)
+                assert await coordinator.sync_plan()
+                fetch.assert_not_awaited()
+                assert coordinator.schedule.plan is previous
+                assert coordinator.schedule.suspended and coordinator.schedule.enabled
+                assert find(hass, "battery_power_target").state == "unavailable"
+            assert await coordinator.sync_plan()
+            assert coordinator.schedule.plan is previous
+            assert not coordinator.schedule.suspended
+            assert find(hass, "battery_power_target").state != "unavailable"
+
+    asyncio.run(scenario())
+
+
+async def _replacement_plan_id(coordinator):
+    """Publish a newer real candidate while retaining the accepted local plan."""
+    previous_id = coordinator.schedule.plan.plan_id
+    await coordinator.client.enabled(True, "replace-plan-for-handoff")
+    async with asyncio.timeout(3):
+        while True:
+            plan_id = (await coordinator.client.plan_status())["plan_id"]
+            if plan_id and plan_id != previous_id:
+                return plan_id
+            await asyncio.sleep(0.01)
+
+
+@pytest.mark.parametrize("conflict", [True, False])
+def test_candidate_read_distinguishes_revocation_from_transport_failure(monkeypatch, conflict):
+    """A real superseded read revokes commands. A lost response keeps the last valid plan."""
+    from unittest.mock import AsyncMock
+
+    async def scenario():
+        """Keep real status and use the persisted app identity for the conflict response."""
+        async with _manual_plan_sync() as (hass, coordinator):
+            previous = coordinator.schedule.plan
+            proposed_id = await _replacement_plan_id(coordinator)
+            read_plan = coordinator.client.plan
+
+            async def fail_read(plan_id):
+                """Return app HTTP 409 for a superseded ID, or model a lost read response."""
+                assert plan_id == proposed_id
+                if conflict:
+                    return await read_plan(previous.plan_id)
+                raise TimeoutError
+
+            with monkeypatch.context() as patch:
+                patch.setattr(coordinator.client, "plan", fail_read)
+                acknowledge = AsyncMock(wraps=coordinator.client.acknowledge)
+                patch.setattr(coordinator.client, "acknowledge", acknowledge)
+                assert not await coordinator.sync_plan()
+                acknowledge.assert_not_awaited()
+                assert coordinator.schedule.plan is (None if conflict else previous)
+                assert coordinator.issue == (None if conflict else "synchronization_failed")
+                assert (find(hass, "battery_power_target").state == "unavailable") is conflict
+            assert await coordinator.sync_plan()
+            assert coordinator.schedule.plan.plan_id == proposed_id
+            assert coordinator.issue is None
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("fields", "revision_changed"),
+    [({"plan_id": "different-plan"}, False), ({"config_revision": "different-revision"}, True)],
+)
+def test_confirmed_receipt_does_not_override_newer_authority(monkeypatch, fields, revision_changed):
+    """Refuse an acknowledged candidate when its installation or plan has since changed."""
+    from unittest.mock import AsyncMock
+
+    async def scenario():
+        """Record a real acknowledgement and change only the confirming status."""
+        async with _manual_plan_sync() as (hass, coordinator):
+            previous = coordinator.schedule.plan
+            proposed_id = await _replacement_plan_id(coordinator)
+            read_status = coordinator.client.plan_status
+
+            async def latest_status():
+                """Change authority only after the app has actually persisted the receipt."""
+                result = await read_status()
+                if result["acknowledged_plan"] == proposed_id:
+                    return {**result, **fields}
+                return result
+
+            acknowledge = AsyncMock(wraps=coordinator.client.acknowledge)
+            monkeypatch.setattr(coordinator.client, "plan_status", latest_status)
+            monkeypatch.setattr(coordinator.client, "acknowledge", acknowledge)
+            assert not await coordinator.sync_plan()
+            acknowledge.assert_awaited_once_with(proposed_id)
+            assert coordinator.schedule.plan is (None if revision_changed else previous)
+            assert coordinator.issue is None
+            assert (find(hass, "battery_power_target").state == "unavailable") is revision_changed
 
     asyncio.run(scenario())
 

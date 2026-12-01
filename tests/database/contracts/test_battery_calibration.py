@@ -27,6 +27,30 @@ def documents(request):
     engine.dispose()
 
 
+@pytest.mark.parametrize("foreign_pointer", [{}, "0" * 64, None])
+def test_installation_restore_rejects_bad_pointer_or_changed_receipt(documents, foreign_pointer):
+    """Keep invalid durable configuration evidence visible and preserve it on restart."""
+    store = InstallationStore(documents)
+    assert store.current is None and store.issue is None
+    settings = Installation("sensor.grid", 4000, 4000)
+    store.save(settings)
+    name = f"{settings.version}.json"
+    stored = documents.read(name)
+    if foreign_pointer is None:
+        stored["import_limit_w"] = 3000
+        documents.write(name, stored)
+    else:
+        documents.write("current.json", foreign_pointer)
+
+    restored = InstallationStore(documents)
+
+    assert restored.current is None
+    assert restored.issue == "installation_configuration_unreadable"
+    pointer = settings.version if foreign_pointer is None else foreign_pointer
+    assert documents.read("current.json") == pointer
+    assert documents.read(name) == stored
+
+
 def test_configure_restart_and_failed_write_preserve_calibration(documents, monkeypatch):
     """An enabled policy survives reopen. A failed replacement must preserve its prior settings and progress."""
     battery = InstalledBattery(

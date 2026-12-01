@@ -50,6 +50,14 @@ def test_corrupted_route_or_state_is_rejected(plans, mutation, expected_issue):
         validate(CORE[0].problem, replace(plan, flows=(flow, *plan.flows[1:])))
 
 
+def test_physical_channel_identities_are_validated_before_the_grid_values(plans):
+    """Report the missing configured battery before rejecting a nonfinite grid total."""
+    plan = plans[0]
+    flow = replace(plan.flows[0], batteries=(), grid_import=float("nan"))
+    with pytest.raises(ValueError, match="^Battery identities$"):
+        validate(CORE[0].problem, replace(plan, flows=(flow, *plan.flows[1:])))
+
+
 def test_converter_clipping_flag_requires_a_boolean(plans):
     """Reject a numeric clipping flag even when both energy balances still close."""
     plan = plans[0]

@@ -212,6 +212,34 @@ def test_stale_noop_edit_must_still_validate_the_saved_version():
     )
 
 
+def test_creation_retry_after_edit_preserves_the_new_readiness_boundary():
+    """An old creation retry leaves its edited target, version and meter eligibility intact."""
+    state, body = create()
+    original = active_request(state, CAR)
+    edited_at = NOW + timedelta(minutes=5)
+    edited = save_request(
+        state,
+        {**body, "target_soc": 75, "expected_version": request_document(original)["version"]},
+        edited_at,
+        "Europe/Amsterdam",
+    )
+    request = active_request(edited, CAR)
+    assert request["target_soc"] == 75
+    assert request["created_at"] == original["created_at"]
+    assert request["creation_digest"] == original["creation_digest"]
+    assert request["ready_at"] == edited_at.isoformat()
+    received = edited_at + timedelta(minutes=1)
+    assert save_request(edited, body, received, "Europe/Amsterdam") is edited
+    earlier = report(edited_at - timedelta(seconds=1), soc=80)
+    earlier["vehicles"][0]["soc_basis"] = "estimated_from_meter"
+    assert advance_requests(edited, earlier, received) is edited
+    recent = report(edited_at, soc=80)
+    recent["vehicles"][0]["soc_basis"] = "estimated_from_meter"
+    completed = advance_requests(edited, recent, received)["requests"][request["id"]]
+    assert completed["status"] == "completed"
+    assert completed["updated_at"] == edited_at.isoformat()
+
+
 def test_creation_id_conflict_takes_precedence_over_vehicle_and_schedule_validation():
     """Reusing a request ID cannot change a saved creation, even with invalid replacement inputs."""
     state, body = create()
@@ -261,6 +289,25 @@ def test_late_receipt_uses_original_completion_window_and_connection(
         assert "completion_soc_basis" not in terminal
     assert active_request(advanced, CAR) is None
     assert state == before
+
+
+@pytest.mark.parametrize("capture_offset", [-1, 0])
+def test_meter_completion_starts_at_the_original_readiness_boundary(capture_offset):
+    """An estimate reaches the target only from the first admitted instant of this request."""
+    state, body = create()
+    received = NOW + timedelta(minutes=1)
+    observation = report(NOW + timedelta(seconds=capture_offset))
+    observation["vehicles"][0]["soc_basis"] = "estimated_from_meter"
+
+    advanced = advance_requests(state, observation, received)
+
+    if capture_offset < 0:
+        assert advanced is state
+    else:
+        completed = advanced["requests"][body["request_id"]]
+        assert completed["status"] == "completed"
+        assert completed["updated_at"] == NOW.isoformat()
+        assert completed["completion_soc_basis"] == "estimated_from_meter"
 
 
 def test_one_sync_keeps_all_expired_request_transitions():

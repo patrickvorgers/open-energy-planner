@@ -126,6 +126,39 @@ def _request_edit_needed(existing, expected, vehicle_id, schedule):
     )
 
 
+def _request_write_needed(state, existing, body, schedule):
+    """Admit an edit at the saved revision or a new request for an idle vehicle."""
+    expected = body.get("expected_version")
+    vehicle_id = body["vehicle_id"]
+    if existing:
+        return _request_edit_needed(existing, expected, vehicle_id, schedule)
+    if expected is not None:
+        raise ValueError("Charging request no longer exists")
+    if active_request(state, vehicle_id):
+        raise ValueError("This vehicle already has a planned charging request")
+    return True
+
+
+def _request_ready_at(existing, now, deadline):
+    """Keep edits from consuming evidence collected before their valid readiness window."""
+    ready_at = max(now, instant(existing["ready_at"])) if existing else now
+    if deadline <= ready_at:
+        raise ValueError("Charging departure must be after this request's readiness")
+    return ready_at
+
+
+def _request_origin(existing, now, creation_digest):
+    """Preserve the creation receipt and preceding occurrence through later edits."""
+    origin = {
+        "created_at": existing["created_at"] if existing else now.isoformat(),
+        "updated_at": now.isoformat(),
+        "creation_digest": existing["creation_digest"] if existing else creation_digest,
+    }
+    if existing and existing.get("previous_request_id"):
+        origin["previous_request_id"] = existing["previous_request_id"]
+    return origin
+
+
 def save_request(state, body, now, timezone):
     """Create or atomically edit one request. Retried creation never revives a terminal request."""
     creation_digest = _creation_digest(body)
@@ -139,17 +172,10 @@ def save_request(state, body, now, timezone):
     if vehicle is None:
         raise ValueError("Unknown vehicle")
     schedule = _requested_schedule(body, vehicle, now, timezone)
-    if existing:
-        if not _request_edit_needed(existing, expected, vehicle["id"], schedule):
-            return state
-    elif expected is not None:
-        raise ValueError("Charging request no longer exists")
-    elif active_request(state, vehicle["id"]):
-        raise ValueError("This vehicle already has a planned charging request")
+    if not _request_write_needed(state, existing, body, schedule):
+        return state
     target, deadline, weekdays = schedule
-    ready_at = max(now, instant(existing["ready_at"])) if existing else now
-    if deadline <= ready_at:
-        raise ValueError("Charging departure must be after this request's readiness")
+    ready_at = _request_ready_at(existing, now, deadline)
     updated = deepcopy(state)
     record = {
         "id": body["request_id"],
@@ -161,12 +187,8 @@ def save_request(state, body, now, timezone):
         "repeat_time": deadline.astimezone(ZoneInfo(timezone)).strftime("%H:%M"),
         "timezone": timezone,
         "status": RequestStatus.PLANNED,
-        "created_at": existing["created_at"] if existing else now.isoformat(),
-        "updated_at": now.isoformat(),
-        "creation_digest": existing["creation_digest"] if existing else creation_digest,
+        **_request_origin(existing, now, creation_digest),
     }
-    if existing and existing.get("previous_request_id"):
-        record["previous_request_id"] = existing["previous_request_id"]
     updated.setdefault("requests", {})[record["id"]] = record
     updated.setdefault("active_requests", {})[vehicle["id"]] = record["id"]
     return updated
@@ -232,42 +254,73 @@ def _next_repeat_request(request, request_id, deadline, now, timezone):
     }
 
 
+def _completion_observed(reading, request, captured_at, deadline):
+    """Require enough stored SoC during this request's admitted observation window."""
+    measured_soc = reading.get("soc")
+    if measured_soc is None:
+        return False
+    return (
+        instant(request["ready_at"]) <= captured_at < deadline
+        and measured_soc >= request["target_soc"]
+    )
+
+
+def _install_repeat_occurrence(state, identity, now, timezone):
+    """Keep the original terminal record linked to one independently ready next request."""
+    vehicle_id, request_id = identity
+    request = state["requests"][request_id]
+    if not request["repeat_weekdays"]:
+        return
+    next_request = _next_repeat_request(
+        request, request_id, instant(request["departure"]), now, timezone
+    )
+    next_id = next_request["id"]
+    request["continued_by"] = next_id
+    state["requests"][next_id] = next_request
+    state["active_requests"][vehicle_id] = next_id
+
+
+def _terminal_request_updates(state, report, now):
+    """Translate captured completion and receipt-time expiry into detached request fields."""
+    readings = {row["id"]: row for row in report["vehicles"]}
+    captured_at = instant(report["at"])
+    for vehicle_id, request_id in tuple(state["active_requests"].items()):
+        request = state["requests"][request_id]
+        deadline = instant(request["departure"])
+        reading = readings.get(vehicle_id, {})
+        completed = _assigned_at_capture(
+            state, report["points"], vehicle_id
+        ) and _completion_observed(reading, request, captured_at, deadline)
+        if completed:
+            yield (
+                vehicle_id,
+                request_id,
+                {
+                    "status": RequestStatus.COMPLETED,
+                    "updated_at": captured_at.isoformat(),
+                    "completion_soc_basis": reading.get("soc_basis", "measured"),
+                },
+            )
+        elif deadline <= now:
+            yield (
+                vehicle_id,
+                request_id,
+                {
+                    "status": RequestStatus.EXPIRED,
+                    "updated_at": now.isoformat(),
+                },
+            )
+
+
 def advance_requests(state, report, now, timezone=None):
     """Complete only from fresh identified evidence and create at most one next repeat occurrence."""
     if not state.get("active_requests"):
         return state
     updated = None
-    readings = {row["id"]: row for row in report["vehicles"]}
-    captured_at = instant(report["at"])
-    for vehicle_id, request_id in tuple(state.get("active_requests", {}).items()):
-        request = state["requests"][request_id]
-        deadline = instant(request["departure"])
-        assigned = _assigned_at_capture(state, report["points"], vehicle_id)
-        measured_soc = readings.get(vehicle_id, {}).get("soc")
-        completed = (
-            assigned
-            and measured_soc is not None
-            and instant(request["ready_at"]) <= captured_at < deadline
-            and measured_soc >= request["target_soc"]
-        )
-        if not completed and deadline > now:
-            continue
+    for vehicle_id, request_id, changes in _terminal_request_updates(state, report, now):
         if updated is None:
             updated = deepcopy(state)
-        request = updated["requests"][request_id]
-        request.update(
-            status=RequestStatus.COMPLETED if completed else RequestStatus.EXPIRED,
-            updated_at=(captured_at if completed else now).isoformat(),
-        )
-        if completed:
-            request["completion_soc_basis"] = readings.get(vehicle_id, {}).get(
-                "soc_basis", "measured"
-            )
+        updated["requests"][request_id].update(changes)
         updated["active_requests"].pop(vehicle_id, None)
-        if request["repeat_weekdays"]:
-            next_request = _next_repeat_request(request, request_id, deadline, now, timezone)
-            next_id = next_request["id"]
-            request["continued_by"] = next_id
-            updated["requests"][next_id] = next_request
-            updated["active_requests"][vehicle_id] = next_id
+        _install_repeat_occurrence(updated, (vehicle_id, request_id), now, timezone)
     return updated if updated is not None else state
