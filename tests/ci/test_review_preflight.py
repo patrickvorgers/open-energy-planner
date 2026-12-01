@@ -524,43 +524,42 @@ def dispatch_event():
 
 
 @pytest.mark.parametrize(
-    "fault", [None, "event", "branch", "attestation", "number", "head_sha", "files"]
+    ("environment_override", "input_override", "file_count", "result"),
+    [
+        pytest.param({}, {}, 3, 0, id="valid"),
+        pytest.param({"GITHUB_EVENT_NAME": "pull_request"}, {}, 3, 1, id="event"),
+        pytest.param({"GITHUB_REF": "refs/heads/unreviewed"}, {}, 3, 1, id="branch"),
+        pytest.param({}, {"findings_dispositioned": False}, 3, 1, id="attestation"),
+        pytest.param({}, {"pull_request": True}, 3, 1, id="number"),
+        pytest.param({}, {"expected_head": "not-a-sha"}, 3, 1, id="head-sha"),
+        pytest.param({}, {}, 151, 1, id="files"),
+    ],
 )
 def test_dispatch_requires_main_identities_and_affirmative_attestations(
-    monkeypatch, tmp_path, fault
+    monkeypatch, tmp_path, environment_override, input_override, file_count, result
 ):
-    """Only an explicitly attested trusted-main request writes a local job summary, never a PR comment."""
+    """Only an explicitly attested trusted-main request writes a local job summary."""
     event = dispatch_event()
-    event_name, branch = "workflow_dispatch", "refs/heads/main"
-    if fault == "event":
-        event_name = "pull_request"
-    elif fault == "branch":
-        branch = "refs/heads/unreviewed"
-    elif fault == "attestation":
-        event["inputs"]["findings_dispositioned"] = False
-    elif fault == "number":
-        event["inputs"]["pull_request"] = True
-    elif fault == "head_sha":
-        event["inputs"]["expected_head"] = "not-a-sha"
+    event["inputs"].update(input_override)
     path, summary = tmp_path / "event.json", tmp_path / "summary"
     path.write_text(json.dumps(event))
     for name, value in {
-        "GITHUB_EVENT_NAME": event_name,
+        "GITHUB_EVENT_NAME": "workflow_dispatch",
         "GITHUB_EVENT_PATH": str(path),
         "GITHUB_REPOSITORY": REPOSITORY,
-        "GITHUB_REF": branch,
+        "GITHUB_REF": "refs/heads/main",
         "GITHUB_SHA": BASE,
         "GITHUB_TOKEN": "test-token",
         "GITHUB_STEP_SUMMARY": str(summary),
+        **environment_override,
     }.items():
         monkeypatch.setenv(name, value)
     client = Evidence()
-    if fault == "files":
-        client.current["changed_files"] = 151
+    client.current["changed_files"] = file_count
     monkeypatch.setattr(review_preflight, "GitHub", lambda token: client)
-    assert review_preflight.main() == (1 if fault else 0)
-    assert summary.exists() is (fault is None)
-    if fault is None:
+    assert review_preflight.main() == result
+    assert summary.exists() is (result == 0)
+    if result == 0:
         text = summary.read_text(encoding="utf-8")
         assert "CodeRabbit provides the independent review." in text
         assert "No review has been requested." in text
