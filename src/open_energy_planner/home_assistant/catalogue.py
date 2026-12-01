@@ -201,32 +201,28 @@ def _validate_grid_settlement(energy_terms, roles):
             raise ValueError("Invalid grid settlement bindings")
 
 
+def _valid_battery_sensor(value):
+    """Allow missing sensors and bounded entity identifiers in discovery hints."""
+    return value is None or (isinstance(value, str) and len(value) <= MAX_ENTITY_ID_LENGTH)
+
+
+def _valid_battery_capacity(value):
+    """Require a finite, positive usable capacity when Home Assistant provides it."""
+    return (
+        type(value) in (int, float) and isfinite(value) and 0 < value <= MAX_BATTERY_NUMERIC_SETTING
+    )
+
+
 def _validate_battery_suggestion(battery):
     """Check the typed metadata and bounded capacity of a discovered battery."""
-    if (
-        not isinstance(battery, dict)
-        or set(battery)
-        != {
-            "energy_entity",
-            "soc_entity",
-            "power_entity",
-            "charge_energy_entity",
-            "capacity_kwh",
-        }
-        or any(
-            value_item is not None
-            and (not isinstance(value_item, str) or len(value_item) > MAX_ENTITY_ID_LENGTH)
-            for key, value_item in battery.items()
-            if key != "capacity_kwh"
-        )
+    if not isinstance(battery, dict) or set(battery) != {"energy_entity", *BATTERY_ENERGY_FIELDS}:
+        raise ValueError("Invalid battery suggestion")
+    if not all(
+        _valid_battery_sensor(value) for key, value in battery.items() if key != "capacity_kwh"
     ):
         raise ValueError("Invalid battery suggestion")
     capacity = battery.get("capacity_kwh")
-    if capacity is not None and (
-        type(capacity) not in (int, float)
-        or not isfinite(capacity)
-        or not 0 < capacity <= MAX_BATTERY_NUMERIC_SETTING
-    ):
+    if capacity is not None and not _valid_battery_capacity(capacity):
         raise ValueError("Invalid Energy battery capacity")
 
 
