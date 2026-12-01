@@ -20,6 +20,58 @@ from open_energy_planner.savings.model import Frame, PendingSettlement
 from tests.app.savings.support.scenarios import START, contract, problem
 
 
+def test_worker_does_not_copy_an_original_plan_after_daily_selection(monkeypatch):
+    """The real shadow lifecycle has no work after a production daily preference is available."""
+    import asyncio
+    from copy import deepcopy
+    from types import SimpleNamespace
+
+    from aiohttp import web
+    from sqlalchemy import create_engine
+
+    from open_energy_planner.forecast_selection import api as selection_api
+    from open_energy_planner.storage.adapters.lifecycle.schema import SCHEMA
+
+    original, _capture, _terms, _markets, _bindings = shadow_fixture()
+    copies = []
+
+    def copy_plan(plan):
+        """Measure copies without replacing the actual object detachment."""
+        copies.append(plan["plan_id"])
+        return deepcopy(plan)
+
+    monkeypatch.setattr(selection_api, "deepcopy", copy_plan)
+
+    async def scenario():
+        engine = create_engine("sqlite://")
+        try:
+            SCHEMA.create_all(engine)
+            app = web.Application()
+            checked = asyncio.Event()
+
+            def select_learned(selected):
+                """Observe one actual poll of the daily selection guard."""
+                assert not selected
+                checked.set()
+
+            demand = SimpleNamespace(daily_selection={}, select_learned=select_learned)
+            plans = SimpleNamespace(engine=engine, state={"plan": original})
+            selection_api.register(
+                app, plans, None, None, None, None, demand, None, None, asyncio.Lock(), enabled=True
+            )
+            runner = web.AppRunner(app)
+            await runner.setup()
+            try:
+                await asyncio.wait_for(checked.wait(), timeout=3)
+            finally:
+                await runner.cleanup()
+        finally:
+            engine.dispose()
+
+    asyncio.run(scenario())
+    assert copies == []
+
+
 @pytest.mark.parametrize(
     ("final_status", "activity_state", "health_state"),
     [
@@ -471,8 +523,15 @@ def test_realized_replay_converts_mixed_pv_sensor_boundaries_to_dc():
     assert dict(interval.pv_sources) == pytest.approx({"first": 0.5, "second": 0.5})
 
 
-def test_future_issued_challenger_cannot_create_historical_decision_evidence():
-    """A forecast issued after capture time is rejected before it can masquerade as past-known input."""
+@pytest.mark.parametrize(
+    ("fault", "issue"),
+    [
+        ("future_issue", "Future forecast"),
+        ("missing_tail", "installation_forecast_coverage_missing"),
+    ],
+)
+def test_invalid_challenger_is_rejected_before_either_shadow_solve(monkeypatch, fault, issue):
+    """One unusable challenger cannot spend solver time or create partial decision evidence."""
     original, _capture, _terms, _markets, _bindings = shadow_fixture()
     baseline = DemandForecast(
         "demand",
@@ -482,17 +541,111 @@ def test_future_issued_challenger_cannot_create_historical_decision_evidence():
         tuple(ForecastStep(START + timedelta(minutes=15 * index), 0.25, 0) for index in range(3)),
         (),
     )
-    with pytest.raises(ValueError, match="Future forecast"):
+    candidate = (
+        replace(baseline, issued_at=START + timedelta(hours=1))
+        if fault == "future_issue"
+        else replace(baseline, steps=baseline.steps[:-1])
+    )
+    solves = []
+    solve = HighsSolver.solve
+
+    def count_solve(solver, problem, options):
+        """Count actual post-fixture HiGHS calls while still exercising the old path."""
+        solves.append(problem)
+        return solve(solver, problem, options)
+
+    monkeypatch.setattr(HighsSolver, "solve", count_solve)
+    with pytest.raises(ValueError, match=issue):
         capture_pair(
             original,
             {
-                "family_id": "future",
+                "family_id": "invalid",
                 "kind": "demand",
                 "baseline": baseline,
-                "candidate": replace(baseline, issued_at=START + timedelta(hours=1)),
+                "candidate": candidate,
             },
             START,
         )
+    assert len(solves) == 0
+
+
+def test_valid_solar_pair_only_replaces_the_selected_source_before_both_solves(monkeypatch):
+    """A valid PV comparison keeps identical original load and unrelated PV source in both solves."""
+    from open_energy_planner.installation.location import SiteLocation
+    from open_energy_planner.installation.model import PVUnit
+    from open_energy_planner.solar.calculation.model import SolarEnergy, SolarForecast
+
+    original_problem = problem(pv_kwh=0.6)
+    intervals = tuple(
+        replace(
+            original_problem.intervals[0],
+            start=START + timedelta(minutes=15 * index),
+            pv_sources=(("roof", 0.4), ("shed", 0.2)),
+        )
+        for index in range(3)
+    )
+    original_problem = replace(
+        original_problem,
+        intervals=intervals,
+        pv_sources=(*original_problem.pv_sources, PVUnit("shed", "inv", False)),
+    )
+    snapshot = InputSnapshot(
+        "solar", "settings", START, "measurements", "forecast", "prices", original_problem
+    )
+    original_solve = HighsSolver().solve(original_problem)
+    original = plan_document(
+        snapshot, original_solve, validate(original_problem, original_solve.plan), START
+    )
+
+    def solar_forecast(model, roof):
+        """Offer changed roof output and unrelated rows that the projection must ignore."""
+        return SolarForecast(
+            "settings",
+            SiteLocation(52, 5, "Europe/Amsterdam"),
+            START,
+            "weather",
+            tuple(
+                energy
+                for step in intervals
+                for energy in (
+                    SolarEnergy("roof", step.start, 0.25, roof, roof),
+                    SolarEnergy("shed", step.start, 0.25, 0.9, 0.9),
+                )
+            ),
+            model=model,
+        )
+
+    baseline, candidate = solar_forecast("baseline", 0.4), solar_forecast("candidate", 0.7)
+    solve = HighsSolver.solve
+    seen = []
+
+    def observe(solver, inputs, options):
+        """Run the native solve and retain the exact physical inputs for both scenarios."""
+        seen.append(inputs)
+        return solve(solver, inputs, options)
+
+    monkeypatch.setattr(HighsSolver, "solve", observe)
+    captured = capture_pair(
+        original,
+        {
+            "family_id": "solar",
+            "kind": "solar",
+            "source_id": "roof",
+            "baseline": baseline,
+            "candidate": candidate,
+        },
+        START,
+    )
+    assert [captured[scenario]["forecast_version"] for scenario in ("baseline", "candidate")] == [
+        baseline.version,
+        candidate.version,
+    ]
+    assert len(seen) == 2
+    for solved, roof in zip(seen, (0.4, 0.7), strict=True):
+        for projected, retained in zip(solved.intervals, intervals[1:], strict=True):
+            assert projected.load_kwh == retained.load_kwh
+            assert dict(projected.pv_sources) == {"roof": roof, "shed": 0.2}
+            assert projected.pv_kwh == pytest.approx(roof + 0.2)
 
 
 def test_three_real_shadow_windows_promote_and_a_later_loss_restores_baseline(

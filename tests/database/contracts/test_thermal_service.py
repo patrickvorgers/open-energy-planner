@@ -339,6 +339,31 @@ def test_room_planning_uses_one_meter_and_withdraws_on_target_changes_or_sharing
     assert next_hour not in service.room_history[service.room_history_id(room)]
 
 
+def test_preparation_does_not_refine_when_no_room_can_be_scheduled(service, monkeypatch):
+    """Usable weather alone does not require duplicating planning intervals or changing baseline."""
+    from open_energy_planner.appliances.thermal import service as thermal_service
+
+    actual_refine = thermal_service.refine
+    refined = []
+
+    def track_refinement(problem, ready):
+        refined.append(problem)
+        return actual_refine(problem, ready)
+
+    monkeypatch.setattr(thermal_service, "refine", track_refinement)
+    current = snapshot()
+    demand = SimpleNamespace(
+        live_temperatures=(SimpleNamespace(start=NOW, celsius=8),),
+        live_weather_until=NOW + timedelta(hours=1),
+    )
+
+    prepared = service.prepare(current, demand, NOW, "Europe/Amsterdam")
+
+    assert prepared.problem is current.problem
+    assert prepared.thermal_evidence == ()
+    assert not refined
+
+
 def test_real_mixed_preparation_preserves_cycle_ev_thermal_ownership_through_publication(service):
     """The real thermal-to-EV-to-cycle chain separates .7 kWh once and publishes all three owned loads."""
     from open_energy_planner.optimization.adapters.highs import HighsSolver

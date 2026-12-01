@@ -1,16 +1,34 @@
-export function launchUrl(value) {
+const INVALID_SOURCE = "Use an HTTPS GitHub repository or /tree/branch URL without credentials, queries or fragments.";
+const GITHUB_PATH_NAME = /^[\w.-]+$/;
+
+function githubSource(value) {
   const source = new URL(value.trim());
-  const parts = source.pathname.replace(/\/$/, "").split("/").filter(Boolean);
-  if (source.protocol !== "https:" || source.hostname !== "github.com" || source.port ||
-      source.username || source.password || source.search || source.hash ||
-      parts.length < 2 || !/^[\w.-]+$/.test(parts[0]) || !/^[\w.-]+$/.test(parts[1]) ||
-      (parts.length > 2 && (parts[2] !== "tree" || parts.length < 4))) {
-    throw new Error("Use an HTTPS GitHub repository or /tree/branch URL without credentials, queries or fragments.");
+  if (source.protocol !== "https:" || source.hostname !== "github.com" || source.port) {
+    throw new Error(INVALID_SOURCE);
   }
-  parts[1] = parts[1].replace(/\.git$/, "");
-  if (!parts[1]) throw new Error("Enter a repository name.");
-  const repository = "https://github.com/" + parts.slice(0, 2).join("/");
-  const branch = parts.length > 2 ? decodeURIComponent(parts.slice(3).join("/")) : "";
+  if (source.username || source.password || source.search || source.hash) {
+    throw new Error(INVALID_SOURCE);
+  }
+  return source;
+}
+
+function repositoryTarget(path) {
+  const [owner, rawName = "", route, ...segments] = path.slice(1).replace(/\/$/, "").split("/");
+  if (!GITHUB_PATH_NAME.test(owner) || !GITHUB_PATH_NAME.test(rawName)) {
+    throw new Error(INVALID_SOURCE);
+  }
+  const name = rawName.replace(/\.git$/, "");
+  if (!name) throw new Error("Enter a repository name.");
+  const repository = "https://github.com/" + owner + "/" + name;
+  if (route === undefined) return {repository, branch: ""};
+  if (route !== "tree") throw new Error(INVALID_SOURCE);
+  const branch = decodeURIComponent(segments.join("/"));
+  if (branch.split("/").includes("")) throw new Error(INVALID_SOURCE);
+  return {repository, branch};
+}
+
+export function launchUrl(value) {
+  const {repository, branch} = repositoryTarget(githubSource(value).pathname);
   const command = "vscode://vscode.git/clone?url=" + encodeURIComponent(repository) +
     (branch ? "&ref=" + encodeURIComponent(branch) : "");
   return "https://vscode.dev/redirect?url=" + encodeURIComponent(command);
