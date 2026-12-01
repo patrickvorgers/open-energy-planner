@@ -1805,6 +1805,20 @@ function showSimulationReadFailure() {
     for (const caption of document.querySelectorAll(".scenario-period")) caption.textContent = message;
 }
 
+/** Settle evidence opened before or during this plan's simulation read. */
+async function settlePlanEvidence(evidenceRead, request, simulationsLoaded) {
+    if (request === selectionRequest && simulationsLoaded && evidenceRequest) {
+        $("overview-status").textContent = "Plan loaded. Loading original plan evidence…";
+    }
+    await evidenceRead;
+    // A disclosure can start its shared read while the simulations are still loading.
+    if (request !== selectionRequest) return;
+    await evidenceRequest;
+    if (request === selectionRequest && simulationsLoaded) {
+        $("overview-status").textContent = CONNECTED_MESSAGE;
+    }
+}
+
 /** Settle independently loaded simulations and evidence for the still-selected plan. */
 async function finishPlanSupplements(simulationRead, plan, id, request) {
     const evidenceRead = loadPlanEvidence();
@@ -1824,11 +1838,7 @@ async function finishPlanSupplements(simulationRead, plan, id, request) {
         showSimulationReadFailure();
         return true;
     } finally {
-        if (request === selectionRequest && simulationsLoaded && evidenceRequest) $("overview-status").textContent = "Plan loaded. Loading original plan evidence…";
-        await evidenceRead;
-        // A disclosure can start its shared read while the simulations are still loading.
-        if (request === selectionRequest) await evidenceRequest;
-        if (request === selectionRequest && simulationsLoaded) $("overview-status").textContent = CONNECTED_MESSAGE;
+        await settlePlanEvidence(evidenceRead, request, simulationsLoaded);
     }
 }
 
