@@ -1,6 +1,6 @@
 /** Keep navigation mounted while the browser owns each content document and its lifecycle. */
 import {bindSettingsActions, closeSettingsNavigation} from "./settings-actions.js";
-import {guardNavigation} from "./save-bar.js";
+import {appNavigationUrl, guardNavigation, navigationLink} from "./save-bar.js";
 bindSettingsActions();
 
 const frame = document.getElementById("workspace-content");
@@ -51,13 +51,12 @@ frame.addEventListener("oep-view-change", loaded);
 
 /** Select only ordinary app links addressed to the workspace. */
 function workspaceLink(event) {
-    const link = event.target.closest("a[href]");
-    if (!link || event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return null;
+    const link = navigationLink(event, frame.name);
+    if (!link) return null;
     if (!link.closest(".sidebar") && link.target !== frame.name) return null;
-    if (link.hasAttribute("download") || (link.target && link.target !== "_self" && link.target !== frame.name)) return null;
-    const href = link.href, target = new URL(href);
-    if (target.origin !== base.origin || !target.pathname.startsWith(base.pathname)) return null;
-    return {link, href, target};
+    const href = link.href;
+    const target = appNavigationUrl(href, base);
+    return target ? {link, href, target} : null;
 }
 
 document.addEventListener("click", event => {
