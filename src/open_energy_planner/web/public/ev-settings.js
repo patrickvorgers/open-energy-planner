@@ -23,6 +23,7 @@ const WATTS_PER_KW = 1000;
 const DEFAULT_VEHICLE_PREFERENCES = {target_soc: 80, departure_time: "07:00"};
 const NO_DEVICE = "sources-without-device";
 let token = "", current, energySources, draft, editing = false, selectedId = null, editOriginId = null;
+let configurationLoadVersion = 0;
 const api = applianceSettingsApi(base, () => token, ["Each stage must increase both AC and battery power"]);
 const integrationSelections = new Map();
 const integrationTypeSelections = new Map();
@@ -504,10 +505,12 @@ function renderSummary() {
     else renderSavedChargePoint(overview, row);
     renderRequestSummary(row, vehicle);
 }
-/** Reload confirmed configuration only through an explicit SaveBar transition. */
+/** Adopt only the latest paired configuration read. Keep SaveBar transitions atomic. */
 async function load(selection = selectedId) {
+    const version = ++configurationLoadVersion;
+    const results = await Promise.allSettled([api("v1/ev"), api("v1/consumers?view=settings")]);
+    if (version !== configurationLoadVersion) return;
     try {
-        const results = await Promise.allSettled([api("v1/ev"), api("v1/consumers?view=settings")]);
         const failed = results.find(result => result.status === "rejected");
         if (failed) throw failed.reason;
         [current, energySources] = results.map(result => result.value); useHomeAssistantTimezone(current.timezone);
