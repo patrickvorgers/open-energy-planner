@@ -41,54 +41,7 @@ def capture_pair(original, variant, now):
     """
     from ..optimization.adapters.highs import HighsSolver
 
-    controlled = original["input_snapshot"]["problem"]
-    if controlled.get("ev_work") or controlled.get("appliances") or controlled.get("thermal_work"):
-        raise ValueError("Controlled-load realization is required for new model comparisons")
-    problem = physical_context(original)
-    start = quarter(now) + SETTLEMENT_INTERVAL
-    indices = [index for index, step in enumerate(problem.intervals) if step.start >= start]
-    if not indices or problem.intervals[indices[0]].start != start:
-        raise ValueError("A current original plan with a full-quarter boundary is required")
-    first = indices[0]
-    if not first:
-        raise ValueError("Opening projected stock boundary is missing")
-    stored = {
-        row["device_id"]: row["end_kwh"]
-        for row in original["expected_flows"][first - 1]["batteries"]
-    }
-    bonuses, opening = [], {}
-    for definition in original["input_snapshot"]["problem"].get("export_bonuses", ()):
-        rule = ExportBonus(
-            **{
-                **definition,
-                **{key: tuple(definition[key]) for key in ("rates", "caps_kwh", "periods")},
-                "prevent_battery_export": tuple(definition.get("prevent_battery_export", ())),
-            }
-        )
-        prior = settle(rule, tuple(row["grid_export"] for row in original["expected_flows"]))
-        initial = (
-            prior.counters_kwh[first - 1] if rule.periods[first] == rule.periods[first - 1] else 0
-        )
-        bonuses.append(
-            replace(
-                rule,
-                initial_kwh=initial,
-                rates=rule.rates[first:],
-                caps_kwh=rule.caps_kwh[first:],
-                periods=rule.periods[first:],
-                prevent_battery_export=rule.prevent_battery_export[first:],
-            )
-        )
-        opening[rule.rule_id + "|" + rule.periods[first]] = initial
-    physical = replace(
-        problem,
-        intervals=problem.intervals[first:],
-        batteries=tuple(
-            replace(unit, battery=replace(unit.battery, initial_kwh=stored[unit.device_id]))
-            for unit in problem.batteries
-        ),
-        export_bonuses=tuple(bonuses),
-    )
+    physical, start, stored, opening = _capture_horizon(original, now)
     result = {
         "policy": SELECTION_POLICY,
         "original_plan_id": original["plan_id"],
@@ -115,26 +68,94 @@ def capture_pair(original, variant, now):
         solved = HighsSolver().solve(
             inputs, SolveOptions(SHADOW_SOLVE_TIME_LIMIT_SECONDS, original["strategy"])
         )
-        if solved.status != Status.OPTIMAL or solved.plan is None:
-            raise ValueError("Both shadow plans require proved optimal solutions")
-        costs = validate(inputs, solved.plan)
-        snapshot = InputSnapshot(
-            "shadow",
-            original["config_revision"],
-            now,
-            "shadow",
-            forecast.version,
-            "frozen",
-            inputs,
-            strategy=original["strategy"],
-        )
-        document = plan_document(snapshot, solved, costs, now)
-        result[scenario] = {
-            "forecast_version": forecast.version,
-            "model": forecast.model,
-            "steps": document["steps"],
-        }
+        result[scenario] = _scenario_evidence(original, forecast, inputs, solved, now)
     return result
+
+
+def _capture_horizon(original, now):
+    """Reconstruct the original stock and bonus state at the first whole quarter."""
+    controlled = original["input_snapshot"]["problem"]
+    if any(controlled.get(key) for key in ("ev_work", "appliances", "thermal_work")):
+        raise ValueError("Controlled-load realization is required for new model comparisons")
+    problem = physical_context(original)
+    start, first = _capture_boundary(problem.intervals, now)
+    flows = original["expected_flows"]
+    stored = {row["device_id"]: row["end_kwh"] for row in flows[first - 1]["batteries"]}
+    bonuses, opening = _opening_export_bonuses(controlled.get("export_bonuses", ()), flows, first)
+    physical = replace(
+        problem,
+        intervals=problem.intervals[first:],
+        batteries=tuple(
+            replace(unit, battery=replace(unit.battery, initial_kwh=stored[unit.device_id]))
+            for unit in problem.batteries
+        ),
+        export_bonuses=tuple(bonuses),
+    )
+    return physical, start, stored, opening
+
+
+def _capture_boundary(intervals, now):
+    """Find the next complete quarter with an opening stock observation."""
+    start = quarter(now) + SETTLEMENT_INTERVAL
+    indices = [index for index, step in enumerate(intervals) if step.start >= start]
+    if not indices or intervals[indices[0]].start != start:
+        raise ValueError("A current original plan with a full-quarter boundary is required")
+    first = indices[0]
+    if not first:
+        raise ValueError("Opening projected stock boundary is missing")
+    return start, first
+
+
+def _opening_export_bonuses(definitions, flows, first):
+    """Carry the counters for active periods into the sliced shared horizon."""
+    bonuses, opening = [], {}
+    for definition in definitions:
+        rule = ExportBonus(
+            **{
+                **definition,
+                **{key: tuple(definition[key]) for key in ("rates", "caps_kwh", "periods")},
+                "prevent_battery_export": tuple(definition.get("prevent_battery_export", ())),
+            }
+        )
+        prior = settle(rule, tuple(row["grid_export"] for row in flows))
+        initial = (
+            prior.counters_kwh[first - 1] if rule.periods[first] == rule.periods[first - 1] else 0
+        )
+        bonuses.append(
+            replace(
+                rule,
+                initial_kwh=initial,
+                rates=rule.rates[first:],
+                caps_kwh=rule.caps_kwh[first:],
+                periods=rule.periods[first:],
+                prevent_battery_export=rule.prevent_battery_export[first:],
+            )
+        )
+        opening[rule.rule_id + "|" + rule.periods[first]] = initial
+    return bonuses, opening
+
+
+def _scenario_evidence(original, forecast, inputs, solved, now):
+    """Retain a scenario only after its optimal solution passes physical validation."""
+    if solved.status != Status.OPTIMAL or solved.plan is None:
+        raise ValueError("Both shadow plans require proved optimal solutions")
+    costs = validate(inputs, solved.plan)
+    snapshot = InputSnapshot(
+        "shadow",
+        original["config_revision"],
+        now,
+        "shadow",
+        forecast.version,
+        "frozen",
+        inputs,
+        strategy=original["strategy"],
+    )
+    document = plan_document(snapshot, solved, costs, now)
+    return {
+        "forecast_version": forecast.version,
+        "model": forecast.model,
+        "steps": document["steps"],
+    }
 
 
 def _shadow_problem(physical, variant, forecast, now):
