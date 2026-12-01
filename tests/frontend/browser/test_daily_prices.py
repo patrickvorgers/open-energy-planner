@@ -213,12 +213,27 @@ def test_original_plan_keeps_frozen_prices_and_uses_final_daily_ranks(app_page):
     page.locator("section").filter(has=canvas).filter(
         has=page.locator("#price-daily-status")
     ).last.screenshot(path=f"results/ci/final-plan-price-bands-{width}.png")
-    page.locator("#plan-version").select_option(late_id)
-    expect(status).to_contain_text("Final selections are retained")
+    held_rankings = []
+    page.route("**/v1/prices/daily?*", lambda route: held_rankings.append(route))
+    with page.expect_request("**/v1/prices/daily?*"):
+        page.locator("#plan-version").select_option(late_id)
     page.wait_for_function(
-        """() => Chart.getChart(document.getElementById('price-chart'))
-            ?.data.datasets[0]?.data.length === 10"""
+        """() => {
+            const chart = Chart.getChart(document.getElementById('price-chart'));
+            return chart?.data.datasets[0]?.data.length === 10 && chart.dailyPricePending;
+        }"""
     )
+    assert len(held_rankings) == 1
+    held_rankings[0].fulfill(json={"days": [selection]})
+    page.wait_for_function(
+        """count => {
+            const chart = Chart.getChart(document.getElementById('price-chart'));
+            return chart?.dailyPriceQuarters?.length === count
+                && chart.dailyPriceQuarters.every(mark => mark.status === 'final');
+        }""",
+        arg=len(fixed),
+    )
+    expect(status).to_contain_text("Final selections are retained")
     assert canvas.evaluate(read_marks) == fixed
     canvas.press("Home")
     expect(page.locator("#price-chart-tooltip")).to_contain_text(

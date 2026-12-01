@@ -978,8 +978,11 @@ def test_hidden_page_resumes_once_and_slow_poll_keeps_user_selection(automatic_p
         return {rate: chart.data.datasets[1].data[0].y, ranks: chart.dailyPriceQuarters};
     }"""
     page.wait_for_function(
-        """() => Chart.getChart(document.getElementById('price-chart'))
-            ?.data.datasets[1]?.data[0]?.y === 0.17"""
+        """() => {
+            const chart = Chart.getChart(document.getElementById('price-chart'));
+            return chart?.data.datasets[1]?.data[0]?.y === 0.17
+                && !chart.dailyPricePending && Array.isArray(chart.dailyPriceQuarters);
+        }"""
     )
     frozen = page.evaluate(price_state)
     assert frozen["rate"] == 0.17
