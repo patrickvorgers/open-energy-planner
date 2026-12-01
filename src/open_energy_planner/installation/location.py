@@ -1,5 +1,6 @@
 """Immutable installation location supplied by the Home Assistant boundary."""
 
+import re
 from dataclasses import dataclass
 from math import isfinite
 from zoneinfo import ZoneInfo
@@ -31,3 +32,30 @@ class SiteLocation:
         if not isinstance(self.timezone, str):
             raise TypeError("Location requires a timezone")
         ZoneInfo(self.timezone)
+
+
+MAX_PLACE_NAME = 160
+
+
+def valid_country(country):
+    """Require the two-letter country code supplied by HA."""
+    return isinstance(country, str) and re.fullmatch(r"[A-Z]{2}", country) is not None
+
+
+@dataclass(frozen=True)
+class ReferencePlace(SiteLocation):
+    """A named place selected for a calculation, rather than the physical installation."""
+
+    name: str
+    country: str
+    region: str = ""
+
+    def __post_init__(self):
+        """Validate saved places and provider results with the same rules."""
+        super().__post_init__()
+        if not valid_country(self.country):
+            raise ValueError("Reference location requires a country")
+        if not isinstance(self.name, str) or not 1 <= len(self.name.strip()) <= MAX_PLACE_NAME:
+            raise ValueError("Reference location requires a place name")
+        if not isinstance(self.region, str) or len(self.region) > MAX_PLACE_NAME:
+            raise ValueError("Invalid reference location region")

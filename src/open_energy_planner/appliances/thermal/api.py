@@ -1,6 +1,7 @@
 """Authenticated thermal settings and paired Home Assistant observations."""
 
 import logging
+from collections.abc import Callable
 from copy import deepcopy
 from datetime import UTC, datetime
 
@@ -24,6 +25,8 @@ from open_energy_planner.appliances.thermal.applications import (
 )
 from open_energy_planner.runtime.diagnostics.logging import request_error_message
 from open_energy_planner.storage.writes import complete_write
+
+THERMAL_STATUS = web.AppKey("thermal_status", Callable)
 
 # Only these reviewed owned literals may cross the public error boundary.
 PUBLIC_VALIDATION_MESSAGES = (
@@ -83,6 +86,11 @@ def register(app, service, catalogue, repository, live, lock):
     def document():
         """Expose original planned temperatures alongside current physical reports."""
         return service.document(datetime.now(UTC), catalogue.value, repository.state["plan"])
+
+    async def read_status():
+        """Read thermal evidence without attaching the Home Assistant source catalogue."""
+        async with lock:
+            return document()
 
     async def state(_request):
         """Return bounded source selectors without requiring a browser to know entity IDs."""
@@ -179,5 +187,6 @@ def register(app, service, catalogue, repository, live, lock):
                 )
             ) from None
 
+    app[THERMAL_STATUS] = read_status
     app.router.add_get("/v1/thermal", state)
     app.router.add_post("/v1/thermal/{operation}", mutate)

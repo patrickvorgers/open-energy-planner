@@ -15,6 +15,8 @@ from open_energy_planner.core.units import BYTES_PER_KIB
 from open_energy_planner.frontend.assets import is_public
 from open_energy_planner.frontend.assets import register as register_assets
 from open_energy_planner.ingress import INGRESS_PEER, prefix
+from open_energy_planner.mcp.access import MCP_PATH, NO_STORE
+from open_energy_planner.mcp.protocol import INPUT_LIMIT_BYTES
 from open_energy_planner.runtime.diagnostics.logging import failure_trace, request_error_message
 from open_energy_planner.storage.adapters.lifecycle.files import BootstrapDurabilityError
 from open_energy_planner.storage.adapters.lifecycle.maintenance import (
@@ -520,7 +522,31 @@ async def _route_during_recovery(request, handler):
     raise web.HTTPServiceUnavailable(text="The app is in storage maintenance. Open Data storage.")
 
 
-def create_managed_app(directory, token, *, factory, **options):
+def _register_mcp_listener(app, host, port):
+    """Expose only MCP on the separately mapped Supervisor port."""
+
+    async def proxy(request):
+        """Forward accepted transport requests without exposing app administration."""
+        if not host.accepting:
+            raise web.HTTPServiceUnavailable(headers=NO_STORE)
+        return await host.proxy_runtime(request)
+
+    async def serve(_app):
+        """Own the listener for the lifetime of the maintenance gateway."""
+        endpoint = web.Application(client_max_size=INPUT_LIMIT_BYTES)
+        endpoint.router.add_route("*", MCP_PATH, proxy)
+        runner = web.AppRunner(endpoint)
+        await runner.setup()
+        try:
+            await web.TCPSite(runner, "0.0.0.0", port).start()
+            yield
+        finally:
+            await runner.cleanup()
+
+    app.cleanup_ctx.append(serve)
+
+
+def create_managed_app(directory, token, *, factory, mcp_port=None, **options):
     """Compose stable maintenance routing around the existing app without another service dependency."""
     if not isinstance(token, str) or len(token) < MIN_API_TOKEN_LENGTH:
         raise ValueError("A local API token of at least 24 characters is required")
@@ -618,6 +644,8 @@ def create_managed_app(directory, token, *, factory, **options):
             await host.close()
 
     app.cleanup_ctx.append(lifecycle)
+    if mcp_port is not None:
+        _register_mcp_listener(app, host, mcp_port)
 
     async def shutdown(_app):
         """Drain transfers and the inner runtime before the gateway waits for proxied subscriptions."""

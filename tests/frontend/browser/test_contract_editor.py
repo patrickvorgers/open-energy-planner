@@ -312,6 +312,89 @@ def test_contract_delayed_preview_cannot_validate_newer_edits(app_page):
     expect(page.locator("#contract-preview")).to_be_empty()
 
 
+def prepare_preview_order_draft(app_page):
+    """Prepare a valid browser draft while keeping automatic preview timers paused."""
+    page, url = app_page
+    discover(page, url)
+    now = datetime.now(UTC)
+    page.clock.install(time=now)
+    page.clock.pause_at(now + timedelta(seconds=1))
+    page.goto(url + "/contract")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    page.get_by_label("Contract starts", exact=True).fill("2026-01-01")
+    page.get_by_label("Price rule starts", exact=True).fill("2026-01-01")
+    page.get_by_label("Import formula", exact=True).fill("market + 0.20")
+    page.get_by_label("Export formula", exact=True).fill("market")
+    return page
+
+
+@pytest.mark.parametrize("latest_success", [True, False], ids=["latest-success", "latest-error"])
+def test_contract_ignores_out_of_order_previews_for_same_draft(app_page, latest_success):
+    """The newer response owns prices, save eligibility, and feedback for an identical draft."""
+    page = prepare_preview_order_draft(app_page)
+    pending = []
+    preview = page.get_by_role("button", name="Preview rates", exact=True)
+    save = page.get_by_role("button", name="Save contract", exact=True)
+    response_table = page.locator("#contract-preview .price-preview:visible")
+    status = page.locator("#contract-status")
+    page.route("**/v1/contracts/preview", lambda route: pending.append(route))
+    for _ in range(2):
+        with page.expect_request("**/v1/contracts/preview"):
+            preview.click()
+    assert len(pending) == 2
+    assert pending[0].request.post_data_json == pending[1].request.post_data_json
+
+    success = {"preview": [[{"market": 0.1, "buy_price": 0.3, "sell_price": 0.1}]]}
+    if latest_success:
+        pending[1].fulfill(json=success)
+        expect(save).to_be_enabled()
+        pending[0].fulfill(status=503, body="Older preview unavailable")
+        wait_for_product_reads(page)
+        expect(save).to_be_enabled()
+        expect(response_table).to_contain_text("0.30")
+        expect(status).to_contain_text("Rates validated")
+    else:
+        pending[1].fulfill(status=503, body="Newest preview unavailable")
+        expect(status).to_contain_text("Newest preview unavailable")
+        pending[0].fulfill(json=success)
+        wait_for_product_reads(page)
+        expect(save).to_be_disabled()
+        expect(response_table).to_have_count(0)
+        expect(status).to_contain_text("Newest preview unavailable")
+
+
+def test_contract_pending_preview_cannot_overwrite_saved_result(app_page):
+    """A successful write stays authoritative after a pending preview fails."""
+    page = prepare_preview_order_draft(app_page)
+    preview = page.get_by_role("button", name="Preview rates", exact=True)
+    save = page.get_by_role("button", name="Save contract", exact=True)
+    save_bar = page.locator("#contract-save-bar")
+    status = page.locator("#contract-status")
+    with page.expect_response("**/v1/contracts/preview") as validation:
+        preview.click()
+    assert validation.value.ok
+    expect(save).to_be_enabled()
+
+    pending = []
+    page.route("**/v1/contracts/preview", lambda route: pending.append(route))
+    with page.expect_request("**/v1/contracts/preview"):
+        preview.click()
+    with page.expect_response(
+        lambda response: response.request.method == "PUT" and response.url.endswith("/v1/contracts")
+    ) as write:
+        save.click()
+    assert write.value.ok
+    expect(status).to_contain_text("Contract saved")
+    expect(save_bar).to_have_attribute("data-save-state", "saved")
+
+    assert len(pending) == 1
+    pending[0].fulfill(status=503, body="Previous preview unavailable")
+    wait_for_product_reads(page)
+    expect(status).to_contain_text("Contract saved")
+    expect(save_bar).not_to_contain_text("Changes remain unsaved")
+
+
 def test_bonus_checkbox_only_edit_requires_fresh_preview_before_save(app_page):
     """A saved bonus cannot reuse an older preview when only its battery restriction changes."""
     from tests.app.contract.support.settings import settings
@@ -1052,20 +1135,23 @@ def test_contract_information_dialogs_explain_zonneplan_without_changing_the_dra
     information.press("Enter")
     dialog = page.get_by_role("dialog", name="Price rule examples", exact=True)
     expect(dialog).to_be_visible()
-    expect(dialog).to_contain_text("published 2026 amounts")
-    expect(dialog).to_contain_text("(market + 0.09161) * 1.21 + 0.02")
-    expect(dialog).to_contain_text("not taxed twice")
+    expect(dialog).to_contain_text("2027-01-01")
+    expect(dialog).to_contain_text("€0.1065/kWh including VAT")
     expect(dialog.get_by_role("link")).to_have_count(0)
     expect(dialog).to_contain_text("must be on or after Contract starts")
     expect(dialog.get_by_role("button", name="Close", exact=True)).to_be_focused()
     zonneplan = dialog.get_by_role("tabpanel", name="Zonneplan", exact=True)
     expect(zonneplan.get_by_role("heading")).to_have_count(0)
     base_export = zonneplan.locator("dd .example-value").last
-    expect(base_export).to_have_text("market + 0.02")
-    assert Formula(base_export.inner_text()).evaluate(0.06) == pytest.approx(0.08)
-    assert Formula(base_export.inner_text()).evaluate(-0.03) == pytest.approx(-0.01)
-    expect(zonneplan).to_contain_text("base export income is €0.08/kWh")
+    import_rate = zonneplan.locator("dd").filter(has_text="0.088").locator(".example-value")
+    expect(import_rate).to_have_text("(market + 0.088) * 1.21 + 0.02")
+    assert Formula(import_rate.inner_text()).evaluate(0.10) == pytest.approx(0.24748)
+    expect(base_export).to_have_text("market")
+    assert Formula(base_export.inner_text()).evaluate(0.06) == pytest.approx(0.06)
+    assert Formula(base_export.inner_text()).evaluate(-0.03) == pytest.approx(-0.03)
+    expect(zonneplan).to_contain_text("base export income is €0.06/kWh")
     check_layout(zonneplan)
+    page.screenshot(path=f"results/ci/zonneplan-2027-price-{page.viewport_size['width']}.png")
     nextenergy = dialog.get_by_role("tab", name="NextEnergy", exact=True)
     nextenergy.click()
     expect(nextenergy).to_have_attribute("aria-selected", "true")
@@ -1119,14 +1205,18 @@ def test_contract_information_dialogs_explain_zonneplan_without_changing_the_dra
     expect(dialog).to_be_visible()
     expect(dialog).not_to_contain_text("Base export formula")
     expect(dialog.locator("dt").first).to_have_text("Extra export rate")
-    expect(dialog).to_contain_text("0.10 * (market + 0.02)")
-    expect(dialog).to_contain_text("Enable price condition")
-    expect(dialog).to_contain_text("Greater than")
     expect(dialog).not_to_contain_text("Alternative:")
     expect(dialog.get_by_role("link")).to_have_count(0)
     expect(dialog.get_by_text("Worked example and supplier limits", exact=True)).to_have_count(0)
     expect(dialog).to_contain_text("Source exclusions are unsupported")
     zonneplan_bonus = dialog.get_by_role("tabpanel", name="Zonneplan", exact=True)
+    extra_rate = zonneplan_bonus.locator(".example-value").first
+    expect(extra_rate).to_have_text("0.02 + 0.10 * max(market + 0.02, 0)")
+    assert Formula(extra_rate.inner_text()).evaluate(-0.03) == pytest.approx(0.02)
+    assert Formula(extra_rate.inner_text()).evaluate(0.06) == pytest.approx(0.028)
+    expect(zonneplan_bonus).to_contain_text("7,500 kWh calendar-year cap")
+    expect(zonneplan_bonus).to_contain_text("At night or after the cap")
+    expect(zonneplan_bonus).to_contain_text("De Bilt")
     expect(
         zonneplan_bonus.get_by_text("Prevent battery export during paid window", exact=True)
     ).to_be_visible()
@@ -1157,17 +1247,14 @@ def test_contract_information_dialogs_explain_zonneplan_without_changing_the_dra
             "Annual export cap",
             "Prevent battery export during paid window",
             "Enable price condition",
-            "Price expression",
-            "Comparison",
-            "Threshold",
             "Annual reset",
             "Paid window",
         ]
     )
-    expect(
-        zonneplan_bonus.get_by_role("group", name="Price condition", exact=True).locator("dt")
-    ).to_have_count(4)
+    condition = zonneplan_bonus.get_by_role("group", name="Price condition", exact=True)
+    expect(condition.locator(".example-value")).to_have_text("Disabled")
     check_layout(zonneplan_bonus)
+    page.screenshot(path=f"results/ci/zonneplan-2027-bonus-{page.viewport_size['width']}.png")
     nextenergy = dialog.get_by_role("tab", name="NextEnergy", exact=True)
     nextenergy.click()
     panel = dialog.get_by_role("tabpanel", name="NextEnergy", exact=True)
@@ -1587,6 +1674,55 @@ def test_central_bonus_budget_shows_opening_origin_and_preserves_price_draft(app
     reset boundary and retain usable historical data.
     """
     page, url = app_page
+    now, history_hours = _seed_central_bonus_budget(app_page, origin)
+    if origin == "concurrent":
+        # Only the manual refresh, confirmation and save should drive this race.
+        page.clock.install(time=now)
+        page.clock.pause_at(now + timedelta(seconds=1))
+    page.goto(url + "/contract")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    panel = page.locator("#contract-budget")
+    expect(panel.get_by_role("heading", name="Current bonus budget", exact=True)).to_be_visible()
+    if origin != "automatic":
+        _assert_invalid_budget_openings(page, panel)
+        refreshed_budget = _assert_opening_reference_refresh(app_page, panel)
+        _assert_rejected_budget_opening(page, panel, origin)
+        if origin == "concurrent":
+            refreshed_budget = _prepare_concurrent_budget_save(app_page, panel)
+        _assert_confirmed_opening_survives_failed_read(app_page, panel, refreshed_budget, origin)
+    else:
+        expect(panel).to_contain_text("Automatically derived from Home Assistant history")
+    _assert_budget_opening_provenance(panel, origin, history_hours)
+    _assert_budget_refresh_preserves_price_draft(app_page, panel)
+
+
+def _seed_central_bonus_budget(app_page, origin):
+    """Establish a real two-meter saved rule and Recorder basis before opening its budget."""
+    page, url = app_page
+    headers = {"Authorization": "Bearer " + TOKEN}
+    bindings, revision, now = _configure_central_bonus(app_page)
+    request = page.request.get(url + "/v1/snapshot", headers=headers).json()["bonus_history"][
+        "request"
+    ]
+    first, end = (datetime.fromisoformat(request[key]) for key in ("start", "end"))
+    count = int((end - first).total_seconds() / 3600)
+    hours = [
+        [(first + timedelta(hours=index)).timestamp(), 100 + 2 * index, 100 + 2 * index]
+        for index in range(count)
+    ]
+    endpoint = hours[-1][2]
+    report = _budget_meter_report(bindings, revision, now, endpoint)
+    assert page.request.post(url + "/v1/observations", headers=headers, data=report).ok
+    selected = hours if origin == "automatic" else hours[-2:]
+    history_body = _opening_statistics(request, selected, origin)
+    assert page.request.post(url + "/v1/history", headers=headers, data=history_body).ok
+    return now, len(hours)
+
+
+def _configure_central_bonus(app_page):
+    """Save a dated allowance for two active export meters through the authenticated API."""
+    page, url = app_page
     catalogue = discover(page, url)
     headers = {"Authorization": "Bearer " + TOKEN}
     bindings = [
@@ -1629,25 +1765,13 @@ def test_central_bonus_budget_shows_opening_origin_and_preserves_price_draft(app
         ],
     }
     assert page.request.put(url + "/v1/contracts", headers=headers, data=contract).ok
-    request = page.request.get(url + "/v1/snapshot", headers=headers).json()["bonus_history"][
-        "request"
-    ]
-    first, end = (datetime.fromisoformat(request[key]) for key in ("start", "end"))
-    count = int((end - first).total_seconds() / 3600)
-    hours = [
-        [(first + timedelta(hours=index)).timestamp(), 100 + 2 * index, 100 + 2 * index]
-        for index in range(count)
-    ]
-    endpoint = hours[-1][2]
-    history_body = {
-        "request_version": request["version"],
-        "entity_id": request["entity_id"],
-        "unit": "kWh",
-        "hours": hours,
-        "component_meters": [["sensor.export", endpoint * 0.6], ["sensor.export2", endpoint * 0.4]],
-    }
+    return bindings, revision, now
+
+
+def _budget_meter_report(bindings, revision, now, endpoint):
+    """Supply physical readings newer than the historical reference without altering sums."""
     values = (0, endpoint * 0.6 + 1, endpoint * 0.4 + 2)
-    report = {
+    return {
         "config_revision": revision,
         "captured_at": now.isoformat(),
         "issues": [],
@@ -1664,8 +1788,10 @@ def test_central_bonus_budget_shows_opening_origin_and_preserves_price_draft(app
             for spec, value in zip(bindings, values, strict=True)
         ],
     }
-    assert page.request.post(url + "/v1/observations", headers=headers, data=report).ok
-    selected = hours if origin == "automatic" else hours[-2:]
+
+
+def _opening_statistics(request, selected, origin):
+    """Build matching Recorder series, with a roundoff case for the confirmed opening."""
     history_body = {
         "request_version": request["version"],
         "statistics": [
@@ -1685,218 +1811,225 @@ def test_central_bonus_budget_shows_opening_origin_and_preserves_price_draft(app
         for channel in history_body["statistics"]:
             channel["hours"][0][1] = 0
             channel["hours"][1][1] = -1.225398591486737e-7
-    assert page.request.post(url + "/v1/history", headers=headers, data=history_body).ok
-    if origin == "concurrent":
-        # Only the manual refresh, confirmation and save should drive this race.
-        page.clock.install(time=now)
-        page.clock.pause_at(now + timedelta(seconds=1))
-    page.goto(url + "/contract")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
-    panel = page.locator("#contract-budget")
-    expect(panel.get_by_role("heading", name="Current bonus budget", exact=True)).to_be_visible()
-    if origin != "automatic":
-        expect(panel).to_contain_text("Only export before that endpoint", ignore_case=True)
-        invalid_requests = []
+    return history_body
 
-        def record_invalid_confirmation_request(request):
-            """A purely local invalid value must not read or write the saved budget."""
-            if request.url.endswith("/v1/contracts/budgets"):
-                invalid_requests.append(request.method)
 
-        page.on("request", record_invalid_confirmation_request)
-        for invalid_value in ("", "-1"):
-            used = panel.get_by_label("Export before reference (kWh)", exact=True)
-            used.fill(invalid_value)
-            panel.get_by_role("button", name="Confirm opening volume", exact=True).click()
-            expect(page.locator("#budget-status")).to_have_text(
-                "Enter a nonnegative confirmed used volume."
-            )
-            expect(used).to_be_focused()
-            expect(used).to_have_value(invalid_value)
-            expect(page.get_by_role("button", name="Refresh budget", exact=True)).to_be_enabled()
-            assert invalid_requests == []
-        page.remove_listener("request", record_invalid_confirmation_request)
-        panel.get_by_label("Export before reference (kWh)", exact=True).fill("25")
-        refreshed_budget = page.request.get(url + "/v1/contracts/budgets", headers=headers).json()
+def _assert_invalid_budget_openings(page, panel):
+    """Reject missing and negative opening amounts locally and retain edit focus."""
+    expect(panel).to_contain_text("Only export before that endpoint", ignore_case=True)
+    invalid_requests = []
 
-        def refresh_after_edit(route):
-            """Hold the actual request while checking loading and typing a newer draft."""
-            expect(page.locator("#budget-status")).to_have_text(
-                "Reading the latest bonus budget..."
-            )
-            expect(page.get_by_role("button", name="Refresh budget", exact=True)).to_be_disabled()
-            panel.get_by_label("Export before reference (kWh)", exact=True).fill("26")
-            route.fulfill(status=200, json=refreshed_budget)
+    def record_invalid_confirmation_request(request):
+        """A purely local invalid value must not read or write the saved budget."""
+        if request.url.endswith("/v1/contracts/budgets"):
+            invalid_requests.append(request.method)
 
-        page.route("**/v1/contracts/budgets", refresh_after_edit)
-        page.get_by_role("button", name="Refresh budget", exact=True).click()
-        expect(page.locator("#budget-status")).to_contain_text("Budget refreshed")
-        expect(panel.get_by_label("Export before reference (kWh)", exact=True)).to_have_value("26")
-        page.unroute("**/v1/contracts/budgets")
-        interrupted = deepcopy(refreshed_budget)
-        interrupted["budgets"][0].update(
-            issue="bonus_statistics_revalidation_required", confirmation=None
-        )
-        page.route(
-            "**/v1/contracts/budgets",
-            lambda route: route.fulfill(status=200, json=interrupted),
-            times=1,
-        )
-        page.get_by_role("button", name="Refresh budget", exact=True).click()
-        expect(panel.get_by_label("Export before reference (kWh)", exact=True)).to_have_count(0)
-        page.get_by_role("button", name="Refresh budget", exact=True).click()
-        expect(page.locator("#budget-status")).to_contain_text("Budget refreshed")
-        expect(panel.get_by_label("Export before reference (kWh)", exact=True)).to_have_value("26")
-        changed = deepcopy(refreshed_budget)
-        changed["budgets"][0]["confirmation"]["reference_version"] = "different-reference"
-        page.route(
-            "**/v1/contracts/budgets",
-            lambda route: route.fulfill(status=200, json=changed),
-            times=1,
-        )
-        page.get_by_role("button", name="Refresh budget", exact=True).click()
-        expect(panel.get_by_label("Export before reference (kWh)", exact=True)).to_have_value("")
-        page.get_by_role("button", name="Refresh budget", exact=True).click()
-        expect(page.locator("#budget-status")).to_contain_text("Budget refreshed")
-        expect(panel.get_by_label("Export before reference (kWh)", exact=True)).to_have_value("26")
-        panel.get_by_label("Export before reference (kWh)", exact=True).fill("25")
-
-        def reject_confirmation(route):
-            """A rejected write and optionally failed recovery read keep the draft and retry controls."""
-            if route.request.method == "POST":
-                route.fulfill(status=409, json={"error": "Reference changed"})
-            elif origin == "roundoff":
-                route.fulfill(status=503, json={"error": "Budget temporarily unavailable"})
-            else:
-                route.fallback()
-
-        page.route("**/v1/contracts/budgets", reject_confirmation)
+    page.on("request", record_invalid_confirmation_request)
+    for invalid_value in ("", "-1"):
+        used = panel.get_by_label("Export before reference (kWh)", exact=True)
+        used.fill(invalid_value)
         panel.get_by_role("button", name="Confirm opening volume", exact=True).click()
-        expect(page.locator("#budget-status")).to_contain_text("409")
-        if origin == "roundoff":
-            expect(page.locator("#budget-status")).to_contain_text("Budget refresh failed")
-        expect(
-            panel.get_by_role("button", name="Confirm opening volume", exact=True)
-        ).to_be_enabled()
+        expect(page.locator("#budget-status")).to_have_text(
+            "Enter a nonnegative confirmed used volume."
+        )
+        expect(used).to_be_focused()
+        expect(used).to_have_value(invalid_value)
         expect(page.get_by_role("button", name="Refresh budget", exact=True)).to_be_enabled()
-        expect(panel.get_by_label("Export before reference (kWh)", exact=True)).to_have_value("25")
-        page.unroute("**/v1/contracts/budgets")
+        assert invalid_requests == []
+    page.remove_listener("request", record_invalid_confirmation_request)
 
-        if origin == "concurrent":
-            edit_price_rule(page)
-            page.get_by_label("Annual export cap (kWh)", exact=True).first.fill("90000")
-            page.get_by_role("button", name="Preview rates", exact=True).click()
-            expect(page.get_by_role("button", name="Save contract", exact=True)).to_be_enabled()
 
-            def reject_confirmation_after_save(route):
-                """Save a changed cap while POST is pending, then reject that old confirmation."""
-                if route.request.method == "POST":
-                    page.get_by_role("button", name="Save contract", exact=True).click()
-                    expect(page.locator("#contract-status")).to_contain_text("Contract saved")
-                    route.fulfill(status=409, json={"error": "Contract changed"})
-                else:
-                    route.fallback()
+def _assert_opening_reference_refresh(app_page, panel):
+    """Retain the latest draft for its exact reference, including temporary loss of evidence."""
+    page, url = app_page
+    headers = {"Authorization": "Bearer " + TOKEN}
+    panel.get_by_label("Export before reference (kWh)", exact=True).fill("25")
+    refreshed_budget = page.request.get(url + "/v1/contracts/budgets", headers=headers).json()
 
-            page.route("**/v1/contracts/budgets", reject_confirmation_after_save)
-            panel.get_by_role("button", name="Confirm opening volume", exact=True).click()
-            expect(
-                panel.locator("dl > div").filter(has_text="Annual cap").locator("dd")
-            ).to_have_text("90,000.00 kWh")
-            expect(page.locator("#budget-status")).to_contain_text("409")
-            expect(panel.get_by_label("Export before reference (kWh)", exact=True)).to_have_value(
-                "25"
-            )
-            expect(page.get_by_role("button", name="Refresh budget", exact=True)).to_be_enabled()
-            page.unroute("**/v1/contracts/budgets")
-            refreshed_budget = page.request.get(
-                url + "/v1/contracts/budgets", headers=headers
-            ).json()
+    def refresh_after_edit(route):
+        """Hold the actual request while checking loading and typing a newer draft."""
+        expect(page.locator("#budget-status")).to_have_text("Reading the latest bonus budget...")
+        expect(page.get_by_role("button", name="Refresh budget", exact=True)).to_be_disabled()
+        panel.get_by_label("Export before reference (kWh)", exact=True).fill("26")
+        route.fulfill(status=200, json=refreshed_budget)
 
-            edit_price_rule(page)
-            page.get_by_label("Import formula", exact=True).first.fill("market + 0.04")
-            page.get_by_role("button", name="Preview rates", exact=True).click()
-            expect(page.get_by_role("button", name="Save contract", exact=True)).to_be_enabled()
-            panel.get_by_role("button", name="Confirm opening volume", exact=True).evaluate(
-                """button => {
-                    const confirm = button.onclick;
-                    button.onclick = event => {
-                        window.confirmationFinished = confirm.call(button, event);
-                        return window.confirmationFinished;
-                    };
-                }"""
-            )
+    page.route("**/v1/contracts/budgets", refresh_after_edit)
+    page.get_by_role("button", name="Refresh budget", exact=True).click()
+    expect(page.locator("#budget-status")).to_contain_text("Budget refreshed")
+    expect(panel.get_by_label("Export before reference (kWh)", exact=True)).to_have_value("26")
+    page.unroute("**/v1/contracts/budgets")
+    interrupted = deepcopy(refreshed_budget)
+    interrupted["budgets"][0].update(
+        issue="bonus_statistics_revalidation_required", confirmation=None
+    )
+    page.route(
+        "**/v1/contracts/budgets",
+        lambda route: route.fulfill(status=200, json=interrupted),
+        times=1,
+    )
+    page.get_by_role("button", name="Refresh budget", exact=True).click()
+    expect(panel.get_by_label("Export before reference (kWh)", exact=True)).to_have_count(0)
+    page.get_by_role("button", name="Refresh budget", exact=True).click()
+    expect(page.locator("#budget-status")).to_contain_text("Budget refreshed")
+    expect(panel.get_by_label("Export before reference (kWh)", exact=True)).to_have_value("26")
+    changed = deepcopy(refreshed_budget)
+    changed["budgets"][0]["confirmation"]["reference_version"] = "different-reference"
+    page.route(
+        "**/v1/contracts/budgets",
+        lambda route: route.fulfill(status=200, json=changed),
+        times=1,
+    )
+    page.get_by_role("button", name="Refresh budget", exact=True).click()
+    expect(panel.get_by_label("Export before reference (kWh)", exact=True)).to_have_value("")
+    page.get_by_role("button", name="Refresh budget", exact=True).click()
+    expect(page.locator("#budget-status")).to_contain_text("Budget refreshed")
+    expect(panel.get_by_label("Export before reference (kWh)", exact=True)).to_have_value("26")
+    panel.get_by_label("Export before reference (kWh)", exact=True).fill("25")
+    return refreshed_budget
 
-        held_read = None
-        superseded_read = None
-        superseded_status = None
-        newer_read_started = False
 
-        def fail_confirmation_read(route):
-            """Fail the accepted write's read, optionally after a real save starts a newer read."""
-            nonlocal held_read, superseded_read, superseded_status, newer_read_started
-            if route.request.method == "POST":
-                held_read.fulfill(status=200, json=refreshed_budget)
-                expect(
-                    panel.get_by_role("button", name="Confirm opening volume", exact=True)
-                ).to_be_disabled()
-                route.fallback()
-            elif held_read is None:
-                held_read = route
-                panel.get_by_role("button", name="Confirm opening volume", exact=True).click()
-            elif origin == "concurrent" and superseded_read is None:
-                superseded_read = route
-                page.get_by_role("button", name="Save contract", exact=True).click()
-            elif origin == "concurrent" and not newer_read_started:
-                newer_read_started = True
-                superseded_read.fulfill(status=503, json={"error": "Older read failed"})
-                try:
-                    page.evaluate("() => window.confirmationFinished")
-                    superseded_status = page.locator("#budget-status").inner_text()
-                finally:
-                    current = page.request.get(url + "/v1/contracts/budgets", headers=headers)
-                    assert current.ok
-                    route.fulfill(status=200, json=current.json())
-            elif origin == "concurrent":
-                route.fallback()
-            else:
-                route.fulfill(status=503, json={"error": "Budget temporarily unavailable"})
+def _assert_rejected_budget_opening(page, panel, origin):
+    """A rejected write and an optional failed recovery read keep the draft available."""
 
-        page.route("**/v1/contracts/budgets", fail_confirmation_read)
-        page.get_by_role("button", name="Refresh budget", exact=True).click()
-        if origin == "concurrent":
-            expect(page.locator("#budget-status")).to_have_text(
-                "Measured export volumes are independent of proposed plans."
-            )
-            assert superseded_status == "Reading the latest bonus budget..."
+    def reject_confirmation(route):
+        """A rejected write and optionally failed recovery read keep the draft and retry controls."""
+        if route.request.method == "POST":
+            route.fulfill(status=409, json={"error": "Reference changed"})
+        elif origin == "roundoff":
+            route.fulfill(status=503, json={"error": "Budget temporarily unavailable"})
         else:
-            expect(page.locator("#budget-status")).to_contain_text(
-                "Opening volume saved. Budget refresh failed"
-            )
-        expect(panel.get_by_label("Export before reference (kWh)", exact=True)).to_have_count(0)
-        expect(
-            panel.get_by_role("button", name="Confirm opening volume", exact=True)
-        ).to_have_count(0)
-        expect(page.get_by_role("button", name="Refresh budget", exact=True)).to_be_enabled()
-        accepted = page.request.get(url + "/v1/contracts/budgets", headers=headers).json()
-        assert accepted["budgets"][0]["opening"]["used_kwh"] == 25
-        page.unroute("**/v1/contracts/budgets")
-        page.get_by_role("button", name="Refresh budget", exact=True).click()
-        expect(panel).to_contain_text("Manually confirmed")
-        expect(panel.locator("dl > div").filter(has_text="Used export").locator("dd")).to_have_text(
-            "25.00 kWh" if origin == "roundoff" else "27.00 kWh"
+            route.fallback()
+
+    page.route("**/v1/contracts/budgets", reject_confirmation)
+    panel.get_by_role("button", name="Confirm opening volume", exact=True).click()
+    expect(page.locator("#budget-status")).to_contain_text("409")
+    if origin == "roundoff":
+        expect(page.locator("#budget-status")).to_contain_text("Budget refresh failed")
+    expect(panel.get_by_role("button", name="Confirm opening volume", exact=True)).to_be_enabled()
+    expect(page.get_by_role("button", name="Refresh budget", exact=True)).to_be_enabled()
+    expect(panel.get_by_label("Export before reference (kWh)", exact=True)).to_have_value("25")
+    page.unroute("**/v1/contracts/budgets")
+
+
+def _prepare_concurrent_budget_save(app_page, panel):
+    """Reject a confirmation across a concurrent cap save and prepare a newer price draft."""
+    page, url = app_page
+    headers = {"Authorization": "Bearer " + TOKEN}
+    edit_price_rule(page)
+    page.get_by_label("Annual export cap (kWh)", exact=True).first.fill("90000")
+    page.get_by_role("button", name="Preview rates", exact=True).click()
+    expect(page.get_by_role("button", name="Save contract", exact=True)).to_be_enabled()
+
+    def reject_confirmation_after_save(route):
+        """Save a changed cap while POST is pending, then reject that old confirmation."""
+        if route.request.method == "POST":
+            page.get_by_role("button", name="Save contract", exact=True).click()
+            expect(page.locator("#contract-status")).to_contain_text("Contract saved")
+            route.fulfill(status=409, json={"error": "Contract changed"})
+        else:
+            route.fallback()
+
+    page.route("**/v1/contracts/budgets", reject_confirmation_after_save)
+    panel.get_by_role("button", name="Confirm opening volume", exact=True).click()
+    expect(panel.locator("dl > div").filter(has_text="Annual cap").locator("dd")).to_have_text(
+        "90,000.00 kWh"
+    )
+    expect(page.locator("#budget-status")).to_contain_text("409")
+    expect(panel.get_by_label("Export before reference (kWh)", exact=True)).to_have_value("25")
+    expect(page.get_by_role("button", name="Refresh budget", exact=True)).to_be_enabled()
+    page.unroute("**/v1/contracts/budgets")
+    refreshed_budget = page.request.get(url + "/v1/contracts/budgets", headers=headers).json()
+
+    edit_price_rule(page)
+    page.get_by_label("Import formula", exact=True).first.fill("market + 0.04")
+    page.get_by_role("button", name="Preview rates", exact=True).click()
+    expect(page.get_by_role("button", name="Save contract", exact=True)).to_be_enabled()
+    panel.get_by_role("button", name="Confirm opening volume", exact=True).evaluate(
+        """button => {
+            const confirm = button.onclick;
+            button.onclick = event => {
+                window.confirmationFinished = confirm.call(button, event);
+                return window.confirmationFinished;
+            };
+        }"""
+    )
+    return refreshed_budget
+
+
+def _assert_confirmed_opening_survives_failed_read(app_page, panel, refreshed_budget, origin):
+    """Accept the POST while its read fails, and leave the newer read authoritative."""
+    page, url = app_page
+    headers = {"Authorization": "Bearer " + TOKEN}
+    held_read = None
+    superseded_read = None
+    superseded_status = None
+    newer_read_started = False
+
+    def fail_confirmation_read(route):
+        """Invalidate an accepted write's read while preserving an optional newer read."""
+        nonlocal held_read, superseded_read, superseded_status, newer_read_started
+        if route.request.method == "POST":
+            held_read.fulfill(status=200, json=refreshed_budget)
+            expect(
+                panel.get_by_role("button", name="Confirm opening volume", exact=True)
+            ).to_be_disabled()
+            route.fallback()
+            return
+        if held_read is None:
+            held_read = route
+            panel.get_by_role("button", name="Confirm opening volume", exact=True).click()
+            return
+        if origin != "concurrent":
+            route.fulfill(status=503, json={"error": "Budget temporarily unavailable"})
+            return
+        if superseded_read is None:
+            superseded_read = route
+            page.get_by_role("button", name="Save contract", exact=True).click()
+            return
+        if newer_read_started:
+            route.fallback()
+            return
+        newer_read_started = True
+        superseded_read.fulfill(status=503, json={"error": "Older read failed"})
+        try:
+            page.evaluate("() => window.confirmationFinished")
+            superseded_status = page.locator("#budget-status").inner_text()
+        finally:
+            current = page.request.get(url + "/v1/contracts/budgets", headers=headers)
+            assert current.ok
+            route.fulfill(status=200, json=current.json())
+
+    page.route("**/v1/contracts/budgets", fail_confirmation_read)
+    page.get_by_role("button", name="Refresh budget", exact=True).click()
+    if origin == "concurrent":
+        expect(page.locator("#budget-status")).to_have_text(
+            "Measured export volumes are independent of proposed plans."
         )
+        assert superseded_status == "Reading the latest bonus budget..."
     else:
-        expect(panel).to_contain_text(
-            "Automatically derived from Home Assistant history"
-            if origin == "automatic"
-            else "Origin unknown"
+        expect(page.locator("#budget-status")).to_contain_text(
+            "Opening volume saved. Budget refresh failed"
         )
+    expect(panel.get_by_label("Export before reference (kWh)", exact=True)).to_have_count(0)
+    expect(panel.get_by_role("button", name="Confirm opening volume", exact=True)).to_have_count(0)
+    expect(page.get_by_role("button", name="Refresh budget", exact=True)).to_be_enabled()
+    accepted = page.request.get(url + "/v1/contracts/budgets", headers=headers).json()
+    assert accepted["budgets"][0]["opening"]["used_kwh"] == 25
+    page.unroute("**/v1/contracts/budgets")
+    page.get_by_role("button", name="Refresh budget", exact=True).click()
+    expect(panel).to_contain_text("Manually confirmed")
+    expect(panel.locator("dl > div").filter(has_text="Used export").locator("dd")).to_have_text(
+        "25.00 kWh" if origin == "roundoff" else "27.00 kWh"
+    )
+
+
+def _assert_budget_opening_provenance(panel, origin, history_hours):
+    """Distinguish measured, manual and rounded opening amounts without hiding physical meter evidence."""
     expect(panel.get_by_label("Export before reference (kWh)", exact=True)).to_have_count(0)
     expect(
         panel.locator("dl > div").filter(has_text="Export since opening").locator("dd")
     ).to_have_text(
-        f"{2 * (len(hours) - 1):,.2f} kWh"
+        f"{2 * (history_hours - 1):,.2f} kWh"
         if origin == "automatic"
         else "0.00 kWh"
         if origin == "roundoff"
@@ -1907,11 +2040,17 @@ def test_central_bonus_budget_shows_opening_origin_and_preserves_price_draft(app
     expect(panel).to_contain_text("sensor.export2")
     expect(panel).to_contain_text("Total used = opening")
     if origin == "automatic":
-        expected = 2 * (len(hours) - 1)
+        expected = 2 * (history_hours - 1)
         expect(panel).to_contain_text(f"= {expected:,.2f} kWh")
         expect(panel).to_contain_text("History digest")
     else:
         expect(panel).to_contain_text("25.00 kWh")
+
+
+def _assert_budget_refresh_preserves_price_draft(app_page, panel):
+    """Keep unsaved rates through unavailable evidence, transport failure and recovery."""
+    page, url = app_page
+    headers = {"Authorization": "Bearer " + TOKEN}
     edit_price_rule(page)
     field = page.get_by_label("Import formula", exact=True).first
     field.fill("market + 0.05")
@@ -2254,6 +2393,146 @@ def test_bonus_battery_export_option_round_trips_without_creating_a_second_date(
     )
 
 
+def test_daylight_search_adds_regions_only_to_repeated_place_names(app_page):
+    """Distinguish matching names and display a unique place without its region or country."""
+    page, url = app_page
+    discover(page, url)
+    page.goto(url + "/contract")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    edit_price_rule(page)
+    page.get_by_role("checkbox", name="Include export bonus", exact=True).check()
+    page.get_by_label("Paid window", exact=True).select_option("daylight")
+    place = {"country": "NL", "timezone": "Europe/Amsterdam"}
+    results = [
+        {
+            **place,
+            "name": "Bergen",
+            "region": "North Holland",
+            "latitude": 52.67,
+            "longitude": 4.70,
+        },
+        {
+            **place,
+            "name": "Bergen",
+            "region": "Limburg",
+            "district": "Bergen Municipality",
+            "latitude": 51.60,
+            "longitude": 6.03,
+        },
+        {
+            **place,
+            "name": "Bergen",
+            "region": "Limburg",
+            "district": "Horst aan de Maas",
+            "latitude": 51.57,
+            "longitude": 6.09,
+        },
+        {
+            **place,
+            "name": "Bergen",
+            "region": "Limburg",
+            "district": "Bergen Municipality",
+            "latitude": 51.59,
+            "longitude": 6.04,
+        },
+        {
+            **place,
+            "name": "Bergen aan Zee",
+            "region": "North Holland",
+            "latitude": 52.66,
+            "longitude": 4.63,
+        },
+    ]
+    page.route("**/v1/locations/search?*", lambda route: route.fulfill(json={"places": results}))
+    page.get_by_role("button", name="Change location", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Change location", exact=True)
+    dialog.get_by_role("searchbox", name="Search for a place").fill("Bergen")
+    expect(dialog.locator("ul button")).to_have_text(
+        [
+            "Bergen (North Holland)",
+            "Bergen (Limburg, Bergen Municipality)",
+            "Bergen (Limburg, Horst aan de Maas)",
+            "Bergen aan Zee",
+        ]
+    )
+    dialog.screenshot(path=f"results/ci/daylight-ambiguous-{page.viewport_size['width']}.png")
+
+
+def test_daylight_reference_defaults_to_installation_and_round_trips(app_page):
+    """Desktop and mobile change a fixed place, save it and return to the installation."""
+    page, url = app_page
+    discover(page, url)
+    place = {
+        "name": "De Bilt",
+        "country": "NL",
+        "region": "Utrecht",
+        "latitude": 52.11,
+        "longitude": 5.18056,
+        "timezone": "Europe/Amsterdam",
+    }
+    page.route(
+        "**/v1/locations/search?q=De%20Bi",
+        lambda route: route.fulfill(
+            json={"places": [{**place, "district": "De Bilt Municipality"}]}
+        ),
+    )
+    page.goto(url + "/contract")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    edit_price_rule(page)
+    page.get_by_label("Contract starts", exact=True).fill("2026-01-01")
+    page.get_by_label("Price rule starts", exact=True).fill("2026-01-01")
+    page.get_by_label("Import formula", exact=True).fill("market + 0.10")
+    page.get_by_label("Export formula", exact=True).fill("market")
+    page.get_by_role("checkbox", name="Include export bonus", exact=True).check()
+    page.get_by_label("Extra export rate", exact=True).fill("0.04")
+    page.get_by_label("Annual export cap (kWh)", exact=True).fill("7500")
+    change = page.get_by_role("button", name="Change location", exact=True)
+    expect(change).to_be_hidden()
+    page.get_by_label("Paid window", exact=True).select_option("daylight")
+    expect(page.get_by_text("Installation location", exact=True)).to_be_visible()
+    change.click()
+    dialog = page.get_by_role("dialog", name="Change location", exact=True)
+    dialog.get_by_role("searchbox", name="Search for a place").fill("De Bi")
+    option = dialog.get_by_role("button", name="De Bilt", exact=True)
+    expect(option).to_be_visible()
+    dialog.screenshot(path=f"results/ci/daylight-location-{page.viewport_size['width']}.png")
+    option.click()
+    expect(change).to_be_focused()
+    page.get_by_role("button", name="Preview rates", exact=True).click()
+    save = page.get_by_role("button", name="Save contract", exact=True)
+    expect(save).to_be_enabled()
+    save.click()
+    headers = {"Authorization": f"Bearer {TOKEN}"}
+    expect(page.locator("#contract-status")).to_contain_text("Contract saved")
+    assert (
+        page.request.get(url + "/v1/contracts", headers=headers).json()["bonuses"][0][
+            "daylight_location"
+        ]
+        == place
+    )
+    page.reload()
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    edit_price_rule(page)
+    bonus = page.get_by_role("region", name="Export bonus settings")
+    expect(bonus.get_by_text("De Bilt", exact=True)).to_be_visible()
+    change.click()
+    dialog.get_by_role("button", name="Use installation location").click()
+    page.get_by_role("button", name="Preview rates", exact=True).click()
+    expect(save).to_be_enabled()
+    save.click()
+    expect(page.locator("#contract-status")).to_contain_text("Contract saved")
+    assert (
+        "daylight_location"
+        not in page.request.get(url + "/v1/contracts", headers=headers).json()["bonuses"][0]
+    )
+
+
+@pytest.mark.parametrize(
+    "app_page", [{"width": 1280, "height": 900}, {"width": 390, "height": 844}], indirect=True
+)
 def test_saved_bonus_history_refreshes_without_manual_reload(app_page):
     """First and subsequent saves show the arriving measured budget without clicking Refresh budget."""
     page, url = app_page
@@ -2293,3 +2572,70 @@ def test_saved_bonus_history_refreshes_without_manual_reload(app_page):
         expect(page.locator("#bonus-budgets")).to_contain_text(remaining, timeout=10000)
         expect(page.locator("#budget-status")).not_to_contain_text("updates automatically")
     assert len(set(reads)) == 2
+
+
+@pytest.mark.parametrize("app_site", ["prices"], indirect=True)
+def test_daylight_place_preview_owns_saved_pricing(app_page):
+    """Choose a reference, settle its preview, ignore the old reply and price the saved rule."""
+    page = prepare_preview_order_draft(app_page)
+    url = app_page[1]
+    day = page.get_by_label("Paid window", exact=True)
+    page.get_by_role("checkbox", name="Include export bonus", exact=True).check()
+    page.get_by_label("Extra export rate", exact=True).fill("0.04")
+    page.get_by_label("Annual export cap (kWh)", exact=True).fill("7500")
+    day.select_option("daylight")
+    place = {
+        "name": "De Bilt",
+        "country": "NL",
+        "region": "Utrecht",
+        "latitude": 52.11,
+        "longitude": 5.18056,
+        "timezone": "Europe/Amsterdam",
+    }
+    page.route("**/v1/locations/search?*", lambda route: route.fulfill(json={"places": [place]}))
+    held = []
+    preview_path = "**/v1/contracts/preview"
+
+    def hold_default_preview(route):
+        """Hold the older request while forwarding the selected place to the real app."""
+        if route.request.post_data_json["bonuses"][0].get("daylight_location"):
+            route.fallback()
+        else:
+            held.append(route)
+            page.locator("body").evaluate("body => body.dataset.heldDaylightPreview = 'true'")
+
+    page.route(preview_path, hold_default_preview)
+    preview = page.get_by_role("button", name="Preview rates", exact=True)
+    preview.click()
+    expect(page.locator("body")).to_have_attribute("data-held-daylight-preview", "true")
+    page.get_by_role("button", name="Change location", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Change location", exact=True)
+    dialog.get_by_role("searchbox", name="Search for a place").fill("De Bilt")
+    page.clock.fast_forward(250)
+    dialog.get_by_role("button", name="De Bilt", exact=True).click()
+    with page.expect_response(preview_path) as validated:
+        preview.click()
+    assert validated.value.ok
+    assert validated.value.json()["bonuses"][0]["daylight_location"] == place
+    save = page.get_by_role("button", name="Save contract", exact=True)
+    expect(save).to_be_enabled()
+    held[0].fulfill(status=503, body="Previous installation-location preview failed")
+    wait_for_product_reads(page)
+    expect(page.locator("#contract-status")).to_contain_text("Rates validated")
+    expect(save).to_be_enabled()
+    with page.expect_response(
+        lambda response: response.request.method == "PUT" and response.url.endswith("/v1/contracts")
+    ) as saved:
+        save.click()
+    assert saved.value.ok
+    contract = saved.value.json()
+    assert contract["bonuses"][0]["daylight_location"] == place
+    prices = page.request.get(
+        url + "/v1/prices/inputs", headers={"Authorization": f"Bearer {TOKEN}"}
+    ).json()
+    assert prices["contract_version"] == contract["version"]
+    assert prices["issue"] is None
+    assert all(row["bonus_issue"] is None for row in prices["intervals"])
+    assert {
+        round(row["total_export_price"] - row["sell_price"], 2) for row in prices["intervals"]
+    } == {0, 0.04}

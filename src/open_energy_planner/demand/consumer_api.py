@@ -11,6 +11,23 @@ from open_energy_planner.appliances.thermal.applications import ApplicationKind,
 from ..storage.writes import complete_write
 
 
+def _consumer_update(body):
+    """Decode choices and optimistic revision before taking the write lock."""
+    if not isinstance(body, dict) or set(body) != {"selected", "expected_version"}:
+        raise ValueError("Select sources and supply the displayed settings version")
+    return parse_selection(body["selected"]), body["expected_version"]
+
+
+def _check_retained_meters(selected, ev, thermal):
+    """Keep meters and forecasting modes that specialized controls still use."""
+    reserved = {row["energy_entity"] for row in ev.state["points"]} | thermal.meters
+    if not reserved <= {row["entity_id"] for row in selected}:
+        raise ValueError("Retain meters assigned to charge points and thermal applications")
+    heating = application_meters(thermal.state, ApplicationKind.SPACE_HEATING)
+    if not heating <= {row["entity_id"] for row in selected if row["weather_sensitive"]}:
+        raise ValueError("Retain weather-sensitive forecasting for space heating")
+
+
 def register(app, demand, lock, ev, thermal, *, mark_command_free):
     """Expose existing runtime status and serialize settings writes with forecast admission."""
 
@@ -42,27 +59,15 @@ def register(app, demand, lock, ev, thermal, *, mark_command_free):
         """Validate selected sources against current Energy metadata, retaining historical versions."""
         view(request)
         try:
-            body = await request.json()
-            if not isinstance(body, dict) or set(body) != {"selected", "expected_version"}:
-                raise ValueError("Select sources and supply the displayed settings version")
-            selected = parse_selection(body["selected"])
+            selected, expected_version = _consumer_update(await request.json())
             async with lock:
-                if body["expected_version"] != demand.consumers.version:
+                if expected_version != demand.consumers.version:
                     raise web.HTTPConflict(
                         text="Consumer configuration changed. Reload before saving"
                     )
-                reserved = {row["energy_entity"] for row in ev.state["points"]} | thermal.meters
-                if not reserved <= {row["entity_id"] for row in selected}:
-                    raise ValueError(
-                        "Retain meters assigned to charge points and thermal applications"
-                    )
-                weather_meters = application_meters(thermal.state, ApplicationKind.SPACE_HEATING)
-                if not weather_meters <= {
-                    row["entity_id"] for row in selected if row["weather_sensitive"]
-                }:
-                    raise ValueError("Retain weather-sensitive forecasting for space heating")
+                _check_retained_meters(selected, ev, thermal)
                 cancellation = await complete_write(
-                    demand.consumers.save, selected, body["expected_version"]
+                    demand.consumers.save, selected, expected_version
                 )
                 demand.select_learned(False)
                 demand.candidate = None

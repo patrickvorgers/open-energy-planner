@@ -59,7 +59,7 @@ If `OEP_API_TOKEN` is set, paste that environment token into **Installation API 
 
 ## Recognize the first result
 
-Wait for the first calculation, then choose **Refresh overview**. Under **Original plan**, expect a plan version and a generated timestamp. The synthetic demo normally shows **Status: Optimal**.
+Wait for the first calculation, then choose **Refresh overview**. Check **Plan version** above the charts for the latest plan and its generated timestamp. The synthetic demo normally shows **Status: Optimal**.
 
 Start with the **Optimizer** chart, followed by **Battery self-consumption** and **Without battery: Baseline**. Use **Next 6 hours**, **Next 24 hours** and **Full period** to inspect the same plan at different scales. Tap or hover over the chart to read an interval.
 

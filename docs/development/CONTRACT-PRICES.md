@@ -127,6 +127,16 @@ silently changed. Leap-day anniversaries must satisfy the existing valid-every-y
 rule. Paid windows show **Always**, **Clock** and **Daylight**, with stable internal
 values. All visible selection labels use sentence case and readable spaces.
 
+**Daylight** starts with the Home Assistant installation location. Choose **Change
+location** to search for a place in the installation country. The search uses
+[Open-Meteo Geocoding](https://open-meteo.com/en/docs/geocoding-api) and
+[GeoNames](https://www.geonames.org/). OEP sends the typed place name and country
+code. Results show the place name, with the region in parentheses when needed.
+A district can distinguish places with the same name within one region. After
+saving, the rule uses its stored coordinates and timezone for sunrise
+and sunset. **Use installation location** restores the Home Assistant default.
+The place search is only used while choosing a location.
+
 Monetary amounts and rates use exactly two displayed decimal places throughout the app.
 Formulas, solver inputs, stored prices and accounting retain full precision.
 Charts, datetime inputs and date-range boundaries use the HA timezone even when
@@ -194,15 +204,27 @@ The single-contract editor asks for neither a contract name nor technical contra
 
 ### In-page examples
 
-The information buttons beside **Price rule** and **Export bonus** open native modal dialogs, not hover-only tooltips. They support keyboard activation, Escape, a Close button, contained focus and return focus to the opener. Examples never fill, edit or save settings. The price example separates wholesale, illustrative fees/taxes, VAT and base export. The bonus example shows the separate extra rate, daylight window, annual cap/reset, partial remaining quota and total export income. The documentation records Zonneplan's [price explanation](https://www.zonneplan.nl/energie/informatie-over-energiecontracten/terugleververgoeding-bij-zonnepanelen) and [bonus explanation](https://www.zonneplan.nl/energie/salderen), checked on 24 October 2026. Neither information popup includes an external supplier-explanation link. Sources remain in this document. Its import formula uses published 2026 Dutch tax and purchase-fee amounts. It is not updated automatically when terms change. The export example illustrates the supported structure rather than promising an exact supplier preset: users must confirm their signed terms, VAT basis and eligibility. OEP's all-grid-export counter cannot reproduce supplier-specific source exclusions.
+The information buttons beside **Price rule** and **Export bonus** open
+keyboard-accessible modal dialogs. Each supplier tab displays the values in editor
+order. The examples leave all saved and draft settings untouched. The
+[Zonneplan 2027 worked example](CONTRACT-EXAMPLES-NL.md#zonneplan-zonnebonus)
+records the sources, import tax, market-only base export and combined bonus in
+one place. The formula gates only the percentage, while the shared daylight
+window and volume cap apply to both parts of that bonus.
 
-The 2026 import example is `(market + 0.09161) * 1.21 + 0.02`: 0.09161 EUR/kWh is the tax excluding VAT for annual consumption up to 10,000 kWh, from the government's [2026 tax parameters, Table 30](https://open.overheid.nl/documenten/c3d48c04-1009-4ffe-a54b-cebf13427ab5/file). [Rijksoverheid confirms 21% VAT including energy tax](https://www.rijksoverheid.nl/documenten/vraag-en-antwoord/energie-thuis/opbouw-energierekening). Zonneplan publishes its 0.02 EUR/kWh purchase fee including VAT. This is therefore added after multiplying wholesale plus tax by 1.21. At market 0.10 EUR/kWh, the unrounded rate is 0.2518481 EUR/kWh and the displayed rate is 0.25 EUR/kWh. Coefficients and formula explanations retain necessary precision. Calculated money displays keep two decimals. These are per-kWh marginal costs, excluding fixed fees, tax reduction and annual netting. Verified on 24 October 2026. No configuration or saved formula is changed by opening this example.
-
-Both information dialogs have independent Zonneplan and NextEnergy tabs using the ARIA tab pattern: click, Left/Right arrows, Home/End, one tab stop and correctly labelled panels. Each example value uses a separate monospace line. Its explanation is a following prose block. Both bonus examples use explicit price conditions. The dialogs do not present formula-only alternatives because those omit the time window and cumulative volume cap of the complete bonus rule. The NextEnergy import example uses the 0.0219 EUR/kWh fee from its [2026 comparison](https://www.nextenergy.nl/dynamisch-energiecontracten-vergelijken). Actual contract fees can differ. Its [bonus FAQ](https://www.nextenergy.nl/veelgestelde-vragen/ik-ben-al-klant-bij-nextenergy-hoe-krijg-ik-de-zonnebonus) specifies a contract-year cap, so the bonus tab uses Contract anniversary. Sources checked on 24 October 2026. These explanations never overwrite configuration.
+Supplier tabs use the ARIA tab pattern with Left/Right arrows, Home/End,
+one tab stop and labelled panels. Each value appears on a separate monospace
+line, followed by its explanation. The NextEnergy import example uses the
+0.0219 EUR/kWh fee including VAT from a [2026 NextEnergy tariff sheet for BillDoctor customers](https://www.thebilldoctor.nl/wp-content/uploads/2025/12/Contractbevestiging_NextEnergy_2026_particulieren.pdf#page=1). Use the fee in your signed contract.
+Its [bonus FAQ](https://www.nextenergy.nl/veelgestelde-vragen/ik-ben-al-klant-bij-nextenergy-hoe-krijg-ik-de-zonnebonus)
+specifies a contract-year cap. The bonus tab therefore uses Contract anniversary.
 
 At the actual start of a new supplier contract, a current counter baseline still requires measured evidence. A first meter report received after the boundary cannot prove that no energy was exported since midnight. OEP does not assign that reading a zero used volume. Until a complete boundary-aligned HA history report or an explicit confirmed starting volume is available, new bonus planning remains unavailable under the existing evidence rules. The hourly history endpoint includes a compilation delay, so this can span the first hours after a new period starts. A future projected period starting at zero in a candidate plan is not an actual measured baseline. Existing commands remain usable only within their normal validity. Retired rule identities never cause additional history requests, even if their older evidence is incomplete. Matching already-confirmed seeds and immutable archives are retained.
 
-The export examples show executable base formulas rather than placeholders: Zonneplan `market + 0.02` and NextSolar `market`. At a spot price of 0.06 EUR/kWh, their base incomes are 0.08 and 0.06 EUR/kWh respectively. The NextSolar example follows its [published exchange-price illustration](https://www.nextenergy.nl/nextsolar) and [Zonnebonus explanation](https://www.nextenergy.nl/zonnebonus), checked on 25 October 2026. It does not promise a zero sales deduction for every legacy NextEnergy contract. The supplier's [2026 explanation](https://www.nextenergy.nl/einde-salderen-uitgelegd) describes a fee deduction, so the popup explicitly tells users to subtract any sales fee in their own signed contract rather than treating the import fee as an export fee. Base export and extra bonus remain separate. The bonus rule retains price eligibility, daylight/clock windows and the annual cap/reset. These marginal examples exclude annual netting and energy-tax refunds. Opening either example never changes a saved tariff.
+The NextEnergy export example follows the [NextSolar exchange-price illustration](https://www.nextenergy.nl/nextsolar)
+and [Zonnebonus explanation](https://www.nextenergy.nl/zonnebonus). Its
+[2026 explanation](https://www.nextenergy.nl/einde-salderen-uitgelegd) describes
+a fee deduction. Enter the sales fee from your signed contract if one applies.
 
 
 The central **Bonus budget** panel displays opening volume, HA measurement date (shown as

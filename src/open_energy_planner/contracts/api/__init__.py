@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
 
@@ -22,6 +23,7 @@ from open_energy_planner.contracts.notifications import (
     negative_export_notifications,
 )
 from open_energy_planner.contracts.wire import (
+    bonus_document,
     contract_document,
     counter_document,
     parse_contract,
@@ -29,6 +31,8 @@ from open_energy_planner.contracts.wire import (
 )
 from open_energy_planner.home_assistant.catalogue import COUNTRY_BIDDING_AREA_OPTIONS
 from open_energy_planner.notifications.api import NOTIFICATIONS
+
+SAVED_CONTRACT = web.AppKey("saved_contract", Callable)
 
 MAX_HISTORY_DIAGNOSTIC_CHARACTERS = 256
 _LOGGER = logging.getLogger(__name__)
@@ -40,6 +44,73 @@ def _unconfirmed_statistics(seed):
     if basis and basis.prefix_kwh is None and not basis.issue:
         return basis
     return None
+
+
+def _budget_period(contract, rule, now):
+    """Retain the original family boundary and distinguish the two kinds of future rule."""
+    if rule.contract_start is not None and now < rule.contract_start:
+        return rule.contract_start, "bonus_contract_not_started"
+    policy = BonusCompiler().families(contract)[rule.rule_id][0]
+    if now < policy.effective_from:
+        return policy.effective_from, "bonus_not_started"
+    return policy.period_start(now), None
+
+
+def _budget_seed(book, rule_id, period_start):
+    """Find the opening saved for exactly this rule family and reset instant."""
+    if book is None:
+        return None
+    return next(
+        (
+            seed
+            for seed in book.seeds
+            if (seed.rule_id, seed.period_start) == (rule_id, period_start)
+        ),
+        None,
+    )
+
+
+def _add_saved_budget_opening(row, seed):
+    """Retain the original opening basis even when current meter evidence is unavailable."""
+    row["opening"] = {
+        "used_kwh": seed.used_kwh,
+        "measured_at": seed.observed_at.isoformat(),
+        "meter_kwh": seed.meter_kwh,
+        "source": "unknown",
+    }
+    basis = seed.statistics
+    if not basis:
+        return
+    row["statistics"] = basis.document()
+    row["opening"].update(
+        used_kwh=basis.prefix_kwh,
+        measured_at=basis.reference_at.isoformat(),
+        meter_kwh=sum(item.reference_sum for item in basis.series),
+        history_digest=basis.history_digest,
+        source="manual_confirmation" if basis.confirmed_at else "home_assistant_history",
+    )
+
+
+def _budget_live_sources(api):
+    """Require the current configured export sources before reading measured usage."""
+    if api.contracts.issue or api.bonus_counters.issue:
+        raise ValueError("bonus_configuration_or_evidence_unavailable")
+    live = api.live
+    if live is None or live.configuration is None:
+        raise ValueError("bonus_configuration_or_evidence_unavailable")
+    return live
+
+
+def _effective_price_fields(period):
+    """Expose the exact scheduled formula and effective limits."""
+    if period is None:
+        return None
+    return {
+        "effective_from": period.effective_from.isoformat(),
+        "effective_until": period.effective_until.isoformat() if period.effective_until else None,
+        "import_formula": period.import_formula.text,
+        "export_formula": period.export_formula.text,
+    }
 
 
 class ContractAPI:
@@ -81,6 +152,7 @@ class ContractAPI:
         app[NOTIFICATIONS].register(
             "contracts", self.current_notifications, explain=explain_contract_problem
         )
+        app[SAVED_CONTRACT] = self.read_saved_contract
         app.router.add_get("/v1/contracts", self.contract_settings)
         app.router.add_post("/v1/contracts/preview", self.preview_contract)
         app.router.add_put("/v1/contracts", self.configure_contract)
@@ -142,6 +214,40 @@ class ContractAPI:
                 }
             )
         )
+
+    async def read_saved_contract(self, at):
+        """Read the effective contract and measured bonus budget without requesting history."""
+        async with self.lock:
+            if self.contracts.issue:
+                return {"status": "configuration_unavailable"}
+            contract = self.contracts.current
+            if contract is None:
+                return {"status": "not_configured"}
+            period = next(
+                (
+                    version
+                    for version in contract.periods
+                    if version.effective_from <= at
+                    and (version.effective_until is None or at < version.effective_until)
+                ),
+                None,
+            )
+            bonus = contract.bonus_at(at)
+            now = datetime.now(UTC)
+            active = contract.bonus_at(now)
+            return {
+                "status": "configured" if period is not None else "outside_contract_period",
+                "version": contract.version,
+                "currency": contract.currency,
+                "market_area": contract.market_area,
+                "price_rule": _effective_price_fields(period),
+                "bonus_rule": bonus_document(bonus) if bonus is not None else None,
+                "current_bonus_budget": self.bonus_budget_row(
+                    contract, active, self.bonus_counters.current, now
+                )
+                if active is not None
+                else None,
+            }
 
     async def contract_settings(self, _request):
         """Read current app-owned rules and cache diagnostics without changing any history."""
@@ -269,56 +375,16 @@ class ContractAPI:
             "export_since_opening_kwh": None,
         }
         try:
-            if rule.contract_start is not None and now < rule.contract_start:
-                row["period_start"] = rule.contract_start.isoformat()
-                raise ValueError("bonus_contract_not_started")
-            policy = BonusCompiler().families(contract)[rule.rule_id][0]
-            if now < policy.effective_from:
-                row["period_start"] = policy.effective_from.isoformat()
-                raise ValueError("bonus_not_started")
-            row["period_start"] = policy.period_start(now).isoformat()
-            seed = next(
-                (
-                    item
-                    for item in (book.seeds if book else ())
-                    if item.rule_id == rule.rule_id
-                    and item.period_start == policy.period_start(now)
-                ),
-                None,
-            )
+            period_start, issue = _budget_period(contract, rule, now)
+            row["period_start"] = period_start.isoformat()
+            if issue:
+                raise ValueError(issue)
+            seed = _budget_seed(book, rule.rule_id, period_start)
             if seed is not None:
-                row["opening"] = {
-                    "used_kwh": seed.used_kwh,
-                    "measured_at": seed.observed_at.isoformat(),
-                    "meter_kwh": seed.meter_kwh,
-                    "source": "unknown",
-                }
-                if seed.statistics:
-                    basis = seed.statistics
-                    row["statistics"] = basis.document()
-                    row["opening"].update(
-                        used_kwh=basis.prefix_kwh,
-                        measured_at=basis.reference_at.isoformat(),
-                        meter_kwh=sum(item.reference_sum for item in basis.series),
-                        history_digest=basis.history_digest,
-                        source="manual_confirmation"
-                        if basis.confirmed_at
-                        else "home_assistant_history",
-                    )
-            if (
-                self.contracts.issue
-                or self.bonus_counters.issue
-                or self.live is None
-                or self.live.configuration is None
-            ):
-                raise ValueError("bonus_configuration_or_evidence_unavailable")
+                _add_saved_budget_opening(row, seed)
+            live = _budget_live_sources(self)
             evidence = BonusCompiler().current_evidence(
-                contract,
-                now,
-                book,
-                self.live.configuration,
-                self.live.report,
-                identities={rule.rule_id},
+                contract, now, book, live.configuration, live.report, identities={rule.rule_id}
             )[0]
             row.update(
                 used_kwh=evidence.initial_kwh,
@@ -326,9 +392,7 @@ class ContractAPI:
                 measured_at=evidence.meter_observed_at.isoformat(),
                 issue=None,
             )
-            row["export_since_opening_kwh"] = evidence.initial_kwh - (
-                seed.statistics.prefix_kwh if seed.statistics else seed.used_kwh
-            )
+            row["export_since_opening_kwh"] = evidence.initial_kwh - row["opening"]["used_kwh"]
         except ValueError as error:
             row.update(used_kwh=None, remaining_kwh=None, issue=str(error))
         return row

@@ -35,26 +35,45 @@ function requestMessage(error) { return error instanceof EVRequestError ? error.
 function abortReads() { for (const controller of activeReads) controller.abort(); }
 const weekdays = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
 let generation = 0, token = "", current = null, busy = false, loading = null;
-/** Bound reads through body consumption. Unconfirmed writes retain their exact retry identity. */
-async function api(path, body) {
-    const controller = body ? null : new AbortController();
-    if (controller) activeReads.add(controller);
-    const deadline = controller ? setTimeout(() => controller.abort(), EV_READ_TIMEOUT_MILLISECONDS) : null;
+/** Admit only the established HTTP diagnostics and consume the response body. */
+async function requestPayload(path, options) {
+    const response = await fetch(base + path, {
+        headers: {Authorization: `Bearer ${token}`, "Content-Type": "application/json"},
+        redirect: "error", cache: "no-store", ...options,
+    });
+    if (response.status === 401) throw new EVRequestError("The installation token was rejected.");
+    if (response.ok) return response.json();
+    const writing = options.method === "POST";
+    if (writing && [400, 409].includes(response.status)) {
+        const canonical = validationMessages.get(await response.text());
+        if (canonical) throw new EVRequestError(canonical);
+    } else await response.body?.cancel();
+    throw new EVRequestError(writing ? WRITE_UNCERTAIN : READ_FAILURE);
+}
+/** Keep the deadline and cancellation ownership until the evidence body has settled. */
+async function readEvidence(path) {
+    const controller = new AbortController();
+    activeReads.add(controller);
+    const deadline = setTimeout(() => controller.abort(), EV_READ_TIMEOUT_MILLISECONDS);
     try {
-        const response = await fetch(base + path, {method: body ? "POST" : "GET", headers: {Authorization: `Bearer ${token}`, "Content-Type": "application/json"}, body: body ? JSON.stringify(body) : undefined, redirect: "error", cache: "no-store", signal: controller?.signal});
-        if (response.status === 401) throw new EVRequestError("The installation token was rejected.");
-        if (!response.ok) {
-            if (body && [400, 409].includes(response.status)) {
-                const canonical = validationMessages.get(await response.text());
-                if (canonical) throw new EVRequestError(canonical);
-            } else await response.body?.cancel();
-            throw new EVRequestError(body ? WRITE_UNCERTAIN : READ_FAILURE);
-        }
-        const data = await response.json(); controller?.signal.throwIfAborted(); return data;
+        const data = await requestPayload(path, {method: "GET", signal: controller.signal});
+        controller.signal.throwIfAborted();
+        return data;
+    } finally {
+        clearTimeout(deadline);
+        activeReads.delete(controller);
+    }
+}
+/** A potentially durable write has no evidence-read signal or automatic retry. */
+async function api(path, body) {
+    try {
+        return await (body
+            ? requestPayload(path, {method: "POST", body: JSON.stringify(body)})
+            : readEvidence(path));
     } catch (error) {
         if (error instanceof EVRequestError) throw error;
         throw new EVRequestError(body ? WRITE_UNCERTAIN : READ_FAILURE);
-    } finally { if (controller) { clearTimeout(deadline); activeReads.delete(controller); } }
+    }
 }
 /** Provider names and diagnostics remain text. */
 function node(tag, text) { const item = document.createElement(tag); if (text !== undefined) item.textContent = text; return item; }

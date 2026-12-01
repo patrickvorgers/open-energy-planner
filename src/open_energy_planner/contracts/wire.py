@@ -14,6 +14,7 @@ from open_energy_planner.contracts.calculation.condition import (
 from open_energy_planner.contracts.calculation.formula import Formula
 from open_energy_planner.contracts.model import ContractPeriod, ContractSchedule
 from open_energy_planner.contracts.windows import MONTHS_PER_YEAR, ClockWindow
+from open_energy_planner.installation.location import ReferencePlace
 
 MAX_CONTRACT_RULE_ITEMS = 64
 RATE_EXAMPLE_PRICES_EUR_PER_KWH = (-0.2, -0.1, 0.0, 0.1, 0.2)
@@ -72,43 +73,17 @@ def parse_contract(
     periods = body.get("periods")
     if not isinstance(periods, list) or not 1 <= len(periods) <= MAX_CONTRACT_RULE_ITEMS:
         raise ValueError("Expected 1-64 contract periods")
-    converted = []
-    for period in periods:
-        required = {
-            "effective_from",
-            "effective_until",
-            "import_formula",
-            "export_formula",
-        }
-        if (
-            not isinstance(period, dict)
-            or not required <= set(period)
-            or set(period) - required - {"contract_start"}
-        ):
-            raise ValueError("Unsupported contract period")
-        converted.append(
-            ContractPeriod(
-                effective_instant(period["effective_from"], installation_timezone),
-                effective_instant(period["effective_until"], installation_timezone)
-                if period["effective_until"] is not None
-                else None,
-                Formula(period["import_formula"]),
-                Formula(period["export_formula"]),
-                effective_instant(period["contract_start"], installation_timezone)
-                if period.get("contract_start") is not None
-                else None,
-            )
-        )
+    converted = tuple(_parse_tariff_period(period, installation_timezone) for period in periods)
     result = ContractSchedule(
         body["contract_id"],
         body["market_area"],
         body["currency"],
         recorded_at,
-        tuple(converted),
+        converted,
         parse_bonuses(
             body.get("bonuses", []),
             installation_timezone=installation_timezone,
-            periods=tuple(converted),
+            periods=converted,
             contract_id=body["contract_id"],
         ),
     )
@@ -116,14 +91,46 @@ def parse_contract(
     # Every actual input is checked again. Samples cannot prove all prices valid.
     result.preview()
     if validate_examples:
-        document = contract_document(result)
-        samples = [sample for period in document["preview"] for sample in period]
-        samples.extend(
-            sample for bonus in document.get("bonus_preview", []) for sample in bonus["samples"]
-        )
-        if any(sample.get("issue") for sample in samples):
-            raise ValueError("Undefined illustrative contract rate")
+        _validate_rate_examples(result)
     return result
+
+
+def _parse_tariff_period(period, installation_timezone):
+    """Decode one period with its own rule and supplier start boundaries."""
+    required = {
+        "effective_from",
+        "effective_until",
+        "import_formula",
+        "export_formula",
+    }
+    if (
+        not isinstance(period, dict)
+        or not required <= set(period)
+        or set(period) - required - {"contract_start"}
+    ):
+        raise ValueError("Unsupported contract period")
+    return ContractPeriod(
+        effective_instant(period["effective_from"], installation_timezone),
+        effective_instant(period["effective_until"], installation_timezone)
+        if period["effective_until"] is not None
+        else None,
+        Formula(period["import_formula"]),
+        Formula(period["export_formula"]),
+        effective_instant(period["contract_start"], installation_timezone)
+        if period.get("contract_start") is not None
+        else None,
+    )
+
+
+def _validate_rate_examples(contract):
+    """Use all current display samples when admitting a new contract revision."""
+    document = contract_document(contract)
+    samples = [sample for period in document["preview"] for sample in period]
+    samples.extend(
+        sample for bonus in document.get("bonus_preview", []) for sample in bonus["samples"]
+    )
+    if any(sample.get("issue") for sample in samples):
+        raise ValueError("Undefined illustrative contract rate")
 
 
 def rate_example(market, calculators):
@@ -231,6 +238,7 @@ _BONUS_RULE_FIELDS = {
     "start_time",
     "end_time",
     "monthly_schedule",
+    "daylight_location",
     "prevent_battery_export",
 }
 
@@ -263,22 +271,30 @@ def _parse_bonus_definition(raw, installation_timezone, periods, contract_id):
     if installation_timezone is not None:
         data["timezone"] = installation_timezone
     data["effective_from"] = effective_instant(data["effective_from"], installation_timezone)
-    owner = next(
-        (period for period in reversed(periods) if period.effective_from <= data["effective_from"]),
-        None,
-    )
-    if owner is not None and owner.contract_start is not None:
-        data["contract_start"] = owner.contract_start
-        if not data.get("rule_id"):
-            data["rule_id"] = uuid5(
-                NAMESPACE_URL, f"oep:{contract_id}:{owner.contract_start.isoformat()}"
-            ).hex
+    _bind_bonus_owner(data, periods, contract_id)
     data["rate_formula"] = Formula(data["rate_formula"])
     if data.get("price_condition") is not None:
         data["price_condition"] = _parse_bonus_condition(data["price_condition"])
     if "monthly_schedule" in data:
         data["monthly_schedule"] = _parse_monthly_bonus_schedule(data["monthly_schedule"])
+    if data.get("daylight_location") is not None:
+        data["daylight_location"] = ReferencePlace(**data["daylight_location"])
     return BonusRule(**data)
+
+
+def _bind_bonus_owner(data, periods, contract_id):
+    """Derive the supplier identity from the tariff owning this bonus start."""
+    owner = next(
+        (period for period in reversed(periods) if period.effective_from <= data["effective_from"]),
+        None,
+    )
+    if owner is None or owner.contract_start is None:
+        return
+    data["contract_start"] = owner.contract_start
+    if not data.get("rule_id"):
+        data["rule_id"] = uuid5(
+            NAMESPACE_URL, f"oep:{contract_id}:{owner.contract_start.isoformat()}"
+        ).hex
 
 
 def _parse_bonus_condition(condition):
@@ -324,6 +340,8 @@ def bonus_document(rule):
         data["monthly_schedule"] = list(data["monthly_schedule"])
     else:
         data.pop("monthly_schedule")
+    if rule.daylight_location is None:
+        data.pop("daylight_location")
     data.pop("contract_start")  # Derived from the owning price rule, never an independent setting.
     data["effective_from"] = rule.effective_from.isoformat()
     data["rate_formula"] = rule.rate_formula.text

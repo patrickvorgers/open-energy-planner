@@ -3,21 +3,24 @@ import {bindSettingsActions, sessionResponse} from "./settings-actions.js";
 import {SaveBar} from "./save-bar.js";
 import {confirmAction} from "./confirmation.js";
 import {refreshNotifications} from "./notifications.js";
+import {createLocationSelector, locationLabel} from "./location-selector.js";
 /** Edit app-owned dated rules. Arithmetic and money validation stay on the server. */
 const base = document.querySelector('meta[name="oep-api-base"]').content;
 const find = (id) => document.getElementById(id);
 let token = "", version = null, timezone = "UTC", revision = 0, previewed = -1, busy = false;
 const AUTO_PREVIEW_DELAY_MS = 600;
 const BONUS_HISTORY_REFRESH_MS = 3000;
-let previewTimer = null, loading = false;
+let previewTimer = null, previewGeneration = 0, loading = false;
 let contractId = null, selectedPeriod = 0, editing = false;
 bindSettingsActions();
 const periods = [];
 const bonusEditors = new WeakMap();
 const conditionEditors = new WeakMap();
 const monthlyEditors = new WeakMap();
+const locationEditors = new WeakMap();
+let installationPlace = {};
 const activeStarts = {};
-const saveState = new SaveBar({form: "contract-editor", bar: "contract-save-bar", save: "save-contract", discard: "reload-contract", status: "contract-save-state", canSave: () => editing && periods.length > 0 && previewed === revision, read: () => [...document.querySelectorAll("#contract-identity input, #contract-identity select, #contract-periods input, #contract-periods select")].map(input => [input.type, input.type === "checkbox" ? input.checked : input.value])});
+const saveState = new SaveBar({form: "contract-editor", bar: "contract-save-bar", save: "save-contract", discard: "reload-contract", status: "contract-save-state", canSave: () => editing && periods.length > 0 && previewed === revision, read: () => [...document.querySelectorAll("#contract-identity input, #contract-identity select, #contract-periods input, #contract-periods select")].filter(input => !input.hasAttribute("data-location-query")).map(input => [input.type, input.type === "checkbox" ? input.checked : input.value])});
 const say = (message) => { find("contract-status").textContent = message; saveState.update(message); };
 
 async function api(path, method = "GET", body) {
@@ -76,14 +79,42 @@ function row(parent, collection, title, savedStart) {
     return [box, inputs];
 }
 
+/** Describe only a saved term's status. A new draft has no saved activation yet. */
+function savedRuleStatus(start, title) {
+    if (!start) return "New rule";
+    if (start === activeStarts[title]) return "Active";
+    return Date.parse(start) > Date.now() ? "Scheduled" : "Superseded";
+}
+
 /** Update saved-state summaries. Typing never closes a row the user opened. */
 function refreshRows(collection, title, collapse = false) {
     for (const inputs of collection) {
         const details = inputs.effective_from.closest("details"), start = details.dataset.savedStart;
-        const status = !start ? "New rule" : start === activeStarts[title] ? "Active" : Date.parse(start) > Date.now() ? "Scheduled" : "Superseded";
+        const status = savedRuleStatus(start, title);
         details.querySelector("summary").textContent = `${title}: ${inputs.effective_from.value ? dateLabel(inputs.effective_from.value) : "Start date required"}: ${status}${details.dataset.dirty ? ": Unsaved changes" : ""}`;
         if (collapse) details.open = status === "Active" || !start;
     }
+}
+
+/** Preserve original instants for saved date fields until their calendar value is edited. */
+function rememberRuleDate(input, instant) {
+    input.dataset.original = instant;
+    input.dataset.originalDate = instant ? localDate(instant) : "";
+}
+
+/** Remember the saved date and bonus identity associated with one editor. */
+function recordSavedRule(inputs, value, bonuses) {
+    const details = inputs.effective_from.closest("details");
+    const savedStart = value?.effective_from || "";
+    details.dataset.savedStart = savedStart;
+    delete details.dataset.dirty;
+    rememberRuleDate(inputs.effective_from, savedStart);
+    if (value?.contract_start) rememberRuleDate(inputs.contract_start, value.contract_start);
+    const bonus = bonuses.find(rule => rule.effective_from === savedStart);
+    if (!bonus) return;
+    const identity = bonusEditors.get(inputs).inputs.rule_id;
+    identity.value = bonus.rule_id;
+    identity.dataset.contractStart = inputs.contract_start.value;
 }
 
 /** Refresh the saved-state snapshot only after load or an unchanged successful save. */
@@ -92,22 +123,7 @@ function showSavedRules(result) {
     activeStarts[title] = values.filter((value) => Date.parse(value.effective_from) <= Date.now()).sort((left, right) => Date.parse(left.effective_from) - Date.parse(right.effective_from)).at(-1)?.effective_from;
     const nextStart = values.filter(value => Date.parse(value.effective_from) > Date.now()).sort((left, right) => Date.parse(left.effective_from) - Date.parse(right.effective_from))[0]?.effective_from;
     find("rule-context").textContent = `In effect: ${activeStarts[title] ? dateLabel(activeStarts[title]) : "No rule"}${nextStart ? `: Next change: ${dateLabel(nextStart)}` : ""}`;
-    periods.forEach((inputs, index) => {
-        const details = inputs.effective_from.closest("details"), savedStart = values[index]?.effective_from || "";
-        details.dataset.savedStart = savedStart; delete details.dataset.dirty;
-        inputs.effective_from.dataset.original = savedStart;
-        inputs.effective_from.dataset.originalDate = savedStart ? localDate(savedStart) : "";
-        const contractStart = values[index]?.contract_start;
-        if (contractStart) {
-            inputs.contract_start.dataset.original = contractStart;
-            inputs.contract_start.dataset.originalDate = localDate(contractStart);
-        }
-        const bonus = (result.bonuses || []).find((rule) => rule.effective_from === savedStart);
-        if (bonus) {
-            const identity = bonusEditors.get(inputs).inputs.rule_id;
-            identity.value = bonus.rule_id; identity.dataset.contractStart = inputs.contract_start.value;
-        }
-    });
+    periods.forEach((inputs, index) => recordSavedRule(inputs, values[index], result.bonuses || []));
     refreshRows(periods, title);
     for (const inputs of periods) inputs.effective_from.closest("details").open = true;
 }
@@ -149,6 +165,27 @@ for (const list of document.querySelectorAll('.contract-help [role="tablist"]'))
         };
     }
 }
+/** Keep the supplier's original start separate from the new price rule's start. */
+function addPriceRuleDates(box, inputs, value, previous) {
+    const dates = fieldGroup(box, "Effective dates");
+    const contractStart = value.contract_start ?? (previous && dateValue(previous.contract_start));
+    inputs.contract_start = dateField(dates, "Contract starts", contractStart ?? (value.effective_from ? localDate(value.effective_from) : localDate()), "Original start with this supplier. Keep it for changed terms within the same contract. Change it when switching supplier. Confirm the prefilled date for older rules.");
+    inputs.contract_start.required = true;
+    inputs.effective_from = dateField(dates, "Price rule starts", value.effective_from ?? (previous ? "" : localDate()), `The whole rule starts at 00:00 in ${timezone}, independently of the contract start. Leave existing timestamps unchanged to retain their original instant.`);
+    inputs.effective_from.required = true;
+    const updateMinimum = () => { inputs.effective_from.min = inputs.contract_start.value; };
+    inputs.contract_start.addEventListener("input", updateMinimum);
+    updateMinimum();
+}
+
+/** Carry a previous rule's bonus only when a newly added price rule has no explicit terms. */
+function attachBonusEditor(box, inputs, value, inherited) {
+    const inheritedValue = inherited ? readBonus(inherited.inputs, false) : null;
+    const bonus = value === undefined ? inheritedValue : value;
+    const enabled = value === undefined ? Boolean(inherited?.enabled.checked) : Boolean(bonus && bonus.rate_formula !== "0");
+    bonusEditors.set(inputs, addBonusEditor(box, inputs, bonus || {}, enabled));
+}
+
 /**
  * Append a dated draft editor from a server rule or the previous rule's formulas.
  * Undefined bonusValue inherits the previous bonus. Null explicitly disables it.
@@ -159,20 +196,11 @@ function addPeriod(value = {}, bonusValue, previous = periods.at(-1)) {
     const inherited = previous && bonusEditors.get(previous);
     const source = value.effective_from ? value : previous ? {import_formula: previous.import_formula.value, export_formula: previous.export_formula.value} : value;
     const [box, inputs] = row(find("contract-periods"), periods, "Price rule", value.effective_from);
-    const dates = fieldGroup(box, "Effective dates");
-    inputs.contract_start = dateField(dates, "Contract starts", value.contract_start ?? (previous && dateValue(previous.contract_start)) ?? (value.effective_from ? localDate(value.effective_from) : localDate()), "Original start with this supplier. Keep it for changed terms within the same contract. Change it when switching supplier. Confirm the prefilled date for older rules.");
-    inputs.contract_start.required = true;
-    inputs.effective_from = dateField(dates, "Price rule starts", value.effective_from ?? (previous ? "" : localDate()), `The whole rule starts at 00:00 in ${timezone}, independently of the contract start. Leave existing timestamps unchanged to retain their original instant.`);
-    inputs.effective_from.required = true;
-    const updateMinimum = () => { inputs.effective_from.min = inputs.contract_start.value; };
-    inputs.contract_start.addEventListener("input", updateMinimum); updateMinimum();
+    addPriceRuleDates(box, inputs, value, previous);
     const rates = fieldGroup(box, "Import and export"); information(rates.previousElementSibling, "price-rule-help", "Price rule example");
     inputs.import_formula = field(rates, "Import formula", source.import_formula ?? "market", "Total import cost per kWh, including applicable taxes and additions.");
     inputs.export_formula = field(rates, "Export formula", source.export_formula ?? "market", "Export income per kWh before this rule's optional bonus.");
-    const inheritedValue = inherited ? readBonus(inherited.inputs, false) : null;
-    const bonus = bonusValue === undefined ? inheritedValue : bonusValue;
-    const enabled = bonusValue === undefined ? Boolean(inherited?.enabled.checked) : Boolean(bonus && bonus.rate_formula !== "0");
-    bonusEditors.set(inputs, addBonusEditor(box, inputs, bonus || {}, enabled));
+    attachBonusEditor(box, inputs, bonusValue, inherited);
     refreshRows(periods, "Price rule"); changed();
 }
 
@@ -285,8 +313,10 @@ function addBonusEditor(parent, period, value, isEnabled) {
     inputs.end_time = field(timing, "Window end", value.end_time, "HH:MM, excluded. Clock windows may cross midnight.");
     inputs.start_time.type = inputs.end_time.type = "time";
     const monthly = monthlyEditor(box, value.monthly_schedule); monthlyEditors.set(inputs, monthly);
+    const location = attachDaylightLocation(box, inputs, value);
     const update = () => {
         monthly.setActive(inputs.window.value === "monthly_schedule");
+        location.setActive(enabled.checked && inputs.window.value === "daylight");
         box.hidden = !enabled.checked; box.disabled = !enabled.checked;
         for (const key of ["start_time", "end_time"]) { inputs[key].disabled = inputs.window.value !== "clock"; inputs[key].parentElement.hidden = inputs[key].disabled; }
     };
@@ -295,42 +325,101 @@ function addBonusEditor(parent, period, value, isEnabled) {
     return {inputs, enabled, box};
 }
 
+/** Attach the reusable place picker to the draft of this bonus rule. */
+function attachDaylightLocation(parent, inputs, value) {
+    const selector = createLocationSelector(parent, {
+        initial: value.daylight_location, installation: installationPlace,
+        search: async name => (await api('v1/locations/search?q=' + encodeURIComponent(name))).places,
+        onChange: changed,
+    });
+    locationEditors.set(inputs, selector);
+    return selector;
+}
+
+/** Keep the saved reset day until the user supplies a replacement policy. */
+function readAnnualReset(inputs, value, validate) {
+    const basis = value.reset_basis;
+    let reset = "01-01";
+    if (basis === "existing") reset = inputs.reset_basis.dataset.savedDay;
+    else if (basis !== "calendar_year") reset = inputs.contract_start.value.slice(5);
+    if (validate && !/^\d{2}-\d{2}$/.test(reset || "")) {
+        throw new Error("Enter the original contract start before choosing its anniversary.");
+    }
+    return (reset || "01-01").split("-").map(Number);
+}
+
+/** Send only the window fields that belong to the selected strategy. */
+function readBonusWindow(value, inputs) {
+    if (value.window !== "clock") value.start_time = value.end_time = null;
+    if (value.window === "monthly_schedule") value.monthly_schedule = monthlyEditors.get(inputs).read();
+    if (value.window === "daylight") {
+        const place = locationEditors.get(inputs).read();
+        if (place) value.daylight_location = place;
+    }
+}
+
+/** Capture the optional terms separately from the supplier's base tariff. */
 function readBonus(inputs, validate = true) {
     const value = Object.fromEntries(Object.entries(inputs).map(([key, input]) => [key, input.value.trim()]));
     value.prevent_battery_export = inputs.prevent_battery_export.checked;
-    value.price_condition = conditionEditors.get(inputs)(); value.effective_from = dateValue(inputs.effective_from); value.timezone = timezone;
-    const reset = value.reset_basis === "calendar_year" ? "01-01" : value.reset_basis === "existing" ? inputs.reset_basis.dataset.savedDay : inputs.contract_start.value.slice(5);
+    value.price_condition = conditionEditors.get(inputs)();
+    value.effective_from = dateValue(inputs.effective_from);
+    value.timezone = timezone;
     if (!value.rule_id || inputs.rule_id.dataset.contractStart !== inputs.contract_start.value) delete value.rule_id;
     delete value.contract_start;
-    if (validate && !/^\d{2}-\d{2}$/.test(reset || "")) throw new Error("Enter the original contract start before choosing its anniversary.");
-    [value.reset_month, value.reset_day] = (reset || "01-01").split("-").map(Number); delete value.reset_basis;
+    [value.reset_month, value.reset_day] = readAnnualReset(inputs, value, validate);
+    delete value.reset_basis;
     if (validate && !value.cap_kwh) throw new Error("Enter the bonus export cap.");
     value.cap_kwh = value.cap_kwh === "" && !validate ? undefined : Number(value.cap_kwh);
-    if (value.window !== "clock") value.start_time = value.end_time = null;
-    if (value.window === "monthly_schedule") value.monthly_schedule = monthlyEditors.get(inputs).read();
+    readBonusWindow(value, inputs);
     return value;
 }
 
-function payload() {
+/** Validate supplier and price dates before calculating any bonus payload. */
+function validatePriceRuleDates() {
     for (const inputs of periods) {
         if (!dateValue(inputs.contract_start)) throw new Error("Enter Contract starts for every price rule.");
         if (!dateValue(inputs.effective_from)) throw new Error("Enter Price rule starts for every price rule.");
-        if (inputs.effective_from.value < inputs.contract_start.value) throw new Error("Price rule starts must be on or after Contract starts.");
+        if (inputs.effective_from.value < inputs.contract_start.value) {
+            throw new Error("Price rule starts must be on or after Contract starts.");
+        }
     }
-    const bonusRules = []; let previous = null, previousContract = null;
+}
+
+/** End payment while retaining the prior bonus identity only within the same supplier contract. */
+function zeroBonusAtRule(previous, period, previousContract) {
+    const value = {
+        ...previous, effective_from: dateValue(period.effective_from), rate_formula: "0",
+        prevent_battery_export: false, price_condition: null, window: "always", start_time: null, end_time: null,
+    };
+    delete value.monthly_schedule;
+    delete value.daylight_location;
+    if (previousContract !== period.contract_start.value) delete value.rule_id;
+    return value;
+}
+
+/** Keep an explicit zero-rate boundary after a previously enabled export bonus. */
+function bonusDrafts() {
+    const rules = [];
+    let previous = null, previousContract = null;
     for (const period of periods) {
         const editor = bonusEditors.get(period);
         if (editor.enabled.checked) previous = readBonus(editor.inputs);
-        else if (previous) previous = {...previous, effective_from: dateValue(period.effective_from), rate_formula: "0", prevent_battery_export: false, price_condition: null, window: "always", start_time: null, end_time: null};
-        if (previous && previous.window !== "monthly_schedule") delete previous.monthly_schedule;
-        if (!editor.enabled.checked && previous && previousContract !== period.contract_start.value) delete previous.rule_id;
-        if (previous) bonusRules.push(previous);
+        else if (previous) previous = zeroBonusAtRule(previous, period, previousContract);
+        if (previous) rules.push(previous);
         previousContract = period.contract_start.value;
     }
+    return rules;
+}
+
+/** Collect the exact draft used by both preview and save. */
+function payload() {
+    validatePriceRuleDates();
+    const bonuses = bonusDrafts();
     return {
         contract_id: contractId, market_area: find("market-area").value.trim().toUpperCase(), currency: "EUR", expected_version: version,
         periods: periods.map((inputs, index) => ({contract_start: dateValue(inputs.contract_start), effective_from: dateValue(inputs.effective_from), effective_until: periods[index + 1] ? dateValue(periods[index + 1].effective_from) : null, import_formula: inputs.import_formula.value.trim(), export_formula: inputs.export_formula.value.trim()})),
-        bonuses: bonusRules,
+        bonuses,
     };
 }
 
@@ -345,39 +434,85 @@ function table(title, headings, rows) {
     grid.append(body); section.append(grid); return section;
 }
 
-/**
- * Request server-evaluated EUR/kWh samples and draft annual-volume evidence.
- * Render five examples for the selected rule without altering the saved allowance.
- * A failed or stale response cannot authorize saving a newer draft revision.
- */
+/** Match a sample to its exact recorded rule instant, including a retained non-midnight time. */
+function bonusPreviewForStart(result, start) {
+    const samples = result.bonus_preview || [];
+    if (!samples.length) return undefined;
+    const instant = Date.parse(start.includes("T") ? start : localInstant(start));
+    return samples.find(bonus => Date.parse(bonus.effective_from) === instant);
+}
+
+/** Render the server's import, base export and optional extra bonus prices together. */
+function renderRulePreview(samples, bonus, index, enabled) {
+    const headings = ["Spot", "Import cost", "Base export"];
+    if (enabled) headings.push("Extra bonus");
+    const rows = samples.map(item => {
+        const amounts = [money(item.market), money(item.buy_price), money(item.sell_price)];
+        if (enabled) amounts.push(money(bonus?.samples.find(sample => sample.market === item.market)?.extra_rate));
+        return amounts;
+    });
+    const block = table(`Price rule ${index + 1}: EUR/kWh`, headings, rows);
+    block.classList.add("rule-preview", "price-preview");
+    block.dataset.periodIndex = String(index);
+    block.hidden = index !== selectedPeriod;
+    find("contract-preview").append(block);
+}
+
+/** Explain whether an annual draft has measured, pending or unavailable volume evidence. */
+function draftBudgetDescription(budget, historyPending) {
+    if (!budget.issue) {
+        return `Measured export: ${budget.used_kwh.toFixed(2)} kWh: Remaining: ${budget.remaining_kwh.toFixed(2)} kWh: Measured through: ${when(budget.measured_at)}: Future exports are not included.`;
+    }
+    if (historyPending) return "Reading Home Assistant history for all configured export meters…";
+    return `Measured budget unavailable: ${optionLabel(budget.issue)}. Complete history or a confirmed starting volume is required after saving.`;
+}
+
+/** Keep draft volume advice with the rule that owns the bonus boundary. */
+function renderDraftBudget(budget, bonusStart, historyPending) {
+    const index = periods.findIndex(inputs => dateValue(inputs.effective_from) === bonusStart);
+    const note = document.createElement("p");
+    note.className = "rule-preview bonus-preview draft-budget-preview";
+    note.dataset.periodIndex = String(index);
+    note.hidden = !editing || index !== selectedPeriod;
+    note.textContent = `Draft annual budget: Current period since ${when(budget.period_start)}: Maximum: ${budget.cap_kwh} kWh: ` + draftBudgetDescription(budget, historyPending);
+    find("contract-preview").append(note);
+}
+
+/** Paint only server-evaluated evidence for the current draft. */
+function renderContractPreview(result, proposed) {
+    document.querySelectorAll(".rule-preview").forEach(element => element.remove());
+    result.preview.forEach((samples, index) => {
+        const enabled = bonusEditors.get(periods[index]).enabled.checked;
+        const bonus = bonusPreviewForStart(result, proposed.periods[index].effective_from);
+        renderRulePreview(samples, bonus, index, enabled);
+    });
+    (result.bonus_budget_preview || []).forEach((budget, index) => {
+        renderDraftBudget(budget, proposed.bonuses[index].effective_from, result.bonus_history_pending);
+    });
+}
+
+/** Only the latest request for the current draft may publish preview results. */
 async function preview() {
     clearTimeout(previewTimer);
     if (busy || loading) return;
     const requestRevision = revision;
+    const requestGeneration = ++previewGeneration;
+    const ownsPreview = () => requestRevision === revision && requestGeneration === previewGeneration;
     try {
         const proposed = payload();
         const result = await api("v1/contracts/preview", "POST", proposed);
-        if (revision !== requestRevision) return;
-        document.querySelectorAll(".rule-preview").forEach((element) => element.remove());
-        const show = (inputs, block) => { block.classList.add("rule-preview", "price-preview"); block.dataset.periodIndex = String(periods.indexOf(inputs)); block.hidden = periods.indexOf(inputs) !== selectedPeriod; find("contract-preview").append(block); };
-        result.preview.forEach((samples, index) => {
-            const inputs = periods[index], enabled = bonusEditors.get(inputs).enabled.checked;
-            const bonus = (result.bonus_preview || []).find(item => Date.parse(item.effective_from) === Date.parse(proposed.periods[index].effective_from.includes("T") ? proposed.periods[index].effective_from : localInstant(proposed.periods[index].effective_from)));
-            const headings = ["Spot", "Import cost", "Base export", ...(enabled ? ["Extra bonus"] : [])];
-            show(inputs, table(`Price rule ${index + 1}: EUR/kWh`, headings, samples.map(item => [money(item.market), money(item.buy_price), money(item.sell_price), ...(enabled ? [money(bonus?.samples.find(sample => sample.market === item.market)?.extra_rate)] : [])])));
-        });
-        (result.bonus_budget_preview || []).forEach((budget, index) => {
-            const owner = periods.find(inputs => dateValue(inputs.effective_from) === proposed.bonuses[index].effective_from);
-            const note = document.createElement("p"); note.className = "rule-preview bonus-preview draft-budget-preview";
-            note.dataset.periodIndex = String(periods.indexOf(owner)); note.hidden = !editing || periods.indexOf(owner) !== selectedPeriod;
-            note.textContent = `Draft annual budget: Current period since ${when(budget.period_start)}: Maximum: ${budget.cap_kwh} kWh: ` + (budget.issue ? (result.bonus_history_pending ? "Reading Home Assistant history for all configured export meters…" : `Measured budget unavailable: ${optionLabel(budget.issue)}. Complete history or a confirmed starting volume is required after saving.`) : `Measured export: ${budget.used_kwh.toFixed(2)} kWh: Remaining: ${budget.remaining_kwh.toFixed(2)} kWh: Measured through: ${when(budget.measured_at)}: Future exports are not included.`);
-            find("contract-preview").append(note);
-        });
-
-        previewed = revision; find("save-contract").disabled = false;
+        if (!ownsPreview()) return;
+        renderContractPreview(result, proposed);
+        previewed = revision;
+        find("save-contract").disabled = false;
         say(saveState.dirty ? "Rates validated. Check the examples, then Save contract." : "Saved rates validated.");
         if (result.bonus_history_pending) previewTimer = setTimeout(preview, BONUS_HISTORY_REFRESH_MS);
-    } catch (error) { if (revision === requestRevision) { previewed = -1; find("save-contract").disabled = true; say(`${error.message}. Changes remain unsaved.`); } }
+    } catch (error) {
+        if (!ownsPreview()) return;
+        previewed = -1;
+        find("save-contract").disabled = true;
+        say(`${error.message}. Changes remain unsaved.`);
+    }
 }
 
 /** Append one text-only label/value fact to saved contract or budget evidence. */
@@ -388,6 +523,19 @@ function contractFact(parent, label, value) {
 
 const budgetDrafts = new Map();
 let budgetReadVersion = 0, budgetConfirmationPending = false, budgetTimer = null;
+
+/** A failed confirmation reloads evidence without overwriting a newer budget read's status. */
+async function refreshConfirmedBudget(error = null) {
+    const nextVersion = budgetReadVersion + 1;
+    const refreshed = await budgets();
+    if (budgetReadVersion !== nextVersion) return;
+    const status = find("budget-status");
+    if (error !== null) {
+        status.textContent = refreshed ? error.message : `${error.message}. ${status.textContent}`;
+    } else if (!refreshed) {
+        status.textContent = `Opening volume saved. ${status.textContent}`;
+    }
+}
 
 /** Bind the opening control to the exact reference returned by this budget read. */
 function addBudgetConfirmation(panel, budget, contractVersion, refresh) {
@@ -417,81 +565,164 @@ function addBudgetConfirmation(panel, budget, contractVersion, refresh) {
             panel.remove();
             budgetConfirmationPending = false;
             void refreshNotifications(undefined, true);
-            const followUpReadVersion = budgetReadVersion + 1;
-            if (!(await budgets()) && budgetReadVersion === followUpReadVersion) find("budget-status").textContent = `Opening volume saved. ${find("budget-status").textContent}`;
+            await refreshConfirmedBudget();
         } catch (error) {
             budgetConfirmationPending = false;
-            const recoveryReadVersion = budgetReadVersion + 1;
-            const reloaded = await budgets();
-            if (budgetReadVersion === recoveryReadVersion) find("budget-status").textContent = reloaded ? error.message : `${error.message}. ${find("budget-status").textContent}`;
+            await refreshConfirmedBudget(error);
             confirm.disabled = false;
         }
     };
     panel.append(confirm);
 }
 
+const OPENING_ORIGINS = {
+    home_assistant_history: "Automatically derived from Home Assistant history",
+    manual_confirmation: "Manually confirmed",
+    unknown: "Origin unknown",
+};
+
+/** Show the fixed opening facts recorded for this reset period. */
+function appendOpeningFacts(facts, budget) {
+    const opening = budget.opening;
+    if (!opening) return;
+    contractFact(facts, "Export before reference", opening.used_kwh == null ? "Confirmation required" : `${money(opening.used_kwh)} kWh`);
+    contractFact(facts, "Opening as of", when(opening.measured_at));
+    contractFact(facts, "Opening origin", OPENING_ORIGINS[opening.source] || OPENING_ORIGINS.unknown);
+    contractFact(facts, "Export since opening", `${money(budget.export_since_opening_kwh)} kWh`);
+}
+
+/** Explain the original measurement and show its optional recorded provenance. */
+function appendOpeningMethod(details, budget) {
+    const opening = budget.opening;
+    if (!opening) return;
+    const explanation = document.createElement("p");
+    explanation.textContent = budget.statistics ? `Annual export uses Home Assistant long-term statistics.sum. The reference endpoint is ${when(budget.statistics.reference_at)}. Only export before that endpoint needs manual confirmation when the period boundary is missing. Physical meter resets do not reset statistics.sum.` : "Historical opening evidence is retained with its original calculation basis.";
+    const calculation = document.createElement("p");
+    calculation.hidden = budget.used_kwh == null;
+    calculation.textContent = `Total used = opening ${money(opening.used_kwh)} + measured export since opening ${money(budget.export_since_opening_kwh)} = ${money(budget.used_kwh)} kWh.`;
+    details.append(explanation, calculation);
+    if (opening.recorded_at) {
+        const recorded = document.createElement("p");
+        recorded.textContent = `Origin recorded: ${when(opening.recorded_at)}`;
+        details.append(recorded);
+    }
+    if (opening.history_digest) {
+        const digest = document.createElement("p");
+        digest.textContent = `History digest: ${opening.history_digest}`;
+        digest.className = "evidence-reference";
+        details.append(digest);
+    }
+}
+
+/** Present the authoritative statistics series and its latest verified endpoint. */
+function appendStatisticsFacts(facts, statistics) {
+    if (!statistics) return;
+    for (const series of statistics.series) {
+        contractFact(facts, series.statistic_id, `Reference sum: ${money(series.reference_sum)} kWh: Latest sum: ${money(series.latest_sum)} kWh`);
+    }
+    contractFact(facts, "Statistics measured through", when(statistics.latest_at));
+}
+
+/** List physical meter readings alongside any matching opening readings. */
+function appendBudgetMeters(details, budget) {
+    for (const meter of budget.meters || []) {
+        const item = document.createElement("p");
+        const before = budget.opening?.meters?.find(value => value.entity_id === meter.entity_id);
+        item.textContent = `${meter.entity_id}: ${money(meter.meter_kwh)} kWh at ${when(meter.measured_at)}` + (before ? `: Opening meter ${money(before.meter_kwh)} kWh` : "");
+        details.append(item);
+    }
+}
+
 /** Render original opening evidence separately from the current budget totals. */
 function appendBudgetOpening(panel, budget) {
-    const opening = budget.opening;
-    const details = document.createElement("details"), summary = document.createElement("summary"); summary.textContent = "Opening evidence and grid export meters"; details.append(summary);
-    const openingFacts = document.createElement("dl"); openingFacts.className = "settings-summary";
-    if (opening) {
-        const origins = {home_assistant_history: "Automatically derived from Home Assistant history", manual_confirmation: "Manually confirmed", unknown: "Origin unknown"};
-        contractFact(openingFacts, "Export before reference", opening.used_kwh == null ? "Confirmation required" : `${money(opening.used_kwh)} kWh`);
-        contractFact(openingFacts, "Opening as of", when(opening.measured_at));
-        contractFact(openingFacts, "Opening origin", origins[opening.source] || origins.unknown);
-        contractFact(openingFacts, "Export since opening", `${money(budget.export_since_opening_kwh)} kWh`);
-    }
-    details.append(openingFacts);
-    if (opening) {
-        const explanation = document.createElement("p");
-        explanation.textContent = budget.statistics ? `Annual export uses Home Assistant long-term statistics.sum. The reference endpoint is ${when(budget.statistics.reference_at)}. Only export before that endpoint needs manual confirmation when the period boundary is missing. Physical meter resets do not reset statistics.sum.` : "Historical opening evidence is retained with its original calculation basis.";
-        details.append(explanation);
-        const calculation = document.createElement("p"); calculation.hidden = budget.used_kwh == null; calculation.textContent = `Total used = opening ${money(opening.used_kwh)} + measured export since opening ${money(budget.export_since_opening_kwh)} = ${money(budget.used_kwh)} kWh.`; details.append(calculation);
-        if (opening.recorded_at) { const recorded = document.createElement("p"); recorded.textContent = `Origin recorded: ${when(opening.recorded_at)}`; details.append(recorded); }
-        if (opening.history_digest) { const digest = document.createElement("p"); digest.textContent = `History digest: ${opening.history_digest}`; digest.className = "evidence-reference"; details.append(digest); }
-    }
-    if (budget.statistics) {
-        for (const series of budget.statistics.series) {
-            contractFact(openingFacts, series.statistic_id, `Reference sum: ${money(series.reference_sum)} kWh: Latest sum: ${money(series.latest_sum)} kWh`);
-        }
-        contractFact(openingFacts, "Statistics measured through", when(budget.statistics.latest_at));
-    }
-    for (const meter of budget.meters || []) {
-        const item = document.createElement("p"), before = opening?.meters?.find(value => value.entity_id === meter.entity_id);
-        item.textContent = `${meter.entity_id}: ${money(meter.meter_kwh)} kWh at ${when(meter.measured_at)}` + (before ? `: Opening meter ${money(before.meter_kwh)} kWh` : ""); details.append(item);
-    }
+    const details = document.createElement("details"), summary = document.createElement("summary");
+    summary.textContent = "Opening evidence and grid export meters";
+    const openingFacts = document.createElement("dl");
+    openingFacts.className = "settings-summary";
+    appendOpeningFacts(openingFacts, budget);
+    details.append(summary, openingFacts);
+    appendOpeningMethod(details, budget);
+    appendStatisticsFacts(openingFacts, budget.statistics);
+    appendBudgetMeters(details, budget);
+
     const initialization = document.createElement("details"), initializationTitle = document.createElement("summary"), initializationText = document.createElement("p");
     initializationTitle.textContent = "How is the starting value set?";
     initializationText.textContent = "For every export meter, the annual boundary sum is subtracted from the latest completed Home Assistant statistics sum. When the boundary is missing, enter only the total exported between the annual period start and the displayed reference endpoint. The measured sum difference after that reference is added automatically. Enter zero only if that missing period had no export. Each annual period gets its own reference.";
-    initialization.append(initializationTitle, initializationText); panel.append(initialization, details);
+    initialization.append(initializationTitle, initializationText);
+    panel.append(initialization, details);
+}
+
+/** Show confirmation guidance only when this budget is unavailable. */
+function appendBudgetIssue(panel, budget, contractVersion, refresh) {
+    if (!budget.issue) return;
+    const issue = document.createElement("p");
+    issue.setAttribute("role", "status");
+    const guidance = budget.confirmation ? "Enter the export before the validated reference below. Export after that reference is already measured." : "Opening confirmation needs a validated history reference first. Check the selected grid export meters and Home Assistant statistics for missing hours or corrected readings. Other contract settings remain editable. Refresh reads the latest result and does not repair statistics.";
+    issue.textContent = `Budget unavailable: ${optionLabel(budget.issue)}. ${guidance}`;
+    panel.append(issue);
+    if (budget.confirmation) addBudgetConfirmation(panel, budget, contractVersion, refresh);
+}
+
+/** Display only genuinely measured progress against a positive allowance. */
+function appendUsageMeter(panel, budget) {
+    if (budget.used_kwh == null || !(budget.cap_kwh > 0)) return;
+    const meter = document.createElement("meter");
+    meter.min = 0;
+    meter.max = budget.cap_kwh;
+    meter.value = Math.min(budget.used_kwh, budget.cap_kwh);
+    meter.setAttribute("aria-label", "Export counted towards annual cap");
+    panel.append(meter);
 }
 
 /** Render one active budget without owning its refresh lifecycle. */
 function renderBudgetPanel(budget, contractVersion, refresh) {
-    const panel = document.createElement("div"), facts = document.createElement("dl"); facts.className = "settings-summary";
+    const panel = document.createElement("div"), facts = document.createElement("dl");
+    facts.className = "settings-summary";
     const period = document.createElement("p"); period.className = "budget-period";
-    period.textContent = `Current annual period: ${budget.period_start ? dateLabel(budget.period_start) : "Unavailable"}`; panel.append(period);
+    period.textContent = `Current annual period: ${budget.period_start ? dateLabel(budget.period_start) : "Unavailable"}`;
     const remaining = document.createElement("p"); remaining.className = "budget-remaining";
-    const amount = document.createElement("strong"), unit = document.createElement("small"); amount.textContent = money(budget.remaining_kwh); unit.textContent = " kWh remaining this annual period"; remaining.append(amount, unit); panel.append(remaining);
-    if (budget.used_kwh != null && budget.cap_kwh > 0) {
-        const meter = document.createElement("meter"); meter.min = 0; meter.max = budget.cap_kwh; meter.value = Math.min(budget.used_kwh, budget.cap_kwh); meter.setAttribute("aria-label", "Export counted towards annual cap"); panel.append(meter);
-    }
+    const amount = document.createElement("strong"), unit = document.createElement("small");
+    amount.textContent = money(budget.remaining_kwh);
+    unit.textContent = " kWh remaining this annual period";
+    remaining.append(amount, unit);
+    panel.append(period, remaining);
+    appendUsageMeter(panel, budget);
     contractFact(facts, "Counter since", budget.period_start ? when(budget.period_start) : "Unavailable");
     contractFact(facts, "Annual cap", `${money(budget.cap_kwh)} kWh`);
     contractFact(facts, "Used export", budget.used_kwh == null ? "Unavailable" : `${money(budget.used_kwh)} kWh`);
     contractFact(facts, "Measured through", budget.measured_at ? when(budget.measured_at) : "Unavailable");
     panel.append(facts);
     appendBudgetOpening(panel, budget);
-    if (budget.issue) {
-        const issue = document.createElement("p"); issue.setAttribute("role", "status");
-        const guidance = budget.confirmation ? "Enter the export before the validated reference below. Export after that reference is already measured." : "Opening confirmation needs a validated history reference first. Check the selected grid export meters and Home Assistant statistics for missing hours or corrected readings. Other contract settings remain editable. Refresh reads the latest result and does not repair statistics.";
-        issue.textContent = `Budget unavailable: ${optionLabel(budget.issue)}. ${guidance}`; panel.append(issue);
-        if (budget.confirmation) {
-            addBudgetConfirmation(panel, budget, contractVersion, refresh);
-        }
-    }
+    appendBudgetIssue(panel, budget, contractVersion, refresh);
     return panel;
+}
+
+/** Give pending history precedence over ordinary or manual refresh advice. */
+function budgetReadMessage(active, refreshed) {
+    if (!active.length) return "No active saved bonus. Save a price rule with a bonus to establish its budget automatically.";
+    if (!refreshed) return "Measured export volumes are independent of proposed plans.";
+    if (active.some(budget => budget.issue)) {
+        return "Budget refreshed. History or opening evidence still needs attention below. Refresh reads the latest result. Home Assistant history is requested automatically.";
+    }
+    return "Budget refreshed. Measured export volumes are independent of proposed plans.";
+}
+
+/** Render only active saved budgets. Opening actions run on explicit user clicks. */
+function renderActiveBudgets(result, refresh, refreshed) {
+    find("contract-budget").hidden = false;
+    const panels = find("bonus-budgets");
+    panels.replaceChildren();
+    const active = result.budgets.filter(budget => budget.active);
+    find("budget-status").textContent = budgetReadMessage(active, refreshed);
+    if (!active.length) {
+        const inactive = document.createElement("p");
+        inactive.className = "settings-tag";
+        inactive.textContent = "Inactive";
+        panels.append(inactive);
+    }
+    for (const budget of active) {
+        panels.append(renderBudgetPanel(budget, result.contract_version, refresh));
+    }
 }
 
 /** Follow pending saved-rule history, preserving drafts and reporting read success for confirmation recovery. */
@@ -505,67 +736,125 @@ async function budgets(refreshed = false) {
     try {
         const result = await api("v1/contracts/budgets");
         if (readVersion !== budgetReadVersion) return false;
-        find("contract-budget").hidden = false; find("bonus-budgets").replaceChildren();
-        const active = result.budgets.filter(budget => budget.active);
-        find("budget-status").textContent = active.length ? "Measured export volumes are independent of proposed plans." : "No active saved bonus. Save a price rule with a bonus to establish its budget automatically.";
-        if (refreshed && active.length) find("budget-status").textContent = active.some(budget => budget.issue) ? "Budget refreshed. History or opening evidence still needs attention below. Refresh reads the latest result. Home Assistant history is requested automatically." : "Budget refreshed. Measured export volumes are independent of proposed plans.";
-        if (!active.length) {
-            const inactive = document.createElement("p"); inactive.className = "settings-tag"; inactive.textContent = "Inactive"; find("bonus-budgets").append(inactive);
-        }
-        for (const budget of active) {
-            find("bonus-budgets").append(renderBudgetPanel(budget, result.contract_version, refresh));
-        }
+        renderActiveBudgets(result, refresh, refreshed);
         if (result.history_pending) {
             find("budget-status").textContent = "Reading Home Assistant history for the saved bonus. The budget updates automatically when it arrives.";
             budgetTimer = setTimeout(() => budgets(), BONUS_HISTORY_REFRESH_MS);
         }
         return true;
-    } catch (error) { if (readVersion === budgetReadVersion) find("budget-status").textContent = `Budget refresh failed: ${error.message}. Your unsaved edits are retained. Try Refresh budget again.`; return false; }
-    finally { if (readVersion === budgetReadVersion && !budgetConfirmationPending) refresh.disabled = false; }
+    } catch (error) {
+        if (readVersion === budgetReadVersion) {
+            find("budget-status").textContent = `Budget refresh failed: ${error.message}. Your unsaved edits are retained. Try Refresh budget again.`;
+        }
+        return false;
+    } finally {
+        if (readVersion === budgetReadVersion && !budgetConfirmationPending) refresh.disabled = false;
+    }
 }
 
-/**
- * Load confirmed contract rules in the Home Assistant installation timezone.
- * Join historical price and bonus boundaries into dated editors, then capture the
- * saved baseline and active selection. Cancel calls this to restore server values.
- * Errors are reported by the shared save state. No contract is written here.
- */
+/** Bind saved rules to the current installation before rebuilding the editor. */
+function prepareContractEditor(result, setup) {
+    timezone = setup.catalogue?.data?.timezone;
+    installationPlace = {country: setup.catalogue?.data?.country};
+    if (!timezone) throw new Error("Connect Home Assistant before editing contract dates: its installation timezone is required.");
+    useHomeAssistantTimezone(timezone);
+    if (!result.contract_id) throw new Error("The app contract identity is unavailable. Reload before editing.");
+    const options = setup.market_area_options || [], automatic = setup.market_area_hint;
+    validateMarketArea(result.market_area, options);
+    contractId = result.contract_id;
+    version = result.version;
+    periods.length = 0;
+    for (const id of ["contract-identity", "contract-periods"]) find(id).replaceChildren();
+    renderMarketArea(result.market_area, options, automatic);
+    find("contract-market-area").textContent = result.market_area || automatic || "Choose area";
+    find("contract-timezone").textContent = timezone;
+}
+
+/** Reject an absent bidding area or a saved area from another country. */
+function validateMarketArea(saved, options) {
+    if (!options.length) {
+        throw new Error("No supported bidding areas are known for the Home Assistant country. Check the country in Home Assistant. No area is guessed.");
+    }
+    if (saved && !options.includes(saved)) {
+        throw new Error(`Saved bidding area ${saved} does not belong to the Home Assistant country. Check the installation location and contact your grid operator before changing the contract.`);
+    }
+}
+
+/** Expose a selector only when the installation has more than one eligible area. */
+function renderMarketArea(saved, options, automatic) {
+    const target = find("contract-identity");
+    if (automatic) {
+        const area = document.createElement("input");
+        area.type = "hidden";
+        area.id = "market-area";
+        area.value = automatic;
+        const info = document.createElement("p");
+        info.textContent = `Bidding area: ${automatic}: Determined automatically from Home Assistant.`;
+        target.append(area, info);
+        return;
+    }
+    const area = field(target, "Bidding area", saved || "", "Choose the area for this connection. Check your grid operator or energy supplier, contract, invoice or customer portal if unsure. Only areas belonging to the Home Assistant country are offered. Source coverage is checked separately.", ["", ...options]);
+    area.id = "market-area";
+    area.options[0].textContent = "Choose bidding area";
+    area.required = true;
+}
+
+/** Include recorded bonus boundaries after the earliest covered price rule. */
+function joinSavedBoundaries(savedPeriods, savedBonuses) {
+    const first = savedPeriods[0]?.effective_from;
+    const bonusStarts = savedBonuses
+        .map(rule => rule.effective_from)
+        .filter(start => Date.parse(start) >= Date.parse(first));
+    const starts = [...new Set([...savedPeriods.map(rule => rule.effective_from), ...bonusStarts])];
+    starts.sort((left, right) => Date.parse(left) - Date.parse(right));
+    return starts.map(start => {
+        const applicable = savedPeriods.filter(rule => Date.parse(rule.effective_from) <= Date.parse(start)).at(-1);
+        const contractStart = applicable?.contract_start || (first ? localDate(first) : localDate());
+        return {...applicable, contract_start: contractStart, effective_from: start};
+    });
+}
+
+/** Populate the dated editors while keeping original bonus and tariff instants. */
+function renderSavedRules(result) {
+    const savedBonuses = result.bonuses || [];
+    const joined = joinSavedBoundaries(result.periods || [], savedBonuses);
+    for (const period of joined) {
+        const bonus = savedBonuses
+            .filter(rule => Date.parse(rule.effective_from) <= Date.parse(period.effective_from))
+            .sort((left, right) => Date.parse(left.effective_from) - Date.parse(right.effective_from))
+            .at(-1);
+        addPeriod(period, bonus || null);
+    }
+    if (!joined.length) addPeriod();
+    showSavedRules({...result, periods: joined});
+}
+
+/** Load and cancel restore saved rules without writing or authorizing a draft. */
 async function load() {
-    loading = true; clearTimeout(previewTimer);
+    loading = true;
+    clearTimeout(previewTimer);
     try {
         const result = await api("v1/contracts");
         if (result.issue) throw new Error(`Recover stored contract evidence before editing: ${result.issue}`);
-        const setup = await api("v1/setup"); timezone = setup.catalogue?.data?.timezone;
-        if (!timezone) throw new Error("Connect Home Assistant before editing contract dates: its installation timezone is required.");
-        useHomeAssistantTimezone(timezone);
-        if (!result.contract_id) throw new Error("The app contract identity is unavailable. Reload before editing.");
-        const options = setup.market_area_options || [], automatic = setup.market_area_hint;
-        if (!options.length) throw new Error("No supported bidding areas are known for the Home Assistant country. Check the country in Home Assistant. No area is guessed.");
-        if (result.market_area && !options.includes(result.market_area)) throw new Error(`Saved bidding area ${result.market_area} does not belong to the Home Assistant country. Check the installation location and contact your grid operator before changing the contract.`);
-        contractId = result.contract_id; version = result.version; periods.length = 0;
-        for (const id of ["contract-identity", "contract-periods"]) find(id).replaceChildren();
-        if (automatic) {
-            const area = document.createElement("input"); area.type = "hidden"; area.id = "market-area"; area.value = automatic; find("contract-identity").append(area);
-            const info = document.createElement("p"); info.textContent = `Bidding area: ${automatic}: Determined automatically from Home Assistant.`; find("contract-identity").append(info);
-        } else {
-            const area = field(find("contract-identity"), "Bidding area", result.market_area || "", "Choose the area for this connection. Check your grid operator or energy supplier, contract, invoice or customer portal if unsure. Only areas belonging to the Home Assistant country are offered. Source coverage is checked separately.", ["", ...options]);
-            area.id = "market-area"; area.options[0].textContent = "Choose bidding area"; area.required = true;
-        }
-        find("contract-market-area").textContent = result.market_area || automatic || "Choose area"; find("contract-timezone").textContent = timezone;
-        const savedPeriods = result.periods || [], savedBonuses = result.bonuses || [];
-        const starts = [...new Set([...savedPeriods.map((rule) => rule.effective_from), ...savedBonuses.filter((rule) => Date.parse(rule.effective_from) >= Date.parse(savedPeriods[0]?.effective_from)).map((rule) => rule.effective_from)])].sort((left, right) => Date.parse(left) - Date.parse(right));
-        const joined = starts.map((start) => ({...savedPeriods.filter((rule) => Date.parse(rule.effective_from) <= Date.parse(start)).at(-1), contract_start: savedPeriods.filter((rule) => Date.parse(rule.effective_from) <= Date.parse(start)).at(-1)?.contract_start || (savedPeriods[0]?.effective_from ? localDate(savedPeriods[0].effective_from) : localDate()), effective_from: start}));
-        for (const period of joined) {
-            const bonus = savedBonuses.filter((rule) => Date.parse(rule.effective_from) <= Date.parse(period.effective_from)).sort((left, right) => Date.parse(left.effective_from) - Date.parse(right.effective_from)).at(-1);
-            addPeriod(period, bonus || null);
-        }
-        if (!joined.length) addPeriod();
-        showSavedRules({...result, periods: joined});
-        find("contract-editor").hidden = false; find("contract-connect").hidden = true; find("contract-status").hidden = true;
-        changed(); say(version ? "Saved contract loaded. Preview changes before saving." : "Enter your contract rates and bidding area. No supplier settings are assumed.");
-        saveState.loaded(Boolean(version)); editing = !version; selectedPeriod = Math.max(0, periods.findIndex(inputs => inputs.effective_from.closest("details").dataset.savedStart === activeStarts["Price rule"])); selectPeriod(selectedPeriod); loading = false; previewTimer = setTimeout(preview, AUTO_PREVIEW_DELAY_MS); await budgets();
-    } catch (error) { say(error.message); }
-    finally { loading = false; }
+        prepareContractEditor(result, await api("v1/setup"));
+        renderSavedRules(result);
+        find("contract-editor").hidden = false;
+        find("contract-connect").hidden = true;
+        find("contract-status").hidden = true;
+        changed();
+        say(version ? "Saved contract loaded. Preview changes before saving." : "Enter your contract rates and bidding area. No supplier settings are assumed.");
+        saveState.loaded(Boolean(version));
+        editing = !version;
+        selectedPeriod = Math.max(0, periods.findIndex(inputs => inputs.effective_from.closest("details").dataset.savedStart === activeStarts["Price rule"]));
+        selectPeriod(selectedPeriod);
+        loading = false;
+        previewTimer = setTimeout(preview, AUTO_PREVIEW_DELAY_MS);
+        await budgets();
+    } catch (error) {
+        say(error.message);
+    } finally {
+        loading = false;
+    }
 }
 
 find("contract-connect").onsubmit = (event) => { event.preventDefault(); token = find("contract-token").value; find("contract-token").value = ""; load(); };
@@ -595,7 +884,10 @@ find("bonus-budget-actions").onsubmit = event => event.preventDefault();
 find("contract-editor").onsubmit = async (event) => {
     event.preventDefault();
     if (busy || previewed !== revision) return;
-    busy = true; saveState.begin(); syncEditor();
+    busy = true;
+    // The save attempt owns feedback once it starts.
+    previewGeneration += 1;
+    saveState.begin(); syncEditor();
     const savedRevision = revision;
     try {
         const result = await api("v1/contracts", "PUT", payload()); version = result.version;
@@ -630,19 +922,32 @@ function selectPeriod(index) {
 /** Gate explicit editing without changing values or SaveBar's confirmed baseline. */
 function syncEditor() {
     const locked = busy || saveState.busy || !saveState.ready;
-    for (const inputs of periods) inputs.effective_from.closest("details").querySelector("fieldset").disabled = locked || !editing;
-    find("contract-identity").querySelectorAll("input,select").forEach(input => { input.disabled = locked || !editing; });
+    const readOnly = locked || !editing;
+    for (const inputs of periods) {
+        inputs.effective_from.closest("details").querySelector("fieldset").disabled = readOnly;
+    }
+    find("contract-identity").querySelectorAll("input,select").forEach(input => { input.disabled = readOnly; });
     find("contract-editor").classList.toggle("settings-readonly", !editing);
     find("contract-periods").hidden = !editing;
     find("contract-identity").hidden = !editing || find("market-area")?.type === "hidden";
-    find("contract-summary").hidden = editing; find("contract-example-links").hidden = editing;
+    find("contract-summary").hidden = editing;
+    find("contract-example-links").hidden = editing;
     find("contract-terms-state").textContent = editing ? "Draft terms" : "Saved terms";
     find("preview-contract").hidden = !editing;
-    for (const block of document.querySelectorAll(".draft-budget-preview")) block.hidden = !editing || Number(block.dataset.periodIndex) !== selectedPeriod;
+    for (const block of document.querySelectorAll(".draft-budget-preview")) {
+        block.hidden = !editing || Number(block.dataset.periodIndex) !== selectedPeriod;
+    }
     renderContractSummary();
+    syncEditorActions(locked);
+}
+
+/** Keep saved rule actions and editing controls mutually exclusive. */
+function syncEditorActions(locked) {
     for (const id of ["save-contract", "reload-contract"]) find(id).hidden = !editing;
     for (const id of ["edit-period", "add-period", "contract-more"]) find(id).hidden = editing;
-    for (const id of ["edit-period", "add-period", "price-rule-select", "delete-period"]) find(id).disabled = locked || (id === "price-rule-select" && editing);
+    for (const id of ["edit-period", "add-period"]) find(id).disabled = locked;
+    find("price-rule-select").disabled = locked || editing;
+    find("delete-period").disabled = locked;
     // Cancel also exits explicit edit mode when no values changed.
     if (editing && !locked) find("reload-contract").disabled = false;
 }
@@ -669,21 +974,43 @@ function sortPeriods() {
     if (focused?.isConnected) focused.focus({preventScroll:true});
 }
 
+/** Present the saved optional export terms in the same order as the editor. */
+function appendBonusTerms(summary, bonus) {
+    const condition = conditionEditors.get(bonus)();
+    const comparison = comparisonChoices.find(([key]) => key === condition?.operator)?.[1];
+    const facts = [
+        ["Extra rate", bonus.rate_formula.value],
+        ["Price condition", condition ? `${condition.expression}: ${comparison} ${condition.threshold}` : "None"],
+        ["Paid window", bonus.window.value === "clock" ? `${bonus.start_time.value}–${bonus.end_time.value}` : optionLabel(bonus.window.value)],
+        ["Annual cap", bonus.cap_kwh.value ? `${money(Number(bonus.cap_kwh.value))} kWh` : "Not configured"],
+        ["Annual reset", bonus.reset_basis.selectedOptions[0].textContent],
+        ["Battery export during paid window", bonus.prevent_battery_export.checked ? "Prevented in planning" : "Allowed"],
+    ];
+    if (bonus.window.value === "daylight") {
+        facts.splice(3, 0, ["Reference location", locationLabel(locationEditors.get(bonus).read())]);
+    }
+    for (const [label, value] of facts) contractFact(summary, label, value);
+}
+
 /** Present saved terms as the approved key/value summary, never as disabled form controls. */
 function renderContractSummary() {
-    const inputs = periods[selectedPeriod], summary = find("contract-summary"); summary.replaceChildren();
+    const inputs = periods[selectedPeriod], summary = find("contract-summary");
+    summary.replaceChildren();
     if (!inputs) return;
-    const editor = bonusEditors.get(inputs), bonus = editor.inputs;
-    for (const [label, value] of [["Contract starts", dateLabel(inputs.contract_start.value)], ["Rule starts", inputs.effective_from.value ? dateLabel(inputs.effective_from.value) : "Not set"], ["Import formula", inputs.import_formula.value], ["Export formula", inputs.export_formula.value], ["Export bonus", editor.enabled.checked ? "Included" : "Off"]]) contractFact(summary, label, value);
-    if (editor.enabled.checked) {
-        const condition = conditionEditors.get(bonus)();
-        const comparison = comparisonChoices.find(([key]) => key === condition?.operator)?.[1];
-        for (const [label, value] of [["Extra rate", bonus.rate_formula.value], ["Price condition", condition ? `${condition.expression}: ${comparison} ${condition.threshold}` : "None"], ["Paid window", bonus.window.value === "clock" ? `${bonus.start_time.value}–${bonus.end_time.value}` : optionLabel(bonus.window.value)], ["Annual cap", bonus.cap_kwh.value ? `${money(Number(bonus.cap_kwh.value))} kWh` : "Not configured"], ["Annual reset", bonus.reset_basis.selectedOptions[0].textContent], ["Battery export during paid window", bonus.prevent_battery_export.checked ? "Prevented in planning" : "Allowed"]]) contractFact(summary, label, value);
-    }
+    const editor = bonusEditors.get(inputs);
+    const facts = [
+        ["Contract starts", dateLabel(inputs.contract_start.value)],
+        ["Rule starts", inputs.effective_from.value ? dateLabel(inputs.effective_from.value) : "Not set"],
+        ["Import formula", inputs.import_formula.value],
+        ["Export formula", inputs.export_formula.value],
+        ["Export bonus", editor.enabled.checked ? "Included" : "Off"],
+    ];
+    for (const [label, value] of facts) contractFact(summary, label, value);
+    if (editor.enabled.checked) appendBonusTerms(summary, editor.inputs);
     const selectedEnd = periods[selectedPeriod + 1]?.effective_from.value;
     find("selected-rule-until").textContent = selectedEnd ? `Until ${dateLabel(selectedEnd)} (exclusive)` : "No end date";
-
 }
+
 find("show-price-examples").onclick = () => find("price-rule-help").showModal();
 find("show-bonus-examples").onclick = () => find("export-bonus-help").showModal();
 

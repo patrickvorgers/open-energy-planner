@@ -46,6 +46,101 @@ def is_public(request):
     } and request.match_info.route.resource in request.app.get(PUBLIC_RESOURCES, set())
 
 
+def _module_preloads(html, filename):
+    """Insert the configured module preloads into the document head."""
+    preloads = "".join(
+        f'<link rel="modulepreload" href="/setup/{name}">'
+        for name in MODULE_PRELOADS.get(filename, ())
+    )
+    return html.replace("</head>", preloads + "</head>")
+
+
+def _workspace_start_attribute(page, default_page, routes, base):
+    """Defer Overview only when the server does not know its initial fragment."""
+    route, separator, fragment = page.partition("#")
+    route = PAGE_ALIASES.get(route, route)
+    if route not in routes:
+        route, separator, fragment = default_page, "", ""
+    attribute = "data-overview-start" if route == "/overview" and not fragment else "src"
+    target = escape(base + route + "?embedded=1" + separator + fragment, quote=True)
+    return f'{attribute}="{target}"'
+
+
+def _hide_standalone_forms(html):
+    """Trusted ingress establishes access before the session request returns."""
+    for form_id in ("connect", "contract-connect", "overview-connect"):
+        html = html.replace(f'<form id="{form_id}"', f'<form id="{form_id}" hidden')
+    return html
+
+
+def _navigation_partial(filename):
+    """Render build details and mark the active page when the server owns navigation."""
+    navigation = (PARTIALS / "navigation.html").read_text(encoding="utf-8")
+    navigation = navigation.replace(
+        "__OEP_VERSION__",
+        escape(BUILD_INFO["version"] if BUILD_INFO["release_tag"] else "Development"),
+    )
+    navigation = navigation.replace("__OEP_BUILD__", escape(BUILD_INFO["build"] or "Development"))
+    if filename in {"workspace.html", "overview.html"}:
+        # The workspace and Overview mark the loaded content or hash in the browser.
+        return navigation
+    active_route = (
+        "/appliance-settings"
+        if filename.startswith("appliance-settings/")
+        else "/" + filename.removesuffix(".html")
+    )
+    return navigation.replace(
+        f'href="{active_route}"', f'href="{active_route}" aria-current="page"'
+    )
+
+
+def _render_navigation(html, filename, route):
+    """Insert both menus and keep the Workspace sidebar inert until startup."""
+    html = html.replace("<!-- OEP_NAVIGATION -->", _navigation_partial(filename))
+    if filename == "workspace.html":
+        html = html.replace('class="sidebar"', 'class="sidebar" inert aria-busy="true"', 1)
+    settings = (PARTIALS / "appliance-settings-navigation.html").read_text(encoding="utf-8")
+    settings = settings.replace(f'href="{route}"', f'href="{route}" aria-current="page"')
+    return html.replace("<!-- OEP_APPLIANCE_SETTINGS -->", settings)
+
+
+def _prefix_document_urls(html, base, asset_prefix):
+    """Bind app links to this ingress and module/style references to one frozen bundle."""
+    html = (
+        html.replace('href="/setup/', 'href="' + base + asset_prefix)
+        .replace('src="/setup/', 'src="' + base + asset_prefix)
+        .replace("__OEP_BASE__", base + "/")
+        .replace('href="/overview#', 'href="' + base + "/overview#")
+        .replace('href="/appliance-settings/', 'href="' + base + "/appliance-settings/")
+    )
+    for route in (
+        "/overview",
+        "/setup",
+        "/contract",
+        "/data-storage",
+        "/consumers",
+        "/appliance-cycles",
+        "/appliances",
+        "/appliance-settings",
+        "/ev",
+        "/thermal",
+        "/quality",
+        "/planning-performance",
+        "/activity",
+    ):
+        html = html.replace(f'href="{route}"', f'href="{base}{route}"')
+    return html
+
+
+def _keep_embedded_links(html, base, routes):
+    """Keep links to content pages embedded while preserving their fragments."""
+    for route in routes:
+        href = f'href="{base}{route}'
+        html = html.replace(href + '"', href + '?embedded=1"')
+        html = html.replace(href + "#", href + "?embedded=1#")
+    return html
+
+
 def register(app, installation, demand, solar):
     """Register page rendering without owning HA catalogue exchange or configuration writes."""
 
@@ -81,122 +176,52 @@ def register(app, installation, demand, solar):
     routes = {**pages, **{alias: pages[target] for alias, target in PAGE_ALIASES.items()}}
     app[PUBLIC_RESOURCES] = set()
 
+    content_routes = {
+        path for path, page_path in routes.items() if page_path.name != "workspace.html"
+    }
+
+    def default_workspace_page():
+        """Initial setup remains the default until each forecasting input is configured."""
+        if (
+            installation.current is not None
+            and demand.configuration is not None
+            and solar.configuration is not None
+        ):
+            return "/overview"
+        return "/setup"
+
+    def render_html(request, page, filename):
+        """Render the registered page with its ingress and embedding context."""
+        from ..ingress import prefix
+
+        base = prefix(request) or ""
+        html = _module_preloads(page.read_text(encoding="utf-8"), filename)
+        embedded = filename != "workspace.html" and request.query.get("embedded") == "1"
+        if filename == "workspace.html":
+            default_page = default_workspace_page()
+            start = _workspace_start_attribute(
+                request.query.get("page", default_page), default_page, content_routes, base
+            )
+            html = html.replace("__OEP_START_PAGE_ATTRIBUTE__", start)
+        elif embedded:
+            html = html.replace('<body class="', '<body class="embedded-workspace ')
+        if base:
+            html = _hide_standalone_forms(html)
+        html = _render_navigation(html, filename, escape(request.path, quote=True))
+        escaped_base = escape(base, quote=True)
+        html = _prefix_document_urls(html, escaped_base, asset_prefix)
+        return _keep_embedded_links(html, escaped_base, content_routes) if embedded else html
+
     async def asset(request):
-        """Serve fixed assets under a restrictive same-origin browser policy.
-
-        Every reachable HTML shell in the pages directory contains OEP_NAVIGATION,
-        replaced by the shared menu. Mark setup, contract, appliances, EV
-        charging, thermal storage and quality active here. Overview marks
-        Planning/Savings from its hash so switching views preserves chart state.
-
-        Root and /workspace serve the persistent shell. Its page query selects
-        a known content route. Invalid choices fall back to /overview after
-        installation, demand and solar are configured, otherwise to /setup.
-        The selected page loads with embedded=1. Non-shell HTML with that flag
-        hides duplicate navigation and retains the flag on content-page links.
-        Trusted ingress hides connection forms in the initial HTML without
-        changing protected API authentication.
-        """
+        """Serve the registered page with the same restrictive policy as public assets."""
         page = routes[request.path]
         filename = page.relative_to(PAGES).as_posix()
-        response = web.FileResponse(page)
         if filename.endswith(".html"):
-            from ..ingress import prefix
-
-            base = prefix(request) or ""
-            html = page.read_text(encoding="utf-8")
-            html = html.replace(
-                "</head>",
-                "".join(
-                    f'<link rel="modulepreload" href="/setup/{name}">'
-                    for name in MODULE_PRELOADS.get(filename, ())
-                )
-                + "</head>",
+            response = web.Response(
+                text=render_html(request, page, filename), content_type="text/html"
             )
-            page_routes = {
-                path for path, page_path in routes.items() if page_path.name != "workspace.html"
-            }
-            if filename == "workspace.html":
-                default_page = (
-                    "/overview"
-                    if installation.current is not None
-                    and demand.configuration is not None
-                    and solar.configuration is not None
-                    else "/setup"
-                )
-                selected_page, separator, fragment = request.query.get(
-                    "page", default_page
-                ).partition("#")
-                selected_page = PAGE_ALIASES.get(selected_page, selected_page)
-                if selected_page not in page_routes:
-                    selected_page, separator, fragment = default_page, "", ""
-                html = html.replace(
-                    "__OEP_START_PAGE__",
-                    escape(
-                        base + selected_page + "?embedded=1" + separator + fragment,
-                        quote=True,
-                    ),
-                )
-            elif request.query.get("embedded") == "1":
-                html = html.replace('<body class="', '<body class="embedded-workspace ')
-            # Trusted ingress is known before first paint, even while session discovery is pending.
-            if base:
-                for form_id in ("connect", "contract-connect", "overview-connect"):
-                    html = html.replace(f'<form id="{form_id}"', f'<form id="{form_id}" hidden')
-            navigation = (PARTIALS / "navigation.html").read_text(encoding="utf-8")
-            navigation = navigation.replace(
-                "__OEP_VERSION__",
-                escape(BUILD_INFO["version"] if BUILD_INFO["release_tag"] else "Development"),
-            )
-            navigation = navigation.replace(
-                "__OEP_BUILD__", escape(BUILD_INFO["build"] or "Development")
-            )
-            active_route = (
-                "/appliance-settings"
-                if filename.startswith("appliance-settings/")
-                else "/" + filename.removesuffix(".html")
-            )
-            if filename in {"workspace.html", "overview.html"}:
-                active_route = None
-            if active_route:
-                navigation = navigation.replace(
-                    f'href="{active_route}"', f'href="{active_route}" aria-current="page"'
-                )
-            html = html.replace("<!-- OEP_NAVIGATION -->", navigation)
-            if filename == "workspace.html":
-                html = html.replace('class="sidebar"', 'class="sidebar" inert aria-busy="true"', 1)
-            settings_navigation = (PARTIALS / "appliance-settings-navigation.html").read_text(
-                encoding="utf-8"
-            )
-            settings_navigation = settings_navigation.replace(
-                f'href="{request.path}"', f'href="{request.path}" aria-current="page"'
-            )
-            html = html.replace("<!-- OEP_APPLIANCE_SETTINGS -->", settings_navigation)
-            html = (
-                html.replace('href="/setup/', 'href="' + base + asset_prefix)
-                .replace('src="/setup/', 'src="' + base + asset_prefix)
-                .replace("__OEP_BASE__", base + "/")
-                .replace('href="/overview"', 'href="' + base + '/overview"')
-                .replace('href="/overview#', 'href="' + base + "/overview#")
-                .replace('href="/setup"', 'href="' + base + '/setup"')
-                .replace('href="/contract"', 'href="' + base + '/contract"')
-                .replace('href="/data-storage"', 'href="' + base + '/data-storage"')
-                .replace('href="/consumers"', 'href="' + base + '/consumers"')
-                .replace('href="/appliance-cycles"', 'href="' + base + '/appliance-cycles"')
-                .replace('href="/appliances"', 'href="' + base + '/appliances"')
-                .replace('href="/appliance-settings"', 'href="' + base + '/appliance-settings"')
-                .replace('href="/appliance-settings/', 'href="' + base + "/appliance-settings/")
-                .replace('href="/ev"', 'href="' + base + '/ev"')
-                .replace('href="/thermal"', 'href="' + base + '/thermal"')
-                .replace('href="/quality"', 'href="' + base + '/quality"')
-                .replace('href="/planning-performance"', 'href="' + base + '/planning-performance"')
-                .replace('href="/activity"', 'href="' + base + '/activity"')
-            )
-            if request.query.get("embedded") == "1" and filename != "workspace.html":
-                for route in page_routes:
-                    html = html.replace(f'href="{base}{route}"', f'href="{base}{route}?embedded=1"')
-                    html = html.replace(f'href="{base}{route}#', f'href="{base}{route}?embedded=1#')
-            response = web.Response(text=html, content_type="text/html")
+        else:
+            response = web.FileResponse(page)
         response.headers.update(SECURITY_HEADERS)
         return response
 

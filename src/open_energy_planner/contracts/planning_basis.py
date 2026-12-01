@@ -73,14 +73,7 @@ class ContractBasisSource:
             raise InputsUnavailable("market_prices_unavailable")
         if contract.recorded_at > now:
             raise InputsUnavailable("contract_revision_from_future")
-        future = self.future.current(configuration, now, report=report) if self.future else None
-        if future is None:
-            raise InputsUnavailable("forecasts_not_configured")
-        if future.config_revision != configuration.revision or future.valid_until <= now:
-            raise InputsUnavailable("forecast_or_prices_invalid")
-        problem = future.problem
-        if problem.export_bonuses:
-            raise InputsUnavailable("unsupported_contract_bonus")
+        future, problem = self._checked_forecast_inputs(configuration, now, report)
         timeline, evidence = _command_tariffs(prices, contract, problem.intervals, now)
         location = report.location if report else None
         compiler = BonusCompiler()
@@ -114,6 +107,18 @@ class ContractBasisSource:
             tariff_evidence=tuple(used),
             bonus_evidence=bonus_evidence,
         )
+
+    def _checked_forecast_inputs(self, configuration, now, report):
+        """Require current matching physical inputs before replacing their tariffs."""
+        future = self.future.current(configuration, now, report=report) if self.future else None
+        if future is None:
+            raise InputsUnavailable("forecasts_not_configured")
+        if future.config_revision != configuration.revision or future.valid_until <= now:
+            raise InputsUnavailable("forecast_or_prices_invalid")
+        problem = future.problem
+        if problem.export_bonuses:
+            raise InputsUnavailable("unsupported_contract_bonus")
+        return future, problem
 
 
 def _price_version(prices, contract, book, bonus_rules, location, tariffs):
