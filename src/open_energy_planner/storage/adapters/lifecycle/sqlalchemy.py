@@ -189,18 +189,7 @@ class SqlPlanRepository:
                 else None
             )
             self._check_archive_binding(directory, binding, recorded, migrate_database)
-            self._restore_archive_state(recorded)
-            if self.state is None:
-                self.state = {
-                    "instance_id": str(uuid4()),
-                    "enabled": True,
-                    "last_control_id": None,
-                    "acknowledged_plan": None,
-                    "plan": None,
-                }
-                self.save()
-            self._committed = deepcopy(self.state)
-            self.pending_invalidation = False
+            self._initialize_runtime_state(recorded)
             if self.owns_engine:
                 active = {"location": binding, "url": database_url}
                 if recorded != active:
@@ -211,6 +200,21 @@ class SqlPlanRepository:
                 raise OSError("Archive database unavailable or schema invalid") from None
             raise
 
+    def _initialize_runtime_state(self, recorded):
+        """Load retained state or initialize a new archive before publishing its binding."""
+        self._restore_archive_state(recorded)
+        if self.state is None:
+            self.state = {
+                "instance_id": str(uuid4()),
+                "enabled": True,
+                "last_control_id": None,
+                "acknowledged_plan": None,
+                "plan": None,
+            }
+            self.save()
+        self._committed = deepcopy(self.state)
+        self.pending_invalidation = False
+
     def _check_archive_binding(self, directory, binding, recorded, migrate_database):
         """Open the recorded archive only, or transfer it after explicit overwrite consent."""
         previous_binding = recorded["location"] if recorded else None
@@ -219,49 +223,59 @@ class SqlPlanRepository:
                 **previous_binding,
                 "database": Path(previous_binding["database"]).name,
             }
-        if (
-            self.owns_engine
-            and previous_binding == binding
-            and not inspect(self.engine).has_table(STATE.name)
-        ):
-            raise OSError("Active archive is missing. Restore it before starting")
-        if previous_binding is not None and previous_binding != binding:
-            if migrate_database is not True:
-                raise ValueError(
-                    "Archive backend changed. Explicit migration with target overwrite is required"
-                )
-            from open_energy_planner.storage.adapters.lifecycle.migration import migrate_archive
+        if previous_binding is None:
+            return
+        if previous_binding == binding:
+            if self.owns_engine and not inspect(self.engine).has_table(STATE.name):
+                raise OSError("Active archive is missing. Restore it before starting")
+            return
+        if migrate_database is not True:
+            raise ValueError(
+                "Archive backend changed. Explicit migration with target overwrite is required"
+            )
+        self._transfer_recorded_archive(directory, recorded["url"])
 
-            source_engine = archive_engine(directory, recorded["url"])
-            try:
-                migrate_archive(source_engine, self.engine, overwrite_target=True)
-            finally:
-                source_engine.dispose()
+    def _transfer_recorded_archive(self, directory, source_url):
+        """Keep the original engine open only for the already authorized archive transfer."""
+        from open_energy_planner.storage.adapters.lifecycle.migration import migrate_archive
+
+        source_engine = archive_engine(directory, source_url)
+        try:
+            migrate_archive(source_engine, self.engine, overwrite_target=True)
+        finally:
+            source_engine.dispose()
 
     def _restore_archive_state(self, recorded):
-        """Initialize required schema objects and restore the active plan in one read transaction."""
+        """Restore schema and active state while their database transaction remains open."""
         SCHEMA.create_all(self.engine)
         # create_all does not add indexes to already existing tables.
         for index in ARCHIVE_INCOMING_INDEXES:
             index.create(self.engine, checkfirst=True)
         with lifecycle_transaction(self.engine) as connection:
-            version = connection.scalar(select(META.c.version).where(META.c.id == STATE_KEY))
-            if version is None:
-                if recorded:
-                    raise OSError("Active archive metadata is missing. Restore it before starting")
-                connection.execute(META.insert().values(id=STATE_KEY, version=SCHEMA_VERSION))
-            elif version != SCHEMA_VERSION:
-                raise ValueError("Unsupported archive schema version")
-            row = (
-                connection.execute(select(STATE).where(STATE.c.id == STATE_KEY)).mappings().first()
-            )
-            if recorded and row is None:
+            required = bool(recorded)
+            self._check_archive_schema(connection, required=required)
+            self._load_active_state(connection, required=required)
+
+    @staticmethod
+    def _check_archive_schema(connection, *, required):
+        """Reject lost or unsupported metadata before reading any active state."""
+        version = connection.scalar(select(META.c.version).where(META.c.id == STATE_KEY))
+        if version is None:
+            if required:
+                raise OSError("Active archive metadata is missing. Restore it before starting")
+            connection.execute(META.insert().values(id=STATE_KEY, version=SCHEMA_VERSION))
+        elif version != SCHEMA_VERSION:
+            raise ValueError("Unsupported archive schema version")
+
+    def _load_active_state(self, connection, *, required):
+        """Load the retained plan with the original identity and state in the same read."""
+        row = connection.execute(select(STATE).where(STATE.c.id == STATE_KEY)).mappings().first()
+        if row is None:
+            if required:
                 raise OSError("Active archive state is missing. Restore it before starting")
-            if row:
-                self.state = json.loads(decode_payload(row["payload"]))
-                self.state["plan"] = (
-                    self._read_plan(connection, row["plan_id"]) if row["plan_id"] else None
-                )
+            return
+        self.state = json.loads(decode_payload(row["payload"]))
+        self.state["plan"] = self._read_plan(connection, row["plan_id"]) if row["plan_id"] else None
 
     def close(self):
         """Dispose only an owned engine, after all background writers have drained."""
