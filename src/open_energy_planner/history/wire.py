@@ -7,6 +7,17 @@ from open_energy_planner.history.model import EnergyHistory, EnergyHour
 MAX_HISTORY_ROWS = 9000
 
 
+def _history_hour(row):
+    """Read one strict whole-hour wire record and normalize timestamp failures."""
+    if not isinstance(row, list) or len(row) != 3 or type(row[0]) not in (int, float):
+        raise ValueError("Invalid history row")
+    try:
+        instant = datetime.fromtimestamp(row[0], UTC)
+    except (OverflowError, OSError, ValueError):
+        raise ValueError("Invalid history timestamp") from None
+    return EnergyHour(instant, row[1], row[2])
+
+
 def parse_history(body):
     """Parse bounded hourly cumulative energy history.
 
@@ -33,13 +44,5 @@ def parse_history(body):
     rows = body["hours"]
     if not isinstance(rows, list) or not 1 <= len(rows) <= MAX_HISTORY_ROWS:
         raise ValueError("Invalid history size")
-    hours = []
-    for row in rows:
-        if not isinstance(row, list) or len(row) != 3 or type(row[0]) not in (int, float):
-            raise ValueError("Invalid history row")
-        try:
-            instant = datetime.fromtimestamp(row[0], UTC)
-        except (OverflowError, OSError, ValueError):
-            raise ValueError("Invalid history timestamp") from None
-        hours.append(EnergyHour(instant, row[1], row[2]))
-    return EnergyHistory(body["entity_id"], tuple(hours), body.get("component_meters", ()))
+    hours = tuple(_history_hour(row) for row in rows)
+    return EnergyHistory(body["entity_id"], hours, body.get("component_meters", ()))

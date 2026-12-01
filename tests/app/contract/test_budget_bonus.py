@@ -106,8 +106,14 @@ def test_bonus_protection_allows_only_self_consumption(restricted, load, pv, exp
     assert flow.batteries[0].discharge_kwh == pytest.approx(discharge)
 
 
-def test_independent_validator_rejects_export_from_battery_under_protected_terms():
-    """An otherwise feasible battery export is rejected even with correct physical and financial totals."""
+@pytest.mark.parametrize(
+    "grid_import,reason",
+    [(0, "Battery export during protected bonus window"), (1, "Grid direction"), (5, "Grid bound")],
+)
+def test_independent_validator_rejects_export_from_battery_under_protected_terms(
+    grid_import, reason
+):
+    """Check physical grid errors before applying the export guard to an otherwise feasible plan."""
     problem = installation_problem(
         (Interval(START, 1, 1, 0.1),),
         Battery(10, 10),
@@ -118,8 +124,9 @@ def test_independent_validator_rejects_export_from_battery_under_protected_terms
         problem,
         export_bonuses=(replace(problem.export_bonuses[0], prevent_battery_export=(True,)),),
     )
-    with pytest.raises(ValueError, match="Battery export during protected bonus window"):
-        validate(protected, plan)
+    flow = replace(plan.flows[0], grid_import=grid_import)
+    with pytest.raises(ValueError, match=f"^{reason}$"):
+        validate(protected, replace(plan, flows=(flow,)))
 
 
 def dated_contract():

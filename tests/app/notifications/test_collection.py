@@ -113,18 +113,24 @@ def test_failed_source_cannot_clear_its_problem_or_hide_another_owner(caplog):
     center.register("other", lambda: tuple(other))
     assert len(center.document()["notifications"]) == 2
     failure[0] = True
-    other.clear()
     with caplog.at_level(logging.ERROR):
         for _ in range(2):
             document = center.document()
     assert document["unavailable_sources"] == ["source"]
-    assert [notice["key"] for notice in document["notifications"]] == ["source:resource"]
-    assert document["notifications"][0]["stale"] is True
+    assert [(notice["key"], notice["stale"]) for notice in document["notifications"]] == [
+        ("source:resource", True),
+        ("other:resource", False),
+    ]
     assert len(caplog.records) == 1
     assert caplog.records[0].exc_info is not None
     assert "private-token" not in caplog.text
     failure[0] = False
-    assert center.document()["notifications"][0]["stale"] is False
+    other.clear()
+    recovered = center.document()
+    assert recovered["unavailable_sources"] == []
+    assert [(notice["key"], notice["stale"]) for notice in recovered["notifications"]] == [
+        ("source:resource", False),
+    ]
 
 
 def test_first_unknown_or_malformed_source_never_claims_successful_resolution():

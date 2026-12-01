@@ -520,63 +520,8 @@ def test_ev_selected_device_summary_add_edit_cancel_and_remove_preserve_saved_id
     before = page.request.get(url + "/v1/ev", headers=headers).json()
     first, second = before["vehicles"]
     assert [row["maximum_w"] for row in before["vehicles"]] == [11001, 11001]
-    page.get_by_role("combobox", name="Appliance", exact=True).select_option(first["id"])
-    expect(page.locator("#ev-summary")).to_contain_text("11.001 kW")
-    expect(page.locator("#ev-editor")).to_be_hidden()
-    expect(page.locator("#ev-summary")).to_be_visible()
-    assert_appliance_toolbar(page, "ev-saved")
-    page.screenshot(path=f"results/ci/ev-saved-{page.viewport_size['width']}.png", full_page=True)
-    page.get_by_role("button", name="Edit settings", exact=True).click()
-    open_vehicle_section(page, "basics")
-    page.locator('#vehicles > section [data-field="maximum_w"]').first.fill("7.4")
-    expect(page.locator("#ev-device-select")).to_be_disabled()
-    page.get_by_role("navigation", name="Appliance settings", exact=True).get_by_role(
-        "link", name="Thermal", exact=True
-    ).click()
-    page.get_by_role("alertdialog", name="Leave without saving?", exact=True).get_by_role(
-        "button", name="Cancel", exact=True
-    ).click()
-    expect(page).to_have_url(url + "/appliance-settings/ev")
-    expect(page.locator("#dirty")).to_contain_text("Unsaved changes")
-    assert_appliance_toolbar(page, "ev-editing")
-    page.screenshot(path=f"results/ci/ev-editing-{page.viewport_size['width']}.png", full_page=True)
-    page.get_by_role("button", name="Cancel", exact=True).click()
-    expect(page.locator("#ev-summary")).to_contain_text("11.001 kW")
-    assert (
-        page.request.get(url + "/v1/ev", headers=headers).json()["vehicles"] == before["vehicles"]
-    )
-    page.locator("#ev-device-select").select_option(second["id"])
-    for dismissal in ("Cancel", "Escape"):
-        page.locator("#ev-more summary").click()
-        page.get_by_role("button", name="Remove appliance…", exact=True).click()
-        confirmation = page.get_by_role("alertdialog", name="Remove vehicle?", exact=True)
-        expect(confirmation).to_contain_text(
-            "Home Assistant sources and historical evidence are retained"
-        )
-        expect(confirmation.get_by_role("button", name="Cancel", exact=True)).to_be_focused()
-        Path("results/ci").mkdir(parents=True, exist_ok=True)
-        page.screenshot(path=f"results/ci/confirmation-ev-{page.viewport_size['width']}.png")
-        if dismissal == "Cancel":
-            confirmation.get_by_role("button", name="Cancel", exact=True).click()
-        else:
-            page.keyboard.press("Escape")
-        expect(confirmation).to_have_count(0)
-        expect(page.locator("#ev-more summary")).to_be_focused()
-        expect(page.locator("#dirty")).to_have_text("All changes saved.")
-        assert (
-            page.request.get(url + "/v1/ev", headers=headers).json()["vehicles"]
-            == before["vehicles"]
-        )
-    page.locator("#ev-more summary").click()
-    page.get_by_role("button", name="Remove appliance…", exact=True).click()
-    with page.expect_response(url + "/v1/ev"):
-        page.evaluate("document.getElementById('reload-ev').click()")
-    expect(page.locator("#ev-device-select")).to_be_enabled()
-    page.get_by_role("alertdialog").get_by_role("button", name="Remove vehicle", exact=True).click()
-    expect(page.locator("#dirty")).to_have_text("All changes saved.")
-    assert (
-        page.request.get(url + "/v1/ev", headers=headers).json()["vehicles"] == before["vehicles"]
-    )
+    _assert_ev_navigation_keeps_draft(app_page, first["id"], before["vehicles"])
+    _assert_ev_removal_confirmation_owns_selection(app_page, second["id"], before["vehicles"])
     for save_removal in (False, True):
         page.locator("#ev-more summary").click()
         page.get_by_role("button", name="Remove appliance…", exact=True).click()
@@ -599,6 +544,70 @@ def test_ev_selected_device_summary_add_edit_cancel_and_remove_preserve_saved_id
     ).click()
     assert page.request.get(url + "/v1/ev", headers=headers).json()["vehicles"] == after["vehicles"]
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def _assert_ev_navigation_keeps_draft(app_page, first_id, saved_vehicles):
+    """Keep selected settings and precision through dirty navigation and Cancel."""
+    page, url = app_page
+    headers = {"Authorization": "Bearer " + TOKEN}
+    page.get_by_role("combobox", name="Appliance", exact=True).select_option(first_id)
+    expect(page.locator("#ev-summary")).to_contain_text("11.001 kW")
+    expect(page.locator("#ev-editor")).to_be_hidden()
+    expect(page.locator("#ev-summary")).to_be_visible()
+    assert_appliance_toolbar(page, "ev-saved")
+    page.screenshot(path=f"results/ci/ev-saved-{page.viewport_size['width']}.png", full_page=True)
+    page.get_by_role("button", name="Edit settings", exact=True).click()
+    open_vehicle_section(page, "basics")
+    page.locator('#vehicles > section [data-field="maximum_w"]').first.fill("7.4")
+    expect(page.locator("#ev-device-select")).to_be_disabled()
+    page.get_by_role("navigation", name="Appliance settings", exact=True).get_by_role(
+        "link", name="Thermal", exact=True
+    ).click()
+    page.get_by_role("alertdialog", name="Leave without saving?", exact=True).get_by_role(
+        "button", name="Cancel", exact=True
+    ).click()
+    expect(page).to_have_url(url + "/appliance-settings/ev")
+    expect(page.locator("#dirty")).to_contain_text("Unsaved changes")
+    assert_appliance_toolbar(page, "ev-editing")
+    page.screenshot(path=f"results/ci/ev-editing-{page.viewport_size['width']}.png", full_page=True)
+    page.get_by_role("button", name="Cancel", exact=True).click()
+    expect(page.locator("#ev-summary")).to_contain_text("11.001 kW")
+    assert page.request.get(url + "/v1/ev", headers=headers).json()["vehicles"] == saved_vehicles
+
+
+def _assert_ev_removal_confirmation_owns_selection(app_page, second_id, saved_vehicles):
+    """Keep focus, avoid writes on dismissal and disregard confirmation after reloading."""
+    page, url = app_page
+    headers = {"Authorization": "Bearer " + TOKEN}
+    page.locator("#ev-device-select").select_option(second_id)
+    for dismissal in ("Cancel", "Escape"):
+        page.locator("#ev-more summary").click()
+        page.get_by_role("button", name="Remove appliance…", exact=True).click()
+        confirmation = page.get_by_role("alertdialog", name="Remove vehicle?", exact=True)
+        expect(confirmation).to_contain_text(
+            "Home Assistant sources and historical evidence are retained"
+        )
+        expect(confirmation.get_by_role("button", name="Cancel", exact=True)).to_be_focused()
+        Path("results/ci").mkdir(parents=True, exist_ok=True)
+        page.screenshot(path=f"results/ci/confirmation-ev-{page.viewport_size['width']}.png")
+        if dismissal == "Cancel":
+            confirmation.get_by_role("button", name="Cancel", exact=True).click()
+        else:
+            page.keyboard.press("Escape")
+        expect(confirmation).to_have_count(0)
+        expect(page.locator("#ev-more summary")).to_be_focused()
+        expect(page.locator("#dirty")).to_have_text("All changes saved.")
+        assert (
+            page.request.get(url + "/v1/ev", headers=headers).json()["vehicles"] == saved_vehicles
+        )
+    page.locator("#ev-more summary").click()
+    page.get_by_role("button", name="Remove appliance…", exact=True).click()
+    with page.expect_response(url + "/v1/ev"):
+        page.evaluate("document.getElementById('reload-ev').click()")
+    expect(page.locator("#ev-device-select")).to_be_enabled()
+    page.get_by_role("alertdialog").get_by_role("button", name="Remove vehicle", exact=True).click()
+    expect(page.locator("#dirty")).to_have_text("All changes saved.")
+    assert page.request.get(url + "/v1/ev", headers=headers).json()["vehicles"] == saved_vehicles
 
 
 def test_ev_removal_preserves_charge_point_vehicle_dependencies(app_page):
@@ -699,6 +708,15 @@ def test_ev_removal_preserves_charge_point_vehicle_dependencies(app_page):
 
 def test_ev_configuration_reuses_typed_ha_sources_and_preserves_native_intent(app_page):
     """Keep precise defaults, explicit request overrides and stale-read protection on desktop/mobile."""
+    saved = _save_ev_settings_with_typed_sources(app_page)
+    _publish_concurrent_ev_default(app_page, saved)
+    _assert_concurrent_ev_save_preserves_the_draft(app_page, saved)
+    _save_exact_ev_default(app_page)
+    _assert_explicit_ev_request_keeps_saved_settings(app_page, saved)
+
+
+def _save_ev_settings_with_typed_sources(app_page):
+    """Configure two compatible cars and one Energy-owned charge point through the editor."""
     page, url = app_page
     discover_charging_sources(page, url)
     page.goto(url + "/appliance-settings/ev")
@@ -738,6 +756,13 @@ def test_ev_configuration_reuses_typed_ha_sources_and_preserves_native_intent(ap
     assert [vehicle["maximum_w"] for vehicle in saved["vehicles"]] == [11000, 7400]
     assert saved["points"][0]["minimum_w"] == 1400
     assert saved["points"][0]["maximum_w"] == 22000
+    return saved
+
+
+def _publish_concurrent_ev_default(app_page, saved):
+    """Apply a newer version while keeping the open editor on its original evidence."""
+    page, url = app_page
+    headers = {"Authorization": f"Bearer {TOKEN}"}
     concurrent = {
         "vehicles": [
             {
@@ -777,6 +802,12 @@ def test_ev_configuration_reuses_typed_ha_sources_and_preserves_native_intent(ap
         headers=headers,
         data={"expected_version": saved["configuration_version"], "configuration": concurrent},
     ).ok
+
+
+def _assert_concurrent_ev_save_preserves_the_draft(app_page, saved):
+    """Reject stale settings while retaining the client's unsaved draft."""
+    page, url = app_page
+    headers = {"Authorization": f"Bearer {TOKEN}"}
     page.locator("#ev-device-select").select_option(saved["vehicles"][0]["id"])
     page.get_by_role("button", name="Edit settings", exact=True).click()
     open_vehicle_section(page, "preferences")
@@ -804,6 +835,12 @@ def test_ev_configuration_reuses_typed_ha_sources_and_preserves_native_intent(ap
         "85.3"
     )
     expect(page.locator("#dirty")).to_have_text("All changes saved.")
+
+
+def _save_exact_ev_default(app_page):
+    """Save the full SoC precision while idle values use the existing display precision."""
+    page, url = app_page
+    headers = {"Authorization": f"Bearer {TOKEN}"}
     page.get_by_role("button", name="Edit settings", exact=True).click()
     open_vehicle_section(page, "preferences")
     target = page.locator('#vehicles > section [data-field="target_soc"]').first
@@ -825,6 +862,12 @@ def test_ev_configuration_reuses_typed_ha_sources_and_preserves_native_intent(ap
     page.screenshot(
         path=f"results/ci/ev-settings-{page.viewport_size['width']}.png", full_page=True
     )
+
+
+def _assert_explicit_ev_request_keeps_saved_settings(app_page, saved):
+    """An explicit charging request and its stale evidence read cannot rewrite defaults or meter ownership."""
+    page, url = app_page
+    headers = {"Authorization": f"Bearer {TOKEN}"}
     page.goto(url + "/ev")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
@@ -1860,6 +1903,68 @@ def test_ev_unchanged_fold_departures_keep_exact_latest_saved_instant(app_page):
     expect(edit).to_be_visible()
     assert writes[-1]["departure"] == "2026-10-25T02:15:00.000Z"
     assert len(writes) == 3
+
+
+def test_partial_profile_save_keeps_reversal_pending(app_page):
+    """Use the accepted option as the baseline even when the later manual profile fails."""
+    page, url = app_page
+    entity = "sensor.washer_energy"
+    device = {
+        "entity_id": entity,
+        "name": "Washer",
+        "learn_additional_profile": False,
+        "manual_profile": {"duration_minutes": 60, "energy_kwh": 0.4},
+    }
+    state = {"revision": "initial", "devices": [device]}
+    page.route("**/v1/appliances", lambda route: route.fulfill(json=state))
+    page.route(
+        "**/v1/consumers?view=settings",
+        lambda route: route.fulfill(
+            json={
+                "version": "selection",
+                "thermal_meters": [],
+                "charging_meters": [],
+                "selected": [{"entity_id": entity, "weather_sensitive": False}],
+                "options": [{"entity_id": entity, "name": "Washer"}],
+            }
+        ),
+    )
+    writes = []
+
+    def save_option(route):
+        """Acknowledge the first write and then the user's compensating write."""
+        body = route.request.post_data_json
+        writes.append(body)
+        device["learn_additional_profile"] = body["learn_additional_profile"]
+        state["revision"] = f"option-{len(writes)}"
+        route.fulfill(json={"appliances": state})
+
+    page.route("**/v1/appliances/profile_options", save_option)
+    page.route("**/v1/appliances/manual_profile", lambda route: route.fulfill(status=503))
+    page.goto(url + "/appliance-settings")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    page.get_by_role("button", name="Edit appliance settings", exact=True).click()
+    additional = page.get_by_label("Learn one additional cycle profile", exact=True)
+    duration = page.get_by_label("Duration (minutes)", exact=True)
+    submit = page.get_by_role("button", name="Save appliance settings", exact=True)
+    additional.check()
+    duration.fill("90")
+    submit.click()
+    expect(page.locator("#save-state")).to_contain_text("Remaining changes are retained")
+
+    assert len(writes) == 1
+    assert device["learn_additional_profile"] is True
+    additional.uncheck()
+    duration.fill("60")
+    expect(page.locator("#save-state")).to_contain_text("Unsaved changes")
+    submit.click()
+    expect(page.locator("#save-state")).to_have_text("All changes saved.")
+    assert writes == [
+        {"entity_id": entity, "learn_additional_profile": True, "expected_version": "initial"},
+        {"entity_id": entity, "learn_additional_profile": False, "expected_version": "option-1"},
+    ]
+    expect(additional).not_to_be_checked()
 
 
 def test_appliance_learning_manual_save_failure_and_retained_evidence(app_page):

@@ -48,16 +48,7 @@ def charging_efficiency(row):
             for power, efficiency in AC_EFFICIENCY_DEFAULTS[phases]
         ],
     )
-    if not isinstance(stages, list) or not 1 <= len(stages) <= MAX_EFFICIENCY_STAGES:
-        raise ValueError(f"Use 1 to {MAX_EFFICIENCY_STAGES} charging efficiency stages")
-    if any(
-        not isinstance(stage, dict) or set(stage) != {"power_w", "efficiency_percent"}
-        for stage in stages
-    ):
-        raise ValueError("Specify AC power and efficiency for every charging stage")
-    checked = validated_efficiency_stages(
-        tuple((stage["power_w"], stage["efficiency_percent"]) for stage in stages)
-    )
+    checked = validated_efficiency_stages(_efficiency_stage_pairs(stages))
     return {
         "charging_phases": phases,
         "efficiency_stages": [
@@ -66,16 +57,26 @@ def charging_efficiency(row):
     }
 
 
+def _efficiency_stage_pairs(stages):
+    """Validate the bounded editor rows before checking their AC-to-battery curve."""
+    if not isinstance(stages, list) or not 1 <= len(stages) <= MAX_EFFICIENCY_STAGES:
+        raise ValueError(f"Use 1 to {MAX_EFFICIENCY_STAGES} charging efficiency stages")
+    if any(
+        not isinstance(stage, dict) or set(stage) != {"power_w", "efficiency_percent"}
+        for stage in stages
+    ):
+        raise ValueError("Specify AC power and efficiency for every charging stage")
+    return tuple((stage["power_w"], stage["efficiency_percent"]) for stage in stages)
+
+
 def _timestamp_attribute(row):
     """Validate the optional Home Assistant attribute that provides sample time."""
     attribute = row.get("soc_timestamp_attribute")
-    if attribute is not None and (
-        not isinstance(attribute, str)
-        or not attribute
-        or len(attribute) > 64
-        or attribute.strip() != attribute
-        or not attribute.isprintable()
-    ):
+    if attribute is None:
+        return None
+    if not isinstance(attribute, str) or not 1 <= len(attribute) <= 64:
+        raise ValueError("Invalid SoC sample timestamp attribute")
+    if attribute.strip() != attribute or not attribute.isprintable():
         raise ValueError("Invalid SoC sample timestamp attribute")
     return attribute
 
@@ -117,6 +118,16 @@ def _vehicle(row, metadata):
     source = metadata.get(entity(row["soc_entity"], "sensor"), {})
     if source.get("unit") != "%" or source.get("device_class") not in {"battery", ""}:
         raise ValueError("Select the vehicle's battery percentage sensor")
+    _validate_vehicle_limits(row)
+    attribute = _timestamp_attribute(row)
+    optional = _recognition_sources(row, metadata)
+    efficiency = charging_efficiency(row)
+    normalized = {key: value for key, value in row.items() if key != "charging_phases"}
+    return {**normalized, **optional, "soc_timestamp_attribute": attribute, **efficiency}
+
+
+def _validate_vehicle_limits(row):
+    """Validate physical limits and wall-clock preferences before optional evidence."""
     number(row["capacity_kwh"], 0.1, MAX_EV_CAPACITY_KWH)
     number(row["maximum_w"], 1, MAX_EV_POWER_W)
     number(row["target_soc"], 0, FULL_SOC_PERCENT)
@@ -125,11 +136,6 @@ def _vehicle(row, metadata):
         raise ValueError("Use a daily local departure time with minute precision")
     if round(row["maximum_w"]) != row["maximum_w"]:
         raise ValueError("Maximum charging power requires whole watts")
-    attribute = _timestamp_attribute(row)
-    optional = _recognition_sources(row, metadata)
-    efficiency = charging_efficiency(row)
-    normalized = {key: value for key, value in row.items() if key != "charging_phases"}
-    return {**normalized, **optional, "soc_timestamp_attribute": attribute, **efficiency}
 
 
 def _validate_charge_point_sources(row, metadata, consumers):
@@ -155,6 +161,20 @@ def _validate_charge_point_sources(row, metadata, consumers):
         raise ValueError("Select the charge point's vehicle-connected binary sensor")
 
 
+def _validate_charge_point_limits(row):
+    """Keep control capability and whole-watt limits independent of source selection."""
+    if row["control"] not in ("read_only", "on_off", "variable"):
+        raise ValueError("Invalid charge-point control mode")
+    number(row["maximum_w"], 1, MAX_EV_POWER_W)
+    number(
+        row["minimum_w"],
+        0,
+        row["maximum_w"] if row["control"] == "variable" else MAX_EV_POWER_W,
+    )
+    if any(round(row[key]) != row[key] for key in ("minimum_w", "maximum_w")):
+        raise ValueError("Charge-point limits require whole watts")
+
+
 def _charge_point(row, metadata, consumers, vehicle_ids, appliances):
     """Validate one Energy-owned charge point and its permitted vehicles."""
     if not isinstance(row, dict) or set(row) != {
@@ -170,16 +190,7 @@ def _charge_point(row, metadata, consumers, vehicle_ids, appliances):
         raise ValueError("Invalid charge-point fields")
     identity(row["id"])
     _validate_charge_point_sources(row, metadata, consumers)
-    if row["control"] not in ("read_only", "on_off", "variable"):
-        raise ValueError("Invalid charge-point control mode")
-    number(row["maximum_w"], 1, MAX_EV_POWER_W)
-    number(
-        row["minimum_w"],
-        0,
-        row["maximum_w"] if row["control"] == "variable" else MAX_EV_POWER_W,
-    )
-    if any(round(row[key]) != row[key] for key in ("minimum_w", "maximum_w")):
-        raise ValueError("Charge-point limits require whole watts")
+    _validate_charge_point_limits(row)
     allowed = row["vehicle_ids"]
     if (
         not isinstance(allowed, list)
@@ -191,6 +202,30 @@ def _charge_point(row, metadata, consumers, vehicle_ids, appliances):
     if appliances.state["devices"].get(row["energy_entity"], {}).get("shiftable"):
         raise ValueError("A charge point cannot also be a shiftable cycle appliance")
     return dict(row)
+
+
+def _vehicle_identities(vehicles):
+    """Reject duplicate IDs and multiple vehicles using the same SoC evidence."""
+    vehicle_ids = {row["id"] for row in vehicles}
+    if len(vehicle_ids) != len(vehicles) or not _unique_field(vehicles, "soc_entity"):
+        raise ValueError("Vehicle identities and SoC sensors must be unique")
+    return vehicle_ids
+
+
+def _validate_point_ownership(points, vehicle_ids):
+    """Require each charger to own disjoint typed identities and HA sources."""
+    point_ids = {row["id"] for row in points}
+    if len(point_ids) != len(points) or not _unique_field(points, "energy_entity"):
+        raise ValueError("Charge-point identities and Energy meters must be unique")
+    if vehicle_ids & point_ids:
+        raise ValueError("Vehicles and charge points require distinct identities")
+    if not _unique_field(points, "power_entity") or not _unique_field(points, "connected_entity"):
+        raise ValueError("Each charge point requires its own power and connected source")
+
+
+def _unique_field(rows, key):
+    """Treat choices as distinct by exact wire identity, independent of display names."""
+    return len({row[key] for row in rows}) == len(rows)
 
 
 def configuration(body, catalogue, consumers, appliances, previous_points):
@@ -205,25 +240,11 @@ def configuration(body, catalogue, consumers, appliances, previous_points):
     if not isinstance(body["vehicles"], list) or not isinstance(body["points"], list):
         raise TypeError("Expected vehicle and charge-point lists")
     vehicles = [_vehicle(row, metadata) for row in body["vehicles"]]
-    vehicle_ids = {row["id"] for row in vehicles}
-    if len(vehicle_ids) != len(vehicles) or len({row["soc_entity"] for row in vehicles}) != len(
-        vehicles
-    ):
-        raise ValueError("Vehicle identities and SoC sensors must be unique")
+    vehicle_ids = _vehicle_identities(vehicles)
     points = [
         _charge_point(row, metadata, consumers, vehicle_ids, appliances) for row in body["points"]
     ]
-    if len({row["id"] for row in points}) != len(points) or len(
-        {row["energy_entity"] for row in points}
-    ) != len(points):
-        raise ValueError("Charge-point identities and Energy meters must be unique")
-    if vehicle_ids & {row["id"] for row in points}:
-        raise ValueError("Vehicles and charge points require distinct identities")
-    if any(
-        len({row[field] for row in points}) != len(points)
-        for field in ("power_entity", "connected_entity")
-    ):
-        raise ValueError("Each charge point requires its own power and connected source")
+    _validate_point_ownership(points, vehicle_ids)
     from open_energy_planner.appliances.forecasting import parse_selection
     from open_energy_planner.appliances.sources import replacement_selection, validate_membership
 

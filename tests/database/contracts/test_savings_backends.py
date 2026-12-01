@@ -190,6 +190,42 @@ def test_sparse_capture_rejects_invalid_scan_or_frame_boundaries_atomically(
     assert not documents.exists("capture.json")
 
 
+@pytest.mark.parametrize("sparse", [False, True])
+def test_capture_only_accepts_a_gap_when_the_scan_acknowledges_it(settlement, sparse):
+    """Keep later measured frames for sparse transport and reject the same gap in legacy transport."""
+    runtime, store, documents, _engine, _plans = settlement
+    start = END + timedelta(minutes=15)
+    later = start + timedelta(minutes=30)
+    end = later + timedelta(minutes=15)
+    selected = bindings()
+    pending = {
+        "version": "coverage-contract",
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "bindings": selected,
+    }
+    report = {
+        "request_version": pending["version"],
+        "frames": [frame(start=start).record(), frame(start=later).record()],
+        "imports": selected["imports"],
+        "exports": selected["exports"],
+    }
+    if not sparse:
+        with pytest.raises(ValueError, match="Settlement batch has gaps or overlaps"):
+            runtime.receive(pending, report, end, None)
+        assert store.frames(start, end=end) == []
+        assert not documents.exists("capture.json")
+        return
+
+    runtime.receive(pending, {**report, "scanned_until": end.isoformat()}, end, None)
+
+    assert [row["frame"]["start"] for row in store.frames(start, end=end)] == [
+        start.isoformat(),
+        later.isoformat(),
+    ]
+    assert documents.read("capture.json") == {"end": end.isoformat()}
+
+
 def test_background_plan_repricing_publishes_only_successful_versions(settlement):
     """Corrected .40 costs are separate. A later uncovered contract leaves that successful valuation and original plan intact."""
     from open_energy_planner.savings.repricing import PlanValuations

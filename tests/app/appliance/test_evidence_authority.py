@@ -104,3 +104,23 @@ def test_touching_hourly_cycles_keep_their_energy_and_original_resolution():
     assert [
         {key: value for key, value in record.items() if key != "_profile"} for record in records
     ] == original
+
+
+def test_hourly_learning_retains_manual_profile_until_fine_evidence_arrives():
+    """Keep the manual plan and the independent hourly summary during fine refinement."""
+    manual = asdict(CycleProfile((500,) * 4, evidence="manual"))
+    settings = {"profile": manual, "manual_profile": {"duration_minutes": 60, "energy_kwh": 0.5}}
+    hourly = raw_record("hourly", NOW, 1, 2000, intervals=1)
+    hourly["quality"] = "hourly_estimate"
+
+    refine(settings, [hourly])
+
+    assert settings["profile"] == manual
+    assert restore_profile(settings["hourly_profile"]).energy_kwh == pytest.approx(2)
+    assert settings["profile_sources"] == {"hourly_cycles": 1, "fine_cycles": 0}
+
+    refine(settings, [hourly, raw_record("fine", NOW, 1, 1000)])
+
+    assert restore_profile(settings["profile"]).energy_kwh == pytest.approx(1)
+    assert restore_profile(settings["hourly_profile"]).energy_kwh == pytest.approx(2)
+    assert settings["profile_sources"] == {"hourly_cycles": 0, "fine_cycles": 1}

@@ -13,6 +13,7 @@ from open_energy_planner.contracts.calculation.condition import ComparisonCondit
 from open_energy_planner.contracts.calculation.formula import Formula
 from open_energy_planner.history.model import COMPONENT_METER_TOLERANCE_KWH
 
+from ..installation.location import ReferencePlace
 from ..prices.model import aware
 from .windows import BonusWindow, ClockWindow
 
@@ -60,6 +61,7 @@ class BonusRule:
     contract_start: datetime | None = None
     monthly_schedule: tuple[ClockWindow | None, ...] = ()
     prevent_battery_export: bool = False
+    daylight_location: ReferencePlace | None = None
 
     def __post_init__(self):
         """Normalize rule dates and validate the identity before checking its payment terms."""
@@ -116,7 +118,13 @@ class BonusRule:
     @cached_property
     def payment_window(self):
         """Resolve every strategy through the same rate-independent window contract."""
-        return BonusWindow(self.window, self.start_time, self.end_time, self.monthly_schedule)
+        return BonusWindow(
+            self.window,
+            self.start_time,
+            self.end_time,
+            self.monthly_schedule,
+            self.daylight_location,
+        )
 
     def boundaries(self, start, end, *, location=None, include_resets=True):
         """Combine payment, activation and optionally annual counter boundaries."""

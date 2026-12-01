@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from calendar import monthrange
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import asdict
 from datetime import UTC, date, datetime, timedelta
@@ -68,6 +69,10 @@ def _history_window(period, requested_days, today):
     return "custom", start, end
 
 
+STORAGE_CAPACITY = web.AppKey("storage_capacity", Callable)
+STORAGE_HISTORY = web.AppKey("storage_history", Callable)
+
+
 async def _history_projection(history, period, requested_days, zone):
     """Read the chart window, its latest measurement and the full selectable calendar."""
     today = datetime.now(UTC).astimezone(ZoneInfo(zone)).date()
@@ -100,35 +105,35 @@ def register(app, engine, timezone):
         usage = storage_capacity.storage_usage(engine)
         return usage, datetime.now(UTC).isoformat(timespec="microseconds")
 
-    async def capacity(request):
+    async def read_capacity():
         """Measure live capacity off the event loop without retaining an extra history point."""
         usage, observed_at = await asyncio.to_thread(measure)
-        return web.json_response(
-            {
-                **asdict(usage),
-                "status": usage.status,
-                "observed_at": observed_at,
-            },
-            headers={"Cache-Control": "no-store"},
-        )
+        return {**asdict(usage), "status": usage.status, "observed_at": observed_at}
+
+    async def capacity(_request):
+        """Serve the live capacity snapshot through the app UI."""
+        return web.json_response(await read_capacity(), headers={"Cache-Control": "no-store"})
+
+    async def read_history(period, requested_days=None):
+        """Read growth for the selected period using the installation calendar."""
+        zone = timezone()
+        if zone:
+            return await _history_projection(history, period, requested_days, zone)
+        return {
+            "period": period,
+            "start": None,
+            "end": None,
+            "timezone": None,
+            "sample_hour": DAILY_SAMPLE_HOUR,
+            "samples": [],
+            "latest": None,
+        }
 
     async def observations(request):
         """Return a bounded calendar window without exposing connection credentials or paths."""
         try:
             period, requested_days = _history_request(request.query)
-            zone = timezone()
-            if zone:
-                document = await _history_projection(history, period, requested_days, zone)
-            else:
-                document = {
-                    "period": period,
-                    "start": None,
-                    "end": None,
-                    "timezone": None,
-                    "sample_hour": DAILY_SAMPLE_HOUR,
-                    "samples": [],
-                    "latest": None,
-                }
+            document = await read_history(period, requested_days)
             return web.json_response(document, headers={"Cache-Control": "no-store"})
         except (OSError, ValueError, TypeError, KeyError) as error:
             message = request_error_message(
@@ -176,6 +181,8 @@ def register(app, engine, timezone):
             with suppress(asyncio.CancelledError):
                 await worker
 
+    app[STORAGE_CAPACITY] = read_capacity
+    app[STORAGE_HISTORY] = read_history
     app.router.add_get("/v1/storage", capacity)
     app.router.add_get("/v1/storage/history", observations)
     app.cleanup_ctx.append(lifecycle)

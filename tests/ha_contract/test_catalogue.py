@@ -174,6 +174,23 @@ def test_setup_catalogue_does_not_accept_unbounded_or_arbitrary_ha_attributes():
         catalogue.receive(body, datetime.now(UTC))
 
 
+def test_invalid_setup_suggestions_precede_energy_status_and_retain_catalogue():
+    """Reject malformed setup hints before considering readiness or publishing the revision."""
+    catalogue = HACatalogue()
+    accepted = setup_metadata()
+    now = datetime.now(UTC)
+    catalogue.receive(accepted, now)
+    revision = catalogue.revision
+    invalid = setup_metadata()
+    invalid["suggestions"].update(soc=[1], energy_status="unsupported")
+
+    with pytest.raises(ValueError, match="^Invalid setup suggestions$"):
+        catalogue.receive(invalid, now + timedelta(seconds=1))
+    assert catalogue.value is accepted
+    assert catalogue.updated == now
+    assert catalogue.revision == revision
+
+
 def test_setup_catalogue_rejects_false_readiness_and_unbounded_history():
     """A ready flag cannot replace a complete meter balance, and compact history cannot smuggle an unbounded Recorder copy."""
     body = setup_metadata()

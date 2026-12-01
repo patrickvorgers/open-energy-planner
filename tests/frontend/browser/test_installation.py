@@ -1219,19 +1219,16 @@ def test_grid_only_app_wizard_keeps_optional_devices_absent(app_page):
         expect(page.locator("#" + identity)).to_be_disabled()
     assert read_settings(page, url)["installation"]["version"] == saved["installation"]["version"]
     page.goto(url + "/")
-    expect(
-        page.frame_locator("#workspace-content").get_by_role(
-            "heading", name="Original plan", exact=True
-        )
-    ).to_be_visible()
+    planning = page.frame_locator("#workspace-content")
+    heading = planning.get_by_role("heading", name="Planning", exact=True)
+    version = planning.get_by_role("combobox", name="Plan version")
+    expect(heading).to_be_visible()
+    expect(version).to_be_visible()
     page.reload()
-    expect(
-        page.frame_locator("#workspace-content").get_by_role(
-            "heading", name="Original plan", exact=True
-        )
-    ).to_be_visible()
-    expect(page.frame_locator("#workspace-content").locator("#planning-view")).to_be_visible()
-    expect(page.frame_locator("#workspace-content").locator("#savings-view")).to_be_hidden()
+    expect(heading).to_be_visible()
+    expect(version).to_be_visible()
+    expect(planning.locator("#planning-view")).to_be_visible()
+    expect(planning.locator("#savings-view")).to_be_hidden()
     overview_navigations = []
     page.on(
         "framenavigated",
@@ -1249,6 +1246,69 @@ def test_grid_only_app_wizard_keeps_optional_devices_absent(app_page):
     page.goto(url + "/workspace?page=%2Foverview%23planning#savings")
     expect(page.frame_locator("#workspace-content").locator("#planning-view")).to_be_visible()
     expect(page.locator('.sidebar [aria-current="page"]')).to_have_text("Planning")
+
+
+def _assert_first_workspace_overview(page, destination, initial_src, view):
+    """Distinguish the parser's initial URL from what the deferred module later applies."""
+    module = "**/workspace.js"
+    held = []
+    navigations = []
+
+    def hold_workspace(route):
+        """Keep the parent module pending while the browser parses the iframe element."""
+        held.append(route)
+
+    def record_overview(frame):
+        """Keep the URL string at each navigation, independent of later hash updates."""
+        if urlsplit(frame.url).path.endswith("/overview"):
+            navigations.append(frame.url)
+
+    page.on("framenavigated", record_overview)
+    page.route(module, hold_workspace)
+    try:
+        try:
+            with page.expect_request(module):
+                page.goto(destination, wait_until="commit")
+            frame = page.locator("#workspace-content")
+            frame.wait_for(state="attached")
+            assert frame.get_attribute("src") == initial_src
+            content = page.frame_locator("#workspace-content")
+            if initial_src is not None:
+                expect(content.locator(f"#{view}-view")).to_be_visible()
+        finally:
+            for route in held:
+                route.continue_()
+            page.unroute(module, hold_workspace)
+        expect(content.locator(f"#{view}-view")).to_be_visible()
+        expect(page.locator('.sidebar [aria-current="page"]')).to_have_text(view.title())
+        assert urlsplit(navigations[0]).fragment == view
+    finally:
+        page.remove_listener("framenavigated", record_overview)
+
+
+@pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
+def test_workspace_selects_legacy_overview_fragment_before_loading(app_page):
+    """Legacy deep links never start a fragmentless Overview; explicit starts stay eager."""
+    page, url = app_page
+    discover(page, url)
+    prefix = urlsplit(url).path
+    if prefix:
+        page.reload()
+        page.get_by_role("button", name="Continue", exact=True).click()
+    else:
+        connect(page)
+    grid(page)
+    page.get_by_role("button", name="Continue", exact=True).click()
+    finish(page)
+
+    _assert_first_workspace_overview(page, url + "/#savings", None, "savings")
+    _assert_first_workspace_overview(page, url + "/#planning", None, "planning")
+    _assert_first_workspace_overview(
+        page,
+        url + "/workspace?page=%2Foverview%23planning#savings",
+        prefix + "/overview?embedded=1#planning",
+        "planning",
+    )
 
 
 @pytest.mark.parametrize("wear_rate", ["0.025", "0.004"])

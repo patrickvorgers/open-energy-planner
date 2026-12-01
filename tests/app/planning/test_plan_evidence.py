@@ -80,6 +80,30 @@ def test_evidence_preserves_original_inputs_and_never_claims_causation():
     assert "pv_to_battery" not in json.dumps(result)
 
 
+def test_original_summary_and_interval_cards_keep_their_order():
+    """Keep horizon assumptions and interval device readings in their existing reading order."""
+    result = evidence(original_plan())
+    assert [card["title"] for card in result["summary"]] == [
+        "Planning basis",
+        "Forecast totals: Full planning horizon",
+        "Household forecast: Whole period",
+        "Planned grid exchange: Whole period",
+        "South roof: Whole-period forecast",
+        "House battery: Whole-period plan",
+        "House battery: Starting conditions",
+        "House battery: Remaining energy valuation",
+        "Original expected financial components",
+    ]
+    assert [card["title"] for card in result["intervals"][0]["cards"]] == [
+        "Forecast and original prices: Selected interval",
+        "Household forecast: This interval",
+        "Planned grid exchange: AC",
+        "House battery: Planned battery",
+        "South roof: Solar",
+        "Connection and limits",
+    ]
+
+
 @pytest.mark.parametrize("offset_minutes", [0, 120])
 def test_price_evidence_matches_instants_instead_of_timestamp_spelling(offset_minutes):
     """Equivalent UTC and +02:00 timestamps identify the same published quarter, not a missing-price fallback."""
