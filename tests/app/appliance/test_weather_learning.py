@@ -91,21 +91,24 @@ def test_training_rejects_future_or_missing_weather_and_prediction_extrapolation
 
 
 def test_training_explains_missing_temperature_without_trimming_measured_peaks():
-    """Only the absent feature hour and initial preceding-day warmup are omitted from 35 measured days."""
+    """Keep the initial warmup and a contiguous weather gap as separate archived exclusions."""
     samples, weather = history(35 * 24)
-    missing = START + timedelta(days=30, hours=12)
+    gap_start = START + timedelta(days=30, hours=12)
+    gap_end = gap_start + timedelta(hours=2)
     model = WeatherDemandModel.fit(
         CONFIGURATION,
         samples,
-        temperatures=tuple(item for item in weather if item.start != missing),
+        temperatures=tuple(item for item in weather if not gap_start <= item.start < gap_end),
     )
+    stored = json.loads(json.dumps(asdict(model), default=str, allow_nan=False))
+    assert WeatherDemandModel.restore(stored, CONFIGURATION.version) == model
     assert model.source_hours == 840
-    assert model.training_hours == 815
+    assert model.training_hours == 814
     assert model.excluded_periods == (
         (START.isoformat(), (START + timedelta(days=1)).isoformat(), "previous_day_incomplete"),
         (
-            missing.isoformat(),
-            (missing + timedelta(hours=1)).isoformat(),
+            gap_start.isoformat(),
+            gap_end.isoformat(),
             "temperature_unavailable",
         ),
     )

@@ -1489,3 +1489,55 @@ def test_refresh_after_midnight_updates_available_day_without_changing_selection
     expect_day(page, "2026-11-05")
     choose_today(page)
     expect_day(page, "2026-11-07")
+
+
+@pytest.mark.parametrize("app_site", ["activity"], indirect=True)
+def test_activity_keeps_the_typed_day_while_first_history_completes(app_page):
+    """Keep an open calendar draft when the first authenticated page initializes Today."""
+    page, url = app_page
+    discover(page, url)
+    held = []
+
+    def hold_startup(_route):
+        page.locator("body").evaluate("body => body.dataset.heldActivitySession = 'true'")
+
+    def hold_first_history(route):
+        if held or not route.request.headers.get("authorization"):
+            route.fallback()
+        else:
+            held.append(route)
+            page.locator("body").evaluate("body => body.dataset.heldActivityHistory = 'true'")
+
+    page.route("**/setup/session", hold_startup)
+    page.route("**/v1/activities?**", hold_first_history)
+    page.goto(url + "/activity", wait_until="domcontentloaded")
+    expect(page.locator("body")).to_have_attribute("data-held-activity-session", "true")
+    page.get_by_role("button", name="Refresh", exact=True).click()
+    expect(page.locator("#connect")).to_be_visible()
+    page.get_by_label("Installation API token").fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    expect(page.locator("body")).to_have_attribute("data-held-activity-history", "true")
+
+    day_trigger(page).click()
+    dialog = page.get_by_role("dialog", name="Choose day", exact=True)
+    day = dialog.get_by_label("Day", exact=True)
+    day.fill("2026-11-05")
+    [original] = held
+    with page.expect_response(original.request.url) as received:
+        original.fallback()
+    assert received.value.json()["day"] == "2026-11-06"
+    expect(page.locator("#activity-list")).to_have_attribute("aria-busy", "false")
+    expect(day).to_have_value("2026-11-05")
+    expect(dialog.locator(".period-edge")).to_have_text(["5"])
+    expect(dialog.get_by_role("button", name="Today", exact=True)).to_have_attribute(
+        "aria-pressed", "false"
+    )
+    expect(dialog.get_by_role("button", name="Choose day", exact=True)).to_have_attribute(
+        "aria-pressed", "true"
+    )
+    dialog.get_by_role("button", name="Apply day", exact=True).click()
+
+    expect_day(page, "2026-11-05")
+    expect(page.locator("#activity-list strong").first).to_have_text(
+        "Earlier-day prices 31: Nord Pool"
+    )

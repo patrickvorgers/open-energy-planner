@@ -19,16 +19,10 @@ def inventory(problem, stored):
 def bonus_payment(contract, start, end, market, exported, counters, seeds, meter_start, location):
     """Pay dated bonuses over exact rule/window edges, advancing all-export counters even at zero rate."""
     amount = 0.0
-    families = BonusCompiler().families(contract)
-    for identity, versions in families.items():
+    for identity, policy in _applicable_bonus_policies(contract, start):
         chosen = contract.bonus_at(start)
         if chosen is not None and chosen.rule_id != identity:
             chosen = None
-        policy = versions[0]
-        if start < policy.effective_from:
-            continue
-        if policy.contract_start is not None and start < policy.contract_start:
-            continue
         rate = (
             chosen.extra_rate(market, start + (end - start) / 2, location=location)
             if chosen
@@ -50,24 +44,41 @@ def bonus_payment(contract, start, end, market, exported, counters, seeds, meter
     return amount
 
 
+def _applicable_bonus_policies(contract, start):
+    """Count export only once a bonus family and its contract are in effect."""
+    for identity, versions in BonusCompiler().families(contract).items():
+        policy = versions[0]
+        if start < policy.effective_from:
+            continue
+        if policy.contract_start is not None and start < policy.contract_start:
+            continue
+        yield identity, policy
+
+
+def find_counter_seed(seeds, identity, period):
+    """Select the established baseline for an exact bonus family and period."""
+    return next(
+        (item for item in seeds if item.rule_id == identity and item.period_start == period),
+        None,
+    )
+
+
 def opening_counter_key(identity, period, start, counters, seeds, meter_start):
     """Initialize established usage once. Unknown mid-period usage is never silently zero."""
     key = identity + "|" + period.isoformat()
-    if key not in counters:
-        seed = next(
-            (item for item in seeds if item.rule_id == identity and item.period_start == period),
-            None,
-        )
-        if seed is None:
-            if period != start:
-                raise ValueError("Bonus comparison baseline is missing")
-            counters[key] = 0.0
-        else:
-            if seed.observed_at > start:
-                raise ValueError("Bonus seed cannot establish initial comparison budget")
-            counters[key] = seed.used_kwh + seed_reading(seed, meter_start) - seed.meter_kwh
-            if counters[key] < -ENERGY_TOLERANCE_KWH:
-                raise ValueError("Export meter reset invalidates bonus seed")
+    if key in counters:
+        return key
+    seed = find_counter_seed(seeds, identity, period)
+    if seed is None:
+        if period != start:
+            raise ValueError("Bonus comparison baseline is missing")
+        counters[key] = 0.0
+        return key
+    if seed.observed_at > start:
+        raise ValueError("Bonus seed cannot establish initial comparison budget")
+    counters[key] = seed.used_kwh + seed_reading(seed, meter_start) - seed.meter_kwh
+    if counters[key] < -ENERGY_TOLERANCE_KWH:
+        raise ValueError("Export meter reset invalidates bonus seed")
     return key
 
 

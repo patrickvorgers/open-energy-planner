@@ -21,6 +21,9 @@ from open_energy_planner.runtime.diagnostics.logging import BackgroundLog
 
 DAILY_TRAINING_POLICY = "completed-hours-daily-demand-v2"
 MODEL_DOCUMENT_SCHEMA = 1
+MODEL_DOCUMENT_FIELDS = frozenset(
+    {"schema", "binding", "day", "input_version", "models", "checksum", "complete"}
+)
 MAX_PROFILE_CELLS = DAYS_PER_WEEK * HOURS_PER_DAY
 _LOGGER = logging.getLogger(__name__)
 _TRAINING_LOGS = WeakKeyDictionary()
@@ -115,51 +118,72 @@ def _restore_ridge(body, configuration, now):
     return model
 
 
+def _has_training_document_header(state):
+    """Identify the active receipt format before reading or hashing its contents."""
+    return (
+        isinstance(state, dict)
+        and set(state) == MODEL_DOCUMENT_FIELDS
+        and type(state["schema"]) is int
+        and state["schema"] == MODEL_DOCUMENT_SCHEMA
+        and type(state["complete"]) is bool
+    )
+
+
 def _validate_training_document(state):
     """Require the active fit schema and checksum before checking its learner binding."""
-    if (
-        not isinstance(state, dict)
-        or set(state)
-        != {"schema", "binding", "day", "input_version", "models", "checksum", "complete"}
-        or type(state["schema"]) is not int
-        or state["schema"] != MODEL_DOCUMENT_SCHEMA
-        or type(state["complete"]) is not bool
-        or digest({key: value for key, value in state.items() if key != "checksum"})
-        != state["checksum"]
-        or not isinstance(state["models"], dict)
-        or "baseline" not in state["models"]
-    ):
-        raise ValueError("Invalid active demand training checksum or schema")
+    message = "Invalid active demand training checksum or schema"
+    if not _has_training_document_header(state):
+        raise ValueError(message)
+    body = {key: value for key, value in state.items() if key != "checksum"}
+    if digest(body) != state["checksum"]:
+        raise ValueError(message)
+    if not isinstance(state["models"], dict) or "baseline" not in state["models"]:
+        raise ValueError(message)
 
 
-def _read(documents, target, binding, configuration, now):
-    """Restore the latest checked fits for the learner's current configuration."""
+def _read(documents, target, binding):
+    """Read the checked active training receipt for the learner's current binding."""
+    if documents is None:
+        return {}
     try:
         state = documents.read(target)
     except FileNotFoundError:
-        return None, {}
+        return {}
     _validate_training_document(state)
-    if state["binding"] != binding:
-        return None, {}
+    return state if state["binding"] == binding else {}
+
+
+def _restore_optional_weather(documents, state, configuration, now):
+    """Allow scalar forecasts to continue after a transient native archive failure."""
+    try:
+        model = _restore("weather", state["models"]["weather"], configuration, now)
+    except (ImportError, OSError):
+        _training_log(documents, state["binding"], "weather restoration").exception(
+            "Stored weather model loading is unavailable. Baseline and regression models remain usable. Retrying on the next forecast update.",
+            expected=True,
+        )
+        return None
+    restore_log = _training_log(documents, state["binding"], "weather restoration")
+    if restore_log.failure_key is not None:
+        restore_log.success("The stored weather model is available for forecasts.")
+    return model
+
+
+def _restore_accepted_models(documents, state, configuration, now):
+    """Load persisted models after establishing the receipt's calendar boundary."""
+    if not state:
+        return {}
     if date.fromisoformat(state["day"]) > now.astimezone(ZoneInfo(configuration.timezone)).date():
         raise ValueError("Daily demand training is from the future")
     models = {}
     for kind, parameters in state["models"].items():
-        try:
-            models[kind] = _restore(kind, parameters, configuration, now)
-        except (ImportError, OSError):
-            if kind != "weather":
-                raise
-            _training_log(documents, binding, "weather restoration").exception(
-                "Stored weather model loading is unavailable. Baseline and regression models remain usable. Retrying on the next forecast update.",
-                expected=True,
-            )
+        if kind == "weather":
+            model = _restore_optional_weather(documents, state, configuration, now)
+            if model is not None:
+                models[kind] = model
         else:
-            if kind == "weather":
-                restore_log = _training_log(documents, binding, "weather restoration")
-                if restore_log.failure_key is not None:
-                    restore_log.success("The stored weather model is available for forecasts.")
-    return state, models
+            models[kind] = _restore(kind, parameters, configuration, now)
+    return models
 
 
 def _available_training_rows(
@@ -225,12 +249,9 @@ def daily_models(
         ]
     )
     target = "active-training-" + digest(learner) + ".json"
-    state, previous = (
-        _read(documents, target, binding, configuration, now)
-        if documents is not None
-        else (None, {})
-    )
-    if state is not None and state["day"] == day and state["complete"]:
+    state = _read(documents, target, binding)
+    previous = _restore_accepted_models(documents, state, configuration, now)
+    if state.get("day") == day and state["complete"]:
         return previous
 
     training, weather = _available_training_rows(
@@ -247,7 +268,7 @@ def daily_models(
             [(temperature.start, temperature.celsius) for temperature in weather],
         ]
     )
-    if state is not None and state["input_version"] == input_version:
+    if state.get("input_version") == input_version:
         return previous
     models, complete, failed = _fit_models(
         documents,
