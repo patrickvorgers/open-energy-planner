@@ -276,11 +276,30 @@ def test_matched_forecast_predictions_keep_expanded_metrics_across_refresh(price
                 settled_days: 2, assessed_on: '2026-10-27'
             };
             window.renderComparison = comparisons => window.sources.update({
-                forecast_selection: [{lead_start_hours: 0, lead_end_hours: 24, comparisons}]
+                selection_policy: {consecutive_days: 3},
+                forecast_selection: [{
+                    lead_start_hours: 0, lead_end_hours: 24, comparisons,
+                    active_sources: ['jeroen_nl'], published_prices_used: true,
+                    selection_mode: 'manual', preferred_source: 'jeroen_nl',
+                    recommended_source: 'epex_predictor', usage_reason: 'manual_preference',
+                    reason: 'challenger_pending', challenger: 'epex_predictor', streak: 2,
+                    selection_issue: 'storage unavailable'
+                }]
             });
             window.renderComparison([window.comparison]);
         }"""
     )
+    row = page.locator("#price-source-list li")
+    messages = [
+        "Active: Nord Pool (published), Jeroen.nl",
+        "Mode: Manual: Preference: Jeroen.nl",
+        "Automatic recommendation: EpexPredictor",
+        "Manual forecast preference applied",
+        "Automatic assessment: A better challenger must qualify on consecutive daily assessments",
+        "Challenger: EpexPredictor: 2/3 daily assessments",
+        "Forecast comparison storage unavailable: The preference may be defaulted after restart",
+    ]
+    expect(row.locator(":scope > p")).to_have_text(messages)
     detail = page.locator("#price-source-list details")
     detail.get_by_text("Forecast quality: Matched original predictions", exact=True).click()
     expect(detail.locator("dt")).to_have_text(
@@ -297,6 +316,7 @@ def test_matched_forecast_predictions_keep_expanded_metrics_across_refresh(price
         ])"""
     )
     expect(detail).to_have_attribute("open", "")
+    expect(row.locator(":scope > p")).to_have_text(messages)
     expect(detail.locator("dl")).to_have_count(2)
     expect(detail.locator("dl").first.locator("dd")).to_have_text(
         ["0.00 ct/kWh MAE", "3.20 ct/kWh MAE", "72", "2", "2026-10-27 UTC"]
