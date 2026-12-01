@@ -29,8 +29,8 @@ def _previous_bonus_counter(bonus, result, interval_index):
     return 0
 
 
-def _validate_grid_exchange(problem, flow, duration_hours, interval_index, settled, tolerance):
-    """Enforce directional grid limits and the independent protected bonus boundary."""
+def _validate_grid_exchange(problem, flow, duration_hours, tolerance):
+    """Enforce the physical limits and a single direction for each grid interval."""
     for value, limit in (
         (flow.grid_import, problem.grid_import_limit_w * duration_hours / WATTS_PER_KW),
         (flow.grid_export, problem.grid_export_limit_w * duration_hours / WATTS_PER_KW),
@@ -39,7 +39,11 @@ def _validate_grid_exchange(problem, flow, duration_hours, interval_index, settl
             raise ValueError("Grid bound")
     if not min(flow.grid_import, flow.grid_export) <= tolerance:
         raise ValueError("Grid direction")
-    for bonus, result in zip(problem.export_bonuses, settled, strict=True):
+
+
+def _validate_protected_export(bonuses, flow, interval_index, settled, tolerance):
+    """Keep battery export out of windows with protected unused bonus allowance."""
+    for bonus, result in zip(bonuses, settled, strict=True):
         if not bonus.prevent_battery_export or not bonus.prevent_battery_export[interval_index]:
             continue
         previous_counter = _previous_bonus_counter(bonus, result, interval_index)
@@ -345,7 +349,8 @@ def validate(problem, plan, tolerance=DEFAULT_VALIDATION_TOLERANCE):
     for interval_index, (step, flow) in enumerate(zip(problem.intervals, plan.flows, strict=True)):
         duration_hours = step.duration_h
         flows = _interval_flows(problem, flow)
-        _validate_grid_exchange(problem, flow, duration_hours, interval_index, settled, tolerance)
+        _validate_grid_exchange(problem, flow, duration_hours, tolerance)
+        _validate_protected_export(problem.export_bonuses, flow, interval_index, settled, tolerance)
         _require(
             close(
                 flow.grid_import

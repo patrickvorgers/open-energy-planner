@@ -269,6 +269,24 @@ def _validate_energy_batteries(hints):
         _validate_ready_battery_balance(hints)
 
 
+def _valid_setup_sources(values):
+    """Match the catalogue's bounded lists of suggested sensor names."""
+    return isinstance(values, list) and all(
+        isinstance(value, str) and len(value) <= MAX_CATALOGUE_FIELD_LENGTH for value in values
+    )
+
+
+def _validate_setup_suggestions(hints):
+    """Check setup-facing fields before judging Energy readiness."""
+    if (
+        not _valid_setup_sources(hints["soc"])
+        or not (hints["grid_power"] is None or isinstance(hints["grid_power"], str))
+        or type(hints["solar"]) is not bool
+        or not _valid_setup_sources(hints["solar_sources"])
+    ):
+        raise ValueError("Invalid setup suggestions")
+
+
 def _validate_energy_hints(hints, timezone):
     """Validate Energy suggestions in the order used by catalogue admission."""
     if not isinstance(hints, dict) or set(hints) - {
@@ -298,21 +316,7 @@ def _validate_energy_hints(hints, timezone):
             "exclusions": [],
         }
     )
-    if (
-        not isinstance(hints["soc"], list)
-        or any(
-            not isinstance(value_item, str) or len(value_item) > MAX_CATALOGUE_FIELD_LENGTH
-            for value_item in hints["soc"]
-        )
-        or not (hints["grid_power"] is None or isinstance(hints["grid_power"], str))
-        or type(hints["solar"]) is not bool
-        or not isinstance(hints["solar_sources"], list)
-        or any(
-            not isinstance(value_item, str) or len(value_item) > MAX_CATALOGUE_FIELD_LENGTH
-            for value_item in hints["solar_sources"]
-        )
-    ):
-        raise ValueError("Invalid setup suggestions")
+    _validate_setup_suggestions(hints)
     if hints["energy_status"] not in ("missing", "incomplete", "ready"):
         raise ValueError("Invalid Energy status")
     if (hints["energy_status"] == "ready") != bool(hints["terms"]):
