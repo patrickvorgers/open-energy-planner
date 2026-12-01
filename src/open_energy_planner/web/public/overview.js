@@ -278,6 +278,7 @@ function renderTooltip(context, node, balance = false, balanceTime = null) {
     positionChartTooltip(node, instance.canvas, tooltip.caretX, tooltip.caretY);
 }
 
+/** Populate the tooltip with interval balance or point evidence before positioning it. */
 function renderTooltipContent({chart: instance, tooltip}, node, balance, balanceTime) {
     const batteryPlan = instance.canvas.id === "battery-plan-chart";
     const {items: pointItems, interval} = balance
@@ -294,6 +295,7 @@ function renderTooltipContent({chart: instance, tooltip}, node, balance, balance
     appendTooltipNotes(node, {tooltip, interval, totalItems, chartId: instance.canvas.id});
 }
 
+/** Hide negligible battery-flow bars while preserving other readouts such as state of charge. */
 function visibleBatteryFlowItem(item) {
     return item.dataset.type !== "bar" || Math.abs(item.parsed.y) >= BATTERY_FLOW_DISPLAY_MIN;
 }
@@ -959,11 +961,13 @@ function repositionFocusedDaySummary(tooltip, owner, target) {
     return true;
 }
 
+/** Reposition a focused date summary only when the scrolled container can move its owner. */
 function scrollMovesDayHeading(target, owner) {
     if (target === document || target === window) return true;
     return target instanceof Element && target.contains(owner);
 }
 
+/** Check that the summary's date heading still intersects the viewport. */
 function dayHeadingIsVisible(owner) {
     const bounds = owner.getBoundingClientRect();
     return bounds.bottom > 0 && bounds.top < innerHeight
@@ -1209,6 +1213,7 @@ function applyRange() {
     showChartRangeCosts(range);
 }
 
+/** Return the selected plan's display bounds and the current quarter for independent price previews. */
 function visiblePlanningRange() {
     const first = inspectSteps[0]?.start, end = inspectSteps.at(-1)?.end;
     const now = Date.now();
@@ -1216,12 +1221,14 @@ function visiblePlanningRange() {
     return {start: planningRangeStart(first, now, currentQuarter), end, currentQuarter};
 }
 
+/** Start an active plan at the current quarter and a retained or future plan at its original quarter. */
 function planningRangeStart(first, now, currentQuarter) {
     if (first == null) return undefined;
     if (!selectedLinkedPlan && $("plan-version").selectedIndex === 0 && first <= now) return currentQuarter;
     return Math.floor(first / QUARTER_MILLISECONDS) * QUARTER_MILLISECONDS;
 }
 
+/** Set all chart windows and visible series before recomputing shared comparison scales. */
 function updatePlanningChartWindows({start, end, currentQuarter}) {
     for (const [id, instance] of charts) {
         const [minimum, maximum] = id === "price-chart" && !priceInputPlanId
@@ -1649,6 +1656,7 @@ function loadPlanEvidence() {
         .then(data => acceptOriginalEvidence(data, pending, id))
         .catch(() => showOriginalEvidenceFailure(pending, id))
         .finally(() => {
+            // A newer selection owns its separate evidence read.
             if (evidenceRequest === pending) evidenceRequest = null;
         });
     evidenceRequest = pending;

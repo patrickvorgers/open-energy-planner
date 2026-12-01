@@ -45,6 +45,7 @@ function includeDataset(chartType, dataset, window, includePoint, include) {
     });
     if (bars) include(0);
 }
+/** Use the category index for numeric points and treat missing or nonfinite values as gaps. */
 function finiteDatasetPoint(raw, index) {
     const point = typeof raw === "number" ? {x: index, y: raw} : raw;
     return point && Number.isFinite(point.y) ? point : null;
@@ -69,6 +70,7 @@ function visibleRange(chart, axis) {
     return {minimum, maximum};
 }
 
+/** Include in-window values and signed stack totals from visible series on this axis only. */
 function scanVisibleAxis(chart, axis, window, include) {
     const stacks = new Map();
     chart.data.datasets.forEach((dataset, index) => {
@@ -81,6 +83,7 @@ function scanVisibleAxis(chart, axis, window, include) {
     for (const value of stacks.values()) include(value);
 }
 
+/** Widen an axis with suggested limits only when visible data established the corresponding bounds. */
 function includeSuggestedBounds(scale, {minimum, maximum}, include) {
     if (Number.isFinite(minimum) && Number.isFinite(scale.suggestedMin)) include(scale.suggestedMin);
     if (Number.isFinite(maximum) && Number.isFinite(scale.suggestedMax)) include(scale.suggestedMax);

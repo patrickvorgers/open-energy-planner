@@ -18,6 +18,7 @@ function activeBlocks(steps) {
     return blocks;
 }
 
+/** Check viewport intersection before keeping a block's tooltip anchored during scroll. */
 function gridBlockIsVisible(button) {
     const bounds = button.getBoundingClientRect();
     return bounds.bottom > 0 && bounds.top < innerHeight
@@ -54,7 +55,9 @@ export function gridModeStrip(steps, positionTooltip) {
         bindBlockInspection(button, time);
     }
 
+    /** Give mouse, keyboard and touch inspection a single owner and archived period label. */
     function bindBlockInspection(button, time) {
+        /** Transfer the tooltip and its accessible description to the inspected block. */
         const show = () => {
             if (owner !== button) close();
             owner = button;
@@ -82,6 +85,7 @@ export function gridModeStrip(steps, positionTooltip) {
         listen(window, "scroll", followBlockOnScroll, true);
     }
 
+    /** Follow a visible pinned or keyboard-focused block and close other inspections when scrolling. */
     function followBlockOnScroll() {
         if (!owner) return;
         const holdsInspection = pinned || document.activeElement === owner;
