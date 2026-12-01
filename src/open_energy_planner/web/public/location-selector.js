@@ -1,3 +1,7 @@
+const MIN_PLACE_QUERY_LENGTH = 3;
+const MAX_PLACE_QUERY_LENGTH = 160;
+const PLACE_SEARCH_DEBOUNCE_MS = 250;
+
 /** Format the stored place or its installation-owned default. */
 export function locationLabel(place) {
     return place?.name ?? "Installation location";
@@ -51,7 +55,7 @@ export function createLocationSelector(parent, {initial, installation, search, o
     const label = document.createElement("label"), query = document.createElement("input");
     query.type = "search";
     query.autocomplete = "off";
-    query.maxLength = 160;
+    query.maxLength = MAX_PLACE_QUERY_LENGTH;
     query.dataset.locationQuery = "";
     label.append("Search for a place", query);
     const status = document.createElement("p"), results = document.createElement("ul");
@@ -127,12 +131,12 @@ function bindPlaceSearch({dialog, query, status, results, installation, search, 
         const version = ++sequence, name = query.value.trim();
         clearTimeout(timer);
         results.replaceChildren();
-        const ready = name.length >= 3;
+        const ready = name.length >= MIN_PLACE_QUERY_LENGTH;
         const country = installation.country;
         status.textContent = country
             ? (ready ? "Searching…" : "Enter at least three characters to search for a place.")
             : "Home Assistant installation country is unavailable.";
-        if (ready && country) timer = setTimeout(() => findPlaces(name, version), 250);
+        if (ready && country) timer = setTimeout(() => findPlaces(name, version), PLACE_SEARCH_DEBOUNCE_MS);
     }
 
     query.addEventListener("input", event => { event.stopPropagation(); refresh(); });

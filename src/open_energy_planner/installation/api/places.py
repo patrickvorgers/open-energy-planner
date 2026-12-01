@@ -5,6 +5,8 @@ from aiohttp import ClientError, web
 from .. import places
 from ..location import MAX_PLACE_NAME, valid_country
 
+MIN_PLACE_QUERY_LENGTH = 3
+
 
 def register(app, catalogue):
     """Use the accepted Home Assistant country for all place searches."""
@@ -12,7 +14,7 @@ def register(app, catalogue):
     async def search(request):
         """Return suggestions, keeping provider failures separate from empty results."""
         query = request.query.get("q", "").strip()
-        if not 3 <= len(query) <= MAX_PLACE_NAME:
+        if not MIN_PLACE_QUERY_LENGTH <= len(query) <= MAX_PLACE_NAME:
             raise web.HTTPBadRequest(text="Enter a place name of at least three characters")
         country = (catalogue.value or {}).get("country")
         if not valid_country(country):

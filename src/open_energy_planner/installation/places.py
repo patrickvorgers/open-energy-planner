@@ -8,6 +8,7 @@ from .location import MAX_PLACE_NAME, ReferencePlace
 
 GEOCODING_URL = "https://geocoding-api.open-meteo.com/v1/search"
 MAX_PLACE_RESULTS = 8
+PLACE_SEARCH_TIMEOUT_SECONDS = 5
 
 
 def _provider_places(payload, country):
@@ -56,7 +57,7 @@ async def search_places(query, country):
     """Fetch a bounded list of suggestions without using the installation coordinates."""
     params = {"name": query, "countryCode": country, "count": MAX_PLACE_RESULTS, "language": "en"}
     async with (
-        ClientSession(timeout=ClientTimeout(total=5)) as session,
+        ClientSession(timeout=ClientTimeout(total=PLACE_SEARCH_TIMEOUT_SECONDS)) as session,
         session.get(GEOCODING_URL, params=params, allow_redirects=False) as response,
     ):
         if response.status != 200:
