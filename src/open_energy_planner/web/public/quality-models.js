@@ -57,6 +57,12 @@ function addDeviceModelRows(rows, consumers) {
             dailySelection: device.model_selection,
         });
     }
+    addWaitingDeviceRows(rows, consumers, deviceLabel);
+}
+
+/** Add selected devices that have no forecast row, preserving their specific readiness. */
+function addWaitingDeviceRows(rows, consumers, deviceLabel) {
+    const result = consumers.result;
     for (const selected of consumers.selected || []) {
         const id = selected.entity_id;
         if (rows.has(id)) continue;
@@ -224,14 +230,25 @@ function appendDailyAccuracy(learning, paragraph) {
     }
 }
 
-function appendDailyComparisons(learning, paragraph) {
-    if (learning.pending_until) paragraph(`Pending measured day ends: ${when(learning.pending_until)}`);
-    for (const window of learning.windows || []) {
-        const errors = Object.entries(window.mae_kwh).map(([model, value]) => `${optionLabel(model)}: ${value.toLocaleString(undefined, {maximumFractionDigits: 4})} kWh`).join(", ");
+/** Format per-model energy errors with the same locale and precision for both measures. */
+function formatDailyModelErrors(errors) {
+    return Object.entries(errors).map(([model, value]) => `${optionLabel(model)}: ${value.toLocaleString(undefined, {maximumFractionDigits: 4})} kWh`).join(", ");
+}
+
+/** Present retained comparison days in their supplied order, identifying historical replays. */
+function appendDailyWindows(windows, paragraph) {
+    for (const window of windows) {
+        const errors = formatDailyModelErrors(window.mae_kwh);
         paragraph(`${dateLabel(window.day)}${window.source === "historical_replay" ? " (historical replay)" : ""}: Mean absolute hourly error: ${errors}.`);
-        const totals = Object.entries(window.daily_energy_error_kwh || {}).map(([model, value]) => `${optionLabel(model)}: ${value.toLocaleString(undefined, {maximumFractionDigits: 4})} kWh`).join(", ");
+        const totals = formatDailyModelErrors(window.daily_energy_error_kwh || {});
         if (totals) paragraph(`${dateLabel(window.day)}: Absolute daily energy error: ${totals}.`);
     }
+}
+
+/** Show retained comparison windows and the reasons that other evidence is unavailable. */
+function appendDailyComparisons(learning, paragraph) {
+    if (learning.pending_until) paragraph(`Pending measured day ends: ${when(learning.pending_until)}`);
+    appendDailyWindows(learning.windows || [], paragraph);
     if (learning.excluded_reason === "controlled_use") paragraph("Days with planned device operation are excluded from spontaneous-use comparisons. A planned shift does not prove a behavior forecast was wrong.");
     if (learning.excluded_reason === "control_history_unavailable") paragraph("Published control history is unavailable. The simpler model remains active until intervention evidence can be checked.");
     if (learning.training_quality) {

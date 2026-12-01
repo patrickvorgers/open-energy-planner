@@ -1,5 +1,6 @@
 """Show truthful weather-model readiness beside a full synthetic day on desktop and mobile."""
 
+import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -133,16 +134,22 @@ def test_weather_candidate_waiting_rejected_and_validated_are_separate_from_acti
             forecast={"model": "xgboost-weather-v1"},
             model_selection={
                 "status": "accuracy_validated",
-                "completed_windows": 1,
+                "completed_windows": 2,
                 "historical_seasons": {"winter": 0, "spring": 0, "summer": 0, "autumn": 1},
                 "excluded_reason": "controlled_use",
                 "windows": [
+                    {
+                        "day": "2026-10-26",
+                        "source": "live",
+                        "mae_kwh": {"baseline": 0.16, "ridge": 0.1, "weather": 0.05},
+                        "daily_energy_error_kwh": {"baseline": 1.4, "ridge": 0.91, "weather": 0.28},
+                    },
                     {
                         "day": "2026-10-25",
                         "source": "historical_replay",
                         "mae_kwh": {"baseline": 0.14, "ridge": 0.09, "weather": 0.04},
                         "daily_energy_error_kwh": {"baseline": 1.15, "ridge": 0.8, "weather": 0.24},
-                    }
+                    },
                 ],
             },
         )
@@ -170,12 +177,32 @@ def test_weather_candidate_waiting_rejected_and_validated_are_separate_from_acti
     details = page.locator(".quality-current-model")
     expect(page.locator(".quality-current-summary")).to_contain_text("Component forecast model")
     if status == "historical_replay":
-        expect(details).to_contain_text("1 complete local day, including 1 historical replay")
+        expect(page.locator(".quality-current-summary")).to_contain_text(
+            "Component forecast model: xgboost-weather-v1"
+        )
+        expect(details).to_contain_text("2 complete local days, including 1 historical replay")
         expect(details).to_contain_text(
             "Historical test days by season: Winter: 0, Spring: 0, Summer: 0, Autumn: 1."
         )
-        expect(details).to_contain_text("(historical replay)")
-        expect(details).to_contain_text("Absolute daily energy error")
+        hourly_errors = details.locator("p").filter(has_text="Mean absolute hourly error")
+        expect(hourly_errors).to_have_count(2)
+        expect(hourly_errors.nth(0)).to_contain_text(
+            re.compile(r"Baseline: 0[.,]16 kWh, Ridge: 0[.,]1 kWh, Weather: 0[.,]05 kWh")
+        )
+        expect(hourly_errors.nth(1)).to_contain_text(
+            re.compile(
+                r"\(historical replay\): Mean absolute hourly error: "
+                r"Baseline: 0[.,]14 kWh, Ridge: 0[.,]09 kWh, Weather: 0[.,]04 kWh"
+            )
+        )
+        daily_errors = details.locator("p").filter(has_text="Absolute daily energy error")
+        expect(daily_errors).to_have_count(2)
+        expect(daily_errors.nth(0)).to_contain_text(
+            re.compile(r"Baseline: 1[.,]4 kWh, Ridge: 0[.,]91 kWh, Weather: 0[.,]28 kWh")
+        )
+        expect(daily_errors.nth(1)).to_contain_text(
+            re.compile(r"Baseline: 1[.,]15 kWh, Ridge: 0[.,]8 kWh, Weather: 0[.,]24 kWh")
+        )
         expect(details).to_contain_text("Days with planned device operation are excluded")
         expect(details).not_to_contain_text("complete forward days")
     else:
