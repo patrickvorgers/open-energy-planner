@@ -123,6 +123,7 @@ class _BatteryTrajectories:
     """Track stored energy, fixed calibration commands and wear for one plan check."""
 
     def __init__(self, batteries, tolerance, close):
+        """Seed per-battery stored energy and empty calibration and wear totals for this check."""
         self.batteries = batteries
         self.tolerance = tolerance
         self.close = close
@@ -265,6 +266,8 @@ def _validate_inverters(problem, duration_hours, flows, tolerance, close):
 
 @dataclass(frozen=True)
 class _IntervalFlows:
+    """Index one interval's battery, inverter and Solar flows by their physical IDs."""
+
     batteries: dict[str, BatteryFlow]
     inverters: dict[str, InverterFlow]
     solar: dict[str, PVFlow]
