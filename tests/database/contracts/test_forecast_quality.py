@@ -1776,6 +1776,17 @@ def test_solar_day_api_combines_original_weather_and_independent_satellite_cache
         assert len(result["sources"]) == 1
         return result["sources"][0]
 
+    def assert_hourly_forecast(hourly, roof):
+        """Match every production hour while preserving real zeroes and irradiance gaps."""
+        assert [row["satellite_w_m2"] for row in hourly["hours"][:3]] == [0, None, 300]
+        assert hourly["hours"][0]["forecast_w_m2"] == 100
+        assert len(hourly["hours"]) == len(roof["rows"])
+        for actual, expected in zip(hourly["hours"], roof["rows"], strict=True):
+            for key in ("start", "end", "predicted_kwh", "measured_kwh"):
+                assert actual[key] == expected[key]
+        assert hourly["irradiance"]["observed_hours"] == 2
+        assert "weather_location" not in hourly
+
     async def scenario():
         """Verify authentication, real archived joins, cache reuse and restart on the app-owned database."""
         token = "satellite-quality-test-0123456789"
@@ -1815,15 +1826,7 @@ def test_solar_day_api_combines_original_weather_and_independent_satellite_cache
                 assert reference["rows"][0]["satellite_w_m2"] == 0
                 assert reference["rows"][1]["satellite_w_m2"] is None
                 assert reference["rows"][2]["satellite_w_m2"] == 300
-                hourly = await mcp_hourly(client, read_token)
-                assert [row["satellite_w_m2"] for row in hourly["hours"][:3]] == [0, None, 300]
-                assert hourly["hours"][0]["forecast_w_m2"] == 100
-                assert len(hourly["hours"]) == len(roof["rows"])
-                for actual, expected in zip(hourly["hours"], roof["rows"], strict=True):
-                    for key in ("start", "end", "predicted_kwh", "measured_kwh"):
-                        assert actual[key] == expected[key]
-                assert hourly["irradiance"]["observed_hours"] == 2
-                assert "weather_location" not in hourly
+                assert_hourly_forecast(await mcp_hourly(client, read_token), roof)
                 assert source.calls == (1 if restart == 0 else 4)
                 repeated = await (await client.get(path, headers=headers)).json()
                 assert repeated["series"][0]["rows"] == roof["rows"]

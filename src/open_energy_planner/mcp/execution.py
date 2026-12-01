@@ -33,11 +33,9 @@ def _next_ev_charge(steps, identity, session, now):
         if _instant(step["start"]) <= now:
             continue
         command = step["devices"].get(identity, {})
-        if (
-            command.get("kind") == "ev"
-            and command["power_w"] > 0
-            and (session is None or command.get("session_id") == session)
-        ):
+        if command.get("kind") != "ev" or command["power_w"] <= 0:
+            continue
+        if session is None or command.get("session_id") == session:
             return step["start"]
     return None
 
@@ -54,14 +52,19 @@ def _device_row(kind, identity, command, observed):
     }
 
 
+def _matches_ev_session(session, command):
+    """Distinguish a known match, known mismatch and missing session evidence."""
+    planned_session = command.get("session_id") if command else None
+    return session == planned_session if session and planned_session else None
+
+
 def _ev_rows(ev, steps, commands, now):
     """Match fresh EV captures to their active and upcoming connection-session advice."""
     points = {point["id"]: point for point in ev.live(now)}
     for identity in sorted(commands.keys() | points.keys()):
         command, actual = commands.get(identity), points.get(identity, {})
         session = actual.get("session_id")
-        planned_session = command.get("session_id") if command else None
-        matches = session == planned_session if session and planned_session else None
+        matches = _matches_ev_session(session, command)
         running = bool(command and command["power_w"] > 0 and matches is not False)
         observed = (
             {
@@ -90,6 +93,15 @@ def _command_rows(step, kind):
     }
 
 
+def _battery_rows(live, commands, now):
+    """Keep both batteries with advice and batteries with observation-only evidence."""
+    observations = _battery_evidence(live, now)
+    return [
+        _device_row("battery", identity, commands.get(identity), observations.get(identity))
+        for identity in sorted(commands.keys() | observations.keys())
+    ]
+
+
 def _current_step(steps, now):
     """Use the half-open interval from the same command envelope sent to Home Assistant."""
     return next(
@@ -104,14 +116,7 @@ def execution_status(planning, *, device_id=None, now=None):
     now = datetime.now(UTC) if now is None else now
     steps = plan.get("steps", ()) if plan else ()
     step = _current_step(steps, now)
-    battery_observations = _battery_evidence(planning.live, now)
-    battery_commands = _command_rows(step, "battery")
-    batteries = [
-        _device_row(
-            "battery", identity, battery_commands.get(identity), battery_observations.get(identity)
-        )
-        for identity in sorted(battery_commands.keys() | battery_observations.keys())
-    ]
+    batteries = _battery_rows(planning.live, _command_rows(step, "battery"), now)
     rows = [*batteries, *_ev_rows(planning.ev, steps, _command_rows(step, "ev"), now)]
     selected = [row for row in rows if device_id is None or row["device_id"] == device_id]
     if device_id is not None and not selected:

@@ -184,6 +184,12 @@ def test_execution_preserves_zero_advice_and_matches_the_next_ev_session():
         }
     ]
 
+    point["session_id"] = "new-connection"
+    replaced_session = execution_status(planning, now=now)["devices"][0]
+    assert replaced_session["observed_session_matches_command"] is False
+    assert replaced_session["next_planned_charge_at"] is None
+    assert replaced_session["observed"]["power_w"] == 3600
+
     state["command_suspended"] = True
     suspended = execution_status(planning, now=now)
     assert suspended["plan"] is None and suspended["current_plan_acknowledged"] is None
