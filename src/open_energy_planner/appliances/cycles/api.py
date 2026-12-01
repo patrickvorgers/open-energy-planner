@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime
 from functools import partial
 from time import monotonic
@@ -15,6 +16,8 @@ from open_energy_planner.appliances.cycles.raw import MAX_RAW_BODY_BYTES
 from open_energy_planner.appliances.sources import SOURCE_ALREADY_ASSIGNED
 from open_energy_planner.runtime.diagnostics.logging import request_error_message
 from open_energy_planner.storage.writes import complete_write
+
+CYCLE_STATUS = web.AppKey("cycle_status", Callable)
 
 # Only these reviewed owned literals may cross the public error boundary.
 PUBLIC_VALIDATION_MESSAGES = (
@@ -396,6 +399,11 @@ def _start_authority_is_current(repository, lock, view, plan, first_expiry):
 def register(app, service, repository, live, lock, ev, thermal, *, mark_command_free):
     """Serialize readiness, measurements and execution events with plan admission."""
 
+    async def read_status():
+        """Read committed evidence without exporting current start authorization."""
+        view = lock.settings.appliances
+        return await asyncio.to_thread(view.document, datetime.now(UTC))
+
     async def state(request):
         """Project committed evidence and only still-current start requests."""
         view = lock.settings.appliances
@@ -502,5 +510,6 @@ def register(app, service, repository, live, lock, ev, thermal, *, mark_command_
                 )
             ) from None
 
+    app[CYCLE_STATUS] = read_status
     app.router.add_get("/v1/appliances", state)
     app.router.add_post("/v1/appliances/{operation}", mutate)

@@ -501,6 +501,34 @@ def test_missing_or_unusable_components_block_planning_without_defaults(tmp_path
         source.current(configuration(), NOW)
 
 
+@pytest.mark.parametrize(
+    ("recorded_at", "with_prices", "reason"),
+    [
+        (None, False, "contract_not_configured"),
+        (NOW + timedelta(seconds=1), False, "market_prices_unavailable"),
+        (NOW + timedelta(seconds=1), True, "contract_revision_from_future"),
+    ],
+)
+def test_unready_tariff_inputs_reject_before_reading_forecasts(
+    tmp_path, recorded_at, with_prices, reason
+):
+    """Report the first unavailable tariff input without asking the forecast for a planning basis."""
+    source = input_source(tmp_path)
+    rules = replace(contract(), recorded_at=recorded_at) if recorded_at else None
+    source.contract = lambda: rules
+    if not with_prices:
+        source.prices = lambda: None
+
+    def unexpected_forecast(*_arguments, **_options):
+        """Detect a forecast read before both tariffs and prices are ready."""
+        pytest.fail("Forecast must remain unread until contract and market prices are ready")
+
+    source.future.current = unexpected_forecast
+
+    with pytest.raises(InputsUnavailable, match=f"^{reason}$"):
+        source.current(configuration(), NOW)
+
+
 def test_rolling_reads_do_not_churn_effective_price_version(tmp_path):
     """Read the same source/rules a minute later. Clipping changes evidence times but not the semantic price revision."""
     source = input_source(tmp_path)

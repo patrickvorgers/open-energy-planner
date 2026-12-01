@@ -48,6 +48,23 @@ def _available_solar_candidates(documents, original_version):
         return ()
 
 
+def _candidate_steps(candidate, original, identity, field):
+    """Use only forecasts from the frozen issue and configuration for this source."""
+    if (
+        candidate["configuration_version"] != original["configuration_version"]
+        or candidate["issued_at"] != original["issued_at"]
+        or candidate["model"] == original["model"]
+    ):
+        return ()
+    if not field:
+        return candidate["steps"]
+    return [
+        {"start": item["start"], "duration_h": item["duration_h"], "kwh": item[field]}
+        for item in candidate["energies"]
+        if item["source_id"] == identity
+    ]
+
+
 def alternatives(
     documents,
     original,
@@ -74,21 +91,7 @@ def alternatives(
     for candidate, models in retained_candidates:
         if models:
             candidate = {**candidate, "model": models.get(identity, candidate["model"])}
-        if (
-            candidate["configuration_version"] != original["configuration_version"]
-            or candidate["issued_at"] != original["issued_at"]
-            or candidate["model"] == original["model"]
-        ):
-            continue
-        steps = (
-            [
-                {"start": item["start"], "duration_h": item["duration_h"], "kwh": item[field]}
-                for item in candidate["energies"]
-                if item["source_id"] == identity
-            ]
-            if field
-            else candidate["steps"]
-        )
+        steps = _candidate_steps(candidate, original, identity, field)
         if not steps:
             continue
         result.append(
@@ -236,6 +239,17 @@ def _household_measurements(configuration, excluded_devices):
     return terms, "Residual household consumption"
 
 
+def _read_original_household_forecast(entry, version, documents):
+    """Resolve the exact household forecast and measurement terms captured together."""
+    prefix = "consumer-forecast-" if entry["model"] == "consumer-composite-v1" else "forecast-"
+    forecast = documents.read(prefix + version + ".json")["forecast"]
+    if forecast["version"] != version:
+        raise ValueError("Original demand forecast reference mismatch")
+    configuration = documents.read("configuration-" + entry["configuration_version"] + ".json")
+    terms, title = _household_measurements(configuration, forecast.get("excluded_devices"))
+    return forecast, terms, title
+
+
 def _append_demand_evidence(
     result, entries, plan, archive, demand_documents, sources, start, end, now, names
 ):
@@ -243,18 +257,9 @@ def _append_demand_evidence(
     for entry in entries:
         version = entry["forecast_version"]
         try:
-            path = (
-                "consumer-forecast-" + version + ".json"
-                if entry["model"] == "consumer-composite-v1"
-                else "forecast-" + version + ".json"
+            forecast, terms, title = _read_original_household_forecast(
+                entry, version, demand_documents
             )
-            forecast = demand_documents.read(path)["forecast"]
-            if forecast["version"] != version:
-                raise ValueError("Original demand forecast reference mismatch")
-            configuration = demand_documents.read(
-                "configuration-" + entry["configuration_version"] + ".json"
-            )
-            terms, title = _household_measurements(configuration, forecast.get("excluded_devices"))
             actual, receipt = measured(archive, sources, terms, start, end)
             controlled = bool(plan.get("forecast_quality_controlled"))
             issue = (
@@ -499,6 +504,33 @@ def _append_solar_evidence(
             result["issues"].append("Original solar forecast evidence unavailable")
 
 
+def _evidence_window(intervals, window):
+    """Use the frozen day bounds or align a retained plan to its bounded UTC hours."""
+    if window is not None:
+        return window
+    start = (
+        datetime.fromisoformat(intervals[0]["start"])
+        .astimezone(UTC)
+        .replace(minute=0, second=0, microsecond=0)
+    )
+    last = intervals[-1]
+    finish = datetime.fromisoformat(last["start"]) + timedelta(hours=last["duration_h"])
+    end = min(
+        finish.replace(minute=0, second=0, microsecond=0),
+        start + timedelta(hours=MAX_VIEW_HOURS),
+    )
+    return start, end
+
+
+def _unavailable_feedback_sensors(feedback_by_source, now):
+    """Reject feedback that lacks its captured sensor identity or is newer than the evaluation."""
+    return {
+        binding[2]
+        for binding, history in feedback_by_source.items()
+        if history is None or history.entity_id != binding[2] or history.checked_until > now
+    }
+
+
 def evidence(
     plan,
     archive,
@@ -533,11 +565,7 @@ def evidence(
         and return None for their absent plan_id and generated_at.
     """
     feedback_by_source = solar_feedback or {}
-    unavailable_sensors = {
-        binding[2]
-        for binding, history in feedback_by_source.items()
-        if history is None or history.entity_id != binding[2] or history.checked_until > now
-    }
+    unavailable_sensors = _unavailable_feedback_sensors(feedback_by_source, now)
     result = {
         "plan_id": plan.get("plan_id"),
         "generated_at": plan.get("generated_at"),
@@ -553,20 +581,7 @@ def evidence(
             **result,
             "issues": ["This original plan predates retained forecast-quality source bindings"],
         }
-    if window is not None:
-        start, end = window
-    else:
-        start = (
-            datetime.fromisoformat(intervals[0]["start"])
-            .astimezone(UTC)
-            .replace(minute=0, second=0, microsecond=0)
-        )
-        last = intervals[-1]
-        finish = datetime.fromisoformat(last["start"]) + timedelta(hours=last["duration_h"])
-        end = min(
-            finish.replace(minute=0, second=0, microsecond=0),
-            start + timedelta(hours=MAX_VIEW_HOURS),
-        )
+    start, end = _evidence_window(intervals, window)
     _append_demand_evidence(
         result,
         snapshot.get("demand_evidence", []),

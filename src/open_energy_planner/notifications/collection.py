@@ -79,6 +79,7 @@ class NotificationCenter:
                 if text is not None:
                     return text
             except Exception as error:
+                # A provider failure must not stop other owners explaining this cause.
                 if evidence := self._failure((source.owner, "explain"), error):
                     _LOGGER.exception(
                         "Notification source %s failed (%s)",
@@ -95,18 +96,9 @@ class NotificationCenter:
         unavailable = []
         for source in self._ordered():
             try:
-                current = source.read()
-                if current is None:
-                    unavailable.append(source.owner)
-                else:
-                    current = tuple(current)
-                    if any(not isinstance(notice, Notification) for notice in current):
-                        raise TypeError("Invalid notification source result")
-                    if len({notice.key for notice in current}) != len(current):
-                        raise ValueError("Duplicate notification keys in a source")
-                    self._last[source.owner] = current
-                    self._failed.discard((source.owner, "read"))
+                current = _read_source_notices(source)
             except Exception as error:
+                # One failed provider must not clear its evidence or block other owners.
                 if evidence := self._failure((source.owner, "read"), error):
                     _LOGGER.exception(
                         "Notification source %s failed (%s)",
@@ -114,12 +106,29 @@ class NotificationCenter:
                         type(error).__name__,
                         exc_info=evidence,
                     )
+                current = None
+            stale = current is None
+            if stale:
                 unavailable.append(source.owner)
+            else:
+                self._last[source.owner] = current
+                self._failed.discard((source.owner, "read"))
             for notice in self._last.get(source.owner, ()):
                 notices.setdefault(
                     notice.key,
-                    notice.document(
-                        source.owner, stale=source.owner in unavailable, fallback=source.fallback
-                    ),
+                    notice.document(source.owner, stale=stale, fallback=source.fallback),
                 )
         return {"notifications": list(notices.values()), "unavailable_sources": unavailable}
+
+
+def _read_source_notices(source):
+    """Accept only a complete owner read with unique, validated notices."""
+    current = source.read()
+    if current is None:
+        return None
+    notices = tuple(current)
+    if any(not isinstance(notice, Notification) for notice in notices):
+        raise TypeError("Invalid notification source result")
+    if len({notice.key for notice in notices}) != len(notices):
+        raise ValueError("Duplicate notification keys in a source")
+    return notices

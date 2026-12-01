@@ -2,6 +2,7 @@ import {money, when, percentage, inputNumber, useHomeAssistantTimezone, sourceNa
 import {SaveBar} from "./save-bar.js";
 import {sessionResponse} from "./settings-actions.js";
 import {InstallationLayout} from "./installation-layout.js";
+import {mcpSettings} from "./mcp-settings.js";
 import {PriceSourceSettings} from "./price-sources.js";
 import {appendOptions, installationField, setupSensorChoices} from "./setup-fields.js";
 import {sourceRefresh} from "./source-refresh.js";
@@ -142,6 +143,7 @@ async function api(path, method = "GET", body, signal) {
     signal?.throwIfAborted();
     return value;
 }
+const refreshMCP = mcpSettings(api);
 /** Build one physical draft field with the current matching Home Assistant choices. */
 function field(parent, title, key, value, options = {}) {
     if (options.list) options.choices = sensorChoices(options.list, value);
@@ -475,15 +477,8 @@ function addBatteryCalibration(node, old) {
     node.append(status);
 }
 
-/** Build a battery editor with HA-owned measurements/capacity and app-owned limits. Hybrid labels retain stable converter option values. */
-function addBattery(old = {}) {
-    old = { ...old, device_id: old.device_id || config.devices.find((d) => d.kind === "battery" && d.energy_entity === old.energy_entity).id };
-    const own =
-        (config.installation?.inverters || []).find(
-            (i) => i.inverter_id === old.inverter_id,
-        ) || {};
-    const node = row("battery-rows", batteryRows, "Battery", old);
-    addBatteryReadings(node, old);
+/** Add the power limits and the user-owned zero-grid capability. */
+function addBatteryPowerControls(node, old) {
     field(
         node,
         "Maximum charge power (kW)",
@@ -501,6 +496,10 @@ function addBattery(old = {}) {
     field(node, "Can follow zero grid target", "can_follow_grid", old.can_follow_grid ?? false, {
         type: "checkbox",
     });
+}
+
+/** Keep each hybrid converter option tied to its stable inverter ID. */
+function addBatteryConverterFields(node, inverterId, own) {
     const hybrids = solarRows
         .map((item) => values(item.node))
         .filter((i) => i.hybrid)
@@ -509,7 +508,7 @@ function addBattery(old = {}) {
         node,
         "Converter connection",
         "connection",
-        own.hybrid ? old.inverter_id : "standalone",
+        own.hybrid ? inverterId : "standalone",
         {
             choices: [
                 ["standalone", "Own inverter"],
@@ -531,6 +530,19 @@ function addBattery(old = {}) {
         own.efficiency ?? 0.96,
         { type: "number", min: "0.5", max: "1" },
     );
+}
+
+/** Build a battery editor with HA-owned measurements/capacity and app-owned limits. Hybrid labels retain stable converter option values. */
+function addBattery(old = {}) {
+    old = { ...old, device_id: old.device_id || config.devices.find((d) => d.kind === "battery" && d.energy_entity === old.energy_entity).id };
+    const own =
+        (config.installation?.inverters || []).find(
+            (i) => i.inverter_id === old.inverter_id,
+        ) || {};
+    const node = row("battery-rows", batteryRows, "Battery", old);
+    addBatteryReadings(node, old);
+    addBatteryPowerControls(node, old);
+    addBatteryConverterFields(node, old.inverter_id, own);
     field(
         node,
         "Minimum state of charge (%)",
@@ -1058,6 +1070,7 @@ $("connect").onsubmit = async (event) => {
         await load();
         $("token").value = "";
         refreshPairing();
+        refreshMCP();
     } catch (error) {
         status(error.message);
     }
@@ -1271,6 +1284,7 @@ async function initializeIngress() {
         $("connect").hidden = true;
         await load();
         refreshPairing();
+        refreshMCP();
     } catch (error) {
         status("Waiting for the Home Assistant app connection: " + error.message);
     }

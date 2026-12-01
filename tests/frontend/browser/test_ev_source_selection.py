@@ -316,6 +316,22 @@ def test_ev_integration_selection_filters_sources_and_saves_ha_vehicle_name(app_
     """Desktop/tablet/mobile filter real sources, align controls and preserve independent Energy ownership."""
     page, url = app_page
     site = request.node.callspec.params["app_site"] or "standalone"
+    body = _publish_vehicle_and_charger_choices(app_page)
+    page.goto(url + "/appliance-settings/ev")
+    if site == "standalone":
+        page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+        page.get_by_role("button", name="Connect", exact=True).click()
+    saved_vehicle = _save_selected_vehicle_source(app_page)
+    _assert_vehicle_source_change_is_a_draft(app_page, saved_vehicle)
+    _choose_energy_owned_charge_point(page)
+    _capture_charge_point_source_alignment(page, site)
+    _assert_charge_point_save_and_cancel(app_page)
+    _change_charge_point_connection_source(app_page, body)
+
+
+def _publish_vehicle_and_charger_choices(app_page):
+    """Discover exact HA providers, misleading sources and the Energy-owned power link."""
+    page, url = app_page
     body = discover(page, url)
     for entity_id, name, unit, kind, integration_id, integration_name in (
         ("sensor.car_charge", "Battery level", "%", "", "car", "Family car"),
@@ -358,10 +374,13 @@ def test_ev_integration_selection_filters_sources_and_saves_ha_vehicle_name(app_
     headers = {"Authorization": "Bearer " + TOKEN}
     response = page.request.post(url + "/v1/ha/catalogue", headers=headers, data=body)
     assert response.ok, "Home Assistant catalogue request failed"
-    page.goto(url + "/appliance-settings/ev")
-    if site == "standalone":
-        page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-        page.get_by_role("button", name="Connect", exact=True).click()
+    return body
+
+
+def _save_selected_vehicle_source(app_page):
+    """Keep the exact selected SoC source and use the owning integration's name."""
+    page, url = app_page
+    headers = {"Authorization": "Bearer " + TOKEN}
     add_ev_appliance(page, "vehicle")
     choose_integration(page, "car")
     soc = page.get_by_label("Vehicle state of charge", exact=True)
@@ -387,20 +406,27 @@ def test_ev_integration_selection_filters_sources_and_saves_ha_vehicle_name(app_
     saved = page.request.get(url + "/v1/ev", headers=headers).json()
     assert saved["vehicles"][0]["name"] == "Family car"
     assert saved["vehicles"][0]["soc_entity"] == "sensor.car_charge"
+    return saved["vehicles"]
+
+
+def _assert_vehicle_source_change_is_a_draft(app_page, saved_vehicles):
+    """Cancel a provider switch and save valid settings without a selection filter."""
+    page, url = app_page
+    headers = {"Authorization": "Bearer " + TOKEN}
     page.get_by_role("button", name="Edit settings", exact=True).click()
     open_vehicle_section(page, "basics")
     choose_integration(page, "")
     expect(page.get_by_label("Vehicle state of charge", exact=True)).to_have_value(
         "sensor.car_charge"
     )
-    assert page.request.get(url + "/v1/ev", headers=headers).json()["vehicles"] == saved["vehicles"]
+    assert page.request.get(url + "/v1/ev", headers=headers).json()["vehicles"] == saved_vehicles
     choose_integration(page, "car2")
     expect(page.get_by_label("Vehicle state of charge", exact=True)).to_have_value(
         "sensor.second_car"
     )
     page.get_by_role("button", name="Cancel", exact=True).click()
     expect(page.locator("#dirty")).to_have_text("All changes saved.")
-    assert page.request.get(url + "/v1/ev", headers=headers).json()["vehicles"] == saved["vehicles"]
+    assert page.request.get(url + "/v1/ev", headers=headers).json()["vehicles"] == saved_vehicles
     page.get_by_role("button", name="Edit settings", exact=True).click()
     open_vehicle_section(page, "basics")
     choose_integration(page, "")
@@ -413,6 +439,10 @@ def test_ev_integration_selection_filters_sources_and_saves_ha_vehicle_name(app_
     saved_vehicle = page.request.get(url + "/v1/ev", headers=headers).json()["vehicles"][0]
     assert saved_vehicle["soc_entity"] == "sensor.car_charge"
     assert saved_vehicle["capacity_kwh"] == 61
+
+
+def _choose_energy_owned_charge_point(page):
+    """Select physical connection independently of the fixed Energy meter and AC power."""
     add_ev_appliance(page, "point")
     point = page.locator("#points > section:visible")
     expect(point.get_by_label("Home Assistant integration", exact=True)).to_have_count(0)
@@ -431,6 +461,10 @@ def test_ev_integration_selection_filters_sources_and_saves_ha_vehicle_name(app_
     page.get_by_label("Minimum active charging power (kW)", exact=True).fill("1.4")
     page.get_by_label("Maximum charging power (kW)", exact=True).fill("11")
     page.get_by_role("checkbox", name="Family car", exact=True).check()
+
+
+def _capture_charge_point_source_alignment(page, site):
+    """Check responsive field alignment and capture the resulting editor."""
     if page.viewport_size["width"] >= 768:
         for left, right in (
             ("Charging consumption meter", "Measured AC charging power"),
@@ -449,6 +483,12 @@ def test_ev_integration_selection_filters_sources_and_saves_ha_vehicle_name(app_
         path=str(directory / f"ev-source-selection-{page.viewport_size['width']}-{site}.png"),
         full_page=True,
     )
+
+
+def _assert_charge_point_save_and_cancel(app_page):
+    """Verify the committed source identities and restore the saved draft after editing."""
+    page, url = app_page
+    headers = {"Authorization": "Bearer " + TOKEN}
     page.get_by_role("button", name="Save settings", exact=True).click()
     expect(page.locator("#dirty")).to_have_text("All changes saved.")
     saved = page.request.get(url + "/v1/ev", headers=headers).json()
@@ -466,6 +506,12 @@ def test_ev_integration_selection_filters_sources_and_saves_ha_vehicle_name(app_
     page.get_by_role("button", name="Cancel", exact=True).click()
     expect(page.locator("#dirty")).to_have_text("All changes saved.")
     assert page.request.get(url + "/v1/ev", headers=headers).json()["points"] == saved["points"]
+
+
+def _change_charge_point_connection_source(app_page, body):
+    """Keep the same Energy sources when replacing the physical connection helper."""
+    page, url = app_page
+    headers = {"Authorization": "Bearer " + TOKEN}
     for entity in body["entities"]:
         if entity["entity_id"] == "binary_sensor.charge_plug":
             entity.update(integration_id="car", integration_name="Family car")

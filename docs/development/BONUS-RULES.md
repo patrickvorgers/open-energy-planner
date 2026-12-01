@@ -55,10 +55,13 @@ variable. No executable script or source-route filter is accepted.
 
 Window choices are `always`, `clock`, `daylight` or `monthly_schedule`. Clock windows require the two
 HH:MM fields, support crossing midnight and use the contractual timezone.
-Daylight uses the configured HA latitude, longitude and timezone. Other windows
-require absent or null clock fields. All windows are half-open. Both repeated autumn clock
+Daylight defaults to the exact HA latitude, longitude and timezone. An explicit
+`daylight_location` stores a named reference place and its coordinates and timezone
+with the rule. The same location determines the eligibility check and UTC edges.
+The counter calendar continues to use the contract timezone. Other windows
+require absent or null clock fields and omit `daylight_location`. All windows are half-open. Both repeated autumn clock
 hours are considered. Nonexistent spring clock edges are skipped. The offset
-transition itself splits billing when clock eligibility changes there. Missing HA
+transition itself splits billing when clock eligibility changes there. Missing effective
 location or a polar date without a sunrise/sunset pair produces an explicit
 unavailable-window reason, never an invented paid interval.
 

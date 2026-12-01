@@ -133,9 +133,13 @@ def test_manual_refresh_does_not_start_overlapping_evidence_reads(app_page):
 
 
 def test_uncertain_post_keeps_exact_retry_identity_without_automatic_repetition(app_page):
-    """An accepted write with a lost reply remains an uncertain draft and explicit UUID retry creates no duplicate."""
+    """A write aborts stale evidence reads but keeps an uncertain accepted request safe to retry."""
     page, url = app_page
     headers, card = open_requests(page, url)
+    hold_read_body(page, "/v1/ev")
+    page.locator("#refresh-evidence").click()
+    page.wait_for_function("() => window.heldReads.length === 1")
+    page.evaluate("() => { window.fetch = window.originalEvReadFetch; }")
     page.evaluate(
         """privateValue => {
         const original = window.fetch;
@@ -155,6 +159,7 @@ def test_uncertain_post_keeps_exact_retry_identity_without_automatic_repetition(
     card.get_by_role("button", name="Plan charging request", exact=True).click()
     expect(card.get_by_role("status")).to_contain_text("could not be confirmed")
     expect(card.get_by_role("status")).not_to_contain_text(PRIVATE_SENTINEL)
+    assert page.evaluate("window.heldReads[0].aborted")
     assert page.evaluate("window.evWrites.length") == 1
     assert not page.evaluate("window.evWrites[0].hasSignal")
     page.locator("#refresh-evidence").click()
@@ -163,5 +168,5 @@ def test_uncertain_post_keeps_exact_retry_identity_without_automatic_repetition(
     expect(card).to_contain_text("Planned charging request")
     writes = page.evaluate("window.evWrites")
     assert len(writes) == 2
-    assert writes[0]["body"]["request_id"] == writes[1]["body"]["request_id"]
+    assert writes[0]["body"] == writes[1]["body"]
     assert len(page.request.get(url + "/v1/ev/requests", headers=headers).json()["requests"]) == 1
