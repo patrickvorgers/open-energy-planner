@@ -76,7 +76,7 @@ and [Zonnebonus details](https://www.zonneplan.nl/energie/zonnebonus).
 | Base export price | `market` |
 | Separate bonus rate | `0.02 + 0.10 * max(market + 0.02, 0)` |
 | Price condition | Disabled. The formula applies the positive-price test to the percentage alone |
-| Paid window | Daylight. Choose **Change location** and select **De Bilt · Utrecht · Netherlands** |
+| Paid window | Daylight. Choose **Change location** and select **De Bilt** |
 | Annual cap | 7,500 kWh shared by both components |
 | Battery protection | Enabled |
 | Annual reset | Calendar year (1 January, Europe/Amsterdam in this example) |

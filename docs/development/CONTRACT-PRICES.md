@@ -131,7 +131,9 @@ values. All visible selection labels use sentence case and readable spaces.
 location** to search for a place in the installation country. The search uses
 [Open-Meteo Geocoding](https://open-meteo.com/en/docs/geocoding-api) and
 [GeoNames](https://www.geonames.org/). OEP sends the typed place name and country
-code. After saving, the rule uses its stored coordinates and timezone for sunrise
+code. Results show the place name. Places that share a name include a region or
+coordinates when needed to distinguish them. After saving, the rule uses its
+stored coordinates and timezone for sunrise
 and sunset. **Use installation location** restores the Home Assistant default.
 The place search is only used while choosing a location.
 

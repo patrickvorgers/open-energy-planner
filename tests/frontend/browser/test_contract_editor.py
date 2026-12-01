@@ -2393,6 +2393,50 @@ def test_bonus_battery_export_option_round_trips_without_creating_a_second_date(
     )
 
 
+def test_daylight_search_adds_regions_only_to_repeated_place_names(app_page):
+    """Distinguish matching names and display a unique place without its region or country."""
+    page, url = app_page
+    discover(page, url)
+    page.goto(url + "/contract")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    edit_price_rule(page)
+    page.get_by_role("checkbox", name="Include export bonus", exact=True).check()
+    page.get_by_label("Paid window", exact=True).select_option("daylight")
+    place = {"country": "NL", "timezone": "Europe/Amsterdam"}
+    results = [
+        {
+            **place,
+            "name": "Bergen",
+            "region": "North Holland",
+            "latitude": 52.67,
+            "longitude": 4.70,
+        },
+        {**place, "name": "Bergen", "region": "Limburg", "latitude": 51.60, "longitude": 6.03},
+        {**place, "name": "Bergen", "region": "Limburg", "latitude": 51.57, "longitude": 6.09},
+        {
+            **place,
+            "name": "Bergen aan Zee",
+            "region": "North Holland",
+            "latitude": 52.66,
+            "longitude": 4.63,
+        },
+    ]
+    page.route("**/v1/locations/search?*", lambda route: route.fulfill(json={"places": results}))
+    page.get_by_role("button", name="Change location", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Change location", exact=True)
+    dialog.get_by_role("searchbox", name="Search for a place").fill("Bergen")
+    expect(dialog.locator("ul button")).to_have_text(
+        [
+            "Bergen · North Holland",
+            "Bergen · 51.600, 6.030",
+            "Bergen · 51.570, 6.090",
+            "Bergen aan Zee",
+        ]
+    )
+    dialog.screenshot(path=f"results/ci/daylight-ambiguous-{page.viewport_size['width']}.png")
+
+
 def test_daylight_reference_defaults_to_installation_and_round_trips(app_page):
     """Desktop and mobile change a fixed place, save it and return to the installation."""
     page, url = app_page
@@ -2422,11 +2466,11 @@ def test_daylight_reference_defaults_to_installation_and_round_trips(app_page):
     change = page.get_by_role("button", name="Change location", exact=True)
     expect(change).to_be_hidden()
     page.get_by_label("Paid window", exact=True).select_option("daylight")
-    expect(page.get_by_text("Installation location · Netherlands", exact=True)).to_be_visible()
+    expect(page.get_by_text("Installation location", exact=True)).to_be_visible()
     change.click()
     dialog = page.get_by_role("dialog", name="Change location", exact=True)
     dialog.get_by_role("searchbox", name="Search for a place").fill("De Bi")
-    option = dialog.get_by_role("button", name="De Bilt · Utrecht · Netherlands", exact=True)
+    option = dialog.get_by_role("button", name="De Bilt", exact=True)
     expect(option).to_be_visible()
     dialog.screenshot(path=f"results/ci/daylight-location-{page.viewport_size['width']}.png")
     option.click()
@@ -2448,7 +2492,7 @@ def test_daylight_reference_defaults_to_installation_and_round_trips(app_page):
     page.get_by_role("button", name="Connect", exact=True).click()
     edit_price_rule(page)
     bonus = page.get_by_role("region", name="Export bonus settings")
-    expect(bonus.get_by_text("De Bilt · Utrecht · Netherlands", exact=True)).to_be_visible()
+    expect(bonus.get_by_text("De Bilt", exact=True)).to_be_visible()
     change.click()
     dialog.get_by_role("button", name="Use installation location").click()
     page.get_by_role("button", name="Preview rates", exact=True).click()

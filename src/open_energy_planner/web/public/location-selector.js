@@ -1,15 +1,21 @@
 /** Format the stored place or its installation-owned default. */
 export function locationLabel(place, installation) {
-    if (place) return [place.name, place.region, countryLabel(place.country)].filter(Boolean).join(" · ");
-    const country = countryLabel(installation.country);
-    const coordinates = installation.location;
-    const site = coordinates ? `${coordinates.latitude.toFixed(3)}, ${coordinates.longitude.toFixed(3)}` : "";
-    return ["Installation location", country, site].filter(Boolean).join(" · ");
+    if (place) return place.name;
+    return installation.location ? `Installation location · ${coordinatesLabel(installation.location)}` : "Installation location";
 }
 
-/** Display ISO country codes consistently with the English settings workspace. */
-function countryLabel(country) {
-    return country ? new Intl.DisplayNames(["en"], {type: "region"}).of(country) : "";
+/** Render coordinates when a label needs more detail. */
+function coordinatesLabel({latitude, longitude}) {
+    return `${latitude.toFixed(3)}, ${longitude.toFixed(3)}`;
+}
+
+/** Disambiguate repeated names using the region or, within one region, coordinates. */
+function suggestionLabel(place, places) {
+    const matches = places.filter(item => item.name.toLowerCase() === place.name.toLowerCase());
+    if (matches.length === 1) return place.name;
+    const regionMatches = matches.filter(item => item.region === place.region);
+    const detail = place.region && regionMatches.length === 1 ? place.region : coordinatesLabel(place);
+    return `${place.name} · ${detail}`;
 }
 
 /** Use native buttons while keeping clicks independent of the enclosing editor form. */
@@ -104,7 +110,7 @@ function bindPlaceSearch({dialog, query, status, results, installation, search, 
             status.textContent = places.length ? "" : "No places found.";
             for (const place of places) {
                 const option = document.createElement("li");
-                option.append(button(locationLabel(place, installation), () => select(place)));
+                option.append(button(suggestionLabel(place, places), () => select(place)));
                 results.append(option);
             }
         } catch {
@@ -118,9 +124,9 @@ function bindPlaceSearch({dialog, query, status, results, installation, search, 
         clearTimeout(timer);
         results.replaceChildren();
         const ready = name.length >= 3;
-        const country = countryLabel(installation.country);
+        const country = installation.country;
         status.textContent = country
-            ? (ready ? "Searching…" : `Enter at least three characters to search in ${country}.`)
+            ? (ready ? "Searching…" : "Enter at least three characters to search for a place.")
             : "Home Assistant installation country is unavailable.";
         if (ready && country) timer = setTimeout(() => findPlaces(name, version), 250);
     }
