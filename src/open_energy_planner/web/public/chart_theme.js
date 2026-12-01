@@ -36,8 +36,8 @@ function includeDataset(chartType, dataset, window, includePoint, include) {
     const bars = (dataset.type || chartType) === "bar";
     let previous = null;
     dataset.data.forEach((raw, index) => {
-        const point = typeof raw === "number" ? {x: index, y: raw} : raw;
-        if (!point || !Number.isFinite(point.y)) { previous = null; return; }
+        const point = finiteDatasetPoint(raw, index);
+        if (!point) { previous = null; return; }
         const interval = dataset.intervalBounds?.[index] || (bars ? point : null);
         if (isInWindow(point, interval, window)) includePoint(point);
         if (!bars) includeLineEdges(previous, point, window, include);
@@ -45,6 +45,12 @@ function includeDataset(chartType, dataset, window, includePoint, include) {
     });
     if (bars) include(0);
 }
+/** Use the category index for numeric points and treat missing or nonfinite values as gaps. */
+function finiteDatasetPoint(raw, index) {
+    const point = typeof raw === "number" ? {x: index, y: raw} : raw;
+    return point && Number.isFinite(point.y) ? point : null;
+}
+
 /** Keep positive and negative contributions separate within a stack and timestamp. */
 function includeStackedPoint(stacks, stack, point) {
     const key = JSON.stringify([stack || "default", point.x, point.y < 0]);
@@ -58,21 +64,29 @@ function visibleRange(chart, axis) {
     const x = chart.options.scales.x || {};
     const window = {lower: x.min ?? -Infinity, upper: x.max ?? Infinity};
     let minimum = Infinity, maximum = -Infinity;
-    const stacks = new Map();
     const include = (value) => { minimum = Math.min(minimum, value); maximum = Math.max(maximum, value); };
-    chart.data.datasets.forEach((dataset, datasetIndex) => {
-        if (!chart.isDatasetVisible(datasetIndex) || (dataset.yAxisID || "y") !== axis) return;
-        includeDataset(chart.config.type, dataset, window, (point) => {
-            if (chart.options.scales[axis].stacked) {
-                includeStackedPoint(stacks, dataset.stack, point);
-            } else include(point.y);
-        }, include);
+    scanVisibleAxis(chart, axis, window, include);
+    includeSuggestedBounds(chart.options.scales[axis], {minimum, maximum}, include);
+    return {minimum, maximum};
+}
+
+/** Include in-window values and signed stack totals from visible series on this axis only. */
+function scanVisibleAxis(chart, axis, window, include) {
+    const stacks = new Map();
+    chart.data.datasets.forEach((dataset, index) => {
+        if (!chart.isDatasetVisible(index) || (dataset.yAxisID || "y") !== axis) return;
+        const includePoint = chart.options.scales[axis].stacked
+            ? point => includeStackedPoint(stacks, dataset.stack, point)
+            : point => include(point.y);
+        includeDataset(chart.config.type, dataset, window, includePoint, include);
     });
     for (const value of stacks.values()) include(value);
-    const suggested = chart.options.scales[axis];
-    if (Number.isFinite(minimum) && Number.isFinite(suggested.suggestedMin)) include(suggested.suggestedMin);
-    if (Number.isFinite(maximum) && Number.isFinite(suggested.suggestedMax)) include(suggested.suggestedMax);
-    return {minimum, maximum};
+}
+
+/** Widen an axis with suggested limits only when visible data established the corresponding bounds. */
+function includeSuggestedBounds(scale, {minimum, maximum}, include) {
+    if (Number.isFinite(minimum) && Number.isFinite(scale.suggestedMin)) include(scale.suggestedMin);
+    if (Number.isFinite(maximum) && Number.isFinite(scale.suggestedMax)) include(scale.suggestedMax);
 }
 /** Give empty ranges a finite span and honor axes whose displayed domain includes zero. */
 function normalizedRange({minimum, maximum}, beginAtZero) {
@@ -87,20 +101,25 @@ function fixedBound(explicit, pinZero) {
 }
 /** Calculate padded physical bounds for both redraw decisions and scale rendering. */
 function axisBounds(range, options) {
-    let {minimum, maximum} = normalizedRange(range, options.beginAtZero);
-    const lowerLimit = fixedBound(options.min, options.beginAtZero && minimum === 0);
-    const upperLimit = fixedBound(options.max, options.beginAtZero && maximum === 0 && minimum < 0);
-    const fixedMinimum = lowerLimit !== null, fixedMaximum = upperLimit !== null;
-    minimum = lowerLimit ?? minimum;
-    maximum = upperLimit ?? maximum;
+    const normalized = normalizedRange(range, options.beginAtZero);
+    const lowerLimit = fixedBound(options.min, options.beginAtZero && normalized.minimum === 0);
+    const upperLimit = fixedBound(options.max, options.beginAtZero && normalized.maximum === 0 && normalized.minimum < 0);
+    const {minimum, maximum} = fillCollapsedRange(normalized, lowerLimit, upperLimit);
+    const freeEnds = Number(lowerLimit === null) + Number(upperLimit === null);
+    const padding = (maximum - minimum) * AXIS_MARGIN_FRACTION / (1 - freeEnds * AXIS_MARGIN_FRACTION);
+    return {min: lowerLimit ?? minimum - padding, max: upperLimit ?? maximum + padding};
+}
+
+/** Widen equal endpoints only where the scale leaves them free. */
+function fillCollapsedRange(range, lowerLimit, upperLimit) {
+    let minimum = lowerLimit ?? range.minimum;
+    let maximum = upperLimit ?? range.maximum;
     if (minimum === maximum) {
         const span = Math.abs(minimum) || 1;
-        if (!fixedMinimum) minimum -= span / 2;
-        if (!fixedMaximum) maximum += span / 2;
+        if (lowerLimit === null) minimum -= span / 2;
+        if (upperLimit === null) maximum += span / 2;
     }
-    const freeEnds = Number(!fixedMinimum) + Number(!fixedMaximum);
-    const padding = (maximum - minimum) * AXIS_MARGIN_FRACTION / (1 - freeEnds * AXIS_MARGIN_FRACTION);
-    return {min: fixedMinimum ? minimum : minimum - padding, max: fixedMaximum ? maximum : maximum + padding};
+    return {minimum, maximum};
 }
 /** SoC keeps its own percentage domain and never affects visible value ranges. */
 function isValueScale(scale) {

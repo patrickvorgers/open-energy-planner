@@ -60,6 +60,9 @@ from .installation.storage import (
     sources as installation_sources,
 )
 from .live_inputs import LiveInputs
+from .mcp.access import MCP_PATH
+from .mcp.planning import PlanningTools
+from .mcp.protocol import register as register_mcp
 from .notifications.api import register as register_notifications
 from .notifications.collection import NotificationCenter
 from .optimization.storage import StrategyStore
@@ -625,6 +628,8 @@ def _create_http_application(token, repository, lock, save_state):
         """Require the installation Bearer token before executing any API handler."""
         from .ingress import prefix
 
+        if request.path == MCP_PATH:
+            return await handler(request)
         if request.method in ("GET", "HEAD") and (
             is_public(request) or request.path == "/setup/session"
         ):
@@ -1199,6 +1204,20 @@ def _register_financial_and_forecast_apis(
     return settlement_request, savings_runtime, refresh_preferences, forecast_history_request
 
 
+def _planning_notices(planning_status, ha_lifecycle, notification_center):
+    """Prefer confirmed HA lifecycle evidence over measurement symptoms during shutdown."""
+    from .home_assistant.notifications import MEASUREMENT_CAUSES
+
+    state = planning_status()
+    notice = ha_lifecycle.notice()
+    if notice and state.status != "calculating" and state.cause in MEASUREMENT_CAUSES:
+        return (notice,)
+    notices = planning_notifications(state, notification_center.explain)
+    if notice:
+        return (*(notices or ()), notice)
+    return notices
+
+
 def create_app(
     directory,
     token,
@@ -1216,6 +1235,7 @@ def create_app(
     database_engine=None,
     database_url=DATABASE_URL_UNSET,
     migrate_database=False,
+    mcp_host_port=None,
 ):
     """Create the authenticated local API for an explicit synthetic or HA input mode.
 
@@ -1315,7 +1335,6 @@ def create_app(
     notification_center = NotificationCenter()
 
     from .home_assistant.lifecycle import HomeAssistantLifecycle
-    from .home_assistant.notifications import MEASUREMENT_CAUSES
 
     ha_lifecycle = HomeAssistantLifecycle()
 
@@ -1341,23 +1360,12 @@ def create_app(
             live, reason, setup_catalogue.value
         )
 
-    def current_planning_notices():
-        """Prefer confirmed HA lifecycle evidence over measurement symptoms during shutdown."""
-        state = planning_status()
-        notice = ha_lifecycle.notice()
-        if notice and state.status != "calculating" and state.cause in MEASUREMENT_CAUSES:
-            return (notice,)
-        notices = planning_notifications(state, notification_center.explain)
-        if notice:
-            return (*(notices or ()), notice)
-        return notices
-
     planner = PlanningCoordinator(
         PlanningService(solver or ProcessSolver()), publish, explain=notification_center.explain
     )
     notification_center.register(
         "planning",
-        current_planning_notices,
+        partial(_planning_notices, planning_status, ha_lifecycle, notification_center),
         explain=explain_live_problem,
         fallback=True,
     )
@@ -1384,6 +1392,7 @@ def create_app(
             raise cancellation
 
     app = _create_http_application(token, repository, lock, save_state)
+    register_mcp(app, directory, PlanningTools(repository, planner, live, ev), mcp_host_port)
     _register_runtime_status(app, notification_center, ha_lifecycle, source)
     _set_ingress_peer(app, ingress_peer)
 

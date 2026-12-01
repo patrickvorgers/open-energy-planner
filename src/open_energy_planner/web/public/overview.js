@@ -84,15 +84,14 @@ const MAX_TIME_AXIS_LABELS = 6;
 const DAILY_DATE_LABEL_MIN_WIDTH_PX = 120;
 const FORECAST_PRICE_DASH = [2, 4];
 const PRICE_EXTREME_COLORS = {cheapest: "#16816b", most_expensive: "#bf5c32"};
-const PLAN_RANK_NOTES = {
-    cheapest: "Among the day's lowest import rates in this plan",
-    most_expensive: "Among the day's highest export rates in this plan"
+const DAILY_PRICE_NOTES = {
+    cheapest: "One of this day's 12 cheapest spot-price quarters",
+    most_expensive: "One of this day's 12 most expensive spot-price quarters"
 };
 const LINKED_CHART_IDS = ["plan-chart", "price-chart"];
 const INTERVAL_POINTER_EVENTS = new Set(["mousemove", "touchstart", "touchmove"]);
 const LINKED_LEFT_AXIS_PX = 64;
 const LINKED_RIGHT_AXIS_PX = 58;
-const DAILY_HIGHLIGHT_QUARTERS = 12;
 const PRICE_SERIES = {
     spot: {name: "Spot market rate", color: "#d9a300"},
     buy: {name: "Import rate", color: "#d56788"},
@@ -269,24 +268,36 @@ function appendTooltipNotes(node, {tooltip, interval, totalItems, chartId}) {
 }
 
 /** Keep labels, right-aligned numbers and units in distinct columns without interpreting provider text as HTML. */
-function renderTooltip({chart: instance, tooltip}, node, balance = false, balanceTime = null) {
+function renderTooltip(context, node, balance = false, balanceTime = null) {
+    const {chart: instance, tooltip} = context;
     node.classList.remove("chart-tooltip-day", "chart-tooltip-linked"); node.style.maxHeight = "";
     node.hidden = !tooltip.opacity || Boolean(instance.canvas.closest("[hidden]"));
     if (node.hidden) return;
     node.replaceChildren();
+    renderTooltipContent(context, node, balance, balanceTime);
+    positionChartTooltip(node, instance.canvas, tooltip.caretX, tooltip.caretY);
+}
+
+/** Populate the tooltip with interval balance or point evidence before positioning it. */
+function renderTooltipContent({chart: instance, tooltip}, node, balance, balanceTime) {
     const batteryPlan = instance.canvas.id === "battery-plan-chart";
     const {items: pointItems, interval} = balance
         ? balanceTooltipData(instance, tooltip, balanceTime) : {items: tooltip.dataPoints, interval: null};
-    let items = [...pointItems];
+    const items = [...pointItems];
     tooltipHeading(node, tooltip, interval);
     if (interval) appendTooltipStartStates(instance, interval, items);
-    if (batteryPlan) items = items.filter(item => item.dataset.type !== "bar" || Math.abs(item.parsed.y) >= BATTERY_FLOW_DISPLAY_MIN);
+
+    const displayed = batteryPlan ? items.filter(visibleBatteryFlowItem) : items;
     const totalItems = interval && !batteryPlan ? intervalTooltipTotals(instance, interval) : tooltip.balanceItems || [];
     const groupedBalance = balance && !batteryPlan;
     node.classList.toggle("chart-tooltip-balance", groupedBalance);
-    node.append(tooltipSections(items, totalItems, groupedBalance, tooltip.balanceItems));
+    node.append(tooltipSections(displayed, totalItems, groupedBalance, tooltip.balanceItems));
     appendTooltipNotes(node, {tooltip, interval, totalItems, chartId: instance.canvas.id});
-    positionChartTooltip(node, instance.canvas, tooltip.caretX, tooltip.caretY);
+}
+
+/** Hide negligible battery-flow bars while preserving other readouts such as state of charge. */
+function visibleBatteryFlowItem(item) {
+    return item.dataset.type !== "bar" || Math.abs(item.parsed.y) >= BATTERY_FLOW_DISPLAY_MIN;
 }
 
 /** Distinguish a selected balance interval from inspection of a single SoC point. */
@@ -390,7 +401,7 @@ function renderLinkedTooltip(chart, tooltip, interval, y, pinned = true) {
         title.className = "chart-tooltip-title";
         title.textContent = `From ${when(start)} to ${when(end)}`;
         tooltip.replaceChildren(title, linkedCostTable(interval));
-        const notes = [interval.priceStatus, ...planRankNotes(time, interval)].filter(Boolean);
+        const notes = [interval.priceStatus, ...dailyPriceNotes(time, interval)].filter(Boolean);
         if (interval.coveredStart !== start || interval.coveredEnd !== end) {
             notes.unshift(`Partial quarter: ${when(interval.coveredStart)} to ${when(interval.coveredEnd)} only.`);
         }
@@ -617,9 +628,6 @@ const dailyPriceExtremes = {id: "dailyPriceExtremes", beforeDatasetsDraw(instanc
 async function loadDailyPrices(instance) {
     const timestamps = instance.data.datasets.flatMap(dataset => dataset.data.map(point => point.x)).filter(Number.isFinite);
     const status = $("price-daily-status");
-    $("price-low-label").title = priceInputPlanId ? "Lowest import rates" : "Lowest spot prices";
-    $("price-high-label").title = priceInputPlanId ? "Highest export rates" : "Highest spot prices";
-    if (priceInputPlanId) { drawStoredPriceRankings(instance, status); return; }
     if (instance.dailyPricePending) return;
     if (!timestamps.length) { status.textContent = "Whole-day price rankings unavailable."; return; }
     instance.dailyPricePending = true;
@@ -653,7 +661,7 @@ function marketRankingStatus(days, descriptions) {
     return `Spot market prices ranked across each complete installation day, including elapsed quarters. ${provisional ? "Provisional selections can change with new prices. " : ""}${days.some(day => day.status === "final") ? "Final selections are retained. " : ""}${incomplete ? "Incomplete days have no ranking. " : ""}${descriptions.join(": ")}`;
 }
 
-/** Project the market preview selection and its accessible whole-day explanation. */
+/** Project the shared whole-day selections and their accessible explanation. */
 function updateMarketRankings(instance, status, days) {
     const dailyDocument = JSON.stringify(days);
     if (dailyDocument === instance.dailyPriceDocument) { status.textContent = instance.dailyPriceStatus; return; }
@@ -670,62 +678,21 @@ function updateMarketRankings(instance, status, days) {
     instance.update("none");
 }
 
-/** Rank once per original plan, including elapsed intervals outside the selected view. */
-function drawStoredPriceRankings(instance, status) {
-    if (instance.dailyPriceQuarters) return;
-    // Rank the stored plan, including elapsed intervals. Narrowing the view never changes the selection.
-    const days = new Map();
-    for (const interval of inspectSteps) {
-        if (!Number.isFinite(interval.start) || !(interval.end > interval.start)) continue;
-        const date = localDate(interval.start);
-        if (!days.has(date)) days.set(date, []);
-        days.get(date).push(interval);
-    }
-    instance.dailyPriceQuarters = [...days.values()].flatMap(intervals => [
-        ...rankPlanRates(intervals, "buyRate", "cheapest", 1),
-        ...rankPlanRates(intervals, "rankedExportRate", "most_expensive", -1)
-    ]);
-    status.textContent = "Up to 12 intervals per day within the original plan. The cheapest quarters use import rates. The most expensive quarters use export rates including eligible bonus before the volume cap.";
-    instance.draw();
-}
-
-/** Keep gaps out of the rate ranking and resolve equal rates consistently in time order. */
-function rankPlanRates(intervals, field, extreme, order) {
-    return intervals.filter(interval => Number.isFinite(interval[field]))
-        .sort((a, b) => order * (a[field] - b[field]) || a.start - b.start)
-        .slice(0, DAILY_HIGHLIGHT_QUARTERS).map(({start, end}) => ({start, end, extreme}));
-}
-
-/** Explain a quarter's rank only when selected intervals cover it continuously. */
-function planRankNotes(time, quarter = null) {
+/** Show a retained market rank only when it covers the selected time or full interval. */
+function dailyPriceNotes(time, interval = null) {
     const marks = charts.get("price-chart")?.dailyPriceQuarters ?? [];
-    if (!quarter) {
-        return marks.filter(mark => mark.start <= time && time < mark.end)
-            .map(mark => PLAN_RANK_NOTES[mark.extreme]);
-    }
-    const {coveredStart, coveredEnd} = quarter;
-    const overlapping = marks.filter(mark => mark.start < coveredEnd && mark.end > coveredStart)
-        .sort((first, second) => first.start - second.start);
-    return Object.entries(PLAN_RANK_NOTES).flatMap(([extreme, note]) => {
-        let coveredThrough = coveredStart;
-        for (const mark of overlapping) {
-            if (mark.start > coveredThrough) break;
-            if (mark.extreme === extreme) coveredThrough = Math.max(coveredThrough, mark.end);
-        }
-        return coveredThrough >= coveredEnd ? [note] : [];
-    });
+    const mark = marks.find(({start, end}) => interval
+        ? start <= interval.coveredStart && end >= interval.coveredEnd
+        : start <= time && time < end);
+    return mark ? [`${DAILY_PRICE_NOTES[mark.extreme]}: ${optionLabel(mark.status)}`] : [];
 }
-/** Explain the selected mark using the ranked contract rate or the spot preview's status. */
+
 function priceTooltipNotes(item, step, priceHoverTime) {
     const time = Number.isFinite(priceHoverTime) ? priceHoverTime : item.parsed.x;
-    if (priceInputPlanId) return [step?.priceStatus, ...planRankNotes(time)].filter(Boolean);
-    const quarter = item.chart.dailyPriceQuarters?.find(quarter => quarter.start <= time && time < quarter.end);
-    if (!quarter) return [];
-    const label = quarter.extreme === "cheapest" ? "12 cheapest spot-price quarters" : "12 most expensive spot-price quarters";
-    return [`One of this day's ${label}: ${optionLabel(quarter.status)}`];
+    return [priceInputPlanId ? step?.priceStatus : null, ...dailyPriceNotes(time)].filter(Boolean);
 }
 
-/** Supply interval evidence and identify the applicable market or plan ranking. */
+/** Supply interval evidence and identify any retained whole-day market ranking. */
 function chartTooltipNotes(items, {id, balance, axisTime, priceHoverTime}) {
     if (balance && items.length) {
         const bar = items.find(item => item.raw.start != null)?.raw;
@@ -943,13 +910,24 @@ function repositionLinkedTooltip(id, tooltip) {
 
 /** Keep native focus scrolling from dismissing the visible date that owns a summary. */
 function repositionFocusedDaySummary(tooltip, owner, target) {
-    const bounds = owner?.getBoundingClientRect();
-    const movesOwner = target === document || target === window
-        || target instanceof Element && target.contains(owner);
-    if (!owner || owner !== document.activeElement || !movesOwner || tooltip.hidden) return false;
-    if (!(bounds.bottom > 0 && bounds.top < innerHeight && bounds.right > 0 && bounds.left < innerWidth)) return false;
+    if (!owner || owner !== document.activeElement || tooltip.hidden) return false;
+    if (!scrollMovesDayHeading(target, owner)) return false;
+    if (!dayHeadingIsVisible(owner)) return false;
     positionDayTooltip(tooltip, owner);
     return true;
+}
+
+/** Reposition a focused date summary only when the scrolled container can move its owner. */
+function scrollMovesDayHeading(target, owner) {
+    if (target === document || target === window) return true;
+    return target instanceof Element && target.contains(owner);
+}
+
+/** Check that the summary's date heading still intersects the viewport. */
+function dayHeadingIsVisible(owner) {
+    const bounds = owner.getBoundingClientRect();
+    return bounds.bottom > 0 && bounds.top < innerHeight
+        && bounds.right > 0 && bounds.left < innerWidth;
 }
 
 /** Own one chart's tooltip, scroll positioning, and keyboard dismissal. */
@@ -989,14 +967,9 @@ function overviewPoints(entry) {
 
 /** Convert the projected evidence and presentation settings into one Chart.js dataset. */
 function overviewDataset(entry, index, id, unit) {
-    const values = overviewPoints(entry);
-    const color = entry.color || palette[index % palette.length];
-    const {borderColor, borderWidth, borderSkipped} = entry.outlineColor
-        ? {borderColor: entry.outlineColor, borderWidth: ({raw}) => raw?.y ? {top: 1, bottom: 1} : 0, borderSkipped: false}
-        : {borderColor: color, borderWidth: entry.type === "bar" ? 0 : 2, borderSkipped: undefined};
     return {
         label: entry.name,
-        data: values,
+        data: overviewPoints(entry),
         hidden: id === "price-chart" && hiddenPriceSeries.has(entry.name),
         type: entry.type || "line",
         stack: entry.stack,
@@ -1004,17 +977,28 @@ function overviewDataset(entry, index, id, unit) {
         unit: entry.unit || unit,
         tooltipGroup: entry.tooltipGroup,
         deviceState: entry.deviceState,
-        swatchColor: color,
-        borderColor,
-        backgroundColor: deviceFill(color, entry.deviceState),
-        borderWidth,
-        borderSkipped,
+        ...overviewDatasetStyle(entry, palette[index % palette.length]),
         borderDash: entry.reference ? [6, 4] : [],
         segment: {borderDash: ({p0}) => p0.raw.priceKind === "forecast" ? FORECAST_PRICE_DASH : undefined},
         pointRadius: 0,
         pointHitRadius: 10,
         spanGaps: false,
         order: entry.axis === "soc" ? 0 : entry.stackOrder ?? 1,
+    };
+}
+
+/** Styling reflects device state without changing the archived data points. */
+function overviewDatasetStyle(entry, paletteColor) {
+    const color = entry.color || paletteColor;
+    const fill = {swatchColor: color, backgroundColor: deviceFill(color, entry.deviceState)};
+    if (!entry.outlineColor) {
+        return {...fill, borderColor: color, borderWidth: entry.type === "bar" ? 0 : 2, borderSkipped: undefined};
+    }
+    return {
+        ...fill,
+        borderColor: entry.outlineColor,
+        borderWidth: ({raw}) => raw?.y ? {top: 1, bottom: 1} : 0,
+        borderSkipped: false,
     };
 }
 
@@ -1180,11 +1164,28 @@ function planChartBounds(instance, start, end) {
  * Savings and realization charts keep their independent date ranges.
  */
 function applyRange() {
+    const range = visiblePlanningRange();
+    updatePlanningChartWindows(range);
+    showChartRangeCosts(range);
+}
+
+/** Return the selected plan's display bounds and the current quarter for independent price previews. */
+function visiblePlanningRange() {
     const first = inspectSteps[0]?.start, end = inspectSteps.at(-1)?.end;
     const now = Date.now();
     const currentQuarter = Math.floor(now / QUARTER_MILLISECONDS) * QUARTER_MILLISECONDS;
-    const currentPlan = !selectedLinkedPlan && $("plan-version").selectedIndex === 0 && first <= now;
-    const start = first == null ? undefined : currentPlan ? currentQuarter : Math.floor(first / QUARTER_MILLISECONDS) * QUARTER_MILLISECONDS;
+    return {start: planningRangeStart(first, now, currentQuarter), end, currentQuarter};
+}
+
+/** Start an active plan at the current quarter and a retained or future plan at its original quarter. */
+function planningRangeStart(first, now, currentQuarter) {
+    if (first == null) return undefined;
+    if (!selectedLinkedPlan && $("plan-version").selectedIndex === 0 && first <= now) return currentQuarter;
+    return Math.floor(first / QUARTER_MILLISECONDS) * QUARTER_MILLISECONDS;
+}
+
+/** Set all chart windows and visible series before recomputing shared comparison scales. */
+function updatePlanningChartWindows({start, end, currentQuarter}) {
     for (const [id, instance] of charts) {
         const [minimum, maximum] = id === "price-chart" && !priceInputPlanId
             ? pricePreviewBounds(currentQuarter)
@@ -1195,9 +1196,15 @@ function applyRange() {
     // Set all windows and rounding visibility before computing the shared comparison axes.
     for (const instance of charts.values()) syncChartLegends.get(instance)?.(instance);
     updateCharts(charts.values());
-    if (first != null && end != null && start != null) {
-        showPeriodCosts(start, planningHours ? start + planningHours * MILLISECONDS_PER_HOUR : Math.max(end, start + QUARTER_MILLISECONDS));
-    }
+}
+
+/** Give valuation the existing selected time window after chart geometry is current. */
+function showChartRangeCosts({start, end}) {
+    if (start == null || end == null) return;
+    const right = planningHours
+        ? start + planningHours * MILLISECONDS_PER_HOUR
+        : Math.max(end, start + QUARTER_MILLISECONDS);
+    showPeriodCosts(start, right);
 }
 /** Read original full-horizon scenario amounts without revaluing any flow. */
 function originalScenarioCosts(plan) {
@@ -1576,6 +1583,21 @@ function renderOriginalEvidence(evidence) {
     inspect();
 }
 
+/** Render only an admitted evidence response for the still-visible original. */
+function acceptOriginalEvidence(data, pending, id) {
+    if (!ownsEvidenceRead(pending, id)) return;
+    requirePlanIdentity(data.plan_id, id);
+    renderOriginalEvidence(data.evidence);
+}
+
+/** Leave the current plan usable and make a failed disclosure read retryable. */
+function showOriginalEvidenceFailure(pending, id) {
+    if (!ownsEvidenceRead(pending, id)) return;
+    planEvidence = null;
+    const message = "Original plan evidence is unavailable. Close and reopen this panel to retry.";
+    $("plan-evidence-status").textContent = $("evidence-issue").textContent = message;
+}
+
 /**
  * Load evidence for an open disclosure, sharing completion through rendering and recovery.
  * Callers joining a pending read await the same lifecycle without issuing another fetch.
@@ -1586,21 +1608,13 @@ function loadPlanEvidence() {
     const id = renderedPlanId;
     $("plan-evidence-status").textContent = "Loading original plan evidence…";
     $("evidence-issue").textContent = "Loading original plan evidence…";
-    const pending = (async () => {
-        try {
-            const data = await api(`v1/plans/${encodeURIComponent(id)}/comparison?view=evidence`);
-            if (!ownsEvidenceRead(pending, id)) return;
-            requirePlanIdentity(data.plan_id, id);
-            renderOriginalEvidence(data.evidence);
-        } catch {
-            if (!ownsEvidenceRead(pending, id)) return;
-            planEvidence = null;
-            const message = "Original plan evidence is unavailable. Close and reopen this panel to retry.";
-            $("plan-evidence-status").textContent = $("evidence-issue").textContent = message;
-        } finally {
+    const pending = api(`v1/plans/${encodeURIComponent(id)}/comparison?view=evidence`)
+        .then(data => acceptOriginalEvidence(data, pending, id))
+        .catch(() => showOriginalEvidenceFailure(pending, id))
+        .finally(() => {
+            // A newer selection owns its separate evidence read.
             if (evidenceRequest === pending) evidenceRequest = null;
-        }
-    })();
+        });
     evidenceRequest = pending;
     return pending;
 }
@@ -1699,7 +1713,7 @@ function intervalContractRates({plan, bonusRules, index, start, end, prices, tar
     }
     const buyRate = tariff ? tariff.buy_price : prices.buy_price;
     const sellRate = tariff ? tariff.sell_price : prices.sell_price;
-    return {spotRate: tariff?.market_price, buyRate, sellRate, exportWithBonus, rankedExportRate: bonusRules.length ? exportWithBonus : sellRate};
+    return {spotRate: tariff?.market_price, buyRate, sellRate, exportWithBonus};
 }
 
 /** Clear only chart data owned by the prior plan; a running standalone preview can stay. */
@@ -1755,6 +1769,20 @@ function showSimulationReadFailure() {
     for (const caption of document.querySelectorAll(".scenario-period")) caption.textContent = message;
 }
 
+/** Settle evidence opened before or during this plan's simulation read. */
+async function settlePlanEvidence(evidenceRead, request, simulationsLoaded) {
+    if (request === selectionRequest && simulationsLoaded && evidenceRequest) {
+        $("overview-status").textContent = "Plan loaded. Loading original plan evidence…";
+    }
+    await evidenceRead;
+    // A disclosure can start its shared read while the simulations are still loading.
+    if (request !== selectionRequest) return;
+    await evidenceRequest;
+    if (request === selectionRequest && simulationsLoaded) {
+        $("overview-status").textContent = CONNECTED_MESSAGE;
+    }
+}
+
 /** Settle independently loaded simulations and evidence for the still-selected plan. */
 async function finishPlanSupplements(simulationRead, plan, id, request) {
     const evidenceRead = loadPlanEvidence();
@@ -1774,11 +1802,7 @@ async function finishPlanSupplements(simulationRead, plan, id, request) {
         showSimulationReadFailure();
         return true;
     } finally {
-        if (request === selectionRequest && simulationsLoaded && evidenceRequest) $("overview-status").textContent = "Plan loaded. Loading original plan evidence…";
-        await evidenceRead;
-        // A disclosure can start its shared read while the simulations are still loading.
-        if (request === selectionRequest) await evidenceRequest;
-        if (request === selectionRequest && simulationsLoaded) $("overview-status").textContent = CONNECTED_MESSAGE;
+        await settlePlanEvidence(evidenceRead, request, simulationsLoaded);
     }
 }
 
@@ -2230,7 +2254,8 @@ function selectOriginal(id, signal) {
     }
     selectedLinkedPlan = true;
     $("plan-version").value = id; location.hash = "planning"; view();
-    const loaded = showPlan(signal); $("plan-heading").scrollIntoView({behavior: "smooth"});
+    const loaded = showPlan(signal);
+    $("planning-view").scrollIntoView({behavior: "smooth"});
     return loaded;
 }
 /** Project the live tariff service's actual intervals, keeping unknown prices as gaps. */

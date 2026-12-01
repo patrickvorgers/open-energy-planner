@@ -26,76 +26,86 @@ def declare(context, problem):
     Exact exponential loss integration weights both by the same heating factor.
     Physical losses and draw begin at state_at. Heater permission begins at ready_at.
     """
-    native = context.native
-    quarter_seconds = FINE_INTERVAL_MINUTES * SECONDS_PER_MINUTE
     for work in problem.thermal_work:
-        if len(work.demand_kwh) != len(problem.intervals):
-            raise ValueError("Thermal demand interval count")
-        binding = context.register("thermal:" + work.device_id)
-        temperatures = context.variables(binding, "temperature", lb=0, ub=work.maximum_c)
-        deficits = context.variables(
-            binding, "shortfall", lb=0, ub=work.capacity_kwh_per_c * work.minimum_c
-        )
-        controls, ac_rows, power_rows, on_rows, unmet_rows = {}, [], [], [], []
-        previous = work.initial_c
-        passive_temperature = work.initial_c
-        for interval_index, step in enumerate(problem.intervals):
-            hours = active_hours(work, step)
-            ambient = work.ambient_for(interval_index)
-            unmet_draw = 0
-            if hours:
-                on, power, ac = _heater_command(
-                    native, work, step, hours, controls, quarter_seconds
-                )
-                demand = work.demand_kwh[interval_index]
-                exponent = work.loss_w_per_c / WATTS_PER_KW * hours / work.capacity_kwh_per_c
-                decay = exp(-exponent)
-                heating_factor = -expm1(-exponent) / exponent if exponent else 1.0
-                passive_temperature = max(
-                    0,
-                    ambient
-                    + (passive_temperature - ambient) * decay
-                    - demand * heating_factor / work.capacity_kwh_per_c,
-                )
-                if (
-                    demand > 0
-                    and passive_temperature * work.capacity_kwh_per_c
-                    <= THERMAL_PRIORITY_TOLERANCE_KWH
-                ):
-                    unmet_draw = _declare_exhaustion(
-                        native, demand, temperatures[interval_index], work.maximum_c
-                    )
-                expected_temperature = (
-                    ambient
-                    + (previous - ambient) * decay
-                    + (work.efficiency * ac - demand + unmet_draw)
-                    * heating_factor
-                    / work.capacity_kwh_per_c
-                )
-            else:
-                on, power, ac = 0, 0, 0
-                expected_temperature = previous
-            native.addConstr(temperatures[interval_index] == expected_temperature)
-            native.addConstr(
-                deficits[interval_index]
-                >= work.capacity_kwh_per_c * (work.minimum_c - temperatures[interval_index])
+        _declare_store(context, work, problem.intervals)
+
+
+def _declare_store(context, work, intervals):
+    """Allocate one store, bind its segment flows, then add its terminal temperature bound."""
+    if len(work.demand_kwh) != len(intervals):
+        raise ValueError("Thermal demand interval count")
+    binding = context.register("thermal:" + work.device_id)
+    temperatures = context.variables(binding, "temperature", lb=0, ub=work.maximum_c)
+    deficits = context.variables(
+        binding, "shortfall", lb=0, ub=work.capacity_kwh_per_c * work.minimum_c
+    )
+    previous, ac, power, on, unmet = _declare_segments(context.native, work, intervals, binding)
+    native = context.native
+    terminal_deficit = native.addVariable(lb=0, ub=work.capacity_kwh_per_c * work.terminal_c)
+    native.addConstr(terminal_deficit >= work.capacity_kwh_per_c * (work.terminal_c - previous))
+    binding.ports.update(
+        ac=ac,
+        power=power,
+        on=on,
+        end_c=temperatures,
+        shortfall=deficits,
+        unmet_draw=unmet,
+        terminal_shortfall=terminal_deficit,
+    )
+
+
+def _declare_segments(native, work, intervals, binding):
+    """Add chronological heat balance and comfort bounds using the current store's variables."""
+    temperatures = binding.variables["temperature"]
+    deficits = binding.variables["shortfall"]
+    quarter_seconds = FINE_INTERVAL_MINUTES * SECONDS_PER_MINUTE
+    controls, ac_rows, power_rows, on_rows, unmet_rows = {}, [], [], [], []
+    previous = work.initial_c
+    passive_temperature = work.initial_c
+    for interval_index, step in enumerate(intervals):
+        hours = active_hours(work, step)
+        ambient = work.ambient_for(interval_index)
+        unmet_draw = 0
+        if hours:
+            on, power, ac = _heater_command(native, work, step, hours, controls, quarter_seconds)
+            demand = work.demand_kwh[interval_index]
+            exponent = work.loss_w_per_c / WATTS_PER_KW * hours / work.capacity_kwh_per_c
+            decay = exp(-exponent)
+            heating_factor = -expm1(-exponent) / exponent if exponent else 1.0
+            passive_temperature = max(
+                0,
+                ambient
+                + (passive_temperature - ambient) * decay
+                - demand * heating_factor / work.capacity_kwh_per_c,
             )
-            ac_rows.append(ac)
-            power_rows.append(power)
-            on_rows.append(on)
-            unmet_rows.append(unmet_draw)
-            previous = temperatures[interval_index]
-        terminal_deficit = native.addVariable(lb=0, ub=work.capacity_kwh_per_c * work.terminal_c)
-        native.addConstr(terminal_deficit >= work.capacity_kwh_per_c * (work.terminal_c - previous))
-        binding.ports.update(
-            ac=tuple(ac_rows),
-            power=tuple(power_rows),
-            on=tuple(on_rows),
-            end_c=temperatures,
-            shortfall=deficits,
-            unmet_draw=tuple(unmet_rows),
-            terminal_shortfall=terminal_deficit,
+            if (
+                demand > 0
+                and passive_temperature * work.capacity_kwh_per_c <= THERMAL_PRIORITY_TOLERANCE_KWH
+            ):
+                unmet_draw = _declare_exhaustion(
+                    native, demand, temperatures[interval_index], work.maximum_c
+                )
+            expected_temperature = (
+                ambient
+                + (previous - ambient) * decay
+                + (work.efficiency * ac - demand + unmet_draw)
+                * heating_factor
+                / work.capacity_kwh_per_c
+            )
+        else:
+            on, power, ac = 0, 0, 0
+            expected_temperature = previous
+        native.addConstr(temperatures[interval_index] == expected_temperature)
+        native.addConstr(
+            deficits[interval_index]
+            >= work.capacity_kwh_per_c * (work.minimum_c - temperatures[interval_index])
         )
+        ac_rows.append(ac)
+        power_rows.append(power)
+        on_rows.append(on)
+        unmet_rows.append(unmet_draw)
+        previous = temperatures[interval_index]
+    return previous, tuple(ac_rows), tuple(power_rows), tuple(on_rows), tuple(unmet_rows)
 
 
 def _heater_command(native, work, step, hours, controls, quarter_seconds):

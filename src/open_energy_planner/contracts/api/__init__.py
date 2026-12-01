@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from collections.abc import Callable
 from dataclasses import replace
 from datetime import UTC, datetime
 
@@ -22,6 +23,7 @@ from open_energy_planner.contracts.notifications import (
     negative_export_notifications,
 )
 from open_energy_planner.contracts.wire import (
+    bonus_document,
     contract_document,
     counter_document,
     parse_contract,
@@ -29,6 +31,8 @@ from open_energy_planner.contracts.wire import (
 )
 from open_energy_planner.home_assistant.catalogue import COUNTRY_BIDDING_AREA_OPTIONS
 from open_energy_planner.notifications.api import NOTIFICATIONS
+
+SAVED_CONTRACT = web.AppKey("saved_contract", Callable)
 
 MAX_HISTORY_DIAGNOSTIC_CHARACTERS = 256
 _LOGGER = logging.getLogger(__name__)
@@ -97,6 +101,18 @@ def _budget_live_sources(api):
     return live
 
 
+def _effective_price_fields(period):
+    """Expose the exact scheduled formula and effective limits."""
+    if period is None:
+        return None
+    return {
+        "effective_from": period.effective_from.isoformat(),
+        "effective_until": period.effective_until.isoformat() if period.effective_until else None,
+        "import_formula": period.import_formula.text,
+        "export_formula": period.export_formula.text,
+    }
+
+
 class ContractAPI:
     """Own contract editing, explicit bonus seeds and bounded statistics requests under the shared app lock."""
 
@@ -136,6 +152,7 @@ class ContractAPI:
         app[NOTIFICATIONS].register(
             "contracts", self.current_notifications, explain=explain_contract_problem
         )
+        app[SAVED_CONTRACT] = self.read_saved_contract
         app.router.add_get("/v1/contracts", self.contract_settings)
         app.router.add_post("/v1/contracts/preview", self.preview_contract)
         app.router.add_put("/v1/contracts", self.configure_contract)
@@ -197,6 +214,40 @@ class ContractAPI:
                 }
             )
         )
+
+    async def read_saved_contract(self, at):
+        """Read the effective contract and measured bonus budget without requesting history."""
+        async with self.lock:
+            if self.contracts.issue:
+                return {"status": "configuration_unavailable"}
+            contract = self.contracts.current
+            if contract is None:
+                return {"status": "not_configured"}
+            period = next(
+                (
+                    version
+                    for version in contract.periods
+                    if version.effective_from <= at
+                    and (version.effective_until is None or at < version.effective_until)
+                ),
+                None,
+            )
+            bonus = contract.bonus_at(at)
+            now = datetime.now(UTC)
+            active = contract.bonus_at(now)
+            return {
+                "status": "configured" if period is not None else "outside_contract_period",
+                "version": contract.version,
+                "currency": contract.currency,
+                "market_area": contract.market_area,
+                "price_rule": _effective_price_fields(period),
+                "bonus_rule": bonus_document(bonus) if bonus is not None else None,
+                "current_bonus_budget": self.bonus_budget_row(
+                    contract, active, self.bonus_counters.current, now
+                )
+                if active is not None
+                else None,
+            }
 
     async def contract_settings(self, _request):
         """Read current app-owned rules and cache diagnostics without changing any history."""

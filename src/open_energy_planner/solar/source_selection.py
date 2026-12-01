@@ -169,6 +169,16 @@ def _read_comparison(documents, path, source_id, day, timezone, hours):
     return record
 
 
+def _known_comparison_models(models):
+    """Require the physical baseline and only supported comparable forecast families."""
+    return (
+        isinstance(models, dict)
+        and ForecastSource.PVWATTS in models
+        and set(models)
+        <= {ForecastSource.PVWATTS, ForecastSource.ML, ForecastSource.HOME_ASSISTANT}
+    )
+
+
 def _validate_comparison_header(record, source_id, day, timezone, hours):
     """Require the same source, local day, and original capture boundary."""
     if (
@@ -177,10 +187,7 @@ def _validate_comparison_header(record, source_id, day, timezone, hours):
         or record["day"] != day.isoformat()
         or record["timezone"] != timezone
         or record["hours"] != [instant.isoformat() for instant in hours]
-        or not isinstance(record["models"], dict)
-        or ForecastSource.PVWATTS not in record["models"]
-        or set(record["models"])
-        - {ForecastSource.PVWATTS, ForecastSource.ML, ForecastSource.HOME_ASSISTANT}
+        or not _known_comparison_models(record["models"])
     ):
         raise ValueError("Invalid retained solar comparison")
     start, _end = day_window(day.isoformat(), timezone)
@@ -284,6 +291,21 @@ def _score_comparisons(
     stops the scan and suppresses scoring if the hourly cohort is incomplete.
     """
     actual = meter_hours.get(source.entity_id, {})
+
+    def comparable_day(record, hours):
+        """Admit an original forecast only with complete, unrestricted meter evidence."""
+        reason = _captured_forecast_issue(record, models, provider_revisions)
+        if reason is None:
+            reason = _production_control_issue(source, hours, control)
+        if reason is not None:
+            return None, reason
+        values = [actual.get(instant) for instant in hours]
+        if any(value is None for value in values):
+            return None, "missing_measurements"
+        if _shared_inverter_issue(hours, source, inverter, siblings, meter_hours):
+            return None, "inverter_limit_evidence"
+        return values, None
+
     cohorts, exclusions = [], []
     for day_index in range(1, MAX_ACCURACY_LOOKBACK_DAYS + 1):
         day = tomorrow - day_index * DAY
@@ -301,18 +323,9 @@ def _score_comparisons(
                 evidence_issue = "Stored solar accuracy evidence is unreadable. Automatic comparison is unavailable"
                 cohorts = []
             break
-        reason = _captured_forecast_issue(record, models, provider_revisions)
-        if reason is None:
-            reason = _production_control_issue(source, hours, control)
+        values, reason = comparable_day(record, hours)
         if reason is not None:
             exclusions.append({"day": day.isoformat(), "reason": reason})
-            continue
-        values = [actual.get(instant) for instant in hours]
-        if any(value is None for value in values):
-            exclusions.append({"day": day.isoformat(), "reason": "missing_measurements"})
-            continue
-        if _shared_inverter_issue(hours, source, inverter, siblings, meter_hours):
-            exclusions.append({"day": day.isoformat(), "reason": "inverter_limit_evidence"})
             continue
         cohorts.append((record, values))
         if len(cohorts) == DAILY_TOTAL_COMPARISON_DAYS:
@@ -381,37 +394,45 @@ def _source_models(source_id, baseline, candidate, ha):
     return models
 
 
+def _ml_gain_insufficient(scores):
+    """Require both a measured cohort and material absolute and relative ML improvement."""
+    return not scores or scores[ForecastSource.PVWATTS] - scores[ForecastSource.ML] < max(
+        MIN_ABSOLUTE_GAIN_KWH, scores[ForecastSource.PVWATTS] * MIN_RELATIVE_GAIN
+    )
+
+
+def _non_ml_fallback(preference, scores):
+    """Automatic may retain another measured source, while explicit ML falls back to PVWatts."""
+    eligible_scores = {
+        model: error for model, error in scores.items() if model != ForecastSource.ML
+    }
+    if preference == ForecastSource.AUTOMATIC and eligible_scores:
+        return min(eligible_scores, key=eligible_scores.get)
+    return ForecastSource.PVWATTS
+
+
 def _apply_ml_gate(preference, chosen, scores, *, enforce_ml_policy):
     """Fall back from ML when matched hourly errors do not meet its improvement threshold."""
-    learning_issue = None
     if (
-        chosen in (ForecastSource.PVWATTS, ForecastSource.ML)
-        and preference in (ForecastSource.AUTOMATIC, ForecastSource.ML)
-        and enforce_ml_policy
-        and (
-            not scores
-            or scores[ForecastSource.PVWATTS] - scores[ForecastSource.ML]
-            < max(MIN_ABSOLUTE_GAIN_KWH, scores[ForecastSource.PVWATTS] * MIN_RELATIVE_GAIN)
-        )
+        chosen not in (ForecastSource.PVWATTS, ForecastSource.ML)
+        or preference not in (ForecastSource.AUTOMATIC, ForecastSource.ML)
+        or not enforce_ml_policy
+        or not _ml_gain_insufficient(scores)
     ):
-        eligible_scores = {
-            model: error for model, error in scores.items() if model != ForecastSource.ML
-        }
-        chosen = (
-            min(eligible_scores, key=eligible_scores.get)
-            if preference == ForecastSource.AUTOMATIC and eligible_scores
-            else ForecastSource.PVWATTS
-        )
-        learning_issue = (
-            (
-                "ML is collecting matched forecast accuracy. PVWatts remains active."
-                if not scores
-                else "ML has not improved forecast accuracy enough. PVWatts remains active."
-            )
-            if chosen == ForecastSource.PVWATTS
-            else None
-        )
-    return chosen, learning_issue
+        return chosen, None
+    chosen = _non_ml_fallback(preference, scores)
+    if chosen != ForecastSource.PVWATTS:
+        return chosen, None
+    if not scores:
+        return chosen, "ML is collecting matched forecast accuracy. PVWatts remains active."
+    return chosen, "ML has not improved forecast accuracy enough. PVWatts remains active."
+
+
+def _awaiting_curtailment_feedback(source, control, now):
+    """Require linked control evidence through the start of the active hour."""
+    return bool(source.curtailment_entity_id) and (
+        control is None or control.checked_until < now.replace(minute=0, second=0, microsecond=0)
+    )
 
 
 def _select_model(source, models, scores, control, now, *, enforce_ml_policy):
@@ -423,26 +444,15 @@ def _select_model(source, models, scores, control, now, *, enforce_ml_policy):
     ML diagnostic when PVWatts is selected.
     """
     preference = source.forecast_source
-    chosen = (
-        min(scores, key=scores.get)
-        if preference == ForecastSource.AUTOMATIC and scores
-        else ForecastSource.PVWATTS
-        if preference == ForecastSource.AUTOMATIC
-        else preference
-    )
+    chosen = preference
+    if preference == ForecastSource.AUTOMATIC:
+        chosen = min(scores, key=scores.get) if scores else ForecastSource.PVWATTS
     if chosen not in models:
         chosen = ForecastSource.PVWATTS
     chosen, learning_issue = _apply_ml_gate(
         preference, chosen, scores, enforce_ml_policy=enforce_ml_policy
     )
-    if (
-        chosen == ForecastSource.PVWATTS
-        and source.curtailment_entity_id
-        and (
-            control is None
-            or control.checked_until < now.replace(minute=0, second=0, microsecond=0)
-        )
-    ):
+    if chosen == ForecastSource.PVWATTS and _awaiting_curtailment_feedback(source, control, now):
         learning_issue = "Curtailment feedback is still being collected. Check the linked sensor and its Recorder history. Background checks continue while PVWatts remains available."
     return chosen, learning_issue
 
@@ -609,22 +619,20 @@ def choose_sources(
         selection. Physical eligibility and current availability remain mandatory.
         Damaged evidence is retained unchanged. Other invariant failures propagate.
     """
-    selected, statuses = {}, {}
     meter_hours = {entity: production_hours(history, now) for entity, history in histories.items()}
     inverters = {inverter.inverter_id: inverter for inverter in configuration.inverters}
     fitted = {row.source_id for row in calibrations}
     tomorrow, future_hours, capture_context = _capture_context(
         configuration, baseline, candidate, now
     )
-    for source in configuration.sources:
+
+    def captured_comparisons(source, models, policy, control):
+        """Freeze this source's next day and compare only earlier eligible days."""
         source_id = source.source_id
         siblings = tuple(
             other for other in configuration.sources if other.inverter_id == source.inverter_id
         )
         field = "ac_kwh" if source.measurement_boundary == "ac" else "dc_kwh"
-        models = _source_models(source_id, baseline, candidate if source_id in fitted else None, ha)
-        policy = (ml_policies or {}).get(source_id)
-        control = (feedback or {}).get(source.curtailment_entity_id)
         identity = family(
             configuration,
             source,
@@ -644,7 +652,7 @@ def choose_sources(
             store.documents, prefix, capture, models, field, future_hours
         )
         history = histories.get(source.entity_id)
-        cohorts, scores, exclusions, issue = _score_comparisons(
+        comparisons = _score_comparisons(
             store.documents,
             source,
             baseline.location.timezone,
@@ -659,6 +667,16 @@ def choose_sources(
             control=control,
             evidence_issue=evidence_issue,
         )
+        return history, comparisons
+
+    def select(source):
+        """Choose one available model and publish the evidence for that decision."""
+        source_id = source.source_id
+        models = _source_models(source_id, baseline, candidate if source_id in fitted else None, ha)
+        policy = (ml_policies or {}).get(source_id)
+        control = (feedback or {}).get(source.curtailment_entity_id)
+        history, comparisons = captured_comparisons(source, models, policy, control)
+        cohorts, scores, exclusions, issue = comparisons
         scores, admission_basis = _admit_historical_scores(
             scores,
             issue,
@@ -680,8 +698,7 @@ def choose_sources(
             cohorts,
             enforce_ml_policy=source_id in (ml_policies or {}),
         )
-        selected[source_id] = (chosen, models[chosen])
-        statuses[source_id] = {
+        status = {
             "requested": preference,
             "active": chosen,
             "mae_kwh": scores,
@@ -695,4 +712,9 @@ def choose_sources(
             ),
             "policy": SOURCE_POLICY,
         }
+        return (chosen, models[chosen]), status
+
+    selected, statuses = {}, {}
+    for source in configuration.sources:
+        selected[source.source_id], statuses[source.source_id] = select(source)
     return selected, statuses

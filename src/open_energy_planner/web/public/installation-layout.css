@@ -25,6 +25,8 @@
 .installation-readonly [data-step="4"] label,.installation-readonly #strategy { display:none; }
 .installation-workspace #strategy-settings > h2,.installation-workspace #price-sources > h2 { margin-top:0; }
 .installation-workspace #status { overflow-wrap:anywhere; }
+#mcp-details > div { grid-template-columns:minmax(0,1fr); gap:4px; }
+#mcp-details dd { text-align:left; }
 .installation-workspace #status:empty { display:none; }
 .installation-workspace .installation-note { font-size:12px; line-height:1.6; color:var(--oep-muted); }
 .installation-workspace #strategy-status:not(:empty) { border-top:1px solid var(--oep-line); padding-top:16px; margin-top:20px; }

@@ -279,9 +279,8 @@ def require_platform_images():
             )
 
 
-def start_supervisor():
-    """Start the pinned official Supervisor in the inner engine with its native host-service mounts."""
-    containers = run(*DOCKER, "ps", "--all", "--format", "{{.Names}}").splitlines()
+def _reconcile_supervisor_namespace(containers):
+    """Discard only owned containers tied to a previous outer network namespace."""
     namespace = str(Path("/proc/self/ns/net").stat().st_ino)
     kernel_boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     init_started = Path("/proc/1/stat").read_text().rsplit(")", 1)[1].split()[19]
@@ -300,10 +299,11 @@ def start_supervisor():
             run(*DOCKER, "rm", *owned)
         containers = [name for name in containers if name not in owned]
     marker.write_text(network_identity, encoding="utf-8")
-    if "hassio_supervisor" in containers:
-        running = run(*DOCKER, "ps", "--format", "{{.Names}}").splitlines()
-        if "hassio_supervisor" in running:
-            return
+    return containers
+
+
+def _disable_supervisor_updates():
+    """Preserve retained updater options while disabling updates before startup."""
     # Bootstrap can schedule an update before the Supervisor API accepts options.
     updater = SUPERVISOR_ROOT / "updater.json"
     if updater.is_symlink():
@@ -311,6 +311,17 @@ def start_supervisor():
     configuration = json.loads(updater.read_text(encoding="utf-8")) if updater.exists() else {}
     configuration["auto_update"] = False
     updater.write_text(json.dumps(configuration, indent=2) + "\n", encoding="utf-8")
+
+
+def start_supervisor():
+    """Start the pinned official Supervisor in the inner engine with its native host-service mounts."""
+    containers = run(*DOCKER, "ps", "--all", "--format", "{{.Names}}").splitlines()
+    containers = _reconcile_supervisor_namespace(containers)
+    if "hassio_supervisor" in containers:
+        running = run(*DOCKER, "ps", "--format", "{{.Names}}").splitlines()
+        if "hassio_supervisor" in running:
+            return
+    _disable_supervisor_updates()
     if "hassio_supervisor" in containers:
         run(*DOCKER, "start", "hassio_supervisor")
         return
@@ -399,6 +410,28 @@ async def finish_setup():
     print(f"Simulated training history: {setup['annual_estimate']['days']} complete days.")
 
 
+def _start_platform():
+    """Verify Supervisor and Core readiness before onboarding or installing the app."""
+    prepare_core_image()
+    start_supervisor()
+    supervisor = wait_for(lambda: ha("supervisor", "info"), "Supervisor")
+    print("Actual Supervisor is ready.", flush=True)
+    if supervisor["version"] != SUPERVISOR_VERSION:
+        raise RuntimeError("Unexpected Supervisor version. No automatic platform change is allowed")
+    ha("supervisor", "options", "--auto-update=false")
+
+    def installed_core():
+        """Wait through the first-boot landing page before checking the supported Core version."""
+        core = ha("core", "info")
+        return core if core.get("version") not in (None, "landingpage") else None
+
+    core = wait_for(installed_core, "Home Assistant")
+    if core["version"] != CORE_VERSION:
+        raise RuntimeError("Unexpected Core version. Review the development platform pins")
+    wait_for(lambda: ha("info").get("state") == "running", "Supervisor startup completion")
+    require_platform_images()
+
+
 def main():
     """Provision the isolated local app once, preserving its storage and skipping unchanged rebuilds."""
     import fcntl
@@ -411,26 +444,7 @@ def main():
         marker = DEVELOPER_ROOT / "source.json"
         previous = json.loads(marker.read_text()) if marker.exists() else {}
         expected = prepare_sources(previous)
-        prepare_core_image()
-        start_supervisor()
-        supervisor = wait_for(lambda: ha("supervisor", "info"), "Supervisor")
-        print("Actual Supervisor is ready.", flush=True)
-        if supervisor["version"] != SUPERVISOR_VERSION:
-            raise RuntimeError(
-                "Unexpected Supervisor version. No automatic platform change is allowed"
-            )
-        ha("supervisor", "options", "--auto-update=false")
-
-        def installed_core():
-            """Wait through the first-boot landing page before checking the supported Core version."""
-            core = ha("core", "info")
-            return core if core.get("version") not in (None, "landingpage") else None
-
-        core = wait_for(installed_core, "Home Assistant")
-        if core["version"] != CORE_VERSION:
-            raise RuntimeError("Unexpected Core version. Review the development platform pins")
-        wait_for(lambda: ha("info").get("state") == "running", "Supervisor startup completion")
-        require_platform_images()
+        _start_platform()
         # A fresh Core already reads the sources staged before Supervisor started it.
         if previous and expected != previous:
             ha("core", "restart")

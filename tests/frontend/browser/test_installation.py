@@ -1219,19 +1219,16 @@ def test_grid_only_app_wizard_keeps_optional_devices_absent(app_page):
         expect(page.locator("#" + identity)).to_be_disabled()
     assert read_settings(page, url)["installation"]["version"] == saved["installation"]["version"]
     page.goto(url + "/")
-    expect(
-        page.frame_locator("#workspace-content").get_by_role(
-            "heading", name="Original plan", exact=True
-        )
-    ).to_be_visible()
+    planning = page.frame_locator("#workspace-content")
+    heading = planning.get_by_role("heading", name="Planning", exact=True)
+    version = planning.get_by_role("combobox", name="Plan version")
+    expect(heading).to_be_visible()
+    expect(version).to_be_visible()
     page.reload()
-    expect(
-        page.frame_locator("#workspace-content").get_by_role(
-            "heading", name="Original plan", exact=True
-        )
-    ).to_be_visible()
-    expect(page.frame_locator("#workspace-content").locator("#planning-view")).to_be_visible()
-    expect(page.frame_locator("#workspace-content").locator("#savings-view")).to_be_hidden()
+    expect(heading).to_be_visible()
+    expect(version).to_be_visible()
+    expect(planning.locator("#planning-view")).to_be_visible()
+    expect(planning.locator("#savings-view")).to_be_hidden()
     overview_navigations = []
     page.on(
         "framenavigated",

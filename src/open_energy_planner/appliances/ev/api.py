@@ -1,6 +1,7 @@
 """Authenticated EV configuration, live reports and helper-free virtual controls."""
 
 import logging
+from collections.abc import Callable
 from datetime import UTC, datetime
 
 from aiohttp import web
@@ -14,6 +15,8 @@ from open_energy_planner.appliances.sources import (
 )
 from open_energy_planner.runtime.diagnostics.logging import request_error_message
 from open_energy_planner.storage.writes import complete_write
+
+EV_SETTINGS = web.AppKey("ev_settings", Callable)
 
 # Only these reviewed owned literals may cross the public error boundary.
 PUBLIC_VALIDATION_MESSAGES = (
@@ -118,24 +121,21 @@ def register(app, service, catalogue, repository, live, lock, thermal, demand):
             "ere_booking": evidence.summary(now) if evidence else None,
         }
 
-    async def state(_request):
+    async def read_state():
         """Expose current evidence and the authoritative selection catalogue."""
         async with lock:
             now = datetime.now(UTC)
             choices = catalogue.choices.catalogue("ev", catalogue.value, now)
-            return web.json_response(
-                {
-                    **service.document(
-                        now,
-                        timezone(),
-                        choices,
-                        repository.state["plan"],
-                    ),
-                    **ere_document(now),
-                    "catalogue": choices,
-                    "energy_consumers": list(service.consumers.options),
-                }
-            )
+            return {
+                **service.document(now, timezone(), choices, repository.state["plan"]),
+                **ere_document(now),
+                "catalogue": choices,
+                "energy_consumers": list(service.consumers.options),
+            }
+
+    async def state(_request):
+        """Return the current EV document to the app UI."""
+        return web.json_response(await read_state())
 
     def configure_operation(body, now):
         """Admit versioned edits and keep country and Energy ownership checks together."""
@@ -222,6 +222,7 @@ def register(app, service, catalogue, repository, live, lock, thermal, demand):
                 )
             ) from None
 
+    app[EV_SETTINGS] = read_state
     app.router.add_get("/v1/ev", state)
 
     async def history(request):

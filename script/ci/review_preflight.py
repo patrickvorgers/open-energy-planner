@@ -105,6 +105,53 @@ def require_no_request(repository, number, head, client):
     raise VerificationError("Review-request history exceeds the page limit")
 
 
+def _is_open_draft(current):
+    """Require metadata for an open Draft and the identities used to validate its revisions."""
+    return (
+        current.get("state") == "open"
+        and current.get("draft") is True
+        and all(isinstance(current.get(side), dict) for side in ("head", "base", "user"))
+        and all(isinstance(current[side].get("repo"), dict) for side in ("head", "base"))
+    )
+
+
+def _matches_selected_revision(current, repository, head, base):
+    """Bind the observed Draft to the selected head and main of the requested repository."""
+    return (
+        current.get("head", {}).get("sha") == head
+        and current.get("base", {}).get("sha") == base
+        and isinstance(current["head"]["repo"].get("full_name"), str)
+        and re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+", current["head"]["repo"]["full_name"])
+        and current.get("base", {}).get("repo", {}).get("full_name") == repository
+        and current.get("base", {}).get("ref") == "main"
+        and current.get("user", {}).get("login") != "dependabot[bot]"
+    )
+
+
+def _require_no_provider_review(repository, number, head, checks, client):
+    """Require existing checks and comments to show no active or completed provider review."""
+    if any(row.get("app", {}).get("id") in {GREPTILE_APP_ID, CODEX_APP_ID} for row in checks):
+        raise VerificationError(
+            "Another reviewer already has evidence for this head. Inspect it first"
+        )
+    comments = review_comments(repository, number, client)
+    if codex_review_state(comments, head) or greptile_review_summary(comments, repository, head):
+        raise VerificationError(
+            "Another reviewer already has publication evidence for this head. Inspect it first"
+        )
+    review = latest_check(checks, "CodeRabbit", CODERABBIT_APP_ID)
+    if not review:
+        return
+    if review.get("status") != "completed":
+        raise VerificationError("CodeRabbit is already reviewing this head")
+    try:
+        require_coderabbit_review(checks)
+    except VerificationError:
+        # A completed check without actual review evidence leaves manual preflight available.
+        return
+    raise VerificationError("CodeRabbit already completed an actual review of this head")
+
+
 def preflight(repository, number, head, base, client):
     """Require current prerequisites and identity before emitting a manual command, without API writes."""
     if (
@@ -115,25 +162,12 @@ def preflight(repository, number, head, base, client):
     ):
         raise VerificationError("Invalid review request identity")
     head, base = sha(head), sha(base)
-    path = f"repos/{repository}/pulls/{number}"
 
     def current_pr():
-        """Read an open Draft against main without checking out or executing contributor fork code."""
-        current = client.get(path)
-        if (
-            current.get("state") != "open"
-            or current.get("draft") is not True
-            or any(not isinstance(current.get(side), dict) for side in ("head", "base", "user"))
-            or any(not isinstance(current[side].get("repo"), dict) for side in ("head", "base"))
-            or current.get("head", {}).get("sha") != head
-            or current.get("base", {}).get("sha") != base
-            or not isinstance(current["head"]["repo"].get("full_name"), str)
-            or not re.fullmatch(
-                r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+", current["head"]["repo"]["full_name"]
-            )
-            or current.get("base", {}).get("repo", {}).get("full_name") != repository
-            or current.get("base", {}).get("ref") != "main"
-            or current.get("user", {}).get("login") == "dependabot[bot]"
+        """Re-read the same frozen Draft and live main using only GitHub metadata."""
+        current = client.get(f"repos/{repository}/pulls/{number}")
+        if not _is_open_draft(current) or not _matches_selected_revision(
+            current, repository, head, base
         ):
             raise VerificationError(
                 "Review preflight requires the selected open Draft against main"
@@ -151,25 +185,7 @@ def preflight(repository, number, head, base, client):
     require_pr_history(repository, number, current, client)
     checks = current_checks(repository, head, client)
     require_prerequisites(checks)
-    if any(row.get("app", {}).get("id") in {GREPTILE_APP_ID, CODEX_APP_ID} for row in checks):
-        raise VerificationError(
-            "Another reviewer already has evidence for this head. Inspect it first"
-        )
-    comments = review_comments(repository, number, client)
-    if codex_review_state(comments, head) or greptile_review_summary(comments, repository, head):
-        raise VerificationError(
-            "Another reviewer already has publication evidence for this head. Inspect it first"
-        )
-    review = latest_check(checks, "CodeRabbit", CODERABBIT_APP_ID)
-    if review:
-        if review.get("status") != "completed":
-            raise VerificationError("CodeRabbit is already reviewing this head")
-        try:
-            require_coderabbit_review(checks)
-        except VerificationError:
-            pass
-        else:
-            raise VerificationError("CodeRabbit already completed an actual review of this head")
+    _require_no_provider_review(repository, number, head, checks, client)
     require_resolved_threads(repository, number, client)
     require_no_request(repository, number, head, client)
     final = current_pr()
@@ -195,40 +211,45 @@ def preflight(repository, number, head, base, client):
     )
 
 
+def _require_trusted_dispatch(event, repository):
+    """Require a trusted main workflow identity before reading dispatch inputs."""
+    if not isinstance(event, dict) or not isinstance(event.get("repository"), dict):
+        raise VerificationError("Invalid workflow event")
+    if (
+        environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
+        or environ.get("GITHUB_REF") != "refs/heads/main"
+        or event.get("repository", {}).get("default_branch") != "main"
+        or event.get("repository", {}).get("full_name") != repository
+        or not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+", repository)
+    ):
+        raise VerificationError("Review preflight requires a trusted main workflow dispatch")
+    sha(environ["GITHUB_SHA"])
+    inputs = event["inputs"]
+    if not isinstance(inputs, dict):
+        raise VerificationError("Invalid workflow inputs")
+
+
+def _attested_review_request(inputs):
+    """Return the frozen request only after the operator attests finding disposition."""
+    if (
+        inputs.get("findings_dispositioned") is not True
+        and inputs.get("findings_dispositioned") != "true"
+    ):
+        raise VerificationError("Existing finding disposition must be attested")
+    number = inputs["pull_request"]
+    if not isinstance(number, str) or not re.fullmatch(r"[1-9][0-9]{0,9}", number):
+        raise VerificationError("Invalid pull request number")
+    return int(number), sha(inputs["expected_head"]), sha(inputs["expected_base"])
+
+
 def main():
     """Accept only a trusted-main dispatch with an affirmative finding-disposition attestation."""
     try:
         event = json.loads(Path(environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
         repository = environ["GITHUB_REPOSITORY"]
-        if not isinstance(event, dict) or not isinstance(event.get("repository"), dict):
-            raise VerificationError("Invalid workflow event")
-        if (
-            environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
-            or environ.get("GITHUB_REF") != "refs/heads/main"
-            or event.get("repository", {}).get("default_branch") != "main"
-            or event.get("repository", {}).get("full_name") != repository
-            or not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+", repository)
-        ):
-            raise VerificationError("Review preflight requires a trusted main workflow dispatch")
-        sha(environ["GITHUB_SHA"])
-        inputs = event["inputs"]
-        if not isinstance(inputs, dict):
-            raise VerificationError("Invalid workflow inputs")
-        if (
-            inputs.get("findings_dispositioned") is not True
-            and inputs.get("findings_dispositioned") != "true"
-        ):
-            raise VerificationError("Existing finding disposition must be attested")
-        number = inputs["pull_request"]
-        if not isinstance(number, str) or not re.fullmatch(r"[1-9][0-9]{0,9}", number):
-            raise VerificationError("Invalid pull request number")
-        summary = preflight(
-            repository,
-            int(number),
-            sha(inputs["expected_head"]),
-            sha(inputs["expected_base"]),
-            GitHub(environ["GITHUB_TOKEN"]),
-        )
+        _require_trusted_dispatch(event, repository)
+        number, head, base = _attested_review_request(event["inputs"])
+        summary = preflight(repository, number, head, base, GitHub(environ["GITHUB_TOKEN"]))
         Path(environ["GITHUB_STEP_SUMMARY"]).write_text(summary, encoding="utf-8")
     except VerificationError as error:
         print(f"Review preflight failed: {error}. No review was requested.")

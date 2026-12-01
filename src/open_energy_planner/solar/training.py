@@ -172,13 +172,21 @@ class DailySolarTraining:
             or pointer["binding"] != binding
             or not isinstance(pointer["day"], str)
             or pointer["day"] > day
-            or not cls._stored_digest(pointer["report"])
+        ):
+            raise ValueError("Invalid solar training pointer")
+        cls._validate_pointer_report(pointer)
+        cls._validate_pointer_window(pointer, boundary)
+
+    @classmethod
+    def _validate_pointer_report(cls, pointer):
+        """Verify the immutable report references and the serialized cutoff type."""
+        if (
+            not cls._stored_digest(pointer["report"])
             or not cls._stored_digest(pointer["inputs"])
             or (pointer["usable"] is not None and not cls._stored_digest(pointer["usable"]))
             or not isinstance(pointer["validation_end"], str)
         ):
             raise ValueError("Invalid solar training pointer")
-        cls._validate_pointer_window(pointer, boundary)
 
     @staticmethod
     def _validate_pointer_window(pointer, boundary):
@@ -237,20 +245,22 @@ class DailySolarTraining:
         }
         if pointer and pointer["day"] == day and previous.summary.status not in RETRYABLE_TRAINING:
             return self.usable(pointer, previous), token
-        inputs = self._completed_input_version(history, weather, runs, feedback, boundary)
-        token["inputs"] = inputs
-        if (
-            pointer
-            and pointer["inputs"] == inputs
-            and (
-                previous.summary.status not in RETRYABLE_TRAINING
-                or pointer["validation_end"] == token["validation_end"]
-            )
-        ):
+        token["inputs"] = self._completed_input_version(history, weather, runs, feedback, boundary)
+        if self._same_training_inputs(pointer, previous, token):
             if pointer["day"] != day:
                 self.store.documents.write(name, {**pointer, "day": day})
             return self.usable(pointer, previous), token
         return None, token
+
+    @staticmethod
+    def _same_training_inputs(pointer, previous, token):
+        """Retry incomplete training when the held-out boundary or completed inputs change."""
+        if not pointer or pointer["inputs"] != token["inputs"]:
+            return False
+        return (
+            previous.summary.status not in RETRYABLE_TRAINING
+            or pointer["validation_end"] == token["validation_end"]
+        )
 
     def _training_binding(
         self, source, inverter, location, evidence_revision, run_evidence_revision

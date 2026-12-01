@@ -101,6 +101,109 @@ class BuiltInstallationModel:
         return InstallationPlan(flows, costs, bonuses, extract(model_context, installation_problem))
 
 
+def _candidate_costs(problem, flows, native, financial):
+    """Price detached physical flows and finish optional continuous valuation allocation."""
+    costs = Costs(
+        *(
+            float(input_value)
+            if isinstance(input_value, (float, int))
+            else float(native.val(input_value))
+            for input_value in financial
+        )
+    )
+    # Complete continuous valuation allocation for feasible time-limited
+    # incumbents too. It cannot change any physical command or cash flow.
+    final = {battery_item.device_id: battery_item.end_kwh for battery_item in flows[-1].batteries}
+    terminal = sum(curve.value(final[curve.device_id]) for curve in problem.terminal_valuations)
+    ere_income = credit_income(problem, flows)
+    return Costs(
+        costs.import_cost,
+        costs.export_income,
+        costs.bonus_income,
+        costs.wear_cost,
+        costs.cash_cost,
+        terminal,
+        costs.cash_cost - terminal - ere_income,
+        ere_income,
+    )
+
+
+def _add_export_bonus(context, problem, grid, batteries):
+    """Add aggregate export bonus credit and its battery discharge guard."""
+    models = tuple(
+        ExportBonusModel(export_bonus, problem.grid_export_limit_w)
+        for export_bonus in problem.export_bonuses
+    )
+    revenue = sum(
+        bonus_model.build(
+            context, {"pv_grid": grid["export"], "battery_grid": (0,) * len(problem.intervals)}
+        )
+        for bonus_model in models
+    )
+    for bonus_model in models:
+        positive = context.binding(bonus_model.device_id).variables["positive"]
+        for interval_index, protected in enumerate(bonus_model.bonus.prevent_battery_export):
+            if not protected:
+                continue
+            # Starting quota prevents battery export from exhausting its own guard.
+            for unit in problem.batteries:
+                context.native.addConstr(
+                    batteries[unit.device_id]["discharge"][interval_index]
+                    <= unit.battery.discharge_limit_w
+                    * problem.intervals[interval_index].duration_h
+                    / WATTS_PER_KW
+                    * (grid["direction"][interval_index] + 1 - positive[interval_index])
+                )
+    return revenue, tuple(bonus_model.device_id for bonus_model in models)
+
+
+def _operating_costs(problem, grid, batteries):
+    """Price interval imports, exports and battery wear in the native objective."""
+    purchase = sum(
+        interval.buy_price * grid["import"][interval_index]
+        for interval_index, interval in enumerate(problem.intervals)
+    )
+    sale = sum(
+        interval.sell_price * grid["export"][interval_index]
+        for interval_index, interval in enumerate(problem.intervals)
+    )
+    wear = sum(
+        battery_item.battery.wear_cost_per_kwh
+        / battery_item.battery.discharge_efficiency
+        * batteries[battery_item.device_id]["discharge"][interval_index]
+        for battery_item in problem.batteries
+        for interval_index in range(len(problem.intervals))
+    )
+    return purchase, sale, wear
+
+
+def _add_terminal_value(context, problem, batteries):
+    """Value usable closing energy while keeping the configured reserve unvalued."""
+    terminal = 0
+    for valuation in problem.terminal_valuations:
+        energy = context.native.addVariable(
+            lb=0,
+            ub=valuation.usable_kwh,
+            name=f"terminal:{valuation.device_id}",
+        )
+        battery = next(
+            battery_item.battery
+            for battery_item in problem.batteries
+            if battery_item.device_id == valuation.device_id
+        )
+        end = batteries[valuation.device_id]["energy"][-1]
+        if battery.initial_kwh < battery.minimum_kwh:
+            eligible = context.native.addBinary()
+            context.native.addConstr(energy <= valuation.usable_kwh * eligible)
+            context.native.addConstr(
+                energy <= end - valuation.reserve_kwh + valuation.reserve_kwh * (1 - eligible)
+            )
+        else:
+            context.native.addConstr(energy <= end - valuation.reserve_kwh)
+        terminal += valuation.rate * energy
+    return terminal
+
+
 class InstallationModelFactory:
     """Compose independent converters, storage and PV around one bounded AC grid connection."""
 
@@ -150,106 +253,15 @@ class InstallationModelFactory:
             battery_item.device_id: context.binding("bat:" + battery_item.device_id).variables
             for battery_item in problem.batteries
         }
-        models = tuple(
-            ExportBonusModel(export_bonus, problem.grid_export_limit_w)
-            for export_bonus in problem.export_bonuses
-        )
-        revenue = sum(
-            bonus_model.build(
-                context, {"pv_grid": grid["export"], "battery_grid": (0,) * len(problem.intervals)}
-            )
-            for bonus_model in models
-        )
-        for bonus_model in models:
-            positive = context.binding(bonus_model.device_id).variables["positive"]
-            for interval_index, protected in enumerate(bonus_model.bonus.prevent_battery_export):
-                if not protected:
-                    continue
-                # Starting quota prevents battery export from exhausting its own guard.
-                for unit in problem.batteries:
-                    context.native.addConstr(
-                        batteries[unit.device_id]["discharge"][interval_index]
-                        <= unit.battery.discharge_limit_w
-                        * problem.intervals[interval_index].duration_h
-                        / WATTS_PER_KW
-                        * (grid["direction"][interval_index] + 1 - positive[interval_index])
-                    )
-        purchase = sum(
-            interval.buy_price * grid["import"][interval_index]
-            for interval_index, interval in enumerate(problem.intervals)
-        )
-        sale = sum(
-            interval.sell_price * grid["export"][interval_index]
-            for interval_index, interval in enumerate(problem.intervals)
-        )
-        wear = sum(
-            battery_item.battery.wear_cost_per_kwh
-            / battery_item.battery.discharge_efficiency
-            * batteries[battery_item.device_id]["discharge"][interval_index]
-            for battery_item in problem.batteries
-            for interval_index in range(len(problem.intervals))
-        )
+        revenue, bonus_ids = _add_export_bonus(context, problem, grid, batteries)
+        purchase, sale, wear = _operating_costs(problem, grid, batteries)
         cash = purchase - sale - revenue + wear
-        terminal = _terminal_objective(context, problem, batteries)
+        terminal = _add_terminal_value(context, problem, batteries)
         ere = credit_objective(context, problem, grid["import"])
         context.native.setObjective(cash - terminal - ere)
         return BuiltInstallationModel(
             context,
             problem,
             (purchase, sale, revenue, wear, cash, terminal, cash - terminal),
-            tuple(bonus_model.device_id for bonus_model in models),
+            bonus_ids,
         )
-
-
-def _candidate_costs(problem, flows, native, financial):
-    """Price detached physical flows and finish optional continuous valuation allocation."""
-    costs = Costs(
-        *(
-            float(input_value)
-            if isinstance(input_value, (float, int))
-            else float(native.val(input_value))
-            for input_value in financial
-        )
-    )
-    # Complete continuous valuation allocation for feasible time-limited
-    # incumbents too. It cannot change any physical command or cash flow.
-    final = {battery_item.device_id: battery_item.end_kwh for battery_item in flows[-1].batteries}
-    terminal = sum(curve.value(final[curve.device_id]) for curve in problem.terminal_valuations)
-    ere_income = credit_income(problem, flows)
-    return Costs(
-        costs.import_cost,
-        costs.export_income,
-        costs.bonus_income,
-        costs.wear_cost,
-        costs.cash_cost,
-        terminal,
-        costs.cash_cost - terminal - ere_income,
-        ere_income,
-    )
-
-
-def _terminal_objective(context, problem, batteries):
-    """Value the usable energy above each battery's reserve at the end of the horizon."""
-    terminal = 0
-    for valuation in problem.terminal_valuations:
-        energy = context.native.addVariable(
-            lb=0,
-            ub=valuation.usable_kwh,
-            name=f"terminal:{valuation.device_id}",
-        )
-        battery = next(
-            battery_item.battery
-            for battery_item in problem.batteries
-            if battery_item.device_id == valuation.device_id
-        )
-        end = batteries[valuation.device_id]["energy"][-1]
-        if battery.initial_kwh < battery.minimum_kwh:
-            eligible = context.native.addBinary()
-            context.native.addConstr(energy <= valuation.usable_kwh * eligible)
-            context.native.addConstr(
-                energy <= end - valuation.reserve_kwh + valuation.reserve_kwh * (1 - eligible)
-            )
-        else:
-            context.native.addConstr(energy <= end - valuation.reserve_kwh)
-        terminal += valuation.rate * energy
-    return terminal

@@ -2,6 +2,7 @@ import {money, when, percentage, inputNumber, useHomeAssistantTimezone, sourceNa
 import {SaveBar} from "./save-bar.js";
 import {sessionResponse} from "./settings-actions.js";
 import {InstallationLayout} from "./installation-layout.js";
+import {mcpSettings} from "./mcp-settings.js";
 import {PriceSourceSettings} from "./price-sources.js";
 import {appendOptions, installationField, setupSensorChoices} from "./setup-fields.js";
 import {sourceRefresh} from "./source-refresh.js";
@@ -142,6 +143,7 @@ async function api(path, method = "GET", body, signal) {
     signal?.throwIfAborted();
     return value;
 }
+const refreshMCP = mcpSettings(api);
 /** Build one physical draft field with the current matching Home Assistant choices. */
 function field(parent, title, key, value, options = {}) {
     if (options.list) options.choices = sensorChoices(options.list, value);
@@ -263,9 +265,14 @@ function solarOwnershipMessage(state, capacity) {
         : "Waiting for complete Home Assistant panel settings. No panel geometry has been assumed.";
 }
 
-/** Accept changed provider geometry only for an unsaved source still following Home Assistant. */
+/** Admit provider updates only while the unsaved draft still follows Home Assistant. */
+function followsUnsavedSolarGeometry(state, followDraftGeometry, savedSource) {
+    return state.state === "following" && followDraftGeometry && !savedSource;
+}
+
+/** Find complete changed provider geometry while protecting any entered manual values. */
 function changedSolarProposal(state, followDraftGeometry, savedSource, source, geometry) {
-    if (state.state !== "following" || !followDraftGeometry || savedSource) return null;
+    if (!followsUnsavedSolarGeometry(state, followDraftGeometry, savedSource)) return null;
     const proposal = suggestedSolarSource(source.entity_id);
     if (!proposal.panels?.length) return null;
     const currentImports = source.ha_imports || [];
@@ -303,6 +310,42 @@ function bindSolarGeometryOwnership(geometry, editor) {
     editor.updateOwnership(ownership);
 }
 
+/** Add physical inverter settings separately from the provider-owned panel geometry. */
+function addSolarInverterFields(node, inverterId, inverter) {
+    const converterDetails = document.createElement("details"), converterSummary = document.createElement("summary");
+    converterSummary.textContent = "Shared inverter settings";
+    converterDetails.append(converterSummary);
+    node.append(converterDetails);
+    field(
+        converterDetails,
+        "Inverter ID",
+        "inverter_id",
+        inverterId || identity("solar"),
+        { required: true },
+    );
+    field(
+        node,
+        "Inverter AC rating (kW)",
+        "rating",
+        inverter.ac_limit_w ? inverter.ac_limit_w / 1000 : "",
+        { type: "number", min: "0.001", required: true },
+    );
+    field(
+        node,
+        "Inverter efficiency (0–1)",
+        "efficiency",
+        inverter.efficiency ?? 0.96,
+        { type: "number", min: "0.5", max: "1", required: true },
+    );
+    field(
+        node,
+        "Hybrid inverter with battery connection",
+        "hybrid",
+        inverter.hybrid,
+        { type: "checkbox" },
+    );
+}
+
 /** Build one detected PV editor with HA-owned geometry and independently editable converter settings. */
 function addSolar(old = {}) {
     old = { ...old, source_id: old.source_id || config.devices.find((d) => d.kind === "solar" && d.energy_entity === old.entity_id).id };
@@ -327,38 +370,7 @@ function addSolar(old = {}) {
     geometry.setAttribute("aria-label", "Panel geometry");
     node.append(geometry);
     bindSolarGeometryOwnership(geometry, editor);
-    const converterDetails = document.createElement("details"), converterSummary = document.createElement("summary");
-    converterSummary.textContent = "Shared inverter settings";
-    converterDetails.append(converterSummary);
-    node.append(converterDetails);
-    field(
-        converterDetails,
-        "Inverter ID",
-        "inverter_id",
-        old.inverter_id || identity("solar"),
-        { required: true },
-    );
-    field(
-        node,
-        "Inverter AC rating (kW)",
-        "rating",
-        inverter.ac_limit_w ? inverter.ac_limit_w / 1000 : "",
-        { type: "number", min: "0.001", required: true },
-    );
-    field(
-        node,
-        "Inverter efficiency (0–1)",
-        "efficiency",
-        inverter.efficiency ?? 0.96,
-        { type: "number", min: "0.5", max: "1", required: true },
-    );
-    field(
-        node,
-        "Hybrid inverter with battery connection",
-        "hybrid",
-        inverter.hybrid,
-        { type: "checkbox" },
-    );
+    addSolarInverterFields(node, old.inverter_id, inverter);
     field(
         node,
         "Allow proposed solar on/off commands",
@@ -809,12 +821,17 @@ async function refreshPriceSources() {
     catch { /* Retain the last confirmed names when metadata is temporarily unavailable. */ }
     priceTimer = setTimeout(refreshPriceSources, PRICE_STATUS_REFRESH_MS);
 }
+/** Accept metadata only while its confirmed configuration still owns the editor. */
+function installationReadIsCurrent(previous) {
+    return installationReady && !saveState.busy && previous === config;
+}
+
 /** Poll presentation metadata without reloading saved configuration or overwriting any draft. */
 async function refreshSourceNames(signal) {
     if (!installationReady) return;
     const previous = config;
     const state = await api("/v1/setup", "GET", undefined, signal);
-    if (!state.catalogue?.data || !installationReady || saveState.busy || previous !== config) return;
+    if (!state.catalogue?.data || !installationReadIsCurrent(previous)) return;
     const panelsChanged = state.solar?.version !== config.solar?.version;
     if (panelsChanged && !layout.editing && !installationDirty()) {
         await load(false, false, signal);
@@ -962,7 +979,11 @@ async function load(refresh = false, discard = false, signal) {
     if (refresh || discard) await refreshStrategy(true, signal);
     else refreshStrategy(false, signal);
     refreshPriceSources();
-    const catalogue = config.catalogue;
+    applyInstallationCatalogue(config.catalogue, discard);
+}
+
+/** Show the confirmed editor or keep discovery retrying while the catalogue is unavailable. */
+function applyInstallationCatalogue(catalogue, discard) {
     const waiting = waitingForCatalogue(catalogue);
     if (waiting) {
         $("connect").hidden = true;
@@ -1032,9 +1053,15 @@ function loadConfirmedInstallation(catalogue, discard) {
     if (!config.installation?.version) installationBaseline = null;
     saveState.update();
     layout.sync();
-    status(
-        membershipChanged ? "Device membership changed in Home Assistant. Removed devices are excluded automatically. Confirm missing properties and save to resume planning. Historical plans remain unchanged." : layout.wizard ? "Home Assistant Energy configuration is ready. Confirm your physical ratings before saving." : pendingSolarSources.length ? `Review and save new Home Assistant solar sources: ${pendingSolarSources.map(solarName).join(", ")}.` : "Saved configuration loaded.",
-    );
+    status(loadedInstallationMessage(membershipChanged));
+}
+
+/** Prioritize membership changes over first-time setup and new sources. */
+function loadedInstallationMessage(membershipChanged) {
+    if (membershipChanged) return "Device membership changed in Home Assistant. Removed devices are excluded automatically. Confirm missing properties and save to resume planning. Historical plans remain unchanged.";
+    if (layout.wizard) return "Home Assistant Energy configuration is ready. Confirm your physical ratings before saving.";
+    if (pendingSolarSources.length) return `Review and save new Home Assistant solar sources: ${pendingSolarSources.map(solarName).join(", ")}.`;
+    return "Saved configuration loaded.";
 }
 $("connect").onsubmit = async (event) => {
     event.preventDefault();
@@ -1043,6 +1070,7 @@ $("connect").onsubmit = async (event) => {
         await load();
         $("token").value = "";
         refreshPairing();
+        refreshMCP();
     } catch (error) {
         status(error.message);
     }
@@ -1256,6 +1284,7 @@ async function initializeIngress() {
         $("connect").hidden = true;
         await load();
         refreshPairing();
+        refreshMCP();
     } catch (error) {
         status("Waiting for the Home Assistant app connection: " + error.message);
     }

@@ -375,10 +375,9 @@ across the original contract segments, applying eligible export rates before the
 bonus volume cap and excluding battery valuation.
 The Optimizer tooltip shows flow totals and the recorded start state of charge.
 The detailed inspector retains the original interval boundaries, device commands
-and recorded battery end state. The price bands rank the lowest import and
-highest potential export rates from the original
-plan per local day. Changing the visible time window leaves the rankings intact.
-The tariff preview retains its separate whole-day spot price ranking.
+and recorded battery end state. The price bands in both views use the same retained whole-day spot-price ranking. The chart clips the marks to
+the available time window. New prices can change provisional marks. The first
+complete published day fixes its marks across all plan versions and windows.
 
 A non-quarter boundary such as 07:19 can be an exact sunrise/bonus-window edge.
 It is not necessarily a market-source timestamp. Native provider resolution is

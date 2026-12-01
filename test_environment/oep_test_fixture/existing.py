@@ -18,21 +18,23 @@ from .calculation.recorder.history import quarter_start, rows
 from .history import import_fine
 from .policy import FINE_HISTORY_VERSION, QUARTER_HOURS, QUARTER_MINUTES
 
+_FIXTURE_METERS = {
+    "solar_garage": ("kWh", "energy", "total_increasing", None),
+    "battery_charge": ("kWh", "energy", "total_increasing", None),
+    "battery_discharge": ("kWh", "energy", "total_increasing", None),
+    "battery_power": ("W", "power", "measurement", 0),
+    "battery_soc": ("%", "battery", "measurement", 50),
+}
+_ENERGY_UNIT_SCALES = {"Wh": 1000, "kWh": 1, "MWh": 0.001}
 
-async def extend_installation(hass, entry, manager):
-    """Permanently add missing native-test storage and a second PV meter without replacing existing Energy sources."""
+
+def _register_extension_meters(hass, entry):
+    """Register only the simulator meters and initialise the live battery readings."""
     from . import DOMAIN
 
-    sources = deepcopy((manager.data or {}).get("energy_sources", []))
     registry, devices = er.async_get(hass), dr.async_get(hass)
     ids, attributes = {}, {}
-    for key in (
-        "solar_garage",
-        "battery_charge",
-        "battery_discharge",
-        "battery_power",
-        "battery_soc",
-    ):
+    for key, (unit, device_class, state_class, initial) in _FIXTURE_METERS.items():
         battery = key.startswith("battery")
         physical = devices.async_get_or_create(
             config_entry_id=entry.entry_id,
@@ -49,17 +51,19 @@ async def extend_installation(hass, entry, manager):
             suggested_object_id="oep_test_" + key,
         )
         ids[key] = entity.entity_id
-        energy = key not in ("battery_power", "battery_soc")
         attributes[entity.entity_id] = {
             "friendly_name": "Test " + key.replace("_", " "),
-            "unit_of_measurement": "kWh" if energy else "%" if key.endswith("soc") else "W",
-            "device_class": "energy" if energy else "battery" if key.endswith("soc") else "power",
-            "state_class": "total_increasing" if energy else "measurement",
+            "unit_of_measurement": unit,
+            "device_class": device_class,
+            "state_class": state_class,
         }
-        if not energy:
-            hass.states.async_set(
-                entity.entity_id, 50 if key.endswith("soc") else 0, attributes[entity.entity_id]
-            )
+        if initial is not None:
+            hass.states.async_set(entity.entity_id, initial, attributes[entity.entity_id])
+    return ids, attributes
+
+
+def _complete_extension_sources(sources, ids):
+    """Add missing sources and fill only the lab battery's absent settings."""
     if sum(source_item.get("type") == "solar" for source_item in sources) < 2:
         sources.append(
             {
@@ -86,6 +90,13 @@ async def extend_installation(hass, entry, manager):
         ):
             source.setdefault("stat_soc", ids["battery_soc"])
             source.setdefault("capacity", 10)
+
+
+async def extend_installation(hass, entry, manager):
+    """Extend the existing Energy dashboard while keeping its recorded source identities."""
+    sources = deepcopy((manager.data or {}).get("energy_sources", []))
+    ids, attributes = _register_extension_meters(hass, entry)
+    _complete_extension_sources(sources, ids)
     if sources != (manager.data or {}).get("energy_sources", []):
         await manager.async_update({"energy_sources": sources})
     return ids, attributes
@@ -136,6 +147,85 @@ def samples(instant, roles, *, include_dishwasher=True):
     }
 
 
+def _history_meter_metadata(hass, roles, fixture_attributes):
+    """Use recorded meter units, with defaults only for the simulator's own meters."""
+    metadata = {}
+    for entity in roles:
+        state = hass.states.get(entity)
+        # Registry placeholders can omit units. Only our own fixture supplies authoritative defaults.
+        attributes = {
+            **(dict(state.attributes) if state else {}),
+            **fixture_attributes.get(entity, {}),
+        }
+        if attributes.get("unit_of_measurement") not in tuple(_ENERGY_UNIT_SCALES):
+            raise ValueError(
+                "Existing test energy entities must expose their original energy units"
+            )
+        metadata[entity] = attributes
+    units = {
+        entity: _ENERGY_UNIT_SCALES[attrs["unit_of_measurement"]]
+        for entity, attrs in metadata.items()
+    }
+    return metadata, units
+
+
+def _grid_power_meter(hass, sources):
+    """Select the configured power meter only when its identity is unambiguous."""
+    grid_power = {
+        rate
+        for source in sources
+        if source.get("type") == "grid"
+        if isinstance(rate := (source.get("power_config") or source).get("stat_rate"), str)
+    }
+    power_entity = next(iter(grid_power)) if len(grid_power) == 1 else None
+    power_state = hass.states.get(power_entity) if power_entity else None
+    power_attributes = (
+        dict(power_state.attributes)
+        if power_state
+        else {
+            "friendly_name": "Test net grid power",
+            "unit_of_measurement": "W",
+            "device_class": "power",
+            "state_class": "measurement",
+        }
+    )
+    return power_entity, power_attributes
+
+
+def _initial_history_baseline(hass, units):
+    """Read live meter sums or use the existing unit-scaled starting value."""
+    return {
+        entity: float(hass.states.get(entity).state)
+        if hass.states.get(entity)
+        else 1000 * units[entity]
+        for entity in units
+    }
+
+
+def _complete_history_baseline(baseline, units, fixture_ids):
+    """Extend retained data only for new meters owned by this fixture."""
+    missing = set(units) - baseline.keys()
+    if missing - set(fixture_ids.values()) or baseline.keys() - units.keys():
+        raise ValueError("Test dashboard changed. Remove/reconfigure this test fixture explicitly")
+    return {**baseline, **{entity: 1000 * units[entity] for entity in missing}}, missing
+
+
+async def _seed_existing_statistics(hass, metadata, history, fine_history):
+    """Complete both Recorder resolutions before allowing dependent device setup."""
+    for entity in metadata:
+        metadata_row = {
+            "statistic_id": entity,
+            "source": "recorder",
+            "name": metadata[entity].get("friendly_name"),
+            "has_sum": True,
+            "mean_type": StatisticMeanType.NONE,
+            "unit_of_measurement": metadata[entity]["unit_of_measurement"],
+            "unit_class": "energy",
+        }
+        await import_fine(hass, metadata_row, fine_history[entity], history[entity])
+    await get_instance(hass).async_block_till_done()
+
+
 async def async_setup_existing(hass, entry):
     """Import 32 days via Recorder, retain older history/preferences and refresh only these test-VM states."""
     manager = await async_get_manager(hass)
@@ -153,55 +243,12 @@ async def async_setup_existing(hass, entry):
         if saved
         else end.replace(minute=0) - timedelta(days=32)
     )
-    metadata = {}
-    for entity in roles:
-        state = hass.states.get(entity)
-        # Registry placeholders can omit units. Only our own fixture supplies authoritative defaults.
-        attributes = {
-            **(dict(state.attributes) if state else {}),
-            **fixture_attributes.get(entity, {}),
-        }
-        if attributes.get("unit_of_measurement") not in ("Wh", "kWh", "MWh"):
-            raise ValueError(
-                "Existing test energy entities must expose their original energy units"
-            )
-        metadata[entity] = attributes
-    units = {
-        entity: {"Wh": 1000, "kWh": 1, "MWh": 0.001}[attrs["unit_of_measurement"]]
-        for entity, attrs in metadata.items()
-    }
-    grid_power = {
-        (source.get("power_config") or source)["stat_rate"]
-        for source in (manager.data or {}).get("energy_sources", [])
-        if source.get("type") == "grid"
-        and isinstance((source.get("power_config") or source).get("stat_rate"), str)
-    }
-    power_entity = next(iter(grid_power)) if len(grid_power) == 1 else None
-    power_state = hass.states.get(power_entity) if power_entity else None
-    power_attributes = (
-        dict(power_state.attributes)
-        if power_state
-        else {
-            "friendly_name": "Test net grid power",
-            "unit_of_measurement": "W",
-            "device_class": "power",
-            "state_class": "measurement",
-        }
+    metadata, units = _history_meter_metadata(hass, roles, fixture_attributes)
+    power_entity, power_attributes = _grid_power_meter(
+        hass, (manager.data or {}).get("energy_sources", [])
     )
-    baseline = (
-        saved["baseline"]
-        if saved
-        else {
-            entity: float(hass.states.get(entity).state)
-            if hass.states.get(entity)
-            else 1000 * units[entity]
-            for entity in roles
-        }
-    )
-    missing = set(roles) - baseline.keys()
-    if missing - set(fixture_ids.values()) or set(baseline) - roles.keys():
-        raise ValueError("Test dashboard changed. Remove/reconfigure this test fixture explicitly")
-    baseline = {**baseline, **{entity: 1000 * units[entity] for entity in missing}}
+    baseline = saved["baseline"] if saved else _initial_history_baseline(hass, units)
+    baseline, missing = _complete_history_baseline(baseline, units, fixture_ids)
     reseed = (
         not saved
         or not saved.get("seeded")
@@ -228,18 +275,7 @@ async def async_setup_existing(hass, entry):
         await store.async_save(
             {"anchor": anchor.isoformat(), "baseline": baseline, "seeded": False}
         )
-        for entity in roles:
-            metadata_row = {
-                "statistic_id": entity,
-                "source": "recorder",
-                "name": metadata[entity].get("friendly_name"),
-                "has_sum": True,
-                "mean_type": StatisticMeanType.NONE,
-                "unit_of_measurement": metadata[entity]["unit_of_measurement"],
-                "unit_class": "energy",
-            }
-            await import_fine(hass, metadata_row, fine_history[entity], history[entity])
-        await get_instance(hass).async_block_till_done()
+        await _seed_existing_statistics(hass, metadata, history, fine_history)
         await store.async_save(
             {
                 "anchor": anchor.isoformat(),

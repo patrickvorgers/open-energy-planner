@@ -303,6 +303,38 @@ def test_api_authentication_day_validation_and_live_cursor(tmp_path):
     asyncio.run(scenario())
 
 
+async def _record_completed_activities(events, kind, count):
+    """Populate real activity history with completed executions at the test clock."""
+    identities = set()
+    for _ in range(count):
+        identity = await events.start(kind, kind, "Synthetic activity")
+        await events.finish(identity, Outcome.COMPLETED, "Accepted synthetic data.", usable=True)
+        identities.add(identity)
+    return identities
+
+
+async def _assert_exact_history_page_limit(client, all_identities, row_count):
+    """Check the default, maximum and smallest page through the same HTTP route."""
+    default = await (await client.get("/v1/activities")).json()
+    explicit_response = await client.get("/v1/activities", params={"limit": "100"})
+    assert explicit_response.status == 200
+    explicit = await explicit_response.json()
+    assert default == explicit
+    assert len(default["activities"]) == 100
+    assert (default["next"] is None) == (row_count == 100)
+    returned = list(default["activities"])
+    if row_count == 101:
+        last = await (await client.get("/v1/activities", params={"before": default["next"]})).json()
+        assert len(last["activities"]) == 1 and last["next"] is None
+        returned.extend(last["activities"])
+    assert [row["id"] for row in returned] == sorted(all_identities, reverse=True)
+    smallest_response = await client.get("/v1/activities", params={"limit": "1"})
+    assert smallest_response.status == 200
+    smallest = await smallest_response.json()
+    assert [row["id"] for row in smallest["activities"]] == [max(all_identities)]
+    assert smallest["next"] is not None
+
+
 def test_history_page_limits_tied_cursors_and_exact_last_page(tmp_path):
     """Bound filtered pages and avoid an empty extra page, including equal start times."""
     from types import SimpleNamespace
@@ -319,17 +351,9 @@ def test_history_page_limits_tied_cursors_and_exact_last_page(tmp_path):
         events.clock = lambda: NOW
         try:
             async with TestClient(TestServer(app)) as client:
-                expected = set()
-                all_identities = set()
-                for activity_index in range(57):
-                    kind = "weather" if activity_index < 50 else "prices"
-                    identity = await events.start(kind, kind, "Synthetic activity")
-                    await events.finish(
-                        identity, Outcome.COMPLETED, "Accepted synthetic data.", usable=True
-                    )
-                    if kind == "weather":
-                        expected.add(identity)
-                    all_identities.add(identity)
+                expected = await _record_completed_activities(events, "weather", 50)
+                price_identities = await _record_completed_activities(events, "prices", 7)
+                all_identities = expected | price_identities
                 params = {"day": "2026-10-25", "kind": "weather", "limit": "25"}
                 first = await (await client.get("/v1/activities", params=params)).json()
                 second = await (
@@ -342,32 +366,12 @@ def test_history_page_limits_tied_cursors_and_exact_last_page(tmp_path):
                 default = await (await client.get("/v1/activities")).json()
                 assert len(default["activities"]) == 57 and default["next"] is None
                 for row_count in (100, 101):
-                    for _ in range(row_count - len(all_identities)):
-                        identity = await events.start("prices", "prices", "Synthetic activity")
-                        await events.finish(
-                            identity, Outcome.COMPLETED, "Accepted synthetic data.", usable=True
+                    all_identities.update(
+                        await _record_completed_activities(
+                            events, "prices", row_count - len(all_identities)
                         )
-                        all_identities.add(identity)
-                    default = await (await client.get("/v1/activities")).json()
-                    explicit_response = await client.get("/v1/activities", params={"limit": "100"})
-                    assert explicit_response.status == 200
-                    explicit = await explicit_response.json()
-                    assert default == explicit
-                    assert len(default["activities"]) == 100
-                    assert (default["next"] is None) == (row_count == 100)
-                    returned = list(default["activities"])
-                    if row_count == 101:
-                        last = await (
-                            await client.get("/v1/activities", params={"before": default["next"]})
-                        ).json()
-                        assert len(last["activities"]) == 1 and last["next"] is None
-                        returned.extend(last["activities"])
-                    assert [row["id"] for row in returned] == sorted(all_identities, reverse=True)
-                    smallest_response = await client.get("/v1/activities", params={"limit": "1"})
-                    assert smallest_response.status == 200
-                    smallest = await smallest_response.json()
-                    assert [row["id"] for row in smallest["activities"]] == [max(all_identities)]
-                    assert smallest["next"] is not None
+                    )
+                    await _assert_exact_history_page_limit(client, all_identities, row_count)
                 for invalid in ("0", "-1", "101", "1.5", "invalid"):
                     assert (
                         await client.get("/v1/activities", params={"limit": invalid})

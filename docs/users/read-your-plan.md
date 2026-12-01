@@ -135,7 +135,7 @@ Interval pop-ups show positive **Total production** and negative **Total consump
 
 Bars show mean kW for their covered quarter. Battery lines use the separate SoC percentage axis. Tap or hover for the displayed quarter. When the tooltip cannot fit to the right of the pointer, it opens to the left if there is space there. A partial quarter has its actual covered duration rather than a fabricated full-quarter energy amount.
 
-Use **Next 6 hours**, **Next 24 hours** or **Full period**. Day labels sit above the Optimizer and the shared time axis below **Price inputs**. The day boundaries line up across both charts in the installation timezone. Hover or tap either chart to highlight the same quarter in both. The Optimizer tooltip shows production, consumption, their totals and the recorded battery state of charge at the start of the covered quarter. Open the interval inspector for device commands and stored energy.
+Use **Next 6 hours**, **Next 24 hours** or **Full period** above the charts. The buttons sit to the right of **Plan version** when there is room and below it on narrow screens. Day labels sit above the Optimizer and the shared time axis below **Price inputs**. The day boundaries line up across both charts in the installation timezone. Hover or tap either chart to highlight the same quarter in both. The Optimizer tooltip shows production, consumption, their totals and the recorded battery state of charge at the start of the covered quarter. Open the interval inspector for device commands and stored energy.
 
 **Price inputs** sums grid energy and cash across the quarter's original tariff segments. Each segment uses its bonus-inclusive export rate when available. The estimate appears as **Revenue incl. bonus** when a bonus rate applies, before the volume cap. When rates differ, the calculation shows the effective rate per imported or exported kWh. The spot and contract rates listed below are time-weighted for the covered quarter. Moving the pointer to a different quarter dismisses a pinned readout for the previous quarter. With a chart focused, use the arrow keys to move by quarter and Escape to dismiss the selection.
 
@@ -209,18 +209,17 @@ Household demand and available solar describe original forecast inputs before th
 
 The **Price inputs** chart follows the selected latest or historical plan and shows its frozen prices. Newly received prices and changed contract rules appear when a new plan uses them. Without a plan, the same graph is explicitly labelled **Current tariff preview** and uses cached market prices with saved rules. Solid lines identify published prices and dotted lines identify forecast prices. A forecast price is not a later published settlement price. Conditional export bonus revenue can depend on eligibility and remaining allowance, so a preview rate is not a promise that every exported kWh earns it.
 
-For a selected plan, the green lower edge marks up to twelve intervals per day with the lowest original import rates. The orange upper edge marks up to twelve with the highest original export rates, including eligible bonus before the volume cap. The rankings cover the original plan and stay fixed when you switch to a shorter view. Equal rates are ranked chronologically. Missing rates are skipped. The tooltip explains a highlight when it covers the entire available part of the selected quarter.
-
-The current tariff preview uses spot prices instead. The green lower edge marks each day's twelve cheapest spot-price quarters. The orange upper edge marks its twelve most expensive. Selection covers the
-complete calendar day in the installation timezone, including elapsed quarters.
-Hover over a marked quarter for its selection and price provenance. The chart's
-screen-reader description also includes selected elapsed quarters outside the
-visible window. Forecast-based selections are provisional and can change. The
-first complete day of published prices fixes both selections permanently,
-including after restart. Equal prices
-use chronological order with no quarter in both sets. Incomplete days and older
-days without retained full-day evidence have no ranking. These daily market
-selections do not change the selected plan's original prices.
+The green lower edge marks each day's twelve cheapest spot-price quarters.
+The orange upper edge marks its twelve most expensive. Both the plan and the
+current tariff preview use the same complete calendar day in the installation
+timezone, including elapsed quarters. The first complete day of published
+prices fixes both selections permanently, including after restart. Changing the
+plan or the chart range only changes which marks are visible. Equal prices use
+chronological order and the two groups are disjoint. A complete day containing
+forecast prices shows provisional marks, which can move as new prices arrive.
+Incomplete days and older days without retained evidence show no marks. The
+tooltip names the spot-price selection and its status. Plan prices and tariff
+provenance continue to come from the selected plan.
 
 The price scale always includes zero. With nonnegative visible prices, its lower
 bound is exactly zero. Negative prices receive clearance below the lowest

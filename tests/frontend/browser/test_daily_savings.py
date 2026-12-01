@@ -16,6 +16,8 @@ def test_matched_cash_availability_keeps_zero_and_negative_values(app_page, savi
     data["cash"]["savings"] = saving
     if saving is None:
         data["cash"].update(actual_cost=None, without_battery_cost=None)
+    elif saving == 0:
+        data["cash"]["coverage_seconds"] = data["cash"]["expected_seconds"]
     page.route("**/v1/savings?**", lambda route: route.fulfill(json=data))
     page.goto(url + "/overview#savings")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
@@ -28,6 +30,12 @@ def test_matched_cash_availability_keeps_zero_and_negative_values(app_page, savi
         if saving is not None and saving < 0
         else "Estimated battery saving"
     )
+    status = page.locator("#savings-status")
+    if saving is None:
+        expect(status).to_have_text("No savings estimate is available for this period.")
+    else:
+        expect(status).to_contain_text("All measured time" if saving == 0 else "Partial period")
+        expect(status).to_contain_text("Includes reconstructed measurements.")
 
 
 @pytest.mark.parametrize("app_site", ["savings"], indirect=True)

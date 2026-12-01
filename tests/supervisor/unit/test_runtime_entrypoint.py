@@ -10,7 +10,7 @@ from open_energy_planner.runtime import entrypoint
 
 @pytest.mark.parametrize("supervised", [False, True])
 def test_public_demo_entrypoint_preserves_startup_and_ingress(monkeypatch, tmp_path, supervised):
-    """The old module delegates without changing demo identity, token ownership, address or ingress trust."""
+    """Demo startup preserves the web address and configures a separate MCP listener only under Supervisor."""
     calls = []
     application = object()
 
@@ -19,7 +19,14 @@ def test_public_demo_entrypoint_preserves_startup_and_ingress(monkeypatch, tmp_p
         calls.append((directory, token, options))
         return application
 
+    def mapped_port(supervisor_token, internal_port):
+        """Confirm that Supervisor supplies the host mapping for the separate MCP port."""
+        assert supervisor_token == "local-supervisor-fixture"
+        assert internal_port == 8100
+        return 61542
+
     monkeypatch.setattr(entrypoint, "create_managed_app", create)
+    monkeypatch.setattr(entrypoint, "mcp_host_port", mapped_port)
     monkeypatch.setattr(entrypoint, "configure_logging", lambda: None)
     monkeypatch.setattr(
         entrypoint.web, "run_app", lambda result, **options: calls.append((result, options))
@@ -40,13 +47,18 @@ def test_public_demo_entrypoint_preserves_startup_and_ingress(monkeypatch, tmp_p
             "--host",
             "127.0.0.1",
             "--port",
-            "8100",
+            "18099",
         ],
     )
     app.main()
     directory, token, options = calls[0]
     assert directory == str(tmp_path)
     assert token == "explicit-local-test-token"
+    lookup_host_port = options.pop("mcp_host_port")
+    if supervised:
+        assert lookup_host_port() == 61542
+    else:
+        assert lookup_host_port is None
     assert options == {
         "factory": entrypoint.create_app,
         "source": "synthetic",
@@ -56,8 +68,9 @@ def test_public_demo_entrypoint_preserves_startup_and_ingress(monkeypatch, tmp_p
         "satellite_factory": None,
         "discovery_options": None,
         "ingress_peer": "172.30.32.2" if supervised else None,
+        "mcp_port": 8100 if supervised else None,
     }
     assert calls[1] == (
         application,
-        {"host": "127.0.0.1", "port": 8100, "shutdown_timeout": 60, "print": None},
+        {"host": "127.0.0.1", "port": 18099, "shutdown_timeout": 60, "print": None},
     )

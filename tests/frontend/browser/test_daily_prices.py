@@ -2,7 +2,9 @@
 
 import re
 from contextlib import closing
+from copy import deepcopy
 from datetime import UTC, date, datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 from zoneinfo import ZoneInfo
@@ -98,123 +100,151 @@ def test_price_daily_marks_and_accessible_description_follow_backend(app_page):
 
 
 @pytest.mark.parametrize("app_site", ["savings"], indirect=True)
-def test_original_plan_keeps_frozen_prices_and_ranks_contract_rates(app_page):
-    """Original contract rates determine the plan bands without rewriting frozen chart prices."""
+def test_original_plan_keeps_frozen_prices_and_uses_final_daily_ranks(app_page):
+    """The same day marks survive a switch from a full-day plan to its last five quarters."""
     page, url = app_page
+    start = datetime(2026, 11, 4, tzinfo=UTC)
+    boundaries = [start + timedelta(minutes=15 * index) for index in range(97)]
     headers = {"Authorization": "Bearer " + TOKEN}
-    plan_id = page.request.get(url + "/v1/plans?limit=1", headers=headers).json()["plans"][0][
-        "plan_id"
-    ]
-    plan = page.request.get(
-        url + f"/v1/plans/{plan_id}/comparison?view=plan", headers=headers
-    ).json()["plan"]
-    frozen_tariffs = plan["input_snapshot"]["tariff_evidence"]
-
-    page.goto(url + "/overview?plan=" + plan_id)
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
-    expect(page.locator("#price-low-label")).to_have_text("12 cheapest quarters")
-    expect(page.locator("#price-high-label")).to_have_text("12 most expensive quarters")
-    expect(page.locator("#price-daily-status")).to_contain_text(
-        "The cheapest quarters use import rates."
-    )
-    marks = page.evaluate(
-        "Chart.getChart(document.getElementById('price-chart')).dailyPriceQuarters"
-    )
-    assert {mark["extreme"] for mark in marks} == {"cheapest", "most_expensive"}
-    assert {mark["start"] for mark in marks} <= {
-        datetime.fromisoformat(interval["start"]).timestamp() * 1000
-        for interval in plan["input_snapshot"]["problem"]["intervals"]
-    }
-    canvas = page.locator("#price-chart")
-    canvas.scroll_into_view_if_needed()
-    pointer = page.evaluate("""() => {
-        const chart = Chart.getChart(document.getElementById('price-chart'));
-        const quarter = chart.dailyPriceQuarters[0];
-        return {x: chart.scales.x.getPixelForValue(quarter.start + (quarter.end - quarter.start) * 0.8),
-                y: chart.chartArea.top + chart.chartArea.height / 2};
-    }""")
-    canvas.hover(position=pointer)
-    expect(page.locator("#price-chart-tooltip")).to_contain_text(
-        "Among the day's lowest import rates in this plan"
-    )
-    rates = page.evaluate(
-        "Chart.getChart(document.getElementById('price-chart')).data.datasets.map(dataset => dataset.data.map(point => point.y))"
-    )
-    assert rates == [
-        [tariff[field] for tariff in frozen_tariffs for _ in range(2)]
-        for field in ("market_price", "buy_price", "sell_price")
-    ]
-
-
-@pytest.mark.parametrize("app_site", ["savings"], indirect=True)
-def test_linked_plan_ranks_exact_import_and_bonus_inclusive_export_intervals(app_page):
-    """The cap keeps 12 quarters. Bonus moves low base-export rates 0, 2 and 4 to the top."""
-    page, url = app_page
-    start = datetime(2026, 11, 4, 9, tzinfo=UTC)
-    boundaries = [start + timedelta(minutes=15 * index) for index in range(16)]
-    import_order = [12, 9, 6, 3, 1, 5, 7, 8, 10, 11, 13, 14, 0, 2, 4]
-    export_order = [0, 2, 4, 14, 13, 12, 11, 10, 9, 8, 7, 6]
-    bonuses = {0: 0.9, 2: 0.8, 4: 0.7}
-    headers = {"Authorization": "Bearer " + TOKEN}
-    plan_id = page.request.get(url + "/v1/plans?limit=1", headers=headers).json()["plans"][0][
-        "plan_id"
-    ]
+    listed = page.request.get(url + "/v1/plans?limit=1", headers=headers).json()["plans"][0]
+    plan_id = listed["plan_id"]
+    late_id = "late-day-plan"
     page.clock.set_fixed_time(start)
 
-    def ranked_quarters(route):
-        """Provide a nonchronological import ladder and an increasing base-export ladder."""
-        document = route.fetch().json()
+    quarters = [
+        {"start": begin.isoformat(), "end": end.isoformat(), "market_price": 0.1 + index / 1000}
+        for index, (begin, end) in enumerate(pairwise(boundaries))
+    ]
+    selection = {
+        "day": "2026-11-04",
+        "status": "provisional",
+        "currency": "EUR",
+        "quarters": deepcopy(quarters),
+        "cheapest": [row["start"] for row in quarters[:12]],
+        "most_expensive": [row["start"] for row in quarters[-12:][::-1]],
+    }
+    plan_document = page.request.get(
+        url + f"/v1/plans/{plan_id}/comparison?view=plan", headers=headers
+    ).json()
+
+    def plan_slice(route, identity, first):
+        """Show the same tariff ladder in two archived plans with different time coverage."""
+        document = deepcopy(plan_document)
         plan = document["plan"]
         snapshot = plan["input_snapshot"]
         interval = snapshot["problem"]["intervals"][0]
         tariff = snapshot["tariff_evidence"][0]
         command = plan["steps"][0]
-        flows = plan["expected_flows"][0]
-        plan.update(generated_at=start.isoformat(), valid_until=boundaries[-1].isoformat())
+        flow = plan["expected_flows"][0]
+        plan.update(plan_id=identity, generated_at=boundaries[first].isoformat())
+        plan["valid_until"] = boundaries[-1].isoformat()
         plan["steps"], plan["expected_flows"] = [], []
         snapshot["problem"]["intervals"], snapshot["tariff_evidence"] = [], []
-        for index in range(15):
-            begin, end = boundaries[index].isoformat(), boundaries[index + 1].isoformat()
-            buy = 0.05 + import_order.index(index) * 0.02
-            sell = 0.10 + index * 0.01
-            snapshot["problem"]["intervals"].append(
-                {**interval, "start": begin, "buy_price": buy, "sell_price": sell}
-            )
+        for market in quarters[first:]:
+            begin, end, rate = market["start"], market["end"], market["market_price"]
+            effective = {"start": begin, "buy_price": rate + 0.2, "sell_price": rate - 0.01}
+            snapshot["problem"]["intervals"].append({**interval, **effective})
             snapshot["tariff_evidence"].append(
-                {**tariff, "start": begin, "end": end, "buy_price": buy, "sell_price": sell}
+                {**tariff, **effective, "end": end, "market_price": rate}
             )
             plan["steps"].append({**command, "start": begin, "end": end})
-            plan["expected_flows"].append(flows)
-        snapshot["problem"]["export_bonuses"] = [
-            {"rates": [bonuses.get(index, 0) for index in range(15)]}
-        ]
+            plan["expected_flows"].append(flow)
         route.fulfill(json=document)
 
-    page.route("**/comparison?view=plan", ranked_quarters)
-    page.goto(url + "/overview?plan=" + plan_id)
+    page.route(
+        "**/v1/plans?*",
+        lambda route: route.fulfill(
+            json={
+                "plans": [
+                    {**listed, "generated_at": start.isoformat()},
+                    {**listed, "plan_id": late_id, "generated_at": boundaries[91].isoformat()},
+                ],
+                "next_before": None,
+            }
+        ),
+    )
+    page.route(
+        f"**/v1/plans/{plan_id}/comparison?view=plan", lambda route: plan_slice(route, plan_id, 0)
+    )
+    page.route(
+        f"**/v1/plans/{late_id}/comparison?view=plan", lambda route: plan_slice(route, late_id, 91)
+    )
+    page.route("**/v1/prices/daily?*", lambda route: route.fulfill(json={"days": [selection]}))
+    page.goto(url + "/overview")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
-    expect(page.locator("#price-daily-status")).to_contain_text(
-        "The cheapest quarters use import rates."
+    status = page.locator("#price-daily-status")
+    canvas = page.locator("#price-chart")
+    read_marks = "canvas => Chart.getChart(canvas).dailyPriceQuarters"
+    suspect = boundaries[93].timestamp() * 1000
+    expect(status).to_contain_text("Provisional selections can change")
+    provisional = canvas.evaluate(read_marks)
+    assert len(provisional) == 24
+    assert suspect in {mark["start"] for mark in provisional}
+
+    # A new forecast removes the late quarter before the published ranking arrives.
+    selection["quarters"][93]["market_price"] = 0.15
+    selection["most_expensive"].remove(quarters[93]["start"])
+    selection["most_expensive"].append(quarters[83]["start"])
+    refresh = page.get_by_role("button", name="Refresh overview")
+    with page.expect_response("**/v1/prices/daily?*"):
+        refresh.click()
+    page.wait_for_function(
+        """time => Chart.getChart(document.getElementById('price-chart'))
+            ?.dailyPriceQuarters?.some(mark => mark.start === time && mark.extreme === 'most_expensive')""",
+        arg=boundaries[83].timestamp() * 1000,
     )
-    price = page.locator("#price-chart")
-    marks = price.evaluate("canvas => Chart.getChart(canvas).dailyPriceQuarters")
-    assert [(mark["extreme"], mark["start"]) for mark in marks] == [
-        (kind, boundaries[index].timestamp() * 1000)
-        for kind, indexes in (("cheapest", import_order[:12]), ("most_expensive", export_order))
-        for index in indexes
-    ]
-    price.press("Home")
-    reading = page.locator("#linked-chart-reading")
-    expect(reading).to_contain_text("Among the day's highest export rates")
-    expect(reading).not_to_contain_text("Among the day's lowest import rates")
+    changed = canvas.evaluate(read_marks)
+    assert suspect not in {mark["start"] for mark in changed}
+    assert all(mark["status"] == "provisional" for mark in changed)
+
+    selection["status"] = "final"
+    refresh.click()
+    expect(status).to_contain_text("Final selections are retained")
+    fixed = canvas.evaluate(read_marks)
+    assert len(fixed) == 24
+    assert len({mark["start"] for mark in fixed}) == 24
+    assert suspect not in {mark["start"] for mark in fixed}
+    page.get_by_role("button", name="Next 24 hours", exact=True).click()
+    canvas.press("Home")
+    expect(page.locator("#price-chart-tooltip")).to_contain_text("12 cheapest spot-price quarters")
+    canvas.press("Escape")
+    width = page.viewport_size["width"]
+    page.locator("section").filter(has=canvas).filter(
+        has=page.locator("#price-daily-status")
+    ).last.screenshot(path=f"results/ci/final-plan-price-bands-{width}.png")
+    held_rankings = []
+    page.route("**/v1/prices/daily?*", lambda route: held_rankings.append(route))
+    with page.expect_request("**/v1/prices/daily?*"):
+        page.locator("#plan-version").select_option(late_id)
+    page.wait_for_function(
+        """() => {
+            const chart = Chart.getChart(document.getElementById('price-chart'));
+            return chart?.data.datasets[0]?.data.length === 10 && chart.dailyPricePending;
+        }"""
+    )
+    assert len(held_rankings) == 1
+    held_rankings[0].fulfill(json={"days": [selection]})
+    page.wait_for_function(
+        """count => {
+            const chart = Chart.getChart(document.getElementById('price-chart'));
+            return chart?.dailyPriceQuarters?.length === count
+                && chart.dailyPriceQuarters.every(mark => mark.status === 'final');
+        }""",
+        arg=len(fixed),
+    )
+    expect(status).to_contain_text("Final selections are retained")
+    assert canvas.evaluate(read_marks) == fixed
+    canvas.press("Home")
     expect(page.locator("#price-chart-tooltip")).to_contain_text(
-        "Among the day's highest export rates"
+        "12 most expensive spot-price quarters"
     )
-    price.press("ArrowRight")
-    expect(reading).to_contain_text("Among the day's lowest import rates")
-    expect(reading).not_to_contain_text("Among the day's highest export rates")
+    canvas.press("ArrowRight")
+    canvas.press("ArrowRight")
+    expect(page.locator("#price-chart-tooltip")).not_to_contain_text("spot-price quarters")
+    assert canvas.evaluate(
+        "canvas => Chart.getChart(canvas).data.datasets[1].data.map(point => point.y)"
+    ) == [row["market_price"] + 0.2 for row in quarters[91:] for _ in range(2)]
 
 
 @pytest.mark.parametrize("app_site", ["savings_corrected"], indirect=True)

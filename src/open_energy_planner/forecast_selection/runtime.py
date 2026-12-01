@@ -103,6 +103,41 @@ def _comparison_eligibility(demand_candidate, solar_configuration):
     return blocker
 
 
+def _comparison_ready(choice):
+    """Require both forecast variants and evidence eligibility before starting native work."""
+    return (
+        not choice["eligibility_issue"]
+        and choice["candidate"] is not None
+        and choice["baseline"] is not None
+    )
+
+
+def _comparison_status(choice, preferred, completed):
+    """Present retained progress for one forecast family."""
+    if choice["candidate"] is None:
+        return "training_history_required"
+    if preferred:
+        return "learned_preferred"
+    if completed < MIN_DECISION_EVALUATION_WINDOWS:
+        return "collecting_decision_evidence"
+    return "no_consistent_decision_benefit"
+
+
+def _comparison_window(window):
+    """Project the retained measures shown for each scenario in a completed window."""
+    return {
+        "start": window["start"],
+        "end": window["end"],
+        "evaluated_at": window["evaluated_at"],
+        **{
+            scenario: {
+                key: window[scenario][key] for key in ("economic_cost", "corrected_import_kwh")
+            }
+            for scenario in COMPARISON_SCENARIOS
+        },
+    }
+
+
 class ModelSelection:
     """Own SQL evidence and cached UI status independently of command publication.
 
@@ -139,12 +174,7 @@ class ModelSelection:
             family = deepcopy(
                 self.store.state["families"].get(identity, {"windows": [], "pending": None})
             )
-            if (
-                not worked
-                and not choice["eligibility_issue"]
-                and choice["candidate"] is not None
-                and choice["baseline"] is not None
-            ):
+            if not worked and _comparison_ready(choice):
                 worked = self._advance(original, choice, family, now)
                 family = self.store.state["families"].get(identity, family)
             windows = [self.store.read("evaluation", reference) for reference in family["windows"]]
@@ -155,9 +185,13 @@ class ModelSelection:
             rows.append(self._comparison_row(original, choice, family, windows, preferred))
         previous_preferences = self.preferences
         self.rows, self.preferences, self.issue = rows, preferences, None
-        for row in rows:
+        self._log_preference_changes(previous_preferences)
+
+    def _log_preference_changes(self, previous_preferences):
+        """Report a preference only when the comparison's effective decision changes."""
+        for row in self.rows:
             identity = row["family_id"]
-            if previous_preferences.get(identity) is not preferences[identity]:
+            if previous_preferences.get(identity) is not self.preferences[identity]:
                 _LOGGER.info(
                     "Forecast model selection for %s: %s model. Completed decision evidence windows: %d.",
                     row["scope"],
@@ -169,14 +203,7 @@ class ModelSelection:
     def _comparison_row(self, original, choice, family, windows, preferred):
         """Describe a family using only its retained comparison evidence."""
         pending = self.store.read("capture", family["pending"]) if family.get("pending") else None
-        if choice["candidate"] is None:
-            status = "training_history_required"
-        elif preferred:
-            status = "learned_preferred"
-        elif len(windows) < MIN_DECISION_EVALUATION_WINDOWS:
-            status = "collecting_decision_evidence"
-        else:
-            status = "no_consistent_decision_benefit"
+        status = _comparison_status(choice, preferred, len(windows))
         return {
             "family_id": choice["family_id"],
             "scope": choice["scope"],
@@ -191,21 +218,7 @@ class ModelSelection:
             "status": status,
             "issue": choice["eligibility_issue"] or family.get("issue"),
             "evaluated_at": windows[-1]["evaluated_at"] if windows else None,
-            "windows": [
-                {
-                    "start": window["start"],
-                    "end": window["end"],
-                    "evaluated_at": window["evaluated_at"],
-                    **{
-                        scenario: {
-                            key: window[scenario][key]
-                            for key in ("economic_cost", "corrected_import_kwh")
-                        }
-                        for scenario in COMPARISON_SCENARIOS
-                    },
-                }
-                for window in windows
-            ],
+            "windows": [_comparison_window(window) for window in windows],
         }
 
     def _advance(self, original, choice, family, now):
