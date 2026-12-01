@@ -27,6 +27,18 @@ WEATHER_REFRESH_SECONDS = WEATHER_REFRESH_HOURS * MINUTES_PER_HOUR * SECONDS_PER
 _LOGGER = logging.getLogger(__name__)
 
 
+def _location_matches(live, location):
+    """Check whether an in-flight reply still belongs to the active installation."""
+    return live.report and live.report.location == location
+
+
+def _publication_outcome(installed, rows):
+    """Distinguish rejected responses from accepted empty and usable responses."""
+    if not installed:
+        return Outcome.SKIPPED
+    return Outcome.COMPLETED if rows else Outcome.FAILED
+
+
 class LiveWeather:
     """Publish durable weather evidence before making one accepted run available to consumers."""
 
@@ -109,11 +121,7 @@ def register(
                 async def install_weather(location, weather):
                     """Archive and publish the response only while its installation still matches."""
                     async with lock:
-                        if not (
-                            live.report
-                            and live.report.location == location
-                            and needs_live_weather()
-                        ):
+                        if not (_location_matches(live, location) and needs_live_weather()):
                             return False
                         (
                             rows,
@@ -141,19 +149,17 @@ def register(
 
                 async def finish_weather(activity, installed, weather):
                     """Report the admitted, empty or superseded outcome without crossing the app lock."""
+                    outcome = _publication_outcome(installed, weather)
+                    descriptions = {
+                        Outcome.SKIPPED: "Live weather was discarded because the installation changed.",
+                        Outcome.COMPLETED: "Live weather received.",
+                        Outcome.FAILED: "No usable live weather returned. Existing forecasts keep their original validity.",
+                    }
                     await events.finish(
                         activity,
-                        Outcome.SKIPPED
-                        if not installed
-                        else Outcome.COMPLETED
-                        if weather
-                        else Outcome.FAILED,
-                        "Live weather was discarded because the installation changed."
-                        if not installed
-                        else "Live weather received."
-                        if weather
-                        else "No usable live weather returned. Existing forecasts keep their original validity.",
-                        usable=installed and bool(weather),
+                        outcome,
+                        descriptions[outcome],
+                        usable=outcome == Outcome.COMPLETED,
                     )
                     if installed:
                         events.availability(
@@ -207,6 +213,21 @@ def register(
                             )
                     return due
 
+                def schedule_weather(configured, location, due):
+                    """Publish the current due time only for a configured, known site."""
+                    if not events:
+                        return
+                    if configured and location:
+                        events.scheduled(
+                            "solar-weather",
+                            "weather",
+                            "Fetch live weather",
+                            due,
+                            context={"label": "Live weather"},
+                        )
+                    else:
+                        events.withdraw("solar-weather")
+
                 async def update_weather():
                     """Fetch one live run for configured forecasts at the current HA location."""
                     last_location, due = None, datetime.min.replace(tzinfo=UTC)
@@ -225,18 +246,26 @@ def register(
                                 last_history_start, due = history_start, now
                         if configured and location and now >= due:
                             due = await refresh_weather(location, now)
-                        if events:
-                            if configured and location:
-                                events.scheduled(
-                                    "solar-weather",
-                                    "weather",
-                                    "Fetch live weather",
-                                    due,
-                                    context={"label": "Live weather"},
-                                )
-                            else:
-                                events.withdraw("solar-weather")
+                        schedule_weather(configured, location, due)
                         await asyncio.sleep(poll_seconds)
+
+                async def import_original_runs(location, now, history_logger):
+                    """Publish a partial original-run cohort only for an unchanged site."""
+                    try:
+                        runs = await source.import_runs(location, now)
+                        async with lock:
+                            if _location_matches(live, location) and needs_original_runs():
+                                await receive_original_runs(location, runs)
+                    except Exception as error:
+                        if asyncio.current_task().cancelling():
+                            raise asyncio.CancelledError from error
+                        history_logger.exception(
+                            "Current solar forecasts remain available. Missing historical original forecasts are retried after the import backoff.",
+                            expected=isinstance(error, ValueError),
+                            reason="invalid original forecast data"
+                            if isinstance(error, ValueError)
+                            else None,
+                        )
 
                 async def update_original_runs():
                     """Import small historical original-run batches independently of current forecast publication."""
@@ -247,25 +276,7 @@ def register(
                             location = live.report.location if live.report else None
                             configured = needs_original_runs()
                         if configured and location:
-                            try:
-                                runs = await source.import_runs(location, now)
-                                async with lock:
-                                    if (
-                                        live.report
-                                        and live.report.location == location
-                                        and needs_original_runs()
-                                    ):
-                                        await receive_original_runs(location, runs)
-                            except Exception as error:
-                                if asyncio.current_task().cancelling():
-                                    raise asyncio.CancelledError from error
-                                history_logger.exception(
-                                    "Current solar forecasts remain available. Missing historical original forecasts are retried after the import backoff.",
-                                    expected=isinstance(error, ValueError),
-                                    reason="invalid original forecast data"
-                                    if isinstance(error, ValueError)
-                                    else None,
-                                )
+                            await import_original_runs(location, now, history_logger)
                         await asyncio.sleep(poll_seconds)
 
                 task = asyncio.create_task(update_weather())
@@ -312,103 +323,110 @@ def register_history(
         async with weather_factory() as weather_source:
             weather_logger = BackgroundLog(_LOGGER, "Historical temperature refresh")
 
+            async def install_temperatures(location, temperatures):
+                """Publish completed hours only for the current site and demand configuration."""
+                async with lock:
+                    if not (needs_history() and _location_matches(live, location)):
+                        return False
+                    receive_history(temperatures)
+                    if temperatures:
+                        weather_logger.success(
+                            f"Received {len(temperatures)} temperature hours. Next refresh in {WEATHER_REFRESH_SECONDS / SECONDS_PER_MINUTE:g} minutes."
+                        )
+                    else:
+                        weather_logger.unavailable(
+                            "Calendar consumption forecasting remains available without temperature data.",
+                            reason="no usable temperature hours",
+                            retry_seconds=WEATHER_REFRESH_SECONDS,
+                        )
+                    return True
+
+            async def finish_temperatures(activity, installed, temperatures):
+                """Report availability only after the current installation accepts the result."""
+                outcome = _publication_outcome(installed, temperatures)
+                descriptions = {
+                    Outcome.SKIPPED: "Historical temperatures were discarded because the location or demand configuration changed.",
+                    Outcome.COMPLETED: "Historical temperatures received.",
+                    Outcome.FAILED: "No usable temperature hours returned. Calendar consumption forecasting remains available.",
+                }
+                await events.finish(
+                    activity, outcome, descriptions[outcome], usable=outcome == Outcome.COMPLETED
+                )
+                if installed:
+                    events.availability(
+                        "temperature-weather",
+                        Health.AVAILABLE if temperatures else Health.DEGRADED,
+                        "Historical temperatures available."
+                        if temperatures
+                        else "Calendar consumption forecasting remains available without temperature data.",
+                    )
+
+            async def refresh_temperatures(location):
+                """Run one bounded attempt and retain the established refresh or retry delay."""
+                delay = WEATHER_RETRY_SECONDS
+                activity = await events.start(
+                    "temperature-weather",
+                    "weather",
+                    "Fetch historical temperatures",
+                    context={"label": "Household consumption"},
+                )
+                try:
+                    temperatures = await weather_source.read(location, datetime.now(UTC))
+                    installed = await install_temperatures(location, temperatures)
+                    delay = WEATHER_REFRESH_SECONDS
+                    await finish_temperatures(activity, installed, temperatures)
+                except Exception as error:
+                    if asyncio.current_task().cancelling():
+                        raise asyncio.CancelledError from error
+                    await events.finish(
+                        activity,
+                        Outcome.FAILED,
+                        "Weather refresh failed. Calendar consumption forecasting remains available. Existing forecasts keep their original expiry.",
+                    )
+                    events.availability(
+                        "temperature-weather",
+                        Health.DEGRADED,
+                        "Calendar consumption forecasting remains available without fresh temperature data.",
+                    )
+                    weather_logger.exception(
+                        "Existing valid forecasts retain their expiry. Calendar consumption forecasting does not require fresh temperature data.",
+                        retry_seconds=WEATHER_RETRY_SECONDS,
+                        expected=isinstance(error, ValueError),
+                        reason="invalid weather data" if isinstance(error, ValueError) else None,
+                    )
+                return delay
+
+            async def schedule_temperatures(delay):
+                """Publish the next due time only while temperature evidence is still requested."""
+                async with lock:
+                    active = bool(needs_history() and live.report and live.report.location)
+                if active:
+                    events.scheduled(
+                        "temperature-weather",
+                        "weather",
+                        "Fetch historical temperatures",
+                        datetime.now(UTC) + timedelta(seconds=delay),
+                        context={"label": "Household consumption"},
+                    )
+                else:
+                    events.withdraw("temperature-weather")
+
             async def update_weather():
                 """Use HA's current location. Missing weather leaves calendar models available."""
                 last_location = None
                 while True:
-                    delay = WEATHER_RETRY_SECONDS
                     async with lock:
                         location = live.report.location if live.report else None
                         configured = needs_history()
                         if location != last_location:
                             receive_history(())
                             last_location = location
-                    if configured and location is not None:
-                        activity = await events.start(
-                            "temperature-weather",
-                            "weather",
-                            "Fetch historical temperatures",
-                            context={"label": "Household consumption"},
-                        )
-                        try:
-                            temperatures = await weather_source.read(location, datetime.now(UTC))
-                            installed = False
-                            async with lock:
-                                if (
-                                    needs_history()
-                                    and live.report
-                                    and live.report.location == location
-                                ):
-                                    receive_history(temperatures)
-                                    installed = True
-                                    if temperatures:
-                                        weather_logger.success(
-                                            f"Received {len(temperatures)} temperature hours. Next refresh in {WEATHER_REFRESH_SECONDS / SECONDS_PER_MINUTE:g} minutes."
-                                        )
-                                    else:
-                                        weather_logger.unavailable(
-                                            "Calendar consumption forecasting remains available without temperature data.",
-                                            reason="no usable temperature hours",
-                                            retry_seconds=WEATHER_REFRESH_SECONDS,
-                                        )
-                            delay = WEATHER_REFRESH_SECONDS
-                            await events.finish(
-                                activity,
-                                Outcome.SKIPPED
-                                if not installed
-                                else Outcome.COMPLETED
-                                if temperatures
-                                else Outcome.FAILED,
-                                "Historical temperatures were discarded because the location or demand configuration changed."
-                                if not installed
-                                else "Historical temperatures received."
-                                if temperatures
-                                else "No usable temperature hours returned. Calendar consumption forecasting remains available.",
-                                usable=installed and bool(temperatures),
-                            )
-                            if installed:
-                                events.availability(
-                                    "temperature-weather",
-                                    Health.AVAILABLE if temperatures else Health.DEGRADED,
-                                    "Historical temperatures available."
-                                    if temperatures
-                                    else "Calendar consumption forecasting remains available without temperature data.",
-                                )
-                        except Exception as error:
-                            if asyncio.current_task().cancelling():
-                                raise asyncio.CancelledError from error
-                            await events.finish(
-                                activity,
-                                Outcome.FAILED,
-                                "Weather refresh failed. Calendar consumption forecasting remains available. Existing forecasts keep their original expiry.",
-                            )
-                            events.availability(
-                                "temperature-weather",
-                                Health.DEGRADED,
-                                "Calendar consumption forecasting remains available without fresh temperature data.",
-                            )
-                            weather_logger.exception(
-                                "Existing valid forecasts retain their expiry. Calendar consumption forecasting does not require fresh temperature data.",
-                                retry_seconds=WEATHER_RETRY_SECONDS,
-                                expected=isinstance(error, ValueError),
-                                reason="invalid weather data"
-                                if isinstance(error, ValueError)
-                                else None,
-                            )
-                    else:
-                        delay = poll_seconds
-                    async with lock:
-                        active = bool(needs_history() and live.report and live.report.location)
-                    if active:
-                        events.scheduled(
-                            "temperature-weather",
-                            "weather",
-                            "Fetch historical temperatures",
-                            datetime.now(UTC) + timedelta(seconds=delay),
-                            context={"label": "Household consumption"},
-                        )
-                    else:
-                        events.withdraw("temperature-weather")
+                    delay = (
+                        await refresh_temperatures(location)
+                        if configured and location is not None
+                        else poll_seconds
+                    )
+                    await schedule_temperatures(delay)
                     await asyncio.sleep(delay)
 
             task = asyncio.create_task(update_weather())
