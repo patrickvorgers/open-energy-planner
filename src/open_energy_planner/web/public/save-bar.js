@@ -14,20 +14,27 @@ function readForm(form) {
         ]);
 }
 
-/** Leave modified clicks, downloads and other browsing contexts to the browser. */
-function navigationLink(event) {
+/** Leave modified clicks, downloads and unrelated browsing contexts to the browser. */
+export function navigationLink(event, frameTarget) {
     const link = event.target.closest("a[href]");
     if (!link || event.defaultPrevented || event.button !== 0) return null;
     if (MODIFIED_CLICK_KEYS.some(key => event[key])) return null;
     if (link.hasAttribute("download")) return null;
-    return link.target && link.target !== "_self" ? null : link;
+    const allowedTargets = ["", "_self", frameTarget];
+    return allowedTargets.includes(link.target) ? link : null;
 }
 
-/** Guard document navigation inside the app base. In-page fragments retain their draft. */
-function appDestination(link) {
-    const destination = new URL(link.href);
-    const base = new URL(document.querySelector('meta[name="oep-api-base"]').content, location.href);
+/** Recognize destinations within this app instance, including trusted ingress prefixes. */
+export function appNavigationUrl(href, base) {
+    const destination = new URL(href);
     if (destination.origin !== base.origin || !destination.pathname.startsWith(base.pathname)) return null;
+    return destination;
+}
+
+function appDestination(link) {
+    const base = new URL(document.querySelector('meta[name="oep-api-base"]').content, location.href);
+    const destination = appNavigationUrl(link.href, base);
+    if (!destination) return null;
     const localFragment = destination.href.includes("#") && destination.href.split("#")[0] === location.href.split("#")[0];
     return localFragment ? null : destination;
 }
@@ -35,6 +42,19 @@ function appDestination(link) {
 /** Let the loaded document guard app navigation without sharing its draft with the workspace shell. */
 export function guardNavigation(navigate, content = document) {
     return !content.dispatchEvent(new CustomEvent("oep-before-navigation", {cancelable: true, detail: {navigate}}));
+}
+
+/** Ask the draft owner only before a link leaves the loaded app page. */
+function guardStandaloneLink(event) {
+    const link = navigationLink(event);
+    if (!link) return;
+    const destination = appDestination(link);
+    if (!destination) return;
+    const navigate = () => {
+        if (!link.isConnected || link.href !== destination.href) return false;
+        location.assign(destination.href);
+    };
+    if (guardNavigation(navigate)) event.preventDefault();
 }
 
 export class SaveBar {
@@ -85,16 +105,7 @@ export class SaveBar {
             event.preventDefault();
             this.leave(event.detail.navigate);
         });
-        document.addEventListener("click", event => {
-            const link = navigationLink(event);
-            if (!link) return;
-            const destination = appDestination(link);
-            if (!destination) return;
-            if (guardNavigation(() => {
-                if (!link.isConnected || link.href !== destination.href) return false;
-                location.assign(destination.href);
-            })) event.preventDefault();
-        });
+        document.addEventListener("click", event => guardStandaloneLink(event));
     }
 
     /** Clear obsolete status detail when this form changes and report native validation failures. */
