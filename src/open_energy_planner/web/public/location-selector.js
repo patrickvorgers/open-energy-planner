@@ -1,21 +1,29 @@
 /** Format the stored place or its installation-owned default. */
-export function locationLabel(place, installation) {
-    if (place) return place.name;
-    return installation.location ? `Installation location · ${coordinatesLabel(installation.location)}` : "Installation location";
+export function locationLabel(place) {
+    return place?.name ?? "Installation location";
 }
 
-/** Render coordinates when a label needs more detail. */
-function coordinatesLabel({latitude, longitude}) {
-    return `${latitude.toFixed(3)}, ${longitude.toFixed(3)}`;
-}
-
-/** Disambiguate repeated names using the region or, within one region, coordinates. */
+/** Add geographic names only when the place name alone is ambiguous. */
 function suggestionLabel(place, places) {
     const matches = places.filter(item => item.name.toLowerCase() === place.name.toLowerCase());
     if (matches.length === 1) return place.name;
-    const regionMatches = matches.filter(item => item.region === place.region);
-    const detail = place.region && regionMatches.length === 1 ? place.region : coordinatesLabel(place);
-    return `${place.name} · ${detail}`;
+    const sameRegion = matches.filter(item => item.region === place.region);
+    const detail = [place.region, sameRegion.length > 1 ? place.district : ""].filter(Boolean).join(", ");
+    return detail ? `${place.name} (${detail})` : place.name;
+}
+
+/** Keep the best-ranked result when the provider supplies identical display labels. */
+function appendSuggestions(results, places, select) {
+    const seen = new Set();
+    for (const {district, ...place} of places) {
+        const label = suggestionLabel({...place, district}, places);
+        const key = label.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const option = document.createElement("li");
+        option.append(button(label, () => select(place)));
+        results.append(option);
+    }
 }
 
 /** Use native buttons while keeping clicks independent of the enclosing editor form. */
@@ -66,7 +74,7 @@ export function createLocationSelector(parent, {initial, installation, search, o
 
     /** Reflect a choice in both the editor and its dirty-state input. */
     function render() {
-        current.textContent = locationLabel(read(), installation);
+        current.textContent = locationLabel(read());
         useInstallation.hidden = !value.value;
     }
 
@@ -108,11 +116,7 @@ function bindPlaceSearch({dialog, query, status, results, installation, search, 
             const places = await search(name);
             if (version !== sequence || !dialog.open || !dialog.isConnected) return;
             status.textContent = places.length ? "" : "No places found.";
-            for (const place of places) {
-                const option = document.createElement("li");
-                option.append(button(suggestionLabel(place, places), () => select(place)));
-                results.append(option);
-            }
+            appendSuggestions(results, places, select);
         } catch {
             if (dialog.open && sequence === version) status.textContent = "Place search is unavailable. Try again.";
         }

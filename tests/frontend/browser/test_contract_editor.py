@@ -2329,8 +2329,30 @@ def test_daylight_search_adds_regions_only_to_repeated_place_names(app_page):
             "latitude": 52.67,
             "longitude": 4.70,
         },
-        {**place, "name": "Bergen", "region": "Limburg", "latitude": 51.60, "longitude": 6.03},
-        {**place, "name": "Bergen", "region": "Limburg", "latitude": 51.57, "longitude": 6.09},
+        {
+            **place,
+            "name": "Bergen",
+            "region": "Limburg",
+            "district": "Bergen Municipality",
+            "latitude": 51.60,
+            "longitude": 6.03,
+        },
+        {
+            **place,
+            "name": "Bergen",
+            "region": "Limburg",
+            "district": "Horst aan de Maas",
+            "latitude": 51.57,
+            "longitude": 6.09,
+        },
+        {
+            **place,
+            "name": "Bergen",
+            "region": "Limburg",
+            "district": "Bergen Municipality",
+            "latitude": 51.59,
+            "longitude": 6.04,
+        },
         {
             **place,
             "name": "Bergen aan Zee",
@@ -2345,9 +2367,9 @@ def test_daylight_search_adds_regions_only_to_repeated_place_names(app_page):
     dialog.get_by_role("searchbox", name="Search for a place").fill("Bergen")
     expect(dialog.locator("ul button")).to_have_text(
         [
-            "Bergen · North Holland",
-            "Bergen · 51.600, 6.030",
-            "Bergen · 51.570, 6.090",
+            "Bergen (North Holland)",
+            "Bergen (Limburg, Bergen Municipality)",
+            "Bergen (Limburg, Horst aan de Maas)",
             "Bergen aan Zee",
         ]
     )
@@ -2367,7 +2389,10 @@ def test_daylight_reference_defaults_to_installation_and_round_trips(app_page):
         "timezone": "Europe/Amsterdam",
     }
     page.route(
-        "**/v1/locations/search?q=De%20Bi", lambda route: route.fulfill(json={"places": [place]})
+        "**/v1/locations/search?q=De%20Bi",
+        lambda route: route.fulfill(
+            json={"places": [{**place, "district": "De Bilt Municipality"}]}
+        ),
     )
     page.goto(url + "/contract")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)

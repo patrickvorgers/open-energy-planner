@@ -29,6 +29,7 @@ def test_place_search_uses_installation_country(tmp_path, monkeypatch):
             "longitude": 5.18056,
             "timezone": "Europe/Amsterdam",
             "admin1": "Utrecht",
+            "admin2": "De Bilt Municipality",
             "country_code": "NL",
             "feature_code": "PPL",
         }
@@ -75,6 +76,7 @@ def test_place_search_uses_installation_country(tmp_path, monkeypatch):
                         "name": "De Bilt",
                         "country": "NL",
                         "region": "Utrecht",
+                        "district": "De Bilt Municipality",
                         "latitude": 52.11,
                         "longitude": 5.18056,
                         "timezone": "Europe/Amsterdam",

@@ -753,7 +753,7 @@ async function budgets(refreshed = false) {
 /** Bind saved rules to the current installation before rebuilding the editor. */
 function prepareContractEditor(result, setup) {
     timezone = setup.catalogue?.data?.timezone;
-    installationPlace = {country: setup.catalogue?.data?.country, location: setup.installation_location};
+    installationPlace = {country: setup.catalogue?.data?.country};
     if (!timezone) throw new Error("Connect Home Assistant before editing contract dates: its installation timezone is required.");
     useHomeAssistantTimezone(timezone);
     if (!result.contract_id) throw new Error("The app contract identity is unavailable. Reload before editing.");
@@ -982,7 +982,7 @@ function appendBonusTerms(summary, bonus) {
         ["Battery export during paid window", bonus.prevent_battery_export.checked ? "Prevented in planning" : "Allowed"],
     ];
     if (bonus.window.value === "daylight") {
-        facts.splice(3, 0, ["Reference location", locationLabel(locationEditors.get(bonus).read(), installationPlace)]);
+        facts.splice(3, 0, ["Reference location", locationLabel(locationEditors.get(bonus).read())]);
     }
     for (const [label, value] of facts) contractFact(summary, label, value);
 }

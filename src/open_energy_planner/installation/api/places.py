@@ -1,7 +1,5 @@
 """Authenticated read-only place search for OEP editors."""
 
-from dataclasses import asdict
-
 from aiohttp import ClientError, web
 
 from .. import places
@@ -25,6 +23,6 @@ def register(app, catalogue):
             raise web.HTTPServiceUnavailable(
                 text="Place search is temporarily unavailable"
             ) from None
-        return web.json_response({"places": [asdict(place) for place in results]})
+        return web.json_response({"places": results})
 
     app.router.add_get("/v1/locations/search", search)
