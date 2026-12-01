@@ -649,20 +649,16 @@ def _create_http_application(token, repository, lock, save_state):
         fail-closed committed authority even while the background flush is blocked.
         Other protected responses retain the durability barrier on handler failure.
         """
-        if (
-            request.path == MCP_PATH
-            or is_public(request)
-            or (
-                request.method in {"GET", "HEAD"}
-                and request.path
-                in {
-                    "/setup/session",
-                    "/v1/readiness",
-                    "/v1/ha/plan-status",
-                    "/v1/ha/measurement-config",
-                    WATCH_PATH,
-                }
-            )
+        if is_public(request) or (
+            request.method in {"GET", "HEAD"}
+            and request.path
+            in {
+                "/setup/session",
+                "/v1/readiness",
+                "/v1/ha/plan-status",
+                "/v1/ha/measurement-config",
+                WATCH_PATH,
+            }
         ):
             return await handler(request)
         try:

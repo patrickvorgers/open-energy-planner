@@ -227,16 +227,25 @@ def test_supervisor_database_options_keep_credentials_private(tmp_path, monkeypa
     monkeypatch.setenv("OEP_DATABASE_URL", "")
     monkeypatch.setenv("OEP_MIGRATE_DATABASE", "")
     monkeypatch.setenv("OEP_RECOVER_STORAGE", "")
+    monkeypatch.delenv("OEP_MCP_URL", raising=False)
     configure_database_options(tmp_path)
     assert not os.environ["OEP_DATABASE_URL"]
     options = tmp_path / "options.json"
     url = "mysql+pymysql://test:private-password@mysql/archive"
     options.write_text(
-        json.dumps({"database_url": url, "migrate_database": True, "recover_storage": True})
+        json.dumps(
+            {
+                "database_url": url,
+                "migrate_database": True,
+                "recover_storage": True,
+                "mcp_url": "https://oep.example.test/mcp",
+            }
+        )
     )
     configure_database_options(tmp_path)
     assert os.environ["OEP_DATABASE_URL"] == url and os.environ["OEP_MIGRATE_DATABASE"] == "1"
     assert os.environ["OEP_RECOVER_STORAGE"] == "1"
+    assert os.environ["OEP_MCP_URL"] == "https://oep.example.test/mcp"
     options.write_text(json.dumps({"database_url": {"private-password": "bad type"}}))
     with pytest.raises(TypeError, match="^Invalid database options$"):
         configure_database_options(tmp_path)

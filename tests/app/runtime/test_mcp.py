@@ -103,6 +103,42 @@ async def _active_plan(client, token):
     raise AssertionError("Synthetic planning did not publish an active plan")
 
 
+async def _verify_quarter(client, token):
+    """Check original plan energy, interval allocation and rejection of stale arguments."""
+    summary, archive = await _active_plan(client, token)
+    plan = summary["plan"]
+    assert plan["economic_costs"] == archive["independent_costs"]
+    assert plan["generated_at"] == archive["generated_at"]
+    sample = archive["input_snapshot"]["problem"]["intervals"][0]
+    args = {"at": sample["start"], "plan_id": plan["plan_id"]}
+    params = {"name": "get_plan_interval", "arguments": args}
+    _, response = await _rpc(client, "tools/call", params, credential=token)
+    quarter = response["result"]["structuredContent"]
+    assert quarter["installation_id"] == summary["installation_id"]
+    assert (
+        datetime.fromisoformat(quarter["end"]) - datetime.fromisoformat(quarter["start"])
+    ).total_seconds() == 900
+    assert quarter["segments"][0]["import_rate_per_kwh"] == sample["buy_price"]
+    segment = quarter["segments"][0]
+    covered_hours = (
+        datetime.fromisoformat(segment["end"]) - datetime.fromisoformat(segment["start"])
+    ).total_seconds() / 3600
+    assert segment["grid_import_kwh"] == pytest.approx(
+        archive["expected_flows"][0]["grid_import"] * covered_hours / sample["duration_h"]
+    )
+    assert "steps" not in quarter and "input_snapshot" not in quarter
+    _, response = await _rpc(
+        client, "tools/call", {"name": "get_planning_status"}, credential=token
+    )
+    assert response["result"]["structuredContent"]["plan"]["plan_id"] == plan["plan_id"]
+    args["plan_id"] = "superseded"
+    _, response = await _rpc(client, "tools/call", params, credential=token)
+    assert response["result"]["isError"]
+    args["at"] = "2026-12-01T12:00:00"
+    _, response = await _rpc(client, "tools/call", params, credential=token)
+    assert response["result"]["content"][0]["text"].endswith("UTC offset.")
+
+
 def test_mcp_discovers_and_reads_one_quarter_of_the_active_plan(tmp_path):
     """Negotiate Streamable HTTP, compare with original evidence and reject stale access."""
 
@@ -136,38 +172,7 @@ def test_mcp_discovers_and_reads_one_quarter_of_the_active_plan(tmp_path):
                 "get_plan_interval",
                 "get_planning_status",
             }
-            summary, archive = await _active_plan(client, token)
-            plan = summary["plan"]
-            assert plan["economic_costs"] == archive["independent_costs"]
-            assert plan["generated_at"] == archive["generated_at"]
-            sample = archive["input_snapshot"]["problem"]["intervals"][0]
-            args = {"at": sample["start"], "plan_id": plan["plan_id"]}
-            params = {"name": "get_plan_interval", "arguments": args}
-            _, response = await _rpc(client, "tools/call", params, credential=token)
-            quarter = response["result"]["structuredContent"]
-            assert quarter["installation_id"] == summary["installation_id"]
-            assert (
-                datetime.fromisoformat(quarter["end"]) - datetime.fromisoformat(quarter["start"])
-            ).total_seconds() == 900
-            assert quarter["segments"][0]["import_rate_per_kwh"] == sample["buy_price"]
-            segment = quarter["segments"][0]
-            covered_hours = (
-                datetime.fromisoformat(segment["end"]) - datetime.fromisoformat(segment["start"])
-            ).total_seconds() / 3600
-            assert segment["grid_import_kwh"] == pytest.approx(
-                archive["expected_flows"][0]["grid_import"] * covered_hours / sample["duration_h"]
-            )
-            assert "steps" not in quarter and "input_snapshot" not in quarter
-            _, response = await _rpc(
-                client, "tools/call", {"name": "get_planning_status"}, credential=token
-            )
-            assert response["result"]["structuredContent"]["plan"]["plan_id"] == plan["plan_id"]
-            args["plan_id"] = "superseded"
-            _, response = await _rpc(client, "tools/call", params, credential=token)
-            assert response["result"]["isError"]
-            args["at"] = "2026-12-01T12:00:00"
-            _, response = await _rpc(client, "tools/call", params, credential=token)
-            assert response["result"]["content"][0]["text"].endswith("UTC offset.")
+            await _verify_quarter(client, token)
             _, response = await _rpc(client, "replan", credential=token)
             assert response["error"]["code"] == -32601
             assert (
@@ -217,5 +222,43 @@ def test_supervisor_listener_only_proxies_mcp(tmp_path):
             ) as response:
                 assert response.status == 200
                 assert len((await response.json())["result"]["tools"]) == 3
+
+    asyncio.run(scenario())
+
+
+def test_mcp_waiting_for_live_inputs_returns_status_without_a_plan(tmp_path):
+    """Return no plan while awaiting Home Assistant inputs and reject malformed calls."""
+
+    async def scenario():
+        """Check unavailable plan and invalid argument responses over the authenticated route."""
+        app = create_app(tmp_path, _ADMIN["Authorization"].split()[-1], source="home_assistant")
+        async with TestClient(TestServer(app)) as client:
+            token = (await _settings(client, "POST"))["token"]
+            _, status = await _rpc(
+                client, "tools/call", {"name": "get_planning_status"}, credential=token
+            )
+            result = status["result"]["structuredContent"]
+            assert result["plan"] is None
+            assert result["latest_measurement_at"] is None
+            assert result["ev_observation"] is None
+            _, absent = await _rpc(
+                client,
+                "tools/call",
+                {"name": "get_plan_interval", "arguments": {"at": "2026-12-01T10:00:00Z"}},
+                credential=token,
+            )
+            assert absent["result"]["content"][0]["text"] == "There is no active plan."
+            for arguments in ({}, {"at": 1}, {"at": "a", "unexpected": "b"}):
+                _, invalid = await _rpc(
+                    client,
+                    "tools/call",
+                    {"name": "get_plan_interval", "arguments": arguments},
+                    credential=token,
+                )
+                assert invalid["error"]["code"] == -32602
+            async with client.post(
+                "/mcp", headers={"Authorization": f"Bearer {token}"}, json=[]
+            ) as response:
+                assert (await response.json())["error"]["code"] == -32600
 
     asyncio.run(scenario())

@@ -8,6 +8,7 @@ from aiohttp import web
 from .core.units import BYTES_PER_KIB
 from .mcp_access import MCP_PATH, NO_STORE, MCPAccess, register_settings
 from .mcp_planning import PlanningToolError
+from .runtime.settings_reads import mark_command_free
 
 PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
 DEFAULT_PROTOCOL = "2025-03-26"
@@ -58,14 +59,17 @@ def _tool_args(params):
     schema = _SCHEMAS.get(name) if isinstance(name, str) else None
     if schema is None or not isinstance(arguments, dict):
         raise ValueError
-    if (
-        set(arguments) - schema["properties"].keys()
-        or set(schema.get("required", ())) - arguments.keys()
-    ):
-        raise ValueError
-    if any(not isinstance(value, str) or not 1 <= len(value) <= 64 for value in arguments.values()):
+    if not _valid_arguments(schema, arguments):
         raise ValueError
     return name, arguments
+
+
+def _valid_arguments(schema, arguments):
+    """Require only the declared fields and check string lengths before dispatch."""
+    fields = arguments.keys()
+    if fields - schema["properties"].keys() or set(schema.get("required", ())) - fields:
+        return False
+    return all(isinstance(value, str) and 1 <= len(value) <= 64 for value in arguments.values())
 
 
 def _tool_result(content=None, *, error=None):
@@ -107,18 +111,17 @@ def _initialize(identifier, params):
     )
 
 
-def _dispatch(body, handlers):
-    """Accept individual JSON-RPC requests or notifications without server sessions."""
+def _valid_message(body):
+    """Recognize individually addressed JSON-RPC calls and unaddressed notifications."""
     if not isinstance(body, dict) or body.get("jsonrpc") != "2.0":
-        return _error(None, -32600, "Invalid request")
-    identifier, method = body.get("id"), body.get("method")
-    if not isinstance(method, str) or ("id" in body and type(identifier) not in (str, int)):
-        return _error(None, -32600, "Invalid request")
-    if "id" not in body:
-        return web.Response(status=202, headers=NO_STORE)
-    params = body.get("params", {})
-    if not isinstance(params, dict):
-        return _error(identifier, -32602, "Invalid parameters")
+        return False
+    if not isinstance(body.get("method"), str):
+        return False
+    return "id" not in body or type(body["id"]) in (str, int)
+
+
+def _invoke(identifier, method, params, handlers):
+    """Route one MCP method through the stateless, read-only protocol."""
     path = {
         "initialize": partial(_initialize, identifier, params),
         "ping": partial(_reply, identifier, result={}),
@@ -130,6 +133,18 @@ def _dispatch(body, handlers):
         "tools/call": partial(_call, identifier, params, handlers),
     }.get(method)
     return path() if path else _error(identifier, -32601, "Method not found")
+
+
+def _dispatch(body, handlers):
+    """Accept individual JSON-RPC requests or notifications without server sessions."""
+    if not _valid_message(body):
+        return _error(None, -32600, "Invalid request")
+    if "id" not in body:
+        return web.Response(status=202, headers=NO_STORE)
+    params = body.get("params", {})
+    if not isinstance(params, dict):
+        return _error(body["id"], -32602, "Invalid parameters")
+    return _invoke(body["id"], body["method"], params, handlers)
 
 
 async def _read(request):
@@ -151,6 +166,7 @@ def _register_endpoint(app, access, planning):
 
     async def endpoint(request):
         """Require native clients and the dedicated credential before processing protocol data."""
+        mark_command_free(request)
         if "Origin" in request.headers:
             raise web.HTTPForbidden(headers=NO_STORE)
         if not access.authorize(request.headers):
