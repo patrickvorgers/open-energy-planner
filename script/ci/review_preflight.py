@@ -128,19 +128,6 @@ def _matches_selected_revision(current, repository, head, base):
     )
 
 
-def _current_preflight_pr(repository, number, head, base, client):
-    """Read an open Draft against main without checking out or executing contributor fork code."""
-    current = client.get(f"repos/{repository}/pulls/{number}")
-    if not _is_open_draft(current) or not _matches_selected_revision(
-        current, repository, head, base
-    ):
-        raise VerificationError("Review preflight requires the selected open Draft against main")
-    main_object = client.get(f"repos/{repository}/git/ref/heads/main").get("object")
-    if not isinstance(main_object, dict) or main_object.get("sha") != base:
-        raise VerificationError("Selected base is not the live main tip. Update the PR and retest")
-    return current
-
-
 def _require_no_provider_review(repository, number, head, checks, client):
     """Require existing checks and comments to show no active or completed provider review."""
     if any(row.get("app", {}).get("id") in {GREPTILE_APP_ID, CODEX_APP_ID} for row in checks):
@@ -175,7 +162,24 @@ def preflight(repository, number, head, base, client):
     ):
         raise VerificationError("Invalid review request identity")
     head, base = sha(head), sha(base)
-    current = _current_preflight_pr(repository, number, head, base, client)
+
+    def current_pr():
+        """Re-read the same frozen Draft and live main using only GitHub metadata."""
+        current = client.get(f"repos/{repository}/pulls/{number}")
+        if not _is_open_draft(current) or not _matches_selected_revision(
+            current, repository, head, base
+        ):
+            raise VerificationError(
+                "Review preflight requires the selected open Draft against main"
+            )
+        main_object = client.get(f"repos/{repository}/git/ref/heads/main").get("object")
+        if not isinstance(main_object, dict) or main_object.get("sha") != base:
+            raise VerificationError(
+                "Selected base is not the live main tip. Update the PR and retest"
+            )
+        return current
+
+    current = current_pr()
     require_included_base(repository, head, base, client)
     file_count = changed_files(repository, number, current, client)
     require_pr_history(repository, number, current, client)
@@ -184,7 +188,7 @@ def preflight(repository, number, head, base, client):
     _require_no_provider_review(repository, number, head, checks, client)
     require_resolved_threads(repository, number, client)
     require_no_request(repository, number, head, client)
-    final = _current_preflight_pr(repository, number, head, base, client)
+    final = current_pr()
     if (
         type(final.get("changed_files")) is not int
         or final["changed_files"] != file_count
