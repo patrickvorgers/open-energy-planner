@@ -18,6 +18,13 @@ function activeBlocks(steps) {
     return blocks;
 }
 
+/** Check viewport intersection before keeping a block's tooltip anchored during scroll. */
+function gridBlockIsVisible(button) {
+    const bounds = button.getBoundingClientRect();
+    return bounds.bottom > 0 && bounds.top < innerHeight
+        && bounds.right > 0 && bounds.left < innerWidth;
+}
+
 /** Overlay accessible controls in the space reserved above the existing x-axis labels. */
 export function gridModeStrip(steps, positionTooltip) {
     const blocks = activeBlocks(steps);
@@ -45,6 +52,12 @@ export function gridModeStrip(steps, positionTooltip) {
         button.hidden = true;
         block.button = button;
         track.append(button);
+        bindBlockInspection(button, time);
+    }
+
+    /** Give mouse, keyboard and touch inspection a single owner and archived period label. */
+    function bindBlockInspection(button, time) {
+        /** Transfer the tooltip and its accessible description to the inspected block. */
         const show = () => {
             if (owner !== button) close();
             owner = button;
@@ -69,15 +82,18 @@ export function gridModeStrip(steps, positionTooltip) {
     function bindDismissal() {
         listen(document, "pointerdown", event => { if (owner && !owner.contains(event.target)) close(); }, true);
         listen(document, "keydown", event => { if (owner && event.key === "Escape") close(); });
-        listen(window, "scroll", () => {
-            if (!owner) return;
-            const bounds = owner.getBoundingClientRect();
-            if ((pinned || document.activeElement === owner)
-                && bounds.bottom > 0 && bounds.top < innerHeight
-                && bounds.right > 0 && bounds.left < innerWidth) {
-                positionTooltip(tooltip, owner);
-            } else close();
-        }, true);
+        listen(window, "scroll", followBlockOnScroll, true);
+    }
+
+    /** Follow a visible pinned or keyboard-focused block and close other inspections when scrolling. */
+    function followBlockOnScroll() {
+        if (!owner) return;
+        const holdsInspection = pinned || document.activeElement === owner;
+        if (!holdsInspection || !gridBlockIsVisible(owner)) {
+            close();
+            return;
+        }
+        positionTooltip(tooltip, owner);
     }
 
     return {

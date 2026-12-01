@@ -268,24 +268,36 @@ function appendTooltipNotes(node, {tooltip, interval, totalItems, chartId}) {
 }
 
 /** Keep labels, right-aligned numbers and units in distinct columns without interpreting provider text as HTML. */
-function renderTooltip({chart: instance, tooltip}, node, balance = false, balanceTime = null) {
+function renderTooltip(context, node, balance = false, balanceTime = null) {
+    const {chart: instance, tooltip} = context;
     node.classList.remove("chart-tooltip-day", "chart-tooltip-linked"); node.style.maxHeight = "";
     node.hidden = !tooltip.opacity || Boolean(instance.canvas.closest("[hidden]"));
     if (node.hidden) return;
     node.replaceChildren();
+    renderTooltipContent(context, node, balance, balanceTime);
+    positionChartTooltip(node, instance.canvas, tooltip.caretX, tooltip.caretY);
+}
+
+/** Populate the tooltip with interval balance or point evidence before positioning it. */
+function renderTooltipContent({chart: instance, tooltip}, node, balance, balanceTime) {
     const batteryPlan = instance.canvas.id === "battery-plan-chart";
     const {items: pointItems, interval} = balance
         ? balanceTooltipData(instance, tooltip, balanceTime) : {items: tooltip.dataPoints, interval: null};
-    let items = [...pointItems];
+    const items = [...pointItems];
     tooltipHeading(node, tooltip, interval);
     if (interval) appendTooltipStartStates(instance, interval, items);
-    if (batteryPlan) items = items.filter(item => item.dataset.type !== "bar" || Math.abs(item.parsed.y) >= BATTERY_FLOW_DISPLAY_MIN);
+
+    const displayed = batteryPlan ? items.filter(visibleBatteryFlowItem) : items;
     const totalItems = interval && !batteryPlan ? intervalTooltipTotals(instance, interval) : tooltip.balanceItems || [];
     const groupedBalance = balance && !batteryPlan;
     node.classList.toggle("chart-tooltip-balance", groupedBalance);
-    node.append(tooltipSections(items, totalItems, groupedBalance, tooltip.balanceItems));
+    node.append(tooltipSections(displayed, totalItems, groupedBalance, tooltip.balanceItems));
     appendTooltipNotes(node, {tooltip, interval, totalItems, chartId: instance.canvas.id});
-    positionChartTooltip(node, instance.canvas, tooltip.caretX, tooltip.caretY);
+}
+
+/** Hide negligible battery-flow bars while preserving other readouts such as state of charge. */
+function visibleBatteryFlowItem(item) {
+    return item.dataset.type !== "bar" || Math.abs(item.parsed.y) >= BATTERY_FLOW_DISPLAY_MIN;
 }
 
 /** Distinguish a selected balance interval from inspection of a single SoC point. */
@@ -942,13 +954,24 @@ function repositionLinkedTooltip(id, tooltip) {
 
 /** Keep native focus scrolling from dismissing the visible date that owns a summary. */
 function repositionFocusedDaySummary(tooltip, owner, target) {
-    const bounds = owner?.getBoundingClientRect();
-    const movesOwner = target === document || target === window
-        || target instanceof Element && target.contains(owner);
-    if (!owner || owner !== document.activeElement || !movesOwner || tooltip.hidden) return false;
-    if (!(bounds.bottom > 0 && bounds.top < innerHeight && bounds.right > 0 && bounds.left < innerWidth)) return false;
+    if (!owner || owner !== document.activeElement || tooltip.hidden) return false;
+    if (!scrollMovesDayHeading(target, owner)) return false;
+    if (!dayHeadingIsVisible(owner)) return false;
     positionDayTooltip(tooltip, owner);
     return true;
+}
+
+/** Reposition a focused date summary only when the scrolled container can move its owner. */
+function scrollMovesDayHeading(target, owner) {
+    if (target === document || target === window) return true;
+    return target instanceof Element && target.contains(owner);
+}
+
+/** Check that the summary's date heading still intersects the viewport. */
+function dayHeadingIsVisible(owner) {
+    const bounds = owner.getBoundingClientRect();
+    return bounds.bottom > 0 && bounds.top < innerHeight
+        && bounds.right > 0 && bounds.left < innerWidth;
 }
 
 /** Own one chart's tooltip, scroll positioning, and keyboard dismissal. */
@@ -988,14 +1011,9 @@ function overviewPoints(entry) {
 
 /** Convert the projected evidence and presentation settings into one Chart.js dataset. */
 function overviewDataset(entry, index, id, unit) {
-    const values = overviewPoints(entry);
-    const color = entry.color || palette[index % palette.length];
-    const {borderColor, borderWidth, borderSkipped} = entry.outlineColor
-        ? {borderColor: entry.outlineColor, borderWidth: ({raw}) => raw?.y ? {top: 1, bottom: 1} : 0, borderSkipped: false}
-        : {borderColor: color, borderWidth: entry.type === "bar" ? 0 : 2, borderSkipped: undefined};
     return {
         label: entry.name,
-        data: values,
+        data: overviewPoints(entry),
         hidden: id === "price-chart" && hiddenPriceSeries.has(entry.name),
         type: entry.type || "line",
         stack: entry.stack,
@@ -1003,17 +1021,28 @@ function overviewDataset(entry, index, id, unit) {
         unit: entry.unit || unit,
         tooltipGroup: entry.tooltipGroup,
         deviceState: entry.deviceState,
-        swatchColor: color,
-        borderColor,
-        backgroundColor: deviceFill(color, entry.deviceState),
-        borderWidth,
-        borderSkipped,
+        ...overviewDatasetStyle(entry, palette[index % palette.length]),
         borderDash: entry.reference ? [6, 4] : [],
         segment: {borderDash: ({p0}) => p0.raw.priceKind === "forecast" ? FORECAST_PRICE_DASH : undefined},
         pointRadius: 0,
         pointHitRadius: 10,
         spanGaps: false,
         order: entry.axis === "soc" ? 0 : entry.stackOrder ?? 1,
+    };
+}
+
+/** Styling reflects device state without changing the archived data points. */
+function overviewDatasetStyle(entry, paletteColor) {
+    const color = entry.color || paletteColor;
+    const fill = {swatchColor: color, backgroundColor: deviceFill(color, entry.deviceState)};
+    if (!entry.outlineColor) {
+        return {...fill, borderColor: color, borderWidth: entry.type === "bar" ? 0 : 2, borderSkipped: undefined};
+    }
+    return {
+        ...fill,
+        borderColor: entry.outlineColor,
+        borderWidth: ({raw}) => raw?.y ? {top: 1, bottom: 1} : 0,
+        borderSkipped: false,
     };
 }
 
@@ -1179,11 +1208,28 @@ function planChartBounds(instance, start, end) {
  * Savings and realization charts keep their independent date ranges.
  */
 function applyRange() {
+    const range = visiblePlanningRange();
+    updatePlanningChartWindows(range);
+    showChartRangeCosts(range);
+}
+
+/** Return the selected plan's display bounds and the current quarter for independent price previews. */
+function visiblePlanningRange() {
     const first = inspectSteps[0]?.start, end = inspectSteps.at(-1)?.end;
     const now = Date.now();
     const currentQuarter = Math.floor(now / QUARTER_MILLISECONDS) * QUARTER_MILLISECONDS;
-    const currentPlan = !selectedLinkedPlan && $("plan-version").selectedIndex === 0 && first <= now;
-    const start = first == null ? undefined : currentPlan ? currentQuarter : Math.floor(first / QUARTER_MILLISECONDS) * QUARTER_MILLISECONDS;
+    return {start: planningRangeStart(first, now, currentQuarter), end, currentQuarter};
+}
+
+/** Start an active plan at the current quarter and a retained or future plan at its original quarter. */
+function planningRangeStart(first, now, currentQuarter) {
+    if (first == null) return undefined;
+    if (!selectedLinkedPlan && $("plan-version").selectedIndex === 0 && first <= now) return currentQuarter;
+    return Math.floor(first / QUARTER_MILLISECONDS) * QUARTER_MILLISECONDS;
+}
+
+/** Set all chart windows and visible series before recomputing shared comparison scales. */
+function updatePlanningChartWindows({start, end, currentQuarter}) {
     for (const [id, instance] of charts) {
         const [minimum, maximum] = id === "price-chart" && !priceInputPlanId
             ? pricePreviewBounds(currentQuarter)
@@ -1194,9 +1240,15 @@ function applyRange() {
     // Set all windows and rounding visibility before computing the shared comparison axes.
     for (const instance of charts.values()) syncChartLegends.get(instance)?.(instance);
     updateCharts(charts.values());
-    if (first != null && end != null && start != null) {
-        showPeriodCosts(start, planningHours ? start + planningHours * MILLISECONDS_PER_HOUR : Math.max(end, start + QUARTER_MILLISECONDS));
-    }
+}
+
+/** Give valuation the existing selected time window after chart geometry is current. */
+function showChartRangeCosts({start, end}) {
+    if (start == null || end == null) return;
+    const right = planningHours
+        ? start + planningHours * MILLISECONDS_PER_HOUR
+        : Math.max(end, start + QUARTER_MILLISECONDS);
+    showPeriodCosts(start, right);
 }
 /** Read original full-horizon scenario amounts without revaluing any flow. */
 function originalScenarioCosts(plan) {
@@ -1575,6 +1627,21 @@ function renderOriginalEvidence(evidence) {
     inspect();
 }
 
+/** Render only an admitted evidence response for the still-visible original. */
+function acceptOriginalEvidence(data, pending, id) {
+    if (!ownsEvidenceRead(pending, id)) return;
+    requirePlanIdentity(data.plan_id, id);
+    renderOriginalEvidence(data.evidence);
+}
+
+/** Leave the current plan usable and make a failed disclosure read retryable. */
+function showOriginalEvidenceFailure(pending, id) {
+    if (!ownsEvidenceRead(pending, id)) return;
+    planEvidence = null;
+    const message = "Original plan evidence is unavailable. Close and reopen this panel to retry.";
+    $("plan-evidence-status").textContent = $("evidence-issue").textContent = message;
+}
+
 /**
  * Load evidence for an open disclosure, sharing completion through rendering and recovery.
  * Callers joining a pending read await the same lifecycle without issuing another fetch.
@@ -1585,21 +1652,13 @@ function loadPlanEvidence() {
     const id = renderedPlanId;
     $("plan-evidence-status").textContent = "Loading original plan evidence…";
     $("evidence-issue").textContent = "Loading original plan evidence…";
-    const pending = (async () => {
-        try {
-            const data = await api(`v1/plans/${encodeURIComponent(id)}/comparison?view=evidence`);
-            if (!ownsEvidenceRead(pending, id)) return;
-            requirePlanIdentity(data.plan_id, id);
-            renderOriginalEvidence(data.evidence);
-        } catch {
-            if (!ownsEvidenceRead(pending, id)) return;
-            planEvidence = null;
-            const message = "Original plan evidence is unavailable. Close and reopen this panel to retry.";
-            $("plan-evidence-status").textContent = $("evidence-issue").textContent = message;
-        } finally {
+    const pending = api(`v1/plans/${encodeURIComponent(id)}/comparison?view=evidence`)
+        .then(data => acceptOriginalEvidence(data, pending, id))
+        .catch(() => showOriginalEvidenceFailure(pending, id))
+        .finally(() => {
+            // A newer selection owns its separate evidence read.
             if (evidenceRequest === pending) evidenceRequest = null;
-        }
-    })();
+        });
     evidenceRequest = pending;
     return pending;
 }
@@ -1754,6 +1813,20 @@ function showSimulationReadFailure() {
     for (const caption of document.querySelectorAll(".scenario-period")) caption.textContent = message;
 }
 
+/** Settle evidence opened before or during this plan's simulation read. */
+async function settlePlanEvidence(evidenceRead, request, simulationsLoaded) {
+    if (request === selectionRequest && simulationsLoaded && evidenceRequest) {
+        $("overview-status").textContent = "Plan loaded. Loading original plan evidence…";
+    }
+    await evidenceRead;
+    // A disclosure can start its shared read while the simulations are still loading.
+    if (request !== selectionRequest) return;
+    await evidenceRequest;
+    if (request === selectionRequest && simulationsLoaded) {
+        $("overview-status").textContent = CONNECTED_MESSAGE;
+    }
+}
+
 /** Settle independently loaded simulations and evidence for the still-selected plan. */
 async function finishPlanSupplements(simulationRead, plan, id, request) {
     const evidenceRead = loadPlanEvidence();
@@ -1773,11 +1846,7 @@ async function finishPlanSupplements(simulationRead, plan, id, request) {
         showSimulationReadFailure();
         return true;
     } finally {
-        if (request === selectionRequest && simulationsLoaded && evidenceRequest) $("overview-status").textContent = "Plan loaded. Loading original plan evidence…";
-        await evidenceRead;
-        // A disclosure can start its shared read while the simulations are still loading.
-        if (request === selectionRequest) await evidenceRequest;
-        if (request === selectionRequest && simulationsLoaded) $("overview-status").textContent = CONNECTED_MESSAGE;
+        await settlePlanEvidence(evidenceRead, request, simulationsLoaded);
     }
 }
 

@@ -123,8 +123,12 @@ def test_optimizer_grid_strip_matches_selected_plan_and_chart_window(app_page):
     expect(tooltip.locator("strong")).to_have_text("Zero on the meter")
     expect(tooltip.locator("span")).to_have_text("06:00–09:00")
     expect(tooltip).to_be_visible()
+    expect(first).to_have_attribute("aria-describedby", "plan-chart-grid-mode-tooltip")
+    page.evaluate("window.dispatchEvent(new Event('scroll'))")
+    expect(tooltip).to_be_visible()
     page.keyboard.press("Escape")
     expect(tooltip).to_be_hidden()
+    expect(first).not_to_have_attribute("aria-describedby", "plan-chart-grid-mode-tooltip")
     page.get_by_role("button", name="Next 24 hours", exact=True).click()
     assert blocks.count() > 1
     page.locator('[data-hours="0"]').click()
