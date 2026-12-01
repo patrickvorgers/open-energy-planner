@@ -739,6 +739,34 @@ class ApplianceService:
                 if program == CycleProgram.ADDITIONAL:
                     run["profile"] = additional
 
+    @staticmethod
+    def _irregular_profile_phases(*profiles):
+        """Count variable phases only for profiles included in the projection."""
+        return sum(
+            len(profile["power_w"])
+            for profile in profiles
+            if profile and profile.get("phase_durations_seconds") is not None
+        )
+
+    def _raw_projection_phase_count(self, projected, data):
+        """Count retained and frozen irregular phases against the same active-device budget."""
+        active = {row["entity_id"] for row in self.consumers.selected}
+        return sum(
+            self._irregular_profile_phases(
+                device.get("profile"),
+                device.get("learned_profile"),
+                device.get("additional_profile"),
+                device.get("observed_run", {}).get("profile"),
+                device.get("observed_run", {}).get("additional_profile"),
+            )
+            for identity, device in projected.items()
+            if identity in active
+        ) + sum(
+            self._irregular_profile_phases(task["profile"], task.get("additional_profile"))
+            for identity, task in data["tasks"].items()
+            if identity in active
+        )
+
     def _validate_raw_profile_projection(self, data, entity, candidate):
         """Check the refined profile against phase and encoded projection limits before installation."""
         import json
@@ -746,26 +774,7 @@ class ApplianceService:
         from .model import MAX_PROFILE_STEPS, MAX_VARIABLE_PROFILE_STEPS
 
         projected = {**data["devices"], entity: candidate}
-        active = {row["entity_id"] for row in self.consumers.selected}
-        projected_phases = sum(
-            len(value["power_w"])
-            for identity, device in projected.items()
-            if identity in active
-            for value in (
-                device.get("profile"),
-                device.get("learned_profile"),
-                device.get("additional_profile"),
-                device.get("observed_run", {}).get("profile"),
-                device.get("observed_run", {}).get("additional_profile"),
-            )
-            if value and value.get("phase_durations_seconds") is not None
-        ) + sum(
-            len(value["power_w"])
-            for identity, task in data["tasks"].items()
-            if identity in active
-            for value in (task["profile"], task.get("additional_profile"))
-            if value and value.get("phase_durations_seconds") is not None
-        )
+        projected_phases = self._raw_projection_phase_count(projected, data)
         if projected_phases > MAX_PROJECTED_IRREGULAR_PHASES:
             raise ValueError("Cycle profile exceeds bounded phase complexity")
         projected_bytes = len(
@@ -793,32 +802,52 @@ class ApplianceService:
             return None
         return candidate
 
-    def _collect_raw_records(self, data, records, body, result, coverage):
-        """Stage original frames and admit conserved runs before one atomic commit."""
+    @staticmethod
+    def _raw_cycle_identity(entity, power_entity, cycle, coverage):
+        """Bind retained evidence to the exact cycle and whether it was continuously observed."""
         from .report_coverage import covers
 
+        followed = covers(
+            coverage,
+            instant(cycle["started_at"]) - timedelta(minutes=30),
+            instant(cycle["completed_at"]) + timedelta(minutes=30),
+        )
+        identity = digest(
+            [
+                entity,
+                power_entity,
+                cycle["started_at"],
+                cycle["completed_at"],
+                asdict(cycle["profile"]) if cycle["profile"] else None,
+                followed,
+            ]
+        )
+        return identity, followed
+
+    def _admit_raw_cycle(self, data, records, record):
+        """Install the refined profile only if its projected phases and bytes fit."""
+        if not record["training_usable"]:
+            return records
+        candidate_records = {**records, "appliance-raw-" + record["id"]: dict(record)}
+        entity = record["entity_id"]
+        candidate = self._raw_profile_candidate(
+            data, entity, data["devices"][entity], candidate_records
+        )
+        if candidate is None:
+            record.update(training_usable=False, rejection="complexity_limited")
+            return records
+        data["devices"][entity] = candidate
+        return candidate_records
+
+    def _collect_raw_records(self, data, records, body, result, coverage):
+        """Stage original frames and admit conserved runs before one atomic commit."""
         entity, power_entity = body["entity_id"], body["power_entity"]
-        settings = data["devices"][entity]
         extra = []
         frame = "appliance-state-history-" + digest(body) + ".json"
         for cycle in result["runs"]:
-            followed = covers(
-                coverage,
-                instant(cycle["started_at"]) - timedelta(minutes=30),
-                instant(cycle["completed_at"]) + timedelta(minutes=30),
-            )
+            identity, followed = self._raw_cycle_identity(entity, power_entity, cycle, coverage)
             if cycle["profile"] is not None and not followed:
                 result["status"] = "not_observed"
-            identity = digest(
-                [
-                    entity,
-                    power_entity,
-                    cycle["started_at"],
-                    cycle["completed_at"],
-                    asdict(cycle["profile"]) if cycle["profile"] else None,
-                    followed,
-                ]
-            )
             key = "appliance-raw-" + identity + ".json"
             if self.documents.exists(key):
                 retained = self.documents.read(key)
@@ -828,16 +857,9 @@ class ApplianceService:
             record = self._raw_cycle_record(
                 body, cycle, result["power_curve"], frame, identity, followed
             )
-            candidate_records = {**records, "appliance-raw-" + identity: dict(record)}
-            if record["training_usable"]:
-                candidate = self._raw_profile_candidate(data, entity, settings, candidate_records)
-                if candidate is None:
-                    record["training_usable"] = False
-                    record["rejection"] = "complexity_limited"
-                    result["status"] = "complexity_limited"
-                else:
-                    records, settings = candidate_records, candidate
-                    data["devices"][entity] = settings
+            records = self._admit_raw_cycle(data, records, record)
+            if record.get("rejection") == "complexity_limited":
+                result["status"] = "complexity_limited"
             extra.append((key, record))
         if extra:
             extra.insert(0, (frame, body))
