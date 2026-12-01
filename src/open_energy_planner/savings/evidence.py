@@ -1,10 +1,12 @@
 """Read original plan facts without optimizing, attributing AC routes or inventing causal explanations."""
 
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from math import isfinite
 
 from open_energy_planner.core.units import WATTS_PER_KW
 from open_energy_planner.forecast_quality.policy import FORECAST_MODELS
+from open_energy_planner.optimization.domain import Interval
 
 from .context import physical_context
 
@@ -146,10 +148,34 @@ def evidence(plan):
 
 
 def summary_cards(plan, problem):
-    """Expose original strategy, initial storage, reserves, losses and inventory assumptions."""
-    cards = []
+    """Assemble original plan facts in their published card order."""
     currency = plan.get("currency") or ""
     names = evidence_names(plan, problem)
+    cards = [_planning_basis_card(plan, problem), *_forecast_summary_cards(plan, problem)]
+    flows = plan.get("expected_flows", [])
+    interval_flows = [
+        flows[index] or {} if index < len(flows) else {} for index in range(len(problem.intervals))
+    ]
+    cards.append(_grid_summary_card(interval_flows))
+    cards.extend(
+        _solar_summary_card(
+            plan, source, problem.intervals, names.get(source.source_id, f"Solar {index + 1}")
+        )
+        for index, source in enumerate(problem.pv_sources)
+    )
+    for index, unit in enumerate(problem.batteries):
+        label = names.get(unit.device_id, f"Battery {index + 1}")
+        cards.extend(_battery_summary_cards(unit, interval_flows, label, currency))
+    cards.extend(
+        _inventory_summary_card(curve, names.get(curve.device_id, "Battery"), currency)
+        for curve in problem.terminal_valuations
+    )
+    cards.append(_financial_summary_card(plan, currency))
+    return cards
+
+
+def _planning_basis_card(plan, problem):
+    """Present the original strategy, solution status and grid limits."""
     status = {
         "optimal": "Optimal within solver tolerance",
         "feasible": "Feasible: Financial optimality is not proved.",
@@ -158,19 +184,21 @@ def summary_cards(plan, problem):
         "minimize cost": "Minimize cost",
         "minimize consumption": "Minimize consumption: corrected import first, financial cost second",
     }.get(plan.get("strategy"), "Not recorded")
-    cards.append(
-        card(
-            "Planning basis",
-            [
-                fact("Strategy", strategy),
-                fact("Solution", status),
-                fact("Currency", plan.get("currency")),
-                fact("Grid import limit", problem.grid_import_limit_w, "W"),
-                fact("Grid export limit", problem.grid_export_limit_w, "W"),
-            ],
-        )
+    return card(
+        "Planning basis",
+        [
+            fact("Strategy", strategy),
+            fact("Solution", status),
+            fact("Currency", plan.get("currency")),
+            fact("Grid import limit", problem.grid_import_limit_w, "W"),
+            fact("Grid export limit", problem.grid_export_limit_w, "W"),
+        ],
     )
-    cards.append(
+
+
+def _forecast_summary_cards(plan, problem):
+    """Keep horizon totals with the explanation of what demand includes."""
+    return [
         card(
             "Forecast totals: Full planning horizon",
             [
@@ -192,9 +220,7 @@ def summary_cards(plan, problem):
                     "h",
                 ),
             ],
-        )
-    )
-    cards.append(
+        ),
         card(
             "Household forecast: Whole period",
             forecast_facts(plan, "demand"),
@@ -203,172 +229,193 @@ def summary_cards(plan, problem):
                 if plan["input_snapshot"].get("load_components")
                 else "This forecast includes household baseload. Separately controlled loads are excluded only when recorded in the demand configuration."
             ],
-        )
-    )
-    flows = plan.get("expected_flows", [])
-    interval_flows = [
-        flows[index] or {} if index < len(flows) else {} for index in range(len(problem.intervals))
+        ),
     ]
-    cards.append(
+
+
+def _grid_summary_card(interval_flows):
+    """Report a total only when the entire horizon has recorded grid outcomes."""
+    return card(
+        "Planned grid exchange: Whole period",
+        [
+            fact(
+                "Total import",
+                recorded_total(grid_quantities(flow)[0] for flow in interval_flows),
+                "kWh",
+            ),
+            fact(
+                "Total export",
+                recorded_total(grid_quantities(flow)[1] for flow in interval_flows),
+                "kWh",
+            ),
+        ],
+    )
+
+
+def _solar_summary_card(plan, source, intervals, label):
+    """Attribute archived solar forecast to one named source across the horizon."""
+    return card(
+        label + ": Whole-period forecast",
+        [
+            fact(
+                "Available forecast: DC: Whole period",
+                sum(dict(interval.pv_sources)[source.source_id] for interval in intervals),
+                "kWh",
+            ),
+            *forecast_facts(plan, "solar", source.source_id),
+        ],
+    )
+
+
+def _battery_summary_cards(unit, interval_flows, label, currency):
+    """Pair a battery's whole-period dispatch with its original starting conditions."""
+    battery = unit.battery
+    dispatches = [
+        next(
+            (item for item in flow.get("batteries", []) if item["device_id"] == unit.device_id),
+            {},
+        )
+        for flow in interval_flows
+    ]
+    return (
         card(
-            "Planned grid exchange: Whole period",
+            label + ": Whole-period plan",
             [
                 fact(
-                    "Total import",
-                    recorded_total(grid_quantities(flow)[0] for flow in interval_flows),
+                    "Total charge: DC terminal",
+                    recorded_total(item.get("charge_kwh") for item in dispatches),
                     "kWh",
                 ),
                 fact(
-                    "Total export",
-                    recorded_total(grid_quantities(flow)[1] for flow in interval_flows),
+                    "Total discharge: DC terminal",
+                    recorded_total(item.get("discharge_kwh") for item in dispatches),
                     "kWh",
                 ),
+                fact("Starting SoC", battery.initial_kwh / battery.capacity_kwh * PERCENT, "%"),
+                fact(
+                    "Final SoC",
+                    dispatches[-1]["end_kwh"] / battery.capacity_kwh * PERCENT
+                    if recorded_number(dispatches[-1].get("end_kwh"))
+                    else None,
+                    "%",
+                ),
             ],
-        )
+        ),
+        _battery_starting_conditions_card(battery, label, currency),
     )
-    for source_index, source in enumerate(problem.pv_sources):
-        cards.append(
-            card(
-                names.get(source.source_id, f"Solar {source_index + 1}")
-                + ": Whole-period forecast",
-                [
-                    fact(
-                        "Available forecast: DC: Whole period",
-                        sum(
-                            dict(interval.pv_sources)[source.source_id]
-                            for interval in problem.intervals
-                        ),
-                        "kWh",
-                    ),
-                    *forecast_facts(plan, "solar", source.source_id),
-                ],
-            )
-        )
-    for index, unit in enumerate(problem.batteries):
-        battery = unit.battery
-        dispatches = [
-            next(
-                (item for item in flow.get("batteries", []) if item["device_id"] == unit.device_id),
-                {},
-            )
-            for flow in interval_flows
-        ]
-        cards.append(
-            card(
-                names.get(unit.device_id, f"Battery {index + 1}") + ": Whole-period plan",
-                [
-                    fact(
-                        "Total charge: DC terminal",
-                        recorded_total(item.get("charge_kwh") for item in dispatches),
-                        "kWh",
-                    ),
-                    fact(
-                        "Total discharge: DC terminal",
-                        recorded_total(item.get("discharge_kwh") for item in dispatches),
-                        "kWh",
-                    ),
-                    fact("Starting SoC", battery.initial_kwh / battery.capacity_kwh * PERCENT, "%"),
-                    fact(
-                        "Final SoC",
-                        dispatches[-1]["end_kwh"] / battery.capacity_kwh * PERCENT
-                        if recorded_number(dispatches[-1].get("end_kwh"))
-                        else None,
-                        "%",
-                    ),
-                ],
-            )
-        )
-        cards.append(
-            card(
-                names.get(unit.device_id, f"Battery {index + 1}") + ": Starting conditions",
-                [
-                    fact("Initial stored energy", battery.initial_kwh, "kWh"),
-                    fact("Usable capacity", battery.capacity_kwh, "kWh"),
-                    fact("Configured reserve", battery.minimum_kwh, "kWh"),
-                    fact("Charge efficiency", battery.charge_efficiency * PERCENT, "%"),
-                    fact("Discharge efficiency", battery.discharge_efficiency * PERCENT, "%"),
-                    {
-                        **fact(
-                            "Wear per internal kWh discharged",
-                            battery.wear_cost_per_kwh,
-                            currency + "/kWh",
-                        ),
-                        "key": "wear_cost_per_kwh",
-                    },
-                ],
-                ["Reserve recovery is required."]
-                if battery.recover_reserve and battery.initial_kwh < battery.minimum_kwh
-                else [],
-            )
-        )
-    for curve in problem.terminal_valuations:
-        cards.append(
-            card(
-                names.get(curve.device_id, "Battery") + ": Remaining energy valuation",
-                [
-                    fact("Net value per internal kWh", curve.rate, currency + "/kWh"),
-                    fact("Maximum useful volume", curve.usable_kwh, "kWh"),
-                    fact(
-                        "Price basis",
-                        "Later forecast prices"
-                        if curve.price_basis == "post_horizon_prices"
-                        else "Estimated from a repeated trailing price window.",
-                    ),
-                ],
-                ["Inventory estimate, not cash income or an extra charging command."],
-            )
-        )
+
+
+def _battery_starting_conditions_card(battery, label, currency):
+    """Expose the frozen storage, reserve, efficiency and wear inputs."""
+    return card(
+        label + ": Starting conditions",
+        [
+            fact("Initial stored energy", battery.initial_kwh, "kWh"),
+            fact("Usable capacity", battery.capacity_kwh, "kWh"),
+            fact("Configured reserve", battery.minimum_kwh, "kWh"),
+            fact("Charge efficiency", battery.charge_efficiency * PERCENT, "%"),
+            fact("Discharge efficiency", battery.discharge_efficiency * PERCENT, "%"),
+            {
+                **fact(
+                    "Wear per internal kWh discharged",
+                    battery.wear_cost_per_kwh,
+                    currency + "/kWh",
+                ),
+                "key": "wear_cost_per_kwh",
+            },
+        ],
+        ["Reserve recovery is required."]
+        if battery.recover_reserve and battery.initial_kwh < battery.minimum_kwh
+        else [],
+    )
+
+
+def _inventory_summary_card(curve, label, currency):
+    """Describe the stored-energy estimate separately from cash and commands."""
+    return card(
+        label + ": Remaining energy valuation",
+        [
+            fact("Net value per internal kWh", curve.rate, currency + "/kWh"),
+            fact("Maximum useful volume", curve.usable_kwh, "kWh"),
+            fact(
+                "Price basis",
+                "Later forecast prices"
+                if curve.price_basis == "post_horizon_prices"
+                else "Estimated from a repeated trailing price window.",
+            ),
+        ],
+        ["Inventory estimate, not cash income or an extra charging command."],
+    )
+
+
+def _financial_summary_card(plan, currency):
+    """Expose the original recorded components with their archived currency."""
     costs = plan.get("independent_costs", {})
-    cards.append(
-        card(
-            "Original expected financial components",
-            [
-                fact(label, costs.get(key), currency)
-                for label, key in (
-                    ("Import cost", "import_cost"),
-                    ("Export income", "export_income"),
-                    ("Bonus income", "bonus_income"),
-                    ("Battery wear", "wear_cost"),
-                    ("Remaining inventory value", "terminal_value"),
-                )
-            ],
-        )
+    return card(
+        "Original expected financial components",
+        [
+            fact(label, costs.get(key), currency)
+            for label, key in (
+                ("Import cost", "import_cost"),
+                ("Export income", "export_income"),
+                ("Bonus income", "bonus_income"),
+                ("Battery wear", "wear_cost"),
+                ("Remaining inventory value", "terminal_value"),
+            )
+        ],
     )
-    return cards
 
 
-def _battery_cards(problem, interval, flow, command, names, inverter_groups):
+@dataclass(frozen=True)
+class _IntervalRecord:
+    """Keep the original interval duration, physical outcome and virtual command together."""
+
+    interval: Interval
+    flow: dict | None
+    command: dict
+
+
+def _battery_observations(battery, dispatch, duration_h):
+    """Report only the reached ratings and storage bounds of this dispatch."""
+    observations = power_limit(
+        "Charge power limit", dispatch.get("charge_kwh"), duration_h, battery.charge_limit_w
+    ) + power_limit(
+        "Discharge power limit",
+        dispatch.get("discharge_kwh"),
+        duration_h,
+        battery.discharge_limit_w,
+    )
+    stored = dispatch.get("end_kwh")
+    if recorded_number(stored):
+        if abs(stored - battery.minimum_kwh) <= STOCK_TOLERANCE_KWH:
+            observations.append("Stored energy ends at the configured reserve.")
+        if abs(stored - battery.capacity_kwh) <= STOCK_TOLERANCE_KWH:
+            observations.append("Stored energy ends at usable capacity.")
+    return observations
+
+
+def _battery_cards(batteries, record, names, inverter_groups):
     """Show only recorded battery dispatch and original virtual commands."""
     cards = []
-    for unit_index, unit in enumerate(problem.batteries):
+    for unit_index, unit in enumerate(batteries):
         dispatch = next(
-            (item for item in flow.get("batteries", []) if item["device_id"] == unit.device_id),
+            (
+                item
+                for item in record.flow.get("batteries", [])
+                if item["device_id"] == unit.device_id
+            ),
             None,
         )
         if dispatch is None:
             continue
         battery = unit.battery
-        target = command.get("devices", {}).get(unit.device_id, {})
+        target = record.command.get("devices", {}).get(unit.device_id, {})
         mode = {
             "fixed_power": "Fixed power",
             "follow_grid_target": "Zero on the meter: Local regulation is active.",
         }.get(target.get("mode"))
-        observations = power_limit(
-            "Charge power limit",
-            dispatch.get("charge_kwh"),
-            interval.duration_h,
-            battery.charge_limit_w,
-        ) + power_limit(
-            "Discharge power limit",
-            dispatch.get("discharge_kwh"),
-            interval.duration_h,
-            battery.discharge_limit_w,
-        )
+        observations = _battery_observations(battery, dispatch, record.interval.duration_h)
         stored = dispatch.get("end_kwh")
-        if recorded_number(stored) and abs(stored - battery.minimum_kwh) <= STOCK_TOLERANCE_KWH:
-            observations.append("Stored energy ends at the configured reserve.")
-        if recorded_number(stored) and abs(stored - battery.capacity_kwh) <= STOCK_TOLERANCE_KWH:
-            observations.append("Stored energy ends at usable capacity.")
         cards.append(
             card(
                 names.get(unit.device_id, f"Battery {unit_index + 1}") + ": Planned battery",
@@ -401,17 +448,27 @@ def _battery_cards(problem, interval, flow, command, names, inverter_groups):
     return cards
 
 
-def _solar_cards(plan, problem, interval, flow, command, names, inverter_groups):
+def _solar_production(command, source_id):
+    """Describe the archived virtual command independently of physical dispatch."""
+    enabled = command.get("devices", {}).get(source_id, {}).get("enabled")
+    if enabled is False:
+        return "Curtailment requested"
+    if enabled is True:
+        return "Production allowed"
+    return "Fixed production"
+
+
+def _solar_cards(plan, sources, record, names, inverter_groups):
     """Describe solar availability and retained curtailment even when dispatch is absent."""
     cards = []
-    for source_index, source in enumerate(problem.pv_sources):
+    for source_index, source in enumerate(sources):
         solar = next(
             (
                 item
-                for item in (flow or {}).get("solar", [])
+                for item in (record.flow or {}).get("solar", [])
                 if item["source_id"] == source.source_id
             ),
-            None,
+            {},
         )
         cards.append(
             card(
@@ -419,26 +476,15 @@ def _solar_cards(plan, problem, interval, flow, command, names, inverter_groups)
                 [
                     fact(
                         "Available forecast: DC",
-                        dict(interval.pv_sources)[source.source_id],
+                        dict(record.interval.pv_sources)[source.source_id],
                         "kWh",
                     ),
-                    fact("Planned use: DC", solar.get("used_kwh") if solar else None, "kWh"),
-                    fact(
-                        "Solar production",
-                        "Curtailment requested"
-                        if command.get("devices", {}).get(source.source_id, {}).get("enabled")
-                        is False
-                        else "Production allowed"
-                        if command.get("devices", {}).get(source.source_id, {}).get("enabled")
-                        is True
-                        else "Fixed production",
-                    ),
+                    fact("Planned use: DC", solar.get("used_kwh"), "kWh"),
+                    fact("Solar production", _solar_production(record.command, source.source_id)),
                     fact("Curtailment permitted", "Yes" if source.can_curtail else "No"),
                     *forecast_facts(plan, "solar", source.source_id),
                 ],
-                ["Production disabled in this plan."]
-                if solar and solar.get("enabled") is False
-                else [],
+                ["Production disabled in this plan."] if solar.get("enabled") is False else [],
                 group=inverter_groups[source.inverter_id],
             )
         )
@@ -528,23 +574,85 @@ def _complete_interval_outcomes(problem, flow):
     return complete
 
 
+def _covering_entry(rows, start, default):
+    """Select the first archived row whose half-open range covers the interval."""
+    return next(
+        (
+            row
+            for row in rows
+            if datetime.fromisoformat(row["start"]) <= start < datetime.fromisoformat(row["end"])
+        ),
+        default,
+    )
+
+
+def _interval_forecast_card(plan, interval, interval_index, currency):
+    """Read the selected interval's archived demand, solar and tariff evidence."""
+    tariff = _covering_entry(
+        plan["input_snapshot"].get("tariff_evidence", []), interval.start, None
+    )
+    return card(
+        "Forecast and original prices: Selected interval",
+        [
+            fact(
+                "Household demand: AC: This interval",
+                plan["input_snapshot"]["problem"]["intervals"][interval_index]["load_kwh"],
+                "kWh",
+            ),
+            fact("Available solar: DC: This interval", interval.pv_kwh, "kWh"),
+            fact(
+                "Import rate before conditional bonuses",
+                interval.buy_price,
+                currency + "/kWh",
+            ),
+            fact(
+                "Export rate before conditional bonuses",
+                interval.sell_price,
+                currency + "/kWh",
+            ),
+            fact(
+                "Market price evidence",
+                {"published": "Published", "forecast": "Forecast"}.get(
+                    tariff.get("price_kind") if tariff else None, "Not recorded"
+                ),
+            ),
+        ],
+    )
+
+
+def _interval_grid_card(problem, interval, flow):
+    """Describe recorded grid quantities and reached bounds for one interval."""
+    imported, exported = grid_quantities(flow)
+    return card(
+        "Planned grid exchange: AC",
+        [
+            fact("Import", imported, "kWh"),
+            fact("Export", exported, "kWh"),
+        ],
+        power_limit(
+            "Grid import limit",
+            imported,
+            interval.duration_h,
+            problem.grid_import_limit_w,
+        )
+        + power_limit(
+            "Grid export limit",
+            exported,
+            interval.duration_h,
+            problem.grid_export_limit_w,
+        ),
+    )
+
+
 def interval_evidence(plan, problem, interval_index):
     """Project one archived interval without allocating shared-bus energy to an invented source route."""
     currency = plan.get("currency") or ""
     names = evidence_names(plan, problem)
     flows = plan.get("expected_flows", [])
     interval = problem.intervals[interval_index]
-    command = next(
-        (
-            step
-            for step in plan.get("steps", [])
-            if datetime.fromisoformat(step["start"])
-            <= interval.start
-            < datetime.fromisoformat(step["end"])
-        ),
-        {},
-    )
+    command = _covering_entry(plan.get("steps", []), interval.start, {})
     flow = flows[interval_index] if interval_index < len(flows) else None
+    record = _IntervalRecord(interval, flow, command)
     inverter_groups = {
         converter.inverter_id: {
             "id": converter.inverter_id,
@@ -553,72 +661,13 @@ def interval_evidence(plan, problem, interval_index):
         for converter_index, converter in enumerate(problem.inverters)
     }
     cards = [
-        card(
-            "Forecast and original prices: Selected interval",
-            [
-                fact(
-                    "Household demand: AC: This interval",
-                    plan["input_snapshot"]["problem"]["intervals"][interval_index]["load_kwh"],
-                    "kWh",
-                ),
-                fact("Available solar: DC: This interval", interval.pv_kwh, "kWh"),
-                fact(
-                    "Import rate before conditional bonuses",
-                    interval.buy_price,
-                    currency + "/kWh",
-                ),
-                fact(
-                    "Export rate before conditional bonuses",
-                    interval.sell_price,
-                    currency + "/kWh",
-                ),
-            ],
-        )
+        _interval_forecast_card(plan, interval, interval_index, currency),
+        card("Household forecast: This interval", forecast_facts(plan, "demand")),
     ]
-    tariff = next(
-        (
-            row
-            for row in plan["input_snapshot"].get("tariff_evidence", [])
-            if datetime.fromisoformat(row["start"])
-            <= interval.start
-            < datetime.fromisoformat(row["end"])
-        ),
-        None,
-    )
-    cards[0]["facts"].append(
-        fact(
-            "Market price evidence",
-            {"published": "Published", "forecast": "Forecast"}.get(
-                tariff.get("price_kind") if tariff else None, "Not recorded"
-            ),
-        )
-    )
-    cards.append(card("Household forecast: This interval", forecast_facts(plan, "demand")))
     if flow is not None:
-        imported, exported = grid_quantities(flow)
-        cards.append(
-            card(
-                "Planned grid exchange: AC",
-                [
-                    fact("Import", imported, "kWh"),
-                    fact("Export", exported, "kWh"),
-                ],
-                power_limit(
-                    "Grid import limit",
-                    imported,
-                    interval.duration_h,
-                    problem.grid_import_limit_w,
-                )
-                + power_limit(
-                    "Grid export limit",
-                    exported,
-                    interval.duration_h,
-                    problem.grid_export_limit_w,
-                ),
-            )
-        )
-        cards.extend(_battery_cards(problem, interval, flow, command, names, inverter_groups))
-    cards.extend(_solar_cards(plan, problem, interval, flow, command, names, inverter_groups))
+        cards.append(_interval_grid_card(problem, interval, flow))
+        cards.extend(_battery_cards(problem.batteries, record, names, inverter_groups))
+    cards.extend(_solar_cards(plan, problem.pv_sources, record, names, inverter_groups))
     if flow is not None:
         cards.extend(_converter_cards(problem, interval, flow, inverter_groups))
     cards.extend(bonus_cards(plan, interval_index))
@@ -633,6 +682,15 @@ def interval_evidence(plan, problem, interval_index):
     }
 
 
+def _bonus_counter_before(rule, counters, interval_index):
+    """Use a recorded prior counter unless the frozen bonus period has reset."""
+    if interval_index == 0:
+        return rule["initial_kwh"]
+    if rule["periods"][interval_index] != rule["periods"][interval_index - 1]:
+        return 0
+    return counters[interval_index - 1] if interval_index <= len(counters) else None
+
+
 def bonus_cards(plan, interval_index):
     """Show frozen compiled bonus rates, caps and original counters without settling or guessing absent credits."""
     cards = []
@@ -644,16 +702,11 @@ def bonus_cards(plan, interval_index):
                 for entry in plan.get("expected_bonuses", [])
                 if entry["rule_id"] == rule["rule_id"]
             ),
-            None,
+            {},
         )
-        credits = outcome.get("quota_kwh", []) if outcome else []
-        counters = outcome.get("counters_kwh", []) if outcome else []
-        if interval_index == 0:
-            before = rule["initial_kwh"]
-        elif rule["periods"][interval_index] != rule["periods"][interval_index - 1]:
-            before = 0
-        else:
-            before = counters[interval_index - 1] if interval_index <= len(counters) else None
+        credits = outcome.get("quota_kwh", [])
+        counters = outcome.get("counters_kwh", [])
+        before = _bonus_counter_before(rule, counters, interval_index)
         cards.append(
             card(
                 "Export bonus" if len(rules) == 1 else f"Export bonus {rule_index + 1}",

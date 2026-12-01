@@ -1575,6 +1575,21 @@ function renderOriginalEvidence(evidence) {
     inspect();
 }
 
+/** Render only an admitted evidence response for the still-visible original. */
+function acceptOriginalEvidence(data, pending, id) {
+    if (!ownsEvidenceRead(pending, id)) return;
+    requirePlanIdentity(data.plan_id, id);
+    renderOriginalEvidence(data.evidence);
+}
+
+/** Leave the current plan usable and make a failed disclosure read retryable. */
+function showOriginalEvidenceFailure(pending, id) {
+    if (!ownsEvidenceRead(pending, id)) return;
+    planEvidence = null;
+    const message = "Original plan evidence is unavailable. Close and reopen this panel to retry.";
+    $("plan-evidence-status").textContent = $("evidence-issue").textContent = message;
+}
+
 /**
  * Load evidence for an open disclosure, sharing completion through rendering and recovery.
  * Callers joining a pending read await the same lifecycle without issuing another fetch.
@@ -1585,21 +1600,12 @@ function loadPlanEvidence() {
     const id = renderedPlanId;
     $("plan-evidence-status").textContent = "Loading original plan evidence…";
     $("evidence-issue").textContent = "Loading original plan evidence…";
-    const pending = (async () => {
-        try {
-            const data = await api(`v1/plans/${encodeURIComponent(id)}/comparison?view=evidence`);
-            if (!ownsEvidenceRead(pending, id)) return;
-            requirePlanIdentity(data.plan_id, id);
-            renderOriginalEvidence(data.evidence);
-        } catch {
-            if (!ownsEvidenceRead(pending, id)) return;
-            planEvidence = null;
-            const message = "Original plan evidence is unavailable. Close and reopen this panel to retry.";
-            $("plan-evidence-status").textContent = $("evidence-issue").textContent = message;
-        } finally {
+    const pending = api(`v1/plans/${encodeURIComponent(id)}/comparison?view=evidence`)
+        .then(data => acceptOriginalEvidence(data, pending, id))
+        .catch(() => showOriginalEvidenceFailure(pending, id))
+        .finally(() => {
             if (evidenceRequest === pending) evidenceRequest = null;
-        }
-    })();
+        });
     evidenceRequest = pending;
     return pending;
 }
