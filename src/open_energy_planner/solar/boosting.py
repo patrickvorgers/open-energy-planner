@@ -992,7 +992,7 @@ def _incomplete_validation(summary, validation):
     return None
 
 
-def _score_validation(model, validation, summary, baseline_error, trend_assessment):
+def _score_validation(model, validation, summary, baseline_error):
     """Score the same measured week and retain the challenger even when the baseline wins."""
     predictions = _predict_rows(model.model_json, validation, model.max_power_kw, model.time_trend)
     tree_error = _prediction_error(validation, predictions)
@@ -1004,7 +1004,6 @@ def _score_validation(model, validation, summary, baseline_error, trend_assessme
         status=TrainingStatus.NONLINEAR_SHADOW if preferred else TrainingStatus.BASELINE_PREFERRED,
         baseline_mae_kwh=baseline_error,
         tree_mae_kwh=tree_error,
-        time_trend=trend_assessment,
     )
     return TrainingResult(model if preferred else None, summary, challenger=model)
 
@@ -1088,4 +1087,5 @@ def fit_boosted_model(
         time_trend=time_trend,
         weather_policy=summary.weather_policy,
     )
-    return _score_validation(model, validation, summary, baseline_error, trend_assessment)
+    summary = replace(summary, time_trend=trend_assessment)
+    return _score_validation(model, validation, summary, baseline_error)
