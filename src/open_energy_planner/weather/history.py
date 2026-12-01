@@ -194,8 +194,8 @@ class OpenMeteoTemperatureSource:
         return _parse_temperature_rows(raw, now)
 
 
-def _parse_temperature_rows(raw, now):
-    """Normalize ordered Celsius observations and keep their shared receipt time."""
+def _temperature_columns(raw):
+    """Require matching bounded UTC timestamp and Celsius columns."""
     body = json.loads(raw)
     if body.get("hourly_units", {}).get("temperature_2m") != "°C":
         raise ValueError("Unsupported temperature unit")
@@ -208,6 +208,12 @@ def _parse_temperature_rows(raw, now):
         or len(times) > MAX_WEATHER_HOURS
     ):
         raise ValueError("Invalid weather coverage")
+    return times, values
+
+
+def _parse_temperature_rows(raw, now):
+    """Normalize ordered Celsius observations and keep their shared receipt time."""
+    times, values = _temperature_columns(raw)
     result = []
     for stamp, value in zip(times, values, strict=True):
         if value is None:
