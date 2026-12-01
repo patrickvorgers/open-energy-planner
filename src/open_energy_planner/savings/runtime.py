@@ -22,6 +22,7 @@ SETTLEMENT_RECORDER_DELAY = timedelta(minutes=10)
 MAX_RECOVERY_DAYS_PER_READ = 4
 MAX_EVALUATION_VERSIONS = 20
 SHA256_HEX_LENGTH = 64
+EVALUATION_HEAD = "head.json"
 
 # Only fixed owned guidance is public. Other caught exceptions may contain stored or driver values.
 PENDING_SETTLEMENT_MESSAGES = {
@@ -59,6 +60,15 @@ def version(value):
     return sha256(
         json.dumps(value, sort_keys=True, default=str, allow_nan=False).encode()
     ).hexdigest()
+
+
+def _evaluation_name(revision, invalid_message):
+    """Use the same archive identity rules for a selected revision and a page cursor."""
+    if len(revision) != SHA256_HEX_LENGTH or any(
+        digit not in "0123456789abcdef" for digit in revision
+    ):
+        raise ValueError(invalid_message)
+    return f"evaluation-{revision}.json"
 
 
 def quarter(instant):
@@ -397,16 +407,12 @@ class SavingsRuntime:
 
     def overview(self, start, end, revision=None):
         """Filter stored nonoverlapping results. Never reset either scenario or run a historical optimizer."""
-        head = self.documents.read("head.json") if self.documents.exists("head.json") else None
-        versions, next_revision = self.evaluation_versions()
-        if revision:
-            if len(revision) != SHA256_HEX_LENGTH or any(
-                candidate not in "0123456789abcdef" for candidate in revision
-            ):
-                raise ValueError("Invalid evaluation version")
-            head = self.documents.read(f"evaluation-{revision}.json")
-        rows = self.store.results(head["revision"], start, end) if head else []
-        summary, daily = self.store.summary(head["revision"] if head else "", start, end)
+        head, (versions, next_revision) = self._select_evaluations(revision)
+        revision_id, contract_version = (
+            (head["revision"], head["contract_version"]) if head else (None, None)
+        )
+        rows = self.store.results(revision_id, start, end) if head else []
+        summary, daily = self.store.summary(revision_id or "", start, end)
         totals = {
             scenario: {
                 key: summary[f"{scenario}_{key}"]
@@ -428,8 +434,8 @@ class SavingsRuntime:
         return {
             "start": start.isoformat(),
             "end": end.isoformat(),
-            "revision": head["revision"] if head else None,
-            "contract_version": head["contract_version"] if head else None,
+            "revision": revision_id,
+            "contract_version": contract_version,
             "issue": self.issue if not revision else None,
             "intervals": rows,
             "chart": daily,
@@ -448,20 +454,31 @@ class SavingsRuntime:
             "corrected": bool(head and head.get("previous_revision")),
         }
 
+    def _select_evaluations(self, revision):
+        """Read an explicit selection and the latest evaluation page from one head."""
+        name = (
+            _evaluation_name(revision, "Invalid evaluation version")
+            if revision
+            else EVALUATION_HEAD
+        )
+        documents = self.documents.read_many((EVALUATION_HEAD, name))
+        if revision and name not in documents:
+            raise FileNotFoundError("Archived document is missing")
+        return documents.get(name), self._evaluation_page(documents.get(EVALUATION_HEAD))
+
     def evaluation_versions(self, before=None):
         """Page immutable correction descriptors without exposing or loading interval payloads."""
-        if before and (
-            len(before) != SHA256_HEX_LENGTH
-            or any(candidate not in "0123456789abcdef" for candidate in before)
-        ):
-            raise ValueError("Invalid evaluation cursor")
         current = (
-            self.documents.read(f"evaluation-{before}.json")
+            self.documents.read(_evaluation_name(before, "Invalid evaluation cursor"))
             if before
-            else (self.documents.read("head.json") if self.documents.exists("head.json") else None)
+            else self.documents.read_many((EVALUATION_HEAD,)).get(EVALUATION_HEAD)
         )
+        return self._evaluation_page(current)
+
+    def _evaluation_page(self, current):
+        """Follow retained predecessors from the descriptor selected by the caller."""
         versions = []
-        while current and len(versions) < MAX_EVALUATION_VERSIONS:
+        while current:
             versions.append(
                 {key: current.get(key) for key in ("revision", "created_at", "contract_version")}
             )

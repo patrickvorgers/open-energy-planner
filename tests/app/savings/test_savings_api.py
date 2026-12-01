@@ -81,6 +81,79 @@ def test_period_requires_auth_and_bounds_without_replanning(tmp_path):
     asyncio.run(scenario())
 
 
+def test_archived_savings_selects_revision_and_pages_from_one_head(tmp_path):
+    """Read the selected result and newest descriptor page from one archive selection."""
+    from contextlib import closing
+
+    from aiohttp.test_utils import TestClient, TestServer
+    from sqlalchemy import event
+
+    from open_energy_planner.storage.adapters.documents import SqlDocuments
+    from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
+
+    async def scenario(engine, revisions):
+        """Use both real archive HTTP entry points and observe the head query."""
+        app = create_app(tmp_path, TOKEN, source="home_assistant", database_engine=engine)
+        headers = {"Authorization": f"Bearer {TOKEN}"}
+        head_reads = []
+
+        def observe(_connection, _cursor, statement, parameters, _context, _many):
+            """Count reads of the mutable savings archive head, including batch reads."""
+            if (
+                statement.startswith("SELECT")
+                and "savings" in parameters
+                and "head.json" in parameters
+            ):
+                head_reads.append(statement)
+
+        async with TestClient(TestServer(app), headers=headers) as client:
+            event.listen(engine, "before_cursor_execute", observe)
+            try:
+                async with client.get("/v1/savings", params={"revision": revisions[0]}) as response:
+                    assert response.status == 200
+                    selected = await response.json()
+            finally:
+                event.remove(engine, "before_cursor_execute", observe)
+            assert len(head_reads) == 1
+            assert selected["revision"] == revisions[0]
+            assert selected["contract_version"] == "contract-0"
+            assert selected["corrected"] is False
+            first_page = {"versions": selected["versions"], "next_evaluation": revisions[1]}
+            assert [version["revision"] for version in first_page["versions"]] == revisions[:1:-1]
+            assert selected["next_evaluation"] == first_page["next_evaluation"]
+
+            async with client.get("/v1/evaluations") as response:
+                assert response.status == 200
+                assert await response.json() == first_page
+            async with client.get("/v1/evaluations", params={"before": revisions[1]}) as response:
+                assert response.status == 200
+                tail = await response.json()
+                assert [version["revision"] for version in tail["versions"]] == revisions[1::-1]
+                assert tail["next_evaluation"] is None
+            async with client.get("/v1/evaluations", params={"before": "g" * 64}) as response:
+                assert response.status == 400
+                assert await response.text() == "Invalid evaluation cursor"
+            async with client.get("/v1/evaluations", params={"before": "f" * 64}) as response:
+                assert response.status == 404
+                assert await response.text() == "Evaluation version not found"
+
+    with closing(SqlPlanRepository(tmp_path)) as repository:
+        documents = SqlDocuments(repository.engine, "savings")
+        revisions = [f"{number:064x}" for number in range(22)]
+        previous = None
+        for number, revision in enumerate(revisions):
+            descriptor = {
+                "revision": revision,
+                "previous_revision": previous,
+                "created_at": START.isoformat(),
+                "contract_version": f"contract-{number}",
+            }
+            documents.write(f"evaluation-{revision}.json", descriptor)
+            previous = revision
+        documents.write("head.json", descriptor)
+        asyncio.run(scenario(repository.engine, revisions))
+
+
 def test_slow_settlement_does_not_hold_plan_publication_lock(tmp_path, monkeypatch):
     """A blocked settlement database round leaves the authenticated HA snapshot immediately readable."""
     from threading import Event
