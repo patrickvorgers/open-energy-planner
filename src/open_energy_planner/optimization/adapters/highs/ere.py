@@ -37,20 +37,26 @@ def _period_credit(context, problem, grid, credit):
     """Cap incremental kWh by both aggregate period ledgers."""
     works = tuple(work for work in problem.ev_work if work.point_id in credit.point_ids)
     charging, imports = [], []
+    maximum_kw = sum(work.maximum_w for work in works) / WATTS_PER_KW
+    intervals = [
+        (index, step) for index, step in enumerate(problem.intervals) if credit.applies(step)
+    ]
+    maximum_kwh = maximum_kw * sum(step.duration_h for _index, step in intervals)
+    cap_can_bind = credit.base_import < credit.base_charge + maximum_kwh
     converter_imports = tuple(
         context.binding("inv:" + unit.inverter_id).variables["import"] for unit in problem.inverters
     )
     converter_limit = sum(unit.ac_limit_w for unit in problem.inverters) / WATTS_PER_KW
-    for interval_index, step in enumerate(problem.intervals):
-        if not credit.applies(step):
-            continue
+    for interval_index, step in intervals:
         ac = sum(
             context.binding("ev:" + work.session_id).ports["ac"][interval_index] for work in works
         )
         if isinstance(ac, (float, int)):
             continue
-        maximum = sum(work.maximum_w for work in works) * step.duration_h / WATTS_PER_KW
         charging.append(ac)
+        if not cap_can_bind:
+            continue
+        maximum = maximum_kw * step.duration_h
         imports.append(
             _attributable(
                 context,
@@ -61,8 +67,8 @@ def _period_credit(context, problem, grid, credit):
                 converter_limit * step.duration_h,
             )
         )
-    if not charging:
-        return 0
+    if not cap_can_bind or not charging:
+        return credit.rate * sum(charging)
     incremental = context.native.addVariable(lb=0)
     context.native.addConstr(incremental <= credit.base_charge - credit.baseline + sum(charging))
     context.native.addConstr(incremental <= credit.base_import - credit.baseline + sum(imports))
@@ -130,30 +136,36 @@ def _timing_status(selected, baseline, tradeoff):
     return "changed" if tradeoff else None
 
 
-def compare_timing(model, result, deadline):
-    """Spend only spare solver time on a bounded no-ERE comparison under identical constraints."""
-    candidate = result.plan
-    remaining = min(TIMING_COMPARISON_SECONDS, deadline - perf_counter())
-    if (
-        not candidate
-        or result.status != Status.OPTIMAL
-        or candidate.costs.ere_income <= MATERIAL_DIFFERENCE_EUR
-        or remaining <= 0
-    ):
-        return result
+def _prove_baseline(model, remaining):
+    """Use the same locked service and physical constraints with only the ERE term removed."""
     native = model.context.native
-    try:
-        # Comparison must prove the tariff-only optimum. The accepted result is already detached.
-        if native.setOptionValue("mip_rel_gap", 0) != highspy.HighsStatus.kOk:
-            return result
-        set_time_budget(native, remaining)
-        native.setObjective(model.financial[-1])
-        if (
-            native.run() == highspy.HighsStatus.kError
-            or native.getModelStatus() != highspy.HighsModelStatus.kOptimal
-        ):
-            return result
-        timing = _timing(candidate, model.extract(), model.problem)
-    except (RuntimeError, ValueError, TypeError, IndexError, KeyError):
+    if native.setOptionValue("mip_rel_gap", 0) != highspy.HighsStatus.kOk:
+        return None
+    set_time_budget(native, remaining)
+    native.setObjective(model.financial[-1])
+    if native.run() == highspy.HighsStatus.kError:
+        return None
+    if native.getModelStatus() == highspy.HighsModelStatus.kOptimal:
+        return model.extract()
+    return None
+
+
+def compare_timing(model, result, deadline, solving):
+    """Spend only spare solver time on a bounded no-ERE comparison."""
+    candidate = result.plan
+    if result.status != Status.OPTIMAL or candidate is None:
         return result
-    return replace(result, plan=replace(candidate, ere_timing=timing))
+    remaining = min(TIMING_COMPARISON_SECONDS, deadline - perf_counter())
+    if candidate.costs.ere_income <= MATERIAL_DIFFERENCE_EUR or remaining <= 0:
+        return result
+    timing = ()
+    try:
+        baseline = _prove_baseline(model, remaining)
+        if baseline is not None:
+            timing = _timing(candidate, baseline, model.problem)
+    except (RuntimeError, ValueError, TypeError, IndexError, KeyError):
+        # The validated tariff receipt is optional evidence. Retain the detached ERE candidate.
+        pass
+    return replace(
+        result, plan=replace(candidate, ere_timing=timing), solve_seconds=perf_counter() - solving
+    )

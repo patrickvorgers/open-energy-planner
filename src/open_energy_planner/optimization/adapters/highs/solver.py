@@ -269,10 +269,7 @@ class HighsSolver:
                 progress,
                 financial_started,
             )
-            if problem.ere_credits:
-                result = compare_timing(model, result, deadline)
-                result = replace(result, solve_seconds=perf_counter() - solving)
-            return result
+            return compare_timing(model, result, deadline, solving)
         except (RuntimeError, ValueError, TypeError, IndexError, KeyError) as exc:
             # No partial candidate escapes build, native or extraction failures.
             elapsed = perf_counter() - started

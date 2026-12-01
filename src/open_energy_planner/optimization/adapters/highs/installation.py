@@ -215,7 +215,7 @@ def _candidate_costs(problem, flows, native, financial):
     # incumbents too. It cannot change any physical command or cash flow.
     final = {battery_item.device_id: battery_item.end_kwh for battery_item in flows[-1].batteries}
     terminal = sum(curve.value(final[curve.device_id]) for curve in problem.terminal_valuations)
-    ere_income = sum(income for _charging, income in credit_income(problem, flows))
+    ere_income = credit_income(problem, flows)
     return Costs(
         costs.import_cost,
         costs.export_income,

@@ -43,6 +43,16 @@ def test_dutch_ere_settings_use_the_existing_save_flow_and_hide_for_other_countr
     expect(status.get_by_text("Renewable charging credits (ERE)")).to_have_count(0)
     page.get_by_role("button", name="Edit settings", exact=True).click()
     expect(section).to_have_count(0)
+    current = page.request.get(url + "/v1/ev", headers=headers).json()
+    invalid = page.request.post(
+        url + "/v1/ev/configuration",
+        headers=headers,
+        data={
+            "configuration": {"vehicles": [], "points": [None]},
+            "expected_version": current["configuration_version"],
+        },
+    )
+    assert invalid.status == 400
 
 
 def capture_meter_totals(page, point_id):

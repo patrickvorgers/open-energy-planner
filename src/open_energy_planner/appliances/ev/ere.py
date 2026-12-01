@@ -254,7 +254,7 @@ def solar_surplus(problem, step):
 
 def credit_income(problem, flows):
     """Independently settle projected incremental revenue from physical evidence."""
-    periods = []
+    income = 0.0
     for credit in problem.ere_credits:
         sessions = {
             work.session_id for work in problem.ev_work if work.point_id in credit.point_ids
@@ -268,5 +268,5 @@ def credit_income(problem, flows):
             net_import = flow.grid_import - sum(row.import_kwh for row in flow.inverters)
             attributable += min(max(0, net_import), max(0, ac - solar_surplus(problem, step)))
         eligible = min(credit.base_charge + charging, credit.base_import + attributable)
-        periods.append((charging, max(0, eligible - credit.baseline) * credit.rate))
-    return tuple(periods)
+        income += max(0, eligible - credit.baseline) * credit.rate
+    return income

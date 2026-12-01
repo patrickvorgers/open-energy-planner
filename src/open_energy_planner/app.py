@@ -1093,14 +1093,15 @@ def _restore_app_live_inputs(
     live = LiveInputs(planner, repository, basis_source, ev=ev)
     live.command_authority_changed = publish_plan_status
     live.prepare_snapshot = lambda snapshot, now: _prepare_live_appliances(
-        snapshot, now, thermal, ev, demand, *get_appliance_context()
+        snapshot, now, thermal, ev, demand, get_appliance_context()
     )
     _restore_live_configuration(live, installation, repository)
     return live
 
 
-def _prepare_live_appliances(snapshot, now, thermal, ev, demand, catalogue, contract):
+def _prepare_live_appliances(snapshot, now, thermal, ev, demand, context):
     """Freeze paired ERE evidence with the same prepared EV and household forecast."""
+    catalogue, contract = context
     prepared = thermal.prepare(snapshot, demand, now, (catalogue or {}).get("timezone", "UTC"))
     if not prepared.problem.ev_work or not contract or contract.currency != "EUR":
         return prepared

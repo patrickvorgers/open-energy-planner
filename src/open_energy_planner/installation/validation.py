@@ -392,7 +392,7 @@ def validate(problem, plan, tolerance=DEFAULT_VALIDATION_TOLERANCE):
     terminal = sum(
         curve.value(batteries.stored[curve.device_id]) for curve in problem.terminal_valuations
     )
-    ere_income = sum(income for _charging, income in credit_income(problem, plan.flows))
+    ere_income = credit_income(problem, plan.flows)
     costs = Costs(
         purchase, sale, revenue, wear, cash, terminal, cash - terminal - ere_income, ere_income
     )

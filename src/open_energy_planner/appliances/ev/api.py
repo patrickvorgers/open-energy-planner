@@ -142,6 +142,8 @@ def register(app, service, catalogue, repository, live, lock, thermal, demand):
         if body["expected_version"] != service.configuration_version:
             raise ValueError("EV settings changed. Refresh before saving")
         points = body["configuration"]["points"]
+        if not isinstance(points, list) or not all(isinstance(row, dict) for row in points):
+            raise ValueError("Invalid charge-point fields")
         if not ere.eligible_country(catalogue.value):
             previous = {row["id"]: row.get("ere") for row in service.state["points"]}
             if any(
