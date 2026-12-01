@@ -237,6 +237,19 @@ def evaluate(documents, configuration, samples, temperatures, windows, models, e
     return tuple((_window_identity(sources[score["day"]]), score) for score in scores)
 
 
+def _replay_inputs_available(documents, windows, models, excluded_dates):
+    """Require retained evidence, comparison candidates and an available control boundary."""
+    if not documents or not windows:
+        return False
+    return len(models) >= 2 and "*" not in excluded_dates
+
+
+def _report_replay_recovery(log, attempted_fit, failed):
+    """Clear a retained failure only after a batch makes a fit attempt without errors."""
+    if attempted_fit and not failed and log.failure_key is not None:
+        log.success("Historical device forecasts can be evaluated again.")
+
+
 def replay_scores(
     documents,
     configuration,
@@ -256,9 +269,7 @@ def replay_scores(
     current model roles are independent inputs. Exclusions, live control and
     stopping are caller-owned admission policies.
     """
-    if not documents or not windows:
-        return ()
-    if len(models) < 2 or "*" in excluded_dates:
+    if not _replay_inputs_available(documents, windows, models, excluded_dates):
         return ()
     lookback = {day.isoformat() for day in _lookback_days(now, configuration.timezone)}
     family = replay_family(configuration, models)
@@ -278,39 +289,49 @@ def replay_scores(
         retained[day.isoformat()] = entry
         _write_replays(documents, path, retained)
 
-    def score(candidate):
-        """Recover compatible predictions or fit just this selected replacement day."""
-        nonlocal attempted_fit, failed
-        day, origin, run = candidate
-        if controlled(day):
-            return None
-        evidence = eligible[day]
-        saved = retained.get(day.isoformat())
-        if saved is None or saved["key"] != evidence.key:
-            attempted_fit = True
-            try:
-                predictions = _predictions(configuration, training, candidate, evidence, models)
-            except (ImportError, OSError, RuntimeError):
-                if not failed:
-                    log.exception(
-                        "Skipping affected comparison days. Retrying on the next forecast update.",
-                        expected=True,
-                    )
-                failed = True
-                return None
-            saved = {
-                "key": evidence.key,
-                "predictions": predictions,
-                "origin": origin.isoformat(),
-                "weather_run": run.version if run else None,
-            }
-            if predictions is None:
-                retain(day, saved)
-                return None
+    def score_retained(day, evidence, saved):
+        """Checkpoint a new score while leaving an exact cached score untouched."""
         result = _score_predictions(day, evidence, saved, models)
         if result is not None and result is not saved.get("score"):
             retain(day, {**saved, "score": result})
         return result
+
+    def score_new(candidate, evidence):
+        """Fit one replacement and checkpoint its result before scoring another day."""
+        nonlocal attempted_fit, failed
+        day, origin, run = candidate
+        attempted_fit = True
+        try:
+            predictions = _predictions(configuration, training, candidate, evidence, models)
+        except (ImportError, OSError, RuntimeError):
+            if not failed:
+                log.exception(
+                    "Skipping affected comparison days. Retrying on the next forecast update.",
+                    expected=True,
+                )
+            failed = True
+            return None
+        saved = {
+            "key": evidence.key,
+            "predictions": predictions,
+            "origin": origin.isoformat(),
+            "weather_run": run.version if run else None,
+        }
+        if predictions is None:
+            retain(day, saved)
+            return None
+        return score_retained(day, evidence, saved)
+
+    def score(candidate):
+        """Reuse matching predictions or fit the current replacement for an uncontrolled day."""
+        day = candidate[0]
+        if controlled(day):
+            return None
+        evidence = eligible[day]
+        saved = retained.get(day.isoformat())
+        if saved is not None and saved["key"] == evidence.key:
+            return score_retained(day, evidence, saved)
+        return score_new(candidate, evidence)
 
     results = spread_replays(
         (window for window in windows if window[0] in eligible),
@@ -318,8 +339,7 @@ def replay_scores(
         score,
         stopping=stopping,
     )
-    if attempted_fit and not failed and log.failure_key is not None:
-        log.success("Historical device forecasts can be evaluated again.")
+    _report_replay_recovery(log, attempted_fit, failed)
     return results
 
 
@@ -344,28 +364,34 @@ def _write_replays(documents, path, entries):
     documents.write(path, {"replays": entries, "checksum": digest(entries)})
 
 
+def _extend_training_fingerprint(training, training_end, origin, fingerprint):
+    """Hash each newly eligible sample once, including its observed temperature."""
+    observed = training.observed
+    while (
+        training_end < len(training.samples)
+        and training.samples[training_end].start + HOUR <= origin
+    ):
+        sample = training.samples[training_end]
+        fingerprint.update(
+            repr(
+                (
+                    sample.start,
+                    sample.residual_kwh,
+                    observed.get(sample.start) if observed is not None else None,
+                )
+            ).encode()
+        )
+        training_end += 1
+    return training_end
+
+
 def _eligible_replays(training, windows, timezone, family, excluded_dates):
     """Fingerprint training strictly before each origin and require complete measured hours."""
-    observed = training.observed
     fingerprint = sha256()
     training_end = 0
     eligible = {}
     for day, origin, run in sorted(windows):
-        while (
-            training_end < len(training.samples)
-            and training.samples[training_end].start + HOUR <= origin
-        ):
-            sample = training.samples[training_end]
-            fingerprint.update(
-                repr(
-                    (
-                        sample.start,
-                        sample.residual_kwh,
-                        observed.get(sample.start) if observed is not None else None,
-                    )
-                ).encode()
-            )
-            training_end += 1
+        training_end = _extend_training_fingerprint(training, training_end, origin, fingerprint)
         if (
             training_end < MIN_RIDGE_TRAINING_DAYS * HOURS_PER_DAY
             or day.isoformat() in excluded_dates
@@ -380,6 +406,17 @@ def _eligible_replays(training, windows, timezone, family, excluded_dates):
     return eligible
 
 
+def _validate_replay_predictions(predictions, models, hours):
+    """Require each current model's complete, valid prediction series before rescoring."""
+    if set(predictions) != set(models) or any(
+        len(values) != len(hours) for values in predictions.values()
+    ):
+        raise ValueError("Invalid archived device replay coverage")
+    for values in predictions.values():
+        for value in values:
+            quantity(value)
+
+
 def _score_predictions(day, evidence, saved, models):
     """Return the saved score itself when current actuals still match its version."""
     predictions = saved["predictions"]
@@ -390,13 +427,7 @@ def _score_predictions(day, evidence, saved, models):
     cached = saved.get("score")
     if cached is not None and cached["actual_version"] == actual_version:
         return cached
-    if set(predictions) != set(models) or any(
-        len(values) != len(evidence.hours) for values in predictions.values()
-    ):
-        raise ValueError("Invalid archived device replay coverage")
-    for values in predictions.values():
-        for value in values:
-            quantity(value)
+    _validate_replay_predictions(predictions, models, evidence.hours)
     return {
         "day": day.isoformat(),
         "source": "historical_replay",
