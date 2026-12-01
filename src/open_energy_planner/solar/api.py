@@ -23,6 +23,7 @@ from .basis import forecast_usable
 from .curtailment import FeedbackRequestError
 from .ha_forecasts import parse_ha_predictions
 from .notifications import explain_solar_problem, solar_forecast_notifications
+from .runtime import SolarRuntime
 from .wire import parse_configuration, validate_configuration_dates
 
 SOLAR_WORKER_POLL_SECONDS = 5
@@ -117,8 +118,12 @@ async def _restore_solar_evidence(runtime, lock):
             runtime.install_feedback_restore(recovery, recovered)
 
 
+SOLAR_RUNTIME = web.AppKey("solar_runtime", SolarRuntime)
+
+
 def register(app, runtime, live, lock, persist, snapshot, membership):
     """Wire authenticated solar routes and its background model worker into the app."""
+    app[SOLAR_RUNTIME] = runtime
 
     def activity_context(configuration):
         """Name all captured PV sources without exposing opaque source identities or location."""

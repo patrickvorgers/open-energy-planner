@@ -1,5 +1,6 @@
 """Authenticated native installation settings and capability catalogue, with app-owned persistence."""
 
+from collections.abc import Callable
 from dataclasses import asdict
 from datetime import UTC, datetime
 
@@ -7,6 +8,8 @@ from aiohttp import web
 
 from open_energy_planner.installation.model import shared_inverter_ids
 from open_energy_planner.installation.storage import document, parse, sources
+
+INSTALLATION_SETTINGS = web.AppKey("installation_settings", Callable)
 
 
 def warnings(store, solar):
@@ -108,19 +111,21 @@ def catalogue(store, solar, snapshot=None):
 def register(app, store, solar, live, lock, persist, snapshot, membership):
     """Register bounded compare-and-set settings without provider access or physical control."""
 
-    async def get_settings(_request):
+    async def read_settings():
         """Return cached editable settings and explicit read faults."""
         async with lock:
-            return web.json_response(
-                {
-                    "configuration": document(store.current),
-                    "issue": store.issue,
-                    "devices": membership.devices(
-                        catalogue(store, solar, live.current_snapshot if live else None)
-                    ),
-                    "warnings": warnings(store, solar),
-                }
-            )
+            return {
+                "configuration": document(store.current),
+                "issue": store.issue,
+                "devices": membership.devices(
+                    catalogue(store, solar, live.current_snapshot if live else None)
+                ),
+                "warnings": warnings(store, solar),
+            }
+
+    async def get_settings(_request):
+        """Return the installation settings document to the app UI."""
+        return web.json_response(await read_settings())
 
     def validate_links(candidate):
         """Reject contradictory converter copies or command identities before any settings are committed."""
@@ -184,6 +189,7 @@ def register(app, store, solar, live, lock, persist, snapshot, membership):
                 )
         return await snapshot(request)
 
+    app[INSTALLATION_SETTINGS] = read_settings
     app.router.add_get("/v1/installation", get_settings)
     app.router.add_post("/v1/installation/preview", preview)
     app.router.add_put("/v1/installation", configure)

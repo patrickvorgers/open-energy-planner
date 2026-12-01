@@ -2273,7 +2273,8 @@ function selectOriginal(id, signal) {
     }
     selectedLinkedPlan = true;
     $("plan-version").value = id; location.hash = "planning"; view();
-    const loaded = showPlan(signal); $("plan-heading").scrollIntoView({behavior: "smooth"});
+    const loaded = showPlan(signal);
+    $("planning-view").scrollIntoView({behavior: "smooth"});
     return loaded;
 }
 /** Project the live tariff service's actual intervals, keeping unknown prices as gaps. */
