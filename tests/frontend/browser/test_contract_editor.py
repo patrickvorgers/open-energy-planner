@@ -2503,3 +2503,70 @@ def test_saved_bonus_history_refreshes_without_manual_reload(app_page):
         expect(page.locator("#bonus-budgets")).to_contain_text(remaining, timeout=10000)
         expect(page.locator("#budget-status")).not_to_contain_text("updates automatically")
     assert len(set(reads)) == 2
+
+
+@pytest.mark.parametrize("app_site", ["prices"], indirect=True)
+def test_daylight_place_preview_owns_saved_pricing(app_page):
+    """Choose a reference, settle its preview, ignore the old reply and price the saved rule."""
+    page = prepare_preview_order_draft(app_page)
+    url = app_page[1]
+    day = page.get_by_label("Paid window", exact=True)
+    page.get_by_role("checkbox", name="Include export bonus", exact=True).check()
+    page.get_by_label("Extra export rate", exact=True).fill("0.04")
+    page.get_by_label("Annual export cap (kWh)", exact=True).fill("7500")
+    day.select_option("daylight")
+    place = {
+        "name": "De Bilt",
+        "country": "NL",
+        "region": "Utrecht",
+        "latitude": 52.11,
+        "longitude": 5.18056,
+        "timezone": "Europe/Amsterdam",
+    }
+    page.route("**/v1/locations/search?*", lambda route: route.fulfill(json={"places": [place]}))
+    held = []
+    preview_path = "**/v1/contracts/preview"
+
+    def hold_default_preview(route):
+        """Hold the older request while forwarding the selected place to the real app."""
+        if route.request.post_data_json["bonuses"][0].get("daylight_location"):
+            route.fallback()
+        else:
+            held.append(route)
+            page.locator("body").evaluate("body => body.dataset.heldDaylightPreview = 'true'")
+
+    page.route(preview_path, hold_default_preview)
+    preview = page.get_by_role("button", name="Preview rates", exact=True)
+    preview.click()
+    expect(page.locator("body")).to_have_attribute("data-held-daylight-preview", "true")
+    page.get_by_role("button", name="Change location", exact=True).click()
+    dialog = page.get_by_role("dialog", name="Change location", exact=True)
+    dialog.get_by_role("searchbox", name="Search for a place").fill("De Bilt")
+    page.clock.fast_forward(250)
+    dialog.get_by_role("button", name="De Bilt · Utrecht · Netherlands", exact=True).click()
+    with page.expect_response(preview_path) as validated:
+        preview.click()
+    assert validated.value.ok
+    assert validated.value.json()["bonuses"][0]["daylight_location"] == place
+    save = page.get_by_role("button", name="Save contract", exact=True)
+    expect(save).to_be_enabled()
+    held[0].fulfill(status=503, body="Previous installation-location preview failed")
+    wait_for_product_reads(page)
+    expect(page.locator("#contract-status")).to_contain_text("Rates validated")
+    expect(save).to_be_enabled()
+    with page.expect_response(
+        lambda response: response.request.method == "PUT" and response.url.endswith("/v1/contracts")
+    ) as saved:
+        save.click()
+    assert saved.value.ok
+    contract = saved.value.json()
+    assert contract["bonuses"][0]["daylight_location"] == place
+    prices = page.request.get(
+        url + "/v1/prices/inputs", headers={"Authorization": f"Bearer {TOKEN}"}
+    ).json()
+    assert prices["contract_version"] == contract["version"]
+    assert prices["issue"] is None
+    assert all(row["bonus_issue"] is None for row in prices["intervals"])
+    assert {
+        round(row["total_export_price"] - row["sell_price"], 2) for row in prices["intervals"]
+    } == {0, 0.04}
