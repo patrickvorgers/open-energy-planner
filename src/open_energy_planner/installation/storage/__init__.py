@@ -93,6 +93,33 @@ def sources(settings):
     return parse_configuration({"bindings": bindings}, revision=settings.version)
 
 
+def _restore_active_installation(documents):
+    """Admit only the settings whose canonical identity matches the active pointer."""
+    pointer = "current.json"
+    if not documents.exists(pointer):
+        return None
+    reference = documents.read(pointer)
+    if (
+        not isinstance(reference, str)
+        or len(reference) != ARCHIVE_HASH_LENGTH
+        or any(character not in "0123456789abcdef" for character in reference)
+    ):
+        raise ValueError("Invalid installation reference")
+    settings = parse(documents.read(f"{reference}.json"))
+    if settings.version != reference:
+        raise ValueError("Installation evidence mismatch")
+    return settings
+
+
+def _calibration_binding_changed(battery, progress):
+    """Require matching progress only for batteries with an enabled policy."""
+    if not battery.calibration_enabled:
+        return False
+    if battery.device_id not in progress:
+        return True
+    return progress[battery.device_id]["definition"] != calibration_definition(battery)
+
+
 class InstallationStore:
     """Archive immutable definitions before updating one durable active reference."""
 
@@ -102,27 +129,11 @@ class InstallationStore:
         self.calibration = BatteryCalibration(documents)
         self.current, self.issue = None, None
         try:
-            pointer = "current.json"
-            if self.documents.exists(pointer):
-                ref = self.documents.read(pointer)
-                if (
-                    not isinstance(ref, str)
-                    or len(ref) != ARCHIVE_HASH_LENGTH
-                    or any(candidate not in "0123456789abcdef" for candidate in ref)
-                ):
-                    raise ValueError("Invalid installation reference")
-                self.current = parse(self.documents.read(f"{ref}.json"))
-                if self.current.version != ref:
-                    raise ValueError("Installation evidence mismatch")
+            self.current = _restore_active_installation(documents)
         except (ValueError, TypeError, KeyError, OSError):
             self.current, self.issue = None, "installation_configuration_unreadable"
         if self.current and any(
-            battery.calibration_enabled
-            and (
-                battery.device_id not in self.calibration.state
-                or self.calibration.state[battery.device_id]["definition"]
-                != calibration_definition(battery)
-            )
+            _calibration_binding_changed(battery, self.calibration.state)
             for battery in self.current.batteries
         ):
             self.calibration.issue = "battery_calibration_unreadable"
