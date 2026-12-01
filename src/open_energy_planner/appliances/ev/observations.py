@@ -148,10 +148,16 @@ def _validate_point_readings(rows, at):
             raise ValueError("Connection must be explicitly true, false or unknown")
         if row["power_w"] is not None:
             number(row["power_w"], 0, MAX_EV_POWER_W)
-        if row.get("energy_kwh") is not None:
-            number(row["energy_kwh"], 0, float("inf"))
-        if row.get("energy_observed_at") is not None and (
-            row.get("energy_kwh") is None
-            or instant(row["energy_observed_at"]) > at + timedelta(seconds=CLOCK_SKEW_SECONDS)
-        ):
-            raise ValueError("Invalid EV meter provenance")
+        _validate_meter_sample(row, at)
+
+
+def _validate_meter_sample(row, at):
+    """Require a bounded reading whenever an original meter timestamp is supplied."""
+    energy = row.get("energy_kwh")
+    if energy is not None:
+        number(energy, 0, float("inf"))
+    observed_at = row.get("energy_observed_at")
+    if observed_at is None:
+        return
+    if energy is None or instant(observed_at) > at + timedelta(seconds=CLOCK_SKEW_SECONDS):
+        raise ValueError("Invalid EV meter provenance")
