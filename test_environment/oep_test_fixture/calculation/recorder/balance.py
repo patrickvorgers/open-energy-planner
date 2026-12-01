@@ -1,5 +1,6 @@
 """Plan exact Recorder replacements from detached source frames without performing HA writes."""
 
+from bisect import bisect_left
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 
@@ -24,6 +25,32 @@ FINE_SECONDS = STATISTIC_MINUTES * 60
 PARTS_PER_HOUR = HOUR_SECONDS // FINE_SECONDS
 
 
+def _baseline_grid_supply(sample):
+    """Combine the simulator's grid and solar channels in their original order."""
+    return (
+        sample["grid_import"]
+        - sample["grid_export"]
+        + sample["solar_roof"]
+        + sample["solar_garage"]
+    )
+
+
+def _validated_grid_resets(deltas, roles, current):
+    """Isolate grid origin changes, refusing unrelated counter resets."""
+    grid_resets = {
+        entity
+        for entity, amount in deltas.items()
+        if amount < -COUNTER_TOLERANCE_KWH and roles.get(entity) in ("grid_import", "grid_export")
+    }
+    negative = {
+        entity: amount for entity, amount in deltas.items() if amount < -ENERGY_TOLERANCE_KWH
+    }
+    if negative.keys() - grid_resets:
+        stamp = datetime.fromtimestamp(current, UTC).isoformat()
+        raise ValueError(f"Counter resets require separate investigation at {stamp}: {negative}")
+    return grid_resets
+
+
 def proposal(statistics, roles, consumers, controlled):
     """Identify impossible synthetic hours and grid-origin discontinuities without hiding other resets."""
     from ..energy import quarter_energy
@@ -44,24 +71,7 @@ def proposal(statistics, roles, consumers, controlled):
         if current - previous != HOUR_SECONDS:
             continue
         deltas = {entity: values[current] - values[previous] for entity, values in channels.items()}
-        grid_resets = {
-            entity
-            for entity, amount in deltas.items()
-            if amount < -COUNTER_TOLERANCE_KWH
-            and roles.get(entity) in ("grid_import", "grid_export")
-        }
-        if any(
-            amount < -ENERGY_TOLERANCE_KWH and entity not in grid_resets
-            for entity, amount in deltas.items()
-        ):
-            resets = {
-                entity: amount
-                for entity, amount in deltas.items()
-                if amount < -ENERGY_TOLERANCE_KWH
-            }
-            raise ValueError(
-                f"Counter resets require separate investigation at {datetime.fromtimestamp(current, UTC).isoformat()}: {resets}"
-            )
+        grid_resets = _validated_grid_resets(deltas, roles, current)
         household = sum(
             deltas[entity] * (-1 if role in ("grid_export", "battery_charge") else 1)
             for entity, role in roles.items()
@@ -75,12 +85,7 @@ def proposal(statistics, roles, consumers, controlled):
             sample = quarter_energy(
                 start + timedelta(minutes=quarter * QUARTER_MINUTES), include_dishwasher=False
             )
-            baseline += (
-                sample["grid_import"]
-                - sample["grid_export"]
-                + sample["solar_roof"]
-                + sample["solar_garage"]
-            )
+            baseline += _baseline_grid_supply(sample)
         expected = baseline + sum(deltas[entity] for entity in controlled)
         if expected + ENERGY_TOLERANCE_KWH < selected:
             raise ValueError("Known simulation profile cannot explain this discrepancy")
@@ -132,13 +137,90 @@ def frame_replacements(originals, frames, fine_maps, entities):
     return writes
 
 
+def _source_reset_pairs(rows, width):
+    """Yield adjacent source rows that show a cumulative counter reset."""
+    for previous, current in pairwise(rows):
+        if current["sum"] - previous["sum"] >= -COUNTER_TOLERANCE_KWH:
+            continue
+        if current["start"] - previous["start"] != width:
+            raise ValueError("A simulated source reset across a history gap requires investigation")
+        yield previous, current
+
+
+def _previous_source_hour_differs(previous, previous_hour, hours, channel, expected):
+    """Check preceding hour totals against both native Recorder resolutions."""
+    hourly = hours[previous_hour]["sum"] - hours[previous_hour - HOUR_SECONDS]["sum"]
+    if abs(hourly - expected) > ENERGY_TOLERANCE_KWH:
+        return True
+    boundary = channel.get(previous_hour - FINE_SECONDS)
+    if not boundary:
+        return False
+    return abs(previous["sum"] - boundary["sum"] - expected) > ENERGY_TOLERANCE_KWH
+
+
+def _affected_source_hours(originals, entity, hours, channel, sample):
+    """Identify reset frames and any preceding hour whose total also changed."""
+    affected = {
+        row["start"] // HOUR_SECONDS * HOUR_SECONDS
+        for _, row in _source_reset_pairs(originals["hour"].get(entity, []), HOUR_SECONDS)
+    }
+    for previous, current in _source_reset_pairs(
+        originals["5minute"].get(entity, []), FINE_SECONDS
+    ):
+        start = current["start"] // HOUR_SECONDS * HOUR_SECONDS
+        affected.add(start)
+        previous_hour = previous["start"] // HOUR_SECONDS * HOUR_SECONDS
+        if (
+            previous_hour == start
+            or previous_hour not in hours
+            or previous_hour - HOUR_SECONDS not in hours
+        ):
+            continue
+        expected = sum(
+            sample(
+                datetime.fromtimestamp(previous_hour, UTC)
+                + timedelta(minutes=part * QUARTER_MINUTES)
+            )[entity]
+            for part in range(QUARTERS_PER_HOUR)
+        )
+        if _previous_source_hour_differs(previous, previous_hour, hours, channel, expected):
+            affected.add(previous_hour)
+    return affected
+
+
+def _source_frame(start, entity, hours, channel, sample):
+    """Reconstruct one complete origin frame from the simulated quarter energy."""
+    stamps = [
+        start - FINE_SECONDS,
+        *(start + part * FINE_SECONDS for part in range(PARTS_PER_HOUR)),
+    ]
+    if (
+        start not in hours
+        or start - HOUR_SECONDS not in hours
+        or any(stamp not in channel for stamp in stamps)
+    ):
+        raise ValueError(
+            "Complete source frames are required to reconstruct a simulated origin transition"
+        )
+    values = [
+        sample(quarter_start(datetime.fromtimestamp(stamp, UTC)))[entity] / PARTS_PER_QUARTER
+        for stamp in stamps[1:]
+    ]
+    total = sum(values)
+    return {
+        "values": values,
+        "hour_offset": total - (hours[start]["sum"] - hours[start - HOUR_SECONDS]["sum"]),
+        "fine_offset": total - (channel[stamps[-1]]["sum"] - channel[stamps[0]]["sum"]),
+    }, total
+
+
 def _normalize_source_frames(originals, roles, sample):
     """Return replacement views, notices and identities for simulated source counter resets.
 
     Source rows are left intact. Only complete affected frames can be reconstructed
     from the simulator's quarter energy.
     """
-    hourly, fine = originals["hour"], originals["5minute"]
+    fine = originals["5minute"]
     normalized = {}
     source_repairs = []
     corrected_sources = set()
@@ -147,67 +229,11 @@ def _normalize_source_frames(originals, roles, sample):
     for entity, role in roles.items():
         if role not in ("solar", "battery_charge", "battery_discharge"):
             continue
-        affected = set()
-        hours = {row["start"]: row for row in hourly.get(entity, [])}
-        for period, width in (("hour", HOUR_SECONDS), ("5minute", FINE_SECONDS)):
-            for previous, current in pairwise(originals[period].get(entity, [])):
-                if current["sum"] - previous["sum"] >= -COUNTER_TOLERANCE_KWH:
-                    continue
-                if current["start"] - previous["start"] != width:
-                    raise ValueError(
-                        "A simulated source reset across a history gap requires investigation"
-                    )
-                affected.add(current["start"] // HOUR_SECONDS * HOUR_SECONDS)
-                previous_hour = previous["start"] // HOUR_SECONDS * HOUR_SECONDS
-                if (
-                    period == "5minute"
-                    and previous_hour != current["start"] // HOUR_SECONDS * HOUR_SECONDS
-                    and previous_hour in hours
-                    and previous_hour - HOUR_SECONDS in hours
-                ):
-                    expected_previous = sum(
-                        sample(
-                            datetime.fromtimestamp(previous_hour, UTC)
-                            + timedelta(minutes=part * QUARTER_MINUTES)
-                        )[entity]
-                        for part in range(QUARTERS_PER_HOUR)
-                    )
-                    boundary = source_maps.get(entity, {}).get(previous_hour - FINE_SECONDS)
-                    if abs(
-                        hours[previous_hour]["sum"]
-                        - hours[previous_hour - HOUR_SECONDS]["sum"]
-                        - expected_previous
-                    ) > ENERGY_TOLERANCE_KWH or (
-                        boundary
-                        and abs(previous["sum"] - boundary["sum"] - expected_previous)
-                        > ENERGY_TOLERANCE_KWH
-                    ):
-                        affected.add(previous_hour)
-        for start in sorted(affected):
-            channel = source_maps.get(entity, {})
-            stamps = [
-                start - FINE_SECONDS,
-                *(start + part * FINE_SECONDS for part in range(PARTS_PER_HOUR)),
-            ]
-            if (
-                any(stamp not in channel for stamp in stamps)
-                or start not in hours
-                or start - HOUR_SECONDS not in hours
-            ):
-                raise ValueError(
-                    "Complete source frames are required to reconstruct a simulated origin transition"
-                )
-            values = [
-                sample(quarter_start(datetime.fromtimestamp(stamp, UTC)))[entity]
-                / PARTS_PER_QUARTER
-                for stamp in stamps[1:]
-            ]
-            total = sum(values)
-            source_frames.setdefault(start, {})[entity] = {
-                "values": values,
-                "hour_offset": total - (hours[start]["sum"] - hours[start - HOUR_SECONDS]["sum"]),
-                "fine_offset": total - (channel[stamps[-1]]["sum"] - channel[stamps[0]]["sum"]),
-            }
+        hours = {row["start"]: row for row in originals["hour"].get(entity, [])}
+        channel = source_maps.get(entity, {})
+        for start in sorted(_affected_source_hours(originals, entity, hours, channel, sample)):
+            frame, total = _source_frame(start, entity, hours, channel, sample)
+            source_frames.setdefault(start, {})[entity] = frame
             corrected_sources.add(entity)
             source_repairs.append(
                 {
@@ -284,32 +310,28 @@ def _align_recorder_origins(writes, repairs, hours, maps, original_fine, entitie
         repairs[anchor].setdefault("fine_origin_shifts", {})[entity] = shift
 
 
+def _constant_counter_gaps(stamps, values):
+    """Infer a gap only between equal original counter totals."""
+    known = sorted(values)
+    for stamp in stamps:
+        if stamp in values:
+            continue
+        position = bisect_left(known, stamp)
+        if position == 0 or position == len(known):
+            continue
+        before, after = values[known[position - 1]], values[known[position]]
+        if before and after and abs(before["sum"] - after["sum"]) <= COUNTER_TOLERANCE_KWH:
+            values[stamp] = {"start": stamp, "sum": before["sum"]}
+            yield stamp
+
+
 def _complete_frame_evidence(start, stamps, required, grid, maps):
     """Infer only constant nongrid counter gaps and require every repair sample."""
-    inferred = []
-    for entity in required - grid.keys():
-        values = maps.get(entity, {})
-        known = sorted(values)
-        for stamp in stamps:
-            if stamp in values:
-                continue
-            previous_stamp = max((point for point in known if point < stamp), default=None)
-            following_stamp = min((point for point in known if point > stamp), default=None)
-            previous = values.get(previous_stamp)
-            following = values.get(following_stamp)
-            if (
-                previous
-                and following
-                and abs(previous["sum"] - following["sum"]) <= COUNTER_TOLERANCE_KWH
-            ):
-                # Equal bounding total-increasing counters prove no intervening consumption.
-                values[stamp] = {"start": stamp, "sum": previous["sum"]}
-                inferred.append(
-                    {
-                        "entity_id": entity,
-                        "start": datetime.fromtimestamp(stamp, UTC).isoformat(),
-                    }
-                )
+    inferred = [
+        {"entity_id": entity, "start": datetime.fromtimestamp(stamp, UTC).isoformat()}
+        for entity in required - grid.keys()
+        for stamp in _constant_counter_gaps(stamps, maps.get(entity, {}))
+    ]
     missing = {}
     for entity in required:
         values = maps.get(entity, {})
@@ -325,36 +347,37 @@ def _complete_frame_evidence(start, stamps, required, grid, maps):
     return inferred
 
 
+def _checked_frame_deltas(previous, current, required, maps, grid):
+    """Read the recorded energy increment and reject a non-grid origin reset."""
+    delta = {
+        entity: maps[entity][current]["sum"] - maps[entity][previous]["sum"] for entity in required
+    }
+    if any(
+        amount < -ENERGY_TOLERANCE_KWH for entity, amount in delta.items() if entity not in grid
+    ):
+        raise ValueError("Non-grid counter resets require separate investigation")
+    return delta
+
+
 def _grid_frame_values(stamps, required, maps, roles, controlled, grid):
     """Recover import and export from the simulator baseline and recorded controlled use."""
     from ..energy import quarter_energy
 
     desired = {entity: [] for entity in grid}
+    imports = [entity for entity, role in grid.items() if role == "grid_import"]
+    exports = [entity for entity, role in grid.items() if role == "grid_export"]
     for previous, current in pairwise(stamps):
-        delta = {
-            entity: maps[entity][current]["sum"] - maps[entity][previous]["sum"]
-            for entity in required
-        }
-        if any(
-            amount < -ENERGY_TOLERANCE_KWH for entity, amount in delta.items() if entity not in grid
-        ):
-            raise ValueError("Non-grid counter resets require separate investigation")
+        delta = _checked_frame_deltas(previous, current, required, maps, grid)
         instant = datetime.fromtimestamp(current, UTC)
         sample = quarter_energy(quarter_start(instant), include_dishwasher=False)
-        baseline = (
-            sample["grid_import"]
-            - sample["grid_export"]
-            + sample["solar_roof"]
-            + sample["solar_garage"]
-        ) / PARTS_PER_QUARTER
+        baseline = _baseline_grid_supply(sample) / PARTS_PER_QUARTER
         supplied = sum(
             delta[entity] * (-1 if role == "battery_charge" else 1)
             for entity, role in roles.items()
             if entity not in grid
         )
         net = baseline + sum(max(0, delta[entity]) for entity in controlled) - supplied
-        for role, energy in (("grid_import", max(0, net)), ("grid_export", max(0, -net))):
-            members = [entity for entity, member_role in grid.items() if member_role == role]
+        for members, energy in ((imports, max(0, net)), (exports, max(0, -net))):
             if energy > ENERGY_TOLERANCE_KWH and not members:
                 raise ValueError("The simulated Energy dashboard cannot represent this flow")
             for entity in members:

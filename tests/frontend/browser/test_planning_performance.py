@@ -30,10 +30,29 @@ def test_daily_calculation_chart_dialog_and_day_navigation(app_page):
     expect_day(page, today.isoformat())
     expect(page.locator("#performance-chart")).to_have_attribute("aria-valuemax", "2")
     expect(page.locator("#performance-summary")).to_contain_text("3 completed calculations")
+    dialog = page.get_by_role("dialog")
+    _inspect_recorded_detail(page, dialog)
+    page.locator("#performance-chart").focus()
+    page.locator("#performance-chart").press("End")
+    page.locator("#performance-chart").press("Enter")
+    expect(dialog.locator("#calculation-summary")).to_contain_text("not recorded")
+    page.get_by_role("button", name="Close", exact=True).click()
+    choose_day(page, (today - timedelta(days=1)).isoformat())
+    expect(page.locator("#performance-chart")).to_have_attribute("aria-valuemax", "0")
+    choose_day(page, (today - timedelta(days=13)).isoformat())
+    expect(page.locator("#performance-summary")).to_contain_text("No completed calculations")
+    choose_today(page)
+    expect(page.locator("#performance-chart")).to_have_attribute("aria-valuemax", "2")
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+    _assert_deep_link_and_read_failure(page, url, today, dialog)
+
+
+def _inspect_recorded_detail(page, dialog):
+    """Check timed progress, the mobile layout and the focus restored by Escape."""
     action = page.locator("#performance-chart")
     action.focus()
     page.keyboard.press("Enter")
-    dialog = page.get_by_role("dialog")
     expect(dialog).to_be_visible()
     expect(dialog.locator("#calculation-summary")).to_contain_text("4 s")
     expect(dialog.locator("#calculation-cost-note")).to_contain_text(re.compile(r"0[.,]06 EUR"))
@@ -54,19 +73,10 @@ def test_daily_calculation_chart_dialog_and_day_navigation(app_page):
     expect(dialog).not_to_be_visible()
     expect(action).to_be_focused()
     page.screenshot(path=str(capture / f"overview-{width}.png"), full_page=True)
-    page.locator("#performance-chart").focus()
-    page.locator("#performance-chart").press("End")
-    page.locator("#performance-chart").press("Enter")
-    expect(dialog.locator("#calculation-summary")).to_contain_text("not recorded")
-    page.get_by_role("button", name="Close", exact=True).click()
-    choose_day(page, (today - timedelta(days=1)).isoformat())
-    expect(page.locator("#performance-chart")).to_have_attribute("aria-valuemax", "0")
-    choose_day(page, (today - timedelta(days=13)).isoformat())
-    expect(page.locator("#performance-summary")).to_contain_text("No completed calculations")
-    choose_today(page)
-    expect(page.locator("#performance-chart")).to_have_attribute("aria-valuemax", "2")
-    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
+
+def _assert_deep_link_and_read_failure(page, url, today, dialog):
+    """Keep summary reads lightweight, honor one detail deep link and sanitize failed detail reads."""
     response = page.request.get(
         url + "/v1/planning-performance", headers={"Authorization": f"Bearer {TOKEN}"}
     )
@@ -105,6 +115,34 @@ def test_rejected_candidates_do_not_report_timeout_as_the_publication_cause(app_
     """Rejected candidates retain their rejection outcome, while genuine no-candidate timeouts stay visible."""
     page, url = app_page
     discover(page, url)
+    _route_rejected_calculation_evidence(page, url)
+    page.goto(url + "/planning-performance")
+    page.get_by_label("Installation API token").fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    selection = page.locator("#performance-chart")
+    expect(selection).to_have_attribute("aria-valuemax", "2")
+    selection.focus()
+    dialog = page.get_by_role("dialog")
+    for index in range(3):
+        selection.press("Home")
+        for _ in range(index):
+            selection.press("ArrowRight")
+        _assert_rejection_outcome(page.locator("#performance-selected"), index == 2)
+        selection.press("Enter")
+        _assert_rejection_outcome(dialog.locator("#calculation-summary"), index == 2)
+        if index == 0:
+            captures = Path("results/ci/planning-performance")
+            captures.mkdir(parents=True, exist_ok=True)
+            width = page.viewport_size["width"]
+            page.screenshot(path=str(captures / f"rejected-detail-{width}.png"), full_page=False)
+        page.get_by_role("button", name="Close", exact=True).click()
+        if index == 0:
+            page.evaluate("window.scrollTo({top: 0, left: 0, behavior: 'instant'})")
+            page.screenshot(path=str(captures / f"rejected-overview-{width}.png"), full_page=True)
+
+
+def _route_rejected_calculation_evidence(page, url):
+    """Provide observed termination evidence for rejected candidates and genuine timeouts."""
     response = page.request.get(
         url + "/v1/planning-performance", headers={"Authorization": f"Bearer {TOKEN}"}
     )
@@ -128,39 +166,15 @@ def test_rejected_candidates_do_not_report_timeout_as_the_publication_cause(app_
         route.fulfill(json=details.get(identity, evidence))
 
     page.route("**/v1/planning-performance**", respond)
-    page.goto(url + "/planning-performance")
-    page.get_by_label("Installation API token").fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
-    selection = page.locator("#performance-chart")
-    expect(selection).to_have_attribute("aria-valuemax", "2")
-    selection.focus()
-    dialog = page.get_by_role("dialog")
-    for index in range(3):
-        selection.press("Home")
-        for _ in range(index):
-            selection.press("ArrowRight")
-        row = page.locator("#performance-selected")
-        expect(row).to_contain_text("No plan published")
-        if index < 2:
-            expect(row).not_to_contain_text("Time budget reached")
-        else:
-            expect(row).to_contain_text("Time budget reached")
-        page.locator("#performance-chart").press("Enter")
-        summary = dialog.locator("#calculation-summary")
-        expect(summary).to_contain_text("No plan published")
-        if index < 2:
-            expect(summary).not_to_contain_text("Time budget reached")
-        else:
-            expect(summary).to_contain_text("Time budget reached")
-        if index == 0:
-            captures = Path("results/ci/planning-performance")
-            captures.mkdir(parents=True, exist_ok=True)
-            width = page.viewport_size["width"]
-            page.screenshot(path=str(captures / f"rejected-detail-{width}.png"), full_page=False)
-        page.get_by_role("button", name="Close", exact=True).click()
-        if index == 0:
-            page.evaluate("window.scrollTo({top: 0, left: 0, behavior: 'instant'})")
-            page.screenshot(path=str(captures / f"rejected-overview-{width}.png"), full_page=True)
+
+
+def _assert_rejection_outcome(label, timed_out):
+    """Require the same cause in selection and detail, even when the solver stop reason matches."""
+    expect(label).to_contain_text("No plan published")
+    if timed_out:
+        expect(label).to_contain_text("Time budget reached")
+    else:
+        expect(label).not_to_contain_text("Time budget reached")
 
 
 @pytest.mark.parametrize("app_site", ["planning_performance"], indirect=True)

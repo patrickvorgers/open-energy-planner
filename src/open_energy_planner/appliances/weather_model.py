@@ -53,6 +53,78 @@ class TrainingExclusionReason(StrEnum):
     TEMPERATURE_UNAVAILABLE = "temperature_unavailable"
 
 
+def _supports_native_tree_model(learner):
+    """Check the native feature, regression and tree limits before loading an archive."""
+    gradient_booster = learner["gradient_booster"]
+    trees = gradient_booster["model"]["trees"]
+    if (
+        learner["feature_names"] != list(FEATURE_NAMES)
+        or gradient_booster["name"] != "gbtree"
+        or learner["objective"]["name"] != "reg:squarederror"
+    ):
+        return False
+    if int(learner["learner_model_param"]["num_feature"]) != len(FEATURE_NAMES):
+        return False
+    maximum_nodes = 2 ** (TREE_DEPTH + 1) - 1
+    return 1 <= len(trees) <= TREE_ROUNDS and all(
+        1 <= int(tree["tree_param"]["num_nodes"]) <= maximum_nodes for tree in trees
+    )
+
+
+def _excluded_training_hours(periods, trained_until):
+    """Count ordered, non-overlapping exclusions inside the completed training window."""
+    excluded_hours, previous_end = 0, None
+    for start_text, end_text, reason in periods:
+        start = aware(datetime.fromisoformat(start_text))
+        end = aware(datetime.fromisoformat(end_text))
+        within_training = start < end <= trained_until
+        follows_previous = previous_end is None or start >= previous_end
+        if reason not in TrainingExclusionReason or not within_training or not follows_previous:
+            raise ValueError("Invalid weather model training exclusion")
+        excluded_hours += (end - start) / timedelta(hours=1)
+        previous_end = end
+    return excluded_hours
+
+
+def _recent_measurements(measurements, boundary):
+    """Read the actual preceding-day load without filling missing hours."""
+    return [
+        measurements.get(boundary - timedelta(hours=offset))
+        for offset in range(1, RECENT_HISTORY_HOURS + 1)
+    ]
+
+
+def _record_training_exclusion(periods, instant, reason):
+    """Coalesce consecutive omitted hours with the same reason in the archive ledger."""
+    start = instant.isoformat()
+    end = (instant + timedelta(hours=1)).isoformat()
+    if periods and periods[-1][1:] == (start, reason):
+        periods[-1] = (periods[-1][0], end, reason)
+    else:
+        periods.append((start, end, reason))
+
+
+def _completed_training_rows(samples, weather, measurements, timezone):
+    """Build the fit matrix inputs and account for every omitted sample."""
+    rows, targets, used_temperatures, excluded_periods = [], [], [], []
+    for sample in samples:
+        prior = _recent_measurements(measurements, sample.start)
+        if sample.start not in weather:
+            reason = TrainingExclusionReason.TEMPERATURE_UNAVAILABLE
+        elif any(value is None for value in prior):
+            reason = TrainingExclusionReason.PREVIOUS_DAY_INCOMPLETE
+        else:
+            temperature = weather[sample.start]
+            rows.append(
+                features(sample.start, timezone, temperature=temperature, recent=mean(prior))
+            )
+            targets.append(sample.residual_kwh)
+            used_temperatures.append(temperature)
+            continue
+        _record_training_exclusion(excluded_periods, sample.start, reason)
+    return rows, targets, used_temperatures, excluded_periods
+
+
 @lru_cache(maxsize=16)
 def _booster(model_json, model_digest):
     """Keep native objects private and validate bounded non-executable data before native loading."""
@@ -67,25 +139,35 @@ def _booster(model_json, model_digest):
         raise ValueError("Invalid weather model archive")
     try:
         document = json.loads(model_json)
-        learner = document["learner"]
-        trees = learner["gradient_booster"]["model"]["trees"]
-        if (
-            learner["feature_names"] != list(FEATURE_NAMES)
-            or learner["gradient_booster"]["name"] != "gbtree"
-            or learner["objective"]["name"] != "reg:squarederror"
-            or int(learner["learner_model_param"]["num_feature"]) != len(FEATURE_NAMES)
-            or not 1 <= len(trees) <= TREE_ROUNDS
-            or any(
-                not 1 <= int(tree["tree_param"]["num_nodes"]) <= 2 ** (TREE_DEPTH + 1) - 1
-                for tree in trees
-            )
-        ):
+        if not _supports_native_tree_model(document["learner"]):
             raise ValueError("Unsupported weather model structure")
         booster = Booster(params={"nthread": 1, "device": "cpu"})
         booster.load_model(bytearray(model_json.encode()))
     except (KeyError, TypeError, OverflowError, RecursionError, XGBoostError) as error:
         raise ValueError("Invalid weather model archive") from error
     return booster
+
+
+def _fit_native_archive(rows, targets, matrix_type, train):
+    """Write portable JSON for the same bounded tree model accepted on restart."""
+    matrix = matrix_type(
+        np.asarray(rows), label=targets, feature_names=list(FEATURE_NAMES), nthread=1
+    )
+    booster = train(
+        {
+            "objective": "reg:squarederror",
+            "tree_method": "hist",
+            "device": "cpu",
+            "nthread": 1,
+            "max_depth": TREE_DEPTH,
+            "eta": TREE_LEARNING_RATE,
+            "min_child_weight": TREE_MIN_CHILD_WEIGHT,
+            "seed": 0,
+        },
+        matrix,
+        num_boost_round=TREE_ROUNDS,
+    )
+    return booster.save_raw(raw_format="json").decode()
 
 
 @dataclass(frozen=True)
@@ -131,63 +213,15 @@ class WeatherDemandModel:
             if item.known_at <= (known_at or cutoff)
         }
         measurements = {item.start: item.residual_kwh for item in samples}
-        rows, targets, used_temperatures, excluded_periods = [], [], [], []
-        for sample in samples:
-            prior = [
-                measurements.get(sample.start - timedelta(hours=offset))
-                for offset in range(1, RECENT_HISTORY_HOURS + 1)
-            ]
-            if sample.start not in weather or any(value is None for value in prior):
-                reason = (
-                    TrainingExclusionReason.TEMPERATURE_UNAVAILABLE
-                    if sample.start not in weather
-                    else TrainingExclusionReason.PREVIOUS_DAY_INCOMPLETE
-                )
-                start, end = (
-                    sample.start.isoformat(),
-                    (sample.start + timedelta(hours=1)).isoformat(),
-                )
-                if excluded_periods and excluded_periods[-1][1:] == (start, reason):
-                    excluded_periods[-1] = (excluded_periods[-1][0], end, reason)
-                else:
-                    excluded_periods.append((start, end, reason))
-                continue
-            rows.append(
-                features(
-                    sample.start,
-                    configuration.timezone,
-                    temperature=weather[sample.start],
-                    recent=mean(prior),
-                )
-            )
-            targets.append(sample.residual_kwh)
-            used_temperatures.append(weather[sample.start])
+        rows, targets, used_temperatures, excluded_periods = _completed_training_rows(
+            samples, weather, measurements, configuration.timezone
+        )
         if len(rows) < MIN_CONTIGUOUS_RIDGE_DAYS * HOURS_PER_DAY:
             raise ValueError("Insufficient complete weather model rows")
-        recent = [
-            measurements.get(cutoff - timedelta(hours=offset))
-            for offset in range(1, RECENT_HISTORY_HOURS + 1)
-        ]
+        recent = _recent_measurements(measurements, cutoff)
         if any(value is None for value in recent):
             raise ValueError("Recent weather model history is incomplete")
-        matrix = DMatrix(
-            np.asarray(rows), label=targets, feature_names=list(FEATURE_NAMES), nthread=1
-        )
-        booster = train(
-            {
-                "objective": "reg:squarederror",
-                "tree_method": "hist",
-                "device": "cpu",
-                "nthread": 1,
-                "max_depth": TREE_DEPTH,
-                "eta": TREE_LEARNING_RATE,
-                "min_child_weight": TREE_MIN_CHILD_WEIGHT,
-                "seed": 0,
-            },
-            matrix,
-            num_boost_round=TREE_ROUNDS,
-        )
-        model_json = booster.save_raw(raw_format="json").decode()
+        model_json = _fit_native_archive(rows, targets, DMatrix, train)
         return cls(
             configuration.timezone,
             configuration.version,
@@ -225,31 +259,7 @@ class WeatherDemandModel:
             ):
                 raise ValueError("Incompatible weather model archive")
             quantity(model.recent_kwh)
-            if (
-                type(model.source_hours) is not int
-                or type(model.training_hours) is not int
-                or not MIN_CONTIGUOUS_RIDGE_DAYS * HOURS_PER_DAY
-                <= model.training_hours
-                <= model.source_hours
-            ):
-                raise ValueError("Invalid weather model training counts")
-            excluded_hours, previous_end = 0, None
-            for start, end, reason in model.excluded_periods:
-                start, end = (
-                    aware(datetime.fromisoformat(start)),
-                    aware(datetime.fromisoformat(end)),
-                )
-                if (
-                    reason not in TrainingExclusionReason
-                    or start >= end
-                    or end > model.trained_until
-                    or (previous_end is not None and start < previous_end)
-                ):
-                    raise ValueError("Invalid weather model training exclusion")
-                excluded_hours += (end - start) / timedelta(hours=1)
-                previous_end = end
-            if excluded_hours != model.source_hours - model.training_hours:
-                raise ValueError("Weather model training counts differ")
+            model._validate_training_coverage()
             if (
                 not all(
                     type(value) in (int, float) and isfinite(value)
@@ -262,6 +272,20 @@ class WeatherDemandModel:
             return model
         except (KeyError, TypeError, OverflowError) as error:
             raise ValueError("Invalid weather model archive") from error
+
+    def _validate_training_coverage(self):
+        """Reconcile completed, fitted and excluded hours in the archived training cohort."""
+        if (
+            type(self.source_hours) is not int
+            or type(self.training_hours) is not int
+            or not MIN_CONTIGUOUS_RIDGE_DAYS * HOURS_PER_DAY
+            <= self.training_hours
+            <= self.source_hours
+        ):
+            raise ValueError("Invalid weather model training counts")
+        excluded_hours = _excluded_training_hours(self.excluded_periods, self.trained_until)
+        if excluded_hours != self.source_hours - self.training_hours:
+            raise ValueError("Weather model training counts differ")
 
     def predict(self, instant, *, temperature=None, recent=None):
         """Return finite nonnegative kWh/hour, or refuse missing inputs and weather extrapolation."""

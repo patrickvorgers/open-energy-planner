@@ -60,8 +60,13 @@ def test_fine_observation_replaces_the_same_hourly_cycle_without_double_counting
     assert sum(row["profile"]["power_w"]) / 12000 == pytest.approx(0.5)
     assert len(list(service.documents.iter_prefix("appliance-hourly-"))) == 1
     assert len(list(service.documents.iter_prefix("appliance-detected-"))) == 1
-    service.learn_history(ENTITY, POWER, fine, False, NOW)
-    assert service.document()["devices"][0]["profile"]["samples"] == 1
+
+    restored = ApplianceService(service.documents, service.consumers)
+    restored.learn_history(ENTITY, POWER, fine, False, NOW)
+
+    assert restored.document()["devices"][0]["profile"] == row["profile"]
+    assert json.dumps(restored.state["devices"][ENTITY]["hourly_profile"]) == hourly_estimate
+    assert len(list(restored.documents.iter_prefix("appliance-detected-"))) == 1
 
 
 def test_older_fine_cycles_are_retained_when_home_assistant_has_longer_history(service):
