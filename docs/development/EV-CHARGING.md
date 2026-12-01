@@ -436,7 +436,7 @@ independently when a solve spans a new quarter or year.
 [NEa examples and data requirements](https://www.emissieautoriteit.nl/regelgeving/hernieuwbare-energie-voor-vervoer-eres/inboeken-hernieuwbare-energie-vervoer/inboekdienstverleners/vraag-en-antwoord/elektriciteit-inboeken/elektriciteit-inboeken).
 
 For planning, OEP projects time outside the solve from the latest 28 days of
-paired history. It conservatively subtracts historical charging from total grid
+paired history. The latest common endpoint must be no more than two days old. It conservatively subtracts historical charging from total grid
 import when estimating background import. Within the solve it credits at most
 the eligible EV AC energy exceeding the available solar surplus and the planned
 grid import left after stationary converter charging. This conservative

@@ -2,14 +2,17 @@
 
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
+from open_energy_planner.app import _prepare_live_appliances
 from open_energy_planner.appliances.ev.ere import BookingCredit, MeterEvidence, period_bounds
 from open_energy_planner.appliances.ev.model import refine
-from open_energy_planner.history.importer import EnergyEndpoint
+from open_energy_planner.history.importer import CumulativeHistory, EnergyEndpoint
 from open_energy_planner.installation.model import InstallationProblem, PVUnit
 from open_energy_planner.optimization.domain import Interval
+from open_energy_planner.planning import InputSnapshot
 from open_energy_planner.solar.calculation.model import SolarInverter
 from tests.app.ev.test_ev_solver import START, solve, work
 
@@ -83,6 +86,52 @@ def test_new_year_projection_uses_history_even_before_first_completed_hour():
     assert credit.measured_import_kwh == credit.measured_charge_kwh == 0
     assert credit.base_import == pytest.approx(730)
     assert credit.base_charge == pytest.approx(365 - 0.25 / 24)
+
+
+@pytest.mark.parametrize(
+    ("country", "currency", "expected"),
+    [("NL", "EUR", True), ("BE", "EUR", False), (None, "EUR", False), ("NL", "USD", False)],
+)
+def test_live_preparation_only_adds_ere_for_dutch_eur_installations(country, currency, expected):
+    """The production preparation step uses HA gross-import roles and the admitted contract."""
+    inputs = two_quarters()
+    trailing = START - timedelta(days=28)
+    charger = CumulativeHistory(
+        "sensor.charger", endpoints((YEAR_START, 1000), (trailing, 1150), (START, 1250))
+    )
+    incoming = CumulativeHistory(
+        "sensor.import", endpoints((YEAR_START, 7000), (trailing, 7300), (START, 7600))
+    )
+    ev = SimpleNamespace(
+        state={
+            "points": [
+                {
+                    "id": "point-a",
+                    "energy_entity": charger.entity_id,
+                    "ere": {"period": "year", "rate": 0.083},
+                }
+            ]
+        },
+        consumers=SimpleNamespace(histories={charger.entity_id: charger}, options=()),
+    )
+    demand = SimpleNamespace(histories={incoming.entity_id: incoming})
+    catalogue = {
+        "country": country,
+        "timezone": ZONE,
+        "suggestions": {"settlement": {"imports": [incoming.entity_id]}},
+    }
+    thermal = SimpleNamespace(prepare=lambda snapshot, _demand, _now, _zone: snapshot)
+    snapshot = InputSnapshot(
+        "source", "configuration", START, "meter", "forecast", "tariff", inputs
+    )
+    prepared = _prepare_live_appliances(
+        snapshot, START, thermal, ev, demand, (catalogue, SimpleNamespace(currency=currency))
+    )
+    assert bool(prepared.problem.ere_credits) is expected
+    assert prepared.problem.ev_work == inputs.ev_work
+    if expected:
+        (credit,) = prepared.problem.ere_credits
+        assert (credit.measured_charge_kwh, credit.measured_import_kwh) == (250, 600)
 
 
 def two_quarters():
