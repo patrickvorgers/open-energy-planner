@@ -100,6 +100,25 @@ def _require_valid_formal_reviewers(rows, seen, reviewers):
             )
 
 
+def _formal_review_cursor(page, rows, seen, total, cursors):
+    """Return the next cursor, or confirm that every declared review was received."""
+    if page["hasNextPage"] is False:
+        if len(seen) != total:
+            raise VerificationError("Incomplete formal review history")
+        return None
+    cursor = page["endCursor"]
+    if (
+        page["hasNextPage"] is not True
+        or not rows
+        or len(seen) >= total
+        or not isinstance(cursor, str)
+        or not cursor
+        or cursor in cursors
+    ):
+        raise VerificationError("Incomplete formal review history")
+    return cursor
+
+
 def require_clear_formal_reviews(repository, number, head, base, client):
     """Reject effective formal objections, independent of thread and provider completion.
 
@@ -134,24 +153,50 @@ def require_clear_formal_reviews(repository, number, head, base, client):
             _require_valid_formal_reviewers(rows, seen, reviewers)
             if decision == "CHANGES_REQUESTED":
                 raise VerificationError("GitHub still reports CHANGES_REQUESTED")
-            if page["hasNextPage"] is False:
-                if len(seen) != total:
-                    raise VerificationError("Incomplete formal review history")
+            cursor = _formal_review_cursor(page, rows, seen, total, cursors)
+            if cursor is None:
                 return
-            cursor = page["endCursor"]
-            if (
-                page["hasNextPage"] is not True
-                or not rows
-                or len(seen) >= total
-                or not isinstance(cursor, str)
-                or not cursor
-                or cursor in cursors
-            ):
-                raise VerificationError("Incomplete formal review history")
             cursors.add(cursor)
         except (KeyError, TypeError) as error:
             raise VerificationError("Invalid formal review evidence") from error
     raise VerificationError("Formal reviews exceed the page limit")
+
+
+def _resolved_thread_page(response, seen):
+    """Validate the resolved thread identities and retain them across pages."""
+    if response.get("errors"):
+        raise VerificationError("Review threads unavailable")
+    connection = response["data"]["repository"]["pullRequest"]["reviewThreads"]
+    rows = connection["nodes"]
+    page = connection["pageInfo"]
+    if not isinstance(rows, list) or any(
+        not isinstance(row, dict)
+        or row.get("isResolved") is not True
+        or not isinstance(row.get("id"), str)
+        or row["id"] in seen
+        for row in rows
+    ):
+        raise VerificationError("Open or invalid review threads remain")
+    identifiers = {row["id"] for row in rows}
+    if len(identifiers) != len(rows):
+        raise VerificationError("Duplicate review thread evidence")
+    seen.update(identifiers)
+    return rows, page
+
+
+def _review_thread_cursor(page, rows, cursor):
+    """Accept only completion or an advancing cursor with evidence on this page."""
+    if page["hasNextPage"] is False:
+        return None
+    if (
+        page["hasNextPage"] is not True
+        or not rows
+        or not isinstance(page["endCursor"], str)
+        or not page["endCursor"]
+        or page["endCursor"] == cursor
+    ):
+        raise VerificationError("Incomplete review thread evidence")
+    return page["endCursor"]
 
 
 def require_resolved_threads(repository, number, client):
@@ -178,59 +223,69 @@ def require_resolved_threads(repository, number, client):
             },
         )
         try:
-            if response.get("errors"):
-                raise VerificationError("Review threads unavailable")
-            connection = response["data"]["repository"]["pullRequest"]["reviewThreads"]
-            rows = connection["nodes"]
-            page = connection["pageInfo"]
-            if not isinstance(rows, list) or any(
-                not isinstance(row, dict)
-                or row.get("isResolved") is not True
-                or not isinstance(row.get("id"), str)
-                or row["id"] in seen
-                for row in rows
-            ):
-                raise VerificationError("Open or invalid review threads remain")
-            identifiers = {row["id"] for row in rows}
-            if len(identifiers) != len(rows):
-                raise VerificationError("Duplicate review thread evidence")
-            seen.update(identifiers)
-            if page["hasNextPage"] is False:
+            rows, page = _resolved_thread_page(response, seen)
+            cursor = _review_thread_cursor(page, rows, cursor)
+            if cursor is None:
                 return
-            if (
-                page["hasNextPage"] is not True
-                or not rows
-                or not isinstance(page["endCursor"], str)
-                or not page["endCursor"]
-                or page["endCursor"] == cursor
-            ):
-                raise VerificationError("Incomplete review thread evidence")
-            cursor = page["endCursor"]
         except (KeyError, TypeError) as error:
             raise VerificationError("Invalid review thread evidence") from error
     raise VerificationError("Review threads exceed the page limit")
 
 
-def reset_changed_pr(event, repository, client):
-    """Return a new/revised open PR to Draft using only trusted metadata and exact event identities."""
-    number, base, head = identity(event, repository)
+def _changes_readiness(event):
+    """Treat lifecycle events and base changes as invalidating previous readiness."""
     action = event.get("action")
     if action not in {"opened", "synchronize", "reopened", "edited"}:
         return False
-    if action == "edited" and not event.get("changes", {}).get("base", {}).get("ref"):
-        return False
-    current = client.get(f"repos/{repository}/pulls/{number}")
+    return action != "edited" or bool(event.get("changes", {}).get("base", {}).get("ref"))
+
+
+def _matching_readiness_pr(current, base, head):
+    """Reject malformed metadata while ignoring closed PRs and superseded events."""
     if current.get("state") not in {"open", "closed"} or not all(
         isinstance(current.get(side), dict) for side in ("base", "head")
     ):
         raise VerificationError("Invalid PR readiness metadata")
-    if current.get("state") != "open":
-        return False
-    if current.get("head", {}).get("sha") != head or current.get("base", {}).get("sha") != base:
-        return False
+    return (
+        current.get("state") == "open"
+        and current.get("head", {}).get("sha") == head
+        and current.get("base", {}).get("sha") == base
+    )
+
+
+def _readiness_node_id(current):
+    """Require confirmed Draft metadata and the GraphQL mutation identity."""
     node_id = current.get("node_id")
     if type(current.get("draft")) is not bool or not isinstance(node_id, str) or not node_id:
         raise VerificationError("Invalid PR readiness metadata")
+    return node_id
+
+
+def _convert_to_draft(client, node_id):
+    """Only report the Draft transition after GitHub confirms the requested identity."""
+    response = client.post("graphql", {"query": DRAFT_MUTATION, "variables": {"id": node_id}})
+    try:
+        result = response["data"]["convertPullRequestToDraft"]["pullRequest"]
+        if (
+            response.get("errors")
+            or not isinstance(result, dict)
+            or result.get("id") != node_id
+            or result.get("isDraft") is not True
+        ):
+            raise VerificationError("Draft transition was not confirmed")
+    except (KeyError, TypeError) as error:
+        raise VerificationError("Draft transition unavailable") from error
+
+
+def reset_changed_pr(event, repository, client):
+    """Return a new/revised open PR to Draft using only trusted metadata and exact event identities."""
+    number, base, head = identity(event, repository)
+    if not _changes_readiness(event):
+        return False
+    current = client.get(f"repos/{repository}/pulls/{number}")
+    if not _matching_readiness_pr(current, base, head):
+        return False
+    node_id = _readiness_node_id(current)
     # The existing dependency-review exception has no automated Draft review phase.
     if current.get("user", {}).get("login") == "dependabot[bot]":
         print(
@@ -238,24 +293,13 @@ def reset_changed_pr(event, repository, client):
             "regression coverage, then explicitly request candidate CI with ci: run."
         )
         return False
-    changed = not current["draft"]
-    if changed:
-        response = client.post("graphql", {"query": DRAFT_MUTATION, "variables": {"id": node_id}})
-        try:
-            result = response["data"]["convertPullRequestToDraft"]["pullRequest"]
-            if (
-                response.get("errors")
-                or not isinstance(result, dict)
-                or result.get("id") != node_id
-                or result.get("isDraft") is not True
-            ):
-                raise VerificationError("Draft transition was not confirmed")
-        except (KeyError, TypeError) as error:
-            raise VerificationError("Draft transition unavailable") from error
-        print(
-            f"PR {number} returned to Draft. Finish current-head review before choosing Ready for review."
-        )
-    return changed
+    if current["draft"]:
+        return False
+    _convert_to_draft(client, node_id)
+    print(
+        f"PR {number} returned to Draft. Finish current-head review before choosing Ready for review."
+    )
+    return True
 
 
 def main():

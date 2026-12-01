@@ -43,6 +43,47 @@ def capture_failure(compose, results):
     )
 
 
+def _finish_acceptance(compose, image, timings, primary_error):
+    """Record the outcome and attempt every cleanup owned by this acceptance project."""
+    results = dev.ROOT / "results/ci"
+    cleanup_errors = []
+
+    def cleanup(operation, *arguments, **options):
+        """Attempt every owned-resource cleanup without replacing the failed acceptance phase."""
+        try:
+            operation(*arguments, **options)
+        except (OSError, subprocess.SubprocessError, ValueError, TypeError) as error:
+            cleanup_errors.append(error)
+
+    cleanup(
+        (results / "supervisor-timings.json").write_text,
+        json.dumps(timings, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    if primary_error is not None:
+        cleanup(capture_failure, compose, results)
+    # These volumes belong to this invocation, never a persistent lab.
+    cleanup(
+        subprocess.run,
+        [*compose, "down", "--volumes", "--remove-orphans"],
+        cwd=dev.ROOT,
+        check=True,
+        timeout=PROCESS_TIMEOUT_SECONDS,
+    )
+    cleanup(
+        subprocess.run,
+        ["docker", "image", "rm", image],
+        check=True,
+        timeout=dev.QUERY_TIMEOUT_SECONDS,
+    )
+    if cleanup_errors:
+        error = primary_error if primary_error is not None else cleanup_errors.pop(0)
+        for cleanup_error in cleanup_errors:
+            error.add_note(f"Supervisor cleanup failed: {cleanup_error}")
+        if primary_error is None:
+            raise error
+
+
 def main():
     """Provision, restart and update only this invocation's disposable Supervisor environment."""
     if os.environ.get("OEP_DEVELOPER_ENVIRONMENT") == "1":
@@ -53,8 +94,7 @@ def main():
         ["git", "rev-parse", "HEAD"], cwd=dev.ROOT, text=True, timeout=dev.QUERY_TIMEOUT_SECONDS
     ).strip()
     project = "oep-supervisor-check-" + uuid4().hex[:12]
-    results = dev.ROOT / "results/ci"
-    results.mkdir(parents=True, exist_ok=True)
+    (dev.ROOT / "results/ci").mkdir(parents=True, exist_ok=True)
     timings = {}
     with tempfile.TemporaryDirectory(
         prefix="supervisor-check-", dir=dev.ROOT / ".local"
@@ -129,43 +169,7 @@ def main():
                 "--junitxml=results/ci/supervisor-replay.xml",
             )
         finally:
-            primary_error = sys.exception()
-            cleanup_errors = []
-
-            def cleanup(operation, *arguments, **options):
-                """Attempt every owned-resource cleanup without replacing the failed acceptance phase."""
-                try:
-                    operation(*arguments, **options)
-                except (OSError, subprocess.SubprocessError, ValueError, TypeError) as error:
-                    cleanup_errors.append(error)
-
-            cleanup(
-                (results / "supervisor-timings.json").write_text,
-                json.dumps(timings, indent=2) + "\n",
-                encoding="utf-8",
-            )
-            if primary_error is not None:
-                cleanup(capture_failure, compose, results)
-            # These volumes belong to this invocation, never a persistent lab.
-            cleanup(
-                subprocess.run,
-                [*compose, "down", "--volumes", "--remove-orphans"],
-                cwd=dev.ROOT,
-                check=True,
-                timeout=PROCESS_TIMEOUT_SECONDS,
-            )
-            cleanup(
-                subprocess.run,
-                ["docker", "image", "rm", project + "-dev"],
-                check=True,
-                timeout=dev.QUERY_TIMEOUT_SECONDS,
-            )
-            if cleanup_errors:
-                error = primary_error if primary_error is not None else cleanup_errors.pop(0)
-                for cleanup_error in cleanup_errors:
-                    error.add_note(f"Supervisor cleanup failed: {cleanup_error}")
-                if primary_error is None:
-                    raise error
+            _finish_acceptance(compose, project + "-dev", timings, sys.exception())
 
 
 if __name__ == "__main__":
