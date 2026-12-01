@@ -140,7 +140,7 @@ def review_evidence(app_page):
     """Serve stable cycle identities with independently mutable evidence and HA timezone."""
     page, url = app_page
     clock_start = datetime(2026, 7, 20, tzinfo=UTC)
-    page.clock.install(time=clock_start)
+    page.clock.install(time=clock_start - timedelta(minutes=1))
     page.clock.pause_at(clock_start)
     start = datetime(2026, 7, 1, 9, tzinfo=UTC)
     profile = {"power_w": [1000, 0, 200], "samples": 76, "evidence": "synthetic"}
@@ -530,7 +530,7 @@ def test_cycle_rows_follow_installation_timezone_and_capture_compact_history(rev
 def test_committed_cycle_execution_status_reaches_insights(app_page, cycle_service):
     """Render the real read projection as a due appliance starts and finishes."""
     page, url = app_page
-    page.clock.install(time=NOW)
+    page.clock.install(time=NOW - timedelta(minutes=1))
     page.clock.pause_at(NOW)
     start = NOW - timedelta(hours=1)
     cycle_service.learn_history(ENTITY, POWER, readings(cycles=1), False, start)
