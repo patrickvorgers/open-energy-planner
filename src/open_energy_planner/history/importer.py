@@ -323,6 +323,24 @@ class HistoryImport:
 
     def _validate_state(self, entity, reference, state):
         """Verify immutable manifest identity, provenance, and retained coverage."""
+        self._validate_manifest_identity(entity, reference, state)
+        _statistics_identity(state["statistics_identity"])
+        if "conflicts" in state and not isinstance(state["conflicts"], list):
+            raise ValueError("Invalid energy history conflicts")
+        self._validate_retained_conflicts(state.get("conflicts", []))
+        aware(datetime.fromisoformat(state["discovered_at"]))
+        if state["available_start"] is not None:
+            first = aware(datetime.fromisoformat(state["available_start"]))
+            if first < HISTORY_EPOCH:
+                raise ValueError("Invalid energy history discovery")
+        years = [chunk["year"] for chunk in state["chunks"]]
+        if len(set(years)) != len(years) or any(
+            type(year) is not int or year < 1970 for year in years
+        ):
+            raise ValueError("Invalid energy history years")
+
+    def _validate_manifest_identity(self, entity, reference, state):
+        """Require the immutable manifest to belong to the requested meter and cohort."""
         if (
             not isinstance(state, dict)
             or set(state) - {"conflicts"}
@@ -340,20 +358,6 @@ class HistoryImport:
             or not isinstance(state["chunks"], list)
         ):
             raise ValueError("Invalid energy history import")
-        _statistics_identity(state["statistics_identity"])
-        if "conflicts" in state and not isinstance(state["conflicts"], list):
-            raise ValueError("Invalid energy history conflicts")
-        self._validate_retained_conflicts(state.get("conflicts", []))
-        aware(datetime.fromisoformat(state["discovered_at"]))
-        if state["available_start"] is not None:
-            first = aware(datetime.fromisoformat(state["available_start"]))
-            if first < HISTORY_EPOCH:
-                raise ValueError("Invalid energy history discovery")
-        years = [chunk["year"] for chunk in state["chunks"]]
-        if len(set(years)) != len(years) or any(
-            type(year) is not int or year < 1970 for year in years
-        ):
-            raise ValueError("Invalid energy history years")
 
     @staticmethod
     def _validate_retained_conflicts(conflicts):
@@ -634,6 +638,12 @@ class HistoryImport:
                 stamp = hour.start.timestamp()
                 if start <= hour.start < end and fresh.get(stamp) != hour.total_kwh:
                     conflicts.setdefault(stamp, hour.total_kwh)
+        return self._unresolved_chunk_conflicts(conflicts, fresh, bounds)
+
+    @staticmethod
+    def _unresolved_chunk_conflicts(conflicts, fresh, bounds):
+        """Clear a conflict only when its original sum returns in the refreshed range."""
+        start, end = bounds
         return {
             stamp: total
             for stamp, total in conflicts.items()
