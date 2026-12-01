@@ -2587,7 +2587,7 @@ def test_daylight_place_preview_owns_saved_pricing(app_page):
     dialog = page.get_by_role("dialog", name="Change location", exact=True)
     dialog.get_by_role("searchbox", name="Search for a place").fill("De Bilt")
     page.clock.fast_forward(250)
-    dialog.get_by_role("button", name="De Bilt · Utrecht · Netherlands", exact=True).click()
+    dialog.get_by_role("button", name="De Bilt", exact=True).click()
     with page.expect_response(preview_path) as validated:
         preview.click()
     assert validated.value.ok
