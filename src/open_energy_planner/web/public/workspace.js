@@ -83,10 +83,14 @@ document.addEventListener("click", event => {
     }
 });
 
-// The browser starts content immediately. Reconcile legacy root fragments without reloading normal navigation.
-const initialPage = new URL(frame.src, location.href);
-if (initialPage.pathname === base.pathname + "overview" && !initialPage.hash && ["#planning", "#savings"].includes(location.hash)) initialPage.hash = location.hash;
-if (frame.src !== initialPage.href) frame.src = initialPage.href;
-else contentLoaded();
+// The first Overview navigation must include the legacy fragment, which HTTP never receives.
+const overviewStart = frame.dataset.overviewStart;
+if (overviewStart) {
+    const target = new URL(overviewStart, location.href);
+    if (["#planning", "#savings"].includes(location.hash)) target.hash = location.hash;
+    frame.src = target.href;
+} else {
+    contentLoaded();
+}
 document.querySelector(".sidebar").removeAttribute("inert");
 document.querySelector(".sidebar").removeAttribute("aria-busy");

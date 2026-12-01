@@ -55,13 +55,15 @@ def _module_preloads(html, filename):
     return html.replace("</head>", preloads + "</head>")
 
 
-def _workspace_start(page, default_page, routes, base):
-    """Allow only known content pages and keep validated fragments in the iframe URL."""
+def _workspace_start_attribute(page, default_page, routes, base):
+    """Defer Overview only when the server does not know its initial fragment."""
     route, separator, fragment = page.partition("#")
     route = PAGE_ALIASES.get(route, route)
     if route not in routes:
         route, separator, fragment = default_page, "", ""
-    return escape(base + route + "?embedded=1" + separator + fragment, quote=True)
+    attribute = "data-overview-start" if route == "/overview" and not fragment else "src"
+    target = escape(base + route + "?embedded=1" + separator + fragment, quote=True)
+    return f'{attribute}="{target}"'
 
 
 def _hide_standalone_forms(html):
@@ -197,10 +199,10 @@ def register(app, installation, demand, solar):
         embedded = filename != "workspace.html" and request.query.get("embedded") == "1"
         if filename == "workspace.html":
             default_page = default_workspace_page()
-            start = _workspace_start(
+            start = _workspace_start_attribute(
                 request.query.get("page", default_page), default_page, content_routes, base
             )
-            html = html.replace("__OEP_START_PAGE__", start)
+            html = html.replace("__OEP_START_PAGE_ATTRIBUTE__", start)
         elif embedded:
             html = html.replace('<body class="', '<body class="embedded-workspace ')
         if base:
