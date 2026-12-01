@@ -1795,6 +1795,20 @@ def observed_run(state, options, entity):
     )
 
 
+def _history_evidence(settings, history_request):
+    """Project Recorder work and the age weighting shown with retained profiles."""
+    half_life = (
+        RECENCY_HALF_LIFE_DAYS
+        if "learning_weight" in settings or "hourly_weight" in settings
+        else None
+    )
+    return {
+        "history_request": history_request(settings),
+        "fine_history_request": history_request(settings, resolution="5minute"),
+        "learning_half_life_days": half_life,
+    }
+
+
 @dataclass(frozen=True, eq=False)
 class ApplianceView:
     """Read-only projection inputs. The service replaces accepted state instead of editing it."""
@@ -1839,9 +1853,11 @@ class ApplianceView:
         state = self.state if projection is None else projection
         names = {row["entity_id"]: row["name"] for row in self.options}
         active = {row["entity_id"] for row in self.selected}
+        if raw_entity is not None:
+            active.intersection_update((raw_entity,))
         devices = []
         for entity, settings in state["devices"].items():
-            if entity not in active or raw_entity is not None and entity != raw_entity:
+            if entity not in active:
                 continue
             power_entity = appliance_source(self.options, entity)
             settings_projection = _raw_history_projection(
@@ -1859,11 +1875,7 @@ class ApplianceView:
                     "planning_issue": "This cycle cannot currently be scheduled. Its measured curve is retained and ordinary consumption forecasts remain in use."
                     if entity in self.phase_limited_entities
                     else None,
-                    "history_request": history_request(settings),
-                    "fine_history_request": history_request(settings, resolution="5minute"),
-                    "learning_half_life_days": RECENCY_HALF_LIFE_DAYS
-                    if "learning_weight" in settings or "hourly_weight" in settings
-                    else None,
+                    **_history_evidence(settings, history_request),
                     "profile_kind": profile_kind,
                     "learning_status": learning_status,
                     "task": task,

@@ -96,39 +96,93 @@ async function load() {
     } catch (error) { find("status").textContent = error.message; saveState.update(error.message); return false; }
     finally { if (ownsLock) saveState.end(); syncEditor(); }
 }
-/** Disable shifting before removing consumers, retain partial-write drafts, and reload confirmed settings before releasing the edit lock. */
+function selectedConsumers() {
+    const applianceMembers = [...consumerChoices]
+        .filter(([, inputs]) => inputs.enabled.checked)
+        .map(([entity_id, inputs]) => ({entity_id, weather_sensitive: inputs.weather.checked}));
+    return [...retainedSpecialized, ...applianceMembers].sort((left, right) => left.entity_id.localeCompare(right.entity_id));
+}
+
+function changedManualProfiles() {
+    return [...consumerChoices].filter(([, inputs]) => {
+        if (!inputs.enabled.checked) return false;
+        const saved = inputs.appliance?.manual_profile;
+        return inputs.duration.value !== String(saved?.duration_minutes ?? "")
+            || inputs.energy.value !== String(saved?.energy_kwh ?? "");
+    });
+}
+
+/** Carry each confirmed appliance revision into the next write. */
+async function writeApplianceSettings(operation, fields) {
+    const response = await api("v1/appliances/" + operation, {...fields, expected_version: applianceVersion});
+    applianceVersion = response.appliances.revision;
+}
+
+async function savePermissions({revokingOnly = false} = {}) {
+    for (const [entity_id, shiftable] of pending) {
+        if (revokingOnly && shiftable) continue;
+        await writeApplianceSettings("device", {entity_id, shiftable});
+        pending.delete(entity_id);
+    }
+}
+
+async function saveConsumers(selected) {
+    const serialized = JSON.stringify(selected);
+    if (serialized === savedConsumers) return;
+    const result = await api("v1/consumers", {expected_version: consumerVersion, selected}, undefined, "PUT");
+    consumerVersion = result.version;
+    savedConsumers = serialized;
+}
+
+async function saveAdditionalProfiles() {
+    for (const [entity_id, inputs] of consumerChoices) {
+        const learnAdditional = inputs.additional.checked;
+        if (!inputs.enabled.checked || learnAdditional === Boolean(inputs.appliance?.learn_additional_profile)) continue;
+        await writeApplianceSettings("profile_options", {entity_id, learn_additional_profile: learnAdditional});
+        inputs.appliance = {...inputs.appliance, learn_additional_profile: learnAdditional};
+    }
+}
+
+async function saveManualProfiles(manualChanges) {
+    for (const [entity_id, inputs] of manualChanges) {
+        const manual = {duration_minutes: Number(inputs.duration.value), energy_kwh: Number(inputs.energy.value)};
+        await writeApplianceSettings("manual_profile", {entity_id, ...manual});
+        inputs.appliance = {...inputs.appliance, manual_profile: manual};
+    }
+}
+
+/** Revoke shifting before removal and only clear confirmed edits on a partial failure. */
 find("appliance-settings").onsubmit = async (event) => {
     event.preventDefault();
     if (saveState.busy) return;
-    const selected = [...retainedSpecialized, ...[...consumerChoices].filter(([, inputs]) => inputs.enabled.checked).map(([entity_id, inputs]) => ({entity_id, weather_sensitive: inputs.weather.checked}))].sort((left, right) => left.entity_id.localeCompare(right.entity_id));
-    if ([...pending].some(([id, enabled]) => enabled && !selected.some(item => item.entity_id === id))) { saveState.update("Add the device before enabling cycle shifting."); return; }
-    const manualChanges = [...consumerChoices].filter(([, inputs]) => inputs.enabled.checked && (inputs.duration.value !== String(inputs.appliance?.manual_profile?.duration_minutes ?? "") || inputs.energy.value !== String(inputs.appliance?.manual_profile?.energy_kwh ?? "")));
-    if (manualChanges.some(([, inputs]) => !inputs.duration.value || !inputs.energy.value)) { saveState.update("Enter both duration and energy for a manual profile."); return; }
+    const selected = selectedConsumers();
+    const memberIds = new Set(selected.map(item => item.entity_id));
+    if ([...pending].some(([id, enabled]) => enabled && !memberIds.has(id))) {
+        saveState.update("Add the device before enabling cycle shifting.");
+        return;
+    }
+    const manualChanges = changedManualProfiles();
+    if (manualChanges.some(([, inputs]) => !inputs.duration.value || !inputs.energy.value)) {
+        saveState.update("Enter both duration and energy for a manual profile.");
+        return;
+    }
     evidenceEpoch += 1;
-    saveState.begin(); syncEditor();
+    saveState.begin();
+    syncEditor();
     try {
-        for (const [entity_id, shiftable] of pending) if (!shiftable) { const response = await api("v1/appliances/device", {entity_id, shiftable, expected_version: applianceVersion}); applianceVersion = response.appliances.revision; pending.delete(entity_id); }
-        if (JSON.stringify(selected) !== savedConsumers) {
-            const result = await api("v1/consumers", {expected_version: consumerVersion, selected}, undefined, "PUT");
-            consumerVersion = result.version; savedConsumers = JSON.stringify(selected);
-        }
-        for (const [entity_id, shiftable] of pending) { const response = await api("v1/appliances/device", {entity_id, shiftable, expected_version: applianceVersion}); applianceVersion = response.appliances.revision; pending.delete(entity_id); }
-        for (const [entity_id, inputs] of consumerChoices) {
-            const learnAdditional = inputs.additional.checked;
-            if (!inputs.enabled.checked || learnAdditional === Boolean(inputs.appliance?.learn_additional_profile)) continue;
-            const response = await api("v1/appliances/profile_options", {entity_id, learn_additional_profile: learnAdditional, expected_version: applianceVersion});
-            applianceVersion = response.appliances.revision;
-            inputs.appliance = {...inputs.appliance, learn_additional_profile: learnAdditional};
-        }
-        for (const [entity_id, inputs] of manualChanges) {
-            const manual = {duration_minutes: Number(inputs.duration.value), energy_kwh: Number(inputs.energy.value)};
-            const response = await api("v1/appliances/manual_profile", {entity_id, ...manual, expected_version: applianceVersion});
-            applianceVersion = response.appliances.revision;
-            inputs.appliance = {...inputs.appliance, manual_profile: manual};
-        }
+        // Each acknowledged write supplies the next revision. Revoke before changing membership.
+        await savePermissions({revokingOnly: true});
+        await saveConsumers(selected);
+        await savePermissions();
+        await saveAdditionalProfiles();
+        await saveManualProfiles(manualChanges);
         if (!await load()) throw new Error("Settings were saved but could not be reloaded.");
-    } catch (error) { saveState.update(`Some settings may already be saved. Remaining changes are retained. ${error.message}`); }
-    finally { saveState.end(); syncEditor(); }
+    } catch (error) {
+        saveState.update(`Some settings may already be saved. Remaining changes are retained. ${error.message}`);
+    } finally {
+        saveState.end();
+        syncEditor();
+    }
 };
 find("discard-settings").onclick = async () => { await saveState.refresh(load, {discard: true}); syncEditor(); };
 find("refresh").onclick = () => { find("appliance-more").open = false; return saveState.refresh(load); };
@@ -149,28 +203,62 @@ function showAppliance() {
     showEvidence();
     syncEditor();
 }
-/**
- * Update the membership label and replace only the selected appliance's evidence panel.
- * Show an explicit no-profile state and short planning status. Detailed learning evidence lives on Energy > Appliances.
- * Preserve selectors, controls and the saved edit baseline.
- */
-function showEvidence() {
-    const selected = consumerChoices.get(selectedId), appliance = selected?.evidence, profile = appliance?.profile;
-    find("appliance-membership").textContent = selected?.openCycle ? "Open cycle" : "Added";
-    const evidence = find("appliance-evidence"); evidence.replaceChildren();
-    if (profile) {
-        const metrics = profileMetrics(profile), facts = node("dl"); facts.className = "settings-summary";
-        evidence.append(node("p", `Profile: ${appliance.profile_kind || "Learned"}${(profile.evidence === "synthetic" || (profile.evidence === "hourly_estimate" && appliance.hourly_synthetic)) ? ": Simulated data" : ""}`));
-        for (const [label, value] of [["Average cycle", `${money(metrics.energyKwh)} kWh`], ["Cycle time", `${metrics.minutes} minutes`], ["Cycles in profile", String(profile.evidence === "manual" ? 0 : profile.samples)]]) { const fact = node("div"); fact.append(node("dt", label), node("dd", value)); facts.append(fact); }
-        evidence.append(facts, node("small", "Planning profile: Not a measured run today."));
-    } else evidence.textContent = "No profile available yet. Use the appliance normally or enter duration and energy to start planning.";
-    if (appliance?.learn_additional_profile) {
-        if (appliance.additional_profile) {
-            const {minutes, energyKwh} = profileMetrics(appliance.additional_profile);
-            evidence.append(node("p", `Additional profile: ${minutes} minutes, ${money(energyKwh)} kWh.`));
-        } else evidence.append(node("p", "Additional profile: Collecting repeated cycles with a distinguishable power pattern."));
+const learningMessages = new Map([
+    ["ready", "Automatic learning: Ready"],
+    ["provisional", "Automatic learning: Provisional hourly profile: Collecting fine cycles"],
+]);
+
+function appendProfileEvidence(evidence, appliance) {
+    const profile = appliance?.profile;
+    if (!profile) {
+        evidence.textContent = "No profile available yet. Use the appliance normally or enter duration and energy to start planning.";
+        return;
     }
-    evidence.append(node("p", selected?.device.power_entity ? (appliance?.learning_status === "ready" ? "Automatic learning: Ready" : appliance?.learning_status === "provisional" ? "Automatic learning: Provisional hourly profile: Collecting fine cycles" : "Automatic learning: Waiting for sufficient power history and one complete cycle") : "Automatic learning: Power sensor missing in Home Assistant Energy"));
+    const simulated = profile.evidence === "synthetic"
+        || (profile.evidence === "hourly_estimate" && appliance.hourly_synthetic);
+    const heading = appliance.profile_kind || "Learned";
+    evidence.append(node("p", `Profile: ${heading}${simulated ? ": Simulated data" : ""}`));
+    const metrics = profileMetrics(profile);
+    const facts = node("dl");
+    facts.className = "settings-summary";
+    for (const [label, value] of [
+        ["Average cycle", `${money(metrics.energyKwh)} kWh`],
+        ["Cycle time", `${metrics.minutes} minutes`],
+        ["Cycles in profile", String(profile.evidence === "manual" ? 0 : profile.samples)],
+    ]) {
+        const fact = node("div");
+        fact.append(node("dt", label), node("dd", value));
+        facts.append(fact);
+    }
+    evidence.append(facts, node("small", "Planning profile: Not a measured run today."));
+}
+
+function appendAdditionalEvidence(evidence, appliance) {
+    if (!appliance?.learn_additional_profile) return;
+    if (!appliance.additional_profile) {
+        evidence.append(node("p", "Additional profile: Collecting repeated cycles with a distinguishable power pattern."));
+        return;
+    }
+    const {minutes, energyKwh} = profileMetrics(appliance.additional_profile);
+    evidence.append(node("p", `Additional profile: ${minutes} minutes, ${money(energyKwh)} kWh.`));
+}
+
+function learningMessage(selected, appliance) {
+    if (!selected?.device.power_entity) return "Automatic learning: Power sensor missing in Home Assistant Energy";
+    return learningMessages.get(appliance?.learning_status)
+        ?? "Automatic learning: Waiting for sufficient power history and one complete cycle";
+}
+
+/** Replace only evidence and cycle locks. Keep the editor and its edit baseline intact. */
+function showEvidence() {
+    const selected = consumerChoices.get(selectedId);
+    const appliance = selected?.evidence;
+    find("appliance-membership").textContent = selected?.openCycle ? "Open cycle" : "Added";
+    const evidence = find("appliance-evidence");
+    evidence.replaceChildren();
+    appendProfileEvidence(evidence, appliance);
+    appendAdditionalEvidence(evidence, appliance);
+    evidence.append(node("p", learningMessage(selected, appliance)));
     syncEditor();
 }
 /** Update confirmed appliance fields in place without rebuilding controls or dialogs. */
@@ -184,6 +272,13 @@ function reconcileApplianceSettings(inputs, device) {
     if (inputs.energy.value !== energy) inputs.energy.value = energy;
 }
 
+function refreshCycleLock(inputs, device) {
+    if (!device) return;
+    inputs.openCycle = hasOpenCycle(device.task);
+    inputs.enabled.disabled = inputs.openCycle;
+    inputs.permission.disabled = inputs.openCycle || !inputs.enabled.checked;
+}
+
 /** Refresh cycle locks, adopting a newer configuration and its version only with no unsaved edits. */
 function applyApplianceEvidence({devices, revision}) {
     const reconcile = !saveState.dirty && typeof revision === "string" && revision !== "";
@@ -191,10 +286,7 @@ function applyApplianceEvidence({devices, revision}) {
         const device = devices.find(item => item.entity_id === inputs.device.entity_id);
         inputs.evidence = device;
         if (reconcile) reconcileApplianceSettings(inputs, device);
-        if (!device) continue;
-        inputs.openCycle = hasOpenCycle(device.task);
-        inputs.enabled.disabled = inputs.openCycle;
-        inputs.permission.disabled = inputs.openCycle || !inputs.enabled.checked;
+        refreshCycleLock(inputs, device);
     }
     if (reconcile) {
         applianceVersion = revision;
@@ -203,41 +295,66 @@ function applyApplianceEvidence({devices, revision}) {
     }
     showEvidence();
 }
+
+function canRefreshEvidence() {
+    return saveState.ready && !saveState.busy && !document.hidden && !evidenceRefreshing;
+}
+
+function evidenceIsCurrent(epoch) {
+    return epoch === evidenceEpoch && !saveState.busy;
+}
+
+function reportEvidenceRefreshFailure() {
+    const evidence = find("appliance-evidence");
+    if (evidence.querySelector("[data-refresh-failed]")) return;
+    const status = node("p", "Learning evidence refresh unavailable. Retained evidence is shown.");
+    status.dataset.refreshFailed = "true";
+    status.setAttribute("role", "status");
+    evidence.append(status);
+}
+
 /** Retain previous evidence on failure and the version protecting an unsaved draft. */
 async function refreshEvidence() {
+    if (!canRefreshEvidence()) return;
     const epoch = evidenceEpoch;
-    if (!saveState.ready || saveState.busy || document.hidden || evidenceRefreshing) return;
     evidenceRefreshing = true;
     try {
         const data = await api("v1/appliances");
-        if (epoch !== evidenceEpoch || saveState.busy) return;
-        applyApplianceEvidence(data);
+        if (evidenceIsCurrent(epoch)) applyApplianceEvidence(data);
     } catch {
-        const evidence = find("appliance-evidence");
-        if (epoch === evidenceEpoch && !saveState.busy && !evidence.querySelector("[data-refresh-failed]")) {
-            const status = node("p", "Learning evidence refresh unavailable. Retained evidence is shown."); status.dataset.refreshFailed = "true"; status.setAttribute("role", "status"); evidence.append(status);
-        }
-    } finally { evidenceRefreshing = false; }
+        if (evidenceIsCurrent(epoch)) reportEvidenceRefreshFailure();
+    } finally {
+        evidenceRefreshing = false;
+    }
 }
 pollApplianceEvidence(refreshEvidence);
+function syncMembershipActions(locked) {
+    find("appliance-select").disabled = locked || editing || !selectedId;
+    find("add-appliance").hidden = editing;
+    find("edit-appliance").hidden = editing || !selectedId;
+    for (const id of ["add-appliance", "edit-appliance", "remove-appliance"]) find(id).disabled = locked;
+}
+
 /** Keep SaveBar's locks and retained partial failures authoritative for configuration writes. */
 function syncEditor() {
     const locked = saveState.busy || !saveState.ready;
     for (const inputs of consumerChoices.values()) inputs.card.disabled = locked || !editing;
     find("appliance-settings").classList.toggle("settings-readonly", !editing);
-    find("appliance-select").disabled = locked || editing || !selectedId;
     for (const id of ["save-settings", "discard-settings"]) find(id).hidden = !editing;
-    for (const id of ["add-appliance", "edit-appliance"]) find(id).hidden = editing || (id !== "add-appliance" && !selectedId);
-    for (const id of ["add-appliance", "edit-appliance", "remove-appliance"]) find(id).disabled = locked;
     if (editing && !locked) find("discard-settings").disabled = false;
+    syncMembershipActions(locked);
 }
 find("appliance-select").onchange = event => { if (saveState.busy || saveState.dirty) return; selectedId = event.target.value; showAppliance(); };
 find("edit-appliance").onclick = () => { if (saveState.busy) return; editing = true; syncEditor(); };
+function membershipEditingLocked() {
+    return saveState.busy || saveState.dirty;
+}
+
 find("add-appliance").onclick = async () => {
-    if (saveState.busy || saveState.dirty) return;
+    if (membershipEditingLocked()) return;
     const opening = energySources;
     const source = await pickEnergySource(find("source-dialog"), opening, "Add appliance");
-    if (!source || energySources !== opening || saveState.busy || saveState.dirty) return;
+    if (!source || energySources !== opening || membershipEditingLocked()) return;
     const inputs = consumerChoices.get(source.entity_id);
     if (!inputs || inputs.enabled.checked) return;
     inputs.enabled.checked = true; inputs.enabled.onchange(); selectedId = source.entity_id; editing = true;
@@ -248,14 +365,24 @@ function blockOpenCycleRemoval(inputs) {
     saveState.update("Resolve this appliance's open cycle on Energy: Appliances before removing it.");
     return true;
 }
+function stillRemoving(openingId, inputs) {
+    return selectedId === openingId && consumerChoices.get(openingId) === inputs;
+}
+
 find("remove-appliance").onclick = async () => {
     find("appliance-more").open = false;
-    if (saveState.busy || saveState.dirty || !selectedId) return;
+    if (membershipEditingLocked() || !selectedId) return;
     const inputs = consumerChoices.get(selectedId);
     if (blockOpenCycleRemoval(inputs)) return;
     const openingId = selectedId;
-    if (!await confirmAction({title: "Remove appliance?", message: `${inputs.device.name} will be removed when you confirm.\n\nIts Home Assistant source and history are retained. You can add the same source again later.`, confirmLabel: "Remove appliance", returnFocus: find("appliance-more").querySelector("summary")})) return;
-    if (saveState.busy || saveState.dirty || selectedId !== openingId || consumerChoices.get(openingId) !== inputs || blockOpenCycleRemoval(inputs)) return;
+    const confirmed = await confirmAction({
+        title: "Remove appliance?",
+        message: `${inputs.device.name} will be removed when you confirm.\n\nIts Home Assistant source and history are retained. You can add the same source again later.`,
+        confirmLabel: "Remove appliance",
+        returnFocus: find("appliance-more").querySelector("summary"),
+    });
+    if (!confirmed || membershipEditingLocked() || !stillRemoving(openingId, inputs)) return;
+    if (blockOpenCycleRemoval(inputs)) return;
     inputs.enabled.checked = false; inputs.enabled.onchange(); editing = true; syncEditor(); saveState.update(); find("appliance-settings").requestSubmit();
 };
 
