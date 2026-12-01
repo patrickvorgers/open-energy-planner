@@ -1131,35 +1131,113 @@ def test_child_replay_timeout_is_pending_evidence(monkeypatch):
     assert sender.result == {"status": "pending", "issue": "Replay native time limit"}
 
 
-def test_shadow_capture_decodes_and_slices_original_export_protection():
-    """An archived three-slot mask remains aligned when both shadow plans start after the first slot."""
-    from open_energy_planner.savings.context import physical_context
+def _protected_export_original():
+    """Solve an original with prior solar export and an active protection mask."""
+    from open_energy_planner.optimization.export_bonus import ExportBonus
 
-    original, _capture, _terms, _markets, _bindings = shadow_fixture()
-    original["input_snapshot"]["problem"]["export_bonuses"] = [
-        {
-            "rule_id": "protected",
-            "rates": [0, 0, 0],
-            "caps_kwh": [5000, 5000, 5000],
-            "periods": ["year", "year", "year"],
-            "initial_kwh": 0,
-            "prevent_battery_export": [False, True, False],
-        }
-    ]
-    physical = physical_context(original)
-    forecast = DemandForecast(
+    template = problem()
+    battery = template.batteries[0]
+    pv_inverter = replace(template.inverters[0], hybrid=False)
+    battery_inverter = replace(pv_inverter, inverter_id="battery-inv")
+    inputs = replace(
+        template,
+        intervals=tuple(
+            Interval(
+                START + timedelta(minutes=15 * index),
+                0.25,
+                0.3,
+                0.3,
+                0,
+                pv,
+                pv_sources=(("roof", pv),),
+            )
+            for index, pv in enumerate((0.25, 0.25, 0))
+        ),
+        inverters=(pv_inverter, battery_inverter),
+        batteries=(
+            replace(
+                battery,
+                inverter_id=battery_inverter.inverter_id,
+                battery=replace(battery.battery, initial_kwh=4),
+            ),
+        ),
+        terminal_valuations=(replace(template.terminal_valuations[0], rate=0),),
+        export_bonuses=(
+            ExportBonus("bonus", (0.1,) * 3, (2,) * 3, ("year",) * 3, 0, (True, True, False)),
+        ),
+    )
+    terms = contract(bonus=True, buy="market", sell="market")
+    snapshot = InputSnapshot(
+        "original",
+        "settings",
+        START,
+        "measurements",
+        "forecast",
+        "prices",
+        inputs,
+        contract_version=terms.version,
+    )
+    solved = HighsSolver().solve(inputs)
+    original = plan_document(snapshot, solved, validate(inputs, solved.plan), START)
+    original["comparison_bindings"] = {
+        "terms": [{"entity_id": "sensor.load", "sign": 1}],
+        "solar": [{"source_id": "roof", "entity_id": "sensor.pv"}],
+        "batteries": [],
+    }
+    return original, terms, inputs.intervals
+
+
+def test_shadow_capture_decodes_and_slices_original_export_protection():
+    """Preserve prior solar export, protected battery commands, and both replayed bonus totals."""
+    from open_energy_planner.contracts.bonus import CounterSeed
+
+    original, terms, intervals = _protected_export_original()
+    baseline = DemandForecast(
         "demand",
         "history",
         START,
         "baseline",
-        tuple(ForecastStep(row.start, 0.25, row.load_kwh) for row in physical.intervals),
+        tuple(ForecastStep(row.start, 0.25, 0) for row in intervals),
         (),
+    )
+    candidate = replace(
+        baseline,
+        model="candidate",
+        steps=(baseline.steps[0], replace(baseline.steps[1], kwh=0.125), baseline.steps[2]),
     )
     capture = capture_pair(
         original,
-        {"family_id": "family", "kind": "demand", "baseline": forecast, "candidate": forecast},
+        {"family_id": "family", "kind": "demand", "baseline": baseline, "candidate": candidate},
         START,
     )
-    assert capture["start_stored"] == {"battery": 0}
-    assert capture["baseline"]["steps"] == capture["candidate"]["steps"]
+    assert original["expected_flows"][0]["grid_export"] == pytest.approx(0.25)
+    assert capture["opening_counters"] == {"bonus|year": pytest.approx(0.25)}
+    assert capture["start_stored"] == {"battery": 4}
     assert capture["baseline"]["steps"][0]["start"] == (START + timedelta(minutes=15)).isoformat()
+
+    records = realized(original["comparison_bindings"], (0.125, 0))
+    for record, solar in zip(records, (0.25, 0), strict=True):
+        record["frame"]["channels"]["sensor.pv"] = solar
+        record["frame"]["battery_start"]["battery"] = 4
+        record["frame"]["meter_start"] = {"sensor.export": 100}
+    markets = [
+        {
+            "start": row["frame"]["start"],
+            "end": row["frame"]["end"],
+            "price": 0.3,
+            "version": "published",
+        }
+        for row in records
+    ]
+    seed = CounterSeed(
+        "bonus", terms.bonuses[0].period_start(START), 0.25, 100, "sensor.export", START
+    )
+    result = score(capture, original, records, markets, terms, dispatch, (seed,))
+    for scenario in ("baseline", "candidate"):
+        first, second = capture[scenario]["steps"]
+        assert first["devices"]["battery"]["power_w"] == 0
+        assert second["devices"]["battery"]["power_w"] == 4000
+        assert result[scenario]["end_stored"] == {"battery": 3}
+        assert result[scenario]["bonus"] == pytest.approx(0.1125)
+        assert result[scenario]["sale"] == pytest.approx(0.3375)
+        assert list(result[scenario]["counters"].values()) == pytest.approx([1.375])
