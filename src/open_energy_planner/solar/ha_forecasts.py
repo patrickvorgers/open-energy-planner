@@ -65,8 +65,8 @@ class HAProductionForecast:
         )
 
 
-def parse_ha_predictions(body, suggestions, now):
-    """Require current exact Energy associations and bounded, ordered, nonoverlapping native intervals."""
+def _forecast_groups(body, now):
+    """Validate the observation envelope before considering any Energy association."""
     if not isinstance(body, dict) or set(body) != {"observed_at", "groups"}:
         raise ValueError("Invalid HA solar forecasts")
     observed = aware(datetime.fromisoformat(body["observed_at"]))
@@ -75,6 +75,12 @@ def parse_ha_predictions(body, suggestions, now):
     groups = body["groups"]
     if not isinstance(groups, list):
         raise TypeError("Invalid HA solar groups")
+    return observed, groups
+
+
+def parse_ha_predictions(body, suggestions, now):
+    """Require current exact Energy associations and bounded, ordered, nonoverlapping native intervals."""
+    observed, groups = _forecast_groups(body, now)
     expected = {row["entity_id"]: row for row in suggestions if row["issue"] is None}
     result = {}
     for group in groups:
@@ -97,8 +103,8 @@ def _parse_ha_group(providers, suggestion, observed):
     )
 
 
-def _parse_ha_provider(provider, metadata, observed):
-    """Require the configured source and retain its separately observed provider times."""
+def _require_matching_provider(provider, metadata):
+    """Reject wire fields or identities outside the configured Energy provider."""
     if not isinstance(provider, dict) or set(provider) != {
         "adapter",
         "entry_id",
@@ -114,13 +120,24 @@ def _parse_ha_provider(provider, metadata, observed):
         provider["entry_id"],
     ) != (metadata["adapter"], metadata["entry_id"]):
         raise ValueError("HA solar provider changed")
-    steps = _parse_production_intervals(provider["steps"], observed)
+
+
+def _provider_times(provider, observed):
+    """Retain issuance and refresh separately, with neither later than observation."""
     refreshed = provider["provider_refreshed_at"]
     refreshed = aware(datetime.fromisoformat(refreshed)) if refreshed else None
     issued = provider["provider_issued_at"]
     issued = aware(datetime.fromisoformat(issued)) if issued else None
     if any(value is not None and value > observed for value in (refreshed, issued)):
         raise ValueError("Invalid HA solar knowledge time")
+    return refreshed, issued
+
+
+def _parse_ha_provider(provider, metadata, observed):
+    """Require the configured source and retain its separately observed provider times."""
+    _require_matching_provider(provider, metadata)
+    steps = _parse_production_intervals(provider["steps"], observed)
+    refreshed, issued = _provider_times(provider, observed)
     return HAProductionForecast(
         parse_import(metadata),
         steps,
