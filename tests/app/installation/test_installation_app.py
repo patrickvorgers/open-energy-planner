@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from contextlib import asynccontextmanager, closing
+from copy import deepcopy
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -258,6 +259,60 @@ def test_calibration_observation_completes_off_loop_without_forecasts(tmp_path, 
             assert restored.calibration.state["bat0"]["completed_at"] == now
 
     asyncio.run(scenario())
+
+
+async def _replacement_plan(session, url, previous_plan_id):
+    """Wait for a live publication that replaces the original battery plan."""
+    async with asyncio.timeout(30):
+        while True:
+            async with session.get(url + "/v1/snapshot") as response:
+                assert response.ok, await response.text()
+                current = (await response.json())["plan"]
+            if current and current["plan_id"] != previous_plan_id:
+                return current
+            await asyncio.sleep(0.05)
+
+
+async def _assert_rebound_battery_plan(session, url, metadata, previous_plan):
+    """Republish from revised HA capacity and SoC while retaining user-owned reserve and power."""
+    updated = deepcopy(metadata)
+    first = updated["suggestions"]["batteries"][0]
+    first.update(capacity_kwh=3, soc_entity="sensor.rebound_battery_soc")
+    updated["entities"].append(
+        {
+            "entity_id": first["soc_entity"],
+            "name": "Synthetic replacement SoC",
+            "unit": "%",
+            "device_id": "bat0",
+            "device_class": "battery",
+            "state_class": "measurement",
+        }
+    )
+    async with session.post(url + "/v1/ha/catalogue", json=updated) as response:
+        assert response.ok, await response.text()
+    async with session.get(url + "/v1/setup") as response:
+        assert response.ok
+        edited = (await response.json())["installation"]["batteries"][0]
+    assert edited["capacity_kwh"] == 3
+    assert edited["soc_entity"] == first["soc_entity"]
+    assert edited["minimum_soc"] == 60 and edited["recover_reserve"]
+    assert edited["charge_limit_w"] == 1000
+
+    async with session.get(url + "/v1/snapshot") as response:
+        configuration = (await response.json())["measurement_config"]
+    assert configuration["revision"] != previous_plan["config_revision"]
+    bindings = {binding["key"]: binding["entity_id"] for binding in configuration["bindings"]}
+    assert bindings["battery.bat0.soc"] == first["soc_entity"]
+    await observe(session, url, configuration)
+    async with session.post(url + "/v1/replan") as response:
+        assert response.ok, await response.text()
+    revised = await _replacement_plan(session, url, previous_plan["plan_id"])
+    WirePlan.parse(revised, configuration["revision"])
+    cell = revised["input_snapshot"]["problem"]["batteries"][0]["battery"]
+    assert cell["initial_kwh"] == 1.5
+    assert cell["minimum_kwh"] == pytest.approx(1.8)
+    assert revised["expected_flows"][0]["batteries"][0]["charge_kwh"] > 0
+    assert revised["device_commands"] is True
 
 
 @pytest.mark.parametrize(
@@ -635,6 +690,8 @@ def test_live_bootstrap_builds_complete_plan_from_settings_forecasts_prices_and_
                 assert len(definitions) == (3 if count else 2)
                 assert previous_revision + ".json" in definitions
                 assert config["revision"] + ".json" in definitions
+                if count == 2:
+                    await _assert_rebound_battery_plan(session, url, metadata, plan)
         finally:
             await runner.cleanup()
 
