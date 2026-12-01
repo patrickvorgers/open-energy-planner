@@ -133,6 +133,18 @@ def _record_frame(scenarios, paired, matched_components, frame, accepted, missin
     _include_matched_cash(paired, matched_components, accepted, frame, estimated)
 
 
+def _complete_measured_coverage(scenarios, start, end):
+    """Label each scenario against the actual duration of its local day."""
+    expected = (end - start).total_seconds()
+    for scenario in scenarios.values():
+        covered = scenario["coverage_seconds"]
+        if covered == expected:
+            scenario["status"] = "complete"
+        else:
+            scenario["status"] = "partial" if covered else "unavailable"
+    return expected
+
+
 def _market_check(store, plans, start, end):
     """Validate a frame's market, reading historical plan metadata only when needed."""
     historical_market = _historical_market_lookup(store, plans, start, end)
@@ -153,6 +165,18 @@ def _market_check(store, plans, start, end):
     return check
 
 
+def _historical_market_activations(store, start, end):
+    """Keep the plan at day start and each later activation with a plan identity."""
+    activations = [(start, store.context_plan(start))]
+    for item in store.activations(start, end):
+        if not item["plan_id"]:
+            continue
+        activated_at = datetime.fromisoformat(item["activated_at"])
+        if activated_at > start:
+            activations.append((activated_at, item["plan_id"]))
+    return activations
+
+
 def _historical_market_lookup(store, plans, start, end):
     """Reuse the first bounded activation read and each original plan's market metadata."""
     activations = None
@@ -162,14 +186,7 @@ def _historical_market_lookup(store, plans, start, end):
         """Find the active archived plan without guessing its market from prices."""
         nonlocal activations
         if activations is None:
-            activations = [
-                (start, store.context_plan(start)),
-                *(
-                    (datetime.fromisoformat(item["activated_at"]), item["plan_id"])
-                    for item in store.activations(start, end)
-                    if item["plan_id"] and datetime.fromisoformat(item["activated_at"]) > start
-                ),
-            ]
+            activations = _historical_market_activations(store, start, end)
         identity = next(
             (plan_id for instant, plan_id in reversed(activations) if instant <= frame_start),
             None,
@@ -388,15 +405,7 @@ class DailySavings:
             cursor = frame.end
         if cursor < end:
             _record_missing_interval(scenarios, cursor, end, MISSING_MEASUREMENTS)
-        expected = (end - start).total_seconds()
-        for scenario in scenarios.values():
-            scenario["status"] = (
-                "complete"
-                if scenario["coverage_seconds"] == expected
-                else "partial"
-                if scenario["coverage_seconds"]
-                else "unavailable"
-            )
+        expected = _complete_measured_coverage(scenarios, start, end)
         return {
             "day": day,
             "timezone": timezone,
