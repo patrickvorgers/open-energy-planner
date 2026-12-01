@@ -89,6 +89,11 @@ def test_branch_url_and_recovery_from_invalid_input(page):
         "url": ["https://github.com/someone/open-energy-planner"],
         "ref": ["feature/new-flow"],
     }
+    field.fill("https://github.com/someone/open-energy-planner/tree/feature%2Fnew-flow/")
+    assert repository_from_link(page) == {
+        "url": ["https://github.com/someone/open-energy-planner"],
+        "ref": ["feature/new-flow"],
+    }
     field.fill("https://github.com/someone/project?token=not-a-real-token")
     assert page.get_by_role("alert").is_visible()
     assert page.locator("#launch").get_attribute("href") is None
@@ -104,6 +109,9 @@ def test_branch_url_and_recovery_from_invalid_input(page):
         "https://github.com.attacker.invalid/owner/repo",
         "https://user:password@github.com/owner/repo",
         "https://github.com/owner/repo/issues/1",
+        "https://github.com/owner//repo",
+        "https://github.com/owner/repo/tree/feature//next",
+        "https://github.com/owner/repo/tree/feature%2F%2Fnext",
     ],
 )
 def test_rejects_unsafe_or_unsupported_destinations(page, value):
