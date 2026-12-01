@@ -66,12 +66,8 @@ def assert_amounts(page, result):
         )
 
 
-@pytest.mark.parametrize("app_site", ["documentation"], indirect=True)
-def test_six_day_and_full_period_use_financial_module_and_preserve_original(app_page):
-    """Real 6/24/48-hour summaries and breakdowns match server amounts while original advice remains byte-equivalent."""
-    page, url = app_page
-    identity = open_plan(page, url)
-    original = page.request.get(url + f"/v1/plans/{identity}", headers=HEADERS).json()
+def _assert_toolbar_layout(page, identity):
+    """Keep the plan selector and period choices compact at both supported widths."""
     expect(page.get_by_role("heading", name="Planning", exact=True)).to_be_visible()
     version = page.get_by_role("combobox", name="Plan version")
     expect(version).to_have_value(identity)
@@ -81,14 +77,6 @@ def test_six_day_and_full_period_use_financial_module_and_preserve_original(app_
     )
     expect(page.get_by_role("heading", name="Original plan", exact=True)).to_have_count(0)
     expect(page.get_by_role("link", name="View calculation history", exact=True)).to_have_count(0)
-    expect(page.get_by_text(re.compile(r"hour planning window"))).to_have_count(0)
-    page.get_by_role("button", name="Refresh overview", exact=True).click()
-    expect(page.locator("#overview-status")).to_contain_text("Connected")
-    wait_for_product_reads(page)
-    expect(page.get_by_text(re.compile(r"hour planning window"))).to_have_count(0)
-    directory = Path("results/ci/planning-toolbar")
-    directory.mkdir(parents=True, exist_ok=True)
-    viewport = page.viewport_size
     layout = ranges.evaluate("""group => {
         const version = document.getElementById("plan-version").getBoundingClientRect();
         const buttons = [...group.querySelectorAll("button")]
@@ -98,12 +86,19 @@ def test_six_day_and_full_period_use_financial_module_and_preserve_original(app_
     version_bounds = layout["version"]
     first, second, third = layout["buttons"]
     assert [second["top"], third["top"]] == pytest.approx([first["top"]] * 2, abs=1)
-    if viewport["width"] < 500:
+    if page.viewport_size["width"] < 500:
         assert version_bounds["left"] == pytest.approx(first["left"], abs=1)
         assert version_bounds["bottom"] < first["top"]
     else:
         assert version_bounds["right"] < first["left"]
         assert version_bounds["top"] == pytest.approx(first["top"], abs=1)
+
+
+def _capture_planning_toolbar(page):
+    """Capture the real controls and both charts with their populated two-day example."""
+    directory = Path("results/ci/planning-toolbar")
+    directory.mkdir(parents=True, exist_ok=True)
+    viewport = page.viewport_size
     page.set_viewport_size({**viewport, "height": 1800})
     page.evaluate("window.scrollTo(0, 0)")
     toolbar = page.locator(".planning-toolbar").bounding_box()
@@ -118,6 +113,21 @@ def test_six_day_and_full_period_use_financial_module_and_preserve_original(app_
         },
     )
     page.set_viewport_size(viewport)
+
+
+@pytest.mark.parametrize("app_site", ["documentation"], indirect=True)
+def test_six_day_and_full_period_use_financial_module_and_preserve_original(app_page):
+    """Real 6/24/48-hour summaries and breakdowns match server amounts while original advice remains byte-equivalent."""
+    page, url = app_page
+    identity = open_plan(page, url)
+    original = page.request.get(url + f"/v1/plans/{identity}", headers=HEADERS).json()
+    expect(page.get_by_text(re.compile(r"hour planning window"))).to_have_count(0)
+    page.get_by_role("button", name="Refresh overview", exact=True).click()
+    expect(page.locator("#overview-status")).to_contain_text("Connected")
+    wait_for_product_reads(page)
+    expect(page.get_by_text(re.compile(r"hour planning window"))).to_have_count(0)
+    _assert_toolbar_layout(page, identity)
+    _capture_planning_toolbar(page)
     totals = []
     for hours, end_label in (
         (6, "11/4/2026, 6:00 AM"),
