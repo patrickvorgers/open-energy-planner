@@ -73,8 +73,9 @@ eviction. Keys include area, EUR currency, installation timezone and date.
 Authenticated `GET /v1/prices/daily?start=<instant>&end=<instant>` reads precomputed
 documents for at most four touched local dates. Both instants require timezones.
 Defaults cover the current planning horizon. The route does not fetch, write,
-rank or reprice plans. The Planning chart paints the returned selections and
-includes selected quarters in its screen-reader description. The existing overview
+rank or reprice plans. The Planning chart paints the same whole-day selections in original plans and
+the current preview. Its screen-reader description identifies provisional and
+final quarters. The existing overview
 poll refreshes daily selections even when the selected current or historical plan
 does not change. Unchanged daily evidence preserves the chart. Existing plan prices
 and window controls remain unchanged. Rankings represent retained whole-day market evidence,
