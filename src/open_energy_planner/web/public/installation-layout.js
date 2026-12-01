@@ -87,6 +87,15 @@ function energySourceFacts(catalogue) {
     };
 }
 
+/** Show how the accepted annual consumption estimate was derived. */
+function appendAnnualConsumptionFact(facts, estimate) {
+    if (!estimate) return;
+    const evidence = estimate.extrapolated === false
+        ? `Measured over ${estimate.days} complete days.`
+        : `Extrapolated from ${estimate.days} complete days within the last year. Seasonal differences may affect it.`;
+    summaryFact(facts, "Annual household consumption", `${estimate.annual_kwh} kWh/year. ${evidence}`);
+}
+
 const capacityNumber = value => value == null ? "Not configured" : Number(value).toLocaleString();
 const capacityQuantity = (value, unit) => value == null ? "Not configured" : `${capacityNumber(value)} ${unit}`;
 
@@ -265,6 +274,7 @@ export class InstallationLayout {
         this.selectDevice(selector, container);
     }
 
+    /** Render confirmed Home Assistant Energy and connection facts. */
     #refreshEnergyFacts(config) {
         find("ha-installation-state").textContent = this.ready ? "Connected" : "Waiting for configuration";
         const catalogue = config.catalogue?.data;
@@ -278,8 +288,7 @@ export class InstallationLayout {
             ["Batteries", sources.batteries],
             ["Timezone", catalogue?.timezone || "Unavailable"],
         ]) summaryFact(facts, title, value);
-        const estimate = this.config.annual_estimate;
-        if (estimate) summaryFact(facts, "Annual household consumption", `${estimate.annual_kwh} kWh/year. ${estimate.extrapolated === false ? `Measured over ${estimate.days} complete days.` : `Extrapolated from ${estimate.days} complete days within the last year. Seasonal differences may affect it.`}`);
+        appendAnnualConsumptionFact(facts, this.config.annual_estimate);
         const connectionSources = find("installation-grid-sources"); connectionSources.replaceChildren();
         for (const [title, value] of this.gridSources) summaryFact(connectionSources, title, value);
         find("ha-installation-summary").textContent = catalogue

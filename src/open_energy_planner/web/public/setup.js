@@ -799,12 +799,17 @@ async function refreshPriceSources() {
     catch { /* Retain the last confirmed names when metadata is temporarily unavailable. */ }
     priceTimer = setTimeout(refreshPriceSources, PRICE_STATUS_REFRESH_MS);
 }
+/** Accept metadata only while its confirmed configuration still owns the editor. */
+function installationReadIsCurrent(previous) {
+    return installationReady && !saveState.busy && previous === config;
+}
+
 /** Poll presentation metadata without reloading saved configuration or overwriting any draft. */
 async function refreshSourceNames(signal) {
     if (!installationReady) return;
     const previous = config;
     const state = await api("/v1/setup", "GET", undefined, signal);
-    if (!state.catalogue?.data || !installationReady || saveState.busy || previous !== config) return;
+    if (!state.catalogue?.data || !installationReadIsCurrent(previous)) return;
     const panelsChanged = state.solar?.version !== config.solar?.version;
     if (panelsChanged && !layout.editing && !installationDirty()) {
         await load(false, false, signal);
@@ -952,7 +957,11 @@ async function load(refresh = false, discard = false, signal) {
     if (refresh || discard) await refreshStrategy(true, signal);
     else refreshStrategy(false, signal);
     refreshPriceSources();
-    const catalogue = config.catalogue;
+    applyInstallationCatalogue(config.catalogue, discard);
+}
+
+/** Show the confirmed editor or keep discovery retrying while the catalogue is unavailable. */
+function applyInstallationCatalogue(catalogue, discard) {
     const waiting = waitingForCatalogue(catalogue);
     if (waiting) {
         $("connect").hidden = true;
@@ -1022,9 +1031,15 @@ function loadConfirmedInstallation(catalogue, discard) {
     if (!config.installation?.version) installationBaseline = null;
     saveState.update();
     layout.sync();
-    status(
-        membershipChanged ? "Device membership changed in Home Assistant. Removed devices are excluded automatically. Confirm missing properties and save to resume planning. Historical plans remain unchanged." : layout.wizard ? "Home Assistant Energy configuration is ready. Confirm your physical ratings before saving." : pendingSolarSources.length ? `Review and save new Home Assistant solar sources: ${pendingSolarSources.map(solarName).join(", ")}.` : "Saved configuration loaded.",
-    );
+    status(loadedInstallationMessage(membershipChanged));
+}
+
+/** Prioritize membership changes over first-time setup and new sources. */
+function loadedInstallationMessage(membershipChanged) {
+    if (membershipChanged) return "Device membership changed in Home Assistant. Removed devices are excluded automatically. Confirm missing properties and save to resume planning. Historical plans remain unchanged.";
+    if (layout.wizard) return "Home Assistant Energy configuration is ready. Confirm your physical ratings before saving.";
+    if (pendingSolarSources.length) return `Review and save new Home Assistant solar sources: ${pendingSolarSources.map(solarName).join(", ")}.`;
+    return "Saved configuration loaded.";
 }
 $("connect").onsubmit = async (event) => {
     event.preventDefault();
