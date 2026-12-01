@@ -51,14 +51,7 @@ def dispatch(problem, step, stored):
             "discharge_kwh": discharge,
             "end_kwh": states[unit.device_id],
         }
-    imported, exported = max(0, -surplus), max(0, surplus)
-    if (
-        imported
-        > problem.grid_import_limit_w * step.duration_h / WATTS_PER_KW + ENERGY_TOLERANCE_KWH
-        or exported
-        > problem.grid_export_limit_w * step.duration_h / WATTS_PER_KW + ENERGY_TOLERANCE_KWH
-    ):
-        raise ValueError("Uncontrolled reference exceeds configured grid limit")
+    imported, exported = _reference_grid_exchange(problem, step, surplus)
     return {
         "import_kwh": imported,
         "export_kwh": exported,
@@ -71,6 +64,19 @@ def dispatch(problem, step, stored):
         ],
         "solar": _solar_production(problem, step, inverters, ac, flows),
     }
+
+
+def _reference_grid_exchange(problem, step, surplus):
+    """Convert net AC energy into valid import and export for the reference interval."""
+    imported, exported = max(0, -surplus), max(0, surplus)
+    if (
+        imported
+        > problem.grid_import_limit_w * step.duration_h / WATTS_PER_KW + ENERGY_TOLERANCE_KWH
+        or exported
+        > problem.grid_export_limit_w * step.duration_h / WATTS_PER_KW + ENERGY_TOLERANCE_KWH
+    ):
+        raise ValueError("Uncontrolled reference exceeds configured grid limit")
+    return imported, exported
 
 
 def _initial_solar_supply(problem, step, inverters):
