@@ -42,6 +42,61 @@ def _unconfirmed_statistics(seed):
     return None
 
 
+def _budget_period(contract, rule, now):
+    """Retain the original family boundary and distinguish the two kinds of future rule."""
+    if rule.contract_start is not None and now < rule.contract_start:
+        return rule.contract_start, "bonus_contract_not_started"
+    policy = BonusCompiler().families(contract)[rule.rule_id][0]
+    if now < policy.effective_from:
+        return policy.effective_from, "bonus_not_started"
+    return policy.period_start(now), None
+
+
+def _budget_seed(book, rule_id, period_start):
+    """Find the opening saved for exactly this rule family and reset instant."""
+    if book is None:
+        return None
+    return next(
+        (
+            seed
+            for seed in book.seeds
+            if (seed.rule_id, seed.period_start) == (rule_id, period_start)
+        ),
+        None,
+    )
+
+
+def _add_saved_budget_opening(row, seed):
+    """Retain the original opening basis even when current meter evidence is unavailable."""
+    row["opening"] = {
+        "used_kwh": seed.used_kwh,
+        "measured_at": seed.observed_at.isoformat(),
+        "meter_kwh": seed.meter_kwh,
+        "source": "unknown",
+    }
+    basis = seed.statistics
+    if not basis:
+        return
+    row["statistics"] = basis.document()
+    row["opening"].update(
+        used_kwh=basis.prefix_kwh,
+        measured_at=basis.reference_at.isoformat(),
+        meter_kwh=sum(item.reference_sum for item in basis.series),
+        history_digest=basis.history_digest,
+        source="manual_confirmation" if basis.confirmed_at else "home_assistant_history",
+    )
+
+
+def _budget_live_sources(api):
+    """Require the current configured export sources before reading measured usage."""
+    if api.contracts.issue or api.bonus_counters.issue:
+        raise ValueError("bonus_configuration_or_evidence_unavailable")
+    live = api.live
+    if live is None or live.configuration is None:
+        raise ValueError("bonus_configuration_or_evidence_unavailable")
+    return live
+
+
 class ContractAPI:
     """Own contract editing, explicit bonus seeds and bounded statistics requests under the shared app lock."""
 
@@ -269,56 +324,16 @@ class ContractAPI:
             "export_since_opening_kwh": None,
         }
         try:
-            if rule.contract_start is not None and now < rule.contract_start:
-                row["period_start"] = rule.contract_start.isoformat()
-                raise ValueError("bonus_contract_not_started")
-            policy = BonusCompiler().families(contract)[rule.rule_id][0]
-            if now < policy.effective_from:
-                row["period_start"] = policy.effective_from.isoformat()
-                raise ValueError("bonus_not_started")
-            row["period_start"] = policy.period_start(now).isoformat()
-            seed = next(
-                (
-                    item
-                    for item in (book.seeds if book else ())
-                    if item.rule_id == rule.rule_id
-                    and item.period_start == policy.period_start(now)
-                ),
-                None,
-            )
+            period_start, issue = _budget_period(contract, rule, now)
+            row["period_start"] = period_start.isoformat()
+            if issue:
+                raise ValueError(issue)
+            seed = _budget_seed(book, rule.rule_id, period_start)
             if seed is not None:
-                row["opening"] = {
-                    "used_kwh": seed.used_kwh,
-                    "measured_at": seed.observed_at.isoformat(),
-                    "meter_kwh": seed.meter_kwh,
-                    "source": "unknown",
-                }
-                if seed.statistics:
-                    basis = seed.statistics
-                    row["statistics"] = basis.document()
-                    row["opening"].update(
-                        used_kwh=basis.prefix_kwh,
-                        measured_at=basis.reference_at.isoformat(),
-                        meter_kwh=sum(item.reference_sum for item in basis.series),
-                        history_digest=basis.history_digest,
-                        source="manual_confirmation"
-                        if basis.confirmed_at
-                        else "home_assistant_history",
-                    )
-            if (
-                self.contracts.issue
-                or self.bonus_counters.issue
-                or self.live is None
-                or self.live.configuration is None
-            ):
-                raise ValueError("bonus_configuration_or_evidence_unavailable")
+                _add_saved_budget_opening(row, seed)
+            live = _budget_live_sources(self)
             evidence = BonusCompiler().current_evidence(
-                contract,
-                now,
-                book,
-                self.live.configuration,
-                self.live.report,
-                identities={rule.rule_id},
+                contract, now, book, live.configuration, live.report, identities={rule.rule_id}
             )[0]
             row.update(
                 used_kwh=evidence.initial_kwh,
@@ -326,9 +341,7 @@ class ContractAPI:
                 measured_at=evidence.meter_observed_at.isoformat(),
                 issue=None,
             )
-            row["export_since_opening_kwh"] = evidence.initial_kwh - (
-                seed.statistics.prefix_kwh if seed.statistics else seed.used_kwh
-            )
+            row["export_since_opening_kwh"] = evidence.initial_kwh - row["opening"]["used_kwh"]
         except ValueError as error:
             row.update(used_kwh=None, remaining_kwh=None, issue=str(error))
         return row

@@ -54,12 +54,7 @@ def validate_shape(applications):
         }:
             raise ValueError(INVALID_APPLICATION)
         identity = application["id"]
-        if (
-            not isinstance(identity, str)
-            or str(UUID(identity)) != identity
-            or identity in identities
-        ):
-            raise ValueError(INVALID_APPLICATION)
+        _validate_identity(identity, identities)
         identities.add(identity)
         if application["kind"] not in (ApplicationKind.SPACE_HEATING, ApplicationKind.HOT_WATER):
             raise ValueError(INVALID_APPLICATION)
@@ -67,6 +62,12 @@ def validate_shape(applications):
             raise ValueError(INVALID_APPLICATION)
         _validate_sources(application["sources"], application["kind"])
         _validate_application_binding(application, areas)
+
+
+def _validate_identity(identity, seen):
+    """Require a unique canonical UUID before validating the application fields."""
+    if not isinstance(identity, str) or str(UUID(identity)) != identity or identity in seen:
+        raise ValueError(INVALID_APPLICATION)
 
 
 def _valid_label(value):
@@ -84,21 +85,31 @@ def _validate_sources(sources, kind):
         raise TypeError(INVALID_APPLICATION)
     meters = set()
     for source in sources:
-        if (
-            not isinstance(source, dict)
-            or source.keys() - {"full_load_power_w"} != {"energy_entity", "allow_scheduling"}
-            or not valid_entity(source["energy_entity"], "sensor")
-            or type(source["allow_scheduling"]) is not bool
-            or source["energy_entity"] in meters
-        ):
-            raise ValueError(INVALID_APPLICATION)
+        _validate_meter_binding(source, meters)
         if "full_load_power_w" in source:
-            if kind != ApplicationKind.SPACE_HEATING:
-                raise ValueError(INVALID_APPLICATION)
-            power = number(source["full_load_power_w"], *ROOM_HEATER_POWER_BOUNDS_W)
-            if not power.is_integer():
-                raise ValueError("Heater power requires whole watts")
+            _validate_full_load_power(source["full_load_power_w"], kind)
         meters.add(source["energy_entity"])
+
+
+def _validate_meter_binding(source, seen):
+    """Require one unique Energy sensor with an explicit scheduling permission."""
+    if (
+        not isinstance(source, dict)
+        or source.keys() - {"full_load_power_w"} != {"energy_entity", "allow_scheduling"}
+        or not valid_entity(source["energy_entity"], "sensor")
+        or type(source["allow_scheduling"]) is not bool
+        or source["energy_entity"] in seen
+    ):
+        raise ValueError(INVALID_APPLICATION)
+
+
+def _validate_full_load_power(value, kind):
+    """Only room sources accept full-load input, specified in whole watts."""
+    if kind != ApplicationKind.SPACE_HEATING:
+        raise ValueError(INVALID_APPLICATION)
+    power = number(value, *ROOM_HEATER_POWER_BOUNDS_W)
+    if not power.is_integer():
+        raise ValueError("Heater power requires whole watts")
 
 
 def _validate_application_binding(application, areas):
@@ -106,21 +117,27 @@ def _validate_application_binding(application, areas):
     area, climate, preheat = (
         application[field] for field in ("area_id", "climate_entity", "maximum_preheat_c")
     )
-    if application["kind"] == ApplicationKind.SPACE_HEATING:
-        if not _valid_label(area):
-            raise ValueError(UNKNOWN_AREA)
-        if area in areas:
-            raise ValueError(DUPLICATE_AREA)
-        areas.add(area)
-        if climate is not None and not valid_entity(climate, "climate"):
-            raise ValueError(UNKNOWN_CLIMATE)
-        scheduled = any(source["allow_scheduling"] for source in application["sources"])
-        if scheduled and not climate:
-            raise ValueError(THERMOSTAT_REQUIRED)
-        if scheduled or preheat is not None:
-            number(preheat, 0, MAXIMUM_PREHEATING_C)
-    elif any(value is not None for value in (area, climate, preheat)):
-        raise ValueError(INVALID_APPLICATION)
+    if application["kind"] != ApplicationKind.SPACE_HEATING:
+        if any(value is not None for value in (area, climate, preheat)):
+            raise ValueError(INVALID_APPLICATION)
+        return
+    if not _valid_label(area):
+        raise ValueError(UNKNOWN_AREA)
+    if area in areas:
+        raise ValueError(DUPLICATE_AREA)
+    areas.add(area)
+    _validate_room_schedule(application["sources"], climate, preheat)
+
+
+def _validate_room_schedule(sources, climate, preheat):
+    """Require a valid thermostat and margin before admitting a heating schedule."""
+    if climate is not None and not valid_entity(climate, "climate"):
+        raise ValueError(UNKNOWN_CLIMATE)
+    scheduled = any(source["allow_scheduling"] for source in sources)
+    if scheduled and not climate:
+        raise ValueError(THERMOSTAT_REQUIRED)
+    if scheduled or preheat is not None:
+        number(preheat, 0, MAXIMUM_PREHEATING_C)
 
 
 def valid_entity(identity, domain):
@@ -153,14 +170,14 @@ def validate_choices(configuration, previous, catalogue):
     for application in configuration.get("applications", []):
         saved = old.get(application["id"], {})
         area, climate = application["area_id"], application["climate_entity"]
-        if area is not None and area != saved.get("area_id") and area not in areas:
-            raise ValueError(UNKNOWN_AREA)
-        if (
-            climate is not None
-            and climate != saved.get("climate_entity")
-            and climate not in climates
-        ):
-            raise ValueError(UNKNOWN_CLIMATE)
+        _validate_choice(area, saved.get("area_id"), areas, UNKNOWN_AREA)
+        _validate_choice(climate, saved.get("climate_entity"), climates, UNKNOWN_CLIMATE)
+
+
+def _validate_choice(proposed, saved, available, error):
+    """Check a changed Home Assistant binding against the current catalogue."""
+    if proposed is not None and proposed != saved and proposed not in available:
+        raise ValueError(error)
 
 
 def forecast_selection(configuration, previous, selected, options, occupied):
@@ -242,29 +259,40 @@ def attribute_history(history, samples, linked_ids, start, validity, *, limit_to
     times = [reported for reported, _application in reports]
     totals = {identity: 0.0 for identity in linked_ids}
     unknown = 0.0
-    retained_from = None
-    if limit_to_retained and times and times[0] > start:
-        oldest = times[0].astimezone(UTC)
-        start = oldest.replace(minute=0, second=0, microsecond=0)
-        if start < oldest:
-            start += METERED_HOUR
-        retained_from = start.isoformat()
-    for before, after in pairwise(history.hours):
-        if before.start + METERED_HOUR != after.start or after.start < start:
-            continue
-        # HA's hourly cumulative sum is the endpoint of the labelled hour.
-        usage = after.total_kwh - before.total_kwh
-        if usage < 0:
-            continue
-        assigned = _complete_hour_mode(reports, times, totals, after.start, validity)
+    retained_from = _retained_window_start(start, times, limit_to_retained)
+    if retained_from is not None:
+        start = retained_from
+    for beginning, usage in _metered_application_hours(history.hours, start):
+        assigned = _complete_hour_mode(reports, times, totals, beginning, validity)
         if assigned is None:
             unknown += usage
         else:
             totals[assigned] += usage
     result = {"applications_kwh": totals, "unknown_kwh": unknown}
     if retained_from is not None:
-        result["retained_from"] = retained_from
+        result["retained_from"] = retained_from.isoformat()
     return result
+
+
+def _metered_application_hours(endpoints, start):
+    """Yield the non-negative usage of contiguous hours inside the attribution window."""
+    for before, after in pairwise(endpoints):
+        if before.start + METERED_HOUR != after.start or after.start < start:
+            continue
+        # HA's hourly cumulative sum is the endpoint of the labelled hour.
+        usage = after.total_kwh - before.total_kwh
+        if usage < 0:
+            continue
+        yield after.start, usage
+
+
+def _retained_window_start(start, times, limit_to_retained):
+    """Start at the first whole UTC hour covered by the retained mode reports."""
+    if not limit_to_retained or not times or times[0] <= start:
+        return None
+    oldest = times[0].astimezone(UTC)
+    hour = oldest.replace(minute=0, second=0, microsecond=0)
+    return hour if hour == oldest else hour + METERED_HOUR
 
 
 def _complete_hour_mode(reports, times, linked_ids, beginning, validity):
