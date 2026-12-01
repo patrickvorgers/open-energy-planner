@@ -307,8 +307,12 @@ def test_changed_recorder_identity_preserves_the_cached_cohort(tmp_path):
     assert restored.histories == accepted
     assert restored.history_issues["sensor.pv0"] == "history_continuity_unavailable"
     pending = restored.request(next_day)
+    original_revision = restored.history_revision
     restored.receive(pending["version"], None, next_day, error="history_unavailable")
     assert restored.history_issues["sensor.pv0"] == "history_continuity_unavailable"
+    assert restored.history_revision == original_revision
+    assert restored.histories == accepted
+    assert restored.request(next_day) is None
 
 
 def test_changed_previously_accepted_reading_excludes_only_its_endpoint(tmp_path):

@@ -198,14 +198,7 @@ class SolarRuntime:
             entity: log for entity, log in self.feedback_logs.items() if entity in entities
         }
         now = datetime.now(UTC)
-        issues = getattr(self, "feedback_issues", {})
-        retained = {
-            entity: history
-            for entity, history in self.feedback.items()
-            if entity in entities
-            and entity not in issues
-            and (history is None or history.entity_id == entity and history.checked_until <= now)
-        }
+        retained = self._retained_feedback(entities, now)
         restored, self.feedback_issues = self.read_feedback(entities - retained.keys(), now)
         self.feedback = {**retained, **restored}
         self.feedback_retry_after = {
@@ -213,6 +206,17 @@ class SolarRuntime:
             for entity in self.feedback_issues
         }
         self.feedback_revision += 1
+
+    def _retained_feedback(self, entities, now):
+        """Keep healthy in-memory histories for the same sensors without archive reads."""
+        issues = getattr(self, "feedback_issues", {})
+        retained = {}
+        for entity, history in self.feedback.items():
+            if entity not in entities or entity in issues:
+                continue
+            if history is None or (history.entity_id == entity and history.checked_until <= now):
+                retained[entity] = history
+        return retained
 
     def read_feedback(self, entities, now):
         """Read archives without installing feedback and return restored histories and issues.
@@ -321,37 +325,51 @@ class SolarRuntime:
             ValueError: The persisted pointer no longer matches the request.
         """
         try:
-            if not isinstance(body, dict) or set(body) != {
-                "configuration_version",
-                "start",
-                "feedback",
-            }:
-                raise ValueError("Invalid solar feedback response")
-            if (
-                self.store.issue
-                or self.configuration is None
-                or body["configuration_version"] != self.configuration.version
-            ):
-                raise ValueError("Solar feedback configuration changed")
-            incoming = parse_feedback(body["feedback"], now)
-            if incoming.entity_id not in self.feedback:
-                raise ValueError("Solar feedback sensor changed")
-            previous = self.feedback[incoming.entity_id]
-            start = datetime.fromisoformat(body["start"])
-            if start != (previous.checked_until if previous else FEEDBACK_EPOCH):
-                raise ValueError("Solar feedback request changed")
-            if (
-                not start
-                < incoming.checked_until
-                <= start + timedelta(days=MAX_FEEDBACK_RANGE_DAYS)
-            ):
-                raise ValueError("Solar feedback range changed")
-            if any(at < start for at, _state in incoming.readings):
-                raise ValueError("Solar feedback observations precede the request")
+            incoming, previous, start = self._admit_feedback_response(body, now)
         except (ValueError, TypeError, KeyError, OverflowError):
             raise FeedbackRequestError("Invalid or outdated solar curtailment feedback") from None
         if incoming.entity_id in self.feedback_issues:
             raise RuntimeError("Solar feedback archive is unreadable")
+        accepted, revisions = self._commit_feedback_response(previous, incoming, start, now)
+        self.evidence_revisions = revisions
+        self.feedback[incoming.entity_id] = accepted
+        if self._feedback_changes_forecast(previous, incoming, accepted):
+            self.feedback_revision += 1
+            self._withdraw_evidence_forecast()
+
+    def _check_feedback_binding(self, body):
+        """Reject malformed or superseded feedback envelopes before parsing observations."""
+        if not isinstance(body, dict) or set(body) != {
+            "configuration_version",
+            "start",
+            "feedback",
+        }:
+            raise ValueError("Invalid solar feedback response")
+        if (
+            self.store.issue
+            or self.configuration is None
+            or body["configuration_version"] != self.configuration.version
+        ):
+            raise ValueError("Solar feedback configuration changed")
+
+    def _admit_feedback_response(self, body, now):
+        """Match one Recorder response to the currently requested sensor cursor and bounded range."""
+        self._check_feedback_binding(body)
+        incoming = parse_feedback(body["feedback"], now)
+        if incoming.entity_id not in self.feedback:
+            raise ValueError("Solar feedback sensor changed")
+        previous = self.feedback[incoming.entity_id]
+        start = datetime.fromisoformat(body["start"])
+        if start != (previous.checked_until if previous else FEEDBACK_EPOCH):
+            raise ValueError("Solar feedback request changed")
+        if not start < incoming.checked_until <= start + timedelta(days=MAX_FEEDBACK_RANGE_DAYS):
+            raise ValueError("Solar feedback range changed")
+        if any(at < start for at, _state in incoming.readings):
+            raise ValueError("Solar feedback observations precede the request")
+        return incoming, previous, start
+
+    def _commit_feedback_response(self, previous, incoming, start, now):
+        """Commit feedback and any changed historical training evidence together."""
         boundary = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
         with self.store.transaction():
             accepted = save_feedback(self.store, previous, incoming, start)
@@ -364,20 +382,16 @@ class SolarRuntime:
             revisions = self.training.revisions(
                 source.entity_id for source in self.configuration.sources
             )
-        self.evidence_revisions = revisions
-        self.feedback[incoming.entity_id] = accepted
-        if (
-            previous is None
-            or incoming.readings
-            or (
-                previous.checked_until.replace(minute=0, second=0, microsecond=0)
-                != accepted.checked_until.replace(minute=0, second=0, microsecond=0)
-            )
-        ):
-            self.feedback_revision += 1
-            self.last_key = None
-            self.learning, self.source_selection = {}, {}
-            self.forecast, self.candidate, self.calibrations = self.baseline, None, ()
+        return accepted, revisions
+
+    @staticmethod
+    def _feedback_changes_forecast(previous, incoming, accepted):
+        """An empty update within the same hour can keep the selected forecast."""
+        if previous is None or incoming.readings:
+            return True
+        previous_hour = previous.checked_until.replace(minute=0, second=0, microsecond=0)
+        accepted_hour = accepted.checked_until.replace(minute=0, second=0, microsecond=0)
+        return previous_hour != accepted_hour
 
     def save_ha(self, predictions):
         """Retain original cache observations and each real refresh without overwriting earlier receipts."""
@@ -513,47 +527,63 @@ class SolarRuntime:
         entity = pending["entity_id"]
         if not error:
             try:
-                with self.history_import.transaction():
-                    accepted = self.history_import.receive(pending, report, now)
-                    previous = self.histories.get(entity)
-                    fresh = (
-                        {hour.start: hour.total_kwh for hour in accepted.hours} if accepted else {}
-                    )
-                    destructive = previous and any(
-                        fresh.get(hour.start) != hour.total_kwh for hour in previous.hours
-                    )
-                    if destructive:
-                        self.training.invalidate((entity,))
-                    revisions = self.training.revisions(
-                        source.entity_id for source in self.configuration.sources
-                    )
+                accepted, destructive, revisions = self._commit_history_response(
+                    pending, report, now
+                )
             except HistoryContinuityError:
                 error = "history_continuity_unavailable"
             else:
-                self.evidence_revisions = revisions
-                if destructive:
-                    self.last_key = None
-                    self.forecast, self.candidate, self.calibrations = self.baseline, None, ()
-                    self.source_selection, self.learning = {}, {}
-                if accepted:
-                    self.histories[entity] = accepted
-                else:
-                    self.histories.pop(entity, None)
-                self.history_revision += 1
-                self.history_issues.pop(entity, None)
-                self.history_retry_after.pop(entity, None)
+                self._install_history_response(entity, accepted, destructive, revisions)
         if error:
-            previous = self.history_issues.get(entity)
-            if previous in HARD_HISTORY_ISSUES and error not in HARD_HISTORY_ISSUES:
-                error = previous
-            if error in HARD_HISTORY_ISSUES and previous != error:
-                self.history_revision += 1
-                self.last_key = None
-                self.forecast, self.candidate, self.calibrations = self.baseline, None, ()
-                self.source_selection, self.learning = {}, {}
-            self.history_issues[entity] = error
-            self.history_retry_after[entity] = now + timedelta(minutes=HISTORY_RETRY_MINUTES)
+            self._record_history_failure(entity, error, now)
         self.ranges[entity] = pending["start"], pending["end"]
+
+    def _commit_history_response(self, pending, report, now):
+        """Commit retained meter hours and withdraw model evidence only for changed prior hours."""
+        entity = pending["entity_id"]
+        with self.history_import.transaction():
+            accepted = self.history_import.receive(pending, report, now)
+            previous = self.histories.get(entity)
+            fresh = {hour.start: hour.total_kwh for hour in accepted.hours} if accepted else {}
+            destructive = previous and any(
+                fresh.get(hour.start) != hour.total_kwh for hour in previous.hours
+            )
+            if destructive:
+                self.training.invalidate((entity,))
+            revisions = self.training.revisions(
+                source.entity_id for source in self.configuration.sources
+            )
+        return accepted, destructive, revisions
+
+    def _install_history_response(self, entity, accepted, destructive, revisions):
+        """Install the committed history and clear only this Recorder source's retry state."""
+        self.evidence_revisions = revisions
+        if destructive:
+            self._withdraw_evidence_forecast()
+        if accepted:
+            self.histories[entity] = accepted
+        else:
+            self.histories.pop(entity, None)
+        self.history_revision += 1
+        self.history_issues.pop(entity, None)
+        self.history_retry_after.pop(entity, None)
+
+    def _record_history_failure(self, entity, error, now):
+        """Keep a known continuity failure visible until that source can be read again."""
+        previous = self.history_issues.get(entity)
+        if previous in HARD_HISTORY_ISSUES and error not in HARD_HISTORY_ISSUES:
+            error = previous
+        if error in HARD_HISTORY_ISSUES and previous != error:
+            self.history_revision += 1
+            self._withdraw_evidence_forecast()
+        self.history_issues[entity] = error
+        self.history_retry_after[entity] = now + timedelta(minutes=HISTORY_RETRY_MINUTES)
+
+    def _withdraw_evidence_forecast(self):
+        """Fall back to the physical forecast after its learned evidence is superseded."""
+        self.last_key = None
+        self.forecast, self.candidate, self.calibrations = self.baseline, None, ()
+        self.source_selection, self.learning = {}, {}
 
     def key(self, now):
         """Coalesce input/version changes and quarter boundaries without fitting on every HA poll."""

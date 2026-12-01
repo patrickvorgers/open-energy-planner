@@ -206,6 +206,8 @@ def test_manual_source_horizons_reject_tail_choice_without_rewriting_saved_prefe
     assert selection.issue is None
     assert selection.manual == ("first", "second", "first")
     assert selection.configuration_version == saved_document["version"]
+    with pytest.raises(ValueError, match="available forecast source"):
+        selection.save_preferences(["unknown", None, "first"], selection.configuration_version)
     with pytest.raises(ValueError, match="does not support"):
         selection.save_preferences(["third", None, "first"], selection.configuration_version)
     assert selection.documents.read(selection.settings_name) == saved_document
@@ -440,6 +442,12 @@ def test_manual_source_respects_publication_and_falls_back_on_partial_coverage(s
         ]
         is False
     )
+    service.series = (service.series[-1],)
+    published = service.document(NOW)["forecast_selection"][0]
+    assert published["usage_reason"] == "published_prices"
+    assert published["active_sources"] == []
+    assert published["preferred_source"] == "third"
+    assert published["selection_mode"] == "manual"
 
 
 def test_failed_preference_transaction_preserves_previous_memory_and_durable_value(
