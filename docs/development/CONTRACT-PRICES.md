@@ -204,8 +204,8 @@ window and volume cap apply to both parts of that bonus.
 
 Supplier tabs use the ARIA tab pattern with Left/Right arrows, Home/End,
 one tab stop and labelled panels. Each value appears on a separate monospace
-line, followed by its explanation. The NextEnergy import example uses a
-0.0219 EUR/kWh fee from its [2026 comparison](https://www.nextenergy.nl/dynamisch-energiecontracten-vergelijken).
+line, followed by its explanation. The NextEnergy import example uses the
+0.0219 EUR/kWh fee including VAT from a [2026 NextEnergy tariff sheet for BillDoctor customers](https://www.thebilldoctor.nl/wp-content/uploads/2025/12/Contractbevestiging_NextEnergy_2026_particulieren.pdf#page=1). Use the fee in your signed contract.
 Its [bonus FAQ](https://www.nextenergy.nl/veelgestelde-vragen/ik-ben-al-klant-bij-nextenergy-hoe-krijg-ik-de-zonnebonus)
 specifies a contract-year cap. The bonus tab therefore uses Contract anniversary.
 
