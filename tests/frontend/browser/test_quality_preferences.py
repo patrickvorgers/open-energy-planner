@@ -35,13 +35,23 @@ def test_forecast_quality_selection_uses_optional_browser_preferences(
                 };
             }"""
         )
+    day = "2026-10-26"
     page.route("**/v1/models", lambda route: route.fulfill(json={"models": [], "issue": None}))
     page.route(
         "**/v1/forecast-quality/days",
+        lambda route: route.fulfill(json={"days": [day], "next_before": None, "timezone": "UTC"}),
+    )
+    page.route(
+        f"**/v1/forecast-quality/days/{day}",
         lambda route: route.fulfill(
             json={
-                "days": [],
-                "next_before": None,
+                "day": day,
+                "timezone": "UTC",
+                "as_of": "2026-10-27T01:00:00+00:00",
+                "end": "2026-10-27T00:00:00+00:00",
+                "captured_at": None,
+                "issues": [],
+                "series": [],
                 "current_models": {
                     "household": {"model": "Weekday profile", "status": "active"},
                     "consumers": {
@@ -55,6 +65,8 @@ def test_forecast_quality_selection_uses_optional_browser_preferences(
     page.goto(url + "/quality")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
+    status = page.locator("#quality-status")
+    expect(status).to_contain_text("Midnight forecast: Unavailable")
     models = page.locator("#quality-models")
     expect(models).to_contain_text("Weekday profile")
     page.get_by_role("button", name="Devices", exact=True).click()
@@ -63,6 +75,7 @@ def test_forecast_quality_selection_uses_optional_browser_preferences(
     page.reload()
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
+    expect(status).to_contain_text("Midnight forecast: Unavailable")
     expect(page.get_by_role("button", name=restored_subject, exact=True)).to_have_attribute(
         "aria-pressed", "true"
     )
