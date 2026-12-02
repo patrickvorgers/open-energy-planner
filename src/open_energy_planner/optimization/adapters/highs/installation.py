@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from open_energy_planner.appliances.ev.ere import credit_income
 from open_energy_planner.core.units import WATTS_PER_KW
 
 from ....installation.model import (
@@ -18,6 +19,7 @@ from .context import HighsModelContext
 
 if TYPE_CHECKING:
     from ....installation.model import InstallationProblem
+from .ere import credit_objective
 from .export_bonus import ExportBonusModel
 
 
@@ -79,32 +81,7 @@ class BuiltInstallationModel:
             )
             for interval_index in range(len(installation_problem.intervals))
         )
-        costs = Costs(
-            *(
-                float(input_value)
-                if isinstance(input_value, (float, int))
-                else float(model_context.native.val(input_value))
-                for input_value in self.financial
-            )
-        )
-        # Complete continuous valuation allocation for feasible time-limited
-        # incumbents too. It cannot change any physical command or cash flow.
-        final = {
-            battery_item.device_id: battery_item.end_kwh for battery_item in flows[-1].batteries
-        }
-        terminal = sum(
-            curve.value(final[curve.device_id])
-            for curve in installation_problem.terminal_valuations
-        )
-        costs = Costs(
-            costs.import_cost,
-            costs.export_income,
-            costs.bonus_income,
-            costs.wear_cost,
-            costs.cash_cost,
-            terminal,
-            costs.cash_cost - terminal,
-        )
+        costs = _candidate_costs(installation_problem, flows, model_context.native, self.financial)
         bonuses = tuple(
             ExportBonusResult(
                 identity.removeprefix("export_bonus:"),
@@ -122,6 +99,33 @@ class BuiltInstallationModel:
         from .appliances import extract
 
         return InstallationPlan(flows, costs, bonuses, extract(model_context, installation_problem))
+
+
+def _candidate_costs(problem, flows, native, financial):
+    """Price detached physical flows and finish optional continuous valuation allocation."""
+    costs = Costs(
+        *(
+            float(input_value)
+            if isinstance(input_value, (float, int))
+            else float(native.val(input_value))
+            for input_value in financial
+        )
+    )
+    # Complete continuous valuation allocation for feasible time-limited
+    # incumbents too. It cannot change any physical command or cash flow.
+    final = {battery_item.device_id: battery_item.end_kwh for battery_item in flows[-1].batteries}
+    terminal = sum(curve.value(final[curve.device_id]) for curve in problem.terminal_valuations)
+    ere_income = credit_income(problem, flows)
+    return Costs(
+        costs.import_cost,
+        costs.export_income,
+        costs.bonus_income,
+        costs.wear_cost,
+        costs.cash_cost,
+        terminal,
+        costs.cash_cost - terminal - ere_income,
+        ere_income,
+    )
 
 
 def _add_export_bonus(context, problem, grid, batteries):
@@ -253,7 +257,8 @@ class InstallationModelFactory:
         purchase, sale, wear = _operating_costs(problem, grid, batteries)
         cash = purchase - sale - revenue + wear
         terminal = _add_terminal_value(context, problem, batteries)
-        context.native.setObjective(cash - terminal)
+        ere = credit_objective(context, problem, grid["import"])
+        context.native.setObjective(cash - terminal - ere)
         return BuiltInstallationModel(
             context,
             problem,

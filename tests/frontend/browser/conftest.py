@@ -134,10 +134,10 @@ def app_site(request, savings_now):
                 two_batteries=request.param == "battery_planning",
                 include_inactive_plan=request.param == "documentation_with_plan_history",
             )
-        if getattr(request, "param", None) == "unoptimized_loads":
+        if getattr(request, "param", None) in ("unoptimized_loads", "ere_planning"):
             from tests.frontend.browser.flexible_reference_fixture import seed as seed_flexible
 
-            seed_flexible(Path(directory))
+            seed_flexible(Path(directory), ere=request.param == "ere_planning")
         if getattr(request, "param", None) in (
             "device_planning",
             "device_planning_precision",

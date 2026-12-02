@@ -6,6 +6,7 @@ from math import ceil, isfinite
 
 from open_energy_planner.core.units import WATTS_PER_KW
 
+from ..appliances.ev.ere import credit_income
 from ..optimization.domain import Costs
 from ..optimization.export_bonus import settle
 from .model import BatteryFlow, InstallationPlan, InverterFlow, PVFlow
@@ -391,7 +392,10 @@ def validate(problem, plan, tolerance=DEFAULT_VALIDATION_TOLERANCE):
     terminal = sum(
         curve.value(batteries.stored[curve.device_id]) for curve in problem.terminal_valuations
     )
-    costs = Costs(purchase, sale, revenue, wear, cash, terminal, cash - terminal)
+    ere_income = credit_income(problem, plan.flows)
+    costs = Costs(
+        purchase, sale, revenue, wear, cash, terminal, cash - terminal - ere_income, ere_income
+    )
     _require(
         all(
             close(getattr(costs, field.name), getattr(plan.costs, field.name))

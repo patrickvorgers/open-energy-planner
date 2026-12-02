@@ -257,6 +257,7 @@ function intervalTooltipTotals(instance, interval) {
 /** Keep explanations specific to the selected flow interval and chart. */
 function appendTooltipNotes(node, {tooltip, interval, totalItems, chartId}) {
     const notes = [...(interval ? balanceNotes(interval, when) : tooltip.afterBody)];
+    if (interval && chartId === "plan-chart") notes.push(...(planningQuarterAt(interval.start)?.ereNotes || []));
     if (totalItems.length && !(interval && chartId === "plan-chart")) {
         notes.push("Totals include all flows, including hidden series. Supply is positive. Use is negative.");
     }
@@ -1934,6 +1935,22 @@ function originalTariffProvenance(tariff) {
     return `${provenance}: Native ${tariff.native_resolution_minutes}-minute resolution`;
 }
 
+/** Associate the ERE comparison with the actual charging in this plan fragment. */
+function intervalEreNotes(plan, flow, time, end) {
+    const period = plan.ere?.periods?.find(row => Date.parse(row.start) <= time && end <= Date.parse(row.end));
+    if (!period) return [];
+    const timing = plan.ere.timing;
+    const descriptions = {
+        changed: "ERE changed the charging time compared with the tariff-only plan.",
+        same: "The tariff-only comparison used the same charging time.",
+        unconfirmed: plan.ere.expected_income > 0
+            ? "ERE was included. Its effect on charging time could not be established."
+            : "No additional ERE compensation is estimated for this plan.",
+    };
+    return (flow.ev || []).filter(row => row.ac_kwh > 0 && period.sessions.includes(row.session_id))
+        .map(row => descriptions[timing[row.session_id] || "unconfirmed"]);
+}
+
 /** Keep every archived interval in the inspector even when its physical evidence is missing. */
 function originalIntervalEvidence(plan, step, index, context) {
     const {currency, batteryLabels, identities, inverterGroups} = context;
@@ -1951,6 +1968,7 @@ function originalIntervalEvidence(plan, step, index, context) {
     appendIntervalSolarEvidence(plan, step, command, inverterGroups, deviceValues);
     return {start: time, end,
         gridImport: imported, gridExport: exported, currency,
+        ereNotes: intervalEreNotes(plan, flow, time, end),
         ...rates,
         priceStatus: originalTariffProvenance(tariff),
         values: [

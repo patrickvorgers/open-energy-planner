@@ -22,7 +22,7 @@ from open_energy_planner.runtime.diagnostics.planning_notifications import (
     planning_notifications,
 )
 from open_energy_planner.synthetic import capture
-from tests.app.ev.test_ev_solver import START, work
+from tests.app.ev.support.solver import START, work
 from tests.app.installation.support.problems import installation_problem
 
 
