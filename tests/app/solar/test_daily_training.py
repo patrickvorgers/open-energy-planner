@@ -297,21 +297,31 @@ def test_invalid_pointer_keeps_physical_runtime_forecast_available(tmp_path):
     assert runtime.learning["pv0"].summary.status == TrainingStatus.FAILED
 
 
-@pytest.mark.parametrize("failure", ["revision_write", "snapshot_read"])
-def test_withdrawn_source_hours_revoke_persisted_model_and_fallback_after_restart(
-    tmp_path, monkeypatch, failure
-):
-    """An accepted-history withdrawal atomically changes the binding and survives runtime restoration."""
+def _solar_withdrawal_report(request, values):
+    """Submit original raw endpoints through the real source-bound importer envelope."""
     from open_energy_planner.solar.storage.history import parse_report
-    from tests.app.solar.history_support import HISTORY_IDENTITY, discover
-    from tests.app.solar.support import weather
+    from tests.app.solar.history_support import HISTORY_IDENTITY
 
-    runtime, now = runtime_case(tmp_path)
+    return parse_report(
+        {
+            "basis": "solar_history_chunk",
+            "request_version": request["version"],
+            "entity_id": "sensor.pv0",
+            "statistics_identity": HISTORY_IDENTITY,
+            "unit": "kWh",
+            "hours": values,
+        }
+    )
+
+
+def _import_original_solar_source(runtime, now):
+    """Import the fixture through the app receiver before fitting any durable model."""
+    from tests.app.solar.history_support import discover
+
     history = runtime.histories["sensor.pv0"]
     runtime.histories = {}
-    imported_at = now
-    discover(runtime, imported_at, first=history.hours[0].start.isoformat())
-    pending = runtime.request(imported_at)
+    discover(runtime, now, first=history.hours[0].start.isoformat())
+    pending = runtime.request(now)
     end = datetime.fromisoformat(pending["end"])
     rows = [
         [hour.start.timestamp(), hour.total_kwh, hour.total_kwh]
@@ -319,28 +329,27 @@ def test_withdrawn_source_hours_revoke_persisted_model_and_fallback_after_restar
         if hour.start < end
     ]
 
-    def transfer(request, values):
-        """Submit original raw endpoints through the real source-bound importer envelope."""
-        return parse_report(
-            {
-                "basis": "solar_history_chunk",
-                "request_version": request["version"],
-                "entity_id": "sensor.pv0",
-                "statistics_identity": HISTORY_IDENTITY,
-                "unit": "kWh",
-                "hours": values,
-            }
-        )
+    report = _solar_withdrawal_report(pending, rows)
+    runtime.receive(pending["version"], report.history, now, report=report)
+    return rows
 
-    report = transfer(pending, rows)
-    runtime.receive(pending["version"], report.history, imported_at, report=report)
+
+@pytest.mark.parametrize("failure", ["revision_write", "snapshot_read"])
+def test_withdrawn_source_hours_revoke_persisted_model_and_fallback_after_restart(
+    tmp_path, monkeypatch, failure
+):
+    """An accepted-history withdrawal atomically changes the binding and survives runtime restoration."""
+    from tests.app.solar.support import weather
+
+    runtime, now = runtime_case(tmp_path)
+    rows = _import_original_solar_source(runtime, now)
     assert runtime.install(runtime.build(runtime.job(now)), now)
     original = runtime.learning["pv0"]
     assert original.model is not None
     before = runtime.training.revision("sensor.pv0")
     withdrawn_at = now + timedelta(days=1)
     pending = runtime.request(withdrawn_at)
-    revised = transfer(pending, rows[:100] + rows[102:])
+    revised = _solar_withdrawal_report(pending, rows[:100] + rows[102:])
     accepted_before = runtime.histories["sensor.pv0"]
     original_write = runtime.store.documents.write
 
