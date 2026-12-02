@@ -110,7 +110,7 @@ estimate (W/m²). Missing observations stay blank. Open the selected day in
 
 Choose **Replace token** to invalidate the previous token and issue a new one.
 Choose **Revoke and disable** to turn access off. The URL and installation ID can
-be viewed at any time after signing in to Installation settings. Changes to these
-credentials are independent of Home Assistant pairing.
+be viewed under **Settings → Access** after signing in. The read token is
+managed independently of Home Assistant pairing.
 
 **Next:** [Contract and prices](contract.md).
