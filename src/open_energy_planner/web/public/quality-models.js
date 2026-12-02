@@ -1,3 +1,4 @@
+/** Combine current model readiness and comparison evidence under stable forecast source IDs. */
 import {money, when, dateLabel, optionLabel, percentage} from "./display.js";
 import {appendSolarSelection, appendSolarTraining} from "./quality-solar-model.js";
 
@@ -90,6 +91,7 @@ function applyModelSelections(rows, selection) {
     }
 }
 
+/** Attach a choice to its stable source while retaining any existing readiness evidence. */
 function setModelSelection(rows, id, scope, model, label) {
     rows.set(id, {
         ...rows.get(id),
@@ -122,6 +124,7 @@ export function currentModelRows(current = {}, selection = {}) {
     return rows;
 }
 
+/** Give explicit user choice and historical admission priority over captured-day progress. */
 function solarSelectionReason(solar) {
     if (solar.issue) return solar.issue;
     if (solar.requested !== "automatic") return "Manually selected forecast source.";
@@ -166,6 +169,7 @@ export function renderCurrentModel(parent, row, expanded = false) {
     parent.append(details);
 }
 
+/** Report imported cumulative readings without treating availability as complete coverage. */
 function recorderOverview(history) {
     return [
         ["Recorder availability", history.available_from_month ? `From month ${history.available_from_month.slice(0, 7)}` : "Not yet discovered"],
@@ -175,6 +179,7 @@ function recorderOverview(history) {
     ];
 }
 
+/** Summarize the preferred model and available comparison counts. */
 function selectionOverview(model) {
     const preferences = {learned: "Learned", baseline: "Baseline"};
     const complete = model.completed_windows != null && model.required_windows != null;
@@ -184,6 +189,7 @@ function selectionOverview(model) {
     ];
 }
 
+/** Collect an overview from only the readiness and evidence present for a source. */
 function modelOverview(row) {
     const values = [["Readiness", row.readiness ? optionLabel(row.readiness) : "Not known"]];
     if (row.solarLearningStart) values.push(["Learning data from", when(row.solarLearningStart)]);
@@ -200,6 +206,7 @@ function appendRecorderStatus(history, paragraph) {
     if (issue) paragraph(Object.hasOwn(HISTORY_IMPORT_MESSAGES, issue) ? HISTORY_IMPORT_MESSAGES[issue] : "History import is temporarily unavailable. Last accepted history is retained.");
 }
 
+/** Render the source summary and explain Recorder limits where history is shown. */
 function appendModelOverview(details, row, paragraph) {
     const fields = document.createElement("dl");
     fields.className = "model-selection-summary";
@@ -277,6 +284,7 @@ function appendDailyComparisons(learning, paragraph) {
     }
 }
 
+/** Distinguish measured training coverage from hours excluded for missing inputs. */
 function appendWeatherTrainingQuality(quality, paragraph) {
     paragraph(`Training coverage: ${quality.used_hours} of ${quality.source_hours} measured hours have complete inputs.`);
     const exclusions = {previous_day_incomplete: "A complete preceding day of measurements is unavailable", temperature_unavailable: "Temperature was unavailable at training time"};
@@ -285,6 +293,7 @@ function appendWeatherTrainingQuality(quality, paragraph) {
     }
 }
 
+/** Explain the candidate's readiness, fair comparisons and retained simpler model. */
 function appendWeatherLearning(learning, paragraph) {
     const reasons = {training_history_required: "Collecting at least 28 days of complete device and temperature history.", model_runtime_unavailable: "The candidate model is unavailable. The simpler forecast remains in use.", weather_forecast_unavailable: "The candidate needs a complete temperature forecast within its observed training range. The simpler forecast remains in use.", forward_archive_required: "Waiting for saved forward comparisons.", comparison_evidence_unreadable: "Saved comparison evidence is unavailable. The simpler forecast remains in use.", collecting_forward_accuracy: "Collecting later measurements for predictions saved before the measured day.", no_consistent_accuracy_benefit: "The simpler model is retained because the candidate did not consistently improve accuracy.", accuracy_validated: "The nonlinear candidate improved all required forward comparisons. Household activation still requires the existing decision comparison."};
     paragraph(`Weather candidate: Machine learning: ${learning.completed_windows} of ${learning.required_windows} complete forward days.`);
@@ -298,6 +307,7 @@ function appendWeatherLearning(learning, paragraph) {
     paragraph("This predicts consumption. Home Assistant retains control of operating mode, comfort and safety.");
 }
 
+/** Explain known evidence failures while preserving unrecognized diagnostic text. */
 function selectionIssue(issue) {
     if (Object.hasOwn(HISTORY_IMPORT_MESSAGES, issue)) return HISTORY_IMPORT_MESSAGES[issue];
     if (issue === "Available PV needs uncurtailed, independent production evidence") {
@@ -306,10 +316,12 @@ function selectionIssue(issue) {
     return issue;
 }
 
+/** Show simulated costs and terminal-stock corrections as decision evidence. */
 function appendDecisionCosts(window, currency, paragraph) {
     paragraph(`${when(window.start)} to ${when(window.end)}: Simulated baseline cost: ${money(window.baseline.economic_cost)} ${currency}: Candidate: ${money(window.candidate.economic_cost)} ${currency}: Baseline grid import: ${window.baseline.corrected_import_kwh.toLocaleString()} kWh: Candidate: ${window.candidate.corrected_import_kwh.toLocaleString()} kWh, including the existing terminal-stock correction. These are simulated decisions, not measured savings.`);
 }
 
+/** Show distinct selection issues and retained decision windows for the current model. */
 function appendModelWindows(row, paragraph) {
     const model = row.selection;
     const issues = new Set([row.issue, model?.issue]);

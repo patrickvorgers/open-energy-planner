@@ -1,5 +1,7 @@
+/** Present Solar forecast selection, training and backtest evidence without changing model decisions. */
 import {when, dateLabel, optionLabel, percentage} from "./display.js";
 
+/** Render each hourly error independently and leave absent scores unavailable. */
 function appendModelErrors(parent, rows) {
     const table = document.createElement("table"), head = document.createElement("thead"), header = document.createElement("tr"), body = document.createElement("tbody");
     table.className = "quality-model-errors";
@@ -32,6 +34,7 @@ function appendSolarComparisonEvidence(solar, paragraph, section) {
     if (solar.comparison_days?.length) paragraph(`Matched days for hourly accuracy: ${solar.comparison_days.map(dateLabel).join(", ")}.`, section);
     const totals = solar.daily_total_comparison;
     if (totals) {
+        /** Keep daily-total comparison values at the same display precision. */
         const energy = value => value.toLocaleString(undefined, {maximumFractionDigits: 2});
         paragraph(`Daily totals: ${totals.days.length} of ${totals.required_days} comparable days. Measured across those days: ${energy(totals.measured_kwh)} kWh.`, section);
         for (const [model, result] of Object.entries(totals.models)) {
@@ -64,6 +67,7 @@ function appendCapturedAccuracy(solar, section, paragraph) {
     }
 }
 
+/** Explain the current provider choice and the separate captured comparison evidence. */
 export function appendSolarSelection(row, paragraph, comparison) {
     const solar = row.solarSelection;
     if (!solar) return;
@@ -89,6 +93,7 @@ const TRAINING_STATES = {
     blocked: "Independent production evidence required",
 };
 
+/** Distinguish an active learned forecast from a shadow candidate using the selected provider. */
 function trainingStatus(training, active) {
     if (training.status === "nonlinear_shadow") {
         return active === "ml" ? "Machine learning is active" : "Machine learning is learning in shadow mode";
@@ -97,10 +102,12 @@ function trainingStatus(training, active) {
         ? TRAINING_STATES[training.status] : "Waiting for usable history";
 }
 
+/** Report daylight exposure while allowing historical evidence without a day count. */
 function daylightHours(hours, days) {
     return `${hours} daylight hours${days == null ? "" : ` across ${days} days`}`;
 }
 
+/** Show training and held-out daylight periods with any shared measurement weighting. */
 function appendTrainingPeriods(training, section, paragraph) {
     const trained = daylightHours(training.training_hours, training.training_days);
     const validated = daylightHours(training.validation_hours, training.validation_days);
@@ -116,6 +123,7 @@ function appendTrainingPeriods(training, section, paragraph) {
     }
 }
 
+/** Separate rejected training hours from statistical warnings that remain in training. */
 function appendTrainingDiagnostics(training, section, paragraph) {
     for (const [reason, count] of Object.entries(training.excluded_counts || {})) {
         paragraph(`Excluded from learning: ${optionLabel(reason)}: ${count} ${count === 1 ? "hour" : "hours"}.`, section);
@@ -125,6 +133,7 @@ function appendTrainingDiagnostics(training, section, paragraph) {
     }
 }
 
+/** Explain remaining evidence needed to activate a shadow model and show training issues. */
 function appendTrainingAdmission(training, active, section, paragraph) {
     if (training.status === "nonlinear_shadow" && active !== "ml" && training.historical_assessment?.status !== "eligible") {
         paragraph("Historical training alone does not activate it. Machine learning also needs a successful historical forecast backtest or complete forecasts captured before later measurements.", section);
@@ -132,6 +141,7 @@ function appendTrainingAdmission(training, active, section, paragraph) {
     if (training.issue) paragraph(training.issue, section);
 }
 
+/** Present the current learning evidence separately from forecasts used at midnight. */
 export function appendSolarTraining(row, paragraph, comparison) {
     const training = row.solarTraining;
     if (!training) return;
@@ -150,6 +160,7 @@ export function appendSolarTraining(row, paragraph, comparison) {
     appendTrainingAdmission(training, active, controlled, paragraph);
 }
 
+/** Compare the model and served forecast with PVWatts at each simulated planning origin. */
 function appendBacktestOrigins(origins, section, paragraph) {
     for (const origin of origins) {
         paragraph(`Planning origin: ${origin.origin_delay_hours} hours after initialization. ${origin.matched_hours} matched forecast/measurement pairs. Mean absolute error is in kWh per hour; both the model and served forecast must improve on PVWatts.`, section);
@@ -157,6 +168,7 @@ function appendBacktestOrigins(origins, section, paragraph) {
     }
 }
 
+/** Show simulated windows and distinguish provider lead time from planning lead time. */
 function appendBacktestWindows(windows, section, paragraph) {
     const details = document.createElement("details"), label = document.createElement("summary");
     label.textContent = `Simulated planning windows: ${windows.length}`;
@@ -167,6 +179,7 @@ function appendBacktestWindows(windows, section, paragraph) {
     section.append(details);
 }
 
+/** Explain forecast admission evidence without claiming actual historical publication. */
 function appendHistoricalBacktest(assessment, paragraph, comparison) {
     const historical = comparison("Historical forecast backtest");
     const states = {eligible: "Accuracy requirements passed", insufficient_history: "More complete forecast and measurement history is needed", not_improved: "PVWatts retained: Accuracy did not improve enough", invalid_evidence: "Historical forecast evidence is unavailable"};
@@ -181,10 +194,12 @@ function appendHistoricalBacktest(assessment, paragraph, comparison) {
     if (assessment.issue) paragraph(assessment.issue, historical);
 }
 
+/** Format a signed annual yield change supplied as a fraction. */
 function annualYield(change) {
     return `${change > 0 ? "+" : ""}${percentage(change * 100)} per year`;
 }
 
+/** Distinguish the annual change applied by the model from a tested candidate. */
 function appendTrendComparison(trend, section, paragraph) {
     if (trend.status === "active") {
         if (trend.annual_change != null) paragraph(`Selected change in yield: ${annualYield(trend.annual_change)}.`, section);
@@ -193,6 +208,7 @@ function appendTrendComparison(trend, section, paragraph) {
     }
 }
 
+/** Show the retained seasonal validation windows and both error measurements. */
 function appendTrendFolds(folds, section, paragraph) {
     const backtests = document.createElement("details"), heading = document.createElement("summary");
     heading.textContent = `Seasonal time-trend comparisons: ${folds.length}`;
@@ -203,6 +219,7 @@ function appendTrendFolds(folds, section, paragraph) {
     section.append(backtests);
 }
 
+/** Show the learned trend decision and the limits of interpreting it as panel degradation. */
 function appendSolarTrend(trend, controlled, paragraph) {
     const states = {active: "Learned trend selected automatically for the candidate", insufficient_history: "No trend selected: More comparable seasonal history is needed", not_improved: "No trend selected: Seasonal comparisons did not improve enough", unstable: "No trend selected: The estimate did not meet the stability or safety checks"};
     paragraph(`Time trend: ${states[trend.status] || "Waiting for trend evidence"}`, controlled);

@@ -1,3 +1,4 @@
+/** Show each day's frozen forecast evidence separately from current model status. */
 import {createPeriodSelector} from "./period-selector.js";
 import "./chart_theme.js";
 import {qualityChart} from "./quality-chart.js";
@@ -12,6 +13,7 @@ const find = (id) => document.getElementById(id);
 let qualityDays = [];
 const qualityDay = createPeriodSelector(find("quality-period"), {dayOnly: true, label: "Forecast day", onChange: show});
 let token = "", cursor = null, requestVersion = 0, historyVersion = 0, charts = [], displayedDay = null;
+/** Show missing or non-numeric measurements as unavailable instead of zero. */
 const quantity = (value) => typeof value === "number" && Number.isFinite(value) ? value.toLocaleString(undefined, {maximumFractionDigits: 3}) : "Unavailable";
 let currentRows = new Map(), indexData = null;
 const expandedModels = new Set();
@@ -173,6 +175,7 @@ function dailyStatus(data, day) {
     return `Day ${dateLabel(data.day)}: Midnight forecast: ${recorded}: Evidence checked: ${when(data.as_of)}${issues}`;
 }
 
+/** Install one consistent day response and refresh the source choices in its timezone. */
 function applyDayEvidence(data, selection, day) {
     useHomeAssistantTimezone(data.timezone);
     currentRows = currentModelRows(data.current_models, selection);
@@ -186,11 +189,13 @@ function applyDayEvidence(data, selection, day) {
     find("quality-status").textContent = dailyStatus(data, day);
 }
 
+/** Discard evidence from the previous day before showing a load failure. */
 function showError(error) {
     clear();
     find("quality-status").textContent = error.message;
 }
 
+/** Load the selected day and model choices while ignoring any superseded response. */
 async function show() {
     const version = ++requestVersion;
     const day = qualityDay.value.start;
@@ -210,6 +215,7 @@ async function show() {
     }
 }
 
+/** Merge available dates while keeping the selected day and older-page cursor. */
 function applyCalendarPage(page, previous, older) {
     if (page.timezone) useHomeAssistantTimezone(page.timezone);
     const calendar = qualityCalendarPage(page.days, older ? qualityDays : [], previous, localDate());
@@ -226,6 +232,7 @@ function ownsCalendarError(version, dayVersion) {
     return version === historyVersion && (!qualityDay.value.start || dayVersion === requestVersion);
 }
 
+/** Load available forecast days without overriding a newer evidence request. */
 async function load(older = false) {
     const version = ++historyVersion;
     const dayVersion = ++requestVersion;

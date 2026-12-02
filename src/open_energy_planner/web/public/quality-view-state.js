@@ -1,3 +1,4 @@
+/** Keep local calendar selection and optional browser preferences independent of evidence loading. */
 import {shiftDay} from "./period-selector.js";
 
 const SUBJECTS = ["household", "solar", "devices"];

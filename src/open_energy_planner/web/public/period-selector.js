@@ -104,6 +104,7 @@ function orderedStart(first, last) {
     return first && last && first > last ? last : first;
 }
 
+/** Clamp real calendar dates to retained history and choose an available fallback day. */
 function normalizeDates(first, last, {dayOnly, minimum, maximum, available}) {
     const firstDate = validDate(first) ? first : null;
     const lastDate = dayOnly || !validDate(last) ? firstDate : last;
@@ -141,6 +142,7 @@ function buildPeriodControl(host, {unit, label, describedBy}, {navigate, open}) 
     return {choose, previous, next, trigger};
 }
 
+/** Offer range shortcuts only when the page accepts a multi-day selection. */
 function periodPresets(dayOnly) {
     if (dayOnly) return [["today", "Today"], ["yesterday", "Yesterday"], ["custom", "Choose day"]];
     return [["today", "Today"], ["yesterday", "Yesterday"], ["week", "This week"], ["seven", "Last 7 days"],

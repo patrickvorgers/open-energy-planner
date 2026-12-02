@@ -56,6 +56,7 @@ function visibleHeading(format, width, relative) {
 /** Keep the full accessible description even when a clipped day has no room for text. */
 function dayHeadingText({date, start, today, tomorrow}, width, utc) {
     const instant = Date.parse(date + "T12:00:00Z");
+    /** Use UTC only when the chart explicitly requests a UTC calendar. */
     const format = parts => when(utc ? instant : start, parts, utc ? "UTC" : undefined);
     const relative = date === today ? "Today" : date === tomorrow ? "Tomorrow" : null;
     const full = `${relative ? relative + ": " : ""}${format({weekday: "long", year: "numeric", month: "long", day: "numeric"})}`;

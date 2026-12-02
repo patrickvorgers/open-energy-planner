@@ -1,3 +1,4 @@
+/** Plot recorded forecast, measurement and irradiance intervals with accessible evidence controls. */
 import {calendarDays, calendarTime} from "./chart_days.js";
 import {when, percentage} from "./display.js";
 
