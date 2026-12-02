@@ -128,7 +128,7 @@ def test_removal_persists_release_and_readdition_without_deleting_history(
     )
 
 
-def _assert_failed_source_removal(source_settings, settings, category, failure_at, monkeypatch):
+def _assert_failed_source_removal(source_settings, settings, category, failure_at):
     """Reject the selected write or commit after the transaction acquires its participants."""
     engine, catalogue, consumers, ev, thermal = source_settings
     service = ev if category == "ev" else thermal
@@ -152,22 +152,23 @@ def _assert_failed_source_removal(source_settings, settings, category, failure_a
         """Reject the real shared database commit before it can become durable."""
         raise OSError("Synthetic appliance commit failure")
 
-    if failure_at == "commit":
-        event.listen(engine, "commit", interrupted_commit)
-    else:
-        monkeypatch.setattr(target, "write", interrupted_write)
-    try:
-        with pytest.raises(OSError):
-            service.configure(settings, catalogue)
-    finally:
+    with pytest.MonkeyPatch.context() as during_write:
         if failure_at == "commit":
-            event.remove(engine, "commit", interrupted_commit)
+            event.listen(engine, "commit", interrupted_commit)
+        else:
+            during_write.setattr(target, "write", interrupted_write)
+        try:
+            with pytest.raises(OSError):
+                service.configure(settings, catalogue)
+        finally:
+            if failure_at == "commit":
+                event.remove(engine, "commit", interrupted_commit)
 
 
 @pytest.mark.parametrize("category", ["ev", "thermal"])
 @pytest.mark.parametrize("failure_at", ["consumer-pointer", "typed-pointer", "commit"])
 def test_failed_removal_rolls_back_both_configuration_namespaces(
-    source_settings, monkeypatch, category, failure_at
+    source_settings, category, failure_at
 ):
     """Faults after either archive write or at commit leave all pointers, archives and live settings exactly unchanged."""
     engine, catalogue, consumers, ev, thermal = source_settings
@@ -178,8 +179,7 @@ def test_failed_removal_rolls_back_both_configuration_namespaces(
     before_selection = consumers.selected
     before_version = consumers.version
     before_typed_version = service.configuration_version
-    with monkeypatch.context() as during_write:
-        _assert_failed_source_removal(source_settings, settings, category, failure_at, during_write)
+    _assert_failed_source_removal(source_settings, settings, category, failure_at)
     assert document_rows(engine) == before_rows
     assert service.state == before_state
     assert service.configuration_version == before_typed_version
