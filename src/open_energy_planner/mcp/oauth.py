@@ -10,6 +10,7 @@ import secrets
 from time import monotonic, time
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
+from ..runtime.diagnostics.logging import request_error_message
 from ..storage.adapters.lifecycle.files import BootstrapDurabilityError, atomic_json
 
 RESOURCE_PATH = "/api/open_energy_planner/mcp"
@@ -26,6 +27,22 @@ MAX_PENDING = 128
 MAX_CLIENTS = 256
 MAX_GRANTS = 64
 UNAPPROVED_CLIENT_LIFETIME = 600
+APPROVED_CLIENT_IDLE_LIFETIME = 90 * 86400
+MAX_CALLBACK_URL_LENGTH = 1024
+MAX_CLIENT_NAME_LENGTH = 80
+MAX_CLIENT_CALLBACKS = 5
+SECRET_LENGTH = 43
+_PUBLIC_ERRORS = (
+    "invalid_client",
+    "invalid_client_metadata",
+    "invalid_grant",
+    "invalid_redirect_uri",
+    "invalid_request",
+    "invalid_scope",
+    "invalid_target",
+    "temporarily_unavailable",
+    "unsupported_grant_type",
+)
 _VERIFIER = re.compile(r"[A-Za-z0-9._~-]{43,128}")
 _CHALLENGE = re.compile(r"[A-Za-z0-9_-]{43}")
 _BEARER = re.compile(r"(?i:Bearer) +([A-Za-z0-9_-]{43})")
@@ -34,6 +51,17 @@ _LOGGER = logging.getLogger(__name__)
 
 class OAuthError(ValueError):
     """Report a standardized error without returning submitted data."""
+
+
+def public_oauth_error(error):
+    """Admit only exact, fixed OAuth error codes and sanitize unknown failures."""
+    return request_error_message(
+        error,
+        logger=_LOGGER,
+        operation="MCP OAuth exchange",
+        safe_messages=_PUBLIC_ERRORS,
+        fallback="server_error",
+    )
 
 
 def _secret():
@@ -53,7 +81,7 @@ def _challenge(verifier):
 
 def _url_parts(value):
     """Reject ambiguous or malformed URL syntax before interpreting an OAuth URI."""
-    if not isinstance(value, str) or not 1 <= len(value) <= 1024:
+    if not isinstance(value, str) or not 1 <= len(value) <= MAX_CALLBACK_URL_LENGTH:
         return None
     if not value.isascii() or any(char.isspace() or ord(char) < 33 for char in value):
         return None
@@ -104,14 +132,19 @@ def _with_query(redirect, **values):
 def _client_metadata(args):
     """Admit only public OAuth clients with bounded, valid callback metadata."""
     redirects = args.get("redirect_uris")
-    if not isinstance(redirects, list) or not 1 <= len(redirects) <= 5:
+    if not isinstance(redirects, list) or not 1 <= len(redirects) <= MAX_CLIENT_CALLBACKS:
         raise OAuthError("invalid_redirect_uri")
     if not all(valid_redirect(uri) for uri in redirects):
         raise OAuthError("invalid_redirect_uri")
     if args.get("token_endpoint_auth_method", "none") != "none":
         raise OAuthError("invalid_client_metadata")
     name = args.get("client_name", "MCP client")
-    if not isinstance(name, str) or not name.strip() or not name.isprintable() or len(name) > 80:
+    if (
+        not isinstance(name, str)
+        or not name.strip()
+        or not name.isprintable()
+        or len(name) > MAX_CLIENT_NAME_LENGTH
+    ):
         raise OAuthError("invalid_client_metadata")
     return {
         "redirect_uris": redirects,
@@ -120,6 +153,14 @@ def _client_metadata(args):
         "grant_types": ["authorization_code", "refresh_token"],
         "response_types": ["code"],
     }
+
+
+def _registration_active(client, now):
+    """Keep approved clients long enough to reconnect and reclaim inactive registration slots."""
+    last_granted = client.get("last_granted")
+    if last_granted is not None:
+        return last_granted + APPROVED_CLIENT_IDLE_LIFETIME > now
+    return client["registered_at"] + UNAPPROVED_CLIENT_LIFETIME > now
 
 
 class OAuthAccess:
@@ -196,9 +237,7 @@ class OAuthAccess:
         return {
             key: client
             for key, client in state["clients"].items()
-            if client.get("approved")
-            or key in protected
-            or client["registered_at"] + UNAPPROVED_CLIENT_LIFETIME > now
+            if key in protected or _registration_active(client, now)
         }
 
     def start(self, origin, args):
@@ -212,7 +251,11 @@ class OAuthAccess:
         try:
             return {"handle": self._pending_request(origin, args, client["client_name"])}
         except OAuthError as error:
-            return {"redirect": _with_query(redirect, error=str(error), state=args.get("state"))}
+            return {
+                "redirect": _with_query(
+                    redirect, error=public_oauth_error(error), state=args.get("state")
+                )
+            }
 
     def _pending_request(self, origin, args, name):
         """Store a bounded, single-use request only for a valid PKCE resource request."""
@@ -332,7 +375,7 @@ class OAuthAccess:
             "refresh_until": now + REFRESH_LIFETIME,
         }
         state["grants"] = grants
-        state["clients"][client_id]["approved"] = True
+        state["clients"][client_id]["last_granted"] = now
         try:
             self._save(state)
         except BootstrapDurabilityError:

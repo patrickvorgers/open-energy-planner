@@ -14,9 +14,14 @@ from .oauth import (
     READ_SCOPE,
     RESOURCE_METADATA,
     RESOURCE_PATH,
+    SECRET_LENGTH,
     OAuthError,
     https_origin,
+    public_oauth_error,
 )
+
+MAX_FORM_FIELDS = 20
+MAX_FORM_VALUE_LENGTH = 2048
 
 
 def resource_metadata(origin, proof):
@@ -49,9 +54,11 @@ def server_metadata(origin):
 def _string_args(body):
     """Validate form data again at the app's paired request boundary."""
     args = body.get("args")
-    if not isinstance(args, dict) or len(args) > 20:
+    if not isinstance(args, dict) or len(args) > MAX_FORM_FIELDS:
         raise OAuthError("invalid_request")
-    if not all(isinstance(value, str) and len(value) <= 2048 for value in args.values()):
+    if not all(
+        isinstance(value, str) and len(value) <= MAX_FORM_VALUE_LENGTH for value in args.values()
+    ):
         raise OAuthError("invalid_request")
     return args
 
@@ -89,7 +96,7 @@ def register_oauth(app, oauth, dispatch, app_details):
                 raise OAuthError("invalid_target")
             return await _exchange(oauth, origin, body, dispatch, app_details)
         except OAuthError as error:
-            return _reply(400, {"error": str(error)})
+            return _reply(400, {"error": public_oauth_error(error)})
         except (OSError, ValueError, TypeError, KeyError):
             return _reply(503, {"error": "temporarily_unavailable"})
 
@@ -166,7 +173,7 @@ def _change_consent(request, oauth, body):
     if not isinstance(body, dict) or type(body.get("allow")) is not bool:
         raise ValueError("Invalid OAuth consent request")
     handle = body.get("request")
-    if not isinstance(handle, str) or len(handle) != 43:
+    if not isinstance(handle, str) or len(handle) != SECRET_LENGTH:
         raise ValueError("Invalid OAuth request handle")
     origin = https_origin(request.headers.get("Origin"))
     if origin is None:

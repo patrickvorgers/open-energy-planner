@@ -12,7 +12,7 @@
         <p id="mcp-https-status" role="status">Checking whether MCP is reachable at your Home Assistant address.</p>
         <div id="mcp-https-address" hidden>
             <p>Add this server URL to a client that supports MCP OAuth. Sign in to Home Assistant and approve read-only access when your browser opens.</p>
-            <label>MCP server URL<input id="mcp-https-url" type="url" readonly></label>
+            <label>MCP server URL<textarea id="mcp-https-url" class="mcp-url-field" rows="2" readonly></textarea></label>
             <div class="settings-actions">
                 <button id="mcp-https-copy" class="secondary" type="button">Copy HTTPS URL</button>
                 <button id="mcp-https-prompt" class="secondary" type="button">Copy HTTPS setup prompt</button>
@@ -34,7 +34,7 @@
     <dl id="mcp-details" class="settings-summary">
         <div id="mcp-address">
             <dt>Local MCP server URL</dt>
-            <dd><input id="mcp-url" aria-label="Local MCP server URL" type="url" readonly></dd>
+            <dd><textarea id="mcp-url" class="mcp-url-field" aria-label="Local MCP server URL" rows="2" readonly></textarea></dd>
         </div>
         <div id="mcp-port-row" hidden>
             <dt>LAN port</dt>

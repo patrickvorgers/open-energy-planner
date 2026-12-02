@@ -31,6 +31,8 @@ routing for **/api/open_energy_planner/**,
 router's forwarding rules.
 
 Use **Disconnect all OAuth clients** in Access to revoke their access immediately.
+A previously connected client needs fresh consent to reconnect. Its registration
+expires 90 days after its last successful OAuth token exchange.
 
 ## Connect manually
 

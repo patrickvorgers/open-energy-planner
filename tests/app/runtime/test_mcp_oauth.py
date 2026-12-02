@@ -347,3 +347,15 @@ def test_oauth_codes_use_elapsed_time_and_approved_client_can_reconnect(tmp_path
     _, next_handle = _state_flow(access, registered)
     assert access.consent(next_handle)["redirect_uri"] == _REDIRECT
     assert not access.authorize(_ISSUER, "Bearer " + tokens["access_token"])
+    time["now"] += oauth.APPROVED_CLIENT_IDLE_LIFETIME
+    time["elapsed"] += oauth.REQUEST_LIFETIME + 1
+    with pytest.raises(oauth.OAuthError, match="invalid_client"):
+        _state_flow(access, registered)
+
+
+def test_oauth_errors_return_canonical_codes_without_exception_contents(caplog):
+    """Hide unowned validation text in both OAuth output and logs."""
+    assert oauth.public_oauth_error(oauth.OAuthError("invalid_scope")) == "invalid_scope"
+    private = "private-oauth-test-sentinel"
+    assert oauth.public_oauth_error(oauth.OAuthError(private)) == "server_error"
+    assert private not in caplog.text

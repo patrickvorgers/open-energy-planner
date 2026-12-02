@@ -21,7 +21,7 @@ def test_access_mcp_access_shows_each_token_once_and_revokes(app_page):
     expect(panel).to_contain_text(
         "MCP (Model Context Protocol) lets a compatible AI assistant read data from Open Energy Planner."
     )
-    expect(panel.get_by_role("status")).to_have_text("MCP access is disabled.")
+    expect(panel.get_by_role("status")).to_have_text("Manual MCP access is disabled.")
     expect(panel.locator("#mcp-url")).to_have_value(url + "/mcp")
     expect(panel.get_by_label("New read token")).to_be_hidden()
     instance_id = panel.locator("#mcp-installation-id").inner_text()
@@ -47,7 +47,7 @@ def test_access_mcp_access_shows_each_token_once_and_revokes(app_page):
     assert token.input_value() != original
     panel.get_by_role("button", name="Revoke and disable").click()
     expect(token).to_be_hidden()
-    expect(panel.get_by_role("status")).to_have_text("MCP access is disabled.")
+    expect(panel.get_by_role("status")).to_have_text("Manual MCP access is disabled.")
 
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
@@ -167,7 +167,9 @@ def test_https_access_requires_this_installation_and_keeps_manual_host_editable(
 
     state["matches"] = True
     page.reload()
-    expect(panel.get_by_label("MCP server URL", exact=True)).to_have_value(origin + resource)
+    https_url = panel.get_by_label("MCP server URL", exact=True)
+    expect(https_url).to_have_value(origin + resource)
+    assert https_url.evaluate("(field) => field.scrollWidth <= field.clientWidth")
     page.evaluate("""Object.defineProperty(navigator, "clipboard", {value: {
         writeText: async value => { window.copiedMcpValue = value; }
     }})""")

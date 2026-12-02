@@ -20,6 +20,7 @@ SERVER_METADATA = "/.well-known/oauth-authorization-server" + OAUTH_PATH
 MAX_BODY_BYTES = 16 * 1024
 REQUESTS_PER_WINDOW = 20
 MAX_TRACKED_SOURCES = 256
+MAX_OAUTH_FORM_FIELDS = 20
 RATE_WINDOW_SECONDS = 60
 RESPONSE_HEADERS = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff"}
 GET_OPERATIONS = {
@@ -86,7 +87,11 @@ async def _args(request, operation):
             from urllib.parse import parse_qsl
 
             return _unique(
-                MultiDict(parse_qsl(data.decode(), keep_blank_values=True, max_num_fields=20))
+                MultiDict(
+                    parse_qsl(
+                        data.decode(), keep_blank_values=True, max_num_fields=MAX_OAUTH_FORM_FIELDS
+                    )
+                )
             )
         if operation != "token" and request.content_type == "application/json":
             return json.loads(data)

@@ -79,7 +79,7 @@ function bindMcpSettings() {
         field("installation-id").textContent = state.installation_id;
         issue.textContent = state.enabled ? "Replace token" : "Enable and create token";
         revoke.hidden = !state.enabled;
-        status.textContent = state.enabled ? "Read-only access is enabled." : "MCP access is disabled.";
+        status.textContent = state.enabled ? "Manual MCP access is enabled." : "Manual MCP access is disabled.";
         field("new-token").value = state.token ?? "";
         field("token-result").hidden = !state.token;
     }
