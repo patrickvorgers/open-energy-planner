@@ -8,17 +8,17 @@ from playwright.sync_api import expect
 
 from open_energy_planner.appliances.ev.ere import MeterEvidence
 from open_energy_planner.history.importer import EnergyEndpoint
-from tests.frontend.browser.helpers import TOKEN
-from tests.frontend.browser.test_appliance_settings import (
-    _save_ev_settings_with_typed_sources,
+from tests.frontend.browser.ev_settings_fixture import (
     discover_charging_sources,
+    save_ev_settings_with_typed_sources,
 )
+from tests.frontend.browser.helpers import TOKEN
 
 
 def test_dutch_ere_settings_use_the_existing_save_flow_and_hide_for_other_countries(app_page):
     """Persist the net rate and period, and hide both editor and status for a Belgian site."""
     page, url = app_page
-    saved = _save_ev_settings_with_typed_sources(app_page)
+    saved = save_ev_settings_with_typed_sources(app_page)
     section = page.get_by_role("group", name="Renewable charging credits (ERE)")
     status = page.locator("#ev-summary")
     expect(status.get_by_text("Off", exact=True)).to_be_visible()
@@ -37,6 +37,7 @@ def test_dutch_ere_settings_use_the_existing_save_flow_and_hide_for_other_countr
     page.get_by_role("button", name="Save settings", exact=True).click()
     expect(page.locator("#dirty")).to_have_text("All changes saved.")
     expect(status.get_by_text("Calendar year", exact=True)).to_be_visible()
+    expect(status.get_by_text("0.08 EUR/kWh", exact=True)).to_be_visible()
     expect(status.get_by_text("Waiting for matching Home Assistant meter history")).to_be_visible()
     headers = {"Authorization": f"Bearer {TOKEN}"}
     assert page.request.get(url + "/v1/ev", headers=headers).json()["points"][0]["ere"] == {

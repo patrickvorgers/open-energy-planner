@@ -159,7 +159,8 @@ For a Home Assistant installation in the Netherlands, open **Settings >
 Appliances > EV charging**, select your charge point and choose **Edit settings**.
 Enable **Include ERE in planning**, select your provider's calendar quarter or
 calendar year, and enter the net amount you receive in EUR per eligible kWh.
-Save with the existing **Save settings** button. Participating charge points
+Save with the existing **Save settings** button. The calculation uses the full
+saved rate. The card displays rates to two decimals. Participating charge points
 share one booking period, rate and gross import limit for the connection.
 ERE planning requires an electricity contract in EUR. Other contract currencies
 use ordinary electricity costs for planning.

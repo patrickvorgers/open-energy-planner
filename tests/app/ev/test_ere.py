@@ -25,7 +25,7 @@ from open_energy_planner.optimization.adapters.highs.ere import _timing
 from open_energy_planner.optimization.domain import Costs, Interval
 from open_energy_planner.planning import InputSnapshot
 from open_energy_planner.solar.calculation.model import SolarInverter
-from tests.app.ev.test_ev_solver import START, solve, work
+from tests.app.ev.support.solver import START, solve, work
 
 ZONE = "Europe/Amsterdam"
 YEAR_START = datetime(2025, 12, 31, 23, tzinfo=UTC)

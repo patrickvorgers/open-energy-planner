@@ -3,13 +3,13 @@
 import pytest
 from playwright.sync_api import expect
 
+from tests.frontend.browser.ev_settings_fixture import add_ev_appliance, open_vehicle_section
 from tests.frontend.browser.helpers import (
     TOKEN,
     add_thermal_appliance,
     discover,
     discover_boiler_sources,
 )
-from tests.frontend.browser.test_appliance_settings import add_ev_appliance, open_vehicle_section
 
 
 @pytest.mark.parametrize("raw,next_key,expected", [("180", "5", "1805"), ("1e", "2", "1e2")])

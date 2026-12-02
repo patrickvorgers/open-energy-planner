@@ -3,8 +3,8 @@
 import pytest
 from playwright.sync_api import expect
 
+from tests.frontend.browser.ev_settings_fixture import add_ev_appliance, open_vehicle_section
 from tests.frontend.browser.helpers import TOKEN, discover
-from tests.frontend.browser.test_appliance_settings import add_ev_appliance, open_vehicle_section
 
 
 def vehicle_source(

@@ -580,7 +580,7 @@ function ereFacts(pointId) {
     if (!saved?.ere) return [["Status", "Off"]];
     const facts = [
         ["Booking period", saved.ere.period === "quarter" ? "Calendar quarter" : "Calendar year"],
-        ["Net compensation", saved.ere.rate.toLocaleString(undefined, {maximumFractionDigits: 8}) + " EUR/kWh"],
+        ["Net compensation", money(saved.ere.rate) + " EUR/kWh"],
     ];
     if (booking) {
         const dates = {dateStyle: "medium", timeStyle: undefined};
