@@ -21,7 +21,7 @@ def test_access_mcp_access_shows_each_token_once_and_revokes(app_page):
     expect(panel).to_contain_text(
         "MCP (Model Context Protocol) lets a compatible AI assistant read data from Open Energy Planner."
     )
-    expect(panel.get_by_role("status")).to_have_text("Manual MCP access is disabled.")
+    expect(panel.locator("#mcp-status")).to_have_text("Manual MCP access is disabled.")
     expect(panel.locator("#mcp-url")).to_have_value(url + "/mcp")
     expect(panel.get_by_label("New read token")).to_be_hidden()
     instance_id = panel.locator("#mcp-installation-id").inner_text()
@@ -34,10 +34,11 @@ def test_access_mcp_access_shows_each_token_once_and_revokes(app_page):
         writeText: async () => { throw new DOMException("Clipboard unavailable"); }
     }})""")
     panel.get_by_role("button", name="Copy setup prompt").click()
-    prompt = panel.get_by_label("MCP setup prompt")
+    prompt = panel.get_by_label("MCP setup prompt", exact=True)
     expect(prompt).to_be_visible()
     assert url + "/mcp" in prompt.input_value()
     assert original not in prompt.input_value()
+    expect(panel.locator("#mcp-copy-status")).to_have_text("Copy the selected Setup prompt.")
     page.reload()
     _sign_in(page)
     expect(panel.locator("#mcp-installation-id")).to_have_text(instance_id)
@@ -47,7 +48,7 @@ def test_access_mcp_access_shows_each_token_once_and_revokes(app_page):
     assert token.input_value() != original
     panel.get_by_role("button", name="Revoke and disable").click()
     expect(token).to_be_hidden()
-    expect(panel.get_by_role("status")).to_have_text("Manual MCP access is disabled.")
+    expect(panel.locator("#mcp-status")).to_have_text("Manual MCP access is disabled.")
 
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
@@ -97,7 +98,12 @@ def test_https_access_requires_this_installation_and_keeps_manual_host_editable(
     issuer = "/api/open_energy_planner/oauth"
     ingress = urlsplit(app_url).path
     app_origin = app_url.removesuffix(ingress)
-    state = {"proof": None, "matches": False, "decision": None, "has_grants": True}
+    state = {
+        "proof": None,
+        "matches": False,
+        "decision": None,
+        "clients": ["Desktop assistant", "Tablet assistant"],
+    }
     handle_id = "n" * 43
     consent = ingress + "/v1/mcp-oauth/consent"
     callback = "http://127.0.0.1:4625/callback"
@@ -129,12 +135,14 @@ def test_https_access_requires_this_installation_and_keeps_manual_host_editable(
                 state["decision"] = route.request.post_data_json
                 route.fulfill(json={"redirect": callback + "?code=synthetic-code"})
             elif route.request.method == "DELETE":
-                state["has_grants"] = False
+                state["clients"] = []
                 route.fulfill(json={"has_grants": False})
             elif urlsplit(route.request.url).query:
                 route.fulfill(json={"client_name": "Example AI client", "redirect_uri": callback})
             else:
-                route.fulfill(json={"has_grants": state["has_grants"]})
+                route.fulfill(
+                    json={"has_grants": bool(state["clients"]), "clients": state["clients"]}
+                )
         elif path == ingress + "/v1/events":
             route.fulfill(status=204)
         elif path == ingress + "/v1/mcp-access":
@@ -154,10 +162,14 @@ def test_https_access_requires_this_installation_and_keeps_manual_host_editable(
         "MCP is not reachable over HTTPS at this address."
     )
     expect(panel.get_by_role("button", name="Copy HTTPS URL")).to_be_hidden()
-    revoke = panel.get_by_role("button", name="Disconnect all OAuth clients")
+    clients = panel.get_by_role("region", name="Authorized clients")
+    expect(clients.get_by_role("listitem")).to_have_text(["Desktop assistant", "Tablet assistant"])
+    revoke = clients.get_by_role("button", name="Disconnect all OAuth clients")
     revoke.click()
     expect(revoke).to_be_hidden()
-    assert not state["has_grants"]
+    expect(clients.get_by_role("list")).to_be_hidden()
+    expect(clients.get_by_role("status")).to_have_text("All OAuth clients disconnected.")
+    assert not state["clients"]
     host = panel.get_by_label("Local hostname or IP address")
     local = panel.get_by_label("Local MCP server URL")
     expect(host).to_have_value("home.example.test")
@@ -169,6 +181,7 @@ def test_https_access_requires_this_installation_and_keeps_manual_host_editable(
     page.reload()
     https_url = panel.get_by_label("MCP server URL", exact=True)
     expect(https_url).to_have_value(origin + resource)
+    expect(clients.get_by_role("status")).to_have_text("No authorized clients.")
     assert https_url.evaluate("(field) => field.scrollWidth <= field.clientWidth")
     page.evaluate("""Object.defineProperty(navigator, "clipboard", {value: {
         writeText: async value => { window.copiedMcpValue = value; }
@@ -179,6 +192,29 @@ def test_https_access_requires_this_installation_and_keeps_manual_host_editable(
     prompt = page.evaluate("window.copiedMcpValue")
     assert origin + resource in prompt and "OAuth sign-in" in prompt
     assert "token" not in prompt
+    https_feedback = panel.locator("#mcp-https-copy-status")
+    expect(https_feedback).to_have_text("HTTPS setup prompt copied to clipboard.")
+    manual = panel.get_by_role("region", name="Connect manually with HTTP")
+    manual.get_by_role("button", name="Copy setup prompt", exact=True).click()
+    expect(manual.locator("#mcp-copy-status")).to_have_text("Setup prompt copied to clipboard.")
+    assert "http://home.example.test:61531/mcp" in page.evaluate("window.copiedMcpValue")
+    expect(https_feedback).to_have_text("HTTPS setup prompt copied to clipboard.")
+
+    scope = panel.get_by_label("HTTPS network access")
+    expect(scope).to_have_value("any")
+    scope.select_option("local")
+    allowed = panel.get_by_label("Allowed local networks")
+    expect(allowed).to_be_visible()
+    allowed.fill("0.0.0.0/0")
+    panel.get_by_role("button", name="Save network access").click()
+    expect(panel.locator("#mcp-network-status")).to_contain_text("Enter up to 16 private networks")
+    allowed.fill("192.168.10.0/24")
+    panel.get_by_role("button", name="Save network access").click()
+    expect(panel.locator("#mcp-network-status")).to_have_text("Network access saved.")
+    page.reload()
+    expect(scope).to_have_value("local")
+    expect(allowed).to_have_value("192.168.10.0/24")
+    _recover_network_access(page, panel, origin + resource)
     page.evaluate(
         "handle => sessionStorage.setItem('open-energy-planner:mcp-consent', handle)", handle_id
     )
@@ -194,3 +230,34 @@ def test_https_access_requires_this_installation_and_keeps_manual_host_editable(
     assert state["decision"] == {"request": handle_id, "allow": True}
     assert page.evaluate("sessionStorage.getItem('open-energy-planner:mcp-consent')") is None
     page.unroute_all(behavior="ignoreErrors")
+
+
+def _recover_network_access(page, panel, resource):
+    """Test the policy recovery and uncertain-durability feedback from Access."""
+    network_path = "**/v1/mcp-oauth/network"
+
+    def recover(route):
+        """Feed an unavailable load followed by a confirmed active replacement."""
+        if route.request.method == "GET":
+            route.fulfill(status=503)
+        else:
+            assert route.request.post_data_json == {
+                "local_only": True,
+                "networks": ["192.168.11.0/24"],
+            }
+            route.fulfill(json={**route.request.post_data_json, "durability_uncertain": True})
+
+    page.route(network_path, recover)
+    page.reload()
+    scope = panel.get_by_label("HTTPS network access")
+    expect(scope).to_have_value("")
+    replace = panel.get_by_role("button", name="Replace network access")
+    expect(replace).to_be_disabled()
+    scope.select_option("local")
+    panel.get_by_label("Allowed local networks").fill("192.168.11.0/24")
+    replace.click()
+    expect(panel.locator("#mcp-network-status")).to_contain_text(
+        "The new network access is active."
+    )
+    expect(panel.get_by_label("MCP server URL", exact=True)).to_have_value(resource)
+    page.unroute(network_path, recover)
