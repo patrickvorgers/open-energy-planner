@@ -81,7 +81,8 @@ def test_configure_restart_and_failed_write_preserve_calibration(documents, monk
     assert reopened.calibration.state == original
 
 
-def test_completed_hold_survives_restart_and_unrelated_edit(documents):
+@pytest.mark.parametrize("restart_during_hold", [False, True])
+def test_completed_hold_survives_restart_and_unrelated_edit(documents, restart_during_hold):
     """Real observations count once, remain independent of an immutable configuration hash and survive a grid edit."""
     battery = InstalledBattery(
         "battery",
@@ -117,6 +118,12 @@ def test_completed_hold_survives_restart_and_unrelated_edit(documents):
             ),
         )
         store.observe(report)
+        if restart_during_hold and minute == 5:
+            store = InstallationStore(documents)
+            progress = store.calibration.document(battery, start + timedelta(minutes=5))
+            assert progress["status"] == "holding"
+            assert progress["hold_until"] == (start + timedelta(minutes=15)).isoformat()
+            assert progress["completed_at"] is None
     assert store.current.version == settings.version
     completed = (start + timedelta(minutes=15)).isoformat()
     assert store.calibration.state["battery"]["completed_at"] == completed
