@@ -205,13 +205,18 @@ def _selection_ready(record, selection):
     selected = selection.get("selected")
     windows = selection.get("windows") or []
     status = record.get("status")
-    collecting = status == "collecting_forward_accuracy" and selected == "baseline" and not windows
-    validated = status == "accuracy_validated" and bool(windows)
-    return (
-        (collecting or validated)
-        and selection.get("completed_windows") == len(windows)
-        and (selected != "baseline" or record.get("weather_features_used") is False)
+    if not _selection_matches_evidence(status, selected, windows):
+        return False
+    return selection.get("completed_windows") == len(windows) and (
+        selected != "baseline" or record.get("weather_features_used") is False
     )
+
+
+def _selection_matches_evidence(status, selected, windows):
+    """Match the lifecycle phase to its expected recorded evidence."""
+    if status == "collecting_forward_accuracy":
+        return selected == "baseline" and not windows
+    return status == "accuracy_validated" and bool(windows)
 
 
 def _trained_device(entity, record, archives, observed):
@@ -220,19 +225,11 @@ def _trained_device(entity, record, archives, observed):
     baseline = record.get("baseline_forecast") or {}
     selection = record.get("model_selection") or {}
     alternatives = _matching_alternatives(archives, baseline)
-    active = alternatives.get(selection.get("selected")) or {}
-    diagnostics = {
-        "model": forecast.get("model"),
-        "trained": bool(forecast.get("training_version")),
-        "weather": _forecast_ready(
-            alternatives.get("weather") or {}, "xgboost-weather-v1", archived=True
-        ),
-        "ridge": _forecast_ready(alternatives.get("ridge") or {}, "ridge-v2", archived=True),
-    }
+    diagnostics = _training_diagnostics(forecast, alternatives)
     observed[entity] = diagnostics
     ready = (
         _selection_ready(record, selection)
-        and _active_forecast_ready(forecast, baseline, active)
+        and _active_forecast_ready(forecast, baseline, alternatives, selection.get("selected"))
         and diagnostics["ridge"]
     )
     if entity == "sensor.oep_test_heat_pump_energy" and not _weather_training_ready(
@@ -242,8 +239,21 @@ def _trained_device(entity, record, archives, observed):
     return ready
 
 
-def _active_forecast_ready(forecast, baseline, active):
+def _training_diagnostics(forecast, alternatives):
+    """Report each fitted alternative even when a live selection cannot pass."""
+    return {
+        "model": forecast.get("model"),
+        "trained": bool(forecast.get("training_version")),
+        "weather": _forecast_ready(
+            alternatives.get("weather") or {}, "xgboost-weather-v1", archived=True
+        ),
+        "ridge": _forecast_ready(alternatives.get("ridge") or {}, "ridge-v2", archived=True),
+    }
+
+
+def _active_forecast_ready(forecast, baseline, alternatives, selected):
     """Verify that the live choice matches the archived candidate and has a fitted baseline."""
+    active = alternatives.get(selected) or {}
     return (
         bool(active)
         and _forecast_ready(forecast, active["model"])
@@ -276,6 +286,15 @@ def _composition_ready(result, records, required):
     )
 
 
+def _demand_composition_ready(demand):
+    """Require both fitted composite forecasts and the partial-history status."""
+    return (
+        demand.get("ridge_status") == "partial_history"
+        and _forecast_ready(demand.get("forecast") or {}, "consumer-composite-v1")
+        and _forecast_ready(demand.get("candidate") or {}, "consumer-composite-v1")
+    )
+
+
 def model_history():
     """Require real fitted candidates and confirm that compared days support model selection.
 
@@ -295,19 +314,14 @@ def model_history():
         result = app_request("consumers").get("result") or {}
         records = {row["entity_id"]: row for row in result.get("devices", [])}
         archives = pending_model_forecasts()
-        ready = True
-        for entity in sorted(required):
-            record = records.get(entity, {})
-            if not _trained_device(entity, record, archives, observed):
-                ready = False
-        if not ready or not _composition_ready(result, records, required):
+        # Collect diagnostics for every required appliance before checking readiness.
+        checks = [
+            _trained_device(entity, records.get(entity, {}), archives, observed)
+            for entity in sorted(required)
+        ]
+        if not all(checks) or not _composition_ready(result, records, required):
             return None
-        demand = app_request("demand")
-        if not (
-            demand.get("ridge_status") == "partial_history"
-            and _forecast_ready(demand.get("forecast") or {}, "consumer-composite-v1")
-            and _forecast_ready(demand.get("candidate") or {}, "consumer-composite-v1")
-        ):
+        if not _demand_composition_ready(app_request("demand")):
             return None
         return result
 
