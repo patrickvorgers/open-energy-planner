@@ -11,6 +11,53 @@ from open_energy_planner.pairing import Pairing
 from tests.ha_contract.support.connection import server
 
 
+async def _authenticate_test_connection(connection, active_failure, token, private_error):
+    """Emit the requested handshake outcome before observing any integration command."""
+    if active_failure == "handshake":
+        await connection.send_json({"type": "unexpected", "message": private_error})
+        await connection.close()
+        return False
+    await connection.send_json({"type": "auth_required"})
+    assert await connection.receive_json() == {"type": "auth", "access_token": token}
+    if active_failure in {"auth_invalid", "auth_malformed"}:
+        await connection.send_json(
+            {
+                "type": "auth_invalid" if active_failure == "auth_invalid" else "unexpected",
+                "message": private_error,
+            }
+        )
+        await connection.close()
+        return False
+    await connection.send_json({"type": "auth_ok"})
+    return True
+
+
+def _assert_supervisor_diagnostics(caplog, failure, recovery, requests, connections):
+    """Distinguish public failure messages and the exact recovery exchange counts."""
+    messages = [record.message for record in caplog.records if record.name == supervisor.__name__]
+    expected = {
+        "unknown_command": ("installation cannot be verified", "restart Home Assistant Core"),
+        "auth_invalid": ("Supervisor token and permissions", "restart the app"),
+    }
+    for text in expected.get(failure, ()):
+        assert any(text in message for message in messages)
+
+    forbidden = []
+    if failure in {"handshake", "auth_malformed"}:
+        forbidden.extend(("Supervisor token and permissions", "authentication rejected"))
+        assert not requests
+    if failure not in {"transport", "malformed", "handshake", "auth_malformed"}:
+        forbidden.append("Supervisor connection unavailable")
+    for text in forbidden:
+        assert not any(text in message for message in messages)
+    if recovery:
+        assert len(connections) == 2
+        assert len(requests) == (1 if failure == "auth_invalid" else 2)
+    elif failure in {"auth_invalid", "handshake", "auth_malformed"}:
+        assert not requests
+        assert any("Retrying in 10 seconds" in message for message in messages)
+
+
 @pytest.mark.parametrize(
     ("failure", "expected", "recovery"),
     [
@@ -61,24 +108,10 @@ def test_supervisor_diagnostics_identify_the_failed_boundary_and_retry(
             await connection.prepare(request)
             connections.append(connection)
             active_failure = None if recovery and len(connections) > 1 else failure
-            if active_failure == "handshake":
-                await connection.send_json({"type": "unexpected", "message": private_error})
-                await connection.close()
+            if not await _authenticate_test_connection(
+                connection, active_failure, token, private_error
+            ):
                 return connection
-            await connection.send_json({"type": "auth_required"})
-            assert await connection.receive_json() == {"type": "auth", "access_token": token}
-            if active_failure in {"auth_invalid", "auth_malformed"}:
-                await connection.send_json(
-                    {
-                        "type": "auth_invalid"
-                        if active_failure == "auth_invalid"
-                        else "unexpected",
-                        "message": private_error,
-                    }
-                )
-                await connection.close()
-                return connection
-            await connection.send_json({"type": "auth_ok"})
             command = await connection.receive_json()
             assert command["type"] == "open_energy_planner/supervisor_link"
             assert command["secret"] == pairing.supervisor_secret
@@ -140,31 +173,11 @@ def test_supervisor_diagnostics_identify_the_failed_boundary_and_retry(
                 task.cancel()
                 with pytest.raises(asyncio.CancelledError):
                     await task
-        messages = [
-            record.message for record in caplog.records if record.name == supervisor.__name__
-        ]
         assert token not in caplog.text and private_error not in caplog.text
         assert pairing.supervisor_secret not in caplog.text
         assert pairing.peer is None
-        if failure == "unknown_command":
-            assert any("installation cannot be verified" in message for message in messages)
-            assert any("restart Home Assistant Core" in message for message in messages)
-        if failure == "auth_invalid":
-            assert any("Supervisor token and permissions" in message for message in messages)
-            assert any("restart the app" in message for message in messages)
-        if failure in {"handshake", "auth_malformed"}:
-            assert not any("Supervisor token and permissions" in message for message in messages)
-            assert not any("authentication rejected" in message for message in messages)
-            assert not requests
-        if failure not in ("transport", "malformed", "handshake", "auth_malformed"):
-            assert not any("Supervisor connection unavailable" in message for message in messages)
-        if recovery:
-            assert len(connections) == 2
-            assert len(requests) == (1 if failure == "auth_invalid" else 2)
-        elif failure in {"auth_invalid", "handshake", "auth_malformed"}:
-            assert not requests
-            assert any("Retrying in 10 seconds" in message for message in messages)
         assert pairing.ui_url == "/app/local_open_energy_planner"
+        _assert_supervisor_diagnostics(caplog, failure, recovery, requests, connections)
 
     asyncio.run(scenario())
 
