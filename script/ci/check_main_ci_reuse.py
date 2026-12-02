@@ -50,19 +50,41 @@ def timestamp(value):
     return result
 
 
-def _main_merge_parents(client, root, repository, commit_sha, tree_sha):
-    """Return the exact merge parents after verifying the signature, tree and associated PR."""
-    commit = client.get(f"{root}/git/commits/{commit_sha}")
+def _verified_commit_parents(commit, commit_sha, tree_sha):
+    """Require the exact signed merge commit and return its two parents."""
+    message = "Main merge identity or signature differs"
     require(
-        commit.get("sha") == commit_sha
-        and commit.get("tree", {}).get("sha") == tree_sha
-        and commit.get("verification", {}).get("verified") is True
-        and commit.get("verification", {}).get("reason") == "valid",
-        "Main merge identity or signature differs",
+        commit.get("sha") == commit_sha and commit.get("tree", {}).get("sha") == tree_sha,
+        message,
     )
+    verification = commit.get("verification", {})
+    require(verification.get("verified") is True and verification.get("reason") == "valid", message)
     parents = commit.get("parents")
     require(isinstance(parents, list) and len(parents) == 2, "Not a two-parent merge")
-    base_sha, head_sha = (sha(parent["sha"]) for parent in parents)
+    return tuple(sha(parent["sha"]) for parent in parents)
+
+
+def _require_matching_merged_pull(pull, commit_sha, parents, repository):
+    """Bind the associated merged PR to the commit, parents and repository."""
+    message = "Merged PR does not identify this main merge"
+    require(pull.get("merged") is True and pull.get("merge_commit_sha") == commit_sha, message)
+    require(pull.get("base", {}).get("ref") == "main", message)
+    for side, parent in zip(("base", "head"), parents, strict=True):
+        require(pull.get(side, {}).get("sha") == parent, message)
+    require(
+        all(
+            pull.get(side, {}).get("repo", {}).get("full_name") == repository
+            for side in ("base", "head")
+        ),
+        message,
+    )
+
+
+def _main_merge_parents(client, repository, commit_sha, tree_sha):
+    """Return the exact merge parents after verifying the signature, tree and associated PR."""
+    root = f"repos/{repository}"
+    commit = client.get(f"{root}/git/commits/{commit_sha}")
+    parents = _verified_commit_parents(commit, commit_sha, tree_sha)
     associated = client.get_list(f"{root}/commits/{commit_sha}/pulls?per_page={API_PAGE_SIZE}")
     require(len(associated) < API_PAGE_SIZE, "Incomplete PR association evidence")
     matching = [
@@ -73,19 +95,20 @@ def _main_merge_parents(client, root, repository, commit_sha, tree_sha):
     require(len(matching) == 1, "Main merge has no unique PR association")
     number = positive_id(matching[0]["number"])
     pull = client.get(f"{root}/pulls/{number}")
+    _require_matching_merged_pull(pull, commit_sha, parents, repository)
+    return parents
+
+
+def _complete_evidence_rows(document, key, message):
+    """Require a complete and bounded page before interpreting its evidence."""
+    rows = document.get(key)
     require(
-        pull.get("merged") is True
-        and pull.get("merge_commit_sha") == commit_sha
-        and pull.get("base", {}).get("ref") == "main"
-        and pull.get("base", {}).get("sha") == base_sha
-        and pull.get("head", {}).get("sha") == head_sha
-        and all(
-            pull.get(side, {}).get("repo", {}).get("full_name") == repository
-            for side in ("base", "head")
-        ),
-        "Merged PR does not identify this main merge",
+        isinstance(rows, list)
+        and type(document.get("total_count")) is int
+        and document["total_count"] == len(rows) <= API_PAGE_SIZE,
+        message,
     )
-    return base_sha, head_sha
+    return rows
 
 
 def _latest_candidate_run(client, root, head_sha):
@@ -94,14 +117,9 @@ def _latest_candidate_run(client, root, head_sha):
         f"{root}/actions/workflows/checks.yaml/runs?event=pull_request"
         f"&head_sha={head_sha}&per_page={API_PAGE_SIZE}"
     )
-    candidates = runs.get("workflow_runs")
-    require(
-        isinstance(candidates, list)
-        and type(runs.get("total_count")) is int
-        and runs["total_count"] == len(candidates)
-        and 0 < len(candidates) <= API_PAGE_SIZE,
-        "Missing or incomplete candidate run evidence",
-    )
+    message = "Missing or incomplete candidate run evidence"
+    candidates = _complete_evidence_rows(runs, "workflow_runs", message)
+    require(bool(candidates), message)
     require(
         len({positive_id(candidate["id"]) for candidate in candidates}) == len(candidates)
         and len({positive_id(candidate["run_number"]) for candidate in candidates})
@@ -111,28 +129,24 @@ def _latest_candidate_run(client, root, head_sha):
     return max(candidates, key=lambda candidate: positive_id(candidate["run_number"]))
 
 
-def _candidate_quality_steps(client, root, run_id, attempt, head_sha):
+def _candidate_quality_steps(client, root, run_attempt, head_sha):
     """Require one passing quality job for the exact attempt before reading its steps."""
+    run_id, attempt = run_attempt
     jobs = client.get(
         f"{root}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page={API_PAGE_SIZE}"
     )
-    rows = jobs.get("jobs")
-    require(
-        isinstance(rows, list)
-        and type(jobs.get("total_count")) is int
-        and jobs["total_count"] == len(rows) <= API_PAGE_SIZE,
-        "Incomplete candidate job evidence",
-    )
+    rows = _complete_evidence_rows(jobs, "jobs", "Incomplete candidate job evidence")
     quality = [job for job in rows if job.get("name") == QUALITY_JOB]
     require(len(quality) == 1, "Missing or ambiguous quality job")
     quality = quality[0]
+    message = "Quality job did not pass this candidate attempt"
     require(
-        quality.get("status") == "completed"
-        and quality.get("conclusion") == "success"
-        and quality.get("run_id") == run_id
-        and quality.get("run_attempt") == attempt
-        and quality.get("head_sha") == head_sha,
-        "Quality job did not pass this candidate attempt",
+        quality.get("status") == "completed" and quality.get("conclusion") == "success", message
+    )
+    require(
+        (quality.get("run_id"), quality.get("run_attempt"), quality.get("head_sha"))
+        == (run_id, attempt, head_sha),
+        message,
     )
     steps = quality.get("steps")
     require(isinstance(steps, list), "Missing candidate suite step evidence")
@@ -171,8 +185,8 @@ def _full_tree_step(marker, base_sha, commit_sha, tree_sha):
     return tree_step + " (" + proven_profile
 
 
-def _candidate_coverage(steps, base_sha, commit_sha, tree_sha):
-    """Bind successful ordered test steps to the exact tree and immutable scope policy."""
+def _successful_tree_marker(steps):
+    """Read one unambiguous successful tested-tree marker."""
     tree_steps = [
         step
         for step in steps
@@ -183,28 +197,34 @@ def _candidate_coverage(steps, base_sha, commit_sha, tree_sha):
         )
     ]
     require(len(tree_steps) == 1, "Missing or ambiguous tested tree proof")
-    test_only = tree_steps[0]["name"].startswith(TEST_TREE_STEP_PREFIX)
-    focused_product = tree_steps[0]["name"].startswith(SELECTED_TREE_STEP_PREFIX)
+    return tree_steps[0]["name"]
+
+
+def _tree_coverage(marker, base_sha, commit_sha, tree_sha):
+    """Independently verify the scope named by the successful tree marker."""
+    test_only = marker.startswith(TEST_TREE_STEP_PREFIX)
+    focused_product = marker.startswith(SELECTED_TREE_STEP_PREFIX)
+    if not (test_only or focused_product):
+        return _full_tree_step(marker, base_sha, commit_sha, tree_sha), False, False, None
+    if test_only:
+        profile = base_test_only_profile(base_sha, commit_sha)
+        prefix = TEST_TREE_STEP_PREFIX
+    else:
+        profile = base_test_only_profile(base_sha, commit_sha, selector="candidate_reuse_profile")
+        prefix = SELECTED_TREE_STEP_PREFIX
+    require(profile is not None, "Immutable base policy does not prove focused coverage")
+    return f"{prefix}{tree_sha} ({profile})", test_only, focused_product, profile
+
+
+def _candidate_coverage(steps, base_sha, commit_sha, tree_sha):
+    """Bind successful ordered test steps to the exact tree and immutable scope policy."""
+    marker = _successful_tree_marker(steps)
+    tree_step, test_only, focused_product, profile = _tree_coverage(
+        marker, base_sha, commit_sha, tree_sha
+    )
     focused = test_only or focused_product
-    profile = (
-        base_test_only_profile(base_sha, commit_sha)
-        if test_only
-        else base_test_only_profile(base_sha, commit_sha, selector="candidate_reuse_profile")
-        if focused_product
-        else None
-    )
-    require(
-        not focused or profile is not None, "Immutable base policy does not prove focused coverage"
-    )
     suite_step = "Selected native and integration suites" if focused else FULL_SUITE_STEP
     completion_step = "Selected CI suite completion" if focused else COMPLETION_STEP
-    tree_step = (
-        f"{TEST_TREE_STEP_PREFIX}{tree_sha} ({profile})"
-        if test_only
-        else f"{SELECTED_TREE_STEP_PREFIX}{tree_sha} ({profile})"
-        if focused_product
-        else _full_tree_step(tree_steps[0]["name"], base_sha, commit_sha, tree_sha)
-    )
     matched_steps = [
         _successful_quality_step(steps, name) for name in (suite_step, completion_step, tree_step)
     ]
@@ -217,6 +237,23 @@ def _candidate_coverage(steps, base_sha, commit_sha, tree_sha):
     return test_only, focused_product, profile
 
 
+def _main_push_tree(event, repository, commit_sha, tree_sha):
+    """Accept an exact non-forced main push before loading candidate evidence."""
+    message = "Not an ordinary main push"
+    require(
+        re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository or "")
+        and event.get("repository", {}).get("full_name") == repository,
+        message,
+    )
+    require(
+        event.get("ref") == "refs/heads/main"
+        and event.get("after") == sha(commit_sha)
+        and event.get("forced") is False,
+        message,
+    )
+    return sha(tree_sha)
+
+
 def check(event, repository, commit_sha, tree_sha, client, now=None):
     """Return original run/bundle identities only after every reuse invariant passes.
 
@@ -227,17 +264,9 @@ def check(event, repository, commit_sha, tree_sha, client, now=None):
     first parent's independent selection and exact profile. Recheck the latest run.
     Any exception is handled by the caller as a request for the full pipeline.
     """
-    require(
-        re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository or "")
-        and event.get("repository", {}).get("full_name") == repository
-        and event.get("ref") == "refs/heads/main"
-        and event.get("after") == sha(commit_sha)
-        and event.get("forced") is False,
-        "Not an ordinary main push",
-    )
-    tree_sha = sha(tree_sha)
+    tree_sha = _main_push_tree(event, repository, commit_sha, tree_sha)
     root = f"repos/{repository}"
-    base_sha, head_sha = _main_merge_parents(client, root, repository, commit_sha, tree_sha)
+    base_sha, head_sha = _main_merge_parents(client, repository, commit_sha, tree_sha)
     workflow = client.get(f"{root}/actions/workflows/checks.yaml")
     workflow_id = positive_id(workflow["id"])
     require(workflow.get("path") == WORKFLOW_PATH, "Unexpected candidate workflow")
@@ -247,39 +276,39 @@ def check(event, repository, commit_sha, tree_sha, client, now=None):
     attempt = positive_id(run["run_attempt"])
     build_number = positive_id(run["run_number"])
 
+    numeric_identity = {
+        "id": run_id,
+        "workflow_id": workflow_id,
+        "run_attempt": attempt,
+        "run_number": build_number,
+    }
+    run_attributes = {
+        "path": WORKFLOW_PATH,
+        "head_sha": head_sha,
+        "event": "pull_request",
+        "status": "completed",
+        "conclusion": "success",
+    }
+
     def eligible_run(value):
         """Bind success to this exact repository, workflow, head and attempt."""
-        return (
-            all(
-                type(value.get(field)) is int
-                for field in ("id", "workflow_id", "run_attempt", "run_number")
-            )
-            and value.get("id") == run_id
-            and value.get("workflow_id") == workflow_id
-            and value.get("path") == WORKFLOW_PATH
-            and value.get("head_sha") == head_sha
-            and value.get("event") == "pull_request"
-            and value.get("status") == "completed"
-            and value.get("conclusion") == "success"
-            and value.get("run_attempt") == attempt
-            and value.get("run_number") == build_number
-            and all(
-                value.get(field, {}).get("full_name") == repository
-                for field in ("repository", "head_repository")
-            )
+        if not all(
+            type(value.get(key)) is int and value[key] == expected
+            for key, expected in numeric_identity.items()
+        ):
+            return False
+        if not all(value.get(key) == expected for key, expected in run_attributes.items()):
+            return False
+        return all(
+            value.get(field, {}).get("full_name") == repository
+            for field in ("repository", "head_repository")
         )
 
     require(eligible_run(run), "Untrusted or unsuccessful candidate run")
-    quality, steps = _candidate_quality_steps(client, root, run_id, attempt, head_sha)
+    quality, steps = _candidate_quality_steps(client, root, (run_id, attempt), head_sha)
     test_only, focused_product, profile = _candidate_coverage(steps, base_sha, commit_sha, tree_sha)
     artifacts = client.get(f"{root}/actions/runs/{run_id}/artifacts?per_page={API_PAGE_SIZE}")
-    rows = artifacts.get("artifacts")
-    require(
-        isinstance(rows, list)
-        and type(artifacts.get("total_count")) is int
-        and artifacts["total_count"] == len(rows) <= API_PAGE_SIZE,
-        "Incomplete artifact evidence",
-    )
+    rows = _complete_evidence_rows(artifacts, "artifacts", "Incomplete artifact evidence")
 
     def original_artifact(artifact_name):
         """Require an original artifact created during this successful candidate attempt."""
@@ -289,18 +318,22 @@ def check(event, repository, commit_sha, tree_sha, client, now=None):
         require(len(matching_artifacts) == 1, f"Missing or ambiguous original {artifact_name}")
         artifact = matching_artifacts[0]
         artifact_id = positive_id(artifact["id"])
+        message = f"Original {artifact_name} is expired or belongs to another candidate attempt"
         require(
             artifact.get("expired") is False
-            and timestamp(artifact.get("expires_at")) > (now or datetime.now(UTC))
-            and timestamp(quality.get("started_at"))
-            <= timestamp(artifact.get("created_at"))
-            <= timestamp(quality.get("completed_at"))
-            and artifact.get("workflow_run", {}).get("id") == run_id
-            and artifact.get("workflow_run", {}).get("head_sha") == head_sha
-            and isinstance(artifact.get("digest"), str)
-            and re.fullmatch(r"sha256:[0-9a-f]{64}", artifact["digest"]),
-            f"Original {artifact_name} is expired or belongs to another candidate attempt",
+            and timestamp(artifact.get("expires_at")) > (now or datetime.now(UTC)),
+            message,
         )
+        require(
+            timestamp(quality.get("started_at"))
+            <= timestamp(artifact.get("created_at"))
+            <= timestamp(quality.get("completed_at")),
+            message,
+        )
+        origin = artifact.get("workflow_run", {})
+        require(origin.get("id") == run_id and origin.get("head_sha") == head_sha, message)
+        digest = artifact.get("digest")
+        require(isinstance(digest, str) and re.fullmatch(r"sha256:[0-9a-f]{64}", digest), message)
         return artifact_id
 
     artifact_id = original_artifact(REPORT_ARTIFACT if test_only else BUNDLE_ARTIFACT)
