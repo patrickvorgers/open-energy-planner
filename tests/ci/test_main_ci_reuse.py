@@ -158,6 +158,61 @@ def test_exact_tested_merge_reuses_original_attempt_and_bundle(evidence):
     assert evidence.run_reads == 2
 
 
+@pytest.fixture
+def delayed_pr_index(evidence):
+    """Describe a platform merge visible directly before the commit association index."""
+    evidence.associated = []
+    evidence.commit.update(
+        message="Merge pull request #12 from owner/codex/branch\n\nTitle",
+        committer={"name": "GitHub", "email": "noreply@github.com"},
+    )
+    evidence.pull["head"]["ref"] = "codex/branch"
+    return evidence
+
+
+def test_empty_index_uses_exact_merged_pull_with_original_evidence(delayed_pr_index):
+    """Recover the original candidate only when the direct merged PR matches exactly."""
+    result = check(delayed_pr_index.event, REPOSITORY, MERGE, TREE, delayed_pr_index, NOW)
+    assert result["reuse"] == "true"
+    assert result["tested_run_id"] == "80"
+    assert result["installation_artifact_id"] == "120"
+    assert delayed_pr_index.run_reads == 2
+
+
+@pytest.mark.parametrize(
+    ("record", "key", "changed_value"),
+    [
+        ("commit", "message", "Ordinary commit title"),
+        ("commit", "message", "Merge pull request #12 from other/codex/branch"),
+        ("commit", "message", "Merge pull request #12 from owner/codex/other"),
+        ("commit", "committer", {"name": "User", "email": "user@example.invalid"}),
+        ("commit", "tree", {"sha": "5" * 40}),
+        ("pull", "number", 13),
+        ("pull", "merged", False),
+        ("pull", "merge_commit_sha", "6" * 40),
+        ("pull", "base", {"ref": "main", "sha": HEAD, "repo": {"full_name": REPOSITORY}}),
+        ("run", "conclusion", "failure"),
+        ("bundle", "expired", True),
+    ],
+)
+def test_empty_index_rejects_missing_or_inconsistent_evidence(
+    delayed_pr_index, record, key, changed_value
+):
+    """Losing any link in the direct evidence chain requires full CI."""
+    getattr(delayed_pr_index, record)[key] = changed_value
+    with pytest.raises(VerificationError):
+        check(delayed_pr_index.event, REPOSITORY, MERGE, TREE, delayed_pr_index, NOW)
+
+
+@pytest.mark.parametrize("matches", [0, 2, 100])
+def test_nonempty_index_rejects_incomplete_or_ambiguous_evidence(delayed_pr_index, matches):
+    """Use the direct route only for an empty list, never for contradictory association results."""
+    wrong_merge = {**delayed_pr_index.pull, "merge_commit_sha": "5" * 40}
+    delayed_pr_index.associated = [delayed_pr_index.pull] * matches or [wrong_merge]
+    with pytest.raises(VerificationError, match="PR association"):
+        check(delayed_pr_index.event, REPOSITORY, MERGE, TREE, delayed_pr_index, NOW)
+
+
 @pytest.fixture(params=["ci", "selected:browser,ci"])
 def focused_product_evidence(evidence, monkeypatch, request):
     """Describe exact CI-only or browser coverage with both original artifact kinds."""

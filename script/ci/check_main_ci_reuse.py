@@ -80,22 +80,55 @@ def _require_matching_merged_pull(pull, commit_sha, parents, repository):
     )
 
 
-def _main_merge_parents(client, repository, commit_sha, tree_sha):
-    """Return the exact merge parents after verifying the signature, tree and associated PR."""
-    root = f"repos/{repository}"
-    commit = client.get(f"{root}/git/commits/{commit_sha}")
-    parents = _verified_commit_parents(commit, commit_sha, tree_sha)
-    associated = client.get_list(f"{root}/commits/{commit_sha}/pulls?per_page={API_PAGE_SIZE}")
+def _platform_merge_reference(commit, repository):
+    """Find one direct PR lookup in a standard GitHub merge header after signature verification."""
+    message = "Main merge has no unique PR association"
+    committer = commit.get("committer")
+    require(isinstance(committer, dict), message)
+    require(
+        (committer.get("name"), committer.get("email")) == ("GitHub", "noreply@github.com"),
+        message,
+    )
+    title = commit.get("message")
+    require(isinstance(title, str), message)
+    match = re.fullmatch(
+        r"Merge pull request #([1-9][0-9]{0,9}) from ([A-Za-z0-9_.-]+)/(\S+)",
+        title.partition("\n")[0],
+    )
+    require(match is not None, message)
+    number, owner, branch = match.groups()
+    require(owner.lower() == repository.partition("/")[0].lower(), message)
+    return int(number), branch
+
+
+def _merge_pull_reference(associated, commit, repository, commit_sha):
+    """Keep ambiguous index results closed and use a direct lookup only when the index is empty."""
     require(len(associated) < API_PAGE_SIZE, "Incomplete PR association evidence")
+    if not associated:
+        return _platform_merge_reference(commit, repository)
     matching = [
         pull
         for pull in associated
         if pull.get("merge_commit_sha") == commit_sha and pull.get("base", {}).get("ref") == "main"
     ]
     require(len(matching) == 1, "Main merge has no unique PR association")
-    number = positive_id(matching[0]["number"])
+    return positive_id(matching[0]["number"]), None
+
+
+def _main_merge_parents(client, repository, commit_sha, tree_sha):
+    """Return the exact merge parents after verifying the signature, tree and merged PR."""
+    root = f"repos/{repository}"
+    commit = client.get(f"{root}/git/commits/{commit_sha}")
+    parents = _verified_commit_parents(commit, commit_sha, tree_sha)
+    associated = client.get_list(f"{root}/commits/{commit_sha}/pulls?per_page={API_PAGE_SIZE}")
+    number, branch = _merge_pull_reference(associated, commit, repository, commit_sha)
     pull = client.get(f"{root}/pulls/{number}")
     _require_matching_merged_pull(pull, commit_sha, parents, repository)
+    if branch is not None:
+        require(
+            positive_id(pull.get("number")) == number and pull.get("head", {}).get("ref") == branch,
+            "Direct merged PR does not match the platform merge reference",
+        )
     return parents
 
 
