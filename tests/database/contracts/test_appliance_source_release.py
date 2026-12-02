@@ -68,32 +68,28 @@ def document_rows(engine):
         ).all()
 
 
-@pytest.mark.parametrize("category", ["ev", "thermal"])
-def test_removal_persists_release_and_readdition_without_deleting_history(
-    source_settings, category
-):
-    """A successful removal releases only its own source across reconstruction and preserves both original archives."""
-    engine, catalogue, consumers, ev, thermal = source_settings
-    service = ev if category == "ev" else thermal
-    settings = ev_settings() if category == "ev" else thermal_settings()
-    field = "points" if category == "ev" else "stores"
-    source = settings[field][0]["energy_entity"]
-    before = document_rows(engine)
-    selected = consumers.selected
-    settings[field] = []
-    service.configure(settings, catalogue)
-    assert service.state[field] == []
-    assert consumers.selected == tuple(row for row in selected if row["entity_id"] != source)
+def _appliance_settings(category, ev, thermal):
+    """Match the typed service, writable settings and admitted source list."""
+    if category == "ev":
+        return ev, ev_settings(), "points"
+    return thermal, thermal_settings(), "stores"
+
+
+def _restored_service(category, source_settings):
+    """Restore both shared consumer ownership and the requested typed configuration."""
+    _engine, catalogue, consumers, ev, thermal = source_settings
     restored_consumers = ConsumerForecasts(consumers.documents)
     restored_consumers.sync(catalogue)
-    assert restored_consumers.selected == consumers.selected
     restored_ev = EVService(ev.documents, restored_consumers, ev.appliances)
-    restored = (
-        restored_ev
-        if category == "ev"
-        else ThermalService(thermal.documents, restored_consumers, thermal.appliances, restored_ev)
+    if category == "ev":
+        return restored_consumers, restored_ev
+    return restored_consumers, ThermalService(
+        thermal.documents, restored_consumers, thermal.appliances, restored_ev
     )
-    assert restored.state[field] == []
+
+
+def _assert_original_forecasts_preserved(engine, before, category):
+    """Compare every retained document after releasing an actively configured source."""
     after = {(row.namespace, row.name): row.payload for row in document_rows(engine)}
     for row in before:
         if row.name not in {
@@ -101,6 +97,26 @@ def test_removal_persists_release_and_readdition_without_deleting_history(
             "ev-state.json" if category == "ev" else "thermal-state.json",
         }:
             assert after[(row.namespace, row.name)] == row.payload
+
+
+@pytest.mark.parametrize("category", ["ev", "thermal"])
+def test_removal_persists_release_and_readdition_without_deleting_history(
+    source_settings, category
+):
+    """A successful removal releases only its own source across reconstruction and preserves both original archives."""
+    engine, catalogue, consumers, ev, thermal = source_settings
+    service, settings, field = _appliance_settings(category, ev, thermal)
+    source = settings[field][0]["energy_entity"]
+    before = document_rows(engine)
+    selected = consumers.selected
+    settings[field] = []
+    service.configure(settings, catalogue)
+    assert service.state[field] == []
+    assert consumers.selected == tuple(row for row in selected if row["entity_id"] != source)
+    restored_consumers, restored = _restored_service(category, source_settings)
+    assert restored_consumers.selected == consumers.selected
+    assert restored.state[field] == []
+    _assert_original_forecasts_preserved(engine, before, category)
     service.configure(ev_settings() if category == "ev" else thermal_settings(), catalogue)
     assert len(service.state[field]) == 1
     assert sum(row["entity_id"] == source for row in consumers.selected) == 1
@@ -112,22 +128,10 @@ def test_removal_persists_release_and_readdition_without_deleting_history(
     )
 
 
-@pytest.mark.parametrize("category", ["ev", "thermal"])
-@pytest.mark.parametrize("failure_at", ["consumer-pointer", "typed-pointer", "commit"])
-def test_failed_removal_rolls_back_both_configuration_namespaces(
-    source_settings, monkeypatch, category, failure_at
-):
-    """Faults after either archive write or at commit leave all pointers, archives and live settings exactly unchanged."""
+def _assert_failed_source_removal(source_settings, settings, category, failure_at, monkeypatch):
+    """Reject the selected write or commit after the transaction acquires its participants."""
     engine, catalogue, consumers, ev, thermal = source_settings
     service = ev if category == "ev" else thermal
-    settings = ev_settings() if category == "ev" else thermal_settings()
-    field = "points" if category == "ev" else "stores"
-    settings[field] = []
-    before_rows = document_rows(engine)
-    before_state = deepcopy(service.state)
-    before_selection = consumers.selected
-    before_version = consumers.version
-    before_typed_version = service.configuration_version
     target = consumers.documents if failure_at == "consumer-pointer" else service.documents
     pointer = (
         "consumer-settings.json"
@@ -158,23 +162,32 @@ def test_failed_removal_rolls_back_both_configuration_namespaces(
     finally:
         if failure_at == "commit":
             event.remove(engine, "commit", interrupted_commit)
+
+
+@pytest.mark.parametrize("category", ["ev", "thermal"])
+@pytest.mark.parametrize("failure_at", ["consumer-pointer", "typed-pointer", "commit"])
+def test_failed_removal_rolls_back_both_configuration_namespaces(
+    source_settings, monkeypatch, category, failure_at
+):
+    """Faults after either archive write or at commit leave all pointers, archives and live settings exactly unchanged."""
+    engine, catalogue, consumers, ev, thermal = source_settings
+    service, settings, field = _appliance_settings(category, ev, thermal)
+    settings[field] = []
+    before_rows = document_rows(engine)
+    before_state = deepcopy(service.state)
+    before_selection = consumers.selected
+    before_version = consumers.version
+    before_typed_version = service.configuration_version
+    with monkeypatch.context() as during_write:
+        _assert_failed_source_removal(source_settings, settings, category, failure_at, during_write)
     assert document_rows(engine) == before_rows
     assert service.state == before_state
     assert service.configuration_version == before_typed_version
     assert consumers.selected == before_selection
     assert consumers.version == before_version
-    restored_consumers = ConsumerForecasts(consumers.documents)
-    restored_consumers.sync(catalogue)
+    restored_consumers, restored = _restored_service(category, source_settings)
     assert restored_consumers.selected == before_selection
-    restored_ev = EVService(ev.documents, restored_consumers, ev.appliances)
-    restored = (
-        restored_ev
-        if category == "ev"
-        else ThermalService(thermal.documents, restored_consumers, thermal.appliances, restored_ev)
-    )
     assert restored.state == before_state
-    if failure_at != "commit":
-        monkeypatch.setattr(target, "write", original_write)
     service.configure(settings, catalogue)
     assert service.state[field] == []
     removed_source = before_state[field][0]["energy_entity"]
@@ -259,14 +272,35 @@ def cache_consumer_history(consumers):
     return consumers.histories, consumers.history_import._chunks, consumers.result
 
 
+def _write_with_existing_meter(source_settings, category, operation):
+    """Exercise one typed write and verify its requested field without changing consumer ownership."""
+    _engine, catalogue, _consumers, ev, thermal = source_settings
+    if category == "ev" and operation == "intent":
+        ev.intent(CAR, "target_soc", 81, NOW, "Europe/Amsterdam")
+        assert ev.state["requests"][ev.state["active_requests"][CAR]]["target_soc"] == 81
+        return
+
+    service, settings, field = _appliance_settings(category, ev, thermal)
+    if operation == "changed-settings":
+        setting, value = ("maximum_w", 21000) if category == "ev" else ("heater_w", 2200)
+        settings[field][0][setting] = value
+        service.configure(settings, catalogue)
+        assert service.state[field][0][setting] == value
+    elif operation == "intent":
+        settings["stores"][0]["enabled"] = False
+        service.configure(settings, catalogue)
+        assert service.state["stores"][0]["enabled"] is False
+    else:
+        service.configure(settings, catalogue)
+
+
 @pytest.mark.parametrize("category", ["ev", "thermal"])
 @pytest.mark.parametrize("operation", ["same-settings", "changed-settings", "intent"])
 def test_unchanged_membership_keeps_real_history_and_forecast_caches(
     source_settings, monkeypatch, category, operation
 ):
     """Saving settings or intent with the same source choices performs no history reads and retains real cached evidence."""
-    _engine, catalogue, consumers, ev, thermal = source_settings
-    service = ev if category == "ev" else thermal
+    _engine, _catalogue, consumers, ev, _thermal = source_settings
     if category == "ev" and operation == "intent":
         planned_requests(ev, NOW)
     histories, chunks, result = cache_consumer_history(consumers)
@@ -284,24 +318,7 @@ def test_unchanged_membership_keeps_real_history_and_forecast_caches(
     monkeypatch.setattr(consumers.documents, "read", observe_read)
     selected = consumers.selected
     version = consumers.version
-    if category == "ev" and operation == "intent":
-        ev.intent(CAR, "target_soc", 81, NOW, "Europe/Amsterdam")
-        assert ev.state["requests"][ev.state["active_requests"][CAR]]["target_soc"] == 81
-    else:
-        settings = ev_settings() if category == "ev" else thermal_settings()
-        if operation == "changed-settings":
-            settings["points" if category == "ev" else "stores"][0][
-                "maximum_w" if category == "ev" else "heater_w"
-            ] = 21000 if category == "ev" else 2200
-        elif operation == "intent":
-            settings["stores"][0]["enabled"] = False
-        service.configure(settings, catalogue)
-        if operation == "changed-settings":
-            assert service.state["points" if category == "ev" else "stores"][0][
-                "maximum_w" if category == "ev" else "heater_w"
-            ] == (21000 if category == "ev" else 2200)
-        elif operation == "intent":
-            assert service.state["stores"][0]["enabled"] is False
+    _write_with_existing_meter(source_settings, category, operation)
     assert reads == []
     assert consumers.selected == selected and consumers.version == version
     assert consumers.histories is histories
@@ -337,6 +354,45 @@ def test_changed_weather_choice_reloads_history_and_invalidates_result(source_se
     assert set(consumers.histories) == {row["entity_id"] for row in selected}
 
 
+def _write_vehicle_settings(engine, ev, requested, catalogue, fail_commit):
+    """Execute the same vehicle transaction with an optional real commit failure."""
+    if not fail_commit:
+        ev.configure(requested, catalogue)
+        return
+
+    def interrupted_commit(_connection):
+        """Reject the independent EV commit before it can become durable."""
+        raise OSError("Synthetic vehicle-only commit failure")
+
+    event.listen(engine, "commit", interrupted_commit)
+    try:
+        with pytest.raises(OSError, match="vehicle-only"):
+            ev.configure(requested, catalogue)
+    finally:
+        event.remove(engine, "commit", interrupted_commit)
+
+
+def _vehicle_only_request(operation):
+    """Change vehicles independently of the already empty typed source membership."""
+    requested = ev_settings()
+    requested["points"] = []
+    if operation == "edit":
+        requested["vehicles"][0]["capacity_kwh"] = 61
+    elif operation == "remove":
+        requested["vehicles"] = []
+
+    return requested
+
+
+def _assert_persisted_vehicle_update(state, before_state, requested, operation):
+    """Check changed vehicle evidence independently of the unchanged source ownership."""
+    assert state != before_state
+    assert not state["points"]
+    assert [row["id"] for row in state["vehicles"]] == [row["id"] for row in requested["vehicles"]]
+    if operation == "edit":
+        assert state["vehicles"][0]["capacity_kwh"] == 61
+
+
 @pytest.mark.parametrize("operation", ["add", "edit", "remove"])
 @pytest.mark.parametrize("fail_commit", [False, True], ids=["persist", "rollback"])
 def test_vehicle_only_changes_preserve_unreadable_consumer_ownership(
@@ -357,28 +413,8 @@ def test_vehicle_only_changes_preserve_unreadable_consumer_ownership(
     before_state = deepcopy(ev.state)
     before_consumer = consumers.document()
     before_version = consumers.version
-    requested = ev_settings()
-    requested["points"] = []
-    if operation == "edit":
-        requested["vehicles"][0]["capacity_kwh"] = 61
-    elif operation == "remove":
-        requested["vehicles"] = []
-
-    def interrupted_commit(_connection):
-        """Reject the independent EV commit before it can become durable."""
-        raise OSError("Synthetic vehicle-only commit failure")
-
-    if fail_commit:
-        event.listen(engine, "commit", interrupted_commit)
-    try:
-        if fail_commit:
-            with pytest.raises(OSError, match="vehicle-only"):
-                ev.configure(requested, catalogue)
-        else:
-            ev.configure(requested, catalogue)
-    finally:
-        if fail_commit:
-            event.remove(engine, "commit", interrupted_commit)
+    requested = _vehicle_only_request(operation)
+    _write_vehicle_settings(engine, ev, requested, catalogue, fail_commit)
     assert consumers.document() == before_consumer
     assert consumers.version == before_version
     assert consumers.issue == "consumer_configuration_unreadable"
@@ -392,13 +428,7 @@ def test_vehicle_only_changes_preserve_unreadable_consumer_ownership(
     if fail_commit:
         assert after_rows == before_rows and ev.state == before_state
     else:
-        assert ev.state != before_state
-        assert not ev.state["points"]
-        assert [row["id"] for row in ev.state["vehicles"]] == [
-            row["id"] for row in requested["vehicles"]
-        ]
-        if operation == "edit":
-            assert ev.state["vehicles"][0]["capacity_kwh"] == 61
+        _assert_persisted_vehicle_update(ev.state, before_state, requested, operation)
 
 
 @pytest.mark.parametrize("category", ["ev", "thermal"])

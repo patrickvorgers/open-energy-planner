@@ -409,6 +409,10 @@ def test_short_device_history_retains_independent_forecasts_and_unmodelled_load(
         config(), (household,), (), now, runtime.consumers.inputs()
     )
     assert candidate.model == "consumer-composite-v1"
+    assert candidate.configuration_version == config().version
+    assert candidate.issued_at == now
+    assert result["residual"]["configuration_version"] == candidate.configuration_version
+    assert result["residual"]["issued_at"] == candidate.issued_at.isoformat()
     assert result["status"] == "partial_history"
     assert (
         result["detail"]
