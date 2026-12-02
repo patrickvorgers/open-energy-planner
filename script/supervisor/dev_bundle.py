@@ -10,6 +10,7 @@ import tarfile
 import tempfile
 import zipfile
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 
@@ -79,8 +80,8 @@ def _pull_matches_source(pull, head, event):
     return revision == head
 
 
-def _verified_merge(client, root, head, event):
-    """Resolve exactly one signed source merge still reachable from main."""
+def _merged_pull_revision(client, root, head, event):
+    """Resolve the unique same-repository merged PR for the source revision."""
     associated = client.get_list(f"{root}/commits/{head}/pulls?per_page={API_PAGE_SIZE}")
     require(len(associated) < API_PAGE_SIZE, "Incomplete merged PR evidence")
     candidates = [
@@ -100,7 +101,12 @@ def _verified_merge(client, root, head, event):
         and _pull_matches_source(pull, head, event),
         "CI source PR has not been merged onto main",
     )
-    merged_sha = sha(pull.get("merge_commit_sha"))
+    return sha(pull.get("merge_commit_sha"))
+
+
+def _verified_merge(client, root, head, event):
+    """Require the source merge to be signed and still reachable from main."""
+    merged_sha = _merged_pull_revision(client, root, head, event)
     merged = client.get(f"{root}/git/commits/{merged_sha}")
     require(
         merged.get("sha") == merged_sha
@@ -118,67 +124,81 @@ def _verified_merge(client, root, head, event):
     return merged_sha, tree
 
 
-def _job_completed_for_attempt(job, run_id, attempt, head):
+@dataclass(frozen=True)
+class _RunAttempt:
+    """Identity required by both the original jobs and their published artifact."""
+
+    run_id: int
+    attempt: int
+    head: str
+
+
+def _job_completed_for_attempt(job, original):
     """Match a completed successful job to the exact verified run attempt and source."""
     return (
         job.get("status") == "completed"
         and job.get("conclusion") == "success"
-        and job.get("run_id") == run_id
-        and job.get("run_attempt") == attempt
-        and job.get("head_sha") == head
+        and job.get("run_id") == original.run_id
+        and job.get("run_attempt") == original.attempt
+        and job.get("head_sha") == original.head
     )
 
 
-def _quality_job(jobs, run_id, attempt, head, tree):
+def _successful_step(steps, name):
+    """Match exactly one completed successful step."""
+    matching = [step for step in steps if step.get("name") == name]
+    return (
+        len(matching) == 1
+        and matching[0].get("status") == "completed"
+        and matching[0].get("conclusion") == "success"
+    )
+
+
+def _tree_step_passed(steps, tree, *, full_suite):
+    """Accept the focused marker skip only after committed package validation."""
+    matches = [step for step in steps if step.get("name") == TREE_STEP_PREFIX + tree]
+    return (
+        len(matches) == 1
+        and matches[0].get("status") == "completed"
+        and matches[0].get("conclusion") in ({"success"} if full_suite else {"success", "skipped"})
+    )
+
+
+def _quality_job(jobs, original, tree):
     """Require one quality job with successful package steps and the tested source tree."""
     quality = [job for job in jobs if job.get("name") == QUALITY_JOB]
     require(len(quality) == 1, "Missing original quality job")
     quality = quality[0]
     steps = quality.get("steps", [])
-
-    def succeeded(name):
-        """Require a unique completed successful step rather than a name or aggregate result."""
-        matching = [step for step in steps if step.get("name") == name]
-        return (
-            len(matching) == 1
-            and matching[0].get("status") == "completed"
-            and matching[0].get("conclusion") == "success"
-        )
-
-    full_suite = succeeded(FULL_SUITE_STEP)
-    selected_suite = succeeded("Selected native and integration suites")
-    tree_steps = [step for step in steps if step.get("name") == TREE_STEP_PREFIX + tree]
+    full_suite = _successful_step(steps, FULL_SUITE_STEP)
+    selected_suite = _successful_step(steps, "Selected native and integration suites")
     require(
-        _job_completed_for_attempt(quality, run_id, attempt, head)
+        _job_completed_for_attempt(quality, original)
         and full_suite != selected_suite
         and all(
-            succeeded(name)
+            _successful_step(steps, name)
             for name in (
                 "Capture the checked-out source tree",
                 "Build matched private installation bundle",
                 "Preserve matched installation artifacts",
             )
         )
-        and len(tree_steps) == 1
-        and tree_steps[0].get("status") == "completed"
-        # Focused CI intentionally skips the full-only marker after validating its committed package.
-        and tree_steps[0].get("conclusion")
-        in ({"success"} if full_suite else {"success", "skipped"}),
+        and _tree_step_passed(steps, tree, full_suite=full_suite),
         "Actual selected suites, packaged source or merged tested tree did not pass this attempt",
     )
     return quality
 
 
-def _require_candidate_admission(jobs, run_id, attempt, head):
+def _require_candidate_admission(jobs, original):
     """Require the PR candidate admission job from the same attempt as quality validation."""
     admission = [job for job in jobs if job.get("name") == "Candidate and pre-build checks"]
     require(
-        len(admission) == 1 and _job_completed_for_attempt(admission[0], run_id, attempt, head),
+        len(admission) == 1 and _job_completed_for_attempt(admission[0], original),
         "Candidate admission did not pass",
     )
 
 
-def _original_bundle(artifacts, quality, run_id, head, archive_digest):
+def _original_bundle(artifacts, quality, original, archive_digest):
     """Require the exact original build artifact from the verified quality job."""
     bundles = [item for item in artifacts if item.get("name") == BUNDLE_ARTIFACT]
     require(len(bundles) == 1, "Missing original installation bundle")
@@ -189,18 +209,16 @@ def _original_bundle(artifacts, quality, run_id, head, archive_digest):
         and timestamp(quality.get("started_at"))
         <= timestamp(artifact.get("created_at"))
         <= timestamp(quality.get("completed_at"))
-        and artifact.get("workflow_run", {}).get("id") == run_id
-        and artifact.get("workflow_run", {}).get("head_sha") == head
+        and artifact.get("workflow_run", {}).get("id") == original.run_id
+        and artifact.get("workflow_run", {}).get("head_sha") == original.head
         and artifact.get("digest") == "sha256:" + archive_digest,
         "Bundle differs from the original unexpired CI artifact",
     )
     return artifact
 
 
-def evidence(client, run_id, archive_digest):
-    """Bind a successful original run and artifact to a verified merge that remains on main."""
-    root = f"repos/{REPOSITORY}"
-    run_id = positive_id(run_id)
+def _original_run(client, root, run_id):
+    """Validate the successful Checks run and retain its original attempt identity."""
     run = client.get(f"{root}/actions/runs/{run_id}")
     workflow = client.get(f"{root}/actions/workflows/checks.yaml")
     head = sha(run.get("head_sha"))
@@ -220,20 +238,28 @@ def evidence(client, run_id, archive_digest):
         ),
         "CI run is not a successful original Checks run",
     )
-    merged_sha, tree = _verified_merge(client, root, head, run["event"])
+    return run, _RunAttempt(run_id, attempt, head), number
+
+
+def evidence(client, run_id, archive_digest):
+    """Bind a successful original run and artifact to a verified merge that remains on main."""
+    root = f"repos/{REPOSITORY}"
+    run_id = positive_id(run_id)
+    run, original, number = _original_run(client, root, run_id)
+    merged_sha, tree = _verified_merge(client, root, original.head, run["event"])
     jobs = complete_rows(
         client.get(
-            f"{root}/actions/runs/{run_id}/attempts/{attempt}/jobs?per_page={API_PAGE_SIZE}"
+            f"{root}/actions/runs/{run_id}/attempts/{original.attempt}/jobs?per_page={API_PAGE_SIZE}"
         ),
         "jobs",
     )
-    quality = _quality_job(jobs, run_id, attempt, head, tree)
+    quality = _quality_job(jobs, original, tree)
     if run["event"] == "pull_request":
-        _require_candidate_admission(jobs, run_id, attempt, head)
+        _require_candidate_admission(jobs, original)
     artifacts = complete_rows(
         client.get(f"{root}/actions/runs/{run_id}/artifacts?per_page={API_PAGE_SIZE}"), "artifacts"
     )
-    artifact = _original_bundle(artifacts, quality, run_id, head, archive_digest)
+    artifact = _original_bundle(artifacts, quality, original, archive_digest)
     refreshed = client.get(f"{root}/actions/runs/{run_id}")
     require(
         all(
@@ -255,7 +281,7 @@ def evidence(client, run_id, archive_digest):
     return {
         "run_id": run_id,
         "artifact_id": positive_id(artifact.get("id")),
-        "build": f"{number}.{attempt}",
+        "build": f"{number}.{original.attempt}",
         "merge": merged_sha,
         "tree": tree,
         "digest": archive_digest,
@@ -295,6 +321,18 @@ def _archive_name(name):
     return path.as_posix()
 
 
+def _archive_member(member, *, tar):
+    """Validate the destination and file kind before allocating or decoding member contents."""
+    name = _archive_name(member.name if tar else member.filename)
+    if member.isdir() if tar else member.is_dir():
+        return None
+    require(
+        member.isfile() if tar else (member.external_attr >> 16) & 0o170000 in {0, 0o100000},
+        "Archive links or special files are not allowed",
+    )
+    return name, member.size if tar else member.file_size
+
+
 def archive_files(data, *, tar=False):
     """Read bounded regular files only, rejecting traversal, links and duplicate destinations."""
     require(len(data) <= MAX_ARCHIVE_BYTES, "Archive exceeds compressed size limit")
@@ -309,20 +347,14 @@ def archive_files(data, *, tar=False):
         members = archive.getmembers() if tar else archive.infolist()
         require(len(members) <= MAX_ARCHIVE_FILES, "Too many archive members")
         for member in members:
-            name = member.name if tar else member.filename
-            filename = _archive_name(name)
-            if member.isdir() if tar else member.is_dir():
+            entry = _archive_member(member, tar=tar)
+            if entry is None:
                 continue
-            require(
-                member.isfile()
-                if tar
-                else (member.external_attr >> 16) & 0o170000 in {0, 0o100000},
-                "Archive links or special files are not allowed",
-            )
+            filename, size = entry
             destination = filename.casefold()
             require(destination not in destinations, "Duplicate archive file")
             destinations.add(destination)
-            total += member.size if tar else member.file_size
+            total += size
             require(total <= MAX_UNPACKED_BYTES, "Archive exceeds unpacked size limit")
             files[filename] = archive.extractfile(member).read() if tar else archive.read(member)
     require(
@@ -542,16 +574,18 @@ def load(root):
     return validate_cache(root, root / ".local/dev/bundle")
 
 
+def _file_names(directory, root):
+    """List source files relative to the receipt root, ignoring interpreter caches."""
+    return {
+        path.relative_to(root).as_posix()
+        for path in directory.rglob("*")
+        if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc"
+    }
+
+
 def _verify_staged_sources(directory, files):
     """Require unpacked package files to match the staged file names and bytes."""
-    actual = {
-        path.relative_to(directory).as_posix()
-        for path in directory.rglob("*")
-        if path.is_file()
-        and path.relative_to(directory).as_posix() not in {"archive.zip", "receipt.json"}
-        and "__pycache__" not in path.parts
-        and path.suffix != ".pyc"
-    }
+    actual = _file_names(directory, directory) - {"archive.zip", "receipt.json"}
     require(actual == set(files), "CI source files were added or removed")
     require(
         all(
@@ -559,6 +593,16 @@ def _verify_staged_sources(directory, files):
             for name, value in files.items()
         ),
         "CI source files changed",
+    )
+
+
+def _matches_verified_source(path, root, digest):
+    """Hash only a regular checkout file within the validated source root."""
+    return (
+        path.resolve().is_relative_to(root)
+        and path.is_file()
+        and not path.is_symlink()
+        and hashlib.sha256(path.read_bytes()).hexdigest() == digest
     )
 
 
@@ -570,18 +614,12 @@ def _verify_checkout_sources(root, receipt):
     )
     for name in CONTROLLER_DIRECTORIES:
         expected = {path for path in receipt["source_files"] if path.startswith(name + "/")}
-        actual = {
-            path.relative_to(root).as_posix()
-            for path in (root / name).rglob("*")
-            if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc"
-        }
+        actual = _file_names(root / name, root)
         require(actual == expected, "Controller or simulator source files were added or removed")
+    checkout = root.resolve()
     require(
         all(
-            (root / name).resolve().is_relative_to(root.resolve())
-            and (root / name).is_file()
-            and not (root / name).is_symlink()
-            and hashlib.sha256((root / name).read_bytes()).hexdigest() == digest
+            _matches_verified_source(root / name, checkout, digest)
             for name, digest in receipt["source_files"].items()
         ),
         "Checkout differs from the verified merged controller and simulator",

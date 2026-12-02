@@ -141,7 +141,7 @@ def test_mcp_https_registers_with_real_home_assistant_http():
             "server_host": "127.0.0.1",
             "server_port": port,
             "use_x_forwarded_for": True,
-            "trusted_proxies": ["127.0.0.1"],
+            "trusted_proxies": ["127.0.0.1", "192.168.10.250"],
         }
         assert await async_setup_component(hass, "http", {"http": settings})
         register(hass)
@@ -149,7 +149,12 @@ def test_mcp_https_registers_with_real_home_assistant_http():
     async def scenario():
         """Send a request over the trusted forwarded HTTPS path registered by production wiring."""
         async with (
-            running_chain(peer_gateway=True, mcp_ingress=True, before_start=start_http),
+            running_chain(peer_gateway=True, mcp_ingress=True, before_start=start_http) as (
+                _,
+                _,
+                app_url,
+                _,
+            ),
             ClientSession(
                 headers={
                     "Host": "home.example.test",
@@ -168,5 +173,28 @@ def test_mcp_https_registers_with_real_home_assistant_http():
             async with session.get(base + OAUTH_PATH + "/token") as response:
                 assert response.status == 405
                 assert response.headers["Allow"] == "POST"
+            await _assert_real_network_policy(session, app_url, base + RESOURCE_PATH)
 
     asyncio.run(scenario())
+
+
+async def _assert_real_network_policy(session, app_url, resource):
+    """Admit an allowed forwarded client and reject public or proxy-only addresses."""
+    async with session.put(
+        app_url + "/v1/mcp-oauth/network",
+        headers={
+            **INGRESS,
+            "Host": urlsplit(app_url).netloc,
+            "X-Forwarded-For": "",
+            "X-Forwarded-Proto": "",
+        },
+        json={"local_only": True, "networks": ["192.168.10.0/24"]},
+    ) as response:
+        assert response.status == 200
+    async with session.get(resource) as response:
+        assert response.status == 403
+    async with session.get(resource, headers={"X-Forwarded-For": "192.168.10.21"}) as response:
+        assert response.status == 401
+    for source in ("192.168.10.250", "192.168.10.21, 192.0.2.10"):
+        async with session.get(resource, headers={"X-Forwarded-For": source}) as response:
+            assert response.status == 403

@@ -7,6 +7,7 @@ from aiohttp import web
 from ..ingress import INGRESS_PEER, prefix
 from ..runtime.settings_reads import mark_command_free
 from .access import NO_STORE
+from .network_settings import register_network
 from .oauth import (
     BRIDGE_PATH,
     CONSENT_PATH,
@@ -94,6 +95,8 @@ def register_oauth(app, oauth, dispatch, app_details):
             origin = https_origin(body.get("origin")) if isinstance(body, dict) else None
             if origin is None:
                 raise OAuthError("invalid_target")
+            if not oauth.network.allows(body.get("source")):
+                return _reply(403, {"error": "local_network_required"})
             return await _exchange(oauth, origin, body, dispatch, app_details)
         except OAuthError as error:
             return _reply(400, {"error": public_oauth_error(error)})
@@ -114,6 +117,7 @@ def register_oauth(app, oauth, dispatch, app_details):
         except OSError:
             raise web.HTTPServiceUnavailable(headers=NO_STORE) from None
 
+    register_network(app, oauth.network)
     app.router.add_post(BRIDGE_PATH, bridge)
     app.router.add_get(CONSENT_PATH, consent)
     app.router.add_post(CONSENT_PATH, consent)
@@ -155,7 +159,11 @@ async def _consent(request, oauth):
     """Display, consume or revoke an OAuth grant through authenticated ingress."""
     if request.method == "GET":
         handle = request.query.get("request", "")
-        result = oauth.consent(handle) if handle else {"has_grants": oauth.has_grants()}
+        if handle:
+            result = oauth.consent(handle)
+        else:
+            clients = oauth.authorized_clients()
+            result = {"has_grants": bool(clients), "clients": clients}
     else:
         if request.content_type != "application/json":
             raise ValueError("Invalid OAuth consent request")

@@ -53,8 +53,14 @@ for the LAN endpoint.
 
 The Home Assistant integration exposes an allowlist of public MCP and OAuth
 routes at the HTTPS origin accepted by the Home Assistant server. It forwards bounded requests
-to the app over the existing authenticated, pinned connection. Access
-confirms the HTTPS resource and its installation proof through browser discovery.
+to the app over the existing authenticated, pinned connection. The integration
+uses the effective client IP from the Home Assistant server and excludes addresses
+in its trusted proxy ranges. The app checks the installation's saved HTTPS network
+policy before every public OAuth or MCP operation. Local-only access denies a
+missing source and requires an explicit matching private subnet. The policy is
+persisted in the same private technical data directory as the OAuth verifiers.
+An unreadable saved policy prevents HTTPS authorization and MCP requests.
+Access confirms the HTTPS resource and its installation proof through browser discovery.
 The app grants scope only after a Home Assistant ingress consent decision on that same origin.
 Authorization requests are short-lived and codes are single-use, with S256
 PKCE and exact registered callback binding. The app persists access and refresh

@@ -12,6 +12,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from ..runtime.diagnostics.logging import request_error_message
 from ..storage.adapters.lifecycle.files import BootstrapDurabilityError, atomic_json
+from .network_access import NetworkAccess
 
 RESOURCE_PATH = "/api/open_energy_planner/mcp"
 RESOURCE_METADATA = "/.well-known/oauth-protected-resource" + RESOURCE_PATH
@@ -169,6 +170,7 @@ class OAuthAccess:
     def __init__(self, directory, *, clock=time, elapsed=monotonic):
         """Keep durable grants outside the database and challenges in memory."""
         self.path = directory / "mcp-oauth.json"
+        self.network = NetworkAccess(directory)
         self.clock = clock
         self.elapsed = elapsed
         self.proof = _secret()
@@ -193,11 +195,18 @@ class OAuthAccess:
         """Replace one bounded credential snapshot atomically."""
         atomic_json(self.path, state, mode=0o600)
 
-    def has_grants(self):
-        """Report whether there is still an authorized client."""
-        return any(
-            grant["refresh_until"] > self.clock() for grant in self._read()["grants"].values()
+    def authorized_clients(self):
+        """List names once per client with a current OAuth grant."""
+        state = self._read()
+        now = self.clock()
+        client_ids = {
+            grant["client_id"] for grant in state["grants"].values() if grant["refresh_until"] > now
+        }
+        names = (
+            state["clients"].get(client_id, {}).get("client_name", "MCP client")
+            for client_id in client_ids
         )
+        return sorted(names, key=lambda name: (name.casefold(), name))
 
     def revoke(self):
         """Revoke grants and pending consent while preserving client registrations."""
