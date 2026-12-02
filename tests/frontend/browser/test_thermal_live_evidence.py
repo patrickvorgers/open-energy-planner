@@ -38,18 +38,16 @@ def _configure_boiler(page, url):
     return headers, endpoint, store, response.json()["configuration_version"]
 
 
-def _accept_current_observation(page, endpoint, headers, identity, version):
+def _current_observation(identity, version):
     """Supply measured temperatures and power for this exact configuration revision."""
     now = datetime.now(UTC).isoformat()
-    report = {
+    return {
         "configuration_version": version,
         "at": now,
         "readings": [
             {"id": identity, "temperature_c": 49.25, "power_w": 0, "observed_at": now},
         ],
     }
-    response = page.request.post(endpoint + "/observations", headers=headers, data=report)
-    assert response.ok, response.text()
 
 
 def _capture(page, suffix):
@@ -65,7 +63,10 @@ def test_saved_thermal_revision_retires_old_measurement_from_monitor(app_page):
     """A saved comfort change invalidates prior measurement without inventing a new value."""
     page, url = app_page
     headers, endpoint, store, version = _configure_boiler(page, url)
-    _accept_current_observation(page, endpoint, headers, store["id"], version)
+    observed = page.request.post(
+        endpoint + "/observations", headers=headers, data=_current_observation(store["id"], version)
+    )
+    assert observed.ok, observed.text()
 
     _open_thermal(page, url, "/thermal")
     evidence = page.locator("#thermal-evidence")
