@@ -75,80 +75,251 @@ def test_identical_native_state_reports_refresh_last_reported_without_changing_l
     asyncio.run(scenario())
 
 
+async def _write_native_cycle(hass):
+    """Populate actual Recorder with synthetic original readings and independent units."""
+    fixture = dense_raw_trace()
+    cycle_start = instant(fixture["end"]) - timedelta(hours=1)
+    fixture["power_states"].extend(
+        {
+            "at": (cycle_start + timedelta(seconds=index)).isoformat(),
+            "state": "1000",
+            "unit": "W",
+        }
+        for index in range(1, 143)
+    )
+    fixture["power_states"].sort(key=lambda row: row["at"])
+    offset = dt_util.utcnow() - instant(fixture["end"]) - timedelta(seconds=2)
+    original = {}
+    for identity, field in ((ENTITY, "energy_states"), (POWER, "power_states")):
+        rows = []
+        for point in fixture[field]:
+            at = instant(point["at"]) + offset
+            value, unit = point["state"], point["unit"]
+            if identity == ENTITY:
+                value, unit = str(float(value) * 1000), "Wh"
+            elif value == "3000":
+                value, unit = "3", "kW"
+            state = State(
+                identity,
+                value,
+                {
+                    "unit_of_measurement": unit,
+                    "device_class": "energy" if identity == ENTITY else "power",
+                    "state_class": "total_increasing" if identity == ENTITY else "measurement",
+                },
+                last_updated=at,
+                last_changed=at,
+            )
+            rows.append(state)
+        if identity == POWER:
+            at = rows[0].last_updated + timedelta(seconds=100.5)
+            rows.insert(
+                1,
+                State(
+                    identity,
+                    "0",
+                    {"unit_of_measurement": "kW"},
+                    last_updated=at,
+                    last_changed=rows[0].last_changed,
+                ),
+            )
+        previous = None
+        for state in rows:
+            hass.bus.async_fire(
+                EVENT_STATE_CHANGED,
+                {"entity_id": identity, "old_state": previous, "new_state": state},
+            )
+            previous = state
+        original[identity] = rows
+        hass.states.async_set(identity, rows[-1].state, rows[-1].attributes, force_update=True)
+    await hass.async_block_till_done()
+    await get_instance(hass).async_block_till_done()
+    return original
+
+
+async def _configure_raw_energy(hass, entry, app_url):
+    """Link the measured pair in real Energy settings and admit it through the app."""
+    from homeassistant.components.energy.data import async_get_manager
+
+    from custom_components.open_energy_planner.catalogue import setup_catalogue
+
+    hass.states.async_set(
+        "sensor.raw_grid_power",
+        0,
+        {"unit_of_measurement": "W", "device_class": "power", "state_class": "measurement"},
+    )
+    hass.states.async_set(
+        "sensor.raw_grid_import",
+        100,
+        {
+            "unit_of_measurement": "kWh",
+            "device_class": "energy",
+            "state_class": "total_increasing",
+        },
+    )
+    await configure_energy(
+        hass,
+        entry,
+        [
+            {
+                "type": "grid",
+                "stat_energy_from": "sensor.raw_grid_import",
+                "stat_rate": "sensor.raw_grid_power",
+            }
+        ],
+    )
+    manager = await async_get_manager(hass)
+    await manager.async_update(
+        {"device_consumption": [{"stat_consumption": ENTITY, "stat_rate": POWER}]}
+    )
+    client = entry.runtime_data.client
+    await client.request("POST", "/v1/ha/catalogue", await setup_catalogue(hass))
+    consumers = await client.request("GET", "/v1/consumers")
+    async with (
+        ClientSession(headers={"Authorization": "Bearer " + TOKEN}) as session,
+        session.put(
+            app_url + "/v1/consumers",
+            json={
+                "expected_version": consumers["version"],
+                "selected": [{"entity_id": ENTITY, "weather_sensitive": False}],
+            },
+        ) as saved,
+    ):
+        assert saved.status == 200
+    return client
+
+
+async def _publish_native_frames(client, body, monkeypatch):
+    """Send real captured state evidence through the authenticated peer and admission clock."""
+    from open_energy_planner.appliances.cycles import api as api_module
+
+    clock = [instant(body["end"])]
+
+    class CaptureClock(datetime):
+        """Deliver each genuinely captured fixture at its simulated app admission time."""
+
+        @classmethod
+        def now(cls, tz=None):
+            """Advance HTTP admission without waiting for the entire physical cycle."""
+            return clock[0].astimezone(tz)
+
+    monkeypatch.setattr(api_module, "datetime", CaptureClock)
+    for frame in raw_captures(body):
+        clock[0] = instant(frame["end"])
+        await client.request("POST", "/v1/appliances/raw_history", frame)
+    response = await client.request("POST", "/v1/appliances/raw_history", body)
+    return response
+
+
+async def _assert_learned_native_detail(client, response):
+    """Require the original measured geometry in the detailed selected-device response."""
+    [projected] = response["appliances"]["devices"]
+    assert "profile" in projected, {
+        key: projected.get(key) for key in ("report_coverage", "raw_history")
+    }
+    assert len(projected["profile"]["phase_durations_seconds"]) == 145
+    assert projected["profile"]["phase_durations_seconds"][-2:] == pytest.approx([20, 1179.7])
+    assert projected["raw_history"]["status"] == "complete"
+    assert "power_curve" not in projected["raw_history"]
+    detail = await client.request("GET", "/v1/appliances?raw_entity=" + ENTITY)
+    assert len(detail["devices"]) == 1
+    assert detail["devices"][0]["entity_id"] == ENTITY
+    assert detail["devices"][0]["power_entity"] == POWER
+    assert (
+        max(row["power_w"] or 0 for row in detail["devices"][0]["raw_history"]["power_curve"])
+        == 3000
+    )
+    return projected
+
+
+async def _freeze_task_after_native_capture(entry, client, app_url):
+    """Verify HA projects the accepted task with the learned measured profile."""
+    from custom_components.open_energy_planner.appliances import receive
+
+    native_coordinator = entry.runtime_data
+    native_coordinator.consumer_forecasts = await client.request("GET", "/v1/consumers")
+    receive(native_coordinator, await client.request("GET", "/v1/appliances"))
+    async with (
+        ClientSession(headers={"Authorization": "Bearer " + TOKEN}) as session,
+        session.post(
+            app_url + "/v1/appliances/device", json={"entity_id": ENTITY, "shiftable": True}
+        ) as configured,
+    ):
+        assert configured.status == 200
+    now = dt_util.utcnow()
+    await client.request(
+        "POST",
+        "/v1/appliances/tasks",
+        {
+            "entity_id": ENTITY,
+            "request_id": "raw-peer-frozen",
+            "ready_at": now.isoformat(),
+            "deadline": (now + timedelta(hours=4)).isoformat(),
+        },
+    )
+    receive(native_coordinator, await client.request("GET", "/v1/appliances"))
+    [received] = native_coordinator.appliances["devices"]
+    assert len(received["profile"]["power_w"]) == 145
+    assert received["task"]["profile"] == received["profile"]
+    return received["task"]
+
+
+def _read_recorder_archive(root, started_at):
+    """Decode the persisted cycle record and its original captured frame from fixture storage."""
+    from contextlib import closing
+    from sqlite3 import connect
+
+    from open_energy_planner.storage.adapters.payloads import decode_payload
+
+    database = (root / "app" / "archive.sqlite3").as_uri() + "?mode=ro"
+    with closing(connect(database, uri=True)) as connection:
+        records = [
+            json.loads(decode_payload(payload))
+            for (payload,) in connection.execute(
+                "SELECT payload FROM oep_documents WHERE namespace=? AND name LIKE ?",
+                ("planning", "appliance-raw-%"),
+            )
+        ]
+        [record] = [
+            item
+            for item in records
+            if item["entity_id"] == ENTITY
+            and item["started_at"] == started_at
+            and item["training_usable"]
+        ]
+        [payload] = connection.execute(
+            "SELECT payload FROM oep_documents WHERE namespace=? AND name=?",
+            ("planning", record["history_ref"]),
+        ).fetchone()
+    return record, json.loads(decode_payload(payload))
+
+
+async def _assert_native_replay(client, root, body, cycle, projected, task):
+    """Require stable original evidence and accepted control inputs after a duplicate upload."""
+    started_at = cycle["started_at"]
+    archived, frame = await asyncio.to_thread(_read_recorder_archive, root, started_at)
+    assert archived["power_entity"] == POWER
+    assert archived["quality"] == "recorder_state"
+    accepted_at = instant(frame["end"])
+    for field in ("power_states", "energy_states"):
+        assert frame[field] == [row for row in body[field] if instant(row["at"]) <= accepted_at]
+    replay = await client.request("POST", "/v1/appliances/raw_history", body)
+    [replayed] = replay["appliances"]["devices"]
+    assert replayed["profile"] == projected["profile"]
+    assert replayed["raw_history"]["curve_revision"] == projected["raw_history"]["curve_revision"]
+    assert replayed["task"] == task
+    assert await asyncio.to_thread(_read_recorder_archive, root, started_at) == (archived, frame)
+
+
 def test_native_recorder_retains_original_times_unit_changes_and_explicit_limited_tail(monkeypatch):
-    """Real SQL reads keep same-value attribute changes and never turn an old carry-in into a fresh sample."""
+    """The native capture, accepted archive, replay and HA task retain the same measured source."""
 
     async def scenario():
-        """Write synthetic original State events through Recorder, then use its actual row-limited API."""
+        """Exercise the actual Recorder and pinned write, then re-read the accepted cycle."""
         async with running_chain(
             live=True, recorder=True, fixture_devices=False, peer_gateway=True
-        ) as (
-            hass,
-            entry,
-            app_url,
-            _,
-        ):
-            fixture = dense_raw_trace()
-            cycle_start = instant(fixture["end"]) - timedelta(hours=1)
-            fixture["power_states"].extend(
-                {
-                    "at": (cycle_start + timedelta(seconds=index)).isoformat(),
-                    "state": "1000",
-                    "unit": "W",
-                }
-                for index in range(1, 143)
-            )
-            fixture["power_states"].sort(key=lambda row: row["at"])
-            offset = dt_util.utcnow() - instant(fixture["end"]) - timedelta(seconds=2)
-            original = {}
-            for identity, field in ((ENTITY, "energy_states"), (POWER, "power_states")):
-                rows = []
-                for point in fixture[field]:
-                    at = instant(point["at"]) + offset
-                    value, unit = point["state"], point["unit"]
-                    if identity == ENTITY:
-                        value, unit = str(float(value) * 1000), "Wh"
-                    elif value == "3000":
-                        value, unit = "3", "kW"
-                    state = State(
-                        identity,
-                        value,
-                        {
-                            "unit_of_measurement": unit,
-                            "device_class": "energy" if identity == ENTITY else "power",
-                            "state_class": "total_increasing"
-                            if identity == ENTITY
-                            else "measurement",
-                        },
-                        last_updated=at,
-                        last_changed=at,
-                    )
-                    rows.append(state)
-                if identity == POWER:
-                    at = rows[0].last_updated + timedelta(seconds=100.5)
-                    rows.insert(
-                        1,
-                        State(
-                            identity,
-                            "0",
-                            {"unit_of_measurement": "kW"},
-                            last_updated=at,
-                            last_changed=rows[0].last_changed,
-                        ),
-                    )
-                previous = None
-                for state in rows:
-                    hass.bus.async_fire(
-                        EVENT_STATE_CHANGED,
-                        {"entity_id": identity, "old_state": previous, "new_state": state},
-                    )
-                    previous = state
-                original[identity] = rows
-                hass.states.async_set(
-                    identity, rows[-1].state, rows[-1].attributes, force_update=True
-                )
-            await hass.async_block_till_done()
-            await get_instance(hass).async_block_till_done()
+        ) as (hass, entry, app_url, root):
+            original = await _write_native_cycle(hass)
             coordinator = SimpleNamespace(
                 hass=hass,
                 closed=False,
@@ -166,118 +337,11 @@ def test_native_recorder_retains_original_times_unit_changes_and_explicit_limite
             assert max(cycle["profile"].power_w) == 3000
             assert cycle["profile"].energy_kwh == pytest.approx(23 / 45)
             assert not body["limited"]
-            from homeassistant.components.energy.data import async_get_manager
-
-            from custom_components.open_energy_planner.catalogue import setup_catalogue
-
-            hass.states.async_set(
-                "sensor.raw_grid_power",
-                0,
-                {"unit_of_measurement": "W", "device_class": "power", "state_class": "measurement"},
-            )
-            hass.states.async_set(
-                "sensor.raw_grid_import",
-                100,
-                {
-                    "unit_of_measurement": "kWh",
-                    "device_class": "energy",
-                    "state_class": "total_increasing",
-                },
-            )
-            await configure_energy(
-                hass,
-                entry,
-                [
-                    {
-                        "type": "grid",
-                        "stat_energy_from": "sensor.raw_grid_import",
-                        "stat_rate": "sensor.raw_grid_power",
-                    }
-                ],
-            )
-            manager = await async_get_manager(hass)
-            await manager.async_update(
-                {"device_consumption": [{"stat_consumption": ENTITY, "stat_rate": POWER}]}
-            )
-            client = entry.runtime_data.client
-            await client.request("POST", "/v1/ha/catalogue", await setup_catalogue(hass))
-            consumers = await client.request("GET", "/v1/consumers")
-            async with (
-                ClientSession(headers={"Authorization": "Bearer " + TOKEN}) as session,
-                session.put(
-                    app_url + "/v1/consumers",
-                    json={
-                        "expected_version": consumers["version"],
-                        "selected": [{"entity_id": ENTITY, "weather_sensitive": False}],
-                    },
-                ) as saved,
-            ):
-                assert saved.status == 200
-            from open_energy_planner.appliances.cycles import api as api_module
-
-            clock = [instant(body["end"])]
-
-            class CaptureClock(datetime):
-                """Deliver each genuinely captured fixture at its simulated app admission time."""
-
-                @classmethod
-                def now(cls, tz=None):
-                    """Advance HTTP admission without waiting for the entire physical cycle."""
-                    return clock[0].astimezone(tz)
-
-            monkeypatch.setattr(api_module, "datetime", CaptureClock)
-            for frame in raw_captures(body):
-                clock[0] = instant(frame["end"])
-                await client.request("POST", "/v1/appliances/raw_history", frame)
-            response = await client.request("POST", "/v1/appliances/raw_history", body)
-            [projected] = response["appliances"]["devices"]
-            assert "profile" in projected, {
-                key: projected.get(key) for key in ("report_coverage", "raw_history")
-            }
-            assert len(projected["profile"]["phase_durations_seconds"]) == 145
-            assert projected["profile"]["phase_durations_seconds"][-2:] == pytest.approx(
-                [20, 1179.7]
-            )
-            assert projected["raw_history"]["status"] == "complete"
-            assert "power_curve" not in projected["raw_history"]
-            detail = await client.request("GET", "/v1/appliances?raw_entity=" + ENTITY)
-            assert len(detail["devices"]) == 1
-            assert detail["devices"][0]["entity_id"] == ENTITY
-            assert detail["devices"][0]["power_entity"] == POWER
-            assert (
-                max(
-                    row["power_w"] or 0
-                    for row in detail["devices"][0]["raw_history"]["power_curve"]
-                )
-                == 3000
-            )
-            from custom_components.open_energy_planner.appliances import receive
-
-            native_coordinator = entry.runtime_data
-            native_coordinator.consumer_forecasts = await client.request("GET", "/v1/consumers")
-            receive(native_coordinator, await client.request("GET", "/v1/appliances"))
-            async with (
-                ClientSession(headers={"Authorization": "Bearer " + TOKEN}) as session,
-                session.post(
-                    app_url + "/v1/appliances/device", json={"entity_id": ENTITY, "shiftable": True}
-                ) as configured,
-            ):
-                assert configured.status == 200
-            now = dt_util.utcnow()
-            await client.request(
-                "POST",
-                "/v1/appliances/tasks",
-                {
-                    "entity_id": ENTITY,
-                    "request_id": "raw-peer-frozen",
-                    "ready_at": now.isoformat(),
-                    "deadline": (now + timedelta(hours=4)).isoformat(),
-                },
-            )
-            receive(native_coordinator, await client.request("GET", "/v1/appliances"))
-            [received] = native_coordinator.appliances["devices"]
-            assert len(received["profile"]["power_w"]) == 145
-            assert received["task"]["profile"] == received["profile"]
+            client = await _configure_raw_energy(hass, entry, app_url)
+            response = await _publish_native_frames(client, body, monkeypatch)
+            projected = await _assert_learned_native_detail(client, response)
+            task = await _freeze_task_after_native_capture(entry, client, app_url)
+            await _assert_native_replay(client, root, body, cycle, projected, task)
             monkeypatch.setattr(appliance_raw_history, "MAX_RAW_STATES", 3)
             limited = await appliance_raw_history.capture(coordinator, ENTITY, POWER, True)
             assert limited["limited"] is True
@@ -583,6 +647,29 @@ def test_recorder_sql_failure_keeps_statistics_scan_and_next_appliance(monkeypat
     asyncio.run(scenario())
 
 
+def _receiver_shape(row, target):
+    """Select the native profile affected by the simulated malformed response."""
+    return row["profile"] if target == "learned" else row["task"]["profile"]
+
+
+def _assert_bad_receiver_edits_are_atomic(coordinator, row, target, profile_issue):
+    """Require all rejected response shapes to preserve the preceding HA projection."""
+    from custom_components.open_energy_planner.appliances import receive
+
+    previous = deepcopy(coordinator.appliances)
+    for bad, issue in ((-1, profile_issue), (float("nan"), None), (True, profile_issue)):
+        invalid = deepcopy(row)
+        _receiver_shape(invalid, target)["power_w"][0] = bad
+        with pytest.raises(ValueError, match=issue):
+            receive(coordinator, {"devices": [invalid]})
+        assert coordinator.appliances == previous
+    invalid = deepcopy(row)
+    _receiver_shape(invalid, target)["phase_seconds"] = 60
+    with pytest.raises(ValueError, match="Invalid cycle phase duration"):
+        receive(coordinator, {"devices": [invalid]})
+    assert coordinator.appliances == previous
+
+
 @pytest.mark.parametrize("target", ["learned", "frozen"])
 @pytest.mark.parametrize(
     "count,irregular,accepted",
@@ -620,34 +707,15 @@ def test_native_receiver_applies_profile_specific_phase_limits(target, count, ir
                 if target == "learned"
                 else "Invalid accepted cycle profile"
             )
-            if accepted:
-                receive(coordinator, {"devices": [row]})
-                assert coordinator.appliances["devices"] == [row]
-                assert profile_energy(value) == pytest.approx(0.5 if count == 145 else 128 / 225)
-                previous = deepcopy(coordinator.appliances)
-                for bad, issue in (
-                    (-1, profile_issue),
-                    (float("nan"), None),
-                    (True, profile_issue),
-                ):
-                    invalid = deepcopy(row)
-                    shape = (
-                        invalid["profile"] if target == "learned" else invalid["task"]["profile"]
-                    )
-                    shape["power_w"][0] = bad
-                    with pytest.raises(ValueError, match=issue):
-                        receive(coordinator, {"devices": [invalid]})
-                    assert coordinator.appliances == previous
-                invalid = deepcopy(row)
-                shape = invalid["profile"] if target == "learned" else invalid["task"]["profile"]
-                shape["phase_seconds"] = 60
-                with pytest.raises(ValueError, match="Invalid cycle phase duration"):
-                    receive(coordinator, {"devices": [invalid]})
-                assert coordinator.appliances == previous
-            else:
+            if not accepted:
                 with pytest.raises(ValueError, match=profile_issue):
                     receive(coordinator, {"devices": [row]})
                 assert coordinator.appliances == {}
+                return
+            receive(coordinator, {"devices": [row]})
+            assert coordinator.appliances["devices"] == [row]
+            assert profile_energy(value) == pytest.approx(0.5 if count == 145 else 128 / 225)
+            _assert_bad_receiver_edits_are_atomic(coordinator, row, target, profile_issue)
 
     asyncio.run(scenario())
 

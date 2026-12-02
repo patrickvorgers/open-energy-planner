@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from math import isfinite
 
@@ -25,6 +26,39 @@ HOURLY_COMPILATION_DELAY_HOURS = 1
 _LOGGER = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class RecorderWindow:
+    """Hold the requested UTC bounds and Recorder resolution for one history query."""
+
+    start: datetime
+    end: datetime
+    period: str
+
+
+@dataclass(frozen=True)
+class HistorySource:
+    """Bind the Energy source pair and provenance to the completed Recorder boundary."""
+
+    pair: tuple[str, str]
+    synthetic: bool
+    available_end: datetime
+
+
+@dataclass(frozen=True)
+class ScanPass:
+    """Describe the two independent scan progress and upload contracts."""
+
+    resolution: str
+    request_field: str
+    operation: str
+
+
+HISTORY_SCAN_PASSES = (
+    ScanPass("hour", "history_request", "hourly_history"),
+    ScanPass("5minute", "fine_history_request", "fine_history"),
+)
+
+
 async def capture(hass, entity, power_entity, now):
     """Return paired fine statistics in kWh/W, keeping missing readings explicitly null."""
     end = now.replace(minute=now.minute // SAMPLE_MINUTES * SAMPLE_MINUTES, second=0, microsecond=0)
@@ -43,18 +77,21 @@ def _paired_metadata(metadata, entity, power_entity):
     )
 
 
+def _finite_statistics(rows, field, *, signed):
+    """Preserve Recorder gaps and reject nonfinite or invalidly signed statistics."""
+    values = {}
+    for row in rows:
+        value = row.get(field)
+        if value is not None and (not isfinite(value) or (not signed and value < 0)):
+            value = None
+        values[row["start"]] = value
+    return values
+
+
 def _paired_rows(energy_rows, power_rows, end, sample_seconds):
-    """Join Recorder rows by timestamp, keeping unknown readings and dropping partial samples."""
-    energy = {}
-    for row in energy_rows:
-        cumulative = row.get("sum")
-        energy[row["start"]] = cumulative if cumulative is None or isfinite(cumulative) else None
-    power = {}
-    for row in power_rows:
-        mean_power = row.get("mean")
-        power[row["start"]] = (
-            mean_power if mean_power is None or (isfinite(mean_power) and mean_power >= 0) else None
-        )
+    """Join original timestamps and drop every unfinished sample."""
+    energy = _finite_statistics(energy_rows, "sum", signed=True)
+    power = _finite_statistics(power_rows, "mean", signed=False)
     return [
         {
             "at": dt_util.utc_from_timestamp(stamp).isoformat(),
@@ -72,7 +109,7 @@ async def capture_range(
     """Read one bounded range through Recorder, keeping missing and signed-power faults unknown."""
     if "recorder" not in hass.config.components:
         return []
-    # Daily discovery admits a Recorder bucket that starts before the target.
+    # Daily discovery retains the Recorder bucket that starts before its target.
     sample_seconds = {"5minute": SAMPLE_SECONDS, "hour": HOUR_SECONDS, "day": 0}[period]
 
     def read():
@@ -90,7 +127,10 @@ async def capture_range(
             {"mean", "sum"},
         )
         return _paired_rows(
-            history.get(entity, []), history.get(power_entity, []), end.timestamp(), sample_seconds
+            history.get(entity, []),
+            history.get(power_entity, []),
+            end.timestamp(),
+            sample_seconds,
         )
 
     return await asyncio.wait_for(get_instance(hass).async_add_executor_job(read), timeout_seconds)
@@ -129,28 +169,33 @@ async def process(coordinator):
 
 def _due_sources(coordinator, consumers, state, now):
     """Evaluate each selected meter's eligibility after the preceding meter's refresh."""
-    specialized = set(consumers.get("charging_meters", [])) | set(
-        consumers.get("thermal_meters", [])
-    )
-    options = {row["entity_id"]: row for row in consumers.get("options", [])}
     devices = {row["entity_id"]: row for row in state["devices"]}
-    for selected in consumers.get("selected", []):
+    for entity, power in _selected_source_pairs(consumers):
         if coordinator.closed:
             return
-        entity = selected["entity_id"]
-        if entity in specialized or selected.get("weather_sensitive"):
-            continue
-        power = options.get(entity, {}).get("power_entity")
-        if not power:
-            continue
         key = (entity, power)
         attempts = coordinator.appliance_history_attempts
-        if key in attempts and now < attempts[key]:
+        deadline = attempts.get(key)
+        if deadline is not None and now < deadline:
             continue
         device = devices.get(entity, {})
         if device and device.get("power_entity") != power:
             continue
         yield key, device
+
+
+def _selected_source_pairs(consumers):
+    """Yield only Energy sensor pairs eligible for general appliance learning."""
+    specialized = set(consumers.get("charging_meters", [])) | set(
+        consumers.get("thermal_meters", [])
+    )
+    options = {row["entity_id"]: row for row in consumers.get("options", [])}
+    for selected in consumers.get("selected", []):
+        entity = selected["entity_id"]
+        if entity in specialized or selected.get("weather_sensitive"):
+            continue
+        if power := options.get(entity, {}).get("power_entity"):
+            yield entity, power
 
 
 async def _refresh_source(coordinator, key, device, now):
@@ -163,8 +208,8 @@ async def _refresh_source(coordinator, key, device, now):
     )
     attempts[key] = now + timedelta(seconds=RETRY_SECONDS)
     try:
-        await _refresh_recent_statistics(coordinator, attempts, key, synthetic, now)
-        await _refresh_raw_states(coordinator, attempts, key, synthetic, now)
+        await _refresh_recent_statistics(coordinator, key, synthetic, now)
+        await _refresh_raw_states(coordinator, key, synthetic, now)
         pending = await historical(coordinator, device, entity, power, synthetic, now)
         attempts[key] = now + timedelta(seconds=RETRY_SECONDS if pending else REFRESH_SECONDS)
     except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
@@ -173,8 +218,9 @@ async def _refresh_source(coordinator, key, device, now):
         await _report_scan_failure(coordinator, entity, power)
 
 
-async def _refresh_recent_statistics(coordinator, attempts, key, synthetic, now):
+async def _refresh_recent_statistics(coordinator, key, synthetic, now):
     """Refresh available recent hourly and fine Recorder statistics independently."""
+    attempts = coordinator.appliance_history_attempts
     entity, power = key
     # Recent hourly evidence is useful before years of older batches finish.
     hourly_end = now.replace(minute=0, second=0, microsecond=0)
@@ -212,8 +258,9 @@ async def _refresh_recent_statistics(coordinator, attempts, key, synthetic, now)
             )
 
 
-async def _refresh_raw_states(coordinator, attempts, key, synthetic, now):
+async def _refresh_raw_states(coordinator, key, synthetic, now):
     """Attempt one due raw-state refresh without blocking paired history on transient errors."""
+    attempts = coordinator.appliance_history_attempts
     entity, power = key
     raw_key = (*key, "raw_states")
     if raw_key not in attempts or now >= attempts[raw_key]:
@@ -286,46 +333,53 @@ async def historical(coordinator, device, entity, power, synthetic, now):
         if first is None:
             await status("unavailable")
             return False
+    source = HistorySource((entity, power), synthetic, available_end)
     pending_work = False
-    for resolution, request_field, operation in (
-        ("hour", "history_request", "hourly_history"),
-        ("5minute", "fine_history_request", "fine_history"),
-    ):
+    for scan in HISTORY_SCAN_PASSES:
         if coordinator.closed:
             return pending_work
-        response = await status("processing", first, target.isoformat(), resolution=resolution)
-        current = next(
-            (row for row in response["appliances"]["devices"] if row["entity_id"] == entity), {}
-        )
-        pending = current.get(request_field)
+        response = await status("processing", first, target.isoformat(), resolution=scan.resolution)
+        pending = _device_pending_request(response, entity, scan)
         if not pending:
             continue
         start, end = (datetime.fromisoformat(pending[name]) for name in ("read_start", "read_end"))
+        window = RecorderWindow(start, min(end, source.available_end), scan.resolution)
         try:
-            rows = await capture_range(
-                hass, entity, power, start, min(end, available_end), resolution
-            )
-            response = await client.request(
-                "POST",
-                "/v1/appliances/" + operation,
-                {
-                    "entity_id": entity,
-                    "power_entity": power,
-                    "rows": rows,
-                    "synthetic": synthetic,
-                    **pending,
-                },
-            )
-            current = next(
-                (row for row in response["appliances"]["devices"] if row["entity_id"] == entity), {}
-            )
-            pending_work |= bool(current.get(request_field))
+            response = await _send_history_batch(coordinator, source, scan, pending, window)
+            pending_work |= bool(_device_pending_request(response, entity, scan))
         except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
             raise
         except (ClientError, OSError, ValueError, RuntimeError):
-            await status("failed", resolution=resolution)
+            await status("failed", resolution=scan.resolution)
             pending_work = True
     return pending_work
+
+
+def _device_pending_request(response, entity, scan):
+    """Use only the current Energy source's server-owned scan request."""
+    device = next(
+        (row for row in response["appliances"]["devices"] if row["entity_id"] == entity), {}
+    )
+    return device.get(scan.request_field)
+
+
+async def _send_history_batch(coordinator, source, scan, pending, window):
+    """Read the exact app-issued window and return the app's complete checkpoint response."""
+    entity, power = source.pair
+    rows = await capture_range(
+        coordinator.hass, entity, power, window.start, window.end, window.period
+    )
+    return await coordinator.client.request(
+        "POST",
+        "/v1/appliances/" + scan.operation,
+        {
+            "entity_id": entity,
+            "power_entity": power,
+            "rows": rows,
+            "synthetic": source.synthetic,
+            **pending,
+        },
+    )
 
 
 async def _first_paired_hour(hass, entity, power, target):
