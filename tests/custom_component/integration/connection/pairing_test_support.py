@@ -42,8 +42,9 @@ async def unload_paired_entries(hass):
     finally:
         manager = hass.config_entries
         for entry in manager.async_entries(DOMAIN):
-            if entry.state is ConfigEntryState.LOADED:
-                await manager.async_unload(entry.entry_id)
+            async with entry.setup_lock:
+                if entry.state is ConfigEntryState.LOADED:
+                    await manager.async_unload(entry.entry_id, _lock=False)
 
 
 async def wait_for_pairing(predicate, attempts):
