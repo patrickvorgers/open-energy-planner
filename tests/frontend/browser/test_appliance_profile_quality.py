@@ -1,5 +1,6 @@
 """Representative complete cycles distinguish statistical estimates from followed measured profiles."""
 
+from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 
 import pytest
@@ -110,3 +111,78 @@ def connect_profile(page, url):
     page.goto(url + "/appliance-cycles")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
+
+
+def appliance_mutation(page, url, operation, payload):
+    """Use the real authenticated service and assert a successful durable mutation."""
+    response = page.request.post(
+        f"{url}/v1/appliances/{operation}",
+        headers={"Authorization": "Bearer " + TOKEN},
+        data=payload,
+    )
+    assert response.ok, response.text()
+    return response.json()["result"]
+
+
+@pytest.mark.parametrize("app_site", ["appliance_quality_observed"], indirect=True)
+def test_current_task_cancellation_keeps_followed_archive_after_obsolete_poll(app_page):
+    """A real cancellation and task archive remain visible after an older poll fails."""
+    page, url = app_page
+    page.clock.install()
+    connect_profile(page, url)
+    expect(page.locator("#profile-history")).to_contain_text("Continuously followed profile")
+    archive_rows = page.locator("#detected-cycles > li").all_inner_texts()
+
+    appliance_mutation(page, url, "device", {"entity_id": ENTITY, "shiftable": True})
+    now = datetime.now(UTC)
+    payload = {
+        "entity_id": ENTITY,
+        "request_id": "synthetic-browser-archive",
+        "ready_at": now.isoformat(),
+        "deadline": (now + timedelta(hours=4)).isoformat(),
+    }
+    task = appliance_mutation(page, url, "tasks", payload)
+    page.goto(url + "/appliances")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    card = page.locator(f'[data-appliance-entity="{ENTITY}"]')
+    expect(card).to_contain_text("Task: pending")
+    connected = page.locator("#status").inner_text()
+    held = []
+
+    def hold_poll(route):
+        """Hold only the old read. The cancellation and new projection use the production API."""
+        held.append(route)
+        page.evaluate("document.documentElement.dataset.heldAppliancePoll = 'yes'")
+
+    page.route("**/v1/appliances", hold_poll, times=1)
+    page.clock.fast_forward(10000)
+    expect(page.locator("html")).to_have_attribute("data-held-appliance-poll", "yes")
+    card.get_by_role("button", name="Cancel planning", exact=True).click()
+    confirmation = page.get_by_role("alertdialog", name="Cancel appliance planning?", exact=True)
+    with page.expect_response("**/v1/appliances/cancel") as cancellation:
+        confirmation.get_by_role("button", name="Cancel planning", exact=True).click()
+    assert cancellation.value.ok
+    expect(card).to_contain_text("Task: cancelled")
+
+    page.evaluate("delete document.documentElement.dataset.heldAppliancePoll")
+    page.route("**/v1/appliances", hold_poll, times=1)
+    with page.expect_response(lambda response: response.status == 503):
+        held[0].fulfill(status=503, body="synthetic-obsolete-refresh")
+    page.clock.fast_forward(10000)
+    expect(page.locator("html")).to_have_attribute("data-held-appliance-poll", "yes")
+    expect(page.locator("#status")).to_have_text(connected)
+    expect(card).to_contain_text("Task: cancelled")
+    held[1].continue_()
+
+    replacement = appliance_mutation(
+        page, url, "tasks", {**payload, "request_id": "synthetic-replacement"}
+    )
+    archived = appliance_mutation(page, url, "tasks", payload)
+    assert replacement["id"] != task["id"]
+    assert archived["id"] == task["id"] and archived["status"] == "cancelled"
+    card.get_by_role("link", name="View cycle insights", exact=True).click()
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    expect(page.locator("#profile-history")).to_contain_text("Continuously followed profile")
+    assert page.locator("#detected-cycles > li").all_inner_texts() == archive_rows
