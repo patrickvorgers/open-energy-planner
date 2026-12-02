@@ -27,8 +27,10 @@ def assert_page_heading(surface, title):
     expect(heading).to_have_text(title)
     expect(heading).to_be_visible()
     expect(heading.locator("..")).to_have_text(title)
-    expect(heading.locator("img")).to_be_visible()
-    assert heading.locator("img").evaluate("image => image.complete && image.naturalWidth > 0")
+    icon = heading.locator("img")
+    expect(icon).to_be_visible()
+    expect(icon).to_have_js_property("complete", True)
+    assert icon.evaluate("image => image.naturalWidth > 0")
     expect(surface.locator(".page-header p")).to_have_count(0)
 
 
