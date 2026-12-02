@@ -6,7 +6,7 @@ import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Protocol
 
 from aiohttp import web
 
@@ -35,8 +35,9 @@ if TYPE_CHECKING:
     from open_energy_planner.contracts.storage import ContractStore
     from open_energy_planner.demand.runtime import DemandRuntime
     from open_energy_planner.home_assistant.catalogue import HACatalogue
+    from open_energy_planner.home_assistant.observations import SourceConfiguration
     from open_energy_planner.installation.storage import InstallationStore
-    from open_energy_planner.live_inputs import LiveInputs
+    from open_energy_planner.planning import InputSnapshot
     from open_energy_planner.solar.runtime import SolarRuntime
 
 
@@ -94,6 +95,23 @@ def _confirmable_source(identity, available):
     )
 
 
+class _DiscoveryInputs(Protocol):
+    """The observation capability borrowed from the app's composition root."""
+
+    configuration: SourceConfiguration | None
+    current_snapshot: InputSnapshot | None
+    configuration_issue: Callable[[], str | None]
+
+    def install_configuration(self, configuration: SourceConfiguration) -> None:
+        """Install the source bindings after their configuration was stored."""
+
+    def invalidate(self, reason: str) -> None:
+        """Revoke planning readiness when source ownership changes."""
+
+    async def refresh_async(self) -> None:
+        """Refresh readiness after applying confirmed source ownership."""
+
+
 @dataclass(eq=False, repr=False, kw_only=True)
 class SetupDiscovery:
     """Reconcile authenticated HA metadata under the caller's shared configuration lock."""
@@ -103,7 +121,7 @@ class SetupDiscovery:
     demand: DemandRuntime
     solar: SolarRuntime
     lock: Lock
-    live: LiveInputs | None
+    live: _DiscoveryInputs | None
     persist: Callable[..., Awaitable[None]]
     required: bool
     contracts: ContractStore | None
