@@ -107,6 +107,33 @@ def identity(event, repository):
     return number, base, head
 
 
+def _confirmed_commit_count(client, path, base, head):
+    """Require the current API base/head to match the event and return the commit count."""
+    current = client.get(path)
+    for ref, revision in (("head", head), ("base", base)):
+        metadata = current.get(ref)
+        if not isinstance(metadata, dict) or metadata.get("sha") != revision:
+            raise VerificationError("PR changed during verification. Rerun on the current revision")
+    count = current.get("commits")
+    if type(count) is not int or count < 1:
+        raise VerificationError("GitHub did not provide a valid introduced commit count")
+    return count
+
+
+def _require_verified_commit(client, repository, commit_sha):
+    """Require GitHub verification for the exact enumerated commit."""
+    commit_sha = sha(commit_sha)
+    result = client.get(f"repos/{repository}/git/commits/{commit_sha}")
+    verification = result.get("verification")
+    if (
+        result.get("sha") != commit_sha
+        or not isinstance(verification, dict)
+        or verification.get("verified") is not True
+        or verification.get("reason") != "valid"
+    ):
+        raise VerificationError(f"Commit {commit_sha} is not GitHub Verified")
+
+
 def check(event, repository, client, enumerate_commits=introduced_commits):
     """Require GitHub verification for every introduced commit and recheck the PR range.
 
@@ -116,22 +143,7 @@ def check(event, repository, client, enumerate_commits=introduced_commits):
     number, base, head = identity(event, repository)
     path = f"repos/{repository}/pulls/{number}"
 
-    def confirm_head():
-        """Require the current API base/head to match the event and return the commit count."""
-        current = client.get(path)
-        if (
-            not isinstance(current.get("head"), dict)
-            or not isinstance(current.get("base"), dict)
-            or current.get("head", {}).get("sha") != head
-            or current.get("base", {}).get("sha") != base
-        ):
-            raise VerificationError("PR changed during verification. Rerun on the current revision")
-        count = current.get("commits")
-        if type(count) is not int or count < 1:
-            raise VerificationError("GitHub did not provide a valid introduced commit count")
-        return count
-
-    expected_count = confirm_head()
+    expected_count = _confirmed_commit_count(client, path, base, head)
     commits = enumerate_commits(base, head)
     # Validate even injected enumerators. Never let an incomplete list pass.
     if (
@@ -142,17 +154,8 @@ def check(event, repository, client, enumerate_commits=introduced_commits):
     ):
         raise VerificationError("Incomplete PR commit enumeration")
     for commit_sha in commits:
-        commit_sha = sha(commit_sha)
-        result = client.get(f"repos/{repository}/git/commits/{commit_sha}")
-        verification = result.get("verification")
-        if (
-            result.get("sha") != commit_sha
-            or not isinstance(verification, dict)
-            or verification.get("verified") is not True
-            or verification.get("reason") != "valid"
-        ):
-            raise VerificationError(f"Commit {commit_sha} is not GitHub Verified")
-    if confirm_head() != expected_count:
+        _require_verified_commit(client, repository, commit_sha)
+    if _confirmed_commit_count(client, path, base, head) != expected_count:
         raise VerificationError("PR commit count changed during verification")
     return len(commits)
 
