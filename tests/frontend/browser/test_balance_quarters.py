@@ -1,5 +1,6 @@
 """Quarter-hour presentation preserves physical energy independently of exact accounting edges."""
 
+import re
 from pathlib import Path
 
 import pytest
@@ -13,8 +14,10 @@ def quarter_page(browser):
     with browser.new_context() as context:
         page = context.new_page()
         page.route(
-            "http://quarters.test/balance.js",
-            lambda route: route.fulfill(path=WEB / "balance.js", content_type="text/javascript"),
+            re.compile(r"http://quarters\.test/(?:balance|balance-demand)\.js$"),
+            lambda route: route.fulfill(
+                path=WEB / route.request.url.rsplit("/", 1)[1], content_type="text/javascript"
+            ),
         )
         page.route(
             "http://quarters.test/",
@@ -148,3 +151,31 @@ def test_household_expectation_preserves_archived_submillisecond_edges(quarter_p
         assert result is None
     else:
         assert result == pytest.approx(0.9000005, rel=0, abs=1e-10)
+
+
+@pytest.mark.parametrize(
+    ("change", "expected"),
+    [
+        ({"kwh": 0}, 0),
+        ({"kwh": -0.1}, None),
+        ({"duration_h": 0}, None),
+        ({"duration_h": "0.25"}, None),
+        ({"start": "unavailable"}, None),
+    ],
+    ids=["zero", "negative-energy", "zero-duration", "duration-type", "timestamp"],
+)
+def test_original_household_forecast_does_not_replace_invalid_component_evidence(
+    quarter_page, change, expected
+):
+    """Only valid archived evidence contributes demand, including a real recorded zero."""
+    result = quarter_page.evaluate(
+        """async change => {
+        const {householdForecastEnergy} = await import('/balance.js');
+        const interval = {start:'2026-10-27T12:00:00Z', duration_h:0.25, load_kwh:1};
+        const forecast_steps = [{start:interval.start, duration_h:0.25, kwh:0.5, ...change}];
+        const plan = {input_snapshot:{load_components:[{forecast_steps}]}};
+        return householdForecastEnergy(plan, interval);
+    }""",
+        change,
+    )
+    assert result == expected

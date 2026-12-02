@@ -58,99 +58,94 @@ def test_all_planning_dates_expose_daily_energy(app_page):
     directory = Path("results/ci/planning-day-totals")
     directory.mkdir(parents=True, exist_ok=True)
     for identity in ("plan-chart", "self-consumption-chart", "reference-chart"):
-        card = page.locator("#" + identity).locator("..")
-        heading = card.get_by_role("button", name="Expected energy totals for", exact=False).first
-        expect(heading).to_be_visible()
-        card.evaluate("element => element.scrollIntoView({block:'center'})")
-        heading.hover()
-        tooltip = page.locator("#" + identity + "-tooltip")
-        expect(tooltip).to_be_visible()
-        expect(tooltip.locator(".chart-tooltip-title")).to_have_text(
-            "Expected energy totals: 11/4/2026"
-        )
-        expect(tooltip.locator(".chart-tooltip-total td:first-child")).to_have_text(
-            ["Total expected production", "Total expected energy use"]
-        )
-        expect(tooltip).to_contain_text("kWh")
-        expect(tooltip).not_to_contain_text("SoC")
-        expect(tooltip).to_contain_text("Totals cover this complete calendar day.")
-        expect(tooltip.locator(".chart-tooltip-period")).to_have_count(0)
-        expect_day_benefit(page, url, tooltip, identity, START, START + timedelta(days=1))
-        snapshot = snapshots[identity]
-        # The fixture starts at UTC midnight. Read independently archived kWh, not chart means.
-        expected_import = sum(
-            flow["grid_import"]
-            for interval, flow in zip(
-                snapshot["input_snapshot"]["problem"]["intervals"],
-                snapshot["expected_flows"],
-                strict=True,
-            )
-            if datetime.fromisoformat(interval["start"]) < START + timedelta(days=1)
-        )
-        displayed = tooltip.locator("tr").filter(has_text="Grid import: AC").locator("td").nth(1)
-        assert float(displayed.inner_text().replace(",", "")) == pytest.approx(
-            expected_import, abs=0.00051
-        )
-        base = tooltip.locator("tr").filter(has_text="Household base: AC").locator("td").nth(1)
-        expect(base).to_have_text("-17.54")
-        tooltip_bounds = tooltip.bounding_box()
-        date_bounds = heading.bounding_box()
-        assert (
-            tooltip_bounds["y"] + tooltip_bounds["height"] <= date_bounds["y"] + 1
-            or tooltip_bounds["y"] >= date_bounds["y"] + date_bounds["height"] - 1
-        )
-        assert tooltip_bounds["x"] >= 0
-        assert tooltip_bounds["x"] + tooltip_bounds["width"] <= page.viewport_size["width"]
-        page.screenshot(path=str(directory / f"{identity}-{page.viewport_size['width']}.png"))
-        heading.focus()
-        page.evaluate("id => Chart.getChart(document.getElementById(id)).draw()", identity)
-        expect(heading).to_be_focused()
-        expect(tooltip).to_be_visible()
-        heading.press("Escape")
-        expect(tooltip).to_be_hidden()
-        if page.viewport_size["width"] < 500:
-            page.mouse.move(0, 0)
-            heading.tap()
-            expect(tooltip).to_be_visible()
-            heading.tap()
-            expect(tooltip).to_be_hidden()
-        page.mouse.move(0, 0)
+        check_complete_planning_date(page, url, identity, snapshots[identity], directory)
 
     page.get_by_role("button", name="Next 6 hours", exact=True).click()
     for identity in snapshots:
-        card = page.locator("#" + identity).locator("..")
-        card.evaluate("element => element.scrollIntoView({block:'center'})")
-        heading = card.get_by_role("button", name="Expected energy totals for", exact=False).first
-        heading.focus()
-        tooltip = page.locator("#" + identity + "-tooltip")
-        expect(tooltip.locator(".chart-tooltip-title")).to_have_text(
-            "Expected energy totals: 11/4/2026"
-        )
-        expect(tooltip).to_contain_text("Partial day. Totals cover only the shown planned period.")
-        expect_day_benefit(page, url, tooltip, identity, START, START + timedelta(hours=6))
-        expect(tooltip.locator(".chart-tooltip-period")).to_be_in_viewport()
-        expect(tooltip.locator(".chart-tooltip-period")).to_have_text("From 00:00 to 06:00.")
-        page.screenshot(
-            path=str(directory / f"{identity}-partial-{page.viewport_size['width']}.png")
-        )
-        base = tooltip.locator("tr").filter(has_text="Household base: AC").locator("td").nth(1)
-        expect(base).to_have_text("-1.26")
-        totals = tooltip.locator(".chart-tooltip-total .chart-tooltip-value").all_text_contents()
-        assert len(totals) == 2
-        assert float(totals[0].replace(",", "")) == pytest.approx(
-            -float(totals[1].replace(",", "")), abs=0.001
-        )
-        heading.press("Escape")
-        legend = open_chart_series(page, identity)
-        legend.get_by_role("checkbox", name="Grid import: AC", exact=True).uncheck()
-        legend.get_by_text("Chart series", exact=True).press("Escape")
-        heading = card.get_by_role("button", name="Expected energy totals for", exact=False).first
-        heading.focus()
-        expect(tooltip.locator("tr").filter(has_text="Grid import: AC")).to_have_count(0)
-        expect(tooltip.locator(".chart-tooltip-total .chart-tooltip-value")).to_have_text(totals)
-        expect(tooltip).to_contain_text("Totals include all flows, including hidden series.")
-        heading.press("Escape")
+        check_partial_planning_date(page, url, identity, directory)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def check_complete_planning_date(page, url, identity, snapshot, directory):
+    """Check all independent archived kWh, focus and viewport facts for a complete day."""
+    card = page.locator("#" + identity).locator("..")
+    heading = card.get_by_role("button", name="Expected energy totals for", exact=False).first
+    expect(heading).to_be_visible()
+    card.evaluate("element => element.scrollIntoView({block:'center'})")
+    heading.hover()
+    tooltip = page.locator("#" + identity + "-tooltip")
+    expect(tooltip).to_be_visible()
+    expect(tooltip.locator(".chart-tooltip-title")).to_have_text(
+        "Expected energy totals: 11/4/2026"
+    )
+    expect(tooltip.locator(".chart-tooltip-total td:first-child")).to_have_text(
+        ["Total expected production", "Total expected energy use"]
+    )
+    expect(tooltip).to_contain_text("kWh")
+    expect(tooltip).not_to_contain_text("SoC")
+    expect(tooltip).to_contain_text("Totals cover this complete calendar day.")
+    expect(tooltip.locator(".chart-tooltip-period")).to_have_count(0)
+    expect_day_benefit(page, url, tooltip, identity, START, START + timedelta(days=1))
+    # The fixture starts at UTC midnight. Read independently archived kWh, not chart means.
+    expect_daily_grid_import(tooltip, snapshot, end=START + timedelta(days=1))
+    base = tooltip.locator("tr").filter(has_text="Household base: AC").locator("td").nth(1)
+    expect(base).to_have_text("-17.54")
+    tooltip_bounds = tooltip.bounding_box()
+    date_bounds = heading.bounding_box()
+    assert (
+        tooltip_bounds["y"] + tooltip_bounds["height"] <= date_bounds["y"] + 1
+        or tooltip_bounds["y"] >= date_bounds["y"] + date_bounds["height"] - 1
+    )
+    assert tooltip_bounds["x"] >= 0
+    assert tooltip_bounds["x"] + tooltip_bounds["width"] <= page.viewport_size["width"]
+    page.screenshot(path=str(directory / f"{identity}-{page.viewport_size['width']}.png"))
+    heading.focus()
+    page.evaluate("id => Chart.getChart(document.getElementById(id)).draw()", identity)
+    expect(heading).to_be_focused()
+    expect(tooltip).to_be_visible()
+    heading.press("Escape")
+    expect(tooltip).to_be_hidden()
+    if page.viewport_size["width"] < 500:
+        page.mouse.move(0, 0)
+        heading.tap()
+        expect(tooltip).to_be_visible()
+        heading.tap()
+        expect(tooltip).to_be_hidden()
+    page.mouse.move(0, 0)
+
+
+def check_partial_planning_date(page, url, identity, directory):
+    """Check six-hour energy and money without representing them as full-day totals."""
+    card = page.locator("#" + identity).locator("..")
+    card.evaluate("element => element.scrollIntoView({block:'center'})")
+    heading = card.get_by_role("button", name="Expected energy totals for", exact=False).first
+    heading.focus()
+    tooltip = page.locator("#" + identity + "-tooltip")
+    expect(tooltip.locator(".chart-tooltip-title")).to_have_text(
+        "Expected energy totals: 11/4/2026"
+    )
+    expect(tooltip).to_contain_text("Partial day. Totals cover only the shown planned period.")
+    expect_day_benefit(page, url, tooltip, identity, START, START + timedelta(hours=6))
+    expect(tooltip.locator(".chart-tooltip-period")).to_be_in_viewport()
+    expect(tooltip.locator(".chart-tooltip-period")).to_have_text("From 00:00 to 06:00.")
+    page.screenshot(path=str(directory / f"{identity}-partial-{page.viewport_size['width']}.png"))
+    base = tooltip.locator("tr").filter(has_text="Household base: AC").locator("td").nth(1)
+    expect(base).to_have_text("-1.26")
+    totals = tooltip.locator(".chart-tooltip-total .chart-tooltip-value").all_text_contents()
+    assert len(totals) == 2
+    assert float(totals[0].replace(",", "")) == pytest.approx(
+        -float(totals[1].replace(",", "")), abs=0.001
+    )
+    heading.press("Escape")
+    legend = open_chart_series(page, identity)
+    legend.get_by_role("checkbox", name="Grid import: AC", exact=True).uncheck()
+    legend.get_by_text("Chart series", exact=True).press("Escape")
+    heading = card.get_by_role("button", name="Expected energy totals for", exact=False).first
+    heading.focus()
+    expect(tooltip.locator("tr").filter(has_text="Grid import: AC")).to_have_count(0)
+    expect(tooltip.locator(".chart-tooltip-total .chart-tooltip-value")).to_have_text(totals)
+    expect(tooltip).to_contain_text("Totals include all flows, including hidden series.")
+    heading.press("Escape")
 
 
 @pytest.mark.parametrize("app_site", ["device_planning"], indirect=True)
@@ -224,6 +219,28 @@ def test_delayed_day_benefit_stays_with_its_own_date(app_page, available, hover_
     expect(line).to_have_text(f"Expected benefit versus without battery: {amount}")
 
 
+def activate_date(page, heading):
+    """Activate the same day control with the viewport's ordinary interaction."""
+    if page.viewport_size["width"] < 500:
+        heading.tap()
+    else:
+        heading.click()
+
+
+def expect_daily_grid_import(tooltip, snapshot, *, start=None, end):
+    """Check displayed kWh against interval-aligned immutable grid flows."""
+    intervals = snapshot["input_snapshot"]["problem"]["intervals"]
+    expected_import = 0
+    for interval, flow in zip(intervals, snapshot["expected_flows"], strict=True):
+        at = datetime.fromisoformat(interval["start"])
+        if (start is None or start <= at) and at < end:
+            expected_import += flow["grid_import"]
+    displayed = tooltip.locator("tr").filter(has_text="Grid import: AC").locator("td").nth(1)
+    assert float(displayed.inner_text().replace(",", "")) == pytest.approx(
+        expected_import, abs=0.00051
+    )
+
+
 @pytest.mark.parametrize("app_site", ["device_planning"], indirect=True)
 @pytest.mark.parametrize("identity", ["plan-chart", "self-consumption-chart", "reference-chart"])
 def test_switching_planning_dates_keeps_the_new_summary_open(app_page, identity):
@@ -243,10 +260,7 @@ def test_switching_planning_dates_keeps_the_new_summary_open(app_page, identity)
     tooltip = page.locator("#" + identity + "-tooltip")
     first.focus()
     expect(tooltip).to_be_visible()
-    if page.viewport_size["width"] < 500:
-        second.tap()
-    else:
-        second.click()
+    activate_date(page, second)
     expect(tooltip).to_be_visible()
     expect(tooltip.locator(".chart-tooltip-title")).to_have_text(
         "Expected energy totals: 11/5/2026"
@@ -256,31 +270,13 @@ def test_switching_planning_dates_keeps_the_new_summary_open(app_page, identity)
     expect_day_benefit(
         page, url, tooltip, identity, START + timedelta(days=1), START + timedelta(days=2)
     )
-    expected_import = sum(
-        flow["grid_import"]
-        for interval, flow in zip(
-            snapshot["input_snapshot"]["problem"]["intervals"],
-            snapshot["expected_flows"],
-            strict=True,
-        )
-        if START + timedelta(days=1)
-        <= datetime.fromisoformat(interval["start"])
-        < START + timedelta(days=2)
+    expect_daily_grid_import(
+        tooltip, snapshot, start=START + timedelta(days=1), end=START + timedelta(days=2)
     )
-    displayed = tooltip.locator("tr").filter(has_text="Grid import: AC").locator("td").nth(1)
-    assert float(displayed.inner_text().replace(",", "")) == pytest.approx(
-        expected_import, abs=0.00051
-    )
-    if page.viewport_size["width"] < 500:
-        second.tap()
-    else:
-        second.click()
+    activate_date(page, second)
     expect(tooltip).to_be_hidden()
     expect(second).not_to_have_attribute("aria-describedby", identity + "-tooltip")
-    if page.viewport_size["width"] < 500:
-        first.tap()
-    else:
-        first.click()
+    activate_date(page, first)
     expect(tooltip).to_be_visible()
     expect(first).to_have_attribute("aria-describedby", identity + "-tooltip")
     expect(second).not_to_have_attribute("aria-describedby", identity + "-tooltip")

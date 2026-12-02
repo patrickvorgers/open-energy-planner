@@ -4,6 +4,7 @@ import {updateCharts} from "./chart_theme.js";
 import {calendarDays, calendarTime, calendarDayStart} from "./chart_days.js";
 import {money, configuredRate, when, dateLabel, localDate, localInstant, nextDate, percentage, optionLabel, planName, useHomeAssistantTimezone, watchSourceNames} from "./display.js";
 import {BATTERY_FLOW_GROUPS, batteryPlanSeries, batteryRouteValues, energyBalances, householdForecastEnergy, quarterBalanceSeries, balancePeriodEnergy, QUARTER_MILLISECONDS} from "./balance.js";
+import {createPlanningCosts} from "./planning-costs.js";
 import {planningQuarterReadouts} from "./planning-quarter.js";
 import {bindSettingsActions, sessionResponse} from "./settings-actions.js";
 import {gridModeStrip, GRID_MODE_STRIP_HEIGHT_PX, ZERO_GRID_LABEL} from "./grid-mode-strip.js";
@@ -25,13 +26,17 @@ let planReadPending = false;
 let simulationReadPending = false;
 let evidenceRequest = null;
 let priceRefreshPending = false;
-let periodCostPlan = null, periodCostKey = "", periodCostRequest = 0;
 let overviewSessionReady = false, overviewIngress = false;
 let sourceNamesGeneration = 0, planSourceNamesGeneration = 0;
 const isMoneyUnit = (unit) => /^[A-Z]{3}(\/kWh)?$/.test(unit || "");
 const number = (value) => typeof value === "number" && Number.isFinite(value) ? value.toLocaleString(undefined, {maximumFractionDigits: 3}) : "-";
 /** Share numeric precision across evidence cards, tooltip columns and chart axes. Units remain separate. */
 const valueText = (value, unit) => unit === "%" ? percentage(value, false) : unit === "W" ? Math.round(value).toLocaleString() : (isMoneyUnit(unit) ? money : number)(value);
+const periodCosts = createPlanningCosts({
+    api, number, positionDayTooltip,
+    /** Switch to the full-horizon range and open the selected archived plan. */
+    openOriginal(id) { selectPlanningRange(0); selectOriginal(id); }
+});
 /** Use the session route for bootstrap; ordinary reads use the current token. */
 function overviewResponse(path, signal) {
     if (path === "setup/session") return sessionResponse(base, signal);
@@ -254,11 +259,15 @@ function intervalTooltipTotals(instance, interval) {
     });
 }
 
+/** Attach only notes recorded for the linked planning quarter. */
+function planningQuarterNotes(start) { return planningQuarterAt(start)?.ereNotes || []; }
+
 /** Keep explanations specific to the selected flow interval and chart. */
 function appendTooltipNotes(node, {tooltip, interval, totalItems, chartId}) {
     const notes = [...(interval ? balanceNotes(interval, when) : tooltip.afterBody)];
-    if (interval && chartId === "plan-chart") notes.push(...(planningQuarterAt(interval.start)?.ereNotes || []));
-    if (totalItems.length && !(interval && chartId === "plan-chart")) {
+    const linked = interval && chartId === "plan-chart";
+    if (linked) notes.push(...planningQuarterNotes(interval.start));
+    else if (totalItems.length) {
         notes.push("Totals include all flows, including hidden series. Supply is positive. Use is negative.");
     }
     if (notes.length) {
@@ -581,7 +590,7 @@ function planningDayHeading(instance, series, tooltip, summary, heading, {date, 
         tooltip.classList.add("chart-tooltip-day");
         button.setAttribute("aria-describedby", tooltip.id);
         const scenario = {"plan-chart": "optimizer", "self-consumption-chart": "self_consumption"}[instance.canvas.id];
-        if (scenario) showDayBenefit(tooltip, button, scenario, from, to);
+        if (scenario) periodCosts.showDay(tooltip, button, scenario, from, to);
         positionDayTooltip(tooltip, button);
         tooltip.onmouseleave = event => { if (!focused && !button.contains(event.relatedTarget)) hide(); };
     };
@@ -1204,138 +1213,7 @@ function showChartRangeCosts({start, end}) {
     const right = planningHours
         ? start + planningHours * MILLISECONDS_PER_HOUR
         : Math.max(end, start + QUARTER_MILLISECONDS);
-    showPeriodCosts(start, right);
-}
-/** Read original full-horizon scenario amounts without revaluing any flow. */
-function originalScenarioCosts(plan) {
-    const baseline = plan.scenarios?.without_battery?.comparison, self = plan.scenarios?.self_consumption?.comparison;
-    return {
-        optimizer: {costs: baseline?.ems_costs || self?.ems_costs, benefit_vs_without_battery: baseline?.expected_savings},
-        self_consumption: {costs: self?.reference_costs, benefit_vs_without_battery: plan.scenarios?.self_consumption?.expected_savings_vs_without_battery},
-        without_battery: {costs: baseline?.reference_costs}
-    };
-}
-/** Share pending and successful original-contract cost slices for the displayed plan. */
-function planWindowCosts(plan, start, end) {
-    const key = `${start}:${end}`;
-    if (!plan.windows.has(key)) {
-        const query = new URLSearchParams({start: new Date(start).toISOString(), end: new Date(end).toISOString()});
-        const result = api(`v1/plans/${encodeURIComponent(plan.id)}/comparison?${query}`).catch(error => {
-            plan.windows.delete(key);
-            throw error;
-        });
-        plan.windows.set(key, result);
-    }
-    return plan.windows.get(key);
-}
-/** Add the financial comparison for exactly the covered interval already shown in the tooltip. */
-async function showDayBenefit(tooltip, button, scenario, start, end) {
-    const plan = periodCostPlan;
-    const line = document.createElement("p");
-    line.className = "chart-tooltip-day-benefit";
-    line.setAttribute("aria-live", "polite");
-    const label = `Expected benefit versus without battery${plan?.projection.valuation ? " (original contract)" : ""}`;
-    line.textContent = `${label}: ${plan ? "Loading…" : "Unavailable"}`;
-    tooltip.querySelector(".balance-tooltip-groups").before(line);
-    if (!plan) return;
-    let benefit;
-    try {
-        const scenarios = start === plan.start && end === plan.end
-            ? originalScenarioCosts(plan) : (await planWindowCosts(plan, start, end)).scenarios;
-        benefit = scenarios?.[scenario]?.benefit_vs_without_battery;
-    } catch { /* Keep energy totals usable when the financial comparison fails. */ }
-    if (periodCostPlan !== plan || !line.isConnected || tooltip.hidden) return;
-    const {value, state} = scenarioBenefit(benefit);
-    const amount = state === "unavailable" ? "Unavailable" : `${money(value)} ${plan.currency}`.trim();
-    line.textContent = `${label}: ${amount}`;
-    positionDayTooltip(tooltip, button);
-}
-const SCENARIO_COST_HOSTS = [
-    ["optimizer", "ems-costs"],
-    ["self_consumption", "self-consumption-costs"],
-    ["without_battery", "reference-costs"],
-];
-
-/** Select one scenario's full or selected-period basis from the server's distinct valuations. */
-function scenarioPeriodCosts(name, entry, plan, original, valuation, fullPeriod) {
-    const corrected = valuation && name !== "without_battery";
-    const correctedCosts = corrected ? valuation[name === "optimizer" ? "ems_costs" : "reference_costs"] : null;
-    const usesFullValuation = corrected && fullPeriod;
-    return {
-        costs: usesFullValuation ? correctedCosts : entry?.costs,
-        benefit: usesFullValuation ? null : entry?.benefit_vs_without_battery,
-        valuation: corrected ? {costs: correctedCosts, evaluated_at: valuation.evaluated_at, period: plan.period, separate: !fullPeriod} : null,
-        originalCosts: corrected ? original[name]?.costs : null,
-        basis: valuation && !corrected ? "Original contract: A corrected no-battery valuation is unavailable." : ""
-    };
-}
-
-/** Name the valuation basis shared by the three scenario period captions. */
-function periodValuationBasis(valuation, fullPeriod) {
-    if (!valuation) return "";
-    return fullPeriod
-        ? "Optimizer and self-consumption use the latest successful contract valuation. Without battery retains original contract rates."
-        : "Original contract rates for this selected period. The full original plan valuation is shown separately.";
-}
-
-/** Keep successful full-plan valuations visible independently of selected-period loading or failure. */
-function renderPeriodCosts(period, scenarios, currency, message, plan = null) {
-    const valuation = plan?.projection.valuation, original = plan ? originalScenarioCosts(plan) : null;
-    const fullPeriod = period && plan && Date.parse(period.start) === plan.start && Date.parse(period.end) === plan.end;
-    for (const [name, host] of SCENARIO_COST_HOSTS) {
-        const {costs, benefit, ...valuationOptions} = scenarioPeriodCosts(name, scenarios?.[name], plan, original, valuation, fullPeriod);
-        renderScenarioCosts(host, costs, currency, benefit, name !== "without_battery", valuationOptions);
-    }
-    const basis = periodValuationBasis(valuation, fullPeriod);
-    for (const caption of document.querySelectorAll(".scenario-period")) caption.textContent = message || (period ? `From ${when(period.start)} to ${when(period.end)}.${basis ? ` ${basis}` : ""}` : "No planned intervals in this period. Select an earlier plan or wait for a new plan.");
-}
-/** Keep selected-period navigation linked to the original full-plan advice. */
-function appendFullPlanLinks(plan) {
-    for (const caption of document.querySelectorAll(".scenario-period")) {
-        caption.append(" ");
-        const link = document.createElement("a"), target = new URL(location.href);
-        target.searchParams.set("plan", plan.id); link.href = target.href;
-        link.textContent = "Open full original plan";
-        link.addEventListener("click", event => {
-            if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
-            event.preventDefault(); selectPlanningRange(0); selectOriginal(plan.id);
-        });
-        caption.append(link);
-    }
-}
-
-/** Show any server-owned issue next to the scenario it affects. */
-function appendPeriodScenarioIssues(scenarios) {
-    for (const [name, host] of SCENARIO_COST_HOSTS) {
-        const issue = scenarios?.[name]?.issue;
-        if (issue) $(host).closest("figcaption").querySelector(".scenario-period").textContent += ` ${issue}`;
-    }
-}
-
-/** Request financial slices from their owning module. Late responses cannot replace another plan or range. */
-async function showPeriodCosts(start, end) {
-    const plan = periodCostPlan;
-    if (!plan) return;
-    const key = `${plan.id}:${start}:${end}`;
-    if (periodCostKey === key) return;
-    periodCostKey = key;
-    const request = ++periodCostRequest;
-    if (start <= plan.start && end >= plan.end) {
-        renderPeriodCosts(plan.period, originalScenarioCosts(plan), plan.currency, undefined, plan);
-        return;
-    }
-    renderPeriodCosts(null, null, plan.currency, "Loading expected costs for the selected period…", plan);
-    try {
-        const data = await planWindowCosts(plan, start, end);
-        if (request !== periodCostRequest || periodCostPlan !== plan) return;
-        renderPeriodCosts(data.period, data.scenarios, plan.currency, undefined, plan);
-        if (plan.projection.valuation) appendFullPlanLinks(plan);
-        appendPeriodScenarioIssues(data.scenarios);
-    } catch (error) {
-        if (request !== periodCostRequest || periodCostPlan !== plan) return;
-        periodCostKey = "";
-        renderPeriodCosts(null, null, plan.currency, `Expected costs for the selected period are unavailable. ${error.message} Use Refresh overview to retry.`, plan);
-    }
+    periodCosts.showPeriod(start, right);
 }
 /** Use the same labelled facts as the original-plan evidence, without parsing command prose. */
 function intervalCard(title, rows, group) {
@@ -1378,19 +1256,34 @@ function renderOverviewNavigation(selected) {
         $(`${name}-view`).hidden = name !== selected;
         document.querySelector(`[data-view="${name}"]`).setAttribute("aria-current", name === selected ? "page" : "false");
     }
+    notifyWorkspaceNavigation();
+}
+
+/** Synchronize navigation only with the same-origin workspace that owns this frame. */
+function notifyWorkspaceNavigation() {
+    if (parent === window) return;
+    let host;
     try {
-        const host = parent !== window && parent.document.getElementById("workspace-content");
-        if (host?.contentWindow === window) host.dispatchEvent(new Event("oep-view-change"));
-    } catch { /* Standalone and cross-origin views have no shared navigation owner. */ }
+        host = parent.document.getElementById("workspace-content");
+    } catch (error) {
+        if (error.name === "SecurityError") return;
+        throw error;
+    }
+    if (host?.contentWindow === window) host.dispatchEvent(new Event("oep-view-change"));
+}
+
+/** Re-read the same visible plan when Home Assistant source names changed. */
+function needsSourceNameRefresh() {
+    return renderedPlanId && renderedPlanId === $("plan-version").value
+        && planSourceNamesGeneration !== sourceNamesGeneration;
 }
 
 /** Reconcile the selected view without discarding its existing result. */
 function refreshVisibleOverview(selected) {
-    if (overviewSessionReady && (overviewIngress || token)) {
-        if (selected === "savings") savings();
-        else if (renderedPlanId && renderedPlanId === $("plan-version").value && planSourceNamesGeneration !== sourceNamesGeneration) showPlan();
-        else if (!planRefreshEnabled && !pinnedOriginalPlan) load();
-    }
+    if (!overviewSessionReady || (!overviewIngress && !token)) return;
+    if (selected === "savings") savings();
+    else if (needsSourceNameRefresh()) showPlan();
+    else if (!planRefreshEnabled && !pinnedOriginalPlan) load();
 }
 
 /** Switch focused functional pages. Keep forms, selected versions and chart data in memory. */
@@ -1414,104 +1307,6 @@ for (const button of document.querySelectorAll("[data-hours]")) button.addEventL
     applyRange();
 });
 view();
-/** Use the same monetary fields for headline numbers and both contract cost breakdowns. */
-function appendScenarioMetric(parent, label, value, currency) {
-    const field = document.createElement("div"), name = document.createElement("dt"), amount = document.createElement("dd");
-    name.textContent = label; amount.textContent = `${money(value)} ${currency}`;
-    field.append(name, amount); parent.append(field);
-}
-
-/** Apply the displayed precision consistently when indicating zero or unknown benefit. */
-function scenarioBenefit(benefit) {
-    if (!Number.isFinite(benefit)) return {value: benefit, state: "unavailable"};
-    if (money(Math.abs(benefit)) === money(0)) return {value: 0, state: "zero"};
-    return {value: benefit, state: benefit > 0 ? "positive" : "negative"};
-}
-
-/** Use the financial API's own component values for either valuation basis. */
-function appendCostComponents(target, values, currency) {
-    appendScenarioMetric(target, "Import cost", values?.purchase, currency);
-    appendScenarioMetric(target, "Export income", values?.sale, currency);
-    appendScenarioMetric(target, "Bonus income", values?.bonus, currency);
-    appendScenarioMetric(target, "Net electricity cost", values?.electricity_cost ?? values?.grid_cash, currency);
-    appendScenarioMetric(target, "Wear", values?.wear, currency);
-    appendScenarioMetric(target, "Battery value change (not cash)", values?.inventory_change, currency);
-}
-
-/** Render the economic cost and applicable comparison benefit for the selected basis. */
-function scenarioCostTotals(costs, currency, benefit, showBenefit, separate) {
-    const totals = document.createElement("dl");
-    if (separate) totals.className = "selected-period-costs";
-    const costLabel = separate ? "Selected period economic cost: Original contract"
-        : costs?.economic_cost == null ? "Expected costs unavailable" : "Expected economic cost";
-    appendScenarioMetric(totals, costLabel, costs?.economic_cost, currency);
-    if (showBenefit) {
-        const {value, state} = scenarioBenefit(benefit);
-        const label = separate ? "Selected period benefit versus without battery: Original contract" : "Expected benefit versus without battery";
-        appendScenarioMetric(totals, label, value, currency);
-        totals.lastElementChild.dataset.benefitState = state;
-    }
-    return totals;
-}
-
-/** Preserve both original and corrected amounts in the expandable cost breakdown. */
-function scenarioCostDetails(costs, currency, {expanded, valuation, originalCosts}) {
-    const details = document.createElement("details"), summary = document.createElement("summary"), breakdown = document.createElement("dl");
-    summary.textContent = "Cost breakdown"; details.open = expanded;
-    appendCostComponents(breakdown, costs, currency);
-    const cashExplanation = document.createElement("p"), explanation = document.createElement("p");
-    cashExplanation.textContent = "Net electricity cost = import cost - export income - bonus income. Amounts are rounded for display. Totals use full precision.";
-    explanation.textContent = "Economic cost = net electricity cost + wear - battery value change. A positive value change reduces economic cost. Battery value change is not cash.";
-    details.append(summary);
-    if (valuation?.separate) {
-        const title = document.createElement("h4"); title.textContent = "Selected period: Original contract"; details.append(title);
-    }
-    details.append(breakdown, cashExplanation, explanation);
-    if (valuation?.separate) {
-        const updated = document.createElement("section"), title = document.createElement("h4"), amounts = document.createElement("dl");
-        updated.className = "valuation-costs"; title.textContent = "Latest valuation: Full original plan";
-        appendCostComponents(amounts, valuation.costs, currency); updated.append(title, amounts); details.append(updated);
-    }
-    if (valuation) {
-        const original = document.createElement("section"), title = document.createElement("h4"), amounts = document.createElement("dl");
-        original.className = "original-costs"; title.textContent = "Original expected costs";
-        appendScenarioMetric(amounts, "Original expected economic cost", originalCosts?.economic_cost, currency);
-        appendCostComponents(amounts, originalCosts, currency);
-        original.append(title, amounts); details.append(original);
-    }
-    return details;
-}
-
-/** Explain when the latest full-plan valuation was calculated and what it represents. */
-function scenarioValuationNote(basis, valuation) {
-    const note = document.createElement("p"); note.textContent = basis;
-    if (!valuation) return note;
-    note.className = "valuation-period";
-    const calculated = document.createElement("time"); calculated.dateTime = valuation.evaluated_at;
-    calculated.className = "valuation-calculated";
-    calculated.textContent = when(valuation.evaluated_at);
-    const period = valuation.period ? `From ${when(valuation.period.start)} to ${when(valuation.period.end)}: ${number(valuation.period.duration_h)} hours.` : "Period unavailable.";
-    note.replaceChildren("Contract updated: Calculated ", calculated, `: Full original plan: ${period} Repricing does not re-optimize the plan. Full-plan benefit versus without battery is unavailable because a corrected no-battery valuation is unavailable.`);
-    return note;
-}
-
-/** Display server-valued costs without mixing contract bases, retaining original amounts in the disclosure. */
-function renderScenarioCosts(id, costs, currency, benefit, showBenefit, {valuation = null, originalCosts = null, basis = ""} = {}) {
-    const host = $(id), expanded = host.querySelector("details")?.open || false;
-    const totals = scenarioCostTotals(costs, currency, benefit, showBenefit, valuation?.separate);
-    const details = scenarioCostDetails(costs, currency, {expanded, valuation, originalCosts});
-    host.replaceChildren(totals, details);
-    if (valuation?.separate) {
-        const updated = document.createElement("dl"); updated.className = "contract-valuation";
-        appendScenarioMetric(updated, "Latest expected economic cost: Full original plan", valuation.costs?.economic_cost, currency);
-        host.prepend(updated);
-    }
-    if (basis || valuation) host.insertBefore(scenarioValuationNote(basis, valuation), valuation?.separate ? totals : details);
-    if (!showBenefit) {
-        const note = document.createElement("p"); note.textContent = "Baseline without storage"; host.append(note);
-    }
-}
-
 /** Draw the selected plan's battery chart once the disclosure is open and measurable. */
 function drawBatteryPlan(deferRange = false) {
     if (!batteryPlanPanel.open || !pendingBatterySeries) return;
@@ -1556,13 +1351,13 @@ for (const {title, routes} of BATTERY_FLOW_GROUPS) {
 function clearPlanComparisons() {
     evidenceRequest = null;
     simulationReadPending = false;
-    periodCostPlan = null; periodCostKey = ""; periodCostRequest++;
+    periodCosts.replacePlan(null);
     for (const chartId of ["reference-chart", "self-consumption-chart"]) {
         chart(chartId, [], {unit: "kW", balance: true, deferRange: true});
         $(chartId).closest(".chart-wrap").hidden = true;
     }
     $("reference-issue").textContent = $("self-consumption-issue").textContent = "";
-    renderPeriodCosts(null, null, "", "Loading simulations and expected costs…");
+    periodCosts.render(null, null, "", "Loading simulations and expected costs…");
     $("expected-benefit").textContent = "Loading simulation comparisons…";
     planEvidence = null;
     $("evidence-period").textContent = "";
@@ -1679,7 +1474,7 @@ function renderPlanComparisons(data, plan, {deferRange = false} = {}) {
     const id = plan.plan_id, currency = plan.currency || "";
     const samePlan = renderedPlanId === id;
     const comparison = data.comparison || data.scenarios?.self_consumption?.comparison;
-    const confirmedProjection = periodCostPlan?.projection === data;
+    const confirmedProjection = periodCosts.plan?.projection === data;
     const withoutBattery = data.scenarios?.without_battery;
     const selfConsumption = data.scenarios?.self_consumption;
     if (!confirmedProjection) renderComparisonCharts({withoutBattery, selfConsumption}, plan, samePlan);
@@ -1688,8 +1483,7 @@ function renderPlanComparisons(data, plan, {deferRange = false} = {}) {
     $("expected-benefit").textContent = comparisonMessage(data, comparison);
     if (!confirmedProjection) {
         chart("energy-chart", gridExchangeSeries(plan, comparison, baseline), {unit: "W", preserveVisibility: samePlan, deferRange: true});
-        periodCostPlan = {id, currency, projection: data, scenarios: data.scenarios, period, start: inspectSteps[0]?.start, end: inspectSteps.at(-1)?.end, windows: new Map()};
-        periodCostKey = ""; periodCostRequest++;
+        periodCosts.replacePlan({id, currency, projection: data, scenarios: data.scenarios, period, start: inspectSteps[0]?.start, end: inspectSteps.at(-1)?.end, windows: new Map()});
     }
     inspect(); if (!deferRange) applyRange();
 }
@@ -1728,7 +1522,7 @@ function clearSelectedPlanCharts(clearPrices) {
 function resetSelectedPlanDetails(id) {
     $("reference-issue").textContent = $("self-consumption-issue").textContent = "";
     for (const caption of document.querySelectorAll(".scenario-period")) caption.textContent = id ? "Loading original plan comparison…" : "No plan selected.";
-    for (const costId of ["reference-costs", "self-consumption-costs", "ems-costs"]) renderScenarioCosts(costId, null, "", null, costId !== "reference-costs");
+    periodCosts.clearTotals();
     $("expected-benefit").textContent = "";
     planEvidence = null;
     $("inspect-time").disabled = true;
@@ -1740,7 +1534,7 @@ function resetSelectedPlanDetails(id) {
 
 /** Clear display state before reading a different plan or the live price preview. */
 function resetPlanSelection(id) {
-    periodCostPlan = null; periodCostKey = ""; periodCostRequest++;
+    periodCosts.replacePlan(null);
     const clearPrices = Boolean(id || priceInputPlanId);
     if (clearPrices) {
         priceInputPlanId = currentPriceWindow = null;
@@ -1764,7 +1558,7 @@ function resetPlanSelection(id) {
 /** Preserve the loaded original and any previous comparison during a failed supplement. */
 function showSimulationReadFailure() {
     simulationReadPending = true;
-    const message = periodCostPlan ? "Simulation update is unavailable. Showing the previously loaded comparisons. Use Refresh overview to retry." : "Simulations are unavailable. Use Refresh overview to retry.";
+    const message = periodCosts.plan ? "Simulation update is unavailable. Showing the previously loaded comparisons. Use Refresh overview to retry." : "Simulations are unavailable. Use Refresh overview to retry.";
     $("overview-status").textContent = `Plan loaded. ${message}`;
     for (const caption of document.querySelectorAll(".scenario-period")) caption.textContent = message;
 }
@@ -2033,7 +1827,7 @@ function renderOriginalPlanCharts(plan, balance, batteryLabels, points, {id, cur
         warning.textContent = `${balance.missing} interval(s) have missing or inconsistent physical evidence. Their balance bars are unavailable. No losses or flows are invented.`;
         $("plan-chart-legend").append(warning);
     }
-    chart("energy-chart", gridExchangeSeries(plan, periodCostPlan?.projection.comparison || periodCostPlan?.scenarios?.self_consumption?.comparison, periodCostPlan?.scenarios?.without_battery?.comparison), {unit: "W", preserveVisibility: samePlan, deferRange: true});
+    chart("energy-chart", gridExchangeSeries(plan, periodCosts.plan?.projection.comparison || periodCosts.plan?.scenarios?.self_consumption?.comparison, periodCosts.plan?.scenarios?.without_battery?.comparison), {unit: "W", preserveVisibility: samePlan, deferRange: true});
     chart("forecast-chart", [{name: "Household demand forecast: AC", points: demandForecast, color: "#23965e"}, {name: "Available solar forecast: DC", points: solarForecast, color: "#b58900"}], {unit: "kW", minimum: 0, preserveVisibility: samePlan, deferRange: true});
     applyIntervalTariffEvidence(plan, {spot, buy, sell});
     const priceSeries = [{...PRICE_SERIES.spot, points: spot}, {...PRICE_SERIES.buy, points: buy}, {...PRICE_SERIES.sell, points: sell}];
@@ -2043,7 +1837,7 @@ function renderOriginalPlanCharts(plan, balance, batteryLabels, points, {id, cur
     $("price-chart").closest(".chart-wrap").hidden = false;
     $("current-price-status").textContent = "";
     chart("price-chart", priceSeries, {unit: `${currency}/kWh`, deferRange: true});
-    if (samePlan && periodCostPlan) renderPlanComparisons(periodCostPlan.projection, plan, {deferRange: true});
+    if (samePlan && periodCosts.plan) renderPlanComparisons(periodCosts.plan.projection, plan, {deferRange: true});
     $("inspect-time").max = Math.max(0, inspectSteps.length - 1); $("inspect-time").value = 0; inspect(); applyRange();
 }
 
@@ -2070,6 +1864,29 @@ function showOriginalReadFailure(error, retained) {
     $("inspect-values").textContent = "Original interval values could not be loaded.";
 }
 
+/** Retain a same-plan update, or clear a previously selected original before changing identity. */
+function prepareOriginalRead(id, retainDisplayedPlan) {
+    if (retainDisplayedPlan) {
+        $("overview-status").textContent = "Loading plan update. Showing the previously loaded plan until the update is available.";
+        return true;
+    }
+    resetPlanSelection(id);
+    if (id) return true;
+    $("overview-status").textContent = CONNECTED_MESSAGE;
+    return false;
+}
+
+/** Install only verified original advice and record which source labels it used. */
+function installOriginal(plan, id, sourceNamesAtRequest) {
+    requirePlanIdentity(plan?.plan_id, id);
+    renderSelectedOriginal(plan, id);
+    renderedPlanId = id;
+    planSourceNamesGeneration = sourceNamesAtRequest;
+    if (requestedPlan === id) requestedPlan = null;
+    planReadPending = false;
+    $("overview-status").textContent = "Plan loaded. Loading simulations…";
+}
+
 /**
  * Fetch frozen advice and separate valuations, ignoring stale selection responses.
  * Read plan and simulations concurrently, displaying the original as soon as it arrives. Evidence loads only on disclosure.
@@ -2088,15 +1905,7 @@ async function showPlan(signal, background = false) {
     if (!followsLatestPlan(selector)) setPublicationFailures(0);
     const sourceNamesAtRequest = sourceNamesGeneration;
     const retainDisplayedPlan = renderedPlanId && (background || renderedPlanId === id);
-    if (retainDisplayedPlan) {
-        $("overview-status").textContent = "Loading plan update. Showing the previously loaded plan until the update is available.";
-    } else {
-        resetPlanSelection(id);
-        if (!id) {
-            $("overview-status").textContent = CONNECTED_MESSAGE;
-            return true;
-        }
-    }
+    if (!prepareOriginalRead(id, retainDisplayedPlan)) return true;
     const simulationController = new AbortController();
     try {
         const planRead = api(`v1/plans/${encodeURIComponent(id)}/comparison?view=plan`, signal);
@@ -2105,13 +1914,7 @@ async function showPlan(signal, background = false) {
         const data = await planRead;
         if (request !== selectionRequest) { simulationController.abort(); return false; }
         const plan = data.plan;
-        requirePlanIdentity(plan?.plan_id, id);
-        renderSelectedOriginal(plan, id);
-        renderedPlanId = id;
-        planSourceNamesGeneration = sourceNamesAtRequest;
-        if (requestedPlan === id) requestedPlan = null;
-        planReadPending = false;
-        $("overview-status").textContent = "Plan loaded. Loading simulations…";
+        installOriginal(plan, id, sourceNamesAtRequest);
         return await finishPlanSupplements(simulationRead, plan, id, request);
     } catch (error) {
         simulationController.abort();
@@ -2153,15 +1956,17 @@ async function plans(older = false, signal) {
     installPlanVersions($("plan-version"), data.plans, older);
     cursor = data.next_before; $("older-plans").hidden = !cursor;
     if (older) return;
-    if (linkedPlan) {
-        const loading = selectOriginal(linkedPlan), request = selectionRequest;
-        const loaded = await loading;
-        if (request !== selectionRequest) return false;
-        if (loaded) requestedPlan = null;
-        else $("overview-status").textContent = "The linked plan could not be loaded. Check the connection and choose Refresh to retry. No other plan has been selected.";
-        return loaded;
-    }
-    return showPlan();
+    return linkedPlan ? loadLinkedOriginal(linkedPlan) : showPlan();
+}
+
+/** Retry an unavailable direct link while leaving all other options unselected. */
+async function loadLinkedOriginal(linkedPlan) {
+    const loading = selectOriginal(linkedPlan), request = selectionRequest;
+    const loaded = await loading;
+    if (request !== selectionRequest) return false;
+    if (loaded) requestedPlan = null;
+    else $("overview-status").textContent = "The linked plan could not be loaded. Check the connection and choose Refresh to retry. No other plan has been selected.";
+    return loaded;
 }
 /** Avoid polling during explicit reads, hidden pages and the independent Savings view. */
 function canPollPlans() {
@@ -2205,8 +2010,7 @@ function ownsPublicationStatus(selector, poll) {
 }
 
 /** Report repeated listing failures without dropping the selected plan or interrupting retries. */
-async function readLatestPublication(selector, previousLatest) {
-    const poll = {selection: selectionRequest, load: overviewLoadRequest, latest: previousLatest};
+async function readLatestPublication(selector, poll) {
     try {
         const data = await api("v1/plans?limit=1", AbortSignal.timeout(PLAN_READ_TIMEOUT_MILLISECONDS));
         const latest = data.plans[0];
@@ -2227,30 +2031,42 @@ function retryPendingPricePreview() {
     }
 }
 
+/** Track a publication and its price retry without stealing a selected historical plan. */
+async function acceptPublication(latest, selector, poll) {
+    if (!isCurrentPublication(latest, selector, poll.latest)) return;
+    const selected = selector.value, followingLatest = followsLatestPlan(selector, poll.latest);
+    if (latest.plan_id !== poll.latest) {
+        poll.priceRead = currentPrices(AbortSignal.timeout(PLAN_READ_TIMEOUT_MILLISECONDS));
+        prependPublishedPlan(selector, latest, followingLatest ? latest.plan_id : selected);
+    }
+    if (!followingLatest || !needsPlanRefresh(latest.plan_id)) return;
+    const signal = AbortSignal.timeout(PLAN_READ_TIMEOUT_MILLISECONDS);
+    await Promise.all([showPlan(signal, true), poll.priceRead ??= currentPrices(signal)]);
+}
+
+/** Release a completed poll only after its independent price reads settle. */
+async function finishPublicationPoll(poll) {
+    poll.priceRead ||= retryPendingPricePreview();
+    await Promise.allSettled([poll.priceRead]);
+    const priceChart = charts.get("price-chart");
+    if (!overviewLoads && priceChart) await loadDailyPrices(priceChart);
+}
+
 /** Follow completed publications while preserving a deliberately selected historical plan. */
 async function refreshLatestPlan() {
     if (!canPollPlans()) return;
     planRefreshBusy = true;
-    const selector = $("plan-version"), previousLatest = selector.options[0]?.value || "";
-    let priceRead;
+    const selector = $("plan-version");
+    const poll = {selection: selectionRequest, load: overviewLoadRequest, latest: selector.options[0]?.value || "", priceRead: null};
     try {
-        const latest = await readLatestPublication(selector, previousLatest);
-        if (!isCurrentPublication(latest, selector, previousLatest)) return;
-        const selected = selector.value, followingLatest = followsLatestPlan(selector, previousLatest);
-        if (latest.plan_id !== previousLatest) {
-            priceRead ??= currentPrices(AbortSignal.timeout(PLAN_READ_TIMEOUT_MILLISECONDS));
-            prependPublishedPlan(selector, latest, followingLatest ? latest.plan_id : selected);
+        const latest = await readLatestPublication(selector, poll);
+        await acceptPublication(latest, selector, poll);
+    } catch {
+        if (renderedPlanId && ownsPublicationStatus(selector, poll)) {
+            setPublicationFailures(Math.min(planPublicationFailures + 1, PLAN_PUBLICATION_FAILURE_THRESHOLD));
         }
-        if (followingLatest && needsPlanRefresh(latest.plan_id)) {
-            const signal = AbortSignal.timeout(PLAN_READ_TIMEOUT_MILLISECONDS);
-            await Promise.all([showPlan(signal, true), priceRead ??= currentPrices(signal)]);
-        }
-    } catch { /* Retain the last usable plan and retry after a transient archive read failure. */ }
-    finally {
-        priceRead ||= retryPendingPricePreview();
-        await Promise.allSettled([priceRead]);
-        const priceChart = charts.get("price-chart");
-        if (!overviewLoads && priceChart) await loadDailyPrices(priceChart);
+    } finally {
+        await finishPublicationPoll(poll);
         planRefreshBusy = false;
     }
 }
@@ -2340,6 +2156,21 @@ function ownsSavingsConnection(period, selection) {
     return period === periodRequest && selection === selectionRequest && location.hash === "#savings";
 }
 
+/** Finish only the current Savings read with its own status. */
+async function loadSavingsStatus(signal, request, selection) {
+    const read = savings(signal), period = periodRequest;
+    if (await read && request === overviewLoadRequest && ownsSavingsConnection(period, selection)) {
+        $("overview-status").textContent = CONNECTED_MESSAGE;
+    }
+}
+
+/** Own a manual planning refresh until both independent original and price reads settle. */
+async function loadPlanningStatus(signal) {
+    const results = await overviewPlanningReads(signal);
+    const failure = results.find(result => result.status === "rejected");
+    if (failure) throw failure.reason;
+}
+
 /** Refresh the active view, preserving errors owned by a newer selection or period. */
 async function load() {
     if (!overviewSessionReady && !await initializeOverview()) return;
@@ -2348,24 +2179,14 @@ async function load() {
     const savingsView = location.hash === "#savings";
     try {
         const signal = AbortSignal.timeout(PLAN_READ_TIMEOUT_MILLISECONDS);
-        if (savingsView) {
-            const read = savings(signal), period = periodRequest;
-            if (await read && request === overviewLoadRequest && ownsSavingsConnection(period, selection)) {
-                $("overview-status").textContent = CONNECTED_MESSAGE;
-            }
-            return;
-        }
-        const results = await overviewPlanningReads(signal);
-        const failure = results.find(result => result.status === "rejected");
-        if (failure) throw failure.reason;
-    }
-    catch (error) {
+        if (savingsView) await loadSavingsStatus(signal, request, selection);
+        else await loadPlanningStatus(signal);
+    } catch (error) {
         if (request === overviewLoadRequest && selection === selectionRequest
             && savingsView === (location.hash === "#savings")) {
             $("overview-status").textContent = error.message;
         }
-    }
-    finally { overviewLoads--; }
+    } finally { overviewLoads--; }
 }
 let planRefreshTimer, quarterRefreshTimer;
 /** Advance live axes at UTC quarter boundaries, independently of solver completion. */
