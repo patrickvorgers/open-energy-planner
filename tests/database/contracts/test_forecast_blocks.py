@@ -7,8 +7,10 @@ import pytest
 from sqlalchemy import func, select
 
 from open_energy_planner.storage.adapters.documents import SqlDocuments
-from open_energy_planner.storage.adapters.lifecycle.schema import FORECAST_BLOCKS
+from open_energy_planner.storage.adapters.lifecycle.document_retention import maintain_documents
+from open_energy_planner.storage.adapters.lifecycle.schema import DOCUMENT_METADATA, FORECAST_BLOCKS
 from tests.database.contracts.test_document_backends import archive  # noqa: F401
+from tests.database.support.document_retention import finish_index
 
 DAY = datetime(2026, 1, 1, tzinfo=UTC)
 FULL = "forecast-" + "a" * 64 + ".json"
@@ -75,5 +77,37 @@ def test_forecast_writes_roll_back_and_do_not_repack_unchanged(archive):  # noqa
     assert SqlDocuments(engine, "demand").read(FULL) == original
     documents.ensure_unchanged({FULL: original})
     assert _block_count(engine) == 1
-    assert list(documents.iter_prefix("forecast-")) == [original]
+    edge = forecast(12, 24)
+    documents.write(EDGE, edge)
+    assert list(documents.iter_prefix("forecast-")) == [original, edge]
     assert documents.first_before("forecast-", "forecast-z") == (FULL, original)
+
+
+def test_expiring_forecast_keeps_shared_blocks_until_last_owner_expires(archive):  # noqa: F811
+    """Automatic archive expiry may reclaim the full issue while its edge slices remain readable."""
+    engine, _ = archive
+    documents = SqlDocuments(engine, "demand")
+    maintenance = SqlDocuments(engine, "savings")
+    documents.write(FULL, forecast(0, 48))
+    edge = forecast(12, 36)
+    documents.write(EDGE, edge)
+    now = datetime.now(UTC) + timedelta(days=1)
+    old = (now - timedelta(days=31)).isoformat(timespec="microseconds")
+    with engine.begin() as connection:
+        connection.execute(
+            DOCUMENT_METADATA.update()
+            .where(DOCUMENT_METADATA.c.name == FULL)
+            .values(created_at=old)
+        )
+    finish_index(maintenance)
+    assert maintain_documents(maintenance, now) == 1
+    assert documents.read(EDGE) == edge
+    assert _block_count(engine) == 2
+    with engine.begin() as connection:
+        connection.execute(
+            DOCUMENT_METADATA.update()
+            .where(DOCUMENT_METADATA.c.name == EDGE)
+            .values(created_at=old)
+        )
+    assert maintain_documents(maintenance, now) == 1
+    assert _block_count(engine) == 0

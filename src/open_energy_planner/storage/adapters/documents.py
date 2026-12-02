@@ -277,11 +277,35 @@ class SqlDocuments:
             self.pending.connection.execute(DOCUMENTS.delete().where(key))
             forget_documents(self.pending.connection, self.namespace, (name,))
 
+    def _forecast_prefix_pages(self, prefix):
+        """Close the SQL cursor before reading blocks, including on MySQL streaming drivers."""
+        cursor = ""
+        while True:
+            with self._read_scope(forecast=True) as connection:
+                rows = connection.execute(
+                    select(DOCUMENTS.c.name, DOCUMENTS.c.payload)
+                    .where(
+                        DOCUMENTS.c.namespace == self.namespace,
+                        DOCUMENTS.c.name.startswith(prefix, autoescape=True),
+                        DOCUMENTS.c.name > cursor,
+                    )
+                    .order_by(DOCUMENTS.c.name)
+                    .limit(ARCHIVE_BATCH_ROWS)
+                ).all()
+                values = [unpack_document(connection, payload) for _, payload in rows]
+            yield from values
+            if len(rows) < ARCHIVE_BATCH_ROWS:
+                return
+            cursor = rows[-1].name
+
     def iter_prefix(self, prefix):
-        """Stream namespace-bound JSON, reusing an active transaction and bounding reconstruction memory."""
+        """Stream namespace-bound JSON, keeping forecast block reads within a bounded page."""
         self._key(prefix)
         try:
-            with self._read_scope(self.namespace in {"demand", "solar"}) as connection:
+            if self.namespace in {"demand", "solar"}:
+                yield from self._forecast_prefix_pages(prefix)
+                return
+            with self._read_scope() as connection:
                 rows = connection.execute(
                     select(DOCUMENTS.c.payload)
                     .where(

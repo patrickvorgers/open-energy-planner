@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import event
 
-from open_energy_planner.storage.adapters import documents as document_adapter
+from open_energy_planner.storage.adapters import forecast_blocks
 from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle import document_retention
 from open_energy_planner.storage.adapters.lifecycle.document_retention import maintain_documents
@@ -38,7 +38,7 @@ def test_steady_state_expiry_never_loads_large_forecast_or_unrelated_archive_bod
         )
     finish_index(maintenance)
     decoded, statements = [], []
-    original_decode = document_adapter.decode_payload
+    original_decode = forecast_blocks.decode_payload
 
     def decode_small_progress(payload):
         """Count decoded bytes and reject accidental reconstruction of the large retained documents."""
@@ -51,7 +51,7 @@ def test_steady_state_expiry_never_loads_large_forecast_or_unrelated_archive_bod
         """Observe physical statements instead of implementation helper call counts."""
         statements.append(statement)
 
-    monkeypatch.setattr(document_adapter, "decode_payload", decode_small_progress)
+    monkeypatch.setattr(forecast_blocks, "decode_payload", decode_small_progress)
     monkeypatch.setattr(document_retention, "decode_payload", decode_small_progress)
     event.listen(engine, "before_cursor_execute", capture)
     try:
@@ -87,14 +87,14 @@ def test_legacy_backfill_decodes_only_128_rows_per_tick_and_resumes_after_restar
             ],
         )
     decoded = []
-    original_decode = document_retention.decode_payload
+    original_decode = forecast_blocks.decode_payload
 
     def count_backfill(payload):
         """Count the actual legacy bodies reconstructed during one maintenance call."""
         decoded.append(len(payload))
         return original_decode(payload)
 
-    monkeypatch.setattr(document_retention, "decode_payload", count_backfill)
+    monkeypatch.setattr(forecast_blocks, "decode_payload", count_backfill)
     assert maintain_documents(maintenance, NOW) == 0
     assert len(decoded) == 128
     first_cursor = maintenance.read("archive-retention.json")
@@ -102,11 +102,13 @@ def test_legacy_backfill_decodes_only_128_rows_per_tick_and_resumes_after_restar
     decoded.clear()
     reopened = SqlDocuments(engine, "savings")
     assert maintain_documents(reopened, NOW) == 0
-    assert len(decoded) == 128
+    cursor_size, *archived_sizes = decoded
+    assert cursor_size < len(payload)
+    assert archived_sizes == [len(payload)] * 128
     second_cursor = reopened.read("archive-retention.json")
     assert second_cursor["stage"] == "documents"
     assert second_cursor["after"] > first_cursor["after"]
-    record_testsuite_property("document_retention_backfill_rows_per_tick", len(decoded))
+    record_testsuite_property("document_retention_backfill_rows_per_tick", len(archived_sizes))
 
 
 @pytest.mark.parametrize(
