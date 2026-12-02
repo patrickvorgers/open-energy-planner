@@ -2127,26 +2127,32 @@ function planVersionOption(plan) {
     return option;
 }
 
+/** Refresh or extend the picker while retaining the selected original when appropriate. */
+function installPlanVersions(selector, entries, older) {
+    const selected = selector.selectedOptions[0];
+    const retained = selector.querySelector("option[data-retained-plan]");
+    if (!older) selector.replaceChildren();
+    else if (retained && entries.some(plan => plan.plan_id === retained.value)) retained.remove();
+    for (const plan of entries) selector.append(planVersionOption(plan));
+    if (!(older || pinnedOriginalPlan) || !selected) return;
+    if (![...selector.options].some(option => option.value === selected.value)) {
+        selected.dataset.retainedPlan = "";
+        selector.append(selected);
+    }
+    selector.value = selected.value;
+}
+
 /** Page original plan identities without activating them. */
 async function plans(older = false, signal) {
     planRefreshEnabled = true;
     const selectionGeneration = selectionRequest;
-    const selector = $("plan-version"), selected = selector.selectedOptions[0];
     const linkedPlan = requestedPlan;
     const data = await api(`v1/plans?limit=20${older && cursor ? `&before=${encodeURIComponent(cursor)}` : ""}`, signal);
     if (selectionGeneration !== selectionRequest) return false;
-    if (!older) {
-        setPublicationFailures(0);
-        selector.replaceChildren();
-    } else if (selected && data.plans.some(plan => plan.plan_id === selected.value)) {
-        selected.remove();
-    }
-    for (const plan of data.plans) selector.append(planVersionOption(plan));
+    if (!older) setPublicationFailures(0);
+    installPlanVersions($("plan-version"), data.plans, older);
     cursor = data.next_before; $("older-plans").hidden = !cursor;
-    if (older) {
-        if (selected) selector.value = selected.value;
-        return;
-    }
+    if (older) return;
     if (linkedPlan) {
         const loading = selectOriginal(linkedPlan), request = selectionRequest;
         const loaded = await loading;
@@ -2154,10 +2160,6 @@ async function plans(older = false, signal) {
         if (loaded) requestedPlan = null;
         else $("overview-status").textContent = "The linked plan could not be loaded. Check the connection and choose Refresh to retry. No other plan has been selected.";
         return loaded;
-    }
-    if (pinnedOriginalPlan && selected) {
-        if (![...selector.options].some(option => option.value === selected.value)) selector.append(selected);
-        selector.value = selected.value;
     }
     return showPlan();
 }

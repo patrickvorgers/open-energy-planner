@@ -3,6 +3,7 @@
 from copy import deepcopy
 from datetime import datetime, timedelta
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from playwright.sync_api import expect
@@ -71,13 +72,14 @@ def automatic_plan_overview(app_page, request):
 
     def plan_listing(route):
         """Expose a publication only when the controlled archive makes it available."""
-        if "limit=1" in route.request.url and "limit=20" not in route.request.url:
+        query = parse_qs(urlsplit(route.request.url).query)
+        if query.get("limit") == ["1"]:
             state["poll_reads"] += 1
             if state["hold_poll"]:
                 state["held_polls"].append(route)
                 return
             route.fulfill(json={"plans": state["plans"][:1], "next_before": None})
-        elif "before=" in route.request.url:
+        elif "before" in query:
             route.fulfill(json={"plans": state["older_page"], "next_before": None})
         else:
             route.fulfill(
@@ -149,7 +151,10 @@ def automatic_plan_overview(app_page, request):
 
 
 @pytest.mark.parametrize("app_site", ["savings"], indirect=True)
-def test_new_publication_and_list_refresh_keep_selected_historical_plan(automatic_plan_overview):
+@pytest.mark.parametrize("select_latest_before_paging", [False, True])
+def test_new_publication_and_list_refresh_keep_selected_historical_plan(
+    automatic_plan_overview, select_latest_before_paging
+):
     """Keep the original plan and price when a refreshed first page omits it."""
     state = automatic_plan_overview
     page = state["page"]
@@ -169,10 +174,6 @@ def test_new_publication_and_list_refresh_keep_selected_historical_plan(automati
     wait_for_product_reads(page)
     expect(selector).to_have_value("older-plan")
     expect(selector.locator("option:checked")).to_have_text(original_label)
-    page.get_by_role("button", name="Load older plans", exact=True).click()
-    expect(page.get_by_role("button", name="Load older plans", exact=True)).to_be_hidden()
-    expect(selector).to_have_value("older-plan")
-    expect(selector.locator('option[value="older-plan"]')).to_have_count(1)
     assert state["newer"]["plan_id"] not in state["comparison_reads"]
     assert (
         page.locator("#price-chart").evaluate(
@@ -183,9 +184,18 @@ def test_new_publication_and_list_refresh_keep_selected_historical_plan(automati
     width = page.viewport_size["width"]
     page.screenshot(path=f"results/ci/historical-selection-{width}.png")
 
-    selector.select_option(state["newer"]["plan_id"])
-    expect(page.locator("#overview-status")).to_have_text("Connected")
-    assert state["comparison_reads"][-1] == state["newer"]["plan_id"]
+    newest = state["newer"]["plan_id"]
+    if select_latest_before_paging:
+        selector.select_option(newest)
+        expect(page.locator("#overview-status")).to_have_text("Connected")
+    page.get_by_role("button", name="Load older plans", exact=True).click()
+    expect(page.get_by_role("button", name="Load older plans", exact=True)).to_be_hidden()
+    expect(selector).to_have_value(newest if select_latest_before_paging else "older-plan")
+    expect(selector.locator('option[value="older-plan"]')).to_have_count(1)
+    if not select_latest_before_paging:
+        selector.select_option(newest)
+        expect(page.locator("#overview-status")).to_have_text("Connected")
+    assert state["comparison_reads"][-1] == newest
 
 
 @pytest.mark.parametrize("app_site", ["savings"], indirect=True)
