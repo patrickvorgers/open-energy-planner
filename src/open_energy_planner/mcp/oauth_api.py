@@ -7,7 +7,7 @@ from aiohttp import web
 from ..ingress import INGRESS_PEER, prefix
 from ..runtime.settings_reads import mark_command_free
 from .access import NO_STORE
-from .network_access import register_network
+from .network_settings import register_network
 from .oauth import (
     BRIDGE_PATH,
     CONSENT_PATH,

@@ -1,0 +1,40 @@
+"""Manage the HTTPS network policy from authenticated Home Assistant ingress."""
+
+from aiohttp import web
+
+from ..ingress import prefix
+from ..runtime.settings_reads import mark_command_free
+from .access import NO_STORE
+from .network_access import network_document
+
+NETWORK_PATH = "/v1/mcp-oauth/network"
+
+
+async def _write(request, network):
+    """Report input errors without touching the previously saved policy."""
+    if request.content_type != "application/json":
+        raise web.HTTPBadRequest(headers=NO_STORE)
+    try:
+        configuration = network.write(await request.json())
+    except ValueError as error:
+        return web.json_response({"error": str(error)}, status=400, headers=NO_STORE)
+    return web.json_response(network_document(configuration), headers=NO_STORE)
+
+
+def register_network(app, network):
+    """Expose the policy through the Access page only."""
+
+    async def settings(request):
+        """Read or replace the network policy through trusted ingress."""
+        mark_command_free(request)
+        if not prefix(request):
+            raise web.HTTPForbidden(headers=NO_STORE)
+        try:
+            if request.method == "PUT":
+                return await _write(request, network)
+            return web.json_response(network_document(network.read()), headers=NO_STORE)
+        except (OSError, ValueError):
+            raise web.HTTPServiceUnavailable(headers=NO_STORE) from None
+
+    app.router.add_get(NETWORK_PATH, settings)
+    app.router.add_put(NETWORK_PATH, settings)

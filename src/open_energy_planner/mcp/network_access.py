@@ -3,14 +3,8 @@
 import json
 from ipaddress import ip_address, ip_network
 
-from aiohttp import web
-
-from ..ingress import prefix
-from ..runtime.settings_reads import mark_command_free
 from ..storage.adapters.lifecycle.files import atomic_json
-from .access import NO_STORE
 
-NETWORK_PATH = "/v1/mcp-oauth/network"
 LOCAL_RANGES = tuple(
     ip_network(value) for value in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
 )
@@ -69,7 +63,7 @@ class NetworkAccess:
     def write(self, body):
         """Persist only fully validated settings and return their canonical form."""
         configuration = _configuration(body)
-        atomic_json(self.path, _document(configuration), mode=0o600)
+        atomic_json(self.path, network_document(configuration), mode=0o600)
         return configuration
 
     def allows(self, source):
@@ -87,39 +81,7 @@ class NetworkAccess:
         return any(address in network for network in networks)
 
 
-def _document(configuration):
+def network_document(configuration):
     """Return policy status without credentials or request data."""
     local_only, networks = configuration
     return {"local_only": local_only, "networks": [str(network) for network in networks]}
-
-
-def register_network(app, network):
-    """Manage network access only through authenticated Home Assistant ingress."""
-
-    async def settings(request):
-        """Read or replace the network policy through the Access page."""
-        mark_command_free(request)
-        if not prefix(request):
-            raise web.HTTPForbidden(headers=NO_STORE)
-        try:
-            configuration = await _settings(request, network)
-        except (OSError, ValueError):
-            raise web.HTTPServiceUnavailable(headers=NO_STORE) from None
-        if isinstance(configuration, web.Response):
-            return configuration
-        return web.json_response(_document(configuration), headers=NO_STORE)
-
-    app.router.add_get(NETWORK_PATH, settings)
-    app.router.add_put(NETWORK_PATH, settings)
-
-
-async def _settings(request, network):
-    """Report input errors without touching the previously saved policy."""
-    if request.method == "GET":
-        return network.read()
-    if request.content_type != "application/json":
-        raise web.HTTPBadRequest(headers=NO_STORE)
-    try:
-        return network.write(await request.json())
-    except ValueError as error:
-        return web.json_response({"error": str(error)}, status=400, headers=NO_STORE)

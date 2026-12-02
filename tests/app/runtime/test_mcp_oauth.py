@@ -11,7 +11,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from open_energy_planner.app import create_app
 from open_energy_planner.build_info import BUILD_INFO, HEADER_FIELDS
 from open_energy_planner.mcp import oauth
-from open_energy_planner.mcp.network_access import NETWORK_PATH
+from open_energy_planner.mcp.network_settings import NETWORK_PATH
 from open_energy_planner.mcp.oauth import (
     BRIDGE_PATH,
     CONSENT_PATH,
