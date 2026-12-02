@@ -1,6 +1,6 @@
 """Value a visible slice of frozen advice without changing its flows or valuation basis."""
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from math import fsum, isfinite
 
@@ -47,17 +47,28 @@ def _optimizer_rows(plan, problem):
     return result
 
 
-def _costs(plan, problem, rows, initial, start, end, reference_start=None):
-    """Slice mean frozen flows and chronological bonus credits, using one inventory curve at both edges.
+@dataclass(frozen=True)
+class _ProjectedCash:
+    """Hold frozen interval rows and their chronological export quota allocation."""
 
-    Interior endpoints interpolate stored energy within the original constant-flow
-    interval. Earlier export still consumes bonus room outside the selected window.
-    A cap reached inside an interval pays its earliest exported volume only.
-    """
+    aligned: list
+    exported: tuple
+    bonuses: list
+
+
+def _projected_cash(problem, rows, definitions, reference_start):
+    """Match physical rows to the same frozen intervals before settling their export quota."""
     aligned = list(zip(problem.intervals, rows, strict=True))
     exported = tuple(_energy(row["export_kwh"]) for _, row in aligned)
+    return _ProjectedCash(
+        aligned, exported, _settled_bonuses(definitions, exported, reference_start)
+    )
+
+
+def _settled_bonuses(definitions, exported, reference_start):
+    """Allocate quota in chronological order across the whole original plan."""
     bonuses = []
-    for definition in plan["input_snapshot"]["problem"].get("export_bonuses", ()):
+    for definition in definitions:
         prepared = ExportBonus(
             **{
                 **definition,
@@ -73,10 +84,36 @@ def _costs(plan, problem, rows, initial, start, end, reference_start=None):
                 ],
             )
         bonuses.append((prepared.rates, settle(prepared, exported).quota_kwh))
+    return bonuses
+
+
+def _interpolated_stock(previous, stored, fraction):
+    """Value opening and closing energy on the original constant-flow interval."""
+    return {
+        key: previous[key] + (value - previous[key]) * fraction for key, value in stored.items()
+    }
+
+
+def _partial_bonus(bonuses, index, exported, bounds):
+    """Value only the portion of the paid export quota within the slice."""
+    begin_fraction, end_fraction = bounds
+    return (
+        rate[index]
+        * (
+            min(exported * end_fraction, credits[index])
+            - min(exported * begin_fraction, credits[index])
+        )
+        for rate, credits in bonuses
+    )
+
+
+def _costs(problem, cash, initial, window):
+    """Slice mean frozen flows and retain the original inventory curve at both edges."""
+    start, end = window
     purchase, sale, bonus, wear = [], [], [], []
     previous = dict(initial)
     opening = closing = None
-    for index, (step, row) in enumerate(aligned):
+    for index, (step, row) in enumerate(cash.aligned):
         right = step.start + timedelta(hours=step.duration_h)
         stored = {key: _energy(value) for key, value in row["stored"].items()}
         if stored.keys() != previous.keys():
@@ -87,24 +124,14 @@ def _costs(plan, problem, rows, initial, start, end, reference_start=None):
             end_fraction = (stop - step.start) / (right - step.start)
             fraction = end_fraction - begin_fraction
             if opening is None:
-                opening = {
-                    key: previous[key] + (value - previous[key]) * begin_fraction
-                    for key, value in stored.items()
-                }
-            closing = {
-                key: previous[key] + (value - previous[key]) * end_fraction
-                for key, value in stored.items()
-            }
+                opening = _interpolated_stock(previous, stored, begin_fraction)
+            closing = _interpolated_stock(previous, stored, end_fraction)
             purchase.append(_energy(row["import_kwh"]) * step.buy_price * fraction)
-            sale.append(exported[index] * step.sell_price * fraction)
+            exported = cash.exported[index]
+            sale.append(exported * step.sell_price * fraction)
             wear.append(_energy(row["wear"]) * fraction)
             bonus.extend(
-                rate[index]
-                * (
-                    min(exported[index] * end_fraction, credits[index])
-                    - min(exported[index] * begin_fraction, credits[index])
-                )
-                for rate, credits in bonuses
+                _partial_bonus(cash.bonuses, index, exported, (begin_fraction, end_fraction))
             )
         previous = stored
     if opening is None or closing is None:
@@ -149,7 +176,7 @@ def window_summary(plan, scenarios, start, end):
             )
             continue
         try:
-            entry["costs"] = _scenario_costs(plan, scenarios, name, start, end)
+            entry["costs"] = _scenario_costs(plan, scenarios, name, (start, end))
         except (ValueError, KeyError, TypeError, OverflowError):
             entry["issue"] = WINDOW_COST_ISSUE
     baseline = result["scenarios"]["without_battery"].get("costs")
@@ -164,13 +191,10 @@ def window_summary(plan, scenarios, start, end):
 
 def _covered_window(plan, start, end):
     """Validate aware bounds and intersect them with the retained plan intervals."""
-    if (
-        not isinstance(start, datetime)
-        or not isinstance(end, datetime)
-        or start.utcoffset() is None
-        or end.utcoffset() is None
-        or start >= end
-    ):
+    bounds = start, end
+    are_datetimes = all(isinstance(bound, datetime) for bound in bounds)
+    aware = are_datetimes and all(bound.utcoffset() is not None for bound in bounds)
+    if not aware or start >= end:
         raise ValueError("Choose an increasing, timezone-aware planning period")
     intervals = plan["input_snapshot"]["problem"]["intervals"]
     first = datetime.fromisoformat(intervals[0]["start"])
@@ -179,7 +203,7 @@ def _covered_window(plan, start, end):
     return max(start, first), min(end, final)
 
 
-def _scenario_costs(plan, scenarios, name, start, end):
+def _scenario_costs(plan, scenarios, name, window):
     """Choose that strategy's frozen energy rows and initial valuation stock."""
     problem = physical_context(plan)
     initial = {unit.device_id: unit.battery.initial_kwh for unit in problem.batteries}
@@ -196,4 +220,6 @@ def _scenario_costs(plan, scenarios, name, start, end):
         if name == "without_battery":
             problem = replace(problem, batteries=(), terminal_valuations=())
             initial = {}
-    return _costs(plan, problem, rows, initial, start, end, reference_start)
+    definitions = plan["input_snapshot"]["problem"].get("export_bonuses", ())
+    cash = _projected_cash(problem, rows, definitions, reference_start)
+    return _costs(problem, cash, initial, window)

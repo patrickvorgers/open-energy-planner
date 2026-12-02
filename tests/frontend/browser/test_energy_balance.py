@@ -315,8 +315,21 @@ def _assert_inspection_with_only_battery_state_visible(page, canvas, popup):
 
 @pytest.mark.parametrize("app_site", ["savings"], indirect=True)
 def test_rendered_balances_keep_real_widths_zero_sum_soc_and_accessible_inspection(app_page):
-    """Desktop/mobile use equal quarter widths and zero sums while preserving exact interval inspection and SoC."""
+    """Desktop and mobile preserve signed powers, stored charge and original interval inspection."""
     page, url = app_page
+    errors = _open_physical_balance(page, url)
+    _assert_rendered_balance_geometry(page)
+    canvas = page.locator("#plan-chart")
+    popup = page.locator("#plan-chart-tooltip")
+    _assert_inspection_with_only_battery_state_visible(page, canvas, popup)
+    _assert_first_balance_tooltip(page, canvas, popup)
+    _assert_balance_totals_after_filtering(page, popup)
+    _assert_balance_touch_and_interval_details(page, canvas, popup)
+    assert errors == []
+
+
+def _open_physical_balance(page, url):
+    """Display independently specified physical evidence through the normal Planning page."""
     headers = {"Authorization": "Bearer " + TOKEN}
     plan_id = page.request.get(url + "/v1/plans?limit=20", headers=headers).json()["plans"][0][
         "plan_id"
@@ -346,6 +359,11 @@ def test_rendered_balances_keep_real_widths_zero_sum_soc_and_accessible_inspecti
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
     expect(page.locator("#overview-status")).to_contain_text("Connected")
+    return errors
+
+
+def _assert_rendered_balance_geometry(page):
+    """Check equal quarter widths, conservation, margins and the independent SoC axis."""
     state = page.evaluate("""() => {
         const chart = Chart.getChart(document.getElementById('plan-chart'));
         return {widths: chart.getDatasetMeta(0).data.map(bar => bar.width),
@@ -376,9 +394,10 @@ def test_rendered_balances_keep_real_widths_zero_sum_soc_and_accessible_inspecti
     expect(page.get_by_role("heading", name="converter balance", exact=False)).to_have_count(0)
     expect(page.get_by_role("heading", name="Battery converter", exact=False)).to_have_count(0)
     expect(page.locator("#plan-chart-legend label .series-swatch")).to_have_count(9)
-    canvas = page.locator("#plan-chart")
-    popup = page.locator("#plan-chart-tooltip")
-    _assert_inspection_with_only_battery_state_visible(page, canvas, popup)
+
+
+def _assert_first_balance_tooltip(page, canvas, popup):
+    """Inspect original signed terminal powers and accessible responsive placement."""
     canvas.scroll_into_view_if_needed()
     point = page.evaluate(
         "Chart.getChart(document.getElementById('plan-chart')).getDatasetMeta(0).data[0].getCenterPoint()"
@@ -425,6 +444,10 @@ def test_rendered_balances_keep_real_widths_zero_sum_soc_and_accessible_inspecti
     assert popup_bounds["x"] >= 0
     assert popup_bounds["x"] + popup_bounds["width"] <= page.viewport_size["width"]
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def _assert_balance_totals_after_filtering(page, popup):
+    """Keep full totals after hiding a series and expose gaps independently of visibility."""
     # Hiding the 4-kW household demand must not change the independently specified 16-kW total.
     page.evaluate("""() => {
         const chart = Chart.getChart(document.getElementById('plan-chart'));
@@ -452,6 +475,10 @@ def test_rendered_balances_keep_real_widths_zero_sum_soc_and_accessible_inspecti
     expect(popup.get_by_role("heading")).to_have_text(["Battery state"])
     expect(popup).to_contain_text("SoC")
     expect(popup).to_contain_text("50")
+
+
+def _assert_balance_touch_and_interval_details(page, canvas, popup):
+    """Reach the original interval detail with touch or keyboard without changing chart data."""
     if page.viewport_size["width"] < 500:
         # Touch keeps the chart in view and selects the same interval for subsequent evidence inspection.
         point = page.evaluate(
@@ -476,7 +503,6 @@ def test_rendered_balances_keep_real_widths_zero_sum_soc_and_accessible_inspecti
     )
     expect(inverter.get_by_role("heading", name="Inverter 1", exact=True)).to_be_visible()
     expect(inverter.get_by_text("AC supply to converter", exact=True)).to_be_visible()
-    assert errors == []
 
 
 @pytest.mark.parametrize("storage", [False, True])
@@ -618,7 +644,32 @@ def test_split_quarter_tooltips_show_compact_balance_and_original_cash(app_page)
     body = page.request.get(
         url + f"/v1/plans/{plan_id}/comparison?view=plan", headers=headers
     ).json()
-    plan = body["plan"]
+    start = _set_split_quarter_fixture(body["plan"])
+    page.clock.set_fixed_time(start)
+    page.route("**/comparison?view=plan", lambda route: route.fulfill(json=body))
+    page.goto(url + "/overview?plan=" + plan_id)
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    expect(page.locator("#overview-status")).to_contain_text("Connected")
+
+    optimizer = page.locator("#plan-chart")
+    optimizer.scroll_into_view_if_needed()
+    optimizer.press("Home")
+    optimizer_tooltip = page.locator("#plan-chart-tooltip")
+    expect(optimizer_tooltip.locator("section h4")).to_have_text(
+        ["Production", "Consumption", "Battery state"]
+    )
+    expect(optimizer_tooltip.locator(".chart-tooltip-total")).to_have_count(2)
+    expect(optimizer_tooltip).to_contain_text("SoC at start")
+    expect(optimizer_tooltip.locator(".chart-tooltip-explanation")).to_have_count(0)
+    width = page.viewport_size["width"]
+    page.screenshot(path=f"results/ci/planning-quarter-optimizer-{width}.png")
+    title = optimizer_tooltip.locator(".chart-tooltip-title").text_content()
+    _assert_split_quarter_prices(page, start, title)
+
+
+def _set_split_quarter_fixture(plan):
+    """Retain a quarter assembled from two differently priced and weighted archive fragments."""
     physical = physical_plan()
     problem = physical["input_snapshot"]["problem"]
     opening, *following = problem["intervals"]
@@ -651,7 +702,22 @@ def test_split_quarter_tooltips_show_compact_balance_and_original_cash(app_page)
         }
         for begin, finish, sell, spot in ((start, middle, 0.10, 0.04), (middle, end, 0.40, 0.10))
     ]
-    first, *later = physical["expected_flows"]
+    plan["expected_flows"] = _split_opening_flows(physical["expected_flows"])
+    plan["appliance_schedule"] = []
+    plan["comparison_names"] = {"battery": "Example battery"}
+    plan["steps"] = [
+        {
+            "start": start.isoformat(),
+            "end": end.isoformat(),
+            "devices": {"battery": {"mode": "fixed_power", "power_w": -6400}},
+        }
+    ]
+    return start
+
+
+def _split_opening_flows(flows):
+    """Split terminal power while preserving conserved energy and both stored endpoints."""
+    first, *later = flows
     fragments = []
     for fraction, stored, exported in ((1 / 3, 5 + 1.52 / 3, 0.2), (2 / 3, 6.52, 0.6)):
         fragment = deepcopy(first)
@@ -667,39 +733,14 @@ def test_split_quarter_tooltips_show_compact_balance_and_original_cash(app_page)
         fragment["batteries"][0]["charge_kwh"] *= fraction
         fragment["batteries"][0]["end_kwh"] = stored
         fragments.append(fragment)
-    plan["expected_flows"] = [*fragments, *later]
-    plan["appliance_schedule"] = []
-    plan["comparison_names"] = {"battery": "Example battery"}
-    plan["steps"] = [
-        {
-            "start": start.isoformat(),
-            "end": end.isoformat(),
-            "devices": {"battery": {"mode": "fixed_power", "power_w": -6400}},
-        }
-    ]
-    page.clock.set_fixed_time(start)
-    page.route("**/comparison?view=plan", lambda route: route.fulfill(json=body))
-    page.goto(url + "/overview?plan=" + plan_id)
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
-    expect(page.locator("#overview-status")).to_contain_text("Connected")
+    return [*fragments, *later]
 
-    optimizer = page.locator("#plan-chart")
-    optimizer.scroll_into_view_if_needed()
-    optimizer.press("Home")
-    optimizer_tooltip = page.locator("#plan-chart-tooltip")
-    expect(optimizer_tooltip.locator("section h4")).to_have_text(
-        ["Production", "Consumption", "Battery state"]
-    )
-    expect(optimizer_tooltip.locator(".chart-tooltip-total")).to_have_count(2)
-    expect(optimizer_tooltip).to_contain_text("SoC at start")
-    expect(optimizer_tooltip.locator(".chart-tooltip-explanation")).to_have_count(0)
+
+def _assert_split_quarter_prices(page, start, title):
+    """Compare hover and keyboard reads against the same quarter and original cash amount."""
     width = page.viewport_size["width"]
-    page.screenshot(path=f"results/ci/planning-quarter-optimizer-{width}.png")
-
     prices = page.locator("#price-chart")
     price_tooltip = page.locator("#price-chart-tooltip")
-    title = optimizer_tooltip.locator(".chart-tooltip-title").text_content()
     positions = prices.evaluate(
         """(canvas, times) => {
             const chart = Chart.getChart(canvas);

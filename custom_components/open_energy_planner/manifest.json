@@ -11,6 +11,7 @@
   "integration_type": "hub",
   "requirements": [],
   "after_dependencies": [
+    "http",
     "recorder"
   ],
   "zeroconf": [

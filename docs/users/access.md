@@ -5,66 +5,76 @@ for live and historical energy data. For example, ask why the battery is
 charging now, when electricity is cheapest today, or how much the battery
 saved last week. The connection gives the assistant read access only.
 
-An MCP client on your local network sends a dedicated read token with every call.
-Open Energy Planner reads its active plan,
-cached prices, retained reports and accepted Home Assistant measurements.
-Home Assistant's plan acknowledgement confirms receipt of the plan.
+## Connect over HTTPS
 
-## How the connection works
+1. Open Open Energy Planner from Home Assistant and go to **Settings → Access**.
+   Access checks whether the MCP server is reachable at the same HTTPS address.
+2. Select **Copy HTTPS URL** and add it as a Streamable HTTP MCP server in a
+   client that supports OAuth with dynamic client registration and PKCE.
+   **Copy HTTPS setup prompt** gives your assistant the URL and these instructions.
+3. Start the client's OAuth sign-in. In the browser, choose **Review access in
+   Home Assistant**, sign in if prompted and confirm the client and return
+   address. Choose **Allow read-only access**, then **Return to client**.
+
+This connection uses the HTTPS address in your browser when you open Home
+Assistant. A reverse proxy must preserve that host and forward HTTPS as the
+original protocol through Home Assistant's trusted
+proxy configuration. It must route the MCP and OAuth API paths and both discovery
+paths to Home Assistant. The client must be able to reach that address. The
+connection uses Home Assistant's existing TLS endpoint and certificate.
+
+The MCP server URL ends in **/api/open_energy_planner/mcp**. If Access reports
+that HTTPS is unavailable, check the HTTPS address and the reverse proxy's
+routing for **/api/open_energy_planner/**,
+**/.well-known/oauth-protected-resource/api/open_energy_planner/mcp** and
+**/.well-known/oauth-authorization-server/api/open_energy_planner/oauth**. Leave the local MCP port off your
+router's forwarding rules.
+
+Use **Disconnect all OAuth clients** in Access to revoke their access immediately.
+A previously connected client needs fresh consent to reconnect. Its registration
+expires 90 days after its last successful OAuth token exchange.
+
+## Connect manually
+
+Use this option on a trusted local network. Local HTTP sends the dedicated read
+token without encryption.
+
+1. In Home Assistant, open **Settings → Access** in Open Energy Planner. The
+   host starts with the hostname from the current browser address. Edit it if
+   your MCP client needs a local hostname or IP address.
+2. The read-only port comes from the app's Network settings in Home Assistant.
+   When a port is configured, Access shows the full URL. Select **Copy URL**
+   or **Copy setup prompt**. The prompt includes the URL and setup instructions.
+3. Select **Enable and create token**. Copy the read token while it is displayed
+   and enter it privately in your client's credential settings.
+
+For a standalone installation, sign in with the **Installation API token** to
+see the MCP address and manage the separate read token. For example, configure
+Codex Desktop with an environment variable that the app can read:
+
+```toml
+[mcp_servers.oep]
+url = "http://homeassistant.local:61531/mcp"
+bearer_token_env_var = "OEP_MCP_TOKEN"
+```
+
+Restart Codex and use **/mcp** to verify the connection. In Access, use
+**Replace token** to invalidate the previous manual token or **Revoke and
+disable** to turn off manual access.
+
+## How the connections work
 
 ```mermaid
 flowchart TD
-    Browser["Browser"] --> HA["Home Assistant"]
-    Client["MCP client on your LAN"] -->|"HTTP and read token"| Host["Home Assistant host port 61531"]
-
-    subgraph App["Open Energy Planner app"]
-        Web["Web interface · port 8099"]
-        MCP["MCP · /mcp on port 8100"]
-        Plan["Active and retained plans, devices and contract rates"]
-        Reports["Savings, forecasts, operations and storage"]
-        Measurements["Grid, household, battery, solar and EV evidence"]
-        MCP --> Plan
-        MCP --> Reports
-        MCP --> Measurements
-    end
-
-    HA -->|"Ingress"| Web
-    HA -->|"Measurements and Recorder history"| Measurements
-    Host -->|"Supervisor port mapping"| MCP
+    Client["MCP client"] -->|"HTTPS and OAuth token"| HA["Home Assistant HTTPS"]
+    Client -->|"LAN HTTP and read token"| LAN["Supervisor port mapping"]
+    Browser["Consent browser"] -->|"Authenticated ingress"| Access["Settings → Access"]
+    HA -->|"Paired, pinned TLS"| OAuth["OAuth and read-only MCP"]
+    Access -->|"Grant or revoke consent"| OAuth
+    LAN --> HTTP["Separate local MCP listener"]
+    OAuth --> Data["Read plans, prices, measurements and reports"]
+    HTTP --> Data
 ```
-
-## Connect a client
-
-1. Connect your MCP client to the same trusted local network as Open Energy Planner. In Home
-   Assistant OS, the Open Energy Planner app uses LAN port `61531` by default. If that port is
-   occupied, change the MCP host port under **Open Energy Planner app → Network** and restart
-   the app. Do not forward the port from your router. Standalone Open Energy Planner uses its
-   existing local address and port.
-2. In Open Energy Planner, open **Settings → Access**. When you open the app
-   from Home Assistant, its session opens the **MCP access** panel automatically.
-   On a standalone installation, enter your **Installation API token** and
-   select **Connect** to show the panel.
-3. Copy the server URL. If the panel has no URL, enter the local Home Assistant
-   hostname or IP address and the app's MCP port. Open Energy Planner builds
-   the URL for you.
-   Choose **Enable and create token** and copy the new read token while
-   it is displayed. **Copy setup prompt** includes the URL and instructions
-   for the AI assistant. Enter the token privately in the client or its
-   credential store.
-4. Set the read token in an environment variable that Codex Desktop can read, such as
-   `OEP_MCP_TOKEN`. Add the connection to the Codex host configuration using the
-   URL shown in Open Energy Planner. Restart Codex and use `/mcp` to verify the connection.
-
-   ```toml
-   [mcp_servers.oep]
-   url = "http://homeassistant.local:61531/mcp"
-   bearer_token_env_var = "OEP_MCP_TOKEN"
-   ```
-
-   Local HTTP sends the read token without encryption. Anyone who can monitor
-   traffic on that network can read it. Use a trusted local network and keep
-   the port off your router's forwarding rules. If the token may have been
-   exposed, use **Replace token** on the Access page.
 
 ## Available tools
 
@@ -107,10 +117,5 @@ source ID to request hourly details. The tool shows forecast and measured
 production (kWh) alongside forecast irradiance and the retained satellite
 estimate (W/m²). Missing observations stay blank. Open the selected day in
 **Forecast Quality** to refresh satellite observations when they are unavailable.
-
-Choose **Replace token** to invalidate the previous token and issue a new one.
-Choose **Revoke and disable** to turn access off. The URL and installation ID can
-be viewed under **Settings → Access** after signing in. The read token is
-managed independently of Home Assistant pairing.
 
 **Next:** [Contract and prices](contract.md).
