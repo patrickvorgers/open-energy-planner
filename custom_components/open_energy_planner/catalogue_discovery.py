@@ -30,6 +30,15 @@ ENERGY_CHANGED = f"{DOMAIN}.catalogue_energy_changed"
 METADATA_ATTRIBUTES = ("friendly_name", "unit_of_measurement", "device_class", "state_class")
 
 
+def _configured_source_identity(identity):
+    """Admit bounded identities from the existing supported discovery domains."""
+    return (
+        isinstance(identity, str)
+        and len(identity) <= catalogue.MAX_ENTITY_ID_LENGTH
+        and identity.partition(".")[0] in SOURCE_DOMAINS
+    )
+
+
 class CatalogueDiscovery:
     """Cache metadata with entry-scoped subscriptions and copy-on-change snapshots.
 
@@ -144,11 +153,8 @@ class CatalogueDiscovery:
 
     def configure(self, identities):
         """Replace app-owned extra bindings without scanning arbitrary strings in its snapshot."""
-        if not isinstance(identities, list) or any(
-            not isinstance(identity, str)
-            or len(identity) > catalogue.MAX_ENTITY_ID_LENGTH
-            or identity.partition(".")[0] not in SOURCE_DOMAINS
-            for identity in identities
+        if not isinstance(identities, list) or not all(
+            _configured_source_identity(identity) for identity in identities
         ):
             raise ValueError("Invalid active catalogue sources")
         configured = set(identities)
@@ -381,7 +387,10 @@ class CatalogueDiscovery:
             await self.start()
         if self._closed:
             return None
-        now = now or dt_util.utcnow()
+        return await self._capture_generation(now or dt_util.utcnow(), force)
+
+    async def _capture_generation(self, now, force):
+        """Read one dirty generation and retain any repair requested during its awaits."""
         full = force or self._full or self.body is None
         if not full and not self._incremental_changes_pending():
             return None
