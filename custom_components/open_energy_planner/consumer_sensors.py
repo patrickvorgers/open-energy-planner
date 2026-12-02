@@ -85,22 +85,26 @@ def _validate_options(options):
             raise ValueError("Invalid consumer power sensor")
 
 
+def _selected_forecast_source(record, selected_ids):
+    """Read the forecast source only if the Energy selection owns it."""
+    identity = record.get("entity_id") if isinstance(record, dict) else None
+    if not isinstance(identity, str) or identity not in selected_ids:
+        raise ValueError("Unexpected or duplicated consumer forecast")
+    return identity
+
+
 def _validate_records(records, selected_ids):
     """Accept at most one forecast per selected source."""
     if not isinstance(records, list):
         raise TypeError("Invalid consumer forecast list")
     seen = set()
     for item in records:
-        if (
-            not isinstance(item, dict)
-            or not isinstance(item.get("entity_id"), str)
-            or item.get("entity_id") not in selected_ids
-            or item["entity_id"] in seen
-        ):
+        identity = _selected_forecast_source(item, selected_ids)
+        if identity in seen:
             raise ValueError("Unexpected or duplicated consumer forecast")
         if "status" in item and item["status"] not in FORECAST_STATUSES:
             raise ValueError("Invalid individual consumer status")
-        seen.add(item["entity_id"])
+        seen.add(identity)
         _validate_forecast(item["forecast"])
 
 
