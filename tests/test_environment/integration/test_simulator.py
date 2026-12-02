@@ -896,3 +896,40 @@ def test_laundry_fixtures_keep_independent_cycles_and_preserve_energy_membership
             await _assert_saved_laundry_membership(hass, entry, manager, original)
 
     asyncio.run(scenario())
+
+
+def test_laundry_legacy_meter_initializes_only_its_missing_power_link():
+    """Upgrade an old native fixture checkpoint while keeping its recorded energy and the dryer link."""
+    from homeassistant.helpers.storage import Store
+
+    from test_environment.oep_test_fixture.dishwasher import setup_laundry
+
+    async def scenario():
+        """Restore one old washer checkpoint through the native setup entry point."""
+        async with running_chain(live=True, recorder=True) as (hass, entry, _url, _root):
+            await setup_laundry(hass, entry)
+            manager = await async_get_manager(hass)
+            original = deepcopy(manager.data["device_consumption"])
+            washer_key = "oep_test_washing_machine"
+            washer = hass.data[washer_key]["ids"]["energy"]
+            store = Store(hass, 1, washer_key + "." + entry.entry_id)
+            legacy = await store.async_load()
+            del legacy["energy_power_link_initialized"]
+            await store.async_save(legacy)
+            await manager.async_update(
+                {
+                    "device_consumption": [
+                        {name: value for name, value in item.items() if name != "stat_rate"}
+                        if item["stat_consumption"] == washer
+                        else item
+                        for item in original
+                    ]
+                }
+            )
+            hass.data.pop(washer_key)
+            await setup_laundry(hass, entry)
+            assert manager.data["device_consumption"] == original
+            assert await store.async_load() == {**legacy, "energy_power_link_initialized": True}
+            assert float(hass.states.get(washer).state) == 50.0
+
+    asyncio.run(scenario())

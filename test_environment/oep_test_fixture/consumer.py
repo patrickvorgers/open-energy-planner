@@ -1,6 +1,7 @@
 """Persistent forecast-only individual consumer for the designated HA laboratories."""
 
 import logging
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from itertools import pairwise
 
@@ -154,17 +155,25 @@ def _laundry_meter_anchors(hass):
     }
 
 
-def _valid_hourly_demand(roles, controlled, deltas, laundry_history, interval):
+@dataclass(frozen=True)
+class _ConsumerEvidence:
+    """Identify native household counters and the independent measured loads."""
+
+    roles: dict
+    controlled: set
+    laundry: dict
+
+
+def _valid_hourly_demand(evidence, deltas, laundry_series, interval):
     """Remove measured device use from a valid household interval."""
     minimum = min(deltas.values())
     if minimum < 0:
         return None, minimum < -CONSUMER_ENERGY_TOLERANCE_KWH
-    household = _measured_household(roles, deltas)
-    laundry_series, laundry = laundry_history
-    extra = recorded_additions(laundry_series, laundry, *interval)
+    household = _measured_household(evidence.roles, deltas)
+    extra = recorded_additions(laundry_series, evidence.laundry, *interval)
     if extra is None:
         return None, False
-    return household - (sum(deltas[source] for source in controlled) + extra), False
+    return household - (sum(deltas[source] for source in evidence.controlled) + extra), False
 
 
 def _retained_consumer_history(entity, previous):
@@ -186,16 +195,14 @@ def _complete_hour_deltas(series):
             )
 
 
-def _build_measured_history(rows, entity, roles, controlled, laundry):
+def _build_measured_history(rows, entity, evidence):
     """Rebuild only complete hours and retain the whole archive on inconsistent evidence."""
-    series = _hourly_sums(rows, (*roles, *controlled))
-    laundry_series = _hourly_sums(rows, laundry)
+    series = _hourly_sums(rows, (*evidence.roles, *evidence.controlled))
+    laundry_series = _hourly_sums(rows, evidence.laundry)
     previous = [row["state"] for row in rows.get(entity, []) if row.get("state") is not None]
     hourly, fine, total = [], [], CONSUMER_BASELINE_KWH
     for interval, deltas in _complete_hour_deltas(series):
-        household, degraded = _valid_hourly_demand(
-            roles, controlled, deltas, (laundry_series, laundry), interval
-        )
+        household, degraded = _valid_hourly_demand(evidence, deltas, laundry_series, interval)
         if degraded and previous:
             LOGGER.warning("Repair simulated counter origins before rebuilding consumer history")
             return [], [], {entity: previous[-1]}
@@ -252,6 +259,7 @@ async def setup_consumer(hass, entry):
     roles = channels((manager.data or {}).get("energy_sources", []))
     controlled = _controlled_meter_ids(registry, entry)
     laundry = _laundry_meter_anchors(hass)
+    evidence = _ConsumerEvidence(roles, controlled, laundry)
 
     def historical():
         """Derive only from complete valid measured household hours, preserving old offline gaps/resets."""
@@ -264,7 +272,7 @@ async def setup_consumer(hass, entry):
             {"energy": "kWh"},
             {"sum", "state"},
         )
-        return _build_measured_history(rows, entity, roles, controlled, laundry)
+        return _build_measured_history(rows, entity, evidence)
 
     hourly, fine, totals = await get_instance(hass).async_add_executor_job(historical)
     metadata = {
