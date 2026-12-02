@@ -13,6 +13,7 @@ from sqlalchemy import (
     String,
     Table,
     Text,
+    UniqueConstraint,
 )
 from sqlalchemy.dialects.mysql import LONGTEXT, VARCHAR
 
@@ -223,14 +224,28 @@ Index(
 )
 Index("oep_document_family", DOCUMENT_METADATA.c.namespace, DOCUMENT_METADATA.c.identity)
 
+DOCUMENT_LINK_ID = BigInteger().with_variant(Integer, "sqlite")
+
+DOCUMENT_LINK_OWNERS = archive_table(
+    "oep_document_link_owners",
+    Column("id", DOCUMENT_LINK_ID, primary_key=True, autoincrement=False),
+    Column("owner_kind", text_key(AREA_LENGTH), nullable=False),
+    Column("owner_namespace", text_key(IDENTITY_LENGTH), nullable=False),
+    Column("owner_name", text_key(IDENTITY_LENGTH), nullable=False),
+    UniqueConstraint("owner_kind", "owner_namespace", "owner_name"),
+)
+DOCUMENT_LINK_TARGETS = archive_table(
+    "oep_document_link_targets",
+    Column("id", DOCUMENT_LINK_ID, primary_key=True, autoincrement=False),
+    Column("target_hash", text_key(HASH_LENGTH), nullable=False, unique=True),
+)
 DOCUMENT_LINKS = archive_table(
     "oep_document_links",
-    Column("owner_kind", text_key(AREA_LENGTH), primary_key=True),
-    Column("owner_namespace", text_key(IDENTITY_LENGTH), primary_key=True),
-    Column("owner_name", text_key(IDENTITY_LENGTH), primary_key=True),
-    Column("target_hash", text_key(HASH_LENGTH), primary_key=True),
+    Column("owner_id", DOCUMENT_LINK_ID, ForeignKey(DOCUMENT_LINK_OWNERS.c.id), primary_key=True),
+    Column("target_id", DOCUMENT_LINK_ID, ForeignKey(DOCUMENT_LINK_TARGETS.c.id), primary_key=True),
 )
-Index("oep_document_incoming", DOCUMENT_LINKS.c.target_hash)
+DOCUMENT_LINKS.dialect_options["sqlite"]["with_rowid"] = False
+Index("oep_document_incoming", DOCUMENT_LINKS.c.target_id, DOCUMENT_LINKS.c.owner_id)
 
 ACTIVATIONS = archive_table(
     "oep_plan_activations",

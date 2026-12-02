@@ -17,6 +17,7 @@ from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
     archive_engine,
 )
 from tests.database.support.backends import BACKENDS
+from tests.database.support.reference_links import LINK_ROWS
 
 
 @pytest.fixture(params=BACKENDS, ids=[item[0] for item in BACKENDS])
@@ -129,6 +130,10 @@ def test_plan_publication_batches_reference_queries_and_retains_original_links(
     archive, reference_count, batches
 ):
     """Publish, supersede and re-save exact plans with bounded writes and isolated ownership."""
+    from open_energy_planner.storage.adapters.lifecycle.document_references import (
+        index_document,
+        index_value,
+    )
     from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import digest
 
     repository, engine, _root = archive
@@ -139,29 +144,16 @@ def test_plan_publication_batches_reference_queries_and_retains_original_links(
     stale = "a" * 64
     document_namespace = "savings-bonus-counters"
     with engine.begin() as connection:
-        connection.execute(
-            DOCUMENT_LINKS.insert(),
-            [
-                {
-                    "owner_kind": "value",
-                    "owner_namespace": "",
-                    "owner_name": owner,
-                    "target_hash": stale,
-                },
-                {
-                    "owner_kind": "document",
-                    "owner_namespace": document_namespace,
-                    "owner_name": owner,
-                    "target_hash": stale,
-                },
-            ],
-        )
+        index_value(connection, owner, stale)
+        index_document(connection, document_namespace, owner, stale)
 
     statements = []
 
     def capture(_connection, _cursor, statement, _parameters, _context, _many):
         """Measure physical statements against the auxiliary reference index."""
-        if "oep_document_links" in statement.lower():
+        if statement.lower().startswith(
+            ("delete from oep_document_links ", "insert into oep_document_links ")
+        ):
             statements.append(statement.split()[0].upper())
 
     counts = []
@@ -174,11 +166,20 @@ def test_plan_publication_batches_reference_queries_and_retains_original_links(
             counts.append((statements.count("DELETE"), statements.count("INSERT")))
     finally:
         event.remove(engine, "before_cursor_execute", capture)
-    assert counts == [(batches, batches), (1, 1), (0, 0)]
+    assert counts == [(1, batches), (0, 1), (0, 0)]
     assert repository.get_plan("plan-a") == first
     assert repository.get_plan("plan-b") == second
     with engine.connect() as connection:
-        links = set(connection.execute(select(DOCUMENT_LINKS)).all())
+        links = set(
+            connection.execute(
+                select(
+                    LINK_ROWS.c.owner_kind,
+                    LINK_ROWS.c.owner_namespace,
+                    LINK_ROWS.c.owner_name,
+                    LINK_ROWS.c.target_hash,
+                )
+            ).all()
+        )
     expected_links = {("value", "", digest(ref), ref) for ref in references.values()}
     expected_links.add(("value", "", digest("f" * 64), "f" * 64))
     expected_links.add(("document", document_namespace, owner, stale))

@@ -294,8 +294,7 @@ context and thermal context retain their execution safeguards.
 The [one-time command format update](INSTALLATION-PLANNING.md#one-time-grid-command-format-update)
 replaces former boolean grid fields and rehashes the changed records and
 contexts. It preserves plan IDs, activation history, and measurement/configuration
-evidence. Archive schema version 1 still describes the same SQL tables, columns
-and indexes. Read-only history reconstructs the stored documents directly.
+evidence. That command conversion leaves the SQL tables, columns and indexes intact. Read-only history reconstructs the stored documents directly.
 Executable advice requires the current plan wire schema.
 
 ### `oep_archive_meta`
@@ -306,7 +305,7 @@ An unsupported version fails startup. This is not a released-schema migration le
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
 | `id` | Integer, PK | Singleton metadata identity. |
-| `version` | Integer | Implemented archive schema version, currently 1. |
+| `version` | Integer | Implemented archive schema version, currently 2. |
 
 ### `oep_archive_values`
 
@@ -433,27 +432,42 @@ The lifecycle owner writes metadata and payloads in the same transaction. The
 relationship is maintained by transactional write/delete hooks rather than a
 foreign key, allowing bounded initialization of existing archives.
 
+### `oep_document_link_owners`
+
+| Field | Type / key | Meaning and use |
+| --- | --- | --- |
+| `id` | Signed 64-bit integer, PK | Private ID for a live reference owner. SQLite uses its row ID representation. |
+| `owner_kind` | String(32), unique with namespace and name | `document` or shared plan `value`. |
+| `owner_namespace` | String(128), unique with kind and name | Document namespace or empty for a plan value. |
+| `owner_name` | String(128), unique with kind and namespace | Flat document name or plan-value digest. |
+
+### `oep_document_link_targets`
+
+| Field | Type / key | Meaning and use |
+| --- | --- | --- |
+| `id` | Signed 64-bit integer, PK | Private ID for a live target hash. SQLite uses its row ID representation. |
+| `target_hash` | String(64), unique | Conservatively recognized lowercase SHA-256 reference in an owner's JSON keys or values. |
+
 ### `oep_document_links`
 
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
-| `owner_kind` | String(32), PK | `document` or shared plan `value`. |
-| `owner_namespace` | String(128), PK | Document namespace with the same capacity as `oep_documents.namespace`, or empty for a plan value. |
-| `owner_name` | String(128), PK | Flat document name or plan-value digest. |
-| `target_hash` | String(64), PK | Conservatively recognized lowercase SHA-256 reference in an owner's JSON keys or values. |
+| `owner_id` | Signed 64-bit integer, PK and FK | Owner with this outgoing reference. |
+| `target_id` | Signed 64-bit integer, PK and FK | Target hash of the outgoing reference. |
 
-`oep_document_incoming` indexes `target_hash`. Owners logically reference
-`oep_documents` or `oep_archive_values` without a polymorphic foreign key. Their
-existence is checked before protecting targets. Replacement/deletion of owners
-replaces/removes outgoing links atomically. Hash-shaped nonreferences may retain
-extra evidence. Cross-family cycles are retained conservatively.
+The primary key supports outgoing lookup and `oep_document_incoming` indexes
+`target_id, owner_id` for incoming lookup. SQLite stores this table without a
+separate row ID. Owner identities and target hashes are stored once per dictionary.
+The shared transaction guard serializes allocation above the greatest live ID.
+Transfer preserves IDs by copying the dictionaries before their links, with no
+database sequence state to restore.
 
-For plan publication, the writer deletes existing links in bounded groups for
-`owner_kind = value`, an empty `owner_namespace`, and the supplied value digests
-in `owner_name`. It inserts replacement links in separately bounded groups.
-Document owners have a separate identity and are untouched. The plan publication
-transaction commits or rolls back the shared leaves and all their link changes
-together.
+Owners logically reference `oep_documents` or `oep_archive_values`. Retention
+checks their existence before protecting targets. Hash-shaped nonreferences may
+retain extra evidence. Cross-family cycles are retained conservatively. Replacement
+and deletion update edges and discard unused dictionary entries in the same writer
+transaction. Plan publication handles owner and link batches separately and changes
+only its shared value owners. Schema version 2 requires the compact link layout.
 
 ### `oep_documents`
 
@@ -1479,7 +1493,7 @@ new query shape or materially larger payload is introduced.
   required private bootstrap files. HA's app-data backup can include SQLite.
   An external server requires its own consistent database backup. Do not copy
   a live SQLite main file alone while ignoring WAL/transaction consistency.
-- This guide describes schema version 1. Every database change requires updating
+- This guide describes schema version 2. Every database change requires updating
   this dictionary, including semantic, index/query, JSON-contract and ownership
   changes even when the registry does not change. Update the applicable
   four-backend contract/transfer tests when their contract or transfer behavior

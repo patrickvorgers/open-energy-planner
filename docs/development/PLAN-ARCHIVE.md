@@ -37,7 +37,7 @@ Every plan ID is immutable. Repeating the same save is idempotent. Changing cont
 under the same ID fails. Numeric JSON values, timestamp strings, nulls, commands,
 strategy, original inputs, independently checked economics and expected flows are
 preserved without rounding. Reconstruction verifies hashes and bounds record depth.
-Retention follows the age policy below. Schema version 1 identifies the content-addressed graph.
+Retention follows the age policy below. Schema version 2 identifies the content-addressed graph and uses compact document-reference indexes.
 An unsupported version fails startup instead of clearing or guessing at history.
 The [one-time wire schema 3 update](INSTALLATION-PLANNING.md#one-time-grid-command-format-update)
 re-encodes the stored grid command and rehashes the affected content while

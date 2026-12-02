@@ -18,7 +18,14 @@ from .document_references import (
     index_value,
     utc_stamp,
 )
-from .schema import DOCUMENT_LINKS, DOCUMENT_METADATA, DOCUMENTS, VALUES
+from .schema import (
+    DOCUMENT_LINK_OWNERS,
+    DOCUMENT_LINK_TARGETS,
+    DOCUMENT_LINKS,
+    DOCUMENT_METADATA,
+    DOCUMENTS,
+    VALUES,
+)
 
 DOCUMENT_RETENTION_DAYS = 30
 REFERENCE_BACKFILL_BATCH_ROWS = 128
@@ -102,37 +109,39 @@ def _backfill(connection, progress, now):
 
 def _referenced(connection, namespace, identity, names):
     """Protect every extant outside owner, conservatively retaining cross-family cycles."""
+    owners = DOCUMENT_LINK_OWNERS.c
+    targets = DOCUMENT_LINK_TARGETS.c
+    links = DOCUMENT_LINKS.c
     owner_documents = DOCUMENTS.alias("reference_owner_documents")
     owner_values = VALUES.alias("reference_owner_values")
     document_owner_exists = (
         select(owner_documents.c.name)
         .where(
-            owner_documents.c.namespace == DOCUMENT_LINKS.c.owner_namespace,
-            owner_documents.c.name == DOCUMENT_LINKS.c.owner_name,
+            owner_documents.c.namespace == owners.owner_namespace,
+            owner_documents.c.name == owners.owner_name,
         )
         .exists()
     )
     value_owner_exists = (
-        select(owner_values.c.digest)
-        .where(owner_values.c.digest == DOCUMENT_LINKS.c.owner_name)
-        .exists()
+        select(owner_values.c.digest).where(owner_values.c.digest == owners.owner_name).exists()
     )
     outside_family = or_(
-        DOCUMENT_LINKS.c.owner_namespace != namespace,
-        DOCUMENT_LINKS.c.owner_name.not_in(names),
+        owners.owner_namespace != namespace,
+        owners.owner_name.not_in(names),
     )
     return (
         connection.scalar(
-            select(DOCUMENT_LINKS.c.target_hash)
+            select(links.owner_id)
+            .select_from(DOCUMENT_LINK_TARGETS.join(DOCUMENT_LINKS).join(DOCUMENT_LINK_OWNERS))
             .where(
-                DOCUMENT_LINKS.c.target_hash == identity,
+                targets.target_hash == identity,
                 or_(
                     and_(
-                        DOCUMENT_LINKS.c.owner_kind == DOCUMENT_OWNER,
+                        owners.owner_kind == DOCUMENT_OWNER,
                         outside_family,
                         document_owner_exists,
                     ),
-                    and_(DOCUMENT_LINKS.c.owner_kind == VALUE_OWNER, value_owner_exists),
+                    and_(owners.owner_kind == VALUE_OWNER, value_owner_exists),
                 ),
             )
             .limit(1)

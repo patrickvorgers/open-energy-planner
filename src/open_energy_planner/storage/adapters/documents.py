@@ -15,6 +15,8 @@ from open_energy_planner.storage.adapters.lifecycle.document_references import (
     reference_hashes,
 )
 from open_energy_planner.storage.adapters.lifecycle.schema import (
+    DOCUMENT_LINK_OWNERS,
+    DOCUMENT_LINK_TARGETS,
     DOCUMENT_LINKS,
     DOCUMENT_METADATA,
     DOCUMENTS,
@@ -185,18 +187,23 @@ class SqlDocuments:
 
     def _indexed_payloads(self, names):
         """Read payload and exact reference index state together in the writer transaction."""
-        documents = DOCUMENTS.join(
-            DOCUMENT_METADATA,
-            (DOCUMENT_METADATA.c.namespace == DOCUMENTS.c.namespace)
-            & (DOCUMENT_METADATA.c.name == DOCUMENTS.c.name),
-        ).outerjoin(
-            DOCUMENT_LINKS,
-            (DOCUMENT_LINKS.c.owner_kind == DOCUMENT_OWNER)
-            & (DOCUMENT_LINKS.c.owner_namespace == DOCUMENTS.c.namespace)
-            & (DOCUMENT_LINKS.c.owner_name == DOCUMENTS.c.name),
+        documents = (
+            DOCUMENTS.join(
+                DOCUMENT_METADATA,
+                (DOCUMENT_METADATA.c.namespace == DOCUMENTS.c.namespace)
+                & (DOCUMENT_METADATA.c.name == DOCUMENTS.c.name),
+            )
+            .outerjoin(
+                DOCUMENT_LINK_OWNERS,
+                (DOCUMENT_LINK_OWNERS.c.owner_kind == DOCUMENT_OWNER)
+                & (DOCUMENT_LINK_OWNERS.c.owner_namespace == DOCUMENTS.c.namespace)
+                & (DOCUMENT_LINK_OWNERS.c.owner_name == DOCUMENTS.c.name),
+            )
+            .outerjoin(DOCUMENT_LINKS)
+            .outerjoin(DOCUMENT_LINK_TARGETS)
         )
         rows = self.pending.connection.execute(
-            select(DOCUMENTS.c.name, DOCUMENTS.c.payload, DOCUMENT_LINKS.c.target_hash)
+            select(DOCUMENTS.c.name, DOCUMENTS.c.payload, DOCUMENT_LINK_TARGETS.c.target_hash)
             .select_from(documents)
             .where(DOCUMENTS.c.namespace == self.namespace, DOCUMENTS.c.name.in_(names))
         )

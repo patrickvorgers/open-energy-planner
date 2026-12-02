@@ -22,8 +22,8 @@ from open_energy_planner.storage.adapters.documents import (
     SqlDocuments,
 )
 from open_energy_planner.storage.adapters.lifecycle import sqlalchemy as archive_adapter
+from open_energy_planner.storage.adapters.lifecycle.document_references import index_document
 from open_energy_planner.storage.adapters.lifecycle.schema import (
-    DOCUMENT_LINKS,
     DOCUMENT_METADATA,
     DOCUMENTS,
     SCHEMA,
@@ -41,6 +41,7 @@ from tests.app.contract.test_contract_prices import NOW, contract, price_series
 from tests.app.demand.test_demand import config
 from tests.app.solar.support import plant
 from tests.database.support.backends import BACKENDS
+from tests.database.support.reference_links import LINK_ROWS
 
 
 def test_solar_feedback_receipts_reuse_segments_and_survive_restart(archive, monkeypatch):
@@ -639,9 +640,9 @@ def test_ensure_unchanged_repairs_only_incomplete_indexed_documents_in_bounded_b
         DOCUMENT_METADATA.c.name == missing_metadata
     )
     link_key = (
-        (DOCUMENT_LINKS.c.owner_kind == "document")
-        & (DOCUMENT_LINKS.c.owner_namespace == documents.namespace)
-        & (DOCUMENT_LINKS.c.owner_name == wrong_links)
+        (LINK_ROWS.c.owner_kind == "document")
+        & (LINK_ROWS.c.owner_namespace == documents.namespace)
+        & (LINK_ROWS.c.owner_name == wrong_links)
     )
     with documents.transaction():
         for name in expected:
@@ -649,17 +650,15 @@ def test_ensure_unchanged_repairs_only_incomplete_indexed_documents_in_bounded_b
                 documents.write(name, {} if name == bad_payload else value)
         connection = documents.pending.connection
         connection.execute(DOCUMENT_METADATA.delete().where(metadata_key))
-        connection.execute(
-            DOCUMENT_LINKS.update()
-            .where(link_key, DOCUMENT_LINKS.c.target_hash == "a" * 64)
-            .values(target_hash="c" * 64)
+        index_document(
+            connection, documents.namespace, wrong_links, {"references": ["b" * 64, "c" * 64]}
         )
 
     def index_state():
         with engine.connect() as connection:
             return (
                 connection.scalar(select(DOCUMENT_METADATA.c.name).where(metadata_key)),
-                set(connection.scalars(select(DOCUMENT_LINKS.c.target_hash).where(link_key))),
+                set(connection.scalars(select(LINK_ROWS.c.target_hash).where(link_key))),
             )
 
     writes, batch_sizes = [], []

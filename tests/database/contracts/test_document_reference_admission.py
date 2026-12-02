@@ -4,8 +4,12 @@ from sqlalchemy import select
 
 from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle.document_retention import maintain_documents
-from open_energy_planner.storage.adapters.lifecycle.schema import DOCUMENT_LINKS, DOCUMENT_METADATA
+from open_energy_planner.storage.adapters.lifecycle.schema import (
+    DOCUMENT_LINK_TARGETS,
+    DOCUMENT_METADATA,
+)
 from tests.database.support.document_retention import NOW, archived, finish_index
+from tests.database.support.reference_links import LINK_ROWS, OWNERS, TARGETS
 
 
 def test_reference_index_admits_only_exact_families_without_losing_evidence_links(settlement):
@@ -43,7 +47,7 @@ def test_reference_index_admits_only_exact_families_without_losing_evidence_link
         links = {
             (row.owner_namespace, row.owner_name, row.target_hash)
             for row in connection.execute(
-                select(DOCUMENT_LINKS).where(DOCUMENT_LINKS.c.owner_kind == "document")
+                select(LINK_ROWS).where(LINK_ROWS.c.owner_kind == "document")
             )
             if (row.owner_namespace, row.owner_name) in expected
         }
@@ -87,7 +91,44 @@ def test_written_family_tags_drive_expiry_without_deleting_outgoing_roots(settle
             )
         ) == {protected, root}
         assert connection.execute(
-            select(DOCUMENT_LINKS.c.owner_name, DOCUMENT_LINKS.c.target_hash).where(
-                DOCUMENT_LINKS.c.owner_namespace == "solar"
+            select(LINK_ROWS.c.owner_name, LINK_ROWS.c.target_hash).where(
+                LINK_ROWS.c.owner_namespace == "solar"
             )
         ).all() == [(root, protected_identity)]
+        assert set(connection.scalars(select(DOCUMENT_LINK_TARGETS.c.target_hash))) == {
+            protected_identity
+        }
+
+
+def test_reference_dictionaries_reuse_and_release_signed_64_bit_ids(settlement):
+    """Continue above 32-bit IDs and remove a shared target only after its last owner."""
+    _runtime, _store, _maintenance, engine, _plans = settlement
+    documents = SqlDocuments(engine, "solar")
+    first_id = 2**31
+    shared_hash = "e" * 64
+    second_hash = "f" * 64
+    with engine.begin() as connection:
+        connection.execute(
+            OWNERS.insert().values(
+                id=first_id, owner_kind="document", owner_namespace="solar", owner_name="first"
+            )
+        )
+        connection.execute(TARGETS.insert().values(id=first_id, target_hash=shared_hash))
+
+    documents.write("first", {"hash": shared_hash})
+    documents.write("second", {"references": [shared_hash, second_hash]})
+    with engine.connect() as connection:
+        assert set(connection.execute(select(LINK_ROWS.c.owner_id, LINK_ROWS.c.target_id))) == {
+            (first_id, first_id),
+            (first_id + 1, first_id),
+            (first_id + 1, first_id + 1),
+        }
+
+    documents.delete("first")
+    with engine.connect() as connection:
+        assert set(connection.scalars(select(TARGETS.c.id))) == {first_id, first_id + 1}
+
+    documents.delete("second")
+    with engine.connect() as connection:
+        assert connection.execute(select(OWNERS)).all() == []
+        assert connection.execute(select(TARGETS)).all() == []
