@@ -61,7 +61,7 @@ flowchart LR
 
 MCP clients use a separate, revocable credential. The tools reuse the app’s planning,
 reporting and measurement owners. The
-[MCP setup guide](../users/installation.md#mcp-access) explains the Home Assistant LAN port and local HTTP client connection.
+[MCP setup guide](../users/access.md) explains the Home Assistant LAN port and local HTTP client connection.
 
 ## Internal module and data flows
 
