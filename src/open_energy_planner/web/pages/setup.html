@@ -131,32 +131,4 @@
 <nav id="installation-wizard-actions" aria-label="Wizard actions"><button id="back" type="button" class="secondary">Back</button><p id="progress"></p><button id="next" type="button">Continue</button></nav>
 </form></div>
 <aside><section class="chart-card"><h2>Your installation</h2><p>Configured capacities and planning limits.</p><div id="installation-capacities"></div><small id="installation-capacity-note">These are configuration values, not live power or battery measurements.</small></section><section id="installation-after-setup" class="chart-card"><h2>After setup</h2><p><a href="/contract">Configure Contract</a></p><p><a href="/appliance-settings">Choose Appliances</a></p></section></aside></div></div>
-<section class="chart-card" id="mcp-access" hidden aria-labelledby="mcp-heading">
-    <h2 id="mcp-heading">MCP access</h2>
-    <p>Let an MCP client read your planning and energy data with a dedicated token.</p>
-    <dl id="mcp-details" class="settings-summary">
-        <div id="mcp-address">
-            <dt>Local MCP server URL</dt>
-            <dd id="mcp-url"></dd>
-        </div>
-        <div id="mcp-port-row" hidden>
-            <dt>LAN port</dt>
-            <dd id="mcp-port"></dd>
-        </div>
-        <div>
-            <dt>Installation ID</dt>
-            <dd id="mcp-installation-id"></dd>
-        </div>
-    </dl>
-    <p id="mcp-url-help" hidden>Use Home Assistant’s local hostname or IP address and the MCP port listed under Network on this app’s Home Assistant page.</p>
-    <p id="mcp-status" role="status" aria-live="polite"></p>
-    <div class="settings-actions">
-        <button id="mcp-issue" type="button" disabled>Enable and create token</button>
-        <button id="mcp-revoke" type="button" class="secondary" hidden>Revoke and disable</button>
-    </div>
-    <div id="mcp-token-result" hidden>
-        <label>New read token<input id="mcp-new-token" readonly autocomplete="off" spellcheck="false"></label>
-        <p>Copy this token now. It is shown once. A replacement immediately revokes the previous token.</p>
-    </div>
-</section>
 </main></body></html>

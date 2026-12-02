@@ -97,6 +97,7 @@ def test_storage_navigation_authentication_refresh_and_warning(app_page, monkeyp
         "/planning-performance",
         "/setup",
         "/contract",
+        "/access",
         "/data-storage",
         "/appliance-settings",
         "/appliance-settings/thermal",
@@ -357,6 +358,17 @@ def test_workspace_keeps_sidebar_and_document_lifecycles_separate(app_page, insi
         )
     ).to_be_visible()
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    open_primary_navigation(shell)
+    shell.get_by_role("region", name="Settings", exact=True).get_by_role(
+        "link", name="Access", exact=True
+    ).press("Enter")
+    expect(content.get_by_role("heading", name="Access", exact=True)).to_be_visible()
+    expect(shell.locator('.sidebar [aria-current="page"]')).to_have_text("Access")
+    assert shell.evaluate("new URL(location.href).searchParams.get('page')") == "/access"
+    if "/api/hassio_ingress/" in url:
+        expect(content.get_by_role("region", name="MCP access")).to_be_visible()
+    else:
+        expect(content.get_by_label("Installation API token")).to_be_visible()
 
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
@@ -503,7 +515,7 @@ def test_grouped_navigation_is_consistent_accessible_with_courtyard_theme(app_pa
     groups = {
         "Energy": ["Planning", "Appliance planning", "EV charging", "Thermal storage", "Savings"],
         "Insights": ["Appliance cycles", "Forecast quality", "Planning performance", "Activity"],
-        "Settings": ["Installation", "Appliances", "Contract", "Data storage"],
+        "Settings": ["Installation", "Appliances", "Contract", "Access", "Data storage"],
     }
     destinations = (
         ("/overview#planning", "Planning"),
@@ -518,6 +530,7 @@ def test_grouped_navigation_is_consistent_accessible_with_courtyard_theme(app_pa
         ("/activity", "Activity"),
         ("/contract", "Contract"),
         ("/setup", "Installation"),
+        ("/access", "Access"),
         ("/data-storage", "Data storage"),
     )
     routes = {label: route for route, label in destinations if route != "/appliance-settings"}
