@@ -1,6 +1,7 @@
 """Laboratory-only HA meters and seed history. Never controls or discovers physical equipment."""
 
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from homeassistant.components.energy.data import async_get_manager
@@ -71,8 +72,9 @@ async def async_setup_entry(hass, entry):
         },
     )
     await _refresh_energy_sources(hass, ids)
-    await _prepare_meter_history(hass, entry, store, saved, anchor, meters, (history, fine_history))
-    await _track_meter_readings(hass, entry, now, end, totals, meters)
+    seed = _MeterHistory(store, saved, anchor, history, fine_history)
+    await _prepare_meter_history(hass, entry, meters, seed)
+    await _track_meter_readings(hass, entry, now, totals, meters)
     return True
 
 
@@ -82,15 +84,7 @@ def _register_meters(hass, entry):
     ids = {}
     specs = {}
     for key in (*ENERGY, "grid_power", "battery_power", "battery_soc"):
-        device = (
-            "battery"
-            if key.startswith("battery")
-            else "roof"
-            if key == "solar_roof"
-            else "garage"
-            if key == "solar_garage"
-            else "grid"
-        )
+        device = _meter_device(key)
         physical = devices.async_get_or_create(
             config_entry_id=entry.entry_id,
             identifiers={(DOMAIN, device)},
@@ -106,17 +100,30 @@ def _register_meters(hass, entry):
             suggested_object_id="oep_test_" + key,
         )
         ids[key] = entity.entity_id
-        specs[key] = {
-            "friendly_name": "Test " + key.replace("_", " "),
-            "unit_of_measurement": "kWh" if key in ENERGY else "%" if key.endswith("soc") else "W",
-            "device_class": "energy"
-            if key in ENERGY
-            else "battery"
-            if key.endswith("soc")
-            else "power",
-            "state_class": "total_increasing" if key in ENERGY else "measurement",
-        }
+        specs[key] = _meter_attributes(key)
     return ids, specs
+
+
+def _meter_device(key):
+    """Assign the meter to its dedicated synthetic device."""
+    if key.startswith("battery"):
+        return "battery"
+    return {"solar_roof": "roof", "solar_garage": "garage"}.get(key, "grid")
+
+
+def _meter_attributes(key):
+    """Describe the meter state contract for Recorder and Energy."""
+    unit, device_class, state_class = "W", "power", "measurement"
+    if key in ENERGY:
+        unit, device_class, state_class = "kWh", "energy", "total_increasing"
+    elif key.endswith("soc"):
+        unit, device_class = "%", "battery"
+    return {
+        "friendly_name": "Test " + key.replace("_", " "),
+        "unit_of_measurement": unit,
+        "device_class": device_class,
+        "state_class": state_class,
+    }
 
 
 async def _refresh_energy_sources(hass, ids):
@@ -124,17 +131,21 @@ async def _refresh_energy_sources(hass, ids):
     manager = await async_get_manager(hass)
     configured = deepcopy((manager.data or {}).get("energy_sources", []))
     for source in configured:
-        if source.get("type") == "grid" and source.get("stat_energy_from") == ids["grid_import"]:
-            source.setdefault("stat_rate", ids["grid_power"])
-        if (
-            source.get("type") == "battery"
-            and source.get("stat_energy_from") == ids["battery_discharge"]
-        ):
-            source.setdefault("stat_rate", ids["battery_power"])
-            source.setdefault("stat_soc", ids["battery_soc"])
-            source.setdefault("capacity", 10)
+        _complete_meter_references(source, ids)
     if configured != (manager.data or {}).get("energy_sources", []):
         await manager.async_update({"energy_sources": configured})
+
+
+def _complete_meter_references(source, ids):
+    """Fill missing references on retained dashboard entries owned by the fixture."""
+    source_type = source.get("type")
+    meter = source.get("stat_energy_from")
+    if (source_type, meter) == ("grid", ids["grid_import"]):
+        source.setdefault("stat_rate", ids["grid_power"])
+    if (source_type, meter) == ("battery", ids["battery_discharge"]):
+        source.setdefault("stat_rate", ids["battery_power"])
+        source.setdefault("stat_soc", ids["battery_soc"])
+        source.setdefault("capacity", 10)
 
 
 def _default_energy_sources(ids):
@@ -172,18 +183,32 @@ def _default_energy_sources(ids):
     ]
 
 
-async def _prepare_meter_history(hass, entry, store, saved, anchor, meters, statistics):
-    """Seed Recorder when required and initialize consumers after household history is ready."""
+@dataclass(frozen=True)
+class _MeterHistory:
+    """Hold the stored checkpoint and both Recorder resolutions for one seed."""
+
+    store: Store
+    saved: dict | None
+    anchor: datetime
+    hourly: dict
+    fine: dict
+
+
+def _needs_energy_dashboard(saved):
+    """Check whether the fixture still owes the initial dashboard configuration."""
+    return not saved or not saved.get("seeded") or saved.get("energy_schema") != 1
+
+
+async def _prepare_meter_history(hass, entry, meters, history):
+    """Schedule Recorder seed when required or initialize consumers immediately."""
     from .consumer import setup_consumer
 
     ids, specs = meters
-    history, fine_history = statistics
+    store, saved, anchor = history.store, history.saved, history.anchor
     if saved and saved.get("seeded") and "energy_schema" not in saved:
         saved = {**saved, "energy_schema": 1}
         await store.async_save(saved)
-    initialize_energy_dashboard = (
-        not saved or not saved.get("seeded") or saved.get("energy_schema") != 1
-    )
+    initialize_energy_dashboard = _needs_energy_dashboard(saved)
     if initialize_energy_dashboard or saved.get("quarter_history_version") != FINE_HISTORY_VERSION:
         await store.async_save(
             {
@@ -206,7 +231,7 @@ async def _prepare_meter_history(hass, entry, store, saved, anchor, meters, stat
                     "unit_class": "energy",
                 }
                 # Version 3 realigns both resolutions. Dashboard initialization is a separate concern.
-                await import_fine(hass, metadata, fine_history[key], history[key])
+                await import_fine(hass, metadata, history.fine[key], history.hourly[key])
             await get_instance(hass).async_block_till_done()
             if initialize_energy_dashboard:
                 manager = await async_get_manager(hass)
@@ -243,11 +268,12 @@ async def _prepare_meter_history(hass, entry, store, saved, anchor, meters, stat
         await setup_consumer(hass, entry)
 
 
-async def _track_meter_readings(hass, entry, now, end, totals, meters):
+async def _track_meter_readings(hass, entry, now, totals, meters):
     """Publish current simulated states and refresh them on the fixture interval."""
     ids, specs = meters
-    current_quarter = end
+    current_quarter = quarter_start(now)
 
+    from .consumer import simulated_device_power
     from .grid import prepare_grid
 
     grid_readings = await prepare_grid(
@@ -274,17 +300,7 @@ async def _track_meter_readings(hass, entry, now, end, totals, meters):
             totals = {key: totals[key] + delta[key] for key in ENERGY}
             current_quarter += timedelta(minutes=QUARTER_MINUTES)
         delta = quarter_energy(hour, include_dishwasher=False)
-        from .dishwasher import laundry_extra, live_extra
-
-        _, dishwasher_w = live_extra(hass)
-        from .ev import live_extra as ev_extra
-
-        _, ev_power_w = ev_extra(hass)
-        _, laundry_w = laundry_extra(hass)
-        from .thermal import live_extra as thermal_extra
-
-        _, thermal_power_w = thermal_extra(hass)
-        simulated_device_power_w = dishwasher_w + ev_power_w + laundry_w + thermal_power_w
+        simulated_device_power_w = simulated_device_power(hass)
         grid_values = grid_readings(instant)
         fraction = (instant - hour).total_seconds() / (QUARTER_MINUTES * 60)
         for key in ENERGY:

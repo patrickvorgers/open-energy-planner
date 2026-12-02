@@ -78,6 +78,19 @@ async def _setup_consumer_devices(hass, entry):
     await setup_balance(hass, entry)
 
 
+def simulated_device_power(hass):
+    """Aggregate only the independent synthetic appliances' live power in watts."""
+    from .dishwasher import laundry_extra, live_extra
+    from .ev import live_extra as ev_extra
+    from .thermal import live_extra as thermal_extra
+
+    _, dishwasher_w = live_extra(hass)
+    _, ev_power_w = ev_extra(hass)
+    _, laundry_w = laundry_extra(hass)
+    _, thermal_power_w = thermal_extra(hass)
+    return dishwasher_w + ev_power_w + laundry_w + thermal_power_w
+
+
 def _hourly_sums(rows, sources):
     """Index only the original cumulative sums returned by Recorder."""
     return {
@@ -121,14 +134,15 @@ def _controlled_meter_ids(registry, entry):
     return {
         registered.entity_id
         for registered in er.async_entries_for_config_entry(registry, entry.entry_id)
-        if registered.platform == DOMAIN
-        and (
-            registered.unique_id == "dishwasher_energy"
-            or registered.unique_id == "boiler_energy"
-            or registered.unique_id.startswith("ev_wallbox_")
-            and registered.unique_id.endswith("_energy")
-        )
+        if registered.platform == DOMAIN and _is_controlled_meter(registered.unique_id)
     }
+
+
+def _is_controlled_meter(unique_id):
+    """Recognize the synthetic cycle meters excluded from consumer measurements."""
+    if unique_id in ("dishwasher_energy", "boiler_energy"):
+        return True
+    return unique_id.startswith("ev_wallbox_") and unique_id.endswith("_energy")
 
 
 def _laundry_meter_anchors(hass):
@@ -138,6 +152,65 @@ def _laundry_meter_anchors(hass):
         for key in ("oep_test_washing_machine", "oep_test_dryer")
         if (fixture := hass.data.get(key))
     }
+
+
+def _valid_hourly_demand(roles, controlled, deltas, laundry_history, interval):
+    """Remove measured device use from a valid household interval."""
+    minimum = min(deltas.values())
+    if minimum < 0:
+        return None, minimum < -CONSUMER_ENERGY_TOLERANCE_KWH
+    household = _measured_household(roles, deltas)
+    laundry_series, laundry = laundry_history
+    extra = recorded_additions(laundry_series, laundry, *interval)
+    if extra is None:
+        return None, False
+    return household - (sum(deltas[source] for source in controlled) + extra), False
+
+
+def _retained_consumer_history(entity, previous):
+    """Keep the original archive intact when a grid repair is required."""
+    if not previous:
+        raise ValueError("Cannot preserve missing simulated consumer history")
+    LOGGER.warning("Repair simulated grid balance before rebuilding consumer history")
+    return [], [], {entity: previous[-1]}
+
+
+def _complete_hour_deltas(series):
+    """Yield the measured increment only between adjacent common hourly endpoints."""
+    stamps = sorted(set.intersection(*(set(values) for values in series.values())))
+    for before, after in pairwise(stamps):
+        if after - before == SECONDS_PER_HOUR:
+            yield (
+                (before, after),
+                {source: values[after] - values[before] for source, values in series.items()},
+            )
+
+
+def _build_measured_history(rows, entity, roles, controlled, laundry):
+    """Rebuild only complete hours and retain the whole archive on inconsistent evidence."""
+    series = _hourly_sums(rows, (*roles, *controlled))
+    laundry_series = _hourly_sums(rows, laundry)
+    previous = [row["state"] for row in rows.get(entity, []) if row.get("state") is not None]
+    hourly, fine, total = [], [], CONSUMER_BASELINE_KWH
+    for interval, deltas in _complete_hour_deltas(series):
+        household, degraded = _valid_hourly_demand(
+            roles, controlled, deltas, (laundry_series, laundry), interval
+        )
+        if degraded and previous:
+            LOGGER.warning("Repair simulated counter origins before rebuilding consumer history")
+            return [], [], {entity: previous[-1]}
+        if household is None:
+            continue
+        if household < 0:
+            if household < -CONSUMER_ENERGY_TOLERANCE_KWH:
+                return _retained_consumer_history(entity, previous)
+            continue
+        energy = household * CONSUMER_LOAD_SHARE
+        start = datetime.fromtimestamp(interval[1], UTC)
+        fine.extend(_consumer_fine_hour(start, total, energy))
+        total += energy
+        hourly.append({"start": start, "sum": total, "state": total})
+    return hourly, fine, {entity: total}
 
 
 async def setup_consumer(hass, entry):
@@ -191,42 +264,7 @@ async def setup_consumer(hass, entry):
             {"energy": "kWh"},
             {"sum", "state"},
         )
-        series = _hourly_sums(rows, (*roles, *controlled))
-        laundry_series = _hourly_sums(rows, laundry)
-        stamps = sorted(set.intersection(*(set(values) for values in series.values())))
-        previous = [row["state"] for row in rows.get(entity, []) if row.get("state") is not None]
-        hourly, fine, total = [], [], CONSUMER_BASELINE_KWH
-        for before, after in pairwise(stamps):
-            if after - before != SECONDS_PER_HOUR:
-                continue
-            deltas = {source: values[after] - values[before] for source, values in series.items()}
-            if min(deltas.values()) < 0:
-                if previous and min(deltas.values()) < -CONSUMER_ENERGY_TOLERANCE_KWH:
-                    # A partial cumulative replacement would mix old gap rows with a new sum origin.
-                    LOGGER.warning(
-                        "Repair simulated counter origins before rebuilding consumer history"
-                    )
-                    return [], [], {entity: previous[-1]}
-                continue
-            household = _measured_household(roles, deltas)
-            extra = recorded_additions(laundry_series, laundry, before, after)
-            if extra is None:
-                continue
-            household -= sum(deltas[source] for source in controlled) + extra
-            if household < -CONSUMER_ENERGY_TOLERANCE_KWH:
-                # Keep the whole previous archive until its inconsistent grid evidence is repaired.
-                if not previous:
-                    raise ValueError("Cannot preserve missing simulated consumer history")
-                LOGGER.warning("Repair simulated grid balance before rebuilding consumer history")
-                return [], [], {entity: previous[-1]}
-            if household < 0:
-                continue
-            energy = household * CONSUMER_LOAD_SHARE
-            start = datetime.fromtimestamp(after, UTC)
-            fine.extend(_consumer_fine_hour(start, total, energy))
-            total += energy
-            hourly.append({"start": start, "sum": total, "state": total})
-        return hourly, fine, {entity: total}
+        return _build_measured_history(rows, entity, roles, controlled, laundry)
 
     hourly, fine, totals = await get_instance(hass).async_add_executor_job(historical)
     metadata = {
