@@ -32,6 +32,26 @@ def assert_page_heading(surface, title):
     expect(surface.locator(".page-header p")).to_have_count(0)
 
 
+def _assert_page_context(page, route):
+    """Keep the useful route-specific action, ownership help or market field near the heading."""
+    if route == "/overview#planning":
+        expect(page.locator("#overview-status")).to_contain_text("Connected")
+        page.get_by_role("button", name="Refresh overview", exact=True).click()
+        expect(page.locator("#overview-status")).to_contain_text("Connected")
+    elif route == "/appliances":
+        expect(page.get_by_role("region", name="Cycle planning")).to_contain_text(
+            "Home Assistant automations control your equipment."
+        )
+    elif route == "/ev":
+        expect(
+            page.locator("section").filter(
+                has=page.get_by_role("heading", name="Charging sessions", exact=True)
+            )
+        ).to_contain_text("Home Assistant automations control the physical charge points.")
+    elif route == "/contract":
+        expect(page.locator(".contract-market")).to_contain_text("Bidding area")
+
+
 @pytest.mark.parametrize("app_site", ["documentation", "ingress"], indirect=True)
 def test_functional_page_headings_keep_context_and_actions(app_page):
     """All direct pages retain readable titles and local safety help on desktop, mobile and ingress."""
@@ -67,22 +87,7 @@ def test_functional_page_headings_keep_context_and_actions(app_page):
         wait_for_product_reads(page)
         assert_page_heading(page, title)
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-        if route == "/overview#planning":
-            expect(page.locator("#overview-status")).to_contain_text("Connected")
-            page.get_by_role("button", name="Refresh overview", exact=True).click()
-            expect(page.locator("#overview-status")).to_contain_text("Connected")
-        elif route == "/appliances":
-            expect(page.get_by_role("region", name="Cycle planning")).to_contain_text(
-                "Home Assistant automations control your equipment."
-            )
-        elif route == "/ev":
-            expect(
-                page.locator("section").filter(
-                    has=page.get_by_role("heading", name="Charging sessions", exact=True)
-                )
-            ).to_contain_text("Home Assistant automations control the physical charge points.")
-        elif route == "/contract":
-            expect(page.locator(".contract-market")).to_contain_text("Bidding area")
+        _assert_page_context(page, route)
         if route in ("/overview#planning", "/overview#savings", "/ev", "/appliances"):
             page.evaluate("document.fonts.ready")
             page.evaluate("window.scrollTo(0, 0)")

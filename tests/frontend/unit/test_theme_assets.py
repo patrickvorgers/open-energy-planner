@@ -85,16 +85,24 @@ def test_theme_assets_are_local_packaged_and_public_but_not_a_directory_server(t
             assert any(asset.relative_to(WEB.parent.parent).match(pattern) for pattern in patterns)
 
 
+def _assert_approved_icon_palette(svg):
+    """Check every explicit SVG fill and stroke against the packaged palette."""
+    colours = {
+        value
+        for element in svg.iter()
+        for attribute, value in element.attrib.items()
+        if attribute in ("fill", "stroke")
+    }
+    assert colours <= {"none", "#4387bf", "#21836d", "#f9d544"}
+
+
 def test_icon_family_and_home_assistant_brand_keep_the_approved_identity():
     """Task SVGs retain the palette and the integration ships a transparent square PNG."""
     assert {asset.stem for asset in (WEB / "icons").glob("*.svg")} == set(ICON_NAMES)
     for name in ICON_NAMES:
         svg = ElementTree.fromstring((WEB / "icons" / f"{name}.svg").read_text())
         assert svg.attrib["viewBox"] == ("0 0 64 64" if name == "app" else "0 0 24 24")
-        for element in svg.iter():
-            for attribute in ("fill", "stroke"):
-                if attribute in element.attrib:
-                    assert element.attrib[attribute] in {"none", "#4387bf", "#21836d", "#f9d544"}
+        _assert_approved_icon_palette(svg)
     image = (ROOT / "custom_components/open_energy_planner/brand/icon.png").read_bytes()
     assert image[:8] == b"\x89PNG\r\n\x1a\n"
     width, height, _, color_type = struct.unpack(">IIBB", image[16:26])

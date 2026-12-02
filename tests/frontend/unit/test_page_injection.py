@@ -77,6 +77,19 @@ def test_workspace_initial_frame_fetches_a_canonical_uncached_page(
     asyncio.run(scenario())
 
 
+def _assert_prefix_keeps_document_safe(page, prefix):
+    """Check that the parsed document owns every script and preserves localized links."""
+    assert not any(
+        attribute.startswith("on") for _tag, attributes in page.elements for attribute in attributes
+    )
+    scripts = [attributes for tag, attributes in page.elements if tag == "script"]
+    assert scripts and all(
+        attributes.get("src", "").startswith(prefix + "/setup/") for attributes in scripts
+    )
+    links = [attributes.get("href") for tag, attributes in page.elements if tag == "a"]
+    assert prefix + "/planning-performance" in links
+
+
 @pytest.mark.parametrize("trusted_peer", [False, True])
 @pytest.mark.parametrize(
     ("ingress_path", "accepted_prefix"),
@@ -113,18 +126,7 @@ def test_ingress_and_workspace_values_cannot_create_html_elements(
                 policy = response.headers["Content-Security-Policy"]
                 assert "script-src 'self'" in policy and "base-uri 'none'" in policy
                 page = ParsedPage(await response.text())
-                assert not any(
-                    attribute.startswith("on")
-                    for _tag, attributes in page.elements
-                    for attribute in attributes
-                )
-                scripts = [attributes for tag, attributes in page.elements if tag == "script"]
-                assert scripts and all(
-                    attributes.get("src", "").startswith(prefix + "/setup/")
-                    for attributes in scripts
-                )
-                links = [attributes.get("href") for tag, attributes in page.elements if tag == "a"]
-                assert prefix + "/planning-performance" in links
+                _assert_prefix_keeps_document_safe(page, prefix)
                 if route == "/workspace":
                     frames = [attributes for tag, attributes in page.elements if tag == "iframe"]
                     assert len(frames) == 1
