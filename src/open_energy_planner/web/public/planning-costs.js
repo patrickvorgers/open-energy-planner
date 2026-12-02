@@ -66,7 +66,7 @@ function appendFullPlanLinks(plan, openOriginal) {
 function appendPeriodScenarioIssues(scenarios) {
     for (const [name, host] of SCENARIO_COST_HOSTS) {
         const issue = scenarios?.[name]?.issue;
-        if (issue) document.getElementById(host).closest("figcaption").querySelector(".scenario-period").textContent += ` ${issue}`;
+        if (issue) document.getElementById(host).closest("figcaption").querySelector(".scenario-period").append(` ${issue}`);
     }
 }
 

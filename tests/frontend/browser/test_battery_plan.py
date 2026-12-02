@@ -142,6 +142,7 @@ def _battery_chart_state(page):
                 min: Math.min(...dataset.data.map(point => point.y)),
                 max: Math.max(...dataset.data.map(point => point.y)),
                 first: dataset.data[0].y,
+                points: dataset.data,
             }))};
     }""")
 

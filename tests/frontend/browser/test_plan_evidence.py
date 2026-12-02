@@ -1990,3 +1990,42 @@ def test_planning_listing_failure_only_updates_the_current_overview(
         expect(status).to_contain_text("Connected")
     else:
         expect(status).to_contain_text("Connected")
+
+
+@pytest.mark.parametrize("app_site", ["savings_corrected"], indirect=True)
+def test_incomplete_cost_scenario_preserves_the_original_plan_link(app_page):
+    """The scenario issue and a working history link share one selected-period caption."""
+    page, url = app_page
+    identity = "browser-original-plan"
+    history = f"{url}/v1/plans/{identity}"
+    original = page.request.get(history, headers={"Authorization": "Bearer " + TOKEN}).json()
+    first = datetime.fromisoformat(original["input_snapshot"]["problem"]["intervals"][0]["start"])
+    page.goto(url + f"/overview?plan={identity}")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    expect(page.locator("#ems-costs > dl dd").first).to_have_text("0.80 EUR")
+
+    issue = "Expected costs for this period are unavailable. Original plan evidence is incomplete."
+
+    def incomplete_reference(route):
+        """Keep the live server's period and the other scenarios while one reference is unavailable."""
+        costs = route.fetch().json()
+        costs["scenarios"]["without_battery"] = {"issue": issue}
+        route.fulfill(json=costs)
+
+    page.route("**/comparison?start=**", incomplete_reference)
+    page.clock.set_fixed_time(first + timedelta(minutes=15))
+    page.locator("#plan-version").dispatch_event("change")
+    caption = page.locator("#reference-costs").locator("..").locator(".scenario-period")
+    expect(caption).to_contain_text(issue)
+    link = caption.get_by_role("link", name="Open full original plan", exact=True)
+    expect(link).to_be_visible()
+    assert parse_qs(urlsplit(link.get_attribute("href")).query)["plan"] == [identity]
+
+    full_projection = history + "/comparison?view=plan"
+    with page.expect_response(lambda response: response.url == full_projection) as original_read:
+        link.click()
+    assert original_read.value.ok
+    expect(caption).not_to_contain_text(issue)
+    expect(page.locator("#ems-costs > dl dd").first).to_have_text("0.80 EUR")
+    expect(page.locator("#plan-version")).to_have_value(identity)
