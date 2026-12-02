@@ -81,11 +81,18 @@ def _finite_statistics(rows, field, *, signed):
     """Preserve Recorder gaps and reject nonfinite or invalidly signed statistics."""
     values = {}
     for row in rows:
-        value = row.get(field)
-        if value is not None and (not isfinite(value) or (not signed and value < 0)):
-            value = None
+        value = _statistic_value(row.get(field), signed)
         values[row["start"]] = value
     return values
+
+
+def _statistic_value(value, signed):
+    """Keep only an available finite value at its supported measurement boundary."""
+    if value is None or not isfinite(value):
+        return None
+    if not signed and value < 0:
+        return None
+    return value
 
 
 def _paired_rows(energy_rows, power_rows, end, sample_seconds):

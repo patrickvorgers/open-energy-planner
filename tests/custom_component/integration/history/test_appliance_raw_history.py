@@ -5,6 +5,7 @@ import json
 import logging
 from copy import deepcopy
 from datetime import datetime, timedelta
+from functools import partial
 from threading import Event
 from types import SimpleNamespace
 
@@ -294,10 +295,10 @@ def _read_recorder_archive(root, started_at):
     return record, json.loads(decode_payload(payload))
 
 
-async def _assert_native_replay(client, root, body, cycle, projected, task):
+async def _assert_native_replay(client, body, read_archive, accepted):
     """Require stable original evidence and accepted control inputs after a duplicate upload."""
-    started_at = cycle["started_at"]
-    archived, frame = await asyncio.to_thread(_read_recorder_archive, root, started_at)
+    projected, task = accepted
+    archived, frame = await asyncio.to_thread(read_archive)
     assert archived["power_entity"] == POWER
     assert archived["quality"] == "recorder_state"
     accepted_at = instant(frame["end"])
@@ -308,7 +309,7 @@ async def _assert_native_replay(client, root, body, cycle, projected, task):
     assert replayed["profile"] == projected["profile"]
     assert replayed["raw_history"]["curve_revision"] == projected["raw_history"]["curve_revision"]
     assert replayed["task"] == task
-    assert await asyncio.to_thread(_read_recorder_archive, root, started_at) == (archived, frame)
+    assert await asyncio.to_thread(read_archive) == (archived, frame)
 
 
 def test_native_recorder_retains_original_times_unit_changes_and_explicit_limited_tail(monkeypatch):
@@ -341,7 +342,8 @@ def test_native_recorder_retains_original_times_unit_changes_and_explicit_limite
             response = await _publish_native_frames(client, body, monkeypatch)
             projected = await _assert_learned_native_detail(client, response)
             task = await _freeze_task_after_native_capture(entry, client, app_url)
-            await _assert_native_replay(client, root, body, cycle, projected, task)
+            read_archive = partial(_read_recorder_archive, root, cycle["started_at"])
+            await _assert_native_replay(client, body, read_archive, (projected, task))
             monkeypatch.setattr(appliance_raw_history, "MAX_RAW_STATES", 3)
             limited = await appliance_raw_history.capture(coordinator, ENTITY, POWER, True)
             assert limited["limited"] is True
