@@ -117,6 +117,84 @@ def test_appliance_event_and_expiry_notice_follow_admitted_attempt(device_remain
     asyncio.run(scenario())
 
 
+def _requested_appliance(entity, attempt_id, expires_at):
+    """Provide one app-owned request and the task that authorizes it."""
+    return {
+        "entity_id": entity,
+        "shiftable": True,
+        "task": {
+            "id": "test-task",
+            "status": "requested",
+            "deadline": expires_at,
+            "profile": {"power_w": [1000]},
+            "attempt": {"id": attempt_id, "expires_at": expires_at},
+        },
+        "request": {"task_id": "test-task", "attempt_id": attempt_id, "expires_at": expires_at},
+    }
+
+
+def test_rejected_device_cannot_publish_new_attempt_and_valid_retry_adopts_it():
+    """Keep the previous state and event history until every appliance row is admitted."""
+    from homeassistant.core import callback
+
+    from custom_components.open_energy_planner.appliances import receive
+    from custom_components.open_energy_planner.const import projection_id
+
+    async def scenario():
+        """Use the actual device registry, receiver and event bus for both deliveries."""
+        async with running_chain(fixture_devices=False) as (hass, entry, _url, _root):
+            entity, other = "sensor.synthetic_appliance", "sensor.other_appliance"
+            device = dr.async_get(hass).async_get_or_create(
+                config_entry_id=entry.entry_id,
+                identifiers={(DOMAIN, projection_id(entry) + "_" + consumer_identity(entity))},
+                name="Synthetic appliance",
+            )
+            coordinator = SimpleNamespace(
+                hass=hass,
+                entry=entry,
+                consumer_forecasts={"options": [{"entity_id": entity}, {"entity_id": other}]},
+            )
+            expires_at = (dt_util.utcnow() + timedelta(hours=1)).isoformat()
+            events = []
+
+            @callback
+            def collect(event):
+                """Capture each real bus request for this appliance."""
+                events.append(event.data)
+
+            hass.bus.async_listen(f"{DOMAIN}_appliance_request", collect)
+            receive(
+                coordinator,
+                {"devices": [_requested_appliance(entity, "prior-attempt", expires_at)]},
+            )
+            await hass.async_block_till_done()
+            before = coordinator.appliances
+            assert [event["attempt_id"] for event in events] == ["prior-attempt"]
+
+            current = _requested_appliance(entity, "current-attempt", expires_at)
+            invalid = _requested_appliance(other, "other-attempt", expires_at)
+            invalid["request"]["attempt_id"] = "wrong-attempt"
+            with pytest.raises(ValueError, match="Start request does not match its task"):
+                receive(coordinator, {"devices": [current, invalid]})
+            await hass.async_block_till_done()
+            assert coordinator.appliances is before
+            assert [event["attempt_id"] for event in events] == ["prior-attempt"]
+
+            receive(coordinator, {"devices": [current]})
+            await hass.async_block_till_done()
+            assert coordinator.appliances["devices"] == [current]
+            assert events[1:] == [
+                {
+                    "device_id": device.id,
+                    "task_id": "test-task",
+                    "attempt_id": "current-attempt",
+                    "expires_at": expires_at,
+                }
+            ]
+
+    asyncio.run(scenario())
+
+
 def test_appliance_context_reads_latest_attempt_of_requested_device(monkeypatch):
     """The context service refreshes before returning the requested device's attempt."""
     from custom_components.open_energy_planner.const import projection_id
