@@ -42,6 +42,8 @@ Enter each allowed subnet with its prefix length, for example `192.168.1.0/24`, 
 select **Save network access**. Use private IPv4 or unique-local IPv6 subnets.
 The setting applies immediately, including to clients that already have a token.
 Existing installations start with **Allow local and remote connections**.
+If Access cannot load the saved network settings, choose the intended scope before selecting
+**Replace network access**.
 
 For a reverse proxy, configure Home Assistant to trust the proxy and receive the
 original client address. Keep the trusted proxy ranges limited to proxy addresses.

@@ -13,6 +13,7 @@ export function bindNetwork(api, field, refreshDiscovery) {
     function showScope() {
         row.hidden = scope.value !== "local";
         networks.required = !row.hidden;
+        save.disabled = !scope.value;
     }
 
     function render(policy) {
@@ -20,11 +21,13 @@ export function bindNetwork(api, field, refreshDiscovery) {
         savedNetworks = policy.networks;
         networks.value = savedNetworks.join("\n");
         showScope();
+        save.textContent = "Save network access";
     }
 
     scope.onchange = showScope;
     form.onsubmit = async event => {
         event.preventDefault();
+        if (!scope.value) return;
         const localOnly = scope.value === "local";
         const body = {
             local_only: localOnly,
@@ -35,7 +38,9 @@ export function bindNetwork(api, field, refreshDiscovery) {
         try {
             const saved = await api(NETWORK_PATH, "PUT", body);
             render(saved);
-            status.textContent = "Network access saved.";
+            status.textContent = saved.durability_uncertain
+                ? "The new network access is active. Storage could not confirm it will survive a restart."
+                : "Network access saved.";
             void refreshDiscovery(saved);
         } catch (error) {
             status.textContent = error.status === 400
@@ -51,11 +56,17 @@ export function bindNetwork(api, field, refreshDiscovery) {
         try {
             const policy = await api(NETWORK_PATH);
             render(policy);
-            save.disabled = false;
             return policy;
         } catch {
-            status.textContent = "Network access settings are unavailable. Reload to try again.";
+            scope.value = "";
+            savedNetworks = [];
+            networks.value = "";
+            showScope();
+            save.textContent = "Replace network access";
+            status.textContent = "The saved network settings could not be loaded. Choose a scope to replace them.";
             return null;
+        } finally {
+            scope.disabled = false;
         }
     };
 }

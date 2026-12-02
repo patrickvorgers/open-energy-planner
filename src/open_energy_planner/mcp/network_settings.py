@@ -15,10 +15,10 @@ async def _write(request, network):
     if request.content_type != "application/json":
         raise web.HTTPBadRequest(headers=NO_STORE)
     try:
-        configuration = network.write(await request.json())
+        document = network.write(await request.json())
     except ValueError as error:
         return web.json_response({"error": str(error)}, status=400, headers=NO_STORE)
-    return web.json_response(network_document(configuration), headers=NO_STORE)
+    return web.json_response(document, headers=NO_STORE)
 
 
 def register_network(app, network):

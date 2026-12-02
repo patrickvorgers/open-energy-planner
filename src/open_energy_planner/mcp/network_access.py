@@ -3,7 +3,7 @@
 import json
 from ipaddress import ip_address, ip_network
 
-from ..storage.adapters.lifecycle.files import atomic_json
+from ..storage.adapters.lifecycle.files import BootstrapDurabilityError, atomic_json
 
 LOCAL_RANGES = tuple(
     ip_network(value) for value in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
@@ -62,9 +62,12 @@ class NetworkAccess:
 
     def write(self, body):
         """Persist only fully validated settings and return their canonical form."""
-        configuration = _configuration(body)
-        atomic_json(self.path, network_document(configuration), mode=0o600)
-        return configuration
+        document = network_document(_configuration(body))
+        try:
+            atomic_json(self.path, document, mode=0o600)
+        except BootstrapDurabilityError:
+            return {**document, "durability_uncertain": True}
+        return document
 
     def allows(self, source):
         """Deny unverified sources in local-only mode before any OAuth or MCP work."""

@@ -11,7 +11,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from open_energy_planner.app import create_app
 from open_energy_planner.build_info import BUILD_INFO, HEADER_FIELDS
-from open_energy_planner.mcp import oauth
+from open_energy_planner.mcp import network_access, oauth
 from open_energy_planner.mcp.network_settings import NETWORK_PATH
 from open_energy_planner.mcp.oauth import (
     BRIDGE_PATH,
@@ -446,3 +446,40 @@ async def _assert_local_oauth_policy(client, token):
         assert (await _bridge(client, operation, source="198.51.100.8"))["status"] == 403
     for local in ("192.168.10.12", "::ffff:192.168.10.12", "fd12:3456::8"):
         assert (await _tools(client, token, source=local))["status"] == 200
+
+
+@pytest.mark.parametrize("after_replacement", [False, True])
+def test_network_save_reports_the_active_policy_on_storage_failure(
+    tmp_path, monkeypatch, after_replacement
+):
+    """Distinguish a visible replacement from an operation that never replaced the settings."""
+    policy = {"local_only": True, "networks": ["192.168.10.0/24"]}
+
+    def unavailable(path, document, **options):
+        """Inject either failure boundary without changing production filesystem behavior."""
+        if after_replacement:
+            atomic_json(path, document, **options)
+            raise BootstrapDurabilityError("synthetic post-replacement failure")
+        raise OSError("synthetic pre-replacement failure")
+
+    async def scenario():
+        """Compare the returned state with real subsequent bridge admission."""
+        app = create_app(
+            tmp_path,
+            _ADMIN["Authorization"].split()[-1],
+            solver=ImmediateSolver(),
+            ingress_peer="127.0.0.1",
+        )
+        async with TestClient(TestServer(app)) as client:
+            monkeypatch.setattr(network_access, "atomic_json", unavailable)
+            async with client.put(NETWORK_PATH, headers=_INGRESS, json=policy) as response:
+                if after_replacement:
+                    assert response.status == 200
+                    assert await response.json() == {**policy, "durability_uncertain": True}
+                else:
+                    assert response.status == 503
+            assert (await _bridge(client, "resource", source="198.51.100.8"))["status"] == (
+                403 if after_replacement else 200
+            )
+
+    asyncio.run(scenario())

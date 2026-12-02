@@ -12,7 +12,8 @@
         <form id="mcp-network" hidden>
             <fieldset name="network-controls" class="mcp-network-controls">
                 <label for="mcp-network-scope">HTTPS network access</label>
-                <select id="mcp-network-scope">
+                <select id="mcp-network-scope" required disabled>
+                    <option value="" selected disabled hidden>Choose network access</option>
                     <option value="any">Allow local and remote connections</option>
                     <option value="local">Local networks only</option>
                 </select>

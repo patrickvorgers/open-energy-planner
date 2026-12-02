@@ -214,6 +214,7 @@ def test_https_access_requires_this_installation_and_keeps_manual_host_editable(
     page.reload()
     expect(scope).to_have_value("local")
     expect(allowed).to_have_value("192.168.10.0/24")
+    _recover_network_access(page, panel, origin + resource)
     page.evaluate(
         "handle => sessionStorage.setItem('open-energy-planner:mcp-consent', handle)", handle_id
     )
@@ -229,3 +230,34 @@ def test_https_access_requires_this_installation_and_keeps_manual_host_editable(
     assert state["decision"] == {"request": handle_id, "allow": True}
     assert page.evaluate("sessionStorage.getItem('open-energy-planner:mcp-consent')") is None
     page.unroute_all(behavior="ignoreErrors")
+
+
+def _recover_network_access(page, panel, resource):
+    """Test the policy recovery and uncertain-durability feedback from Access."""
+    network_path = "**/v1/mcp-oauth/network"
+
+    def recover(route):
+        """Feed an unavailable load followed by a confirmed active replacement."""
+        if route.request.method == "GET":
+            route.fulfill(status=503)
+        else:
+            assert route.request.post_data_json == {
+                "local_only": True,
+                "networks": ["192.168.11.0/24"],
+            }
+            route.fulfill(json={**route.request.post_data_json, "durability_uncertain": True})
+
+    page.route(network_path, recover)
+    page.reload()
+    scope = panel.get_by_label("HTTPS network access")
+    expect(scope).to_have_value("")
+    replace = panel.get_by_role("button", name="Replace network access")
+    expect(replace).to_be_disabled()
+    scope.select_option("local")
+    panel.get_by_label("Allowed local networks").fill("192.168.11.0/24")
+    replace.click()
+    expect(panel.locator("#mcp-network-status")).to_contain_text(
+        "The new network access is active."
+    )
+    expect(panel.get_by_label("MCP server URL", exact=True)).to_have_value(resource)
+    page.unroute(network_path, recover)
