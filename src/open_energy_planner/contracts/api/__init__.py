@@ -125,6 +125,20 @@ def _negative_recorder_meters(seeds, active_periods):
     return tuple(sorted(names))
 
 
+def _confirmation_seed(book, rule_id, period_start):
+    """Match the current saved book to the exact opening shown in the budget row."""
+    if book is None:
+        return None
+    return next(
+        (
+            seed
+            for seed in book.seeds
+            if seed.rule_id == rule_id and seed.period_start.isoformat() == period_start
+        ),
+        None,
+    )
+
+
 def _price_period_at(contract, instant):
     """Select exactly the half-open saved supplier period containing this UTC instant."""
     return next(
@@ -504,16 +518,7 @@ class ContractAPI:
             return
         if not self.live or not self.live.configuration:
             return
-        book = self.bonus_counters.current
-        seed = next(
-            (
-                item
-                for item in (book.seeds if book else ())
-                if item.rule_id == chosen.rule_id
-                and item.period_start.isoformat() == row["period_start"]
-            ),
-            None,
-        )
+        seed = _confirmation_seed(self.bonus_counters.current, chosen.rule_id, row["period_start"])
         basis = _unconfirmed_statistics(seed)
         if basis is not None:
             row["confirmation"] = {

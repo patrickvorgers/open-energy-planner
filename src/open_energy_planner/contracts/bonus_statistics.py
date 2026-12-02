@@ -376,7 +376,7 @@ def _derive_statistics_seed(endpoints, period, old, now):
     reference = first + STATISTICS_HOUR
     if old:
         _check_retained_reference(old, reference, identities, endpoints.end)
-    physical = all(points[-1][2] is not None for points in selected)
+    physical, components = _physical_endpoints(observed)
     basis = StatisticsBasis(
         reference,
         endpoints.end,
@@ -385,11 +385,6 @@ def _derive_statistics_seed(endpoints, period, old, now):
         old.confirmed_at if old else None,
         digest(endpoint_evidence),
         physical,
-    )
-    components = (
-        tuple((channel.identity.statistic_id, points[-1][2]) for channel, points in observed)
-        if physical
-        else ()
     )
     return CounterSeed(
         rule_id,
@@ -401,6 +396,16 @@ def _derive_statistics_seed(endpoints, period, old, now):
         components,
         basis,
     )
+
+
+def _physical_endpoints(observed):
+    """Retain physical meter values only when the complete aggregate is available."""
+    components = tuple(
+        (channel.identity.statistic_id, points[-1][2]) for channel, points in observed
+    )
+    if any(value is None for _identity, value in components):
+        return False, ()
+    return True, components
 
 
 def _check_retained_reference(old, reference, identities, endpoint):
