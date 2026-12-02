@@ -451,25 +451,22 @@ class ThermalService:
             return replace(prepared, thermal_revision=self.revision)
         self.active_ids = tuple(row["id"] for row in rows)
         self.active_rooms = tuple(app["id"] for app, *_ in rooms)
-        if not rows and not rooms:
+        if not entities:
             return replace(prepared, thermal_revision=self.revision)
         self.issue = None
         problem = refine(prepared.problem, ready)
         window = DispatchWindow(problem.intervals, now, ready, ZoneInfo(timezone))
-        attached = self._assemble_thermal_work(rows, rooms, weather, window)
-        with_work = self._attach_thermal_work(prepared, problem, attached)
-        if with_work is None:
+        assembled = self._assemble_thermal_work(rows, rooms, weather, window)
+        if assembled is None:
             # Keep the full forecast if refinement cannot preserve the calibrated load.
             self.active_ids = self.active_rooms = ()
             return replace(
                 self.ev.prepare(snapshot, demand, now, timezone), thermal_revision=self.revision
             )
-        return with_work
+        return self._attach_thermal_work(prepared, problem, assembled)
 
     def _attach_thermal_work(self, prepared, problem, assembled):
-        """Attach heat work only when the refined intervals still cover every admitted device."""
-        if assembled is None:
-            return None
+        """Attach the admitted heat work and its frozen evidence to the same revision."""
         works, evidence = assembled
         return replace(
             prepared,
