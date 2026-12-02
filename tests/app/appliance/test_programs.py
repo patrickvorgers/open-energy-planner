@@ -8,7 +8,7 @@ import pytest
 
 from open_energy_planner.appliances.cycles.model import CycleProfile, restore_profile
 from open_energy_planner.appliances.cycles.observed import work
-from open_energy_planner.appliances.cycles.programs import average_program
+from open_energy_planner.appliances.cycles.programs import average_program, profile_bins
 from tests.app.appliance.support import ENTITY, NOW, POWER
 
 
@@ -76,12 +76,18 @@ def test_additional_profile_requires_opt_in_and_distinguishable_evidence(service
 
 
 def test_program_average_preserves_short_peaks_and_recency_weights():
-    """A twenty-second measured peak keeps its boundary and decays over a ninety-day half-life."""
+    """Different measured peaks keep their boundaries, recency weights and partial-bin energy."""
     old = CycleProfile((1000, 400), phase_durations_seconds=(20, 880))
-    new = CycleProfile((3600, 400), phase_durations_seconds=(20, 880))
+    new = CycleProfile((3600, 400, 500), phase_durations_seconds=(35, 865, 150))
     result = average_program([(NOW - timedelta(days=90), old), (NOW, new)])
-    assert result.phase_boundaries == (0, 20, 900)
-    assert result.power_w == pytest.approx(((500 + 3600) / 1.5, 400))
+    assert result.phase_boundaries == (0, 20, 35, 900, 1050)
+    assert result.power_w == pytest.approx((4100 / 1.5, 3800 / 1.5, 400, 500 / 1.5))
+    assert result.energy_kwh == pytest.approx((0.5 * old.energy_kwh + new.energy_kwh) / 1.5)
+
+    powers = profile_bins(result, result.duration_seconds)
+    first_bin_energy = (0.5 * (20 * 1000 + 280 * 400) + 35 * 3600 + 265 * 400) / 1.5
+    assert powers == pytest.approx((first_bin_energy / 300, 400, 400, 500 / 1.5))
+    assert (sum(powers[:3]) * 300 + powers[3] * 150) / 3_600_000 == pytest.approx(result.energy_kwh)
 
 
 def test_manual_start_preserves_explicit_profile_on_accepted_readiness(service):
