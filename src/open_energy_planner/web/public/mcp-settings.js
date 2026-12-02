@@ -49,7 +49,7 @@ function bindMcpSettings() {
     /** Assemble a URL from a hostname and the port confirmed by Supervisor. */
     function manualEndpoint() {
         const input = localHost.value.trim();
-        if (!mappedPort || !/^(?:[a-z0-9.-]+|\\[[0-9a-f:.]+\\])$/i.test(input)) {
+        if (!mappedPort || !/^(?:[a-z0-9.-]+|\[[0-9a-f:.]+\])$/i.test(input)) {
             showEndpoint(null);
             return;
         }

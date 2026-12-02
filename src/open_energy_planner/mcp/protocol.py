@@ -280,10 +280,12 @@ def _register_endpoint(app, access, planning):
 
     app.router.add_route("*", MCP_PATH, endpoint)
 
-    async def oauth_dispatch(message, protocol):
+    async def oauth_dispatch(method, message, protocol):
         """Use the same protocol and read handlers with an independent HTTPS credential."""
         if protocol is not None and protocol not in PROTOCOL_VERSIONS:
             return 400, {"error": "Unsupported MCP protocol version"}
+        if method != "POST":
+            return 405, None
         response = await _dispatch(message, handlers)
         return response.status, json.loads(response.text) if response.text else None
 

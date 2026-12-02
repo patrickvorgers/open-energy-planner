@@ -50,7 +50,11 @@ async def running_chain(
     Recorder-enabled chains retain all hourly fixture history and recent fine
     history. compact_history=False exercises unchanged full generator imports.
     This test-only policy never applies to the real Supervisor developer lab.
+    The MCP ingress fixture needs a local app and paired gateway to set trusted
+    ingress and the Supervisor panel identity together.
     """
+    if mcp_ingress and (not peer_gateway or remote_url is not None):
+        raise ValueError("MCP ingress requires a local app and a pinned peer gateway")
     with TemporaryDirectory() as directory, ExitStack() as stack:
         if recorder and compact_history:
             from .fixture_history import compact_fixture_history

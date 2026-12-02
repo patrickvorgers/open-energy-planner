@@ -10,12 +10,17 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from open_energy_planner.app import create_app
 from open_energy_planner.build_info import BUILD_INFO, HEADER_FIELDS
+from open_energy_planner.mcp import oauth
 from open_energy_planner.mcp.oauth import (
     BRIDGE_PATH,
     CONSENT_PATH,
     READ_SCOPE,
     RESOURCE_PATH,
     valid_redirect,
+)
+from open_energy_planner.storage.adapters.lifecycle.files import (
+    BootstrapDurabilityError,
+    atomic_json,
 )
 from tests.app.planning.test_planning_pipeline import ImmediateSolver
 
@@ -63,6 +68,12 @@ async def _start(client):
     assert rejected["body"] == {"error": "invalid_request"}
     other_host = await _bridge(client, "authorize", origin="https://other.example", args=args)
     assert other_host["body"] == {"error": "invalid_client"}
+    bad_scope = await _bridge(client, "authorize", args={**args, "scope": "unknown"})
+    assert bad_scope["status"] == 302
+    assert parse_qs(urlsplit(bad_scope["body"]["redirect"]).query) == {
+        "error": ["invalid_scope"],
+        "state": ["expected-client-state"],
+    }
     authorization = await _bridge(client, "authorize", args=args)
     assert authorization["status"] == 200
     return registered, authorization["body"]["handle"]
@@ -159,6 +170,12 @@ def test_oauth_grants_read_only_refreshes_and_revokes(tmp_path):
             code = (await _decision(client, handle, allow=True))["code"][0]
             tokens = await _exchange_code(client, registered, code)
             public = await _tools(client, tokens["access_token"])
+            authorization = "bearER   " + tokens["access_token"]
+            for version, expected in (("bad-version", 400), ("2025-11-25", 405)):
+                reply = await _bridge(
+                    client, "rpc", method="GET", authorization=authorization, protocol=version
+                )
+                assert reply["status"] == expected
             assert "get_active_plan" in {tool["name"] for tool in public["body"]["result"]["tools"]}
             assert all(
                 tool["annotations"]["readOnlyHint"] for tool in public["body"]["result"]["tools"]
@@ -235,3 +252,98 @@ def test_oauth_denial_never_issues_a_code_and_protected_bridge_requires_pairing(
 def test_oauth_only_accepts_unambiguous_registration_callbacks(redirect, allowed):
     """Allow secure callbacks and literal loopback exceptions without redirect ambiguity."""
     assert valid_redirect(redirect) is allowed
+
+
+def _state_flow(access, registered=None):
+    """Prepare a fresh consent request for a known or newly registered public client."""
+    if registered is None:
+        registered = access.register_client(_ISSUER, {"redirect_uris": [_REDIRECT]})["client_id"]
+    request = {
+        "client_id": registered,
+        "redirect_uri": _REDIRECT,
+        "response_type": "code",
+        "code_challenge_method": "S256",
+        "code_challenge": _CHALLENGE,
+    }
+    return registered, access.start(_ISSUER, request)["handle"]
+
+
+def _state_code(access, registered, handle):
+    """Approve one request and package its matching code and proof."""
+    callback = access.decide(handle, _ISSUER, True)
+    return {
+        "client_id": registered,
+        "redirect_uri": _REDIRECT,
+        "grant_type": "authorization_code",
+        "code": parse_qs(urlsplit(callback).query)["code"][0],
+        "code_verifier": _VERIFIER,
+    }
+
+
+def _fail_directory_flush(monkeypatch):
+    """Make the real new file visible before simulating a failed directory sync."""
+
+    def visible_then_uncertain(target, document, *, mode):
+        atomic_json(target, document, mode=mode)
+        raise BootstrapDurabilityError("synthetic post-replacement failure")
+
+    monkeypatch.setattr(oauth, "atomic_json", visible_then_uncertain)
+
+
+def test_oauth_visible_grants_complete_once_and_revocation_clears_transient_work(
+    tmp_path, monkeypatch
+):
+    """Preserve atomic visible-state semantics when the directory sync alone fails."""
+    access = oauth.OAuthAccess(tmp_path)
+    registered, handle = _state_flow(access)
+    code = _state_code(access, registered, handle)
+
+    with monkeypatch.context() as patch:
+        _fail_directory_flush(patch)
+        tokens = access.token(_ISSUER, code)
+        with pytest.raises(oauth.OAuthError, match="invalid_grant"):
+            access.token(_ISSUER, code)
+        refresh = {
+            "client_id": registered,
+            "grant_type": "refresh_token",
+            "refresh_token": tokens["refresh_token"],
+        }
+        active = access.token(_ISSUER, refresh)
+        with pytest.raises(oauth.OAuthError, match="invalid_grant"):
+            access.token(_ISSUER, refresh)
+    assert access.authorize(_ISSUER, "Bearer " + active["access_token"])
+    assert not access.authorize(_ISSUER, "Bearer " + tokens["access_token"])
+
+    _, approved = _state_flow(access, registered)
+    old_code = _state_code(access, registered, approved)
+    _, pending = _state_flow(access, registered)
+    with monkeypatch.context() as patch:
+        _fail_directory_flush(patch)
+        with pytest.raises(BootstrapDurabilityError):
+            access.revoke()
+    assert not access.authorize(_ISSUER, "Bearer " + active["access_token"])
+    with pytest.raises(oauth.OAuthError, match="invalid_grant"):
+        access.token(_ISSUER, old_code)
+    with pytest.raises(oauth.OAuthError, match="invalid_request"):
+        access.consent(pending)
+
+
+def test_oauth_codes_use_elapsed_time_and_approved_client_can_reconnect(tmp_path):
+    """Wall-clock changes preserve the code deadline and revocation requires fresh consent."""
+    time = {"now": 2000, "elapsed": 0}
+    access = oauth.OAuthAccess(tmp_path, clock=lambda: time["now"], elapsed=lambda: time["elapsed"])
+    registered, handle = _state_flow(access)
+    expired = _state_code(access, registered, handle)
+    time["now"] -= 300
+    time["elapsed"] += 61
+    with pytest.raises(oauth.OAuthError, match="invalid_grant"):
+        access.token(_ISSUER, expired)
+
+    _, handle = _state_flow(access, registered)
+    tokens = access.token(_ISSUER, _state_code(access, registered, handle))
+    time["now"] += 2000
+    time["elapsed"] += 2000
+    access.revoke()
+    _, next_handle = _state_flow(access, registered)
+    assert access.consent(next_handle)["redirect_uri"] == _REDIRECT
+    assert not access.authorize(_ISSUER, "Bearer " + tokens["access_token"])

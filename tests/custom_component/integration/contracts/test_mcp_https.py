@@ -122,3 +122,51 @@ def test_paired_ha_https_mcp_reuses_app_read_protocol():
                     assert response.status == 403
 
     asyncio.run(scenario())
+
+
+def test_mcp_https_registers_with_real_home_assistant_http():
+    """Register production routes on the real HTTP component with trusted forwarding enabled."""
+    from aiohttp.test_utils import unused_port
+    from homeassistant.auth import auth_manager_from_config
+    from homeassistant.setup import async_setup_component
+
+    from custom_components.open_energy_planner.mcp_https import OAUTH_PATH, RESOURCE_PATH, register
+
+    port = unused_port()
+
+    async def start_http(hass, _entry, _url):
+        """Install the actual HTTP middleware before HA starts serving requests."""
+        hass.auth = await auth_manager_from_config(hass, [], [])
+        settings = {
+            "server_host": "127.0.0.1",
+            "server_port": port,
+            "use_x_forwarded_for": True,
+            "trusted_proxies": ["127.0.0.1"],
+        }
+        assert await async_setup_component(hass, "http", {"http": settings})
+        register(hass)
+
+    async def scenario():
+        """Send a request over the trusted forwarded HTTPS path registered by production wiring."""
+        async with (
+            running_chain(peer_gateway=True, mcp_ingress=True, before_start=start_http),
+            ClientSession(
+                headers={
+                    "Host": "home.example.test",
+                    "X-Forwarded-For": "192.0.2.10",
+                    "X-Forwarded-Proto": "https",
+                }
+            ) as session,
+        ):
+            base = f"http://127.0.0.1:{port}"
+            async with session.get(base + RESOURCE_PATH) as response:
+                assert response.status == 401
+                assert (
+                    ORIGIN + "/.well-known/oauth-protected-resource"
+                    in response.headers["WWW-Authenticate"]
+                )
+            async with session.get(base + OAUTH_PATH + "/token") as response:
+                assert response.status == 405
+                assert response.headers["Allow"] == "POST"
+
+    asyncio.run(scenario())

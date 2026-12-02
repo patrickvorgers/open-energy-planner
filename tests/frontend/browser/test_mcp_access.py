@@ -79,6 +79,8 @@ def test_ingress_mcp_address_uses_the_mapped_lan_port(app_page):
     expect(url).to_have_value("http://homeassistant.local:61742/mcp")
     expect(panel.get_by_role("button", name="Copy URL", exact=True)).to_be_visible()
     expect(panel.get_by_role("button", name="Copy setup prompt", exact=True)).to_be_visible()
+    host.fill("[2001:db8::1]")
+    expect(url).to_have_value("http://[2001:db8::1]:61742/mcp")
     host.fill("malformed/address")
     expect(url).to_be_hidden()
 

@@ -68,9 +68,7 @@ async def _rpc(oauth, origin, body, dispatch):
     if not oauth.authorize(origin, body.get("authorization")):
         metadata = origin + RESOURCE_METADATA
         return _reply(401, challenge=f'Bearer resource_metadata="{metadata}", scope="{READ_SCOPE}"')
-    if body.get("method") != "POST":
-        return _reply(405)
-    status, payload = await dispatch(body.get("message"), body.get("protocol"))
+    status, payload = await dispatch(body.get("method"), body.get("message"), body.get("protocol"))
     return _reply(status, payload)
 
 
@@ -130,13 +128,20 @@ async def _exchange(oauth, origin, body, dispatch, app_details):
             raise OAuthError("invalid_client_metadata")
         return _reply(201, oauth.register_client(origin, args))
     if operation == "authorize":
-        details = app_details()
-        slug = re.fullmatch(r"/app/([A-Za-z0-9_-]+)", details or "")
-        panel = "/" + slug[1] if slug else "/hassio/dashboard"
-        return _reply(body={"handle": oauth.start(origin, _string_args(body)), "panel": panel})
+        return _authorize(oauth, origin, _string_args(body), app_details())
     if operation == "token":
         return _reply(body=oauth.token(origin, _string_args(body)))
     raise OAuthError("invalid_request")
+
+
+def _authorize(oauth, origin, args, details):
+    """Return a consent handoff or a validated OAuth callback redirect."""
+    result = oauth.start(origin, args)
+    if "redirect" in result:
+        return _reply(302, result)
+    slug = re.fullmatch(r"/app/([A-Za-z0-9_-]+)", details or "")
+    panel = "/" + slug[1] if slug else "/hassio/dashboard"
+    return _reply(body={**result, "panel": panel})
 
 
 async def _consent(request, oauth):

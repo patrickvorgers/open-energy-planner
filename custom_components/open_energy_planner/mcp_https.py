@@ -155,6 +155,8 @@ def _response(operation, reply):
     if operation == "authorize" and status == 200:
         return _approval_page(body["handle"], body["panel"])
     headers = dict(RESPONSE_HEADERS)
+    if operation == "authorize" and status == 302:
+        return web.Response(status=302, headers={**headers, "Location": body["redirect"]})
     if reply.get("challenge"):
         headers["WWW-Authenticate"] = reply["challenge"]
     if status == 405:
@@ -205,7 +207,12 @@ class MCPHTTPSView(HomeAssistantView):
         """Forward a verified public resource path to a loaded installation."""
         operation = operations.get(request.path)
         if operation is None:
-            raise web.HTTPMethodNotAllowed(request.method, [], headers=RESPONSE_HEADERS)
+            allowed = [
+                method
+                for method, routes in (("GET", GET_OPERATIONS), ("POST", POST_OPERATIONS))
+                if request.path in routes
+            ]
+            raise web.HTTPMethodNotAllowed(request.method, allowed, headers=RESPONSE_HEADERS)
         hass = request.app[KEY_HASS]
         origin = _origin(request)
         client = _client(hass)
