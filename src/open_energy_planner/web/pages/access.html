@@ -7,10 +7,34 @@
 <section class="chart-card" id="mcp-access" hidden aria-labelledby="mcp-heading">
     <h2 id="mcp-heading">MCP access</h2>
     <p>MCP (Model Context Protocol) lets a compatible AI assistant read data from Open Energy Planner. It can explain your current plan, compare electricity prices, or look up measured battery savings. It can only read data.</p>
+    <section id="mcp-https" hidden aria-labelledby="mcp-https-heading">
+        <h3 id="mcp-https-heading">Connect with HTTPS</h3>
+        <p id="mcp-https-status" role="status">Checking whether MCP is reachable at your Home Assistant address.</p>
+        <div id="mcp-https-address" hidden>
+            <p>Add this server URL to a client that supports MCP OAuth. Sign in to Home Assistant and approve read-only access when your browser opens.</p>
+            <label>MCP server URL<textarea id="mcp-https-url" class="mcp-url-field" rows="2" readonly></textarea></label>
+            <div class="settings-actions">
+                <button id="mcp-https-copy" class="secondary" type="button">Copy HTTPS URL</button>
+                <button id="mcp-https-prompt" class="secondary" type="button">Copy HTTPS setup prompt</button>
+            </div>
+        </div>
+        <button id="mcp-https-revoke" type="button" class="secondary" hidden>Disconnect all OAuth clients</button>
+    </section>
+    <section id="mcp-consent" hidden aria-labelledby="mcp-consent-heading">
+        <h3 id="mcp-consent-heading">Approve MCP access</h3>
+        <p id="mcp-consent-client"></p>
+        <div id="mcp-consent-actions" class="settings-actions">
+            <button id="mcp-consent-approve" type="button">Allow read-only access</button>
+            <button id="mcp-consent-deny" class="secondary" type="button">Deny</button>
+        </div>
+        <p id="mcp-consent-status" role="status"></p>
+        <a id="mcp-consent-return" target="_top" rel="noreferrer" hidden>Return to client</a>
+    </section>
+    <h3>Connect manually</h3>
     <dl id="mcp-details" class="settings-summary">
         <div id="mcp-address">
             <dt>Local MCP server URL</dt>
-            <dd id="mcp-url"></dd>
+            <dd><textarea id="mcp-url" class="mcp-url-field" aria-label="Local MCP server URL" rows="2" readonly></textarea></dd>
         </div>
         <div id="mcp-port-row" hidden>
             <dt>LAN port</dt>
@@ -22,15 +46,18 @@
         </div>
     </dl>
     <div id="mcp-url-help" hidden>
-        <p>Enter the local Home Assistant hostname or IP address and the MCP port listed under Network on this app's Home Assistant page.</p>
+        <p>Use the Home Assistant hostname below, or enter a local hostname or IP address your MCP client can reach.</p>
         <div class="settings-actions">
             <label>Local hostname or IP address<input id="mcp-local-host" type="text" autocomplete="off" spellcheck="false"></label>
-            <label>MCP port<input id="mcp-local-port" type="number" min="1" max="65535" step="1"></label>
         </div>
     </div>
-    <p id="mcp-prompt-row" hidden><button id="mcp-copy-prompt" class="secondary" type="button">Copy setup prompt</button></p>
+    <div id="mcp-prompt-row" class="settings-actions" hidden>
+        <button id="mcp-copy-url" class="secondary" type="button">Copy URL</button>
+        <button id="mcp-copy-prompt" class="secondary" type="button">Copy setup prompt</button>
+    </div>
     <textarea id="mcp-setup-prompt" aria-label="MCP setup prompt" readonly rows="4" hidden></textarea>
     <p id="mcp-copy-status" role="status" hidden></p>
+    <p id="mcp-port-unavailable" hidden>Set an MCP port under Network in the Home Assistant app settings, then reload this page.</p>
     <p>With a local HTTP connection, enter the read token directly in your client. Use a trusted network.</p>
     <p id="mcp-status" role="status" aria-live="polite"></p>
     <div class="settings-actions">

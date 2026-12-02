@@ -18,20 +18,26 @@ class SourceReadError(ValueError):
     """Safe diagnostics omit URLs, tokens, response bodies and raw state values."""
 
 
+def _finite_reading(raw, factor, multiplier):
+    """Apply unit and direction to a finite numeric state."""
+    if isinstance(raw, bool):
+        raise SourceReadError("invalid_number")
+    try:
+        value = float(raw) * factor * multiplier
+    except (ValueError, TypeError, OverflowError):
+        raise SourceReadError("invalid_number") from None
+    if not isfinite(value):
+        raise SourceReadError("invalid_number")
+    return value
+
+
 def _normalize_value(raw, attributes, binding):
     """Apply the selected quantity, unit and direction to a usable numeric reading."""
     try:
         factor, unit = _UNITS[binding.quantity][attributes.get("unit_of_measurement")]
     except (KeyError, TypeError):
         raise SourceReadError("unsupported_unit") from None
-    if isinstance(raw, bool):
-        raise SourceReadError("invalid_number")
-    try:
-        value = float(raw) * factor * binding.multiplier
-    except (ValueError, TypeError, OverflowError):
-        raise SourceReadError("invalid_number") from None
-    if not isfinite(value):
-        raise SourceReadError("invalid_number")
+    value = _finite_reading(raw, factor, binding.multiplier)
     if binding.quantity == Quantity.SOC and not 0 <= value <= FULL_SOC_PERCENT:
         raise SourceReadError("invalid_soc")
     if binding.quantity == Quantity.ENERGY and value < 0:

@@ -285,6 +285,7 @@
 .workspace button.secondary { background:white; color:var(--oep-navy); border-color:var(--oep-line); }
 .workspace button[aria-pressed="true"] { background:var(--oep-navy); color:white; border-color:var(--oep-navy); }
 .workspace select,.workspace input:not([type="checkbox"]):not([type="range"]) { color:var(--oep-ink); border-color:var(--oep-line); font-family:inherit; }
+.workspace .mcp-url-field { box-sizing:border-box; width:100%; min-height:44px; margin-top:6px; padding:11px; border:1px solid var(--oep-line); border-radius:8px; background:white; color:var(--oep-ink); font:inherit; font-size:13px; field-sizing:content; resize:none; overflow-wrap:anywhere; }
 .workspace input[type="checkbox"],.workspace input[type="range"] { accent-color:var(--oep-blue); }
 .workspace .page-header p,.workspace label,.workspace .muted,.workspace #plan-description { color:var(--oep-muted); }
 .workspace .eyebrow,.workspace header p:first-child { color:var(--oep-blue); }
