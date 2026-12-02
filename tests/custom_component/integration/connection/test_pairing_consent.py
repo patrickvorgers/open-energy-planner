@@ -1,6 +1,7 @@
 """Exercise the actual standalone consent and administrator bootstrap flows."""
 
 import asyncio
+import json
 from dataclasses import dataclass
 from types import SimpleNamespace
 from urllib.parse import urlsplit
@@ -11,7 +12,7 @@ pytest.importorskip(
     "homeassistant", reason="Real HA integration suite runs in the pinned container"
 )
 
-from aiohttp import ClientSession
+from aiohttp import ClientSession, web
 from homeassistant.exceptions import Unauthorized
 from homeassistant.helpers import device_registry as dr
 
@@ -90,6 +91,83 @@ def test_discovery_pairs_after_app_consent_and_migrates_existing_entry(tmp_path)
             ):
                 await _standalone_consent(hass, entry, pairing, endpoint)
                 await _standalone_reauth(hass, entry, pairing, endpoint.pin)
+
+    asyncio.run(scenario())
+
+
+async def _configure_catalogue_probe(hass):
+    """Expose an actual configured Energy power source to the new HA connection."""
+    from homeassistant.components.energy.data import async_get_manager
+
+    power = "sensor.pairing_catalogue_probe"
+    cumulative = "sensor.pairing_catalogue_energy"
+    hass.states.async_set(
+        power,
+        125,
+        {"unit_of_measurement": "W", "device_class": "power", "state_class": "measurement"},
+    )
+    hass.states.async_set(
+        cumulative,
+        12,
+        {
+            "unit_of_measurement": "kWh",
+            "device_class": "energy",
+            "state_class": "total_increasing",
+        },
+    )
+    manager = await async_get_manager(hass)
+    await manager.async_update(
+        {
+            "energy_sources": [
+                {"type": "grid", "stat_energy_from": cumulative, "stat_rate": power},
+            ],
+            "device_consumption": [],
+        }
+    )
+    return power
+
+
+def test_discovery_consent_reaches_authenticated_catalogue(tmp_path, monkeypatch):
+    """The paired TLS entry must publish a real catalogue through its newly authorized connection."""
+    from tests.custom_component.integration.connection import pairing_test_support
+
+    original_gateway = pairing_test_support.connection_app
+    accepted = []
+
+    @web.middleware
+    async def record_catalogue(request, handler):
+        """Collect successful catalogue traffic observed at the test TLS gateway."""
+        response = await handler(request)
+        if request.method == "POST" and request.path == "/v1/ha/catalogue":
+            if response.status == 200 and json.loads(response.body).get("accepted") is True:
+                accepted.append(await request.json())
+        return response
+
+    def observed_gateway(*arguments):
+        """Add a recorder without changing authorization or forwarding decisions."""
+        app = original_gateway(*arguments)
+        app.middlewares.append(record_catalogue)
+        return app
+
+    monkeypatch.setattr(pairing_test_support, "connection_app", observed_gateway)
+
+    async def scenario():
+        """Use actual consent, entry setup, service synchronization and metadata publication."""
+        async with running_chain(live=True) as (hass, entry, upstream, _root):
+            sensor = await _configure_catalogue_probe(hass)
+            header = {"Authorization": "Bearer " + TOKEN}
+            async with ClientSession() as client:
+                async with client.get(upstream + "/v1/snapshot", headers=header) as response:
+                    instance = (await response.json())["instance_id"]
+            pairing = Pairing(tmp_path, instance)
+            async with (
+                pinned_gateway(pairing, tmp_path, upstream, upstream + "/setup") as endpoint,
+                unload_paired_entries(hass),
+            ):
+                assert not accepted
+                await _standalone_consent(hass, entry, pairing, endpoint)
+                catalogue = (await wait_for_pairing(lambda: accepted, 700))[0]
+                assert sensor in {entry["entity_id"] for entry in catalogue["entities"]}
 
     asyncio.run(scenario())
 
