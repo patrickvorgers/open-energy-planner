@@ -1,6 +1,7 @@
 """Expire only old, unreferenced forecast families after bounded reference-index backfill."""
 
 import json
+from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import and_, or_, select
@@ -13,12 +14,19 @@ from .document_references import (
     REFERENCE_PATTERN,
     VALUE_OWNER,
     archive_family,
-    forget_document,
+    forget_documents,
     index_document,
     index_value,
     utc_stamp,
 )
-from .schema import DOCUMENT_LINKS, DOCUMENT_METADATA, DOCUMENTS, VALUES
+from .schema import (
+    DOCUMENT_LINK_OWNERS,
+    DOCUMENT_LINK_TARGETS,
+    DOCUMENT_LINKS,
+    DOCUMENT_METADATA,
+    DOCUMENTS,
+    VALUES,
+)
 
 DOCUMENT_RETENTION_DAYS = 30
 REFERENCE_BACKFILL_BATCH_ROWS = 128
@@ -102,37 +110,39 @@ def _backfill(connection, progress, now):
 
 def _referenced(connection, namespace, identity, names):
     """Protect every extant outside owner, conservatively retaining cross-family cycles."""
+    owners = DOCUMENT_LINK_OWNERS.c
+    targets = DOCUMENT_LINK_TARGETS.c
+    links = DOCUMENT_LINKS.c
     owner_documents = DOCUMENTS.alias("reference_owner_documents")
     owner_values = VALUES.alias("reference_owner_values")
     document_owner_exists = (
         select(owner_documents.c.name)
         .where(
-            owner_documents.c.namespace == DOCUMENT_LINKS.c.owner_namespace,
-            owner_documents.c.name == DOCUMENT_LINKS.c.owner_name,
+            owner_documents.c.namespace == owners.owner_namespace,
+            owner_documents.c.name == owners.owner_name,
         )
         .exists()
     )
     value_owner_exists = (
-        select(owner_values.c.digest)
-        .where(owner_values.c.digest == DOCUMENT_LINKS.c.owner_name)
-        .exists()
+        select(owner_values.c.digest).where(owner_values.c.digest == owners.owner_name).exists()
     )
     outside_family = or_(
-        DOCUMENT_LINKS.c.owner_namespace != namespace,
-        DOCUMENT_LINKS.c.owner_name.not_in(names),
+        owners.owner_namespace != namespace,
+        owners.owner_name.not_in(names),
     )
     return (
         connection.scalar(
-            select(DOCUMENT_LINKS.c.target_hash)
+            select(links.owner_id)
+            .select_from(DOCUMENT_LINK_TARGETS.join(DOCUMENT_LINKS).join(DOCUMENT_LINK_OWNERS))
             .where(
-                DOCUMENT_LINKS.c.target_hash == identity,
+                targets.target_hash == identity,
                 or_(
                     and_(
-                        DOCUMENT_LINKS.c.owner_kind == DOCUMENT_OWNER,
+                        owners.owner_kind == DOCUMENT_OWNER,
                         outside_family,
                         document_owner_exists,
                     ),
-                    and_(DOCUMENT_LINKS.c.owner_kind == VALUE_OWNER, value_owner_exists),
+                    and_(owners.owner_kind == VALUE_OWNER, value_owner_exists),
                 ),
             )
             .limit(1)
@@ -226,26 +236,30 @@ def _expire(connection, progress, now):
     cursor = progress["after"]
     rows = _expiry_candidates(connection, cursor, cutoff)
     removed = 0
+    expired = defaultdict(list)
     for row in rows:
-        family = _old_family(connection, row["namespace"], row["identity"], cutoff)
+        namespace, identity = row["namespace"], row["identity"]
+        family = _old_family(connection, namespace, identity, cutoff)
         if removed + len(family) > DOCUMENT_RETENTION_BATCH_ROWS:
-            return removed, {"stage": "complete", "after": cursor or progress["after"]}
-        cursor = [row["kind"], row["created_at"], row["namespace"], row["name"]]
+            break
+        cursor = [row["kind"], row["created_at"], namespace, row["name"]]
         names = [member["name"] for member in family]
-        if not names or _referenced(connection, row["namespace"], row["identity"], names):
+        if not names or _referenced(connection, namespace, identity, names):
             continue
-        for name in names:
-            connection.execute(
-                DOCUMENTS.delete().where(
-                    DOCUMENTS.c.namespace == row["namespace"], DOCUMENTS.c.name == name
-                )
+        # Later protection checks must already see these owners as absent.
+        connection.execute(
+            DOCUMENTS.delete().where(
+                DOCUMENTS.c.namespace == namespace, DOCUMENTS.c.name.in_(names)
             )
-            forget_document(connection, row["namespace"], name)
+        )
+        expired[namespace].extend(names)
         removed += len(names)
-    return removed, {
-        "stage": "complete",
-        "after": cursor if len(rows) == DOCUMENT_RETENTION_BATCH_ROWS else None,
-    }
+    else:
+        if len(rows) < DOCUMENT_RETENTION_BATCH_ROWS:
+            cursor = None
+    for namespace, names in expired.items():
+        forget_documents(connection, namespace, names)
+    return removed, {"stage": "complete", "after": cursor}
 
 
 def maintain_documents(documents, now):

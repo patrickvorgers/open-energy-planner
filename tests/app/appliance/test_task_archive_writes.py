@@ -12,6 +12,7 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
     DOCUMENTS,
 )
 from tests.app.appliance.support import ENTITY, NOW, POWER, readings
+from tests.database.support.reference_links import LINK_ROWS
 
 REFERENCE = "a" * 64
 
@@ -61,7 +62,7 @@ def test_profile_edit_skips_unchanged_archives_with_complete_indices(service, ta
         return write(name, value)
 
     def sql(_connection, _cursor, statement, *_):
-        statements.append(statement.split(None, 1)[0])
+        statements.append(statement.lower())
 
     monkeypatch.setattr(service.documents, "write", track)
     event.listen(service.documents.engine, "before_cursor_execute", sql)
@@ -72,7 +73,16 @@ def test_profile_edit_skips_unchanged_archives_with_complete_indices(service, ta
 
     assert service.state["tasks"] == tasks
     assert not any(name.startswith("appliance-task-") for name in calls)
-    assert len(statements) <= 12
+    archive_checks = [
+        statement
+        for statement in statements
+        if statement.startswith("select")
+        and "left outer join oep_document_links" in statement
+        and "join oep_document_metadata" in statement
+    ]
+    assert len(archive_checks) == 1
+    # The single edited state can also allocate compact owner and target dictionary entries.
+    assert len(statements) <= 14
     print(f"archive writes={len(calls)}, SQL statements={len(statements)}")
 
 
@@ -112,9 +122,9 @@ def test_restores_incomplete_canonical_task_atomically(service, tasks, monkeypat
     document_key = (DOCUMENTS.c.namespace == "planning") & (DOCUMENTS.c.name == key)
     metadata_key = (DOCUMENT_METADATA.c.namespace == "planning") & (DOCUMENT_METADATA.c.name == key)
     link_key = (
-        (DOCUMENT_LINKS.c.owner_kind == "document")
-        & (DOCUMENT_LINKS.c.owner_namespace == "planning")
-        & (DOCUMENT_LINKS.c.owner_name == key)
+        (LINK_ROWS.c.owner_kind == "document")
+        & (LINK_ROWS.c.owner_namespace == "planning")
+        & (LINK_ROWS.c.owner_name == key)
     )
     if damage == "missing":
         documents.delete(key)
@@ -127,14 +137,18 @@ def test_restores_incomplete_canonical_task_atomically(service, tasks, monkeypat
             elif damage == "metadata":
                 connection.execute(DOCUMENT_METADATA.delete().where(metadata_key))
             else:
-                connection.execute(DOCUMENT_LINKS.delete().where(link_key))
+                connection.execute(
+                    DOCUMENT_LINKS.delete().where(
+                        DOCUMENT_LINKS.c.owner_id.in_(select(LINK_ROWS.c.owner_id).where(link_key))
+                    )
+                )
 
     def archive():
         with documents.engine.connect() as connection:
             return (
                 connection.scalar(select(DOCUMENTS.c.payload).where(document_key)),
                 connection.scalar(select(DOCUMENT_METADATA.c.name).where(metadata_key)),
-                list(connection.scalars(select(DOCUMENT_LINKS.c.target_hash).where(link_key))),
+                list(connection.scalars(select(LINK_ROWS.c.target_hash).where(link_key))),
             )
 
     damaged = archive()

@@ -10,11 +10,13 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from open_energy_planner.storage.adapters.lifecycle.document_references import (
     DOCUMENT_OWNER,
-    forget_document,
+    forget_documents,
     index_document,
     reference_hashes,
 )
 from open_energy_planner.storage.adapters.lifecycle.schema import (
+    DOCUMENT_LINK_OWNERS,
+    DOCUMENT_LINK_TARGETS,
     DOCUMENT_LINKS,
     DOCUMENT_METADATA,
     DOCUMENTS,
@@ -159,13 +161,28 @@ class SqlDocuments:
         payload = encode_payload(serialized)
         with self.transaction():
             connection = self.pending.connection
-            if connection.scalar(select(DOCUMENTS.c.name).where(key)) is not None:
+            metadata_key = (DOCUMENT_METADATA.c.namespace == self.namespace) & (
+                DOCUMENT_METADATA.c.name == name
+            )
+            document_exists, metadata_exists = connection.execute(
+                select(
+                    select(DOCUMENTS.c.name).where(key).exists(),
+                    select(DOCUMENT_METADATA.c.name).where(metadata_key).exists(),
+                )
+            ).one()
+            if document_exists:
                 connection.execute(DOCUMENTS.update().where(key).values(payload=payload))
             else:
                 connection.execute(
                     DOCUMENTS.insert().values(namespace=self.namespace, name=name, payload=payload)
                 )
-            index_document(connection, self.namespace, name, json.loads(serialized))
+            index_document(
+                connection,
+                self.namespace,
+                name,
+                json.loads(serialized),
+                metadata_exists=metadata_exists,
+            )
 
     def ensure_unchanged(self, values):
         """Repair expected retained documents missing content, metadata or outgoing links."""
@@ -185,18 +202,23 @@ class SqlDocuments:
 
     def _indexed_payloads(self, names):
         """Read payload and exact reference index state together in the writer transaction."""
-        documents = DOCUMENTS.join(
-            DOCUMENT_METADATA,
-            (DOCUMENT_METADATA.c.namespace == DOCUMENTS.c.namespace)
-            & (DOCUMENT_METADATA.c.name == DOCUMENTS.c.name),
-        ).outerjoin(
-            DOCUMENT_LINKS,
-            (DOCUMENT_LINKS.c.owner_kind == DOCUMENT_OWNER)
-            & (DOCUMENT_LINKS.c.owner_namespace == DOCUMENTS.c.namespace)
-            & (DOCUMENT_LINKS.c.owner_name == DOCUMENTS.c.name),
+        documents = (
+            DOCUMENTS.join(
+                DOCUMENT_METADATA,
+                (DOCUMENT_METADATA.c.namespace == DOCUMENTS.c.namespace)
+                & (DOCUMENT_METADATA.c.name == DOCUMENTS.c.name),
+            )
+            .outerjoin(
+                DOCUMENT_LINK_OWNERS,
+                (DOCUMENT_LINK_OWNERS.c.owner_kind == DOCUMENT_OWNER)
+                & (DOCUMENT_LINK_OWNERS.c.owner_namespace == DOCUMENTS.c.namespace)
+                & (DOCUMENT_LINK_OWNERS.c.owner_name == DOCUMENTS.c.name),
+            )
+            .outerjoin(DOCUMENT_LINKS)
+            .outerjoin(DOCUMENT_LINK_TARGETS)
         )
         rows = self.pending.connection.execute(
-            select(DOCUMENTS.c.name, DOCUMENTS.c.payload, DOCUMENT_LINKS.c.target_hash)
+            select(DOCUMENTS.c.name, DOCUMENTS.c.payload, DOCUMENT_LINK_TARGETS.c.target_hash)
             .select_from(documents)
             .where(DOCUMENTS.c.namespace == self.namespace, DOCUMENTS.c.name.in_(names))
         )
@@ -237,7 +259,7 @@ class SqlDocuments:
         key = self._key(name)
         with self.transaction():
             self.pending.connection.execute(DOCUMENTS.delete().where(key))
-            forget_document(self.pending.connection, self.namespace, name)
+            forget_documents(self.pending.connection, self.namespace, (name,))
 
     def iter_prefix(self, prefix):
         """Stream namespace-bound JSON, reusing an active transaction and bounding reconstruction memory."""

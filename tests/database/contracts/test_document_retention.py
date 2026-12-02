@@ -14,12 +14,12 @@ from open_energy_planner.storage.adapters.lifecycle.document_retention import ma
 from open_energy_planner.storage.adapters.lifecycle.retention import collect_blocks, thin
 from open_energy_planner.storage.adapters.lifecycle.schema import (
     ACTIVATIONS,
-    DOCUMENT_LINKS,
     DOCUMENT_METADATA,
     DOCUMENTS,
     PLANS,
 )
 from tests.database.support.document_retention import archived, finish_index
+from tests.database.support.reference_links import LINK_ROWS
 
 NOW = datetime(2026, 5, 1, 12, tzinfo=UTC)
 
@@ -288,6 +288,20 @@ def test_cross_family_cycles_are_retained_and_old_assessment_chains_can_be_colle
     assert all(not solar.exists(name) for name in obsolete)
 
 
+def test_removed_family_releases_the_next_family_in_the_same_batch(settlement):
+    """Later expiry checks ignore links from an owner whose body was removed in this pass."""
+    _runtime, _store, maintenance, engine, _plans = settlement
+    solar = SqlDocuments(engine, "solar")
+    first_identity, second_identity = "a" * 64, "b" * 64
+    first = archived(solar, "forecast", first_identity, {"input": second_identity})
+    second = archived(solar, "forecast", second_identity, {"estimate": 0.5})
+    finish_index(maintenance)
+
+    assert maintain_documents(maintenance, NOW) == 2
+    assert not solar.exists(first)
+    assert not solar.exists(second)
+
+
 def test_interrupted_family_deletion_rolls_back_documents_links_metadata_and_cursor(settlement):
     """A failure after deleting the body cannot publish a missing forecast or a partially removed index."""
     _runtime, _store, maintenance, engine, _plans = settlement
@@ -321,10 +335,10 @@ def test_interrupted_family_deletion_rolls_back_documents_links_metadata_and_cur
         )
         assert (
             connection.scalar(
-                select(DOCUMENT_LINKS.c.target_hash).where(
-                    DOCUMENT_LINKS.c.owner_kind == "document",
-                    DOCUMENT_LINKS.c.owner_namespace == "solar",
-                    DOCUMENT_LINKS.c.owner_name == name,
+                select(LINK_ROWS.c.target_hash).where(
+                    LINK_ROWS.c.owner_kind == "document",
+                    LINK_ROWS.c.owner_namespace == "solar",
+                    LINK_ROWS.c.owner_name == name,
                 )
             )
             == identity
