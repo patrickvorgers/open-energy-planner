@@ -56,6 +56,31 @@ async def mcp_host_port(token, container_port):
     return port if type(port) is int and 1 <= port <= MAX_TCP_PORT else None
 
 
+async def primary_network_addresses(token):
+    """Read the host's active primary interface addresses with their real prefixes."""
+    try:
+        async with (
+            ClientSession(timeout=ClientTimeout(total=NETWORK_LOOKUP_TIMEOUT_SECONDS)) as session,
+            session.get(
+                "http://supervisor/network/interface/default/info",
+                headers={"Authorization": "Bearer " + token},
+                allow_redirects=False,
+            ) as response,
+        ):
+            response.raise_for_status()
+            interface = (await response.json())["data"]
+            if not isinstance(interface, dict) or interface.get("connected") is not True:
+                return ()
+            addresses = []
+            for family in ("ipv4", "ipv6"):
+                config = interface.get(family)
+                if isinstance(config, dict) and isinstance(config.get("address"), list):
+                    addresses.extend(config["address"])
+            return addresses
+    except (ClientError, TimeoutError, KeyError, TypeError, ValueError):
+        return ()
+
+
 async def _authenticate_supervisor_websocket(websocket, token):
     """Send the app token after the Supervisor challenge and require an auth_ok reply.
 
