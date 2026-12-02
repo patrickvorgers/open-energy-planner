@@ -793,10 +793,10 @@ def test_actual_ha_reconciles_per_device_capabilities_and_expires_targets():
             ]
             now = dt_util.utcnow()
             plan = command_plan(now, powers=(0, 0))
-            for step in plan["steps"]:
+            for step_index, step in enumerate(plan["steps"]):
                 step["devices"] = {
                     "store_a": {"kind": "battery", "power_w": -500},
-                    "roof_a": {"kind": "solar", "enabled": False},
+                    "roof_a": {"kind": "solar", "enabled": step_index == 1},
                 }
             coordinator.schedule.accept(plan, now)
             coordinator.refresh(now)
@@ -809,6 +809,19 @@ def test_actual_ha_reconciles_per_device_capabilities_and_expires_targets():
             )
             solar_id = registry.async_get_entity_id(
                 "sensor", DOMAIN, f"{entry.entry_id}_unit_roof_a_enabled"
+            )
+            solar_permission_id = registry.async_get_entity_id(
+                "binary_sensor", DOMAIN, f"{entry.entry_id}_unit_roof_a_enabled"
+            )
+            assert (
+                registry.async_get(solar_permission_id).device_id
+                == registry.async_get(solar_id).device_id
+            )
+            assert (
+                registry.async_get_entity_id(
+                    "binary_sensor", DOMAIN, f"{entry.entry_id}_unit_fixed_enabled"
+                )
+                is None
             )
             details_id = registry.async_get_entity_id(
                 "sensor", DOMAIN, f"{entry.entry_id}_unit_store_a_setup_status"
@@ -885,7 +898,12 @@ def test_actual_ha_reconciles_per_device_capabilities_and_expires_targets():
             assert solar.attributes["applicable"] is True
             assert solar.attributes["grid_device"] is None
             assert solar.attributes["measurement_side"] == "solar_production"
+            assert hass.states.get(solar_permission_id).state == "off"
+            coordinator.refresh(now + timedelta(seconds=31))
+            assert hass.states.get(solar_permission_id).state == "on"
+            assert hass.states.get(solar_id).state == "on"
             coordinator.refresh(now + timedelta(hours=2))
+            assert hass.states.get(solar_permission_id).state == "unavailable"
             assert hass.states.get(battery_id).state == "unavailable"
             assert hass.states.get(details_id).state == "configured"
             assert hass.states.get(reserve_id).state == "recovery_required"
@@ -898,12 +916,23 @@ def test_actual_ha_reconciles_per_device_capabilities_and_expires_targets():
             assert hass.states.get(permission_id).state == "no"
             assert hass.states.get(wear_id).state == "0.025"
             assert hass.states.get(capacity_id).attributes["unit_of_measurement"] == "kWh"
+            coordinator.devices[1]["can_curtail"] = False
+            coordinator.refresh(now + timedelta(hours=2))
+            await hass.async_block_till_done()
+            assert registry.async_get(solar_permission_id) is None
+            assert hass.states.get(solar_permission_id) is None
+            assert registry.async_get(solar_id) is None
+            assert hass.states.get(solar_id) is None
+            coordinator.devices[1]["can_curtail"] = True
+            coordinator.refresh(now + timedelta(hours=2))
+            await hass.async_block_till_done()
+            assert registry.async_get(solar_permission_id) is not None
+            assert hass.states.get(solar_permission_id).state == "unavailable"
             coordinator.devices = [coordinator.devices[0]]
             coordinator.refresh(now + timedelta(hours=2))
             await hass.async_block_till_done()
             assert registry.async_get(fixed_id) is None
-            assert registry.async_get(solar_id) is None
-            assert hass.states.get(solar_id) is None
+            assert registry.async_get(solar_permission_id) is None
 
     asyncio.run(scenario())
 
@@ -1357,9 +1386,14 @@ def test_multi_device_zero_grid_modes_keep_power_enabled_but_inapplicable():
             )
             assert hass.states.get(ids["mode"]).state == "fixed_power"
             assert hass.states.get(ids["mode"]).attributes["device_class"] == "enum"
+            zero_grid_id = registry.async_get_entity_id(
+                "binary_sensor", DOMAIN, f"{entry.entry_id}_grid_zero_grid_requested"
+            )
+            assert hass.states.get(zero_grid_id).state == "off"
             assert find(hass, "grid_control_mode").state == "inactive"
             assert find(hass, "grid_power_target").state == "unknown"
             coordinator.refresh(now + timedelta(seconds=31))
+            assert hass.states.get(zero_grid_id).state == "on"
             assert find(hass, "grid_control_mode").state == "zero_grid"
             assert find(hass, "grid_power_target").state == "0"
             assert hass.states.get(ids["power"]).state == "unknown"
@@ -1381,6 +1415,7 @@ def test_multi_device_zero_grid_modes_keep_power_enabled_but_inapplicable():
             coordinator.refresh(stale_at)
             assert find(hass, "open_energy_planner_status").state == "stale"
             assert find(hass, "grid_power_target").state == "unavailable"
+            assert hass.states.get(zero_grid_id).state == "unavailable"
             assert hass.states.get(ids["power"]).state == "unavailable"
             assert hass.states.get(ids["mode"]).state == "unavailable"
 
