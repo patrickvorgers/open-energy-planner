@@ -7,11 +7,22 @@ from types import SimpleNamespace
 import pytest
 
 from open_energy_planner.app import _prepare_live_appliances
-from open_energy_planner.appliances.ev.ere import BookingCredit, MeterEvidence, period_bounds
-from open_energy_planner.appliances.ev.model import refine
+from open_energy_planner.appliances.ev.ere import (
+    BookingCredit,
+    MeterEvidence,
+    meter_evidence,
+    period_bounds,
+)
+from open_energy_planner.appliances.ev.model import EVFlow, refine
 from open_energy_planner.history.importer import CumulativeHistory, EnergyEndpoint
-from open_energy_planner.installation.model import InstallationProblem, PVUnit
-from open_energy_planner.optimization.domain import Interval
+from open_energy_planner.installation.model import (
+    InstallationFlow,
+    InstallationPlan,
+    InstallationProblem,
+    PVUnit,
+)
+from open_energy_planner.optimization.adapters.highs.ere import _timing
+from open_energy_planner.optimization.domain import Costs, Interval
 from open_energy_planner.planning import InputSnapshot
 from open_energy_planner.solar.calculation.model import SolarInverter
 from tests.app.ev.test_ev_solver import START, solve, work
@@ -134,6 +145,29 @@ def test_live_preparation_only_adds_ere_for_dutch_eur_installations(country, cur
         assert (credit.measured_charge_kwh, credit.measured_import_kwh) == (250, 600)
 
 
+def test_overlapping_charger_and_import_meters_disable_credit_and_explain_the_setup():
+    """A shared meter remains invalid even when its cumulative history is complete."""
+    trailing = START - timedelta(days=28)
+    history = CumulativeHistory(
+        "sensor.shared", endpoints((YEAR_START, 1000), (trailing, 1150), (START, 1250))
+    )
+    source = SimpleNamespace(histories={history.entity_id: history}, options=())
+    catalogue = {
+        "country": "NL",
+        "timezone": ZONE,
+        "suggestions": {"settlement": {"imports": [history.entity_id]}},
+    }
+    point = {
+        "id": "point-a",
+        "energy_entity": history.entity_id,
+        "ere": {"period": "year", "rate": 0.08},
+    }
+    evidence = meter_evidence([point], catalogue, source, source)
+    assert evidence.summary(START)["overlapping_meters"] is True
+    assert "eligible_kwh" not in evidence.summary(START)
+    assert evidence.project(two_quarters()) == ()
+
+
 def two_quarters():
     """A 1 kWh EV task can use midday solar or the more expensive dark quarter."""
     departure = START + timedelta(minutes=30)
@@ -184,6 +218,33 @@ def test_ere_changes_timing_only_when_period_cap_is_binding(
     assert sum(by_quarter) == pytest.approx(1)
     assert plan.costs.ere_income == pytest.approx(0.2)
     assert dict(plan.ere_timing) == {"session-a": expected_timing}
+
+
+def test_ere_detects_moved_energy_when_both_quarters_still_charge():
+    """Moving half a kWh changes timing even when neither charge window disappears."""
+    inputs = two_quarters()
+    credit = BookingCredit(START, START + HOUR, ("point-a",), 0.2, 10, 0, 0, 0)
+    problem = replace(inputs, ere_credits=(credit,))
+
+    def flow(grid_import, grid_export, charging):
+        return InstallationFlow(
+            grid_import,
+            grid_export,
+            (),
+            (),
+            (),
+            (EVFlow("session-a", charging, charging, charging * 4000),),
+        )
+
+    reference = InstallationPlan(
+        (flow(0, 0, 1.0), flow(0.5, 0, 0.5)),
+        Costs(0.05, 0, 0, 0, 0.05, 0, 0.05),
+    )
+    selected = InstallationPlan(
+        (flow(0, 0.5, 0.5), flow(1.0, 0, 1.0)),
+        Costs(0.10, 0.01, 0, 0, 0.09, 0, -0.11, 0.2),
+    )
+    assert _timing(selected, reference, problem) == (("session-a", "changed"),)
 
 
 def test_ineligible_work_cannot_unlock_another_chargers_credit():

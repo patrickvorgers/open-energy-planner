@@ -101,6 +101,7 @@ class MeterEvidence:
     point_ids: tuple
     charging: tuple
     imports: tuple
+    overlapping_meters: bool = False
 
     @property
     def channels(self):
@@ -110,9 +111,11 @@ class MeterEvidence:
     def summary(self, now):
         """Show combined eligible volume and each charger's measured total."""
         start, end = period_bounds(now, self.zone, self.regulation["period"])
+        result = {**self.regulation, "start": start.isoformat(), "end": end.isoformat()}
+        if self.overlapping_meters:
+            return {**result, "overlapping_meters": True}
         through = _shared_end(self.channels, now)
         values = _totals(self.channels, start, through) if through and self.imports else None
-        result = {**self.regulation, "start": start.isoformat(), "end": end.isoformat()}
         if values is None:
             return result
         split = len(self.point_ids)
@@ -129,6 +132,8 @@ class MeterEvidence:
 
     def project(self, problem):
         """Use measured totals and a paired trailing reference for each booking period."""
+        if self.overlapping_meters:
+            return ()
         start = problem.intervals[0].start
         last = problem.intervals[-1]
         end = last.start + timedelta(hours=last.duration_h)
@@ -183,18 +188,18 @@ def meter_evidence(points, catalogue, demand, consumers):
         return None
     import_ids = catalogue.get("suggestions", {}).get("settlement", {}).get("imports", ())
     energy_ids = [point["energy_entity"] for point in enabled]
-    if set(import_ids).intersection(energy_ids) or any(
+    overlapping_meters = not set(import_ids).isdisjoint(energy_ids) or any(
         row.get("upstream") in energy_ids
         for row in consumers.options
         if row["entity_id"] in energy_ids
-    ):
-        return None
+    )
     return MeterEvidence(
         enabled[0]["ere"],
         catalogue["timezone"],
         tuple(point["id"] for point in enabled),
         tuple(_hours(consumers, entity) for entity in energy_ids),
         tuple(_hours(demand, entity) for entity in import_ids),
+        overlapping_meters=overlapping_meters,
     )
 
 

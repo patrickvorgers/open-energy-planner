@@ -587,6 +587,7 @@ function ereFacts(pointId) {
         const lastDay = new Date(Date.parse(booking.end) - 1);
         facts.push(["Current period", `${when(booking.start, dates)} – ${when(lastDay, dates)}`]);
     }
+    if (booking?.overlapping_meters) return [...facts, ["Period totals", "Use separate charge point and gross grid import meters in Home Assistant Energy."]];
     const charged = booking?.chargers?.[pointId];
     if (!booking?.through || !Number.isFinite(charged)) return [...facts, ["Period totals", "Waiting for matching Home Assistant meter history"]];
     const energy = value => value.toLocaleString(undefined, {maximumFractionDigits: 2}) + " kWh";

@@ -81,14 +81,14 @@ def credit_objective(context, problem, grid):
 
 
 def _sessions(plan):
-    """Compare service and the actual intervals in which each vehicle charges."""
+    """Record delivered energy and AC energy by interval for each session."""
     sessions = {}
     for interval_index, flow in enumerate(plan.flows):
         for row in flow.ev:
-            stored, active = sessions.setdefault(row.session_id, ([], []))
+            stored, active = sessions.setdefault(row.session_id, ([], {}))
             stored.append(row.stored_kwh)
             if row.ac_kwh > EV_ENERGY_TOLERANCE_KWH:
-                active.append(interval_index)
+                active[interval_index] = row.ac_kwh
     return {identity: (sum(stored), active) for identity, (stored, active) in sessions.items()}
 
 
@@ -111,7 +111,7 @@ def _timing(original, baseline, problem):
     differing = {
         identity
         for identity, (_energy, active) in original_sessions.items()
-        if active != baseline_sessions[identity][1]
+        if _energy_shifted(active, baseline_sessions[identity][1])
     }
     point_ids = {point_id for credit in problem.ere_credits for point_id in credit.point_ids}
     return tuple(
@@ -121,17 +121,24 @@ def _timing(original, baseline, problem):
         for identity in (work.session_id,)
         if (
             status := _timing_status(
-                original_sessions[identity][1],
-                baseline_sessions[identity][1],
+                identity in differing,
                 material_tradeoff and differing == {identity},
             )
         )
     )
 
 
-def _timing_status(selected, baseline, tradeoff):
+def _energy_shifted(selected, baseline):
+    """Detect moved AC energy even when the same intervals still contain charging."""
+    return any(
+        abs(selected.get(interval, 0) - baseline.get(interval, 0)) > EV_ENERGY_TOLERANCE_KWH
+        for interval in selected.keys() | baseline.keys()
+    )
+
+
+def _timing_status(schedule_differs, tradeoff):
     """Distinguish a matched schedule from an evidenced tariff/ERE trade-off."""
-    if selected == baseline:
+    if not schedule_differs:
         return "same"
     return "changed" if tradeoff else None
 

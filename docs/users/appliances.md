@@ -161,6 +161,8 @@ Enable **Include ERE in planning**, select your provider's calendar quarter or
 calendar year, and enter the net amount you receive in EUR per eligible kWh.
 Save with the existing **Save settings** button. Participating charge points
 share one booking period, rate and gross import limit for the connection.
+ERE planning requires an electricity contract in EUR. Other contract currencies
+use ordinary electricity costs for planning.
 
 The saved charge point shows its measured charging, the installation's gross
 grid import, the volume eligible under the estimate, the expected compensation
@@ -169,6 +171,8 @@ the participating charge points' measured energy and gross grid import in the
 same period. Grid export does not reduce gross import. Manual and planned
 sessions both count through the charge point meter. If matching history is
 missing, OEP waits for it and plans charging using ordinary electricity costs.
+The charge point and gross grid import require separate, non-overlapping Home
+Assistant Energy meters.
 
 Check that your provider accepts your meter and installation. The page shows an
 estimate from Home Assistant readings and your supplied rate. Your provider

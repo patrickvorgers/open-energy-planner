@@ -1,5 +1,6 @@
 """Exercise the Dutch charge point ERE opt-in through the real EV settings and API."""
 
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -78,10 +79,12 @@ def capture_meter_totals(page, point_id):
         ((EnergyEndpoint(opening, 4500), EnergyEndpoint(closing, 6680)),),
     )
 
+    booking = replace(evidence, overlapping_meters=True)
+
     def with_history(route):
         response = route.fetch()
         body = response.json()
-        body["ere_booking"] = evidence.summary(through)
+        body["ere_booking"] = booking.summary(through)
         route.fulfill(response=response, json=body)
 
     page.route("**/v1/ev", with_history)
@@ -89,6 +92,13 @@ def capture_meter_totals(page, point_id):
     summary = page.locator("#ev-summary > section").filter(
         has_text="Renewable charging credits (ERE)"
     )
+    expect(
+        summary.get_by_text(
+            "Use separate charge point and gross grid import meters in Home Assistant Energy."
+        )
+    ).to_be_visible()
+    booking = evidence
+    page.get_by_role("button", name="Check saved settings").click()
     expect(summary.get_by_text("2,420 kWh", exact=True)).to_be_visible()
     expect(summary.get_by_text("2,180 kWh", exact=True)).to_have_count(2)
     expect(summary.get_by_text("180.94 EUR", exact=True)).to_be_visible()
