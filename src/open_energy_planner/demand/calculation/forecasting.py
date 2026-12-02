@@ -323,15 +323,16 @@ def _predict_from_history_version(
         model.model_id,
         steps,
         tuple(item.device_id for item in configuration.exclusions) if residual_profile else (),
-        (
-            digest([(item.start, item.celsius, item.known_at) for item in temperatures])
-            if weather_version is None
-            else weather_version
-            if getattr(model, "temperature_enabled", False)
-            else "none"
-        ),
+        _projection_weather_version(temperatures, weather_version, model),
         "total_household"
         if not residual_profile and configuration.exclusions
         else "residual_household",
         "estimated" if residual_profile else "provisional",
     )
+
+
+def _projection_weather_version(temperatures, weather_version, model):
+    """Use a shared run only for models that actually consume live temperature."""
+    if weather_version is None:
+        return digest([(item.start, item.celsius, item.known_at) for item in temperatures])
+    return weather_version if getattr(model, "temperature_enabled", False) else "none"
