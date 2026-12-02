@@ -940,23 +940,36 @@ function matchesSavedBattery(battery, hint) {
     return Boolean((soc_entity && battery.soc_entity === soc_entity) || (power_entity && battery.power_entity === power_entity));
 }
 
-/** Match current Energy devices to saved editors without letting a saved battery match twice. */
-function loadDetectedDevices(hints) {
-    const savedSolar = config.solar?.sources || [];
-    pendingSolarSources = hints.solar_sources.filter(entity => !savedSolar.some(source => source.entity_id === entity));
-    for (const source of [
-        ...hints.solar_sources.map((entity_id) => savedSolar.find((source) => source.entity_id === entity_id) || suggestedSolarSource(entity_id)),
-    ])
-        addSolar(source);
-    const savedBatteries = config.installation?.batteries || [], usedBatteries = new Set();
-    const detectedBatteries = hints.batteries.map((hint) => {
+/** Populate the solar editor in catalogue order and report saved sources that disappeared. */
+function loadDetectedSolar(entities, savedSources) {
+    pendingSolarSources = [];
+    const sources = entities.map(entity => {
+        const saved = savedSources.find(source => source.entity_id === entity);
+        if (saved) return saved;
+        pendingSolarSources.push(entity);
+        return suggestedSolarSource(entity);
+    });
+    for (const source of sources) addSolar(source);
+    return savedSources.some(source => !entities.includes(source.entity_id));
+}
+
+/** Match each saved battery at most once and report batteries that disappeared. */
+function loadDetectedBatteries(hints, savedBatteries) {
+    const usedBatteries = new Set();
+    const detected = hints.map(hint => {
         const saved = savedBatteries.find(battery => !usedBatteries.has(battery) && matchesSavedBattery(battery, hint));
         if (saved) usedBatteries.add(saved);
-        return { ...saved, ...hint, power_inverted: false };
+        return {...saved, ...hint, power_inverted: false};
     });
-    for (const battery of detectedBatteries)
-        addBattery(battery);
-    return savedSolar.some((source) => !hints.solar_sources.includes(source.entity_id)) || usedBatteries.size < savedBatteries.length;
+    for (const battery of detected) addBattery(battery);
+    return usedBatteries.size < savedBatteries.length;
+}
+
+/** Refresh both editors even when the first reports a change in membership. */
+function loadDetectedDevices(hints) {
+    const removedSolar = loadDetectedSolar(hints.solar_sources, config.solar?.sources || []);
+    const removedBattery = loadDetectedBatteries(hints.batteries, config.installation?.batteries || []);
+    return removedSolar || removedBattery;
 }
 
 /** Reload HA discovery and confirmed settings. Keep source identities and independent revision guards. */
@@ -1215,8 +1228,10 @@ function acceptSavedInstallation(result) {
 
 /** Validate the selected area before taking ownership of the draft and its saved versions. */
 function canSaveSettings() {
-    if (busy || !layout.editing || (layout.wizard && ![3, 4, 5].includes(step))) return false;
-    return step === 4 || step === 5 || validateVisible(0);
+    if (busy || !layout.editing) return false;
+    if (step === 4 || step === 5) return true;
+    if (layout.wizard && step !== 3) return false;
+    return validateVisible(0);
 }
 
 /** Confirm the section that was saved while keeping other independent drafts in the editor. */
@@ -1233,6 +1248,25 @@ function showSavedSettings(message) {
     saveState.update(message);
 }
 
+async function savePricePreferences() {
+    ++priceRequestVersion;
+    try {
+        await priceSettings.save(api);
+        layout.editing = false;
+        saveState.update("Price source preferences saved. Other drafts retained without saving.");
+    } finally { refreshPriceSources(); }
+}
+
+function hasEditedStrategy() {
+    return requestedStrategy !== null && $("strategy").value !== requestedStrategy;
+}
+
+/** Submit an edited preference using its last confirmed compare-and-set baseline. */
+async function saveEditedStrategy() {
+    await api("/v1/strategy", "PUT", {strategy: $("strategy").value, expected_strategy: requestedStrategy});
+    await loadStrategy();
+}
+
 $("save").onclick = async () => {
     if (!canSaveSettings()) return;
     ++configurationGeneration;
@@ -1242,22 +1276,14 @@ $("save").onclick = async () => {
     status("Saving installation…");
     try {
         if (step === 5) {
-            ++priceRequestVersion;
-            try {
-                await priceSettings.save(api);
-                layout.editing = false;
-                saveState.update("Price source preferences saved. Other drafts retained without saving.");
-            } finally { refreshPriceSources(); }
+            await savePricePreferences();
             return;
         }
         let message = "Settings saved.";
-        if (step !== 4 && (!layout.wizard || step === 3) && installationDirty()) {
+        if (step !== 4 && installationDirty()) {
             message = acceptSavedInstallation(await api("/v1/setup", "PUT", definitions()));
         }
-        if (requestedStrategy !== null && $("strategy").value !== requestedStrategy) {
-            await api("/v1/strategy", "PUT", {strategy: $("strategy").value, expected_strategy: requestedStrategy});
-            await loadStrategy();
-        }
+        if (hasEditedStrategy()) await saveEditedStrategy();
         showSavedSettings(message);
     } catch (error) {
         const message = error.message;
@@ -1327,7 +1353,8 @@ async function loadStrategy(updateChoice = true, signal) {
 
 /** Apply a current strategy response without taking ownership from an intervening edit. */
 function applyStrategyRead(state, updateChoice, selected, baseline) {
-    if (requestedStrategy === null || (updateChoice && selected === $("strategy").value && baseline === requestedStrategy)) {
+    const stillOwnsChoice = selected === $("strategy").value && baseline === requestedStrategy;
+    if (requestedStrategy === null || (updateChoice && stillOwnsChoice)) {
         requestedStrategy = state.requested;
         $("strategy").value = state.requested;
     }
