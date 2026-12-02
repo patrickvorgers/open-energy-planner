@@ -180,7 +180,7 @@ def _validate_choice(proposed, saved, available, error):
         raise ValueError(error)
 
 
-def forecast_selection(configuration, previous, selected, options, occupied):
+def forecast_selection(configuration, previous, consumers, occupied):
     """Reuse the ordinary individual forecast and preserve the household measurement boundary."""
     meters = application_meters(configuration)
     if meters & occupied:
@@ -190,8 +190,9 @@ def forecast_selection(configuration, previous, selected, options, occupied):
     # Removing a boiler retains that behavior only when another application uses its meter.
     requested = [*stores, *({"energy_entity": meter} for meter in meters)]
     detached = application_meters(previous) - {row["energy_entity"] for row in requested}
+    options = consumers.options
     missing_detached = detached - {row["entity_id"] for row in options}
-    selected = [row for row in selected if row["entity_id"] not in missing_detached]
+    selected = [row for row in consumers.selected if row["entity_id"] not in missing_detached]
     selection = replacement_selection(selected, previous["stores"], requested)
     weather_meters = application_meters(configuration, ApplicationKind.SPACE_HEATING)
     selection = [
@@ -263,7 +264,7 @@ def attribute_history(history, samples, linked_ids, start, validity, *, limit_to
     if retained_from is not None:
         start = retained_from
     for beginning, usage in _metered_application_hours(history.hours, start):
-        assigned = _complete_hour_mode(reports, times, totals, beginning, validity)
+        assigned = _complete_hour_mode((reports, times), totals, beginning, validity)
         if assigned is None:
             unknown += usage
         else:
@@ -295,8 +296,9 @@ def _retained_window_start(start, times, limit_to_retained):
     return hour if hour == oldest else hour + METERED_HOUR
 
 
-def _complete_hour_mode(reports, times, linked_ids, beginning, validity):
+def _complete_hour_mode(timeline, linked_ids, beginning, validity):
     """Find the one linked mode that continuously covers a metered hour."""
+    reports, times = timeline
     ending = beginning + METERED_HOUR
     index = bisect_right(times, beginning) - 1
     if index < 0:
