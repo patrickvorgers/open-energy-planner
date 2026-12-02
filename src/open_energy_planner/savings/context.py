@@ -51,6 +51,18 @@ def appliance_schedule(plan, *, immediate=False):
     return result
 
 
+def _archived_battery(row):
+    """Restore a battery's original physical state and optional hold deadline."""
+    hold_until = row.get("calibration_hold_until")
+    return BatteryState(
+        **{
+            **row,
+            "battery": Battery(**row["battery"]),
+            "calibration_hold_until": datetime.fromisoformat(hold_until) if hold_until else None,
+        }
+    )
+
+
 def physical_context(plan, *, immediate_appliances=False):
     """Read only installation physics. Tariffs, counter states and measurements have separate owners."""
     data = plan["input_snapshot"]["problem"]
@@ -102,18 +114,7 @@ def physical_context(plan, *, immediate_appliances=False):
     return InstallationProblem(
         intervals=intervals,
         inverters=tuple(SolarInverter(**row) for row in data["inverters"]),
-        batteries=tuple(
-            BatteryState(
-                **{
-                    **row,
-                    "battery": Battery(**row["battery"]),
-                    "calibration_hold_until": datetime.fromisoformat(row["calibration_hold_until"])
-                    if row.get("calibration_hold_until")
-                    else None,
-                }
-            )
-            for row in data["batteries"]
-        ),
+        batteries=tuple(_archived_battery(row) for row in data["batteries"]),
         pv_sources=tuple(PVUnit(**row) for row in data["pv_sources"]),
         grid_import_limit_w=data["grid_import_limit_w"],
         grid_export_limit_w=data["grid_export_limit_w"],

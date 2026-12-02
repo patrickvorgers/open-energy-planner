@@ -11,12 +11,9 @@ MAX_READING_AGE_SECONDS = 300
 
 def _validate_source_identity(key, entity_id):
     """Require a named binding and an explicit Home Assistant sensor identity."""
-    if (
-        not isinstance(key, str)
-        or not key.strip()
-        or not isinstance(entity_id, str)
-        or not re.fullmatch(r"sensor\.[a-z0-9_]+", entity_id)
-    ):
+    named_binding = isinstance(key, str) and bool(key.strip())
+    explicit_sensor = isinstance(entity_id, str) and re.fullmatch(r"sensor\.[a-z0-9_]+", entity_id)
+    if not (named_binding and explicit_sensor):
         raise ValueError("An explicit key and sensor entity ID are required")
 
 
@@ -30,6 +27,12 @@ def _validate_maximum_age(maximum_age_s):
         valid_age = False
     if not valid_age:
         raise ValueError("Source maximum age must be finite and positive")
+
+
+def _validate_timestamp_attribute(attribute):
+    """Allow missing sample-time evidence or an explicit attribute name."""
+    if attribute is not None and (not isinstance(attribute, str) or not attribute.strip()):
+        raise ValueError("Timestamp attribute must be named explicitly")
 
 
 class Quantity(StrEnum):
@@ -62,10 +65,7 @@ class SourceBinding:
         if self.quantity != Quantity.POWER and self.multiplier != 1:
             raise ValueError("Only signed power sources may invert direction")
         _validate_maximum_age(self.maximum_age_s)
-        if self.timestamp_attribute is not None and (
-            not isinstance(self.timestamp_attribute, str) or not self.timestamp_attribute.strip()
-        ):
-            raise ValueError("Timestamp attribute must be named explicitly")
+        _validate_timestamp_attribute(self.timestamp_attribute)
 
 
 @dataclass(frozen=True)
