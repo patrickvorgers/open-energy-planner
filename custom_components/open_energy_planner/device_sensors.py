@@ -295,12 +295,8 @@ async def register_devices(hass, entry, async_add_entities, *, domain="sensor"):
         if legacy_device and not er.async_entries_for_device(registry, legacy_device.id):
             devices.async_remove_device(legacy_device.id)
 
-    @callback
-    def update():
-        """Reconcile only capability identities. Unchanged targets do not recreate entities."""
-        configured = configured_capabilities()
-        if domain == "sensor":
-            remove_legacy_battery()
+    def remove_withdrawn(configured):
+        """Schedule removal when a device no longer offers the same command capability."""
         for identity, entity in list(entities.items()):
             if identity not in configured or configured[identity]["kind"] != entity.kind:
                 entities.pop(identity)
@@ -308,6 +304,14 @@ async def register_devices(hass, entry, async_add_entities, *, domain="sensor"):
                 entry.async_create_task(
                     hass, remove(identity, entity), "Remove withdrawn OEP target"
                 )
+
+    @callback
+    def update():
+        """Reconcile only capability identities. Unchanged targets do not recreate entities."""
+        configured = configured_capabilities()
+        if domain == "sensor":
+            remove_legacy_battery()
+        remove_withdrawn(configured)
         added = []
         for identity, device in configured.items():
             if identity in entities or identity in pending:
