@@ -1,12 +1,10 @@
 """Persist measured battery calibration, independently of predicted plan outcomes."""
 
-from __future__ import annotations
-
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from math import ceil
-from typing import TYPE_CHECKING
+from typing import Protocol
 
 from open_energy_planner.core.units import FULL_SOC_PERCENT, SECONDS_PER_HOUR, WATTS_PER_KW
 
@@ -17,9 +15,6 @@ from .calibration_ledger import (
     instant,
     restore_ledger,
 )
-
-if TYPE_CHECKING:
-    from open_energy_planner.home_assistant.observations import Observation
 
 __all__ = [
     "DEFAULT_CALIBRATION_HOLD_HOURS",
@@ -105,13 +100,23 @@ def _record_hold(row, capture, can_start, hold_hours):
     row["hold_started_at"] = None
 
 
+class _CalibrationReading(Protocol):
+    """Use normalized evidence without depending on its source transport."""
+
+    entity_id: str
+    unit: str
+    value: float
+    timestamp_kind: str
+    observed_at: datetime
+
+
 @dataclass(frozen=True)
 class _MeasuredCapture:
     """Bind the normalized SoC and terminal power readings to one capture time."""
 
     at: datetime
-    soc: Observation | None
-    power: Observation | None
+    soc: _CalibrationReading | None
+    power: _CalibrationReading | None
 
     def full(self):
         """Check for observed full charge without positive terminal discharge."""
