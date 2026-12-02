@@ -216,18 +216,25 @@ class Installation:
             map(_is_sensor_entity, self.additional_grid_export_entities)
         ):
             raise ValueError("Invalid additional grid export sensors")
-        if self.additional_grid_export_entities and self.grid_export_entity is None:
-            raise ValueError("Grid export requires its first cumulative meter")
+        export_meter = self._grid_export_meter()
         entities = [
             self.grid_power_entity,
             *self.additional_grid_power_entities,
             *self.additional_grid_export_entities,
         ]
-        if self.grid_export_entity is not None:
-            if not _is_sensor_entity(self.grid_export_entity):
-                raise ValueError("Grid export requires an energy sensor")
-            entities.append(self.grid_export_entity)
+        if export_meter is not None:
+            entities.append(export_meter)
         return entities
+
+    def _grid_export_meter(self):
+        """Require a primary cumulative energy sensor when export meters are configured."""
+        entity = self.grid_export_entity
+        if entity is None:
+            if self.additional_grid_export_entities:
+                raise ValueError("Grid export requires its first cumulative meter")
+        elif not _is_sensor_entity(entity):
+            raise ValueError("Grid export requires an energy sensor")
+        return entity
 
     @property
     def version(self):
@@ -408,25 +415,31 @@ class InstallationProblem:
 
     def _validate_terminal_valuations(self, battery_states):
         """Match optional terminal curves by battery identity, reserve and usable capacity."""
-        if not isinstance(self.terminal_valuations, tuple) or any(
-            not isinstance(curve, TerminalValuation) for curve in self.terminal_valuations
-        ):
-            raise TypeError("Immutable terminal valuations required")
-        if not self.terminal_valuations:
+        curves = self._immutable_terminal_valuations()
+        if not curves:
             return
         error_message = "Terminal valuations must match all batteries and reserves"
         if (
-            len(self.terminal_valuations) != len(battery_states)
-            or {curve.device_id for curve in self.terminal_valuations} != battery_states.keys()
+            len(curves) != len(battery_states)
+            or {curve.device_id for curve in curves} != battery_states.keys()
         ):
             raise ValueError(error_message)
-        for curve in self.terminal_valuations:
+        for curve in curves:
             battery = battery_states[curve.device_id].battery
             if (
                 curve.reserve_kwh != battery.minimum_kwh
                 or curve.usable_kwh > battery.capacity_kwh - battery.minimum_kwh
             ):
                 raise ValueError(error_message)
+
+    def _immutable_terminal_valuations(self):
+        """Admit only immutable terminal curve records before matching physical batteries."""
+        curves = self.terminal_valuations
+        if not isinstance(curves, tuple):
+            raise TypeError("Immutable terminal valuations required")
+        if not all(isinstance(curve, TerminalValuation) for curve in curves):
+            raise TypeError("Immutable terminal valuations required")
+        return curves
 
     def _validate_pv_sources(self, battery_ids):
         """Keep command identities distinct and require every declared PV quantity per interval."""
