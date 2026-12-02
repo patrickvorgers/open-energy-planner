@@ -58,12 +58,20 @@ def test_planning_links_select_device_and_insights_retain_unshiftable_history(ap
         for entity, name, shiftable in (
             ("sensor.washer", "Example washer", False),
             ("sensor.dishwasher", "Example dishwasher", True),
+            ("sensor.charge_meter", "Reserved charging meter", True),
+            ("sensor.heater_meter", "Reserved thermal meter", True),
+            ("sensor.unselected", "Unselected retained device", True),
         )
     ]
+    devices.append({"entity_id": "sensor.without_evidence", "name": "No cycle evidence"})
     sources = {
-        "charging_meters": [],
-        "thermal_meters": [],
-        "selected": [{"entity_id": device["entity_id"]} for device in devices],
+        "charging_meters": ["sensor.charge_meter"],
+        "thermal_meters": ["sensor.heater_meter"],
+        "selected": [
+            {"entity_id": device["entity_id"]}
+            for device in devices
+            if device["entity_id"] != "sensor.unselected"
+        ],
         "options": [
             {"entity_id": device["entity_id"], "name": device["name"]} for device in devices
         ],
@@ -82,6 +90,9 @@ def test_planning_links_select_device_and_insights_retain_unshiftable_history(ap
     page.get_by_role("link", name="View cycle insights", exact=True).click()
     authenticate(page, url)
     expect(page.locator("#profile-device")).to_have_value("sensor.dishwasher")
+    expect(page.locator("#profile-device option")).to_have_text(
+        ["Example washer", "Example dishwasher"]
+    )
     expect(page.get_by_role("button", name="Appliance is ready", exact=True)).to_have_count(0)
     expect(page.locator("#detected-cycles > li")).to_have_count(8)
     expect(page.get_by_role("button", name="Next", exact=True)).to_have_count(0)
@@ -117,7 +128,7 @@ def test_planning_links_select_device_and_insights_retain_unshiftable_history(ap
     authenticate(content, url)
     expect(content.locator("#profile-device")).to_have_value("sensor.dishwasher")
     expect(page.locator('.sidebar a[aria-current="page"]')).to_contain_text("Appliance cycles")
-    sources["charging_meters"] = ["sensor.dishwasher"]
+    sources["charging_meters"].append("sensor.dishwasher")
     page.clock.fast_forward(300000)
     expect(content.locator("#profile-device option")).to_have_text(["Example washer"])
     sources["selected"] = []
