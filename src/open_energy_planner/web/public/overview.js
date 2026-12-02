@@ -16,7 +16,7 @@ const PLAN_READ_TIMEOUT_MILLISECONDS = 5000;
 const PLAN_PUBLICATION_FAILURE_THRESHOLD = 2;
 const base = document.querySelector('meta[name="oep-api-base"]').content;
 let requestedPlan = new URL(location.href).searchParams.get("plan");
-let selectedLinkedPlan = false;
+let pinnedOriginalPlan = false;
 let token = "", cursor = null, selectionRequest = 0, periodRequest = 0;
 let planRefreshEnabled = false, planRefreshBusy = false, overviewLoads = 0, renderedPlanId = null;
 let planPublicationFailures = 0;
@@ -1180,7 +1180,7 @@ function visiblePlanningRange() {
 /** Start an active plan at the current quarter and a retained or future plan at its original quarter. */
 function planningRangeStart(first, now, currentQuarter) {
     if (first == null) return undefined;
-    if (!selectedLinkedPlan && $("plan-version").selectedIndex === 0 && first <= now) return currentQuarter;
+    if (!pinnedOriginalPlan && $("plan-version").selectedIndex === 0 && first <= now) return currentQuarter;
     return Math.floor(first / QUARTER_MILLISECONDS) * QUARTER_MILLISECONDS;
 }
 
@@ -1389,7 +1389,7 @@ function refreshVisibleOverview(selected) {
     if (overviewSessionReady && (overviewIngress || token)) {
         if (selected === "savings") savings();
         else if (renderedPlanId && renderedPlanId === $("plan-version").value && planSourceNamesGeneration !== sourceNamesGeneration) showPlan();
-        else if (!planRefreshEnabled && !selectedLinkedPlan) load();
+        else if (!planRefreshEnabled && !pinnedOriginalPlan) load();
     }
 }
 
@@ -2131,18 +2131,22 @@ function planVersionOption(plan) {
 async function plans(older = false, signal) {
     planRefreshEnabled = true;
     const selectionGeneration = selectionRequest;
-    const linkedPlan = requestedPlan || (selectedLinkedPlan ? $("plan-version").value : null);
+    const selector = $("plan-version"), selected = selector.selectedOptions[0];
+    const linkedPlan = requestedPlan;
     const data = await api(`v1/plans?limit=20${older && cursor ? `&before=${encodeURIComponent(cursor)}` : ""}`, signal);
     if (selectionGeneration !== selectionRequest) return false;
     if (!older) {
         setPublicationFailures(0);
-        $("plan-version").replaceChildren();
+        selector.replaceChildren();
+    } else if (selected && data.plans.some(plan => plan.plan_id === selected.value)) {
+        selected.remove();
     }
-    for (const plan of data.plans) {
-        $("plan-version").append(planVersionOption(plan));
-    }
+    for (const plan of data.plans) selector.append(planVersionOption(plan));
     cursor = data.next_before; $("older-plans").hidden = !cursor;
-    if (older) return;
+    if (older) {
+        if (selected) selector.value = selected.value;
+        return;
+    }
     if (linkedPlan) {
         const loading = selectOriginal(linkedPlan), request = selectionRequest;
         const loaded = await loading;
@@ -2151,7 +2155,10 @@ async function plans(older = false, signal) {
         else $("overview-status").textContent = "The linked plan could not be loaded. Check the connection and choose Refresh to retry. No other plan has been selected.";
         return loaded;
     }
-    selectedLinkedPlan = false;
+    if (pinnedOriginalPlan && selected) {
+        if (![...selector.options].some(option => option.value === selected.value)) selector.append(selected);
+        selector.value = selected.value;
+    }
     return showPlan();
 }
 /** Avoid polling during explicit reads, hidden pages and the independent Savings view. */
@@ -2178,7 +2185,7 @@ function isCurrentPublication(latest, selector, previousLatest) {
 
 /** A link to original advice stays historical even when it points to the latest publication. */
 function followsLatestPlan(selector, latest = selector.options[0]?.value || "") {
-    return !selectedLinkedPlan && selector.value === latest;
+    return !pinnedOriginalPlan && selector.value === latest;
 }
 
 /** Keep background availability separate from connection, plan and simulation messages. */
@@ -2252,7 +2259,7 @@ function selectOriginal(id, signal) {
     if (![...$("plan-version").options].some((o) => o.value === id)) {
         const option = document.createElement("option"); option.value = id; option.textContent = "Selected archived plan"; $("plan-version").append(option);
     }
-    selectedLinkedPlan = true;
+    pinnedOriginalPlan = true;
     $("plan-version").value = id; location.hash = "planning"; view();
     const loaded = showPlan(signal);
     $("planning-view").scrollIntoView({behavior: "smooth"});
@@ -2378,7 +2385,11 @@ window.addEventListener("pageshow", event => {
     startPlanRefresh(); applyRange(); refreshLatestPlan();
 });
 $("overview-connect").addEventListener("submit", (event) => { event.preventDefault(); token = $("overview-token").value; $("overview-token").value = ""; load(); });
-$("plan-version").addEventListener("change", () => { requestedPlan = null; selectedLinkedPlan = false; showPlan(); });
+$("plan-version").addEventListener("change", event => {
+    requestedPlan = null;
+    pinnedOriginalPlan = event.currentTarget.selectedIndex > 0;
+    showPlan();
+});
 $("older-plans").addEventListener("click", () => plans(true).catch((error) => { $("overview-status").textContent = error.message; }));
 $("overview-refresh").addEventListener("click", load);
 /** Initialize once after a confirmed read/render. Explicit Connect/Refresh can retry a failed attempt. */
