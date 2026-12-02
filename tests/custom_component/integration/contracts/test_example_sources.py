@@ -65,6 +65,94 @@ def test_ev_fixture_fills_only_missing_owned_energy_power_links(existing_power):
     asyncio.run(scenario())
 
 
+async def _retain_explicit_wallbox_power(hass, entry, retained_power):
+    """Install one explicitly owned grid-independent wallbox power choice before fixture setup."""
+    from homeassistant.components.energy.data import async_get_manager
+    from homeassistant.helpers import entity_registry as er
+
+    registry = er.async_get(hass)
+    registry.async_get_or_create(
+        "sensor",
+        "oep_test_fixture",
+        "retained_wallbox_power",
+        config_entry=entry,
+        suggested_object_id="retained_wallbox_power",
+        original_device_class="power",
+        unit_of_measurement="W",
+    )
+    hass.states.async_set(
+        retained_power, "456", {"unit_of_measurement": "W", "device_class": "power"}
+    )
+    meter = registry.async_get_or_create(
+        "sensor",
+        "oep_test_fixture",
+        "ev_wallbox_a_energy",
+        config_entry=entry,
+        suggested_object_id="oep_test_wallbox_a_energy",
+    ).entity_id
+    manager = await async_get_manager(hass)
+    await manager.async_update(
+        {"device_consumption": [{"stat_consumption": meter, "stat_rate": retained_power}]}
+    )
+
+
+async def _save_explicit_example_sources(request, extra_sources, retained_power, sync):
+    """Save Energy-linked sources and explicitly selected controls through normal revisioned HTTP."""
+    before = (await request("GET", "/v1/setup"))["catalogue"]["data"]
+    active_before = {entity["entity_id"] for entity in before["entities"]}
+    energy_powers = {
+        retained_power or "sensor.oep_test_wallbox_a_power",
+        "sensor.oep_test_wallbox_b_power",
+    }
+    assert active_before & set.union(*extra_sources.values()) == energy_powers
+    for scope, required in extra_sources.items():
+        await examples.ensure_source_choices(request, scope, required)
+        assert (await request("GET", "/v1/setup"))["catalogue"]["data"] == before
+    for scope, configuration in (
+        (
+            "ev",
+            examples.ev_configuration((await request("GET", "/v1/consumers"))["options"]),
+        ),
+        ("thermal", examples.boiler_configuration()),
+    ):
+        current = await request("GET", "/v1/" + scope)
+        await request(
+            "POST",
+            "/v1/" + scope + "/configuration",
+            {
+                "configuration": configuration,
+                "expected_version": current["configuration_version"],
+            },
+        )
+    await sync()
+    active = (await request("GET", "/v1/setup"))["catalogue"]["data"]
+    assert set.union(*extra_sources.values()) <= {
+        entity["entity_id"] for entity in active["entities"]
+    }
+    return active
+
+
+async def _assert_example_sources_saved(hass, request, active, retained_power):
+    """Check selected bindings without changing the existing sensor state or enabling charging."""
+    saved_ev = await request("GET", "/v1/ev")
+    assert len(saved_ev["vehicles"]) == 2
+    assert saved_ev["points"][0]["power_entity"] == (
+        retained_power or "sensor.oep_test_wallbox_a_power"
+    )
+    if retained_power:
+        assert "sensor.oep_test_wallbox_a_power" not in {
+            entity["entity_id"] for entity in active["entities"]
+        }
+        assert hass.states.get(retained_power).state == "456"
+    assert len((await request("GET", "/v1/thermal"))["configuration"]["stores"]) == 1
+    for entity in (
+        "sensor.oep_test_wallbox_a_power",
+        "sensor.oep_test_wallbox_b_power",
+        "sensor.oep_test_boiler_power",
+    ):
+        assert float(hass.states.get(entity).state) == 0
+
+
 @pytest.mark.parametrize("retained_power", [None, "sensor.retained_wallbox_power"])
 def test_example_choices_enable_versioned_saves_without_broadening_active_sources(retained_power):
     """Energy-linked powers are active while other EV and boiler sources need normal saves."""
@@ -95,37 +183,7 @@ def test_example_choices_enable_versioned_saves_without_broadening_active_source
                 [{"type": "grid", "stat_energy_from": "sensor.import", "stat_rate": "sensor.grid"}],
             )
             if retained_power:
-                from homeassistant.components.energy.data import async_get_manager
-                from homeassistant.helpers import entity_registry as er
-
-                registry = er.async_get(hass)
-                registry.async_get_or_create(
-                    "sensor",
-                    "oep_test_fixture",
-                    "retained_wallbox_power",
-                    config_entry=entry,
-                    suggested_object_id="retained_wallbox_power",
-                    original_device_class="power",
-                    unit_of_measurement="W",
-                )
-                hass.states.async_set(
-                    retained_power, "456", {"unit_of_measurement": "W", "device_class": "power"}
-                )
-                meter = registry.async_get_or_create(
-                    "sensor",
-                    "oep_test_fixture",
-                    "ev_wallbox_a_energy",
-                    config_entry=entry,
-                    suggested_object_id="oep_test_wallbox_a_energy",
-                ).entity_id
-                manager = await async_get_manager(hass)
-                await manager.async_update(
-                    {
-                        "device_consumption": [
-                            {"stat_consumption": meter, "stat_rate": retained_power}
-                        ]
-                    }
-                )
+                await _retain_explicit_wallbox_power(hass, entry, retained_power)
             await setup_ev(hass, entry)
             await setup_thermal(hass, entry)
             coordinator = entry.runtime_data
@@ -154,55 +212,9 @@ def test_example_choices_enable_versioned_saves_without_broadening_active_source
                         await coordinator.sync()
                     return result
 
-                before = (await request("GET", "/v1/setup"))["catalogue"]["data"]
-                active_before = {entity["entity_id"] for entity in before["entities"]}
-                energy_powers = {
-                    retained_power or "sensor.oep_test_wallbox_a_power",
-                    "sensor.oep_test_wallbox_b_power",
-                }
-                assert active_before & set.union(*extra_sources.values()) == energy_powers
-                for scope, required in extra_sources.items():
-                    await examples.ensure_source_choices(request, scope, required)
-                    assert (await request("GET", "/v1/setup"))["catalogue"]["data"] == before
-                for scope, configuration in (
-                    (
-                        "ev",
-                        examples.ev_configuration(
-                            (await request("GET", "/v1/consumers"))["options"]
-                        ),
-                    ),
-                    ("thermal", examples.boiler_configuration()),
-                ):
-                    current = await request("GET", "/v1/" + scope)
-                    await request(
-                        "POST",
-                        "/v1/" + scope + "/configuration",
-                        {
-                            "configuration": configuration,
-                            "expected_version": current["configuration_version"],
-                        },
-                    )
-                await coordinator.sync()
-                active = (await request("GET", "/v1/setup"))["catalogue"]["data"]
-                assert set.union(*extra_sources.values()) <= {
-                    entity["entity_id"] for entity in active["entities"]
-                }
-                saved_ev = await request("GET", "/v1/ev")
-                assert len(saved_ev["vehicles"]) == 2
-                assert saved_ev["points"][0]["power_entity"] == (
-                    retained_power or "sensor.oep_test_wallbox_a_power"
+                active = await _save_explicit_example_sources(
+                    request, extra_sources, retained_power, coordinator.sync
                 )
-                if retained_power:
-                    assert "sensor.oep_test_wallbox_a_power" not in {
-                        entity["entity_id"] for entity in active["entities"]
-                    }
-                    assert hass.states.get(retained_power).state == "456"
-                assert len((await request("GET", "/v1/thermal"))["configuration"]["stores"]) == 1
-                for entity in (
-                    "sensor.oep_test_wallbox_a_power",
-                    "sensor.oep_test_wallbox_b_power",
-                    "sensor.oep_test_boiler_power",
-                ):
-                    assert float(hass.states.get(entity).state) == 0
+                await _assert_example_sources_saved(hass, request, active, retained_power)
 
     asyncio.run(scenario())

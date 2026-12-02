@@ -29,6 +29,7 @@ from homeassistant.util import dt as dt_util
 from test_environment.oep_test_fixture.balance import declare_sources, setup_balance
 from test_environment.oep_test_fixture.dishwasher import DATA_KEY as DISHWASHER_KEY
 from test_environment.oep_test_fixture.ev import DATA_KEY as EV_KEY
+from test_environment.oep_test_fixture.ev import setup_ev
 from tests.custom_component.support.chain import (
     running_chain,
 )
@@ -192,6 +193,42 @@ async def _assert_foreign_source_rejected(hass, manager, before):
             return_response=True,
         )
     await manager.async_update(before)
+
+
+async def _assert_ev_selection_required(hass, manager, preferences, meter):
+    """The repair may use only controlled meters still selected in Energy."""
+    await manager.async_update(
+        {
+            "device_consumption": [
+                row for row in preferences["device_consumption"] if row["stat_consumption"] != meter
+            ]
+        }
+    )
+    with pytest.raises(
+        ValueError, match="Controlled fixture meters must remain in the Energy dashboard"
+    ):
+        await hass.services.async_call(
+            "oep_test_fixture", "repair_energy_balance", {}, blocking=True, return_response=True
+        )
+    await manager.async_update(preferences)
+
+
+async def _recorded_ev_sums(hass, start, meters):
+    """Read the real simulator's retained controlled meters in both native resolutions."""
+    recorder = get_instance(hass)
+    return {
+        period: await recorder.async_add_executor_job(
+            statistics_during_period,
+            hass,
+            start,
+            start + timedelta(hours=2),
+            meters,
+            period,
+            {"energy": "kWh"},
+            {"sum"},
+        )
+        for period in ("hour", "5minute")
+    }
 
 
 async def _assert_retained_consumer(hass, entry, manager, start, heat, before):
@@ -481,7 +518,10 @@ def test_native_balance_preview_apply_keeps_preferences_and_both_statistics_reso
                     "device_consumption": [{"stat_consumption": entity} for entity in consumers],
                 }
             )
+            await setup_ev(hass, entry)
+            ev_meters = {point["energy"] for point in hass.data[EV_KEY]["points"]}
             before = deepcopy(manager.data)
+            assert ev_meters <= {row["stat_consumption"] for row in before["device_consumption"]}
             start = (dt_util.utcnow() - timedelta(days=1)).replace(
                 hour=12, minute=0, second=0, microsecond=0
             )
@@ -489,7 +529,12 @@ def test_native_balance_preview_apply_keeps_preferences_and_both_statistics_reso
                 hass, start, dishwasher, heat, (origin_reset, source_spike)
             )
             hass.data[DISHWASHER_KEY] = {"ids": {"energy": dishwasher}}
-            hass.data[EV_KEY] = {"points": []}
+            ev_sums = await _recorded_ev_sums(hass, start, ev_meters)
+            for resolution in ev_sums.values():
+                assert set(resolution) == ev_meters
+                assert all(
+                    rows and all(row["sum"] == 0 for row in rows) for rows in resolution.values()
+                )
             declare_sources(
                 hass,
                 entry,
@@ -502,6 +547,7 @@ def test_native_balance_preview_apply_keeps_preferences_and_both_statistics_reso
             )
             await setup_balance(hass, entry)
             await _assert_foreign_source_rejected(hass, manager, before)
+            await _assert_ev_selection_required(hass, manager, before, min(ev_meters))
             if origin_reset:
                 await _assert_retained_consumer(hass, entry, manager, start, heat, before)
             await _assert_nonadmin_rejected(hass)
@@ -512,5 +558,6 @@ def test_native_balance_preview_apply_keeps_preferences_and_both_statistics_reso
                 hass, entry, manager, before, preview["revision"]
             )
             await _assert_native_next_hour(hass, start, values)
+            assert await _recorded_ev_sums(hass, start, ev_meters) == ev_sums
 
     asyncio.run(scenario())
