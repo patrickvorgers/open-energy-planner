@@ -1,6 +1,7 @@
 """Expire only old, unreferenced forecast families after bounded reference-index backfill."""
 
 import json
+from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import and_, or_, select
@@ -13,7 +14,7 @@ from .document_references import (
     REFERENCE_PATTERN,
     VALUE_OWNER,
     archive_family,
-    forget_document,
+    forget_documents,
     index_document,
     index_value,
     utc_stamp,
@@ -235,26 +236,30 @@ def _expire(connection, progress, now):
     cursor = progress["after"]
     rows = _expiry_candidates(connection, cursor, cutoff)
     removed = 0
+    expired = defaultdict(list)
     for row in rows:
-        family = _old_family(connection, row["namespace"], row["identity"], cutoff)
+        namespace, identity = row["namespace"], row["identity"]
+        family = _old_family(connection, namespace, identity, cutoff)
         if removed + len(family) > DOCUMENT_RETENTION_BATCH_ROWS:
-            return removed, {"stage": "complete", "after": cursor or progress["after"]}
-        cursor = [row["kind"], row["created_at"], row["namespace"], row["name"]]
+            break
+        cursor = [row["kind"], row["created_at"], namespace, row["name"]]
         names = [member["name"] for member in family]
-        if not names or _referenced(connection, row["namespace"], row["identity"], names):
+        if not names or _referenced(connection, namespace, identity, names):
             continue
-        for name in names:
-            connection.execute(
-                DOCUMENTS.delete().where(
-                    DOCUMENTS.c.namespace == row["namespace"], DOCUMENTS.c.name == name
-                )
+        # Later protection checks must already see these owners as absent.
+        connection.execute(
+            DOCUMENTS.delete().where(
+                DOCUMENTS.c.namespace == namespace, DOCUMENTS.c.name.in_(names)
             )
-            forget_document(connection, row["namespace"], name)
+        )
+        expired[namespace].extend(names)
         removed += len(names)
-    return removed, {
-        "stage": "complete",
-        "after": cursor if len(rows) == DOCUMENT_RETENTION_BATCH_ROWS else None,
-    }
+    else:
+        if len(rows) < DOCUMENT_RETENTION_BATCH_ROWS:
+            cursor = None
+    for namespace, names in expired.items():
+        forget_documents(connection, namespace, names)
+    return removed, {"stage": "complete", "after": cursor}
 
 
 def maintain_documents(documents, now):

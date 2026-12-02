@@ -482,7 +482,8 @@ checks their existence before protecting targets. Hash-shaped nonreferences may
 retain extra evidence. Cross-family cycles are retained conservatively. Replacement
 and deletion update edges and discard unused dictionary entries in the same writer
 transaction. Plan publication handles owner and link batches separately and changes
-only its shared value owners.
+only its shared value owners. Expiry removes document bodies in protection-check order
+and batches their link and metadata cleanup by namespace before committing.
 
 ### `oep_documents`
 

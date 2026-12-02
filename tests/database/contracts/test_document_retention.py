@@ -288,6 +288,20 @@ def test_cross_family_cycles_are_retained_and_old_assessment_chains_can_be_colle
     assert all(not solar.exists(name) for name in obsolete)
 
 
+def test_removed_family_releases_the_next_family_in_the_same_batch(settlement):
+    """Later expiry checks ignore links from an owner whose body was removed in this pass."""
+    _runtime, _store, maintenance, engine, _plans = settlement
+    solar = SqlDocuments(engine, "solar")
+    first_identity, second_identity = "a" * 64, "b" * 64
+    first = archived(solar, "forecast", first_identity, {"input": second_identity})
+    second = archived(solar, "forecast", second_identity, {"estimate": 0.5})
+    finish_index(maintenance)
+
+    assert maintain_documents(maintenance, NOW) == 2
+    assert not solar.exists(first)
+    assert not solar.exists(second)
+
+
 def test_interrupted_family_deletion_rolls_back_documents_links_metadata_and_cursor(settlement):
     """A failure after deleting the body cannot publish a missing forecast or a partially removed index."""
     _runtime, _store, maintenance, engine, _plans = settlement

@@ -10,7 +10,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from open_energy_planner.storage.adapters.lifecycle.document_references import (
     DOCUMENT_OWNER,
-    forget_document,
+    forget_documents,
     index_document,
     reference_hashes,
 )
@@ -259,7 +259,7 @@ class SqlDocuments:
         key = self._key(name)
         with self.transaction():
             self.pending.connection.execute(DOCUMENTS.delete().where(key))
-            forget_document(self.pending.connection, self.namespace, name)
+            forget_documents(self.pending.connection, self.namespace, (name,))
 
     def iter_prefix(self, prefix):
         """Stream namespace-bound JSON, reusing an active transaction and bounding reconstruction memory."""

@@ -261,14 +261,15 @@ def index_plan_values(connection, values):
         )
 
 
-def forget_document(connection, namespace, name):
-    """Remove one document's auxiliary index rows inside the same deletion transaction."""
-    _replace_links(connection, DOCUMENT_OWNER, namespace, {name: set()})
-    connection.execute(
-        DOCUMENT_METADATA.delete().where(
-            DOCUMENT_METADATA.c.namespace == namespace, DOCUMENT_METADATA.c.name == name
+def forget_documents(connection, namespace, names):
+    """Remove a bounded set of deleted document owners and their first-storage metadata."""
+    for batch in batched(names, VALUE_REFERENCE_BATCH_ROWS):
+        _replace_links(connection, DOCUMENT_OWNER, namespace, {name: set() for name in batch})
+        connection.execute(
+            DOCUMENT_METADATA.delete().where(
+                DOCUMENT_METADATA.c.namespace == namespace, DOCUMENT_METADATA.c.name.in_(batch)
+            )
         )
-    )
 
 
 def forget_value(connection, digest):
