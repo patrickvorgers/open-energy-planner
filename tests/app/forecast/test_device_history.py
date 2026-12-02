@@ -14,6 +14,7 @@ from open_energy_planner.demand.calculation.model import DemandConfiguration, De
 from open_energy_planner.demand.storage import DemandStore
 from open_energy_planner.demand.training import daily_models
 from open_energy_planner.forecast_selection.device_history import (
+    DeviceReplayInputs,
     replay_days,
     replay_family,
     replay_scores,
@@ -160,11 +161,8 @@ def test_replay_weather_history_floor_changes_only_at_utc_midnight():
     )
 
 
-def test_replay_preserves_original_weather_and_cannot_fit_held_out_energy(
-    tmp_path, monkeypatch, caplog
-):
-    """Temperature models win independent replay. Corrected held-out energy changes scores only."""
-    now = datetime(2026, 8, 24, 12, tzinfo=UTC)
+def _weather_replay_inputs(now):
+    """Provide an original cold forecast and distinct held-out observations."""
     initialized = now - timedelta(days=4)
     origin = initialized + timedelta(days=1)
     run = ForecastWeatherRun(
@@ -194,7 +192,32 @@ def test_replay_preserves_original_weather_and_cannot_fit_held_out_energy(
     models = daily_models(
         None, configuration, samples, now, temperatures=historical_weather, weather_sensitive=True
     )
+    return configuration, samples, historical_weather, (day, origin, run), models, target
+
+
+def test_replay_preserves_original_weather_and_cannot_fit_held_out_energy(
+    tmp_path, monkeypatch, caplog
+):
+    """Temperature models win independent replay. Corrected held-out energy changes scores only."""
+    now = datetime(2026, 8, 24, 12, tzinfo=UTC)
+    configuration, samples, historical_weather, replay, models, target = _weather_replay_inputs(now)
+    day = replay[0]
     archive = make_store(tmp_path, DemandStore).documents
+
+    def score(documents, measured, excluded_dates=()):
+        """Score the same original weather and training against the supplied measurements."""
+        return replay_scores(
+            documents,
+            DeviceReplayInputs(
+                configuration,
+                tuple(measured),
+                historical_weather,
+                (replay,),
+                models,
+                excluded_dates,
+                now,
+            ),
+        )
 
     def temporarily_unavailable(*args, **kwargs):
         raise RuntimeError("Training engine temporarily unavailable")
@@ -202,29 +225,11 @@ def test_replay_preserves_original_weather_and_cannot_fit_held_out_energy(
     with monkeypatch.context() as transient:
         transient.setattr(RidgeDemandModel, "fit", temporarily_unavailable)
         for _ in range(2):
-            assert not replay_scores(
-                archive,
-                configuration,
-                tuple(samples),
-                historical_weather,
-                ((day, origin, run),),
-                models,
-                (),
-                now=now,
-            )
+            assert not score(archive, samples)
     assert caplog.text.count("Device forecast history replay failed") == 1
 
     caplog.set_level("INFO", logger=replay_scores.__module__)
-    (window,) = replay_scores(
-        archive,
-        configuration,
-        tuple(samples),
-        historical_weather,
-        ((day, origin, run),),
-        models,
-        (),
-        now=now,
-    )
+    (window,) = score(archive, samples)
     assert "Device forecast history replay recovered" in caplog.text
     assert window["source"] == "historical_replay"
     assert window["hours"] == 24
@@ -241,40 +246,13 @@ def test_replay_preserves_original_weather_and_cannot_fit_held_out_energy(
     with monkeypatch.context() as cached:
         cached.setattr(RidgeDemandModel, "fit", temporarily_unavailable)
         cached.setattr(f"{replay_scores.__module__}.mean_absolute_error", temporarily_unavailable)
-        assert replay_scores(
-            restarted_archive,
-            configuration,
-            tuple(samples),
-            historical_weather,
-            ((day, origin, run),),
-            models,
-            (),
-            now=now,
-        ) == (window,)
+        assert score(restarted_archive, samples) == (window,)
     with monkeypatch.context() as cached:
         cached.setattr(RidgeDemandModel, "fit", temporarily_unavailable)
-        (updated,) = replay_scores(
-            restarted_archive,
-            configuration,
-            corrected,
-            historical_weather,
-            ((day, origin, run),),
-            models,
-            (),
-            now=now,
-        )
+        (updated,) = score(restarted_archive, corrected)
     assert updated["forecast_version"] == window["forecast_version"]
     assert updated["actual_version"] != window["actual_version"]
-    assert not replay_scores(
-        restarted_archive,
-        configuration,
-        corrected,
-        historical_weather,
-        ((day, origin, run),),
-        models,
-        (day.isoformat(),),
-        now=now,
-    )
+    assert not score(restarted_archive, corrected, (day.isoformat(),))
 
 
 def test_replay_replaces_incomplete_measured_day_with_complete_weekend(tmp_path):
@@ -295,7 +273,8 @@ def test_replay_replaces_incomplete_measured_day_with_complete_weekend(tmp_path)
     )
     models = daily_models(None, configuration, samples, now, weather_sensitive=False)
     archive = make_store(tmp_path, DemandStore).documents
-    (result,) = replay_scores(archive, configuration, samples, (), windows, models, (), now=now)
+    inputs = DeviceReplayInputs(configuration, samples, (), windows, models, (), now)
+    (result,) = replay_scores(archive, inputs)
     assert result["day"] == complete.isoformat() and result["hours"] == 24
 
 
@@ -323,20 +302,11 @@ def test_replay_persists_completed_day_before_stopping_and_checks_archive_on_res
         except FileNotFoundError:
             return False
 
-    (completed,) = replay_scores(
-        archive,
-        configuration,
-        samples,
-        (),
-        windows,
-        models,
-        (),
-        stopping=after_first_commit,
-        now=now,
-    )
+    inputs = DeviceReplayInputs(configuration, samples, (), windows, models, (), now)
+    (completed,) = replay_scores(archive, inputs, stopping=after_first_commit)
     assert archive.read(path)["replays"][completed["day"]]["score"] == completed
 
-    resumed = replay_scores(archive, configuration, samples, (), windows, models, (), now=now)
+    resumed = replay_scores(archive, inputs)
     assert [result["day"] for result in resumed] == [first.isoformat(), second.isoformat()]
     assert completed in resumed
 
@@ -344,7 +314,7 @@ def test_replay_persists_completed_day_before_stopping_and_checks_archive_on_res
     envelope["replays"][completed["day"]]["origin"] = "changed without a new checksum"
     archive.write(path, envelope)
     with pytest.raises(ValueError, match="^Invalid archived device replay checksum or coverage$"):
-        replay_scores(archive, configuration, samples, (), windows, models, (), now=now)
+        replay_scores(archive, inputs)
 
 
 def test_replay_retains_unloaded_weather_days_and_admits_only_current_evidence(
@@ -386,9 +356,10 @@ def test_replay_retains_unloaded_weather_days_and_admits_only_current_evidence(
 
     def score(documents, windows, captured_at=now):
         """Execute the regular historical learner against the admitted windows."""
-        return replay_scores(
-            documents, CONFIGURATION, samples, observations, windows, models, (), now=captured_at
+        inputs = DeviceReplayInputs(
+            CONFIGURATION, samples, observations, windows, models, (), captured_at
         )
+        return replay_scores(documents, inputs)
 
     def frozen_cache(documents):
         """Use the same weather and demand archives on a single SQLite engine."""
@@ -449,14 +420,12 @@ def test_replay_retains_unloaded_weather_days_and_admits_only_current_evidence(
     assert fits == [older_origin + timedelta(hours=6)]
 
 
-def test_runtime_only_admits_replays_of_current_weather_windows(tmp_path, monkeypatch):
-    """Replay restored Recorder inputs and exact weather runs without accepting obsolete scores."""
+def _restored_consumer_replay_runtime(tmp_path):
+    """Restore both selected device meters and the original weather receipt provider."""
     from dataclasses import replace
-    from threading import Event
 
     from open_energy_planner.appliances.forecasting import parse_selection
     from open_energy_planner.demand.runtime import DemandRuntime
-    from open_energy_planner.forecast_selection import device_history
     from open_energy_planner.history.importer import parse_report
     from open_energy_planner.installation.location import SiteLocation
     from open_energy_planner.storage.adapters.documents import SqlDocuments
@@ -543,6 +512,19 @@ def test_runtime_only_admits_replays_of_current_weather_windows(tmp_path, monkey
         restored = cache.read(query)
         assert restored.version == run.version
         return restored
+
+    return runtime, store, configuration, now, heat, calendar, original
+
+
+def test_runtime_only_admits_replays_of_current_weather_windows(tmp_path, monkeypatch):
+    """Replay restored Recorder inputs and exact weather runs without accepting obsolete scores."""
+    from dataclasses import replace
+
+    from open_energy_planner.forecast_selection import device_history
+
+    runtime, store, configuration, now, heat, calendar, original = (
+        _restored_consumer_replay_runtime(tmp_path)
+    )
 
     def build(elapsed):
         """Advance the real forecasting path and project the admitted historic versions."""

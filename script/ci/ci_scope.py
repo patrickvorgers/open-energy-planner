@@ -248,24 +248,28 @@ def _import_dependencies(node, package, path, dynamic_names, builtin_import_name
                 raise ValueError(f"Invalid relative test import in {path}")
             base = ".".join(parts[: len(parts) - node.level + 1] + ([base] if base else []))
         return [base, *(base + "." + alias.name for alias in node.names)]
-    if not isinstance(node, ast.Call):
-        return ()
-    function = node.func
+    if isinstance(node, ast.Call):
+        return _dynamic_dependency(node, dynamic_names, builtin_import_names)
+    return ()
+
+
+def _dynamic_dependency(call, dynamic_names, builtin_import_names):
+    """Resolve a recognized dynamic import, preserving uncertainty for nonliteral calls."""
+    function = call.func
     if isinstance(function, ast.Name) and function.id in dynamic_names:
         builtin_import = function.id in builtin_import_names
     elif isinstance(function, ast.Attribute) and function.attr in {"import_module", "__import__"}:
         builtin_import = function.attr == "__import__"
     else:
         return ()
-    if (
-        node.args
-        and isinstance(node.args[0], ast.Constant)
-        and isinstance(node.args[0].value, str)
-        and not node.args[0].value.startswith(".")
-        and not (builtin_import and (len(node.args) > 1 or node.keywords))
-    ):
-        return [node.args[0].value]
-    return None
+    if builtin_import and (len(call.args) > 1 or call.keywords):
+        return None
+    if not call.args or not isinstance(call.args[0], ast.Constant):
+        return None
+    module = call.args[0].value
+    if not isinstance(module, str) or module.startswith("."):
+        return None
+    return [module]
 
 
 def _dynamic_import_names(nodes):
@@ -391,37 +395,46 @@ def test_helper_consumers(sources, changed):
     return set().union(*(scenarios_for(helper) for helper in changed))
 
 
+def _app_storage_profile(module_directories, domain, ha_suites):
+    """Select the existing shared storage and query adapter contracts."""
+    if {"storage", "adapters", "queries"} <= module_directories:
+        return focused_profile(
+            "unit-app",
+            "browser",
+            "database-contracts",
+            *(("unit-ha-contract",) if domain != "storage" else ()),
+            *ha_suites,
+        )
+    if domain == "storage":
+        return focused_profile("unit-app", "browser", "databases")
+    return None
+
+
 def _app_source_profile(path, module):
     """Apply first-party app ownership after shared and explicit path overrides."""
-    if "/" in module and module.split("/", 1)[0] not in DOMAIN_DIRECTORIES | {"storage"}:
+    domain, separator, _ = module.partition("/")
+    if not separator or domain not in DOMAIN_DIRECTORIES | {"storage"}:
         return "full"
-    if "/" not in module:
-        return "full"
+    ha_suites = DOMAIN_HA_SUITES.get(domain, ())
     if path.stem in {"wire", "model"} or path.stem.endswith("_wire"):
         return focused_profile(
             "unit-app",
             "unit-ha-contract",
             "browser",
             "databases",
-            *DOMAIN_HA_SUITES.get(module.split("/", 1)[0], ()),
+            *ha_suites,
         )
-    if {"storage", "adapters", "queries"} <= set(module.split("/")[:-1]):
-        return focused_profile(
-            "unit-app",
-            "browser",
-            "database-contracts",
-            *(("unit-ha-contract",) if not module.startswith("storage/") else ()),
-            *DOMAIN_HA_SUITES.get(module.split("/", 1)[0], ()),
-        )
-    if module.startswith("storage/"):
-        return focused_profile("unit-app", "browser", "databases")
-    domain_storage = "storage" in module.split("/")[:-1] or path.stem == "storage"
+    module_directories = set(module.split("/")[:-1])
+    storage_profile = _app_storage_profile(module_directories, domain, ha_suites)
+    if storage_profile is not None:
+        return storage_profile
+    domain_storage = "storage" in module_directories or path.stem == "storage"
     return (
         focused_profile(
             "unit-app",
             "unit-ha-contract",
             "browser",
-            *DOMAIN_HA_SUITES.get(module.split("/", 1)[0], ()),
+            *ha_suites,
             *(("databases",) if domain_storage else ()),
         )
         if path.suffix == ".py"
@@ -466,9 +479,8 @@ def _integration_profile(path, name):
     return "full"
 
 
-def path_profile(path):
-    """Classify explicit ownership boundaries. Unknown or shared infrastructure remains full."""
-    name = str(path)
+def _early_path_profile(path, name):
+    """Recognize documentation and explicit boundaries that always require full CI."""
     if name.startswith("docs/"):
         return "documentation"
     if path.suffix == ".md" and (
@@ -488,18 +500,11 @@ def path_profile(path):
         ("custom_components/", "test_environment/")
     ):
         return "full"
-    if name == "src/open_energy_planner/installation/forecast_policy.py":
-        return focused_profile("unit-app")
-    if name_is_shared_root(path) and path.name in APP_ROOT_PROFILES:
-        return APP_ROOT_PROFILES[path.name]
-    if name in PROOF_CI_FILES or name == ADMISSION_WORKFLOW or name in REVIEW_METADATA_FILES:
-        return "ci"
-    if name in HA_CI_FILES:
-        return focused_profile("ha")
-    for directory in sorted(DIRECTORY_PROFILES, key=len, reverse=True):
-        profile = DIRECTORY_PROFILES[directory]
-        if name.startswith(directory):
-            return profile
+    return None
+
+
+def _remaining_path_profile(path, name):
+    """Apply image, app and integration ownership after directory overrides."""
     if name in {
         ".github/workflows/developer-page.yaml",
         ".github/workflows/pages.yaml",
@@ -522,9 +527,66 @@ def path_profile(path):
     return "full"
 
 
+def path_profile(path):
+    """Classify explicit ownership boundaries. Unknown or shared infrastructure remains full."""
+    name = str(path)
+    early_profile = _early_path_profile(path, name)
+    if early_profile is not None:
+        return early_profile
+    if name == "src/open_energy_planner/installation/forecast_policy.py":
+        return focused_profile("unit-app")
+    if name_is_shared_root(path) and path.name in APP_ROOT_PROFILES:
+        return APP_ROOT_PROFILES[path.name]
+    if name in PROOF_CI_FILES or name == ADMISSION_WORKFLOW or name in REVIEW_METADATA_FILES:
+        return "ci"
+    if name in HA_CI_FILES:
+        return focused_profile("ha")
+    for directory in sorted(DIRECTORY_PROFILES, key=len, reverse=True):
+        profile = DIRECTORY_PROFILES[directory]
+        if name.startswith(directory):
+            return profile
+    return _remaining_path_profile(path, name)
+
+
 def name_is_shared_root(path):
     """New flat app modules have no declared domain owner and must fail closed."""
     return str(path).startswith("src/open_energy_planner/") and len(path.parts) == 3
+
+
+def _is_workflow_step_field(parents, indentation):
+    """Require a field directly on an item in a job's step list."""
+    return (
+        len(parents) == 4
+        and [parent[1] for parent in parents][::2] == ["jobs", "steps"]
+        and parents[-1][1] == "-"
+        and indentation == parents[-1][0] + 2
+    )
+
+
+def _supported_workflow_value(value):
+    """Keep ambiguous quoted, tagged or flow prefixes on full CI."""
+    if value.startswith(("'", '"', "&", "*", "!", "{")):
+        return False
+    if value.startswith("["):
+        return re.fullmatch(r"\[[A-Za-z0-9_, .-]*\](?: +#.*)?", value) is not None
+    return True
+
+
+def _push_workflow_field(parents, indentation, line):
+    """Track accepted plain fields and whether each owns an opaque value."""
+    field = re.fullmatch(
+        r" *(?P<item>- )?(?P<key>[A-Za-z_][A-Za-z0-9_-]*):(?P<value>[^\r\n]*)[\r\n]*", line
+    )
+    if field is None:
+        return False
+    value = field["value"].strip()
+    if not _supported_workflow_value(value):
+        return False
+    if field["item"]:
+        parents.append((indentation, "-", False))
+        indentation += 2
+    parents.append((indentation, field["key"], bool(value and not value.startswith("#"))))
+    return True
 
 
 def workflow_step_reference(text, position):
@@ -544,28 +606,9 @@ def workflow_step_reference(text, position):
         if parents and parents[-1][2]:
             continue
         if reference:
-            return (
-                len(parents) == 4
-                and [parent[1] for parent in parents][::2] == ["jobs", "steps"]
-                and parents[-1][1] == "-"
-                and indentation == parents[-1][0] + 2
-            )
-        field = re.fullmatch(
-            r" *(?P<item>- )?(?P<key>[A-Za-z_][A-Za-z0-9_-]*):(?P<value>[^\r\n]*)[\r\n]*", line
-        )
-        if field is None:
+            return _is_workflow_step_field(parents, indentation)
+        if not _push_workflow_field(parents, indentation, line):
             return False
-        value = field["value"].strip()
-        # shortcut: quoted, tagged and complex flow prefixes keep full CI until explicitly supported.
-        if value.startswith(("'", '"', "&", "*", "!", "{")) or (
-            value.startswith("[")
-            and re.fullmatch(r"\[[A-Za-z0-9_, .-]*\](?: +#.*)?", value) is None
-        ):
-            return False
-        if field["item"]:
-            parents.append((indentation, "-", False))
-            indentation += 2
-        parents.append((indentation, field["key"], bool(value and not value.startswith("#"))))
     return False
 
 
@@ -585,6 +628,16 @@ class _UncertainDiff(ValueError):
     """Keep an exact diagnostic for a diff intentionally routed to full CI."""
 
 
+def _validate_change_record(old_mode, new_mode, status):
+    """Reject diff records outside the regular-file ownership model."""
+    if (
+        old_mode.removeprefix(b":") not in REGULAR_FILE_MODES
+        or new_mode not in REGULAR_FILE_MODES
+        or status not in (b"A", b"M", b"D")
+    ):
+        raise _UncertainDiff("Unsupported file mode or change status")
+
+
 def _changed_path_profiles(output, root):
     """Validate raw diff records in order and yield each path's functional owner."""
     fields = output.split(b"\0")
@@ -592,12 +645,7 @@ def _changed_path_profiles(output, root):
         raise _UncertainDiff("Empty or malformed complete PR diff")
     for metadata, raw_path in zip(fields[::2], fields[1::2], strict=True):
         old_mode, new_mode, old_blob, new_blob, status = metadata.split()
-        if (
-            old_mode.removeprefix(b":") not in REGULAR_FILE_MODES
-            or new_mode not in REGULAR_FILE_MODES
-            or status not in (b"A", b"M", b"D")
-        ):
-            raise _UncertainDiff("Unsupported file mode or change status")
+        _validate_change_record(old_mode, new_mode, status)
         path = PurePosixPath(raw_path.decode("utf-8"))
         profile = path_profile(path)
         if (
@@ -640,6 +688,18 @@ def _required_suite_profile(required):
     return focused_profile(*required)
 
 
+def _directly_changed_suites(base, tested, root, reasons):
+    """Collect suites and Python test helpers from the immutable Git diff."""
+    required = set()
+    changed_helpers = set()
+    for path, profile in _changed_path_profiles(raw_changes(base, tested, root), root):
+        reasons.append((profile, str(path)))
+        required.update(selected_suites(profile))
+        if path.parts[0] == "tests" and path.suffix == ".py":
+            changed_helpers.add(str(path))
+    return required, changed_helpers
+
+
 def _select_functional_profile(base, tested, root=".", *, reasons=None, fallback=None):
     """Union required checks for immutable input, defaulting to full CI on uncertainty."""
     if reasons is None:
@@ -658,13 +718,7 @@ def _select_functional_profile(base, tested, root=".", *, reasons=None, fallback
     ):
         return full("Invalid or unavailable immutable comparison revisions")
     try:
-        required = set()
-        changed_helpers = set()
-        for path, profile in _changed_path_profiles(raw_changes(base, tested, root), root):
-            reasons.append((profile, str(path)))
-            required.update(selected_suites(profile))
-            if path.parts[0] == "tests" and path.suffix == ".py":
-                changed_helpers.add(str(path))
+        required, changed_helpers = _directly_changed_suites(base, tested, root, reasons)
         if any(route == "full" for route, _ in reasons):
             return "full"
         if changed_helpers:
@@ -828,48 +882,60 @@ def selection_summary(profile, reasons):
     }
 
 
-def main():
-    """Emit one Actions output. Pushes, manual runs and unreadable event/Git data use full checks."""
+def _event_selection():
+    """Resolve pull request or push scope and retain a full fallback."""
     profile = "full"
     reasons = []
-    if environ.get("GITHUB_EVENT_NAME") in {"pull_request", "push"}:
+    event_name = environ.get("GITHUB_EVENT_NAME")
+    if event_name in {"pull_request", "push"}:
         try:
             event = json.loads(Path(environ["GITHUB_EVENT_PATH"]).read_text(encoding="utf-8"))
             base = (
                 event["pull_request"]["base"]["sha"]
-                if environ["GITHUB_EVENT_NAME"] == "pull_request"
+                if event_name == "pull_request"
                 else event["before"]
             )
             selection = select_profile(base, environ.get("GITHUB_SHA"), reasons=reasons)
             profile = (
                 selection
-                if environ["GITHUB_EVENT_NAME"] == "pull_request"
+                if event_name == "pull_request"
                 else add_performance_queries("full")
                 if "performance-queries" in selected_suites(selection)
                 else "full"
             )
         except (OSError, KeyError, TypeError, ValueError):
             pass
+    return profile, reasons
+
+
+def _image_targets(profile):
+    """Select the packaged images that support the requested suites."""
+    suites = selected_suites(profile)
+    targets = ["native"]
+    if (
+        "ha" in suites
+        or "ha-controls" in suites
+        or "ha-solver" in suites
+        or "provisioning" in suites
+    ):
+        targets.append("app")
+    if "ha" in suites or any(suite.startswith("ha-") for suite in suites):
+        targets.append("ha-tests")
+    if "browser" in suites:
+        targets.append("ui-tests")
+    return targets
+
+
+def main():
+    """Emit one Actions output. Pushes, manual runs and unreadable event/Git data use full checks."""
+    profile, reasons = _event_selection()
     tests_only = test_only_profile(None, None, profile=profile, reasons=reasons) is not None
     with Path(environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
         output.write(f"documentation_only={str(profile == 'documentation').lower()}\n")
         output.write(f"test_only={str(tests_only).lower()}\n")
         output.write(f"profile={profile}\n")
         output.write(f"matrix_profile={matrix_profile(profile)}\n")
-        targets = ["native"]
-        if (
-            "ha" in selected_suites(profile)
-            or "ha-controls" in selected_suites(profile)
-            or "ha-solver" in selected_suites(profile)
-            or "provisioning" in selected_suites(profile)
-        ):
-            targets.append("app")
-        if "ha" in selected_suites(profile) or any(
-            suite.startswith("ha-") for suite in selected_suites(profile)
-        ):
-            targets.append("ha-tests")
-        if "browser" in selected_suites(profile):
-            targets.append("ui-tests")
+        targets = _image_targets(profile)
         output.write(f"targets={','.join(targets)}\n")
     print(f"CI scope: {profile} checks")
     report = Path("results/ci/selection.json")

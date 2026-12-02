@@ -11,8 +11,11 @@ from script.ci.ci_groups import FUNCTIONAL_DATABASE_SUITES, PYTEST_AREAS
 from script.ci.ha_suites import ha_selection
 
 
-def pytest_arguments(suite, *, worker=None, arguments=(), collect_only=False):
-    """Keep selection and plugins identical when only collecting a suite."""
+def _pytest_selection(suite, worker):
+    """Resolve the files, plugins and report name for one suite."""
+    if suite == "ha" or suite.startswith("ha-"):
+        return ha_selection(suite, worker)
+
     selections = {
         **{
             suite: list(directories)
@@ -24,6 +27,7 @@ def pytest_arguments(suite, *, worker=None, arguments=(), collect_only=False):
             "--ignore=tests/custom_component/integration",
             "--ignore=tests/test_environment/integration",
             "--ignore=tests/frontend/browser",
+            "--ignore=tests/database/performance",
         ],
         "documentation": [
             "tests/documentation",
@@ -35,18 +39,17 @@ def pytest_arguments(suite, *, worker=None, arguments=(), collect_only=False):
         "performance-queries": ["tests/database/performance"],
         "browser": ["tests/frontend/browser"],
     }
-    selected = selections.get(suite, [])
-    if suite == "native":
-        selected += ["--ignore=tests/database/performance"]
-    report = {"databases": "databases", "browser": "ui"}.get(suite, suite)
+    selected = selections[suite]
     if suite == "browser" and worker is not None:
         if worker not in range(BROWSER_WORKERS):
             raise ValueError("Invalid browser worker")
         selected += ["-p", "script.ci.browser_shard", "--browser-shard", str(worker)]
-    if suite == "ha" or suite.startswith("ha-"):
-        selected, report = ha_selection(suite, worker)
-    elif suite not in selections:
-        raise KeyError(suite)
+    return selected, "ui" if suite == "browser" else suite
+
+
+def pytest_arguments(suite, *, worker=None, arguments=(), collect_only=False):
+    """Keep selection and plugins identical when only collecting a suite."""
+    selected, report = _pytest_selection(suite, worker)
     return [
         "-m",
         "pytest",
