@@ -284,6 +284,36 @@ def _copy_preflight_reports(destination):
         shutil.copyfile(path, target)
 
 
+def _validate_lane_reports(profile, source, machine, suites, expected_identity):
+    """Verify a machine's completion marker and assigned JUnit artifacts."""
+    lane = machine["lane"]
+    name = machine["name"]
+    browser_machine = machine["browser_machine"]
+    document = json.loads((source / f"lane-completion-{name}.json").read_text("utf-8"))
+    if lane == "browser":
+        counts, allowed_reports = _validated_browser_reports(source, browser_machine, document)
+    else:
+        counts = completion.execution_counts(profile, source, suites=suites)
+        allowed_reports = {
+            path.relative_to(source)
+            for suite, paths in completion.junit_reports(profile, source).items()
+            if suite in suites
+            for path in paths
+        }
+    expected_document = {
+        **expected_identity,
+        "lane": lane,
+        "completed": sorted(suites),
+        "executed_tests": counts,
+    }
+    if any(document.get(key) != value for key, value in expected_document.items()):
+        raise RuntimeError("Parallel lane evidence does not match this candidate")
+    actual_reports = {path.relative_to(source) for path in source.rglob("*.xml")}
+    if actual_reports != allowed_reports:
+        raise RuntimeError("Unexpected or missing lane test reports")
+    return allowed_reports
+
+
 def join_reports(profile, directory):
     """Reject missing, duplicate or foreign lanes, then require the original whole-profile proof."""
     completion.REPORT.unlink(missing_ok=True)
@@ -304,30 +334,9 @@ def join_reports(profile, directory):
         name = machine["name"]
         suites = required[lane]
         source = directory / f"ci-reports-{name}"
-        document = json.loads((source / f"lane-completion-{name}.json").read_text("utf-8"))
-        if lane == "browser":
-            counts, allowed_reports = _validated_browser_reports(
-                source, machine["browser_machine"], document
-            )
-        else:
-            counts = completion.execution_counts(profile, source, suites=suites)
-            allowed_reports = {
-                path.relative_to(source)
-                for suite, paths in completion.junit_reports(profile, source).items()
-                if suite in suites
-                for path in paths
-            }
-        expected_document = {
-            **expected_identity,
-            "lane": lane,
-            "completed": sorted(suites),
-            "executed_tests": counts,
-        }
-        if any(document.get(key) != value for key, value in expected_document.items()):
-            raise RuntimeError("Parallel lane evidence does not match this candidate")
-        actual_reports = {path.relative_to(source) for path in source.rglob("*.xml")}
-        if actual_reports != allowed_reports:
-            raise RuntimeError("Unexpected or missing lane test reports")
+        allowed_reports = _validate_lane_reports(
+            profile, source, machine, suites, expected_identity
+        )
         split_reports = (
             allowed_reports if lane in DATABASE_CONTRACT_LANES or lane == "databases" else set()
         )

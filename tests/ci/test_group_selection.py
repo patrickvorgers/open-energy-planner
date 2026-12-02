@@ -295,6 +295,23 @@ def test_summary_shows_selected_and_omitted_groups_without_duplicate_rows(capsys
     assert "| unit-frontend | Included in native |" in summary
 
 
+def test_selection_summary_keeps_original_reason_and_writes_the_same_step_summary(
+    capsys, monkeypatch, tmp_path
+):
+    """Markdown syntax in a changed path cannot create extra rows or columns."""
+    destination = tmp_path / "summary.md"
+    destination.write_text("Existing output\n", encoding="utf-8")
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(destination))
+    profile = "selected:ci,unit-supervisor"
+    write_selection_summary(selection_summary(profile, [(profile, "a|b`c\nd.py")]))
+
+    output = capsys.readouterr().out
+    assert "| unit-supervisor | Selected | `a&#124;b&#96;c d.py` |" in output
+    assert destination.read_text(encoding="utf-8") == "Existing output\n" + output.removesuffix(
+        "\n"
+    )
+
+
 def test_ci_profile_collects_documentation_checks():
     """A mixed policy and documentation change retains link and database dictionary verification."""
     import subprocess
