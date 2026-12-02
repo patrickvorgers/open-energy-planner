@@ -198,6 +198,65 @@ def test_new_publication_and_list_refresh_keep_selected_historical_plan(
     assert state["comparison_reads"][-1] == newest
 
 
+def add_frozen_household_component(plan):
+    """Represent 1.5 kWh of original demand with 1 kWh remaining per quarter."""
+    snapshot = plan["input_snapshot"]
+    steps = [
+        {"start": interval["start"], "duration_h": interval["duration_h"], "kwh": 1.0}
+        for interval in snapshot["problem"]["intervals"]
+    ]
+    snapshot["load_components"] = [
+        {
+            "entity_id": None,
+            "forecast_version": "synthetic-frozen-demand",
+            "steps": steps,
+            "forecast_steps": [{**step, "kwh": 1.5} for step in steps],
+        }
+    ]
+
+
+def assert_original_household_views(page):
+    """Keep original 6 kW forecast and remaining negative 4 kW AC use distinct."""
+    assert (
+        page.locator("#forecast-chart").evaluate(
+            "canvas => Chart.getChart(canvas).data.datasets[0].data[0].y"
+        )
+        == 6
+    )
+    balance = page.locator("#plan-chart").evaluate(
+        """canvas => Chart.getChart(canvas).data.datasets
+            .find(dataset => dataset.label === 'Household base: AC')?.data[0]?.y"""
+    )
+    assert balance == -4
+
+
+@pytest.mark.parametrize("app_site", ["savings"], indirect=True)
+def test_retained_original_keeps_frozen_demand_physical_balance_and_costs(automatic_plan_overview):
+    """Publication and manual archive refresh keep one selected original as the evidence owner."""
+    state = automatic_plan_overview
+    page = state["page"]
+    original = state["comparisons"]["older-plan"]
+    add_frozen_household_component(original["plan"])
+    selector = page.locator("#plan-version")
+    selector.select_option("older-plan")
+    expect(page.locator("#overview-status")).to_have_text("Connected")
+    assert_original_household_views(page)
+    cards = page.locator("#ems-costs > dl dd")
+    expected = cards.all_text_contents()
+    assert expected and all("EUR" in value for value in expected)
+
+    state["plans"] = [state["newer"], state["original"]]
+    with page.expect_response("**/v1/plans?limit=1"):
+        page.clock.run_for(15000)
+    expect(selector).to_have_value("older-plan")
+    page.get_by_role("button", name="Refresh overview", exact=True).click()
+    wait_for_product_reads(page)
+    expect(selector).to_have_value("older-plan")
+    assert_original_household_views(page)
+    expect(cards).to_have_text(expected)
+    assert state["newer"]["plan_id"] not in state["comparison_reads"]
+
+
 @pytest.mark.parametrize("app_site", ["savings"], indirect=True)
 @pytest.mark.parametrize("historical", [False, True])
 def test_price_poll_preserves_original_plan_markers(automatic_plan_overview, historical):
