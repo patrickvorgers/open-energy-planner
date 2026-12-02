@@ -37,11 +37,21 @@ def _validate_transfer_fields(transfer):
     """Check the transfer envelope before interpreting the capture timestamp."""
     if not isinstance(transfer, dict) or set(transfer) != TRANSFER_FIELDS:
         raise ValueError("Invalid transfer identity")
+    _validate_transfer_identifiers(transfer)
+    _validate_page_metadata(transfer)
+
+
+def _validate_transfer_identifiers(transfer):
+    """Require the bounded transfer ID and exact digest format."""
     if not all(
         isinstance(transfer[field], str) and re.fullmatch(pattern, transfer[field])
         for field, pattern in (("id", r"[A-Za-z0-9_-]{1,64}"), ("revision", r"[0-9a-f]{64}"))
     ):
         raise ValueError("Invalid transfer fields")
+
+
+def _validate_page_metadata(transfer):
+    """Require a timestamp, nonnegative ordered index and explicit completion flag."""
     if (
         not isinstance(transfer["captured_at"], str)
         or type(transfer["index"]) is not int
