@@ -58,18 +58,25 @@ class StatisticReference:
         Raises:
             ValueError: Identity or sums are invalid.
         """
-        if (
-            not isinstance(self.statistic_id, str)
-            or not self.statistic_id.startswith("sensor.")
-            or type(self.metadata_id) is not int
-            or self.metadata_id < 1
-            or not isinstance(self.source, str)
-            or not self.source
-            or self.unit not in ("Wh", "kWh", "MWh")
-        ):
+        if not self._sensor_identity_valid() or not self._recorder_metadata_valid():
             raise ValueError("Invalid statistics identity")
         energy(self.reference_sum)
         energy(self.latest_sum)
+
+    def _sensor_identity_valid(self):
+        """Require one exact HA sensor ID with a positive Recorder metadata ID."""
+        return (
+            isinstance(self.statistic_id, str)
+            and self.statistic_id.startswith("sensor.")
+            and type(self.metadata_id) is int
+            and self.metadata_id >= 1
+        )
+
+    def _recorder_metadata_valid(self):
+        """Keep a nonempty Recorder source and the original convertible unit."""
+        return (
+            isinstance(self.source, str) and bool(self.source) and self.unit in ("Wh", "kWh", "MWh")
+        )
 
     @property
     def exported_kwh(self):
@@ -108,13 +115,7 @@ class StatisticsBasis:
     def __post_init__(self):
         """Validate the durable JSON contract independently of the reporting adapter."""
         self._normalize_endpoints()
-        if (
-            not isinstance(self.series, tuple)
-            or not self.series
-            or any(not isinstance(item, StatisticReference) for item in self.series)
-            or len({item.statistic_id for item in self.series}) != len(self.series)
-        ):
-            raise ValueError("Invalid statistics members")
+        self._validate_members()
         self._normalize_prefix()
         if (
             not _valid_history_digest(self.history_digest)
@@ -124,6 +125,15 @@ class StatisticsBasis:
             raise ValueError("Invalid statistics validation evidence")
         if self.rejected_digest is not None and not _valid_history_digest(self.rejected_digest):
             raise ValueError("Invalid rejected statistics evidence")
+
+    def _validate_members(self):
+        """Require distinct typed Recorder identity references for one budget."""
+        if not isinstance(self.series, tuple) or not self.series:
+            raise ValueError("Invalid statistics members")
+        if any(not isinstance(item, StatisticReference) for item in self.series):
+            raise ValueError("Invalid statistics members")
+        if len({item.statistic_id for item in self.series}) != len(self.series):
+            raise ValueError("Invalid statistics members")
 
     def _normalize_endpoints(self):
         """Normalize and validate the completed-hour interval referenced by this basis."""
@@ -242,21 +252,24 @@ def _parse_statistics_channel(value, start, end):
 
 def _parse_statistics_hours(rows, start, end):
     """Validate ordered sums and optional physical states at requested UTC endpoints."""
-    hours = []
-    for row in rows:
-        if not isinstance(row, list) or len(row) != 3 or type(row[0]) not in (float, int):
-            raise ValueError("Invalid statistics row")
-        instant = datetime.fromtimestamp(row[0], UTC)
-        if instant.minute or instant.second or instant.microsecond or not start <= instant < end:
-            raise ValueError("Statistics outside requested hour boundaries")
-        total = energy(row[1])
-        state = energy(row[2]) if row[2] is not None else None
-        if state is not None and state < 0:
-            raise ValueError("Invalid physical export state")
-        hours.append((instant, total, state))
+    hours = [_parse_statistics_hour(row, start, end) for row in rows]
     if any(before[0] >= after[0] for before, after in pairwise(hours)):
         raise ValueError("Unordered export statistics")
     return hours
+
+
+def _parse_statistics_hour(row, start, end):
+    """Check one UTC Recorder hour and preserve its optional physical export state."""
+    if not isinstance(row, list) or len(row) != 3 or type(row[0]) not in (float, int):
+        raise ValueError("Invalid statistics row")
+    instant = datetime.fromtimestamp(row[0], UTC)
+    if instant != instant.replace(minute=0, second=0, microsecond=0) or not start <= instant < end:
+        raise ValueError("Statistics outside requested hour boundaries")
+    total = energy(row[1])
+    state = energy(row[2]) if row[2] is not None else None
+    if state is not None and state < 0:
+        raise ValueError("Invalid physical export state")
+    return instant, total, state
 
 
 def derive_statistics(request, channels, book, now):
@@ -282,35 +295,45 @@ def derive_statistics(request, channels, book, now):
         for seed in (book.seeds if book else ())
         if (seed.rule_id, seed.period_start) in active and seed.entity_id == request.entity_id
     }
-    endpoints = _StatisticsEndpoints(channels, request.end)
-    for rule_id, start in request.periods:
-        previous = seeds.get((rule_id, start))
-        old = previous.statistics if previous else None
-        try:
-            seeds[rule_id, start] = _derive_statistics_seed(
-                request, channels, endpoints, rule_id, start, old, now
-            )
-        except (ValueError, KeyError):
-            if old is None:
-                raise ValueError("Incomplete export statistics") from None
-            seeds[rule_id, start] = replace(
-                previous,
-                statistics=replace(
-                    old,
-                    issue="bonus_statistics_revalidation_required",
-                    rejected_digest=digest([asdict(channel) for channel in channels]),
-                ),
-            )
+    endpoints = _StatisticsEndpoints(channels, request.end, request.entity_id)
+    for period in request.periods:
+        seeds[period] = _advance_period_statistics(endpoints, period, seeds.get(period), now)
     result = tuple(seeds.values())
     return book if book is not None and result == book.seeds else CounterBook(now, result)
+
+
+def _advance_period_statistics(endpoints, period, previous, now):
+    """Invalidate a failed refresh while preserving its prior original evidence."""
+    old = previous.statistics if previous else None
+    try:
+        return _derive_statistics_seed(endpoints, period, old, now)
+    except (ValueError, KeyError):
+        if old is None:
+            raise ValueError("Incomplete export statistics") from None
+        return replace(
+            previous,
+            statistics=replace(
+                old,
+                issue="bonus_statistics_revalidation_required",
+                rejected_digest=endpoints.report_digest,
+            ),
+        )
 
 
 class _StatisticsEndpoints:
     """Reuse one parsed Recorder hour index for all periods in the same accepted report."""
 
-    def __init__(self, channels, end):
-        self.by_channel = tuple({row[0]: row for row in channel.hours} for channel in channels)
+    def __init__(self, channels, end, entity_id):
+        """Bind parsed channels to the completed-hour request and physical source."""
+        self.channels = tuple(channels)
+        self.by_channel = tuple({row[0]: row for row in channel.hours} for channel in self.channels)
         self.end = end
+        self.entity_id = entity_id
+
+    @cached_property
+    def report_digest(self):
+        """Identify the rejected normalized report across every period it attempted."""
+        return digest([asdict(channel) for channel in self.channels])
 
     @cached_property
     def common_hours(self):
@@ -330,14 +353,16 @@ class _StatisticsEndpoints:
         return first, tuple((rows[first], rows[last]) for rows in self.by_channel)
 
 
-def _derive_statistics_seed(request, channels, endpoints, rule_id, start, old, now):
+def _derive_statistics_seed(endpoints, period, old, now):
     """Advance one rule's measured checkpoint while retaining its reference and prefix."""
     from open_energy_planner.contracts.bonus import CounterSeed
 
+    rule_id, start = period
     first, selected = endpoints.selected(start, old)
+    observed = tuple(zip(endpoints.channels, selected, strict=True))
     identities = tuple(
         replace(channel.identity, reference_sum=points[0][1], latest_sum=points[-1][1])
-        for channel, points in zip(channels, selected, strict=True)
+        for channel, points in observed
     )
 
     endpoint_evidence = [
@@ -345,31 +370,24 @@ def _derive_statistics_seed(request, channels, endpoints, rule_id, start, old, n
             asdict(channel.identity) | {"reference_sum": None, "latest_sum": None},
             points,
         ]
-        for channel, points in zip(channels, selected, strict=True)
+        for channel, points in observed
     ]
 
-    if old and (
-        old.reference_at != first + STATISTICS_HOUR
-        or tuple(replace(item, latest_sum=item.reference_sum) for item in old.series)
-        != tuple(replace(item, latest_sum=item.reference_sum) for item in identities)
-        or request.end < old.latest_at
-    ):
-        raise ValueError("Retained export statistics changed")
+    reference = first + STATISTICS_HOUR
+    if old:
+        _check_retained_reference(old, reference, identities, endpoints.end)
     physical = all(points[-1][2] is not None for points in selected)
     basis = StatisticsBasis(
-        first + STATISTICS_HOUR,
-        request.end,
+        reference,
+        endpoints.end,
         identities,
-        old.prefix_kwh if old else (0.0 if first + STATISTICS_HOUR == start else None),
+        _reference_prefix(old, start, reference),
         old.confirmed_at if old else None,
         digest(endpoint_evidence),
         physical,
     )
     components = (
-        tuple(
-            (channel.identity.statistic_id, points[-1][2])
-            for channel, points in zip(channels, selected, strict=True)
-        )
+        tuple((channel.identity.statistic_id, points[-1][2]) for channel, points in observed)
         if physical
         else ()
     )
@@ -378,11 +396,28 @@ def _derive_statistics_seed(request, channels, endpoints, rule_id, start, old, n
         start,
         basis.used(now) if basis.prefix_kwh is not None else None,
         sum(value for _, value in components) if physical else None,
-        request.entity_id,
-        request.end,
+        endpoints.entity_id,
+        endpoints.end,
         components,
         basis,
     )
+
+
+def _check_retained_reference(old, reference, identities, endpoint):
+    """Require the same immutable reference and a nondecreasing measured checkpoint."""
+    if old.reference_at != reference or endpoint < old.latest_at:
+        raise ValueError("Retained export statistics changed")
+    old_references = tuple(replace(item, latest_sum=item.reference_sum) for item in old.series)
+    new_references = tuple(replace(item, latest_sum=item.reference_sum) for item in identities)
+    if old_references != new_references:
+        raise ValueError("Retained export statistics changed")
+
+
+def _reference_prefix(old, start, reference):
+    """Retain a confirmed prefix or prove no history was missed at period opening."""
+    if old is not None:
+        return old.prefix_kwh
+    return 0.0 if reference == start else None
 
 
 def invalidate_statistics(book, request, body, now):
