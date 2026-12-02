@@ -1,9 +1,11 @@
-import {createPeriodSelector, shiftDay} from "./period-selector.js";
+/** Show each day's frozen forecast evidence separately from current model status. */
+import {createPeriodSelector} from "./period-selector.js";
 import "./chart_theme.js";
 import {qualityChart} from "./quality-chart.js";
 import {when, dateLabel, localDate, useHomeAssistantTimezone, watchSourceNames} from "./display.js";
 import {bindSettingsActions, sessionResponse} from "./settings-actions.js";
 import {currentModelRows, renderCurrentModel} from "./quality-models.js";
+import {qualityCalendarPage, readQualitySelection, saveQualitySelection} from "./quality-view-state.js";
 bindSettingsActions();
 
 const base = document.querySelector('meta[name="oep-api-base"]').content;
@@ -11,14 +13,17 @@ const find = (id) => document.getElementById(id);
 let qualityDays = [];
 const qualityDay = createPeriodSelector(find("quality-period"), {dayOnly: true, label: "Forecast day", onChange: show});
 let token = "", cursor = null, requestVersion = 0, historyVersion = 0, charts = [], displayedDay = null;
+/** Show missing or non-numeric measurements as unavailable instead of zero. */
 const quantity = (value) => typeof value === "number" && Number.isFinite(value) ? value.toLocaleString(undefined, {maximumFractionDigits: 3}) : "Unavailable";
 let currentRows = new Map(), indexData = null;
 const expandedModels = new Set();
 const selectionKey = `forecast-quality-selection:${base}`;
-let subject = "household", selections = {}, solarIds = new Set();
-try {const saved = JSON.parse(localStorage.getItem(selectionKey)); if (["household", "solar", "devices"].includes(saved?.subject)) subject = saved.subject; if (saved?.selections && typeof saved.selections === "object") selections = saved.selections;} catch { /* Browsers may disable local preferences. */ }
+let {subject, selections} = readQualitySelection(selectionKey), solarIds = new Set();
+
 /** Store presentation preferences only, never credentials or source evidence. */
-function remember() {try {localStorage.setItem(selectionKey, JSON.stringify({subject, selections}));} catch { /* Selection remains usable without persistence. */ }}
+function remember() {
+    saveQualitySelection(selectionKey, {subject, selections});
+}
 
 /** Never persist credentials or let an API error display stale evidence as current. */
 async function api(path) {
@@ -35,6 +40,18 @@ function clearGraphs() { for (const detail of document.querySelectorAll(".qualit
 /** Remove stale evidence while a new request is pending or failed. */
 function clear() { clearGraphs(); displayedDay = null; find("quality-source").disabled = true; currentRows = new Map(); for (const id of ["quality-models", "quality-model-issue"]) find(id).replaceChildren(); }
 
+/** Show current status without pretending the selected day has an archived graph. */
+function renderModelWithoutArchive(row) {
+    const article = document.createElement("article");
+    const heading = document.createElement("h2");
+    article.className = "chart-card";
+    heading.textContent = row.label;
+    article.append(heading);
+    paragraph(article, "Current model status: No midnight graph is available for this device on the selected day.");
+    renderCurrentModel(article, row, expandedModels.has(row.id));
+    find("quality-models").append(article);
+}
+
 /** Filter the same frozen daily evidence without changing the date or fetching a newer prediction. */
 function renderSources() {
     clearGraphs();
@@ -43,14 +60,10 @@ function renderSources() {
     const sources = (displayedDay?.series || []).filter(source => subjectOf(source) === subject && source.id === selected);
     const inProgress = displayedDay && Date.parse(displayedDay.as_of) < Date.parse(displayedDay.end);
     sources.forEach((source, index) => graph(source, index, inProgress));
-    for (const row of currentRows.values()) {
-        if (subjectOf(row) !== subject || row.id !== selected || sources.some(source => source.id === row.id)) continue;
-        const article = document.createElement("article"), heading = document.createElement("h2");
-        article.className = "chart-card"; heading.textContent = row.label; article.append(heading);
-        paragraph(article, "Current model status: No midnight graph is available for this device on the selected day.");
-        renderCurrentModel(article, row, expandedModels.has(row.id)); find("quality-models").append(article);
-    }
-    if (!sources.length && displayedDay) paragraph(find("quality-charts"), "No midnight forecast was recorded for this day. New forecasts are captured automatically at the next midnight.");
+    if (sources.length) return;
+    const row = currentRows.get(selected);
+    if (row && subjectOf(row) === subject) renderModelWithoutArchive(row);
+    if (displayedDay) paragraph(find("quality-charts"), "No midnight forecast was recorded for this day. New forecasts are captured automatically at the next midnight.");
 }
 
 /** Resolve stable source families independently of display labels. */
@@ -150,20 +163,76 @@ function graph(source, index, inProgress) {
     if (current) renderCurrentModel(article, current, expandedModels.has(source.id));
 }
 
+/** Describe archived evidence status separately from the available current-model rows. */
+function dailyStatus(data, day) {
+    if (!day) {
+        return currentRows.size
+            ? "No daily forecasts available yet. Current model status is shown below."
+            : "No daily forecasts or current model status available yet.";
+    }
+    const recorded = data.captured_at ? "Recorded" : "Unavailable";
+    const issues = data.issues.length ? `: ${data.issues.join(": ")}` : "";
+    return `Day ${dateLabel(data.day)}: Midnight forecast: ${recorded}: Evidence checked: ${when(data.as_of)}${issues}`;
+}
+
+/** Install one consistent day response and refresh the source choices in its timezone. */
+function applyDayEvidence(data, selection, day) {
+    useHomeAssistantTimezone(data.timezone);
+    currentRows = currentModelRows(data.current_models, selection);
+    find("quality-model-issue").textContent = selection.issue === "model_selection_archive_unreadable"
+        ? "Model selection archive is unreadable. Baseline retained. Inspect application logs."
+        : selection.issue || "";
+    solarIds = new Set((data.current_models?.solar?.configuration?.sources || []).map(source => source.source_id));
+    displayedDay = day ? data : null;
+    devices(data);
+    renderSources();
+    find("quality-status").textContent = dailyStatus(data, day);
+}
+
+/** Discard evidence from the previous day before showing a load failure. */
+function showError(error) {
+    clear();
+    find("quality-status").textContent = error.message;
+}
+
+/** Load the selected day and model choices while ignoring any superseded response. */
 async function show() {
-    const version = ++requestVersion, day = qualityDay.value.start; clear();
+    const version = ++requestVersion;
+    const day = qualityDay.value.start;
+    clear();
     find("quality-status").textContent = "Loading daily forecast evidence…";
     try {
-        const [data, selection] = await Promise.all([day ? api(`v1/forecast-quality/days/${encodeURIComponent(day)}`) : Promise.resolve(indexData), api("v1/models")]);
+        const [data, selection] = await Promise.all([
+            day ? api(`v1/forecast-quality/days/${encodeURIComponent(day)}`) : Promise.resolve(indexData),
+            api("v1/models"),
+        ]);
         if (version !== requestVersion) return false;
-        useHomeAssistantTimezone(data.timezone); currentRows = currentModelRows(data.current_models, selection);
-        find("quality-model-issue").textContent = selection.issue === "model_selection_archive_unreadable" ? "Model selection archive is unreadable. Baseline retained. Inspect application logs." : selection.issue || "";
-        solarIds = new Set((data.current_models?.solar?.configuration?.sources || []).map(source => source.source_id));
-        displayedDay = day ? data : null; devices({...data, series: data.series || []}); renderSources();
-        find("quality-status").textContent = day ? `Day ${dateLabel(data.day)}: Midnight forecast: ${data.captured_at ? "Recorded" : "Unavailable"}: Evidence checked: ${when(data.as_of)}${data.issues.length ? `: ${data.issues.join(": ")}` : ""}` : currentRows.size ? "No daily forecasts available yet. Current model status is shown below." : "No daily forecasts or current model status available yet.";
+        applyDayEvidence(data, selection, day);
         return true;
-    } catch (error) { if (version === requestVersion) { clear(); find("quality-status").textContent = error.message; } return false; }
+    } catch (error) {
+        if (version === requestVersion) showError(error);
+        return false;
+    }
 }
+
+/** Merge available dates while keeping the selected day and older-page cursor. */
+function applyCalendarPage(page, previous, older) {
+    if (page.timezone) useHomeAssistantTimezone(page.timezone);
+    const calendar = qualityCalendarPage(page.days, older ? qualityDays : [], previous, localDate());
+    qualityDays = calendar.availableDays;
+    qualityDay.set(calendar);
+    indexData = page;
+    cursor = page.next_before;
+    find("quality-older").disabled = !cursor;
+    find("quality-older").hidden = !cursor;
+}
+
+/** Report failures only while this calendar request still owns the status. */
+function ownsCalendarError(version, dayVersion) {
+    return version === historyVersion && (!qualityDay.value.start || dayVersion === requestVersion);
+}
+
+/** Load available forecast days without overriding a newer evidence request. */
 async function load(older = false) {
     const version = ++historyVersion;
     const dayVersion = ++requestVersion;
@@ -173,19 +242,11 @@ async function load(older = false) {
         const page = await api("v1/forecast-quality/days" + (older && cursor ? `?before=${encodeURIComponent(cursor)}` : ""));
         if (version !== historyVersion) return;
         const previous = qualityDay.value.start;
-        if (page.timezone) useHomeAssistantTimezone(page.timezone);
-        const yesterday = shiftDay(localDate(), -1);
-        qualityDays = [...new Set([...page.days, ...(older ? qualityDays : []), ...(previous ? [previous] : [])])].sort().reverse();
-        const initialDay = qualityDays.find(day => day <= yesterday) || qualityDays[0] || null;
-        qualityDay.set({start: previous || initialDay, availableDays: qualityDays, min: qualityDays.at(-1), max: qualityDays[0], enabled: qualityDays.length > 0});
-        indexData = page;
-        cursor = page.next_before; find("quality-older").disabled = !cursor; find("quality-older").hidden = !cursor;
-        // The calendar can still gain dates after the user has selected and loaded another day.
+        applyCalendarPage(page, previous, older);
+        // Keep a newer selection's evidence while adding the returned dates to its calendar.
         if (!previous || dayVersion === requestVersion) await show();
     } catch (error) {
-        if (version !== historyVersion || (qualityDay.value.start && dayVersion !== requestVersion)) return;
-        clear();
-        find("quality-status").textContent = error.message;
+        if (ownsCalendarError(version, dayVersion)) showError(error);
     }
 }
 find("connect").onsubmit = (event) => { event.preventDefault(); token = find("token").value; load(); };
