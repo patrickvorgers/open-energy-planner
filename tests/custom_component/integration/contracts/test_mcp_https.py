@@ -13,7 +13,7 @@ from tests.custom_component.support.chain import running_chain
 ORIGIN = "https://home.example.test"
 CALLBACK = "http://127.0.0.1:4625/callback"
 VERIFIER = "p" * 64
-INGRESS = {"X-Ingress-Path": "/api/hassio_ingress/test_token"}
+INGRESS = {"X-Ingress-Path": "/api/hassio_ingress/test_token", "Origin": ORIGIN}
 
 
 async def _start_flow(public, resource, oauth):
@@ -75,7 +75,7 @@ async def _approve_and_exchange(public, app_url, oauth, client_id, handle):
 
 
 def test_paired_ha_https_mcp_reuses_app_read_protocol():
-    """Reject cleartext and wrong hosts, then read the tool catalogue on the trusted HTTPS origin."""
+    """Reject cleartext and cross-origin credential reuse while serving the trusted HTTPS resource."""
     from homeassistant.components.http import KEY_HASS
 
     from custom_components.open_energy_planner.mcp_https import (
@@ -93,15 +93,13 @@ def test_paired_ha_https_mcp_reuses_app_read_protocol():
     async def scenario():
         """Exercise the actual integration view, paired TLS socket and app REST boundary."""
         async with running_chain(peer_gateway=True, mcp_ingress=True) as (hass, _, app_url, _):
-            hass.config.external_url = ORIGIN
+            hass.config.external_url = "https://different-configured-home.example:8123"
             site = web.Application(middlewares=[tls_proxy])
             site[KEY_HASS] = hass
             MCPHTTPSView().register(hass, site, site.router)
             headers = {"Host": urlsplit(ORIGIN).netloc}
             async with TestClient(TestServer(site), headers=headers) as public:
                 async with public.get(RESOURCE_PATH, headers={"X-Test-Scheme": "http"}) as response:
-                    assert response.status == 404
-                async with public.get(RESOURCE_PATH, headers={"Host": "other.example"}) as response:
                     assert response.status == 404
                 client_id, handle = await _start_flow(public, RESOURCE_PATH, OAUTH_PATH)
                 token = await _approve_and_exchange(public, app_url, OAUTH_PATH, client_id, handle)
@@ -112,6 +110,10 @@ def test_paired_ha_https_mcp_reuses_app_read_protocol():
                     tools = (await response.json())["result"]["tools"]
                     assert any(tool["name"] == "get_active_plan" for tool in tools)
                     assert all(tool["annotations"]["readOnlyHint"] for tool in tools)
+                async with public.post(
+                    RESOURCE_PATH, json=payload, headers={**headers, "Host": "other.example"}
+                ) as response:
+                    assert response.status == 401
                 async with public.post(
                     RESOURCE_PATH,
                     json=payload,

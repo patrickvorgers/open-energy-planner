@@ -8,7 +8,6 @@ from time import monotonic
 from aiohttp import ClientError, web
 from homeassistant.components.http import KEY_HASS, HomeAssistantView
 from homeassistant.config_entries import ConfigEntryState
-from homeassistant.helpers.network import NoURLAvailableError, get_url
 from multidict import MultiDict
 
 from .const import DOMAIN
@@ -36,20 +35,15 @@ POST_OPERATIONS = {
 }
 
 
-def _origin(hass, request):
-    """Expose OAuth only via the externally configured HTTPS Home Assistant origin."""
-    try:
-        expected = get_url(
-            hass, require_ssl=True, allow_internal=False, allow_ip=False, prefer_external=True
-        )
-    except NoURLAvailableError:
-        raise web.HTTPNotFound(headers=RESPONSE_HEADERS) from None
-    if (
-        request.scheme != "https"
-        or f"https://{request.host}".lower() != expected.rstrip("/").lower()
-    ):
+def _origin(request):
+    """Use the HTTPS origin accepted by Home Assistant's HTTP transport."""
+    if not request.secure:
         raise web.HTTPNotFound(headers=RESPONSE_HEADERS)
-    return expected.rstrip("/").lower()
+    try:
+        # Home Assistant has already applied its trusted-proxy checks to the scheme.
+        return str(request.url.origin())
+    except ValueError:
+        raise web.HTTPBadRequest(headers=RESPONSE_HEADERS) from None
 
 
 def _client(hass):
@@ -213,7 +207,7 @@ class MCPHTTPSView(HomeAssistantView):
         if operation is None:
             raise web.HTTPMethodNotAllowed(request.method, [], headers=RESPONSE_HEADERS)
         hass = request.app[KEY_HASS]
-        origin = _origin(hass, request)
+        origin = _origin(request)
         client = _client(hass)
         if operation in {"authorize", "register", "token"}:
             self._limit(request)

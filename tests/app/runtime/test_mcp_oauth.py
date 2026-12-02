@@ -5,11 +5,18 @@ import base64
 import hashlib
 from urllib.parse import parse_qs, urlsplit
 
+import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from open_energy_planner.app import create_app
 from open_energy_planner.build_info import BUILD_INFO, HEADER_FIELDS
-from open_energy_planner.mcp.oauth import BRIDGE_PATH, CONSENT_PATH, READ_SCOPE, RESOURCE_PATH
+from open_energy_planner.mcp.oauth import (
+    BRIDGE_PATH,
+    CONSENT_PATH,
+    READ_SCOPE,
+    RESOURCE_PATH,
+    valid_redirect,
+)
 from tests.app.planning.test_planning_pipeline import ImmediateSolver
 
 _ADMIN = {"Authorization": "Bearer synthetic-planning-admin-token"}
@@ -69,12 +76,18 @@ async def _decision(client, handle, *, allow):
     async with client.get(CONSENT_PATH, headers=_INGRESS, params={"request": handle}) as response:
         assert await response.json() == {"client_name": "Test client", "redirect_uri": _REDIRECT}
     async with client.post(CONSENT_PATH, headers=_INGRESS, json=args) as response:
+        assert response.status == 403
+    wrong_origin = {**_INGRESS, "Origin": "https://other.example"}
+    async with client.post(CONSENT_PATH, headers=wrong_origin, json=args) as response:
+        assert response.status == 404
+    authenticated = {**_INGRESS, "Origin": _ISSUER}
+    async with client.post(CONSENT_PATH, headers=authenticated, json=args) as response:
         assert response.status == 200
         redirect = urlsplit((await response.json())["redirect"])
     assert redirect.hostname == "127.0.0.1"
     values = parse_qs(redirect.query)
     assert values.pop("state") == ["expected-client-state"]
-    async with client.post(CONSENT_PATH, headers=_INGRESS, json=args) as response:
+    async with client.post(CONSENT_PATH, headers=authenticated, json=args) as response:
         assert response.status == 404
     return values
 
@@ -202,3 +215,23 @@ def test_oauth_denial_never_issues_a_code_and_protected_bridge_requires_pairing(
             assert await _decision(client, handle, allow=False) == {"error": ["access_denied"]}
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("redirect", "allowed"),
+    [
+        ("https://client.example/oauth/return?keep=1", True),
+        ("http://127.0.0.1:4625/callback", True),
+        ("http://[::1]:4625/callback", True),
+        ("http://client.example/callback", False),
+        ("http://127.0.0.1/callback", False),
+        ("https://client.example:abc/callback", False),
+        ("https://name@client.example/callback", False),
+        ("https://client.example/callback#fragment", False),
+        ("https://client.example/callback?%63ode=already-there", False),
+        ("https://client.example/\ncallback", False),
+    ],
+)
+def test_oauth_only_accepts_unambiguous_registration_callbacks(redirect, allowed):
+    """Allow secure callbacks and literal loopback exceptions without redirect ambiguity."""
+    assert valid_redirect(redirect) is allowed

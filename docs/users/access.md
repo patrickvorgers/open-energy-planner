@@ -16,15 +16,15 @@ saved last week. The connection gives the assistant read access only.
    Home Assistant**, sign in if prompted and confirm the client and return
    address. Choose **Allow read-only access**, then **Return to client**.
 
-This connection uses the external HTTPS URL configured in Home Assistant under
-**Settings → System → Network**. A reverse proxy must preserve the external
-host and forward HTTPS as the original protocol through Home Assistant's trusted
+This connection uses the HTTPS address in your browser when you open Home
+Assistant. A reverse proxy must preserve that host and forward HTTPS as the
+original protocol through Home Assistant's trusted
 proxy configuration. It must route the MCP and OAuth API paths and both discovery
 paths to Home Assistant. The client must be able to reach that address. The
 connection uses Home Assistant's existing TLS endpoint and certificate.
 
 The MCP server URL ends in **/api/open_energy_planner/mcp**. If Access reports
-that HTTPS is unavailable, check the external address and the reverse proxy's
+that HTTPS is unavailable, check the HTTPS address and the reverse proxy's
 routing for **/api/open_energy_planner/**,
 **/.well-known/oauth-protected-resource/api/open_energy_planner/mcp** and
 **/.well-known/oauth-authorization-server/api/open_energy_planner/oauth**. Leave the local MCP port off your

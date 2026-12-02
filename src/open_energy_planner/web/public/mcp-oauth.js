@@ -36,9 +36,9 @@ async function discover(proof) {
     if (!challenge.headers.get("WWW-Authenticate")?.includes('resource_metadata="' + metadata.href + '"')) return null;
     const [details, server] = await Promise.all([description.json(), authorization.json()]);
     const issuer = location.origin + ISSUER;
-    if (details.installation_proof !== proof || details.resource !== resource.href
-        || !details.authorization_servers?.includes(issuer) || server.issuer !== issuer
-        || !server.code_challenge_methods_supported?.includes("S256")) return null;
+    const matchingInstallation = details.installation_proof === proof && details.resource === resource.href;
+    const advertisedIssuer = details.authorization_servers?.includes(issuer) && server.issuer === issuer;
+    if (!matchingInstallation || !advertisedIssuer || !server.code_challenge_methods_supported?.includes("S256")) return null;
     return resource.href;
 }
 
@@ -114,18 +114,28 @@ export function bindOAuth(api, field) {
     };
 
     return async proof => {
-        if (!proof || location.protocol !== "https:") return;
-        field("https").hidden = false;
+        if (!proof) return;
+        const httpsPanel = field("https");
+        if (location.protocol !== "https:") {
+            const grants = await api(CONSENT_PATH).catch(() => null);
+            if (grants?.has_grants) {
+                httpsPanel.hidden = revoke.hidden = false;
+                status.textContent = "Open Home Assistant through HTTPS to connect another client.";
+            }
+            return;
+        }
+        httpsPanel.hidden = false;
         void checkConsent();
+        void api(CONSENT_PATH).then(grants => {
+            revoke.hidden = !grants.has_grants;
+        }).catch(() => {});
         const endpoint = await discover(proof).catch(() => null);
         if (!endpoint) {
-            status.textContent = "MCP is not reachable over HTTPS at this address. Check the external Home Assistant URL or connect manually.";
+            status.textContent = "MCP is not reachable over HTTPS at this address. Check how your HTTPS proxy routes to Home Assistant or connect manually.";
             return;
         }
         url.value = endpoint;
         status.textContent = "";
         field("https-address").hidden = false;
-        const grants = await api(CONSENT_PATH).catch(() => null);
-        revoke.hidden = !grants?.has_grants;
     };
 }

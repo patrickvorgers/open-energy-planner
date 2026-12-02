@@ -48,33 +48,43 @@ def _challenge(verifier):
     return base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).decode()[:-1]
 
 
-def valid_redirect(value):
-    """Allow HTTPS or the native-app literal loopback exception."""
+def _url_parts(value):
+    """Reject ambiguous or malformed URL syntax before interpreting an OAuth URI."""
     if not isinstance(value, str) or not 1 <= len(value) <= 1024:
-        return False
+        return None
     if not value.isascii() or any(char.isspace() or ord(char) < 33 for char in value):
-        return False
+        return None
     if "\\" in value or "#" in value:
-        return False
+        return None
     try:
         parts = urlsplit(value)
         port = parts.port
     except ValueError:
-        return False
+        return None
     if parts.username is not None or not parts.hostname or parts.netloc.endswith(":"):
+        return None
+    return parts, port
+
+
+def valid_redirect(value):
+    """Allow HTTPS or the native-app literal loopback exception."""
+    parsed = _url_parts(value)
+    if parsed is None:
         return False
-    if any(key in {"code", "error", "state"} for key, _ in parse_qsl(parts.query)):
+    parts, port = parsed
+    if {"code", "error", "state"}.intersection(key for key, _ in parse_qsl(parts.query)):
         return False
-    return parts.scheme == "https" or (
-        parts.scheme == "http" and parts.hostname in {"127.0.0.1", "::1"} and port is not None
-    )
+    if parts.scheme == "https":
+        return True
+    return parts.scheme == "http" and parts.hostname in {"127.0.0.1", "::1"} and port is not None
 
 
 def https_origin(value):
-    """Recognize the canonical HTTPS origin that Home Assistant publishes."""
-    if not valid_redirect(value):
+    """Recognize an HTTPS origin without a path, credentials or other URL components."""
+    parsed = _url_parts(value)
+    if parsed is None:
         return None
-    parts = urlsplit(value)
+    parts, _ = parsed
     if parts.scheme != "https" or parts.path not in {"", "/"} or parts.query:
         return None
     return urlunsplit(("https", parts.netloc.lower(), "", "", ""))
@@ -86,6 +96,27 @@ def _with_query(redirect, **values):
     additions = urlencode({key: value for key, value in values.items() if value is not None})
     query = parts.query + "&" + additions if parts.query else additions
     return urlunsplit(parts._replace(query=query))
+
+
+def _client_metadata(args):
+    """Admit only public OAuth clients with bounded, valid callback metadata."""
+    redirects = args.get("redirect_uris")
+    if not isinstance(redirects, list) or not 1 <= len(redirects) <= 5:
+        raise OAuthError("invalid_redirect_uri")
+    if not all(valid_redirect(uri) for uri in redirects):
+        raise OAuthError("invalid_redirect_uri")
+    if args.get("token_endpoint_auth_method", "none") != "none":
+        raise OAuthError("invalid_client_metadata")
+    name = args.get("client_name", "MCP client")
+    if not isinstance(name, str) or not name.strip() or not name.isprintable() or len(name) > 80:
+        raise OAuthError("invalid_client_metadata")
+    return {
+        "redirect_uris": redirects,
+        "client_name": name,
+        "token_endpoint_auth_method": "none",
+        "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"],
+    }
 
 
 class OAuthAccess:
@@ -133,23 +164,7 @@ class OAuthAccess:
 
     def register_client(self, origin, args):
         """Register public code-and-PKCE clients with exact redirect URI binding."""
-        redirects = args.get("redirect_uris")
-        if not isinstance(redirects, list) or not 1 <= len(redirects) <= 5:
-            raise OAuthError("invalid_redirect_uri")
-        if not all(valid_redirect(uri) for uri in redirects):
-            raise OAuthError("invalid_redirect_uri")
-        if args.get("token_endpoint_auth_method", "none") != "none":
-            raise OAuthError("invalid_client_metadata")
-        name = args.get("client_name", "MCP client")
-        if not isinstance(name, str) or not name.strip() or len(name) > 80:
-            raise OAuthError("invalid_client_metadata")
-        metadata = {
-            "redirect_uris": redirects,
-            "client_name": name,
-            "token_endpoint_auth_method": "none",
-            "grant_types": ["authorization_code", "refresh_token"],
-            "response_types": ["code"],
-        }
+        metadata = _client_metadata(args)
         state = self._read()
         clients = self._registered_clients(state)
         state["clients"] = clients
@@ -217,12 +232,13 @@ class OAuthAccess:
             raise OAuthError("invalid_request")
         return {"client_name": request["name"], "redirect_uri": request["redirect_uri"]}
 
-    def decide(self, handle, allow):
+    def decide(self, handle, origin, allow):
         """Consume authenticated consent and issue a single-use code only if approved."""
         self._prune()
-        request = self.pending.pop(handle, None)
-        if request is None:
+        request = self.pending.get(handle)
+        if request is None or request["origin"] != origin:
             raise OAuthError("invalid_request")
+        del self.pending[handle]
         redirect = request["redirect_uri"]
         state = request.get("state")
         if not allow:
@@ -248,13 +264,14 @@ class OAuthAccess:
         code = _digest(args.get("code", ""))
         request = self.codes.get(code)
         verifier = args.get("code_verifier", "")
-        if (
-            request is None
-            or request["origin"] != origin
-            or request["client_id"] != args.get("client_id")
-            or request["redirect_uri"] != args.get("redirect_uri")
-            or not _VERIFIER.fullmatch(verifier)
-            or not hmac.compare_digest(_challenge(verifier), request["code_challenge"])
+        if request is None:
+            raise OAuthError("invalid_grant")
+        expected = request["origin"], request["client_id"], request["redirect_uri"]
+        supplied = origin, args.get("client_id"), args.get("redirect_uri")
+        if expected != supplied:
+            raise OAuthError("invalid_grant")
+        if not _VERIFIER.fullmatch(verifier) or not hmac.compare_digest(
+            _challenge(verifier), request["code_challenge"]
         ):
             raise OAuthError("invalid_grant")
         result = self._issue(origin, request["client_id"])

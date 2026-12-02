@@ -147,17 +147,23 @@ async def _consent(request, oauth):
     else:
         if request.content_type != "application/json":
             raise ValueError("Invalid OAuth consent request")
-        body = await request.json()
-        if request.method == "DELETE":
-            if body != {}:
-                raise ValueError("Invalid OAuth consent request")
-            oauth.revoke()
-            result = {"has_grants": False}
-        else:
-            if not isinstance(body, dict) or type(body.get("allow")) is not bool:
-                raise ValueError("Invalid OAuth consent request")
-            handle = body.get("request")
-            if not isinstance(handle, str) or len(handle) != 43:
-                raise ValueError("Invalid OAuth request handle")
-            result = {"redirect": oauth.decide(handle, body["allow"])}
+        result = _change_consent(request, oauth, await request.json())
     return web.json_response(result, headers=NO_STORE)
+
+
+def _change_consent(request, oauth, body):
+    """Admit an explicit revocation or a decision bound to the browser's HTTPS origin."""
+    if request.method == "DELETE":
+        if body != {}:
+            raise ValueError("Invalid OAuth consent request")
+        oauth.revoke()
+        return {"has_grants": False}
+    if not isinstance(body, dict) or type(body.get("allow")) is not bool:
+        raise ValueError("Invalid OAuth consent request")
+    handle = body.get("request")
+    if not isinstance(handle, str) or len(handle) != 43:
+        raise ValueError("Invalid OAuth request handle")
+    origin = https_origin(request.headers.get("Origin"))
+    if origin is None:
+        raise web.HTTPForbidden(headers=NO_STORE)
+    return {"redirect": oauth.decide(handle, origin, body["allow"])}

@@ -52,10 +52,10 @@ TCP port 8100. Access reads the mapping and uses the dedicated manual token
 for the LAN endpoint.
 
 The Home Assistant integration exposes an allowlist of public MCP and OAuth
-routes at the configured external HTTPS origin. It forwards bounded requests
+routes at the HTTPS origin accepted by the Home Assistant server. It forwards bounded requests
 to the app over the existing authenticated, pinned connection. Access
 confirms the HTTPS resource and its installation proof through browser discovery.
-The app grants scope only after a Home Assistant ingress consent decision.
+The app grants scope only after a Home Assistant ingress consent decision on that same origin.
 Authorization requests are short-lived and codes are single-use, with S256
 PKCE and exact registered callback binding. The app persists access and refresh
 token verifiers in its private technical data directory, outside the
