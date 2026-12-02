@@ -5,6 +5,47 @@ from os import environ
 from pathlib import Path
 
 
+def _suite_row(row, profile):
+    """Render one selection decision with its original reason or containing suite."""
+    suite = row["suite"]
+    parent = row["included_in"]
+    detail = ", ".join(
+        "`" + reason.replace("|", "&#124;").replace("`", "&#96;").replace("\n", " ") + "`"
+        for reason in row["reasons"]
+    )
+
+    if row["required"]:
+        decision = "Selected"
+        detail = detail or "Full policy: non-PR event or unavailable comparison evidence"
+    else:
+        decision = "Not selected"
+        detail = _omission_reason(profile)
+    if parent:
+        decision = "Included in " + parent
+        explanations = {
+            ("ci", "native"): "Complete native execution includes the CI policy tests",
+            (
+                "documentation",
+                "native",
+            ): "Complete native execution includes documentation regressions",
+            ("documentation", "ci"): "The CI policy route also executes documentation regressions",
+        }
+        parent_explanations = {
+            "unit-app": "The complete app suite contains this reviewed domain",
+            "databases": "The legacy functional database suite contains both correctness and transfer contracts",
+            "ha-controls": "The complete controls suite contains real remote solver handoff",
+        }
+        detail = explanations.get((suite, parent), parent_explanations.get(parent, detail))
+    return f"| {suite} | {decision} | {detail} |"
+
+
+def _omission_reason(profile):
+    """Explain why a suite did not get a separate execution."""
+    if profile == "documentation":
+        return "Focused documentation checks only"
+    return "No changed area requires this suite"
+
+
 def write_selection_summary(report):
     """Format captured base-policy decisions as Markdown without recomputing their meaning."""
     lines = [
@@ -17,37 +58,7 @@ def write_selection_summary(report):
         "| Suite | Decision | Changed areas requiring it |",
         "| --- | --- | --- |",
     ]
-    explanations = {
-        ("ci", "native"): "Complete native execution includes the CI policy tests",
-        ("documentation", "native"): "Complete native execution includes documentation regressions",
-        ("documentation", "ci"): "The CI policy route also executes documentation regressions",
-    }
-    parent_explanations = {
-        "unit-app": "The complete app suite contains this reviewed domain",
-        "databases": "The legacy functional database suite contains both correctness and transfer contracts",
-        "ha-controls": "The complete controls suite contains real remote solver handoff",
-    }
-    for row in report["suites"]:
-        suite = row["suite"]
-        parent = row["included_in"]
-        detail = ", ".join(
-            "`" + reason.replace("|", "&#124;").replace("`", "&#96;").replace("\n", " ") + "`"
-            for reason in row["reasons"]
-        )
-        if row["required"]:
-            decision = "Selected"
-            detail = detail or "Full policy: non-PR event or unavailable comparison evidence"
-        else:
-            decision = "Not selected"
-            detail = (
-                "Focused documentation checks only"
-                if report["profile"] == "documentation"
-                else "No changed area requires this suite"
-            )
-        if parent:
-            decision = "Included in " + parent
-            detail = explanations.get((suite, parent), parent_explanations.get(parent, detail))
-        lines.append(f"| {suite} | {decision} | {detail} |")
+    lines.extend(_suite_row(row, report["profile"]) for row in report["suites"])
     lines.extend(
         [
             "",

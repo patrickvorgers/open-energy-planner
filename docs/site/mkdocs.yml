@@ -37,6 +37,7 @@ nav:
       - Virtual-device sensors: docs/users/virtual-device-sensors.md
       - Configure OEP: docs/users/configuration.md
       - Installation settings: docs/users/installation.md
+      - Access and MCP: docs/users/access.md
       - Contract and prices: docs/users/contract.md
       - Understand forecasts: docs/users/forecasts.md
       - Appliances and requests: docs/users/appliances.md
