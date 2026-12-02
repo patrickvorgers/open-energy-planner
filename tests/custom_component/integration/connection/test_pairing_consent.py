@@ -138,8 +138,9 @@ def test_discovery_consent_reaches_authenticated_catalogue(tmp_path, monkeypatch
     async def record_catalogue(request, handler):
         """Collect successful catalogue traffic observed at the test TLS gateway."""
         response = await handler(request)
-        if request.method == "POST" and request.path == "/v1/ha/catalogue":
-            if response.status == 200 and json.loads(response.body).get("accepted") is True:
+        if (request.method, request.path, response.status) == ("POST", "/v1/ha/catalogue", 200):
+            result = json.loads(response.body)
+            if result.get("accepted") is True:
                 accepted.append(await request.json())
         return response
 
@@ -156,9 +157,11 @@ def test_discovery_consent_reaches_authenticated_catalogue(tmp_path, monkeypatch
         async with running_chain(live=True) as (hass, entry, upstream, _root):
             sensor = await _configure_catalogue_probe(hass)
             header = {"Authorization": "Bearer " + TOKEN}
-            async with ClientSession() as client:
-                async with client.get(upstream + "/v1/snapshot", headers=header) as response:
-                    instance = (await response.json())["instance_id"]
+            async with (
+                ClientSession() as client,
+                client.get(upstream + "/v1/snapshot", headers=header) as response,
+            ):
+                instance = (await response.json())["instance_id"]
             pairing = Pairing(tmp_path, instance)
             async with (
                 pinned_gateway(pairing, tmp_path, upstream, upstream + "/setup") as endpoint,
