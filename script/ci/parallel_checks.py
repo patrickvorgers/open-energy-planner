@@ -284,11 +284,12 @@ def _copy_preflight_reports(destination):
         shutil.copyfile(path, target)
 
 
-def _validate_lane_reports(profile, source, machine, suites, expected_identity):
+def _validate_lane_reports(source, machine, suites, expected_identity):
     """Verify a machine's completion marker and assigned JUnit artifacts."""
     lane = machine["lane"]
     name = machine["name"]
     browser_machine = machine["browser_machine"]
+    profile = expected_identity["profile"]
     document = json.loads((source / f"lane-completion-{name}.json").read_text("utf-8"))
     if lane == "browser":
         counts, allowed_reports = _validated_browser_reports(source, browser_machine, document)
@@ -334,9 +335,7 @@ def join_reports(profile, directory):
         name = machine["name"]
         suites = required[lane]
         source = directory / f"ci-reports-{name}"
-        allowed_reports = _validate_lane_reports(
-            profile, source, machine, suites, expected_identity
-        )
+        allowed_reports = _validate_lane_reports(source, machine, suites, expected_identity)
         split_reports = (
             allowed_reports if lane in DATABASE_CONTRACT_LANES or lane == "databases" else set()
         )
