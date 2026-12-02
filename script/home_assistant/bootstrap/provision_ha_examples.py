@@ -112,11 +112,15 @@ async def _provision_sidebar(session, url, journal):
 
 async def _provision_automation(request, journal, key, body):
     """Create a missing laboratory automation and preserve its one-time receipt."""
-    automation_id = "oep_lab_" + key.removeprefix("automation:").replace("-", "_")
-    path = "/api/config/automation/config/" + automation_id
-    if not await _automation_exists(request, path):
-        await _write_new_automation(request, journal, key, path, body)
+    if not await _automation_exists(request, _automation_path(key)):
+        await _write_new_automation(request, journal, key, body)
     journal.complete(key)
+
+
+def _automation_path(key):
+    """Use the same canonical native resource for the receipt's read and write."""
+    automation_id = "oep_lab_" + key.removeprefix("automation:").replace("-", "_")
+    return "/api/config/automation/config/" + automation_id
 
 
 async def _automation_exists(request, path):
@@ -130,14 +134,14 @@ async def _automation_exists(request, path):
     return True
 
 
-async def _write_new_automation(request, journal, key, path, body):
+async def _write_new_automation(request, journal, key, body):
     """Leave uncertain attempts durable and allow a safe retry after a confirmed rejection."""
     receipt = "attempted:" + key
     if receipt in journal.state["completed"]:
         return
     journal.complete(receipt)
     try:
-        await request("POST", path, json=body)
+        await request("POST", _automation_path(key), json=body)
     except ClientResponseError as error:
         if 400 <= error.status < 500:
             journal.discard(receipt)
