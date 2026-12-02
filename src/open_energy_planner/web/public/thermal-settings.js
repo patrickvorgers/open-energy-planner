@@ -215,7 +215,8 @@ async function loadBoilerChoices() {
 
 /** Accept an Energy choice only while its opening configuration still owns the editor. */
 function admitBoilerChoice(choice, opening) {
-    if (!choice || current !== opening || editing || saveState.busy) return null;
+    if (!choice) return null;
+    if (current !== opening || editing || saveState.busy) return null;
     return unassignedBoilerSource(choice.entity_id);
 }
 
