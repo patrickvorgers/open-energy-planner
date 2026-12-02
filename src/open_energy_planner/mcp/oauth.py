@@ -195,11 +195,18 @@ class OAuthAccess:
         """Replace one bounded credential snapshot atomically."""
         atomic_json(self.path, state, mode=0o600)
 
-    def has_grants(self):
-        """Report whether there is still an authorized client."""
-        return any(
-            grant["refresh_until"] > self.clock() for grant in self._read()["grants"].values()
+    def authorized_clients(self):
+        """List names once per client with a current OAuth grant."""
+        state = self._read()
+        now = self.clock()
+        client_ids = {
+            grant["client_id"] for grant in state["grants"].values() if grant["refresh_until"] > now
+        }
+        names = (
+            state["clients"].get(client_id, {}).get("client_name", "MCP client")
+            for client_id in client_ids
         )
+        return sorted(names, key=lambda name: (name.casefold(), name))
 
     def revoke(self):
         """Revoke grants and pending consent while preserving client registrations."""

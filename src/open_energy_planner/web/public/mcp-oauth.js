@@ -91,8 +91,7 @@ function bindConsent(api, field) {
 
 export function bindOAuth(api, field) {
     const checkConsent = bindConsent(api, field);
-    const revoke = field("https-revoke");
-    const status = field("https-status");
+    const loadClients = bindAuthorizedClients(api, field);
     const url = field("https-url");
     const prompt = field("https-setup-prompt");
     const copyStatus = field("https-copy-status");
@@ -105,12 +104,39 @@ export function bindOAuth(api, field) {
         "Help me add Open Energy Planner as a read-only MCP server in this client. Server URL: " + url.value +
         ". Use Streamable HTTP and the client's OAuth sign-in. Ask me to review access in Home Assistant."
     ), prompt, copyStatus, "HTTPS setup prompt");
+    return async proof => {
+        if (!proof) return;
+        installationProof = proof;
+        const httpsPanel = field("https");
+        httpsPanel.hidden = false;
+        void checkConsent();
+        void loadClients();
+        await refresh(proof, await loadNetwork());
+    };
+}
+
+/** Show names from the authenticated grant inventory and keep disconnect feedback nearby. */
+function bindAuthorizedClients(api, field) {
+    const list = field("clients");
+    const status = field("clients-status");
+    const revoke = field("https-revoke");
+
+    function render(clients, message) {
+        const rows = clients.map(name => {
+            const row = document.createElement("li");
+            row.textContent = name;
+            return row;
+        });
+        list.replaceChildren(...rows);
+        list.hidden = revoke.hidden = !rows.length;
+        status.textContent = message ?? (rows.length ? "" : "No authorized clients.");
+    }
+
     revoke.onclick = async () => {
         revoke.disabled = true;
         try {
             await api(CONSENT_PATH, "DELETE", {});
-            revoke.hidden = true;
-            status.textContent = "All OAuth clients disconnected.";
+            render([], "All OAuth clients disconnected.");
         } catch {
             status.textContent = "Could not disconnect OAuth clients. Try again.";
         } finally {
@@ -118,16 +144,13 @@ export function bindOAuth(api, field) {
         }
     };
 
-    return async proof => {
-        if (!proof) return;
-        installationProof = proof;
-        const httpsPanel = field("https");
-        httpsPanel.hidden = false;
-        void checkConsent();
-        void api(CONSENT_PATH).then(grants => {
-            revoke.hidden = !grants.has_grants;
-        }).catch(() => {});
-        await refresh(proof, await loadNetwork());
+    return async () => {
+        try {
+            const {clients} = await api(CONSENT_PATH);
+            render(clients);
+        } catch {
+            status.textContent = "Authorized clients could not be loaded. Reload to try again.";
+        }
     };
 }
 

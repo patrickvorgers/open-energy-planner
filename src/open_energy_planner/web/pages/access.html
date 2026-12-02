@@ -38,7 +38,12 @@
             <textarea id="mcp-https-setup-prompt" aria-label="HTTPS setup prompt" readonly rows="4" hidden></textarea>
             <p id="mcp-https-copy-status" class="mcp-feedback" role="status"></p>
         </div>
-        <button id="mcp-https-revoke" type="button" class="secondary" hidden>Disconnect all OAuth clients</button>
+        <section class="mcp-authorized-clients" aria-labelledby="mcp-clients-heading">
+            <h4 id="mcp-clients-heading">Authorized clients</h4>
+            <ul id="mcp-clients" hidden></ul>
+            <p id="mcp-clients-status" class="mcp-feedback" role="status">Loading authorized clients.</p>
+            <button id="mcp-https-revoke" type="button" class="secondary" hidden>Disconnect all OAuth clients</button>
+        </section>
     </section>
     <section id="mcp-consent" hidden aria-labelledby="mcp-consent-heading">
         <h3 id="mcp-consent-heading">Approve MCP access</h3>

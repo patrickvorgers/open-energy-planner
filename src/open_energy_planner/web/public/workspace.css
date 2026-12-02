@@ -297,6 +297,9 @@
 .workspace .mcp-connection .settings-summary dd { margin-inline-start:0; overflow-wrap:anywhere; }
 .workspace .mcp-feedback { margin-block:8px 0; }
 .workspace .mcp-feedback:empty { margin:0; }
+.workspace .mcp-authorized-clients { margin-block-start:20px; }
+.workspace .mcp-authorized-clients h4 { margin:0 0 8px; }
+.workspace .mcp-authorized-clients ul { margin:0 0 12px; padding-inline-start:20px; overflow-wrap:anywhere; }
 .workspace input[type="checkbox"],.workspace input[type="range"] { accent-color:var(--oep-blue); }
 .workspace .page-header p,.workspace label,.workspace .muted,.workspace #plan-description { color:var(--oep-muted); }
 .workspace .eyebrow,.workspace header p:first-child { color:var(--oep-blue); }

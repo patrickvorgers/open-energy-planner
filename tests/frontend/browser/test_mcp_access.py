@@ -98,7 +98,12 @@ def test_https_access_requires_this_installation_and_keeps_manual_host_editable(
     issuer = "/api/open_energy_planner/oauth"
     ingress = urlsplit(app_url).path
     app_origin = app_url.removesuffix(ingress)
-    state = {"proof": None, "matches": False, "decision": None, "has_grants": True}
+    state = {
+        "proof": None,
+        "matches": False,
+        "decision": None,
+        "clients": ["Desktop assistant", "Tablet assistant"],
+    }
     handle_id = "n" * 43
     consent = ingress + "/v1/mcp-oauth/consent"
     callback = "http://127.0.0.1:4625/callback"
@@ -130,12 +135,14 @@ def test_https_access_requires_this_installation_and_keeps_manual_host_editable(
                 state["decision"] = route.request.post_data_json
                 route.fulfill(json={"redirect": callback + "?code=synthetic-code"})
             elif route.request.method == "DELETE":
-                state["has_grants"] = False
+                state["clients"] = []
                 route.fulfill(json={"has_grants": False})
             elif urlsplit(route.request.url).query:
                 route.fulfill(json={"client_name": "Example AI client", "redirect_uri": callback})
             else:
-                route.fulfill(json={"has_grants": state["has_grants"]})
+                route.fulfill(
+                    json={"has_grants": bool(state["clients"]), "clients": state["clients"]}
+                )
         elif path == ingress + "/v1/events":
             route.fulfill(status=204)
         elif path == ingress + "/v1/mcp-access":
@@ -155,10 +162,14 @@ def test_https_access_requires_this_installation_and_keeps_manual_host_editable(
         "MCP is not reachable over HTTPS at this address."
     )
     expect(panel.get_by_role("button", name="Copy HTTPS URL")).to_be_hidden()
-    revoke = panel.get_by_role("button", name="Disconnect all OAuth clients")
+    clients = panel.get_by_role("region", name="Authorized clients")
+    expect(clients.get_by_role("listitem")).to_have_text(["Desktop assistant", "Tablet assistant"])
+    revoke = clients.get_by_role("button", name="Disconnect all OAuth clients")
     revoke.click()
     expect(revoke).to_be_hidden()
-    assert not state["has_grants"]
+    expect(clients.get_by_role("list")).to_be_hidden()
+    expect(clients.get_by_role("status")).to_have_text("All OAuth clients disconnected.")
+    assert not state["clients"]
     host = panel.get_by_label("Local hostname or IP address")
     local = panel.get_by_label("Local MCP server URL")
     expect(host).to_have_value("home.example.test")
@@ -170,6 +181,7 @@ def test_https_access_requires_this_installation_and_keeps_manual_host_editable(
     page.reload()
     https_url = panel.get_by_label("MCP server URL", exact=True)
     expect(https_url).to_have_value(origin + resource)
+    expect(clients.get_by_role("status")).to_have_text("No authorized clients.")
     assert https_url.evaluate("(field) => field.scrollWidth <= field.clientWidth")
     page.evaluate("""Object.defineProperty(navigator, "clipboard", {value: {
         writeText: async value => { window.copiedMcpValue = value; }

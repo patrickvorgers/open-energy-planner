@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import hashlib
+import json
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -152,6 +153,17 @@ async def _discovery(client):
     assert "/.well-known/oauth-protected-resource" + RESOURCE_PATH in rejected["challenge"]
 
 
+async def _authorized_clients(client):
+    """Expose the current client names only through authenticated ingress."""
+    async with client.get(CONSENT_PATH, headers=_ADMIN) as response:
+        assert response.status == 403
+    async with client.get(CONSENT_PATH, headers=_INGRESS) as response:
+        assert response.status == 200
+        body = await response.json()
+        assert body == {"has_grants": bool(body["clients"]), "clients": body["clients"]}
+        return body["clients"]
+
+
 def test_oauth_grants_read_only_refreshes_and_revokes(tmp_path):
     """Drive discovery, consent, real MCP, restart, rotation and revocation without exchanging HA tokens."""
 
@@ -169,8 +181,10 @@ def test_oauth_grants_read_only_refreshes_and_revokes(tmp_path):
         async with TestClient(TestServer(app())) as client:
             await _discovery(client)
             registered, handle = await _start(client)
+            assert await _authorized_clients(client) == []
             code = (await _decision(client, handle, allow=True))["code"][0]
             tokens = await _exchange_code(client, registered, code)
+            assert await _authorized_clients(client) == ["Test client"]
             public = await _tools(client, tokens["access_token"])
             authorization = "bearER   " + tokens["access_token"]
             for version, expected in (("bad-version", 400), ("2025-11-25", 405)):
@@ -207,9 +221,17 @@ def test_oauth_grants_read_only_refreshes_and_revokes(tmp_path):
                 "error": "invalid_grant"
             }
             assert (await _tools(client, rotated["access_token"]))["status"] == 200
+            assert await _authorized_clients(client) == ["Test client"]
+            storage = tmp_path / "mcp-oauth.json"
+            saved = json.loads(storage.read_text(encoding="utf-8"))
+            grant = next(iter(saved["grants"].values()))
+            atomic_json(storage, {**saved, "grants": {"expired": {**grant, "refresh_until": 0}}})
+            assert await _authorized_clients(client) == []
+            atomic_json(storage, saved)
             async with client.delete(CONSENT_PATH, headers=_INGRESS, json={}) as response:
                 assert await response.json() == {"has_grants": False}
             assert (await _tools(client, rotated["access_token"]))["status"] == 401
+            assert await _authorized_clients(client) == []
 
     asyncio.run(scenario())
 

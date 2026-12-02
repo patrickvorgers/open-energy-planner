@@ -30,7 +30,8 @@ routing for **/api/open_energy_planner/**,
 **/.well-known/oauth-authorization-server/api/open_energy_planner/oauth**. Leave the local MCP port off your
 router's forwarding rules.
 
-Use **Disconnect all OAuth clients** in Access to revoke their access immediately.
+**Authorized clients** lists clients with a current OAuth grant by their registered
+names. Use **Disconnect all OAuth clients** in Access to revoke their access immediately.
 A previously connected client needs fresh consent to reconnect. Its registration
 expires 90 days after its last successful OAuth token exchange.
 

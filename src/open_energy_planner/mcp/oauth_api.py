@@ -159,7 +159,11 @@ async def _consent(request, oauth):
     """Display, consume or revoke an OAuth grant through authenticated ingress."""
     if request.method == "GET":
         handle = request.query.get("request", "")
-        result = oauth.consent(handle) if handle else {"has_grants": oauth.has_grants()}
+        if handle:
+            result = oauth.consent(handle)
+        else:
+            clients = oauth.authorized_clients()
+            result = {"has_grants": bool(clients), "clients": clients}
     else:
         if request.content_type != "application/json":
             raise ValueError("Invalid OAuth consent request")
