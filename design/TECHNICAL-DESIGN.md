@@ -52,7 +52,7 @@ management, MCP protocol handling and projections of the existing read models. H
 maps host TCP port 61531 to the app’s separate MCP listener on TCP port 8100.
 Supervisor owns the configurable host mapping. OEP reads the active mapping for
 the Installation page. The management API uses the browser administration session.
-The MCP path requires its own bearer credential. See [MCP access](../docs/users/installation.md#mcp-access).
+The MCP path requires its own bearer credential. See [MCP access](../docs/users/access.md).
 
 Published-price composition automatically prefers a uniquely compatible loaded
 official HA Nord Pool entry. The integration owns discovery and public action
