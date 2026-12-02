@@ -38,6 +38,19 @@ def test_collection_changes_only_execution_mode_and_report(suite):
     assert collected[-2:] == ["-k", "retained"]
 
 
+def test_browser_collection_preserves_worker_assignment_and_ui_report():
+    """The browser image collects and runs the same worker's assigned tests."""
+    options = ["tests/frontend/browser", "-p", "script.ci.browser_shard", "--browser-shard", "1"]
+    for collect_only, report in (
+        (True, "--collect-only"),
+        (False, "--junitxml=results/ci/ui.xml"),
+    ):
+        arguments = pytest_arguments("browser", worker=1, collect_only=collect_only)
+        assert arguments == ["-m", "pytest", "-q", *options, report, "-p", "no:cacheprovider"]
+    with pytest.raises(ValueError, match="Invalid browser worker"):
+        pytest_arguments("browser", worker=-1, collect_only=True)
+
+
 @pytest.mark.parametrize("worker", [0, 1])
 def test_ha_collection_uses_the_real_worker_partition(worker):
     """Each preflight worker loads the same HA files and partition plugin as its real process."""

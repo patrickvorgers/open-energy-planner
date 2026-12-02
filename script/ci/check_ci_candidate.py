@@ -45,6 +45,15 @@ def require_included_base(repository, head, base, client):
         )
 
 
+def _add_file_names(rows, names):
+    """Validate each path once, across every page of the file inventory."""
+    for row in rows:
+        name = row.get("filename") if isinstance(row, dict) else None
+        if not isinstance(name, str) or not name or name in names:
+            raise VerificationError("Invalid or duplicate changed-file evidence")
+        names.add(name)
+
+
 def changed_files(repository, number, current, client):
     """Require a complete inventory of at most 150 changed files, without filtering file kinds."""
     count = current.get("changed_files")
@@ -55,16 +64,38 @@ def changed_files(repository, number, current, client):
         rows = client.get_list(f"repos/{repository}/pulls/{number}/files?per_page=100&page={page}")
         if not isinstance(rows, list) or not rows or len(rows) > 100:
             raise VerificationError("Incomplete changed-file evidence")
-        for row in rows:
-            name = row.get("filename") if isinstance(row, dict) else None
-            if not isinstance(name, str) or not name or name in names:
-                raise VerificationError("Invalid or duplicate changed-file evidence")
-            names.add(name)
+        _add_file_names(rows, names)
         if len(names) == count:
             return count
         if len(names) > count or len(rows) < 100:
             raise VerificationError("Changed-file count does not match its inventory")
     raise VerificationError("Changed-file evidence exceeds the page limit")
+
+
+def _check_page(result, head):
+    """Validate one page before accepting any check identities."""
+    rows = result.get("check_runs")
+    total = result.get("total_count")
+    if (
+        not isinstance(rows, list)
+        or len(rows) > CHECKS_PER_PAGE
+        or type(total) is not int
+        or total < 0
+    ) or not all(isinstance(row, dict) and row.get("head_sha") == head for row in rows):
+        raise VerificationError("Invalid or stale check-run evidence")
+    return rows, total
+
+
+def _has_evidence_id(row):
+    """Validate one numeric GitHub evidence identifier."""
+    identifier = row.get("id")
+    return type(identifier) is int and identifier > 0
+
+
+def _unique_evidence_ids(rows):
+    """Require positive integer evidence IDs with no duplicates across pages."""
+    ids = [row.get("id") for row in rows]
+    return all(_has_evidence_id(row) for row in rows) and len(set(ids)) == len(ids)
 
 
 def current_checks(repository, head, client):
@@ -74,26 +105,39 @@ def current_checks(repository, head, client):
         result = client.get(
             f"repos/{repository}/commits/{head}/check-runs?filter=all&per_page={CHECKS_PER_PAGE}&page={page}"
         )
-        rows = result.get("check_runs")
-        total = result.get("total_count")
-        if (
-            not isinstance(rows, list)
-            or len(rows) > CHECKS_PER_PAGE
-            or type(total) is not int
-            or total < 0
-            or any(not isinstance(row, dict) or row.get("head_sha") != head for row in rows)
-        ):
-            raise VerificationError("Invalid or stale check-run evidence")
+        rows, total = _check_page(result, head)
         checks.extend(rows)
-        if any(type(row.get("id")) is not int or row["id"] <= 0 for row in checks) or len(
-            {row["id"] for row in checks}
-        ) != len(checks):
+        if not _unique_evidence_ids(checks):
             raise VerificationError("Ambiguous check-run evidence")
         if len(checks) == total:
             return checks
         if not rows or len(checks) > total:
             raise VerificationError("Incomplete check-run evidence")
     raise VerificationError("Check-run evidence exceeds the page limit")
+
+
+def _metadata_skip(row, app_id):
+    """Identify publication-only skips that leave the last substantive result authoritative."""
+    if row.get("conclusion") != "skipped":
+        return False
+    if app_id == GITHUB_ACTIONS_APP_ID:
+        return True
+    if row.get("status") != "completed":
+        return False
+    if app_id == CODERABBIT_APP_ID:
+        return True
+    output = row.get("output")
+    return (
+        app_id == KODY_APP_ID
+        and isinstance(output, dict)
+        and output.get("title") == "Code Review Skipped"
+        and output.get("summary")
+        in {
+            "No New Commits (No changes detected since last review)",
+            "No changed files in this pull request.",
+            "Automated Review is disabled — Enable 'Automated Code Review' in General Settings",
+        }
+    )
 
 
 def latest_check(checks, name, app_id):
@@ -104,25 +148,7 @@ def latest_check(checks, name, app_id):
         if row.get("name") == name
         and isinstance(row.get("app"), dict)
         and row["app"].get("id") == app_id
-        and not (
-            row.get("conclusion") == "skipped"
-            and (
-                app_id == GITHUB_ACTIONS_APP_ID
-                or (app_id == CODERABBIT_APP_ID and row.get("status") == "completed")
-                or (
-                    app_id == KODY_APP_ID
-                    and row.get("status") == "completed"
-                    and isinstance(row.get("output"), dict)
-                    and row["output"].get("title") == "Code Review Skipped"
-                    and row["output"].get("summary")
-                    in {
-                        "No New Commits (No changes detected since last review)",
-                        "No changed files in this pull request.",
-                        "Automated Review is disabled — Enable 'Automated Code Review' in General Settings",
-                    }
-                )
-            )
-        )
+        and not _metadata_skip(row, app_id)
     ]
     return max(matching, key=lambda row: row["id"]) if matching else None
 
@@ -137,19 +163,8 @@ def require_prerequisites(checks):
             raise VerificationError(f"Current-head check has not passed: {name}")
 
 
-def require_coderabbit_review(checks):
-    """Reject green skipped/rate-limited results without completed substantive review phases."""
-    latest = latest_check(checks, "CodeRabbit", CODERABBIT_APP_ID)
-    if not latest or latest.get("status") != "completed" or latest.get("conclusion") != "success":
-        raise VerificationError("Current-head check has not passed: CodeRabbit")
-    output = latest.get("output")
-    if not isinstance(output, dict) or output.get("title") != "Finished":
-        raise VerificationError("CodeRabbit did not complete an actual review")
-    summary = output.get("summary")
-    if not isinstance(summary, str) or not re.match(
-        r"\AResult: Success - Review completed(?:\r?\n|\Z)", summary
-    ):
-        raise VerificationError("CodeRabbit review completion is unavailable")
+def _require_coderabbit_phases(summary):
+    """Reject missing, duplicate or incomplete substantive review phases."""
     required = {
         "Prepare review scope",
         "Prepare repository workspace",
@@ -170,6 +185,31 @@ def require_coderabbit_review(checks):
         )
 
 
+def require_coderabbit_review(checks):
+    """Reject green skipped/rate-limited results without completed substantive review phases."""
+    latest = latest_check(checks, "CodeRabbit", CODERABBIT_APP_ID)
+    if not latest or latest.get("status") != "completed" or latest.get("conclusion") != "success":
+        raise VerificationError("Current-head check has not passed: CodeRabbit")
+    output = latest.get("output")
+    if not isinstance(output, dict) or output.get("title") != "Finished":
+        raise VerificationError("CodeRabbit did not complete an actual review")
+    summary = output.get("summary")
+    if not isinstance(summary, str) or not re.match(
+        r"\AResult: Success - Review completed(?:\r?\n|\Z)", summary
+    ):
+        raise VerificationError("CodeRabbit review completion is unavailable")
+    _require_coderabbit_phases(summary)
+
+
+def _valid_comment_page(rows):
+    """Accept only bounded, identified PR comments with a readable body."""
+    return (
+        isinstance(rows, list)
+        and len(rows) <= CHECKS_PER_PAGE
+        and all(isinstance(row, dict) and isinstance(row.get("body"), str) for row in rows)
+    )
+
+
 def review_comments(repository, number, client):
     """Read complete bounded PR comments before trusting a provider's publication evidence."""
     comments = []
@@ -177,20 +217,10 @@ def review_comments(repository, number, client):
         rows = client.get_list(
             f"repos/{repository}/issues/{number}/comments?per_page=100&page={page}"
         )
-        if (
-            not isinstance(rows, list)
-            or len(rows) > CHECKS_PER_PAGE
-            or any(
-                not isinstance(row, dict)
-                or type(row.get("id")) is not int
-                or row["id"] <= 0
-                or not isinstance(row.get("body"), str)
-                for row in rows
-            )
-        ):
+        if not _valid_comment_page(rows) or not all(_has_evidence_id(row) for row in rows):
             raise VerificationError("Invalid review comment evidence")
         comments.extend(rows)
-        if len({row["id"] for row in comments}) != len(comments):
+        if not _unique_evidence_ids(comments):
             raise VerificationError("Duplicate review comment evidence")
         if len(rows) < CHECKS_PER_PAGE:
             return comments
@@ -211,24 +241,29 @@ def provider_comment(comment, login, bot_id, app_id):
     )
 
 
-def repowise_summary_matches(check_run, head, base):
-    """Bind the selected app's published check output to its head, base and run."""
+def _repowise_report_state(check_run):
+    """Parse only the trailing bounded state block from the check body."""
     output = check_run.get("output")
     report = output.get("text") if isinstance(output, dict) else None
     if not isinstance(report, str):
-        return False
+        return None
     # A report with no findings can begin with the metadata fence.
     normalized = "\n" + report.replace("\r\n", "\n").rstrip()
     _, fence, state_block = normalized.rpartition("\n```json\n")
     if not fence or not state_block.endswith("\n```"):
-        return False
+        return None
     state_json = state_block.removesuffix("\n```")
     if len(state_json) > MAX_REPOWISE_STATE_CHARACTERS:
-        return False
+        return None
     try:
-        state = json.loads(state_json)
+        return json.loads(state_json)
     except ValueError:
-        return False
+        return None
+
+
+def repowise_summary_matches(check_run, head, base):
+    """Bind the selected app's published check output to its head, base and run."""
+    state = _repowise_report_state(check_run)
     if not isinstance(state, dict) or type(state.get("run")) is not int:
         return False
     return (state.get("head"), state.get("base"), state["run"]) == (
@@ -293,6 +328,15 @@ def require_unchanged_repowise_scan(repository, head, base, client, accepted_sca
         raise VerificationError("RepoWise scanned this revision again. Review the replacement scan")
 
 
+def _require_codex_completion_fields(state):
+    """Require both finding fields for a completed code review."""
+    if state.get("status") == "completed" and any(
+        type(state.get(field)) is not bool
+        for field in ("has_any_findings", "has_unresolved_findings")
+    ):
+        raise VerificationError("Incomplete Codex review completion evidence")
+
+
 def codex_review_state(comments, head):
     """Read Codex's published code-review state, never treating reactions as completion.
 
@@ -318,11 +362,7 @@ def codex_review_state(comments, head):
         raise VerificationError("Invalid Codex code-review state") from None
     if not isinstance(state, dict) or state.get("commit_sha") != head:
         return None
-    if state.get("status") == "completed" and any(
-        type(state.get(field)) is not bool
-        for field in ("has_any_findings", "has_unresolved_findings")
-    ):
-        raise VerificationError("Incomplete Codex review completion evidence")
+    _require_codex_completion_fields(state)
     return state
 
 
@@ -368,6 +408,21 @@ def greptile_review_summary(comments, repository, head):
     )
 
 
+def _kody_review_completed(checks):
+    """Recognize Kody's reported substantive review completion."""
+    latest = latest_check(checks, "Kody Code Review", KODY_APP_ID)
+    if latest and latest.get("status") == "completed" and latest.get("conclusion") == "success":
+        output = latest.get("output")
+        if (
+            isinstance(output, dict)
+            and output.get("title") == "Code Review Complete"
+            and output.get("summary")
+            == "Review finished successfully. Suggestions (if any) were posted as PR/file comments."
+        ):
+            return True
+    return False
+
+
 def require_automated_review(checks, repository=None, number=None, head=None, client=None):
     """Accept published current-head review evidence from an authenticated provider.
 
@@ -379,16 +434,8 @@ def require_automated_review(checks, repository=None, number=None, head=None, cl
         return
     except VerificationError as error:
         coderabbit_error = str(error)
-    latest = latest_check(checks, "Kody Code Review", KODY_APP_ID)
-    if latest and latest.get("status") == "completed" and latest.get("conclusion") == "success":
-        output = latest.get("output")
-        if (
-            isinstance(output, dict)
-            and output.get("title") == "Code Review Complete"
-            and output.get("summary")
-            == "Review finished successfully. Suggestions (if any) were posted as PR/file comments."
-        ):
-            return
+    if _kody_review_completed(checks):
+        return
     if client is not None:
         comments = review_comments(repository, number, client)
         if greptile_completed_check(checks) and greptile_review_summary(comments, repository, head):
