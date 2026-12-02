@@ -14,12 +14,8 @@ from open_energy_planner.planning import InputSnapshot
 from tests.app.appliance.support import ENTITY, NOW
 
 
-@pytest.mark.parametrize("distinct", [True, False])
-@pytest.mark.parametrize("fixed", [False, True])
-def test_many_partial_uniform_profiles_keep_other_tasks_and_household_energy(
-    service, distinct, fixed
-):
-    """Partial or fixed shapes share identical grids or limit only excess distinct grids over 48 hours."""
+def _submit_partial_cycles(service, *, distinct, fixed):
+    """Enroll an ordinary cycle and many overlapping partial cycles."""
     count = 60 if fixed else 15
     partials = {
         f"sensor.partial_{index}_energy": index if distinct else 1 for index in range(1, count + 1)
@@ -65,19 +61,28 @@ def test_many_partial_uniform_profiles_keep_other_tasks_and_household_energy(
             ready,
         )
     if fixed:
-        data = deepcopy(service.state)
-        for entity, offset in partials.items():
-            # Represent immutable already-started work. No measurement or test plan grants start rights.
-            data["tasks"][entity].update(
-                status="running",
-                attempt={
-                    "id": "already-started",
-                    "status": "started",
-                    "start": (NOW - timedelta(seconds=offset)).isoformat(),
-                },
-            )
-        service.commit(data)
-    frozen = {entity: deepcopy(task["profile"]) for entity, task in service.state["tasks"].items()}
+        _record_started_cycles(service, partials)
+    return partials, other
+
+
+def _record_started_cycles(service, partials):
+    """Retain independently already-started work at its measured offsets."""
+    data = deepcopy(service.state)
+    for entity, offset in partials.items():
+        # Represent immutable already-started work. No measurement or test plan grants start rights.
+        data["tasks"][entity].update(
+            status="running",
+            attempt={
+                "id": "already-started",
+                "status": "started",
+                "start": (NOW - timedelta(seconds=offset)).isoformat(),
+            },
+        )
+    service.commit(data)
+
+
+def _uniform_window_snapshot(service, entities):
+    """Prepare a 48-hour horizon with independently known household and device energy."""
     residual = {
         "issued_at": NOW.isoformat(),
         "steps": [{"start": NOW.isoformat(), "duration_h": 48, "kwh": 2}],
@@ -104,27 +109,24 @@ def test_many_partial_uniform_profiles_keep_other_tasks_and_household_energy(
         100000,
         100000,
     )
-    snapshot = InputSnapshot(
+    return InputSnapshot(
         "snapshot", "configuration", NOW, "measurement", "forecast", "prices", problem
     )
-    prepared = service.prepare(snapshot, SimpleNamespace(), NOW)
-    assert service.issue is None
-    admitted_in_order = tuple(work.entity_id for work in prepared.problem.appliances)
-    admitted = set(admitted_in_order)
-    assert admitted_in_order == tuple(entity for entity in entities if entity in admitted)
-    assert other in admitted
-    assert (
-        (45 if fixed else 13) <= len(admitted) < len(entities)
-        if distinct
-        else len(admitted) == len(entities)
-    )
-    assert len(prepared.problem.intervals) <= 8192
+
+
+def _check_uniform_grid(intervals, *, distinct, fixed):
+    """Require bounded refinement and preserve a representative exact phase boundary."""
+    assert len(intervals) <= 8192
     if not distinct:
-        assert len(prepared.problem.intervals) < 1200
+        assert len(intervals) < 1200
         # A fixed cycle began one second early; a flexible cycle has a one-second final phase.
         offset = 299 if fixed else 1
         boundary = NOW + timedelta(seconds=offset)
-        assert any(interval.start == boundary for interval in prepared.problem.intervals)
+        assert any(interval.start == boundary for interval in intervals)
+
+
+def _check_retained_energy(prepared, entities, partials, admitted, *, fixed):
+    """Verify remaining household energy and unchanged excluded device forecasts."""
     # Every fixed run ends 42,900 seconds into the horizon, replacing .5*42900/(48*3600) kWh of expectation.
     # Short partial tasks replace only their cycle kWh within the full ready/deadline window.
     # The ordinary one-hour window replaces .5/48 kWh in either case.
@@ -145,6 +147,31 @@ def test_many_partial_uniform_profiles_keep_other_tasks_and_household_energy(
         if component.entity_id in set(entities) - admitted:
             assert component.steps == component.forecast_steps
             assert sum(step.kwh for step in component.steps) == pytest.approx(0.5)
+
+
+@pytest.mark.parametrize("distinct", [True, False])
+@pytest.mark.parametrize("fixed", [False, True])
+def test_many_partial_uniform_profiles_keep_other_tasks_and_household_energy(
+    service, distinct, fixed
+):
+    """Partial or fixed shapes share identical grids or limit only excess distinct grids over 48 hours."""
+    partials, other = _submit_partial_cycles(service, distinct=distinct, fixed=fixed)
+    entities = (*partials, other)
+    frozen = {entity: deepcopy(task["profile"]) for entity, task in service.state["tasks"].items()}
+    snapshot = _uniform_window_snapshot(service, entities)
+    prepared = service.prepare(snapshot, SimpleNamespace(), NOW)
+    assert service.issue is None
+    admitted_in_order = tuple(work.entity_id for work in prepared.problem.appliances)
+    admitted = set(admitted_in_order)
+    assert admitted_in_order == tuple(entity for entity in entities if entity in admitted)
+    assert other in admitted
+    assert (
+        (45 if fixed else 13) <= len(admitted) < len(entities)
+        if distinct
+        else len(admitted) == len(entities)
+    )
+    _check_uniform_grid(prepared.problem.intervals, distinct=distinct, fixed=fixed)
+    _check_retained_energy(prepared, entities, partials, admitted, fixed=fixed)
     assert {entity: task["profile"] for entity, task in service.state["tasks"].items()} == frozen
     service.accept_plan(
         {
@@ -162,17 +189,8 @@ def test_many_partial_uniform_profiles_keep_other_tasks_and_household_energy(
     )
 
 
-@pytest.mark.parametrize("composite", [False, True])
-@pytest.mark.parametrize("case", ["valid", "other_forecast", "catalogue", "limited_cycle"])
-def test_excluded_meter_replacement_uses_selected_forecast_and_validates_both(
-    service, composite, case, monkeypatch
-):
-    """Separate service removes .5 hours of chosen forecast. Invalid evidence retains the full original."""
-    intervals = tuple(Interval(NOW + timedelta(hours=index), 1, 0.2, 0, 0.9) for index in range(2))
-    problem = InstallationProblem(intervals, (), (), (), 5000, 5000)
-    snapshot = InputSnapshot(
-        "snapshot", "configuration", NOW, "measurement", "forecast", "prices", problem
-    )
+def _replacement_forecasts(service, *, composite, case):
+    """Build paired meter forecasts and optionally remove their authority."""
     residual = {
         "version": "residual-composite",
         "issued_at": NOW.isoformat(),
@@ -209,22 +227,57 @@ def test_excluded_meter_replacement_uses_selected_forecast_and_validates_both(
         unchosen["issued_at"] = (NOW - timedelta(hours=1)).isoformat()
     elif case == "catalogue":
         result["separated_entities"] = []
-    if case == "limited_cycle":
-        from open_energy_planner.appliances.cycles import service as cycle_service
+    return result, residual if composite else residual_baseline
 
-        data = deepcopy(service.state)
-        data["devices"][ENTITY] = {
-            "shiftable": True,
-            "profile": asdict(
-                CycleProfile(
-                    (1000, 3000, 500),
-                    phase_durations_seconds=(300, 30, 600),
-                )
-            ),
-        }
-        service.commit(data)
-        service.submit(ENTITY, "phase-limited", NOW, NOW + timedelta(hours=1), NOW)
-        monkeypatch.setattr(cycle_service, "MAX_PHASE_BOUNDARY_CHECKS", 0)
+
+def _submit_phase_limited_cycle(service, monkeypatch):
+    """Force an otherwise valid irregular profile to fail phase admission."""
+    from open_energy_planner.appliances.cycles import phase_grid
+
+    data = deepcopy(service.state)
+    data["devices"][ENTITY] = {
+        "shiftable": True,
+        "profile": asdict(
+            CycleProfile(
+                (1000, 3000, 500),
+                phase_durations_seconds=(300, 30, 600),
+            )
+        ),
+    }
+    service.commit(data)
+    service.submit(ENTITY, "phase-limited", NOW, NOW + timedelta(hours=1), NOW)
+    monkeypatch.setattr(phase_grid, "MAX_PHASE_BOUNDARY_CHECKS", 0)
+
+
+def _check_replacement_evidence(prepared, selected_residual, window, *, composite):
+    """Verify the exact replacement bounds, provenance and independently specified kWh."""
+    assert prepared.appliance_evidence == (selected_residual,)
+    component = next(item for item in prepared.load_components if item.entity_id == ENTITY)
+    assert component.forecast_version == ("meter-composite" if composite else "meter-baseline")
+    assert sum(step.kwh for step in component.forecast_steps) == pytest.approx(
+        0.4 if composite else 0.8
+    )
+    assert sum(step.kwh for step in component.steps) == pytest.approx(0.3 if composite else 0.6)
+    assert set(window) <= {step.start for step in prepared.problem.intervals}
+    assert sum(step.load_kwh for step in prepared.problem.intervals) == pytest.approx(
+        0.7 if composite else 1.2
+    )
+
+
+@pytest.mark.parametrize("composite", [False, True])
+@pytest.mark.parametrize("case", ["valid", "other_forecast", "catalogue", "limited_cycle"])
+def test_excluded_meter_replacement_uses_selected_forecast_and_validates_both(
+    service, composite, case, monkeypatch
+):
+    """Separate service removes .5 hours of chosen forecast. Invalid evidence retains the full original."""
+    intervals = tuple(Interval(NOW + timedelta(hours=index), 1, 0.2, 0, 0.9) for index in range(2))
+    problem = InstallationProblem(intervals, (), (), (), 5000, 5000)
+    snapshot = InputSnapshot(
+        "snapshot", "configuration", NOW, "measurement", "forecast", "prices", problem
+    )
+    result, selected_residual = _replacement_forecasts(service, composite=composite, case=case)
+    if case == "limited_cycle":
+        _submit_phase_limited_cycle(service, monkeypatch)
     tasks_before = deepcopy(service.state["tasks"])
     service.consumers.result = result
     demand = SimpleNamespace(
@@ -252,14 +305,4 @@ def test_excluded_meter_replacement_uses_selected_forecast_and_validates_both(
     assert service.issue is None
     assert prepared.problem.appliances == ()
     assert service._phase_limited_entities == ({ENTITY} if case == "limited_cycle" else set())
-    assert prepared.appliance_evidence == (residual if composite else residual_baseline,)
-    component = next(item for item in prepared.load_components if item.entity_id == ENTITY)
-    assert component.forecast_version == ("meter-composite" if composite else "meter-baseline")
-    assert sum(step.kwh for step in component.forecast_steps) == pytest.approx(
-        0.4 if composite else 0.8
-    )
-    assert sum(step.kwh for step in component.steps) == pytest.approx(0.3 if composite else 0.6)
-    assert {left, right} <= {step.start for step in prepared.problem.intervals}
-    assert sum(step.load_kwh for step in prepared.problem.intervals) == pytest.approx(
-        0.7 if composite else 1.2
-    )
+    _check_replacement_evidence(prepared, selected_residual, (left, right), composite=composite)
