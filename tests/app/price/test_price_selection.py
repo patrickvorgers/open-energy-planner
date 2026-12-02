@@ -55,24 +55,26 @@ def quality(tmp_path, area="NL"):
 
 def history(selection, *, error_a=0.02, error_b=0.015, bucket=1, area="NL", days=7):
     """Seed seven complete paired days. Zero actual price makes MAE independent arithmetic."""
+    targets = tuple(
+        NOW - timedelta(days=days) + timedelta(hours=index) for index in range(days * 24)
+    )
+    pairs = (
+        (
+            area,
+            bucket,
+            (target - timedelta(hours=30)).isoformat(),
+            target.isoformat(),
+            error_a,
+            error_b,
+            "a" * 64,
+            "b" * 64,
+        )
+        for target in targets
+    )
+    actuals = ((area, target.isoformat(), 0, "c" * 64) for target in targets)
     with closing(sqlite3.connect(selection.store.path)) as db, db:
-        for index in range(days * 24):
-            target = NOW - timedelta(days=days) + timedelta(hours=index)
-            stamp = target.isoformat()
-            db.execute(
-                "INSERT INTO oep_price_pairs VALUES (?,?,?,?,?,?,?,?)",
-                (
-                    area,
-                    bucket,
-                    (target - timedelta(hours=30)).isoformat(),
-                    stamp,
-                    error_a,
-                    error_b,
-                    "a" * 64,
-                    "b" * 64,
-                ),
-            )
-            db.execute("INSERT INTO oep_price_actuals VALUES (?,?,?,?)", (area, stamp, 0, "c" * 64))
+        db.executemany("INSERT INTO oep_price_pairs VALUES (?,?,?,?,?,?,?,?)", pairs)
+        db.executemany("INSERT INTO oep_price_actuals VALUES (?,?,?,?)", actuals)
 
 
 def assess(selection, day=0):

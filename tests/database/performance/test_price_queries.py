@@ -1,6 +1,7 @@
 """Bound price evidence ingestion, current decision reads and the scoring window."""
 
 import json
+from contextlib import contextmanager
 from dataclasses import replace
 from datetime import timedelta
 from itertools import islice
@@ -73,15 +74,9 @@ def elapsed(call):
     return {"median_ms": median(samples), "samples_ms": samples}
 
 
-@pytest.mark.parametrize("identified", [False, True])
-def test_five_year_history_uses_bounded_reads_and_recent_scoring(selection_store, identified):
-    """Five hourly years retain every row. Three indexed latest reads and a 30-day score match independent arithmetic."""
-    adapter, area = selection_store
-    if identified:
-        adapter = SqlAlchemySelectionStore(adapter.engine, sources=("primary", "alternative"))
+def _seed_retained_history(adapter, area):
+    """Populate five fixture years and update the database planner statistics once."""
     pair_table, decision_table = adapter.pairs, adapter.decisions
-    assert adapter.load(area) == {}
-    hours = int((END - START).total_seconds() / 3600)
     with adapter.engine.begin() as connection:
         insert_rows(
             connection, pair_table, ({**row, **adapter.identities} for row in retained_pairs(area))
@@ -94,39 +89,109 @@ def test_five_year_history_uses_bounded_reads_and_recent_scoring(selection_store
         )
         analyze(connection, (pair_table, ACTUALS, decision_table))
 
+
+@contextmanager
+def _capture_queries(engine):
+    """Capture statements from the real adapter, including its daily decision insert."""
     captured = []
 
     def capture(_connection, _cursor, statement, parameters, _context, _many):
-        """Observe real adapter SQL so the proof cannot silently benchmark a disconnected replacement query."""
-        if statement.lstrip().upper().startswith("SELECT"):
+        """Keep SQL and bindings for replay against each backend's query planner."""
+        if statement.lstrip().upper().startswith(("SELECT", "INSERT")):
             captured.append((statement, parameters))
 
-    event.listen(adapter.engine, "before_cursor_execute", capture)
+    event.listen(engine, "before_cursor_execute", capture)
     try:
-        states = adapter.load(area)
+        yield captured
     finally:
-        event.remove(adapter.engine, "before_cursor_execute", capture)
-    assert len(captured) == 3
+        event.remove(engine, "before_cursor_execute", capture)
+
+
+def _explain_latest(engine, statement, parameters):
+    """Verify one bounded indexed probe per bucket without sorting retained history."""
+    with engine.connect() as connection:
+        assert len(connection.exec_driver_sql(statement, parameters).all()) == 3
+        plan = explain(connection, statement, parameters)
+    text = json.dumps(plan).lower()
+    assert "temp b-tree" not in text
+    assert '"node type": "sort"' not in text
+    assert '"using_filesort": true' not in text
+    return plan
+
+
+def _explain_score(adapter, statements, identified):
+    """Require one indexed scoring statement and one write for the pending decisions."""
+    scores = [(sql, params) for sql, params in statements if "GROUP BY" in sql.upper()]
+    assert len(scores) == 1
+    inserts = [sql for sql, _ in statements if sql.lstrip().upper().startswith("INSERT")]
+    assert len(inserts) == 1 and adapter.decisions.name in inserts[0]
+    ((sql, params),) = scores
+    with adapter.engine.connect() as connection:
+        plan = explain(connection, sql, params)
+    assert ("oep_comparison_targets" if identified else PRICE_PAIR_TARGETS.name) in json.dumps(plan)
+    return plan
+
+
+def _assert_history_retained(adapter, area, hours, baseline_rows):
+    """Verify complete retained input and exactly three additional daily decisions."""
+    with adapter.engine.connect() as connection:
+        for table, count in (
+            (adapter.pairs, hours * 6),
+            (ACTUALS, hours),
+            (adapter.decisions, baseline_rows + 3),
+        ):
+            assert (
+                connection.scalar(
+                    select(func.count()).select_from(table).where(table.c.area == area)
+                )
+                == count
+            )
+
+
+def _assert_recent_scores(scored):
+    """Check all independent 30-day lead buckets against fixed arithmetic."""
+    for bucket in range(3):
+        assert scored[bucket]["primary_mae"] == pytest.approx(0.02)
+        assert scored[bucket]["alternative_mae"] == pytest.approx(0.01)
+        assert scored[bucket]["matched_hours"] == 720
+        assert scored[bucket]["settled_days"] == 30
+
+
+def _write_history_report(adapter, identified, report):
+    """Keep the original native plans and timing evidence in the CI results."""
+    output = Path("results/ci")
+    output.mkdir(parents=True, exist_ok=True)
+    (
+        output
+        / f"price-history-{'identified-' if identified else ''}{adapter.engine.dialect.name}.json"
+    ).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+
+
+@pytest.mark.parametrize("identified", [False, True])
+def test_five_year_history_uses_bounded_reads_and_recent_scoring(selection_store, identified):
+    """Five hourly years retain every row. One indexed latest query and a 30-day score match independent arithmetic."""
+    adapter, area = selection_store
+    if identified:
+        adapter = SqlAlchemySelectionStore(adapter.engine, sources=("primary", "alternative"))
+    assert adapter.load(area) == {}
+    hours = int((END - START).total_seconds() / 3600)
+    _seed_retained_history(adapter, area)
+
+    with _capture_queries(adapter.engine) as captured:
+        states = adapter.load(area)
+    assert len(captured) == 1
     assert {bucket: value["assessed_on"] for bucket, value in states.items()} == {
         0: "2026-10-21",
         1: "2026-10-20",
         2: "2026-10-19",
     }
-    with adapter.engine.connect() as connection:
-        latest_plans = []
-        for statement, parameters in captured:
-            assert len(connection.exec_driver_sql(statement, parameters).all()) == 1
-            plan = explain(connection, statement, parameters)
-            text = json.dumps(plan).lower()
-            assert "temp b-tree" not in text
-            assert '"node type": "sort"' not in text
-            assert '"using_filesort": true' not in text
-            latest_plans.append(plan)
+    ((latest_query, latest_parameters),) = captured
+    latest_plans = [_explain_latest(adapter.engine, latest_query, latest_parameters)]
 
     baseline_query = (
-        select(decision_table)
-        .where(decision_table.c.area == area, *adapter._scope(decision_table))
-        .order_by(decision_table.c.day)
+        select(adapter.decisions)
+        .where(adapter.decisions.c.area == area, *adapter._scope(adapter.decisions))
+        .order_by(adapter.decisions.c.day)
     )
 
     def read_old_history():
@@ -139,40 +204,14 @@ def test_five_year_history_uses_bounded_reads_and_recent_scoring(selection_store
     baseline_timing = elapsed(read_old_history)
     latest_timing = elapsed(lambda: adapter.load(area))
     selector = ForecastSelection(adapter, area, "primary", "alternative")
-    captured.clear()
-    event.listen(adapter.engine, "before_cursor_execute", capture)
     start = perf_counter()
-    try:
+    with _capture_queries(adapter.engine) as captured:
         scored = adapter.update(area, (), (), END, WINDOW_START, selector.decide)
-    finally:
-        update_ms = (perf_counter() - start) * 1000
-        event.remove(adapter.engine, "before_cursor_execute", capture)
-    scores = [(sql, params) for sql, params in captured if "GROUP BY" in sql.upper()]
-    assert len(scores) == 3
-    with adapter.engine.connect() as connection:
-        score_plans = [explain(connection, sql, params) for sql, params in scores]
-        for plan in score_plans:
-            assert (
-                "oep_comparison_targets" if identified else PRICE_PAIR_TARGETS.name
-            ) in json.dumps(plan)
-        for bucket in range(3):
-            assert scored[bucket]["primary_mae"] == pytest.approx(0.02)
-            assert scored[bucket]["alternative_mae"] == pytest.approx(0.01)
-            assert scored[bucket]["matched_hours"] == 720
-            assert scored[bucket]["settled_days"] == 30
+    update_ms = (perf_counter() - start) * 1000
+    score_plans = [_explain_score(adapter, captured, identified)]
+    _assert_recent_scores(scored)
     assert adapter.load(area) == scored
-    with adapter.engine.connect() as connection:
-        for table, count in (
-            (pair_table, hours * 6),
-            (ACTUALS, hours),
-            (decision_table, baseline_rows + 3),
-        ):
-            assert (
-                connection.scalar(
-                    select(func.count()).select_from(table).where(table.c.area == area)
-                )
-                == count
-            )
+    _assert_history_retained(adapter, area, hours, baseline_rows)
     report = {
         "backend": adapter.engine.dialect.name,
         "identified_comparison": identified,
@@ -188,12 +227,7 @@ def test_five_year_history_uses_bounded_reads_and_recent_scoring(selection_store
         "latest_query_plans": latest_plans,
         "score_query_plans": score_plans,
     }
-    output = Path("results/ci")
-    output.mkdir(parents=True, exist_ok=True)
-    (
-        output
-        / f"price-history-{'identified-' if identified else ''}{adapter.engine.dialect.name}.json"
-    ).write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
+    _write_history_report(adapter, identified, report)
 
 
 @pytest.mark.parametrize("identified", [False, True])

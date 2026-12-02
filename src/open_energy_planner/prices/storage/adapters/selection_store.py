@@ -196,52 +196,74 @@ class SqlAlchemySelectionStore:
 
     def _assess_pending_buckets(self, connection, area, day, window_start, decide):
         """Append at most one daily assessment for each lead-time bucket."""
-        pair_table, decision_table = self.pairs, self.decisions
         states = load_states(connection, area, self.decisions, self.identities)
-        for bucket in range(LEAD_BUCKET_COUNT):
-            old = states.get(bucket, {})
-            if old.get("assessed_on") == day.date().isoformat():
-                continue
-            rows = connection.execute(
-                select(
-                    pair_table.c.target,
-                    func.avg(func.abs(pair_table.c.primary_price - ACTUALS.c.price)),
-                    func.avg(func.abs(pair_table.c.alternative_price - ACTUALS.c.price)),
-                )
-                .join(
-                    ACTUALS,
-                    (pair_table.c.area == ACTUALS.c.area)
-                    & (pair_table.c.target == ACTUALS.c.target),
-                )
-                .where(
-                    *self._scope(pair_table),
-                    pair_table.c.area == area,
-                    pair_table.c.bucket == bucket,
-                    pair_table.c.target >= window_start.isoformat(),
-                    pair_table.c.target < day.isoformat(),
-                )
-                .group_by(pair_table.c.target)
-            ).all()
-            score = ForecastScore(
-                sum(row[1] for row in rows) / len(rows) if rows else None,
-                sum(row[2] for row in rows) / len(rows) if rows else None,
-                len(rows),
-                len({row[0][:10] for row in rows}),
+        assessed_on = day.date().isoformat()
+        pending = {
+            bucket: states.get(bucket, {})
+            for bucket in range(LEAD_BUCKET_COUNT)
+            if states.get(bucket, {}).get("assessed_on") != assessed_on
+        }
+        if not pending:
+            return
+
+        scored = self._matched_hours(connection, area, pending, (window_start, day))
+        decisions = [
+            self._decision_row(area, bucket, decide(old, _score(scored[bucket]), day))
+            for bucket, old in pending.items()
+        ]
+        connection.execute(self.decisions.insert().values(decisions))
+
+    def _matched_hours(self, connection, area, buckets, window):
+        """Group each pending bucket's recent published matches by the original target hour."""
+        start, end = window
+        pair = self.pairs
+        result = {bucket: [] for bucket in buckets}
+        rows = connection.execute(
+            select(
+                pair.c.bucket,
+                pair.c.target,
+                func.avg(func.abs(pair.c.primary_price - ACTUALS.c.price)),
+                func.avg(func.abs(pair.c.alternative_price - ACTUALS.c.price)),
             )
-            decision = decide(old, score, day)
-            connection.execute(
-                decision_table.insert().values(
-                    **self.identities,
-                    area=area,
-                    bucket=bucket,
-                    day=decision["assessed_on"],
-                    preferred=decision["preferred_source"],
-                    challenger=decision["challenger"],
-                    streak=decision["streak"],
-                    primary_mae=decision["primary_mae"],
-                    alternative_mae=decision["alternative_mae"],
-                    hours=decision["matched_hours"],
-                    days=decision["settled_days"],
-                    reason=decision["reason"],
-                )
+            .join(ACTUALS, (pair.c.area == ACTUALS.c.area) & (pair.c.target == ACTUALS.c.target))
+            .where(
+                *self._scope(pair),
+                pair.c.area == area,
+                pair.c.bucket.in_(tuple(buckets)),
+                pair.c.target >= start.isoformat(),
+                pair.c.target < end.isoformat(),
             )
+            .group_by(pair.c.bucket, pair.c.target)
+            .order_by(pair.c.bucket, pair.c.target)
+        )
+        for bucket, target, primary, alternative in rows:
+            result[bucket].append((target, primary, alternative))
+        return result
+
+    def _decision_row(self, area, bucket, decision):
+        """Persist the policy result under its original market and provider identities."""
+        return {
+            **self.identities,
+            "area": area,
+            "bucket": bucket,
+            "day": decision["assessed_on"],
+            "preferred": decision["preferred_source"],
+            "challenger": decision["challenger"],
+            "streak": decision["streak"],
+            "primary_mae": decision["primary_mae"],
+            "alternative_mae": decision["alternative_mae"],
+            "hours": decision["matched_hours"],
+            "days": decision["settled_days"],
+            "reason": decision["reason"],
+        }
+
+
+def _score(rows):
+    """Weight each matched hour equally after averaging its original receipts."""
+    count = len(rows)
+    return ForecastScore(
+        sum(primary for _, primary, _ in rows) / count if count else None,
+        sum(alternative for _, _, alternative in rows) / count if count else None,
+        count,
+        len({target[:10] for target, _, _ in rows}),
+    )
