@@ -16,6 +16,38 @@ from tests.frontend.browser.helpers import add_thermal_appliance
 ASSETS = Path(__file__).resolve().parents[3] / "src/open_energy_planner/web"
 
 
+def _serve_thermal_asset(route, path):
+    """Serve the real monitor or Settings page with its existing static assets."""
+    if path in ("/thermal", "/appliance-settings/thermal"):
+        filename = "thermal.html" if path == "/thermal" else "appliance-settings/thermal.html"
+        html = (
+            (ASSETS / "pages" / filename).read_text(encoding="utf-8").replace("__OEP_BASE__", "/")
+        )
+        html = html.replace(
+            "<!-- OEP_NAVIGATION -->",
+            '<aside class="sidebar"><nav><a href="/thermal">Thermal storage</a></nav></aside>',
+        )
+        html = html.replace(
+            "<!-- OEP_APPLIANCE_SETTINGS -->",
+            (ASSETS / "partials/appliance-settings-navigation.html").read_text(encoding="utf-8"),
+        )
+        route.fulfill(body=html, content_type="text/html")
+    elif path.startswith("/setup/"):
+        asset = ASSETS / "public" / path.removeprefix("/setup/")
+        content_type = (
+            "text/javascript"
+            if asset.suffix == ".js"
+            else "text/css"
+            if asset.suffix == ".css"
+            else "image/svg+xml"
+            if asset.suffix == ".svg"
+            else "font/ttf"
+        )
+        route.fulfill(path=asset, content_type=content_type)
+    else:
+        route.abort()
+
+
 @pytest.fixture(
     params=[
         {"width": 1440, "height": 1000},
@@ -33,92 +65,74 @@ def thermal_page(browser, request):
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
 
+    def read_consumers(route):
+        """Return selectable meters independently of the current application settings."""
+        options = state["document"]["energy_consumers"] + [
+            {
+                "entity_id": "sensor.spare_boiler_energy",
+                "name": "Spare boiler",
+                "upstream": None,
+            }
+        ]
+        meters = [row["energy_entity"] for row in state["document"]["configuration"]["stores"]]
+        route.fulfill(
+            json={
+                "options": options,
+                "selected": [],
+                "charging_meters": [],
+                "thermal_meters": meters,
+            }
+        )
+
+    def save_configuration(route):
+        """Model the version guard while retaining the exact requested configuration."""
+        body = route.request.post_data_json
+        state["posts"].append(body)
+        if (
+            state["reject"]
+            or body["expected_version"] != state["document"]["configuration_version"]
+        ):
+            route.fulfill(status=400, body="Thermal settings changed. Refresh before saving")
+            return
+        state["document"]["configuration"] = deepcopy(body["configuration"])
+        state["document"]["configuration_version"] = "c" * 64
+        route.fulfill(json=state["document"])
+
+    def apply_intent(route):
+        """Apply a valid request to its selected boiler and both visible representations."""
+        body = route.request.post_data_json
+        state["intents"].append(body)
+        assert set(body) == {"device_id", "field", "value"}
+        assert body["device_id"] in {row["id"] for row in state["document"]["devices"]}
+        assert body["field"] in ("minimum_c", "enabled")
+        if state["reject"]:
+            route.fulfill(status=400, body="Thermal request rejected")
+            return
+        for rows in (
+            state["document"]["configuration"]["stores"],
+            state["document"]["devices"],
+        ):
+            row = next(row for row in rows if row["id"] == body["device_id"])
+            row[body["field"]] = body["value"]
+        route.fulfill(json=state["document"])
+
     def serve(route):
-        """Return deterministic API evidence and otherwise load the repository's real web assets."""
+        """Pass read, write and asset requests to their independent fixture owners."""
         path = urlsplit(route.request.url).path
         if path == "/setup/session":
             route.fulfill(json={"ingress": True, "timezone": "Europe/Amsterdam"})
         elif path == "/v1/consumers":
-            options = state["document"]["energy_consumers"] + [
-                {
-                    "entity_id": "sensor.spare_boiler_energy",
-                    "name": "Spare boiler",
-                    "upstream": None,
-                }
-            ]
-            meters = [row["energy_entity"] for row in state["document"]["configuration"]["stores"]]
-            route.fulfill(
-                json={
-                    "options": options,
-                    "selected": [],
-                    "charging_meters": [],
-                    "thermal_meters": meters,
-                }
-            )
+            read_consumers(route)
         elif path == "/v1/thermal":
             route.fulfill(json=state["document"])
         elif path == "/v1/ha/source-choices/thermal":
             route.fulfill(json={"pending": False, "catalogue": state["document"]["catalogue"]})
         elif path == "/v1/thermal/configuration":
-            body = route.request.post_data_json
-            state["posts"].append(body)
-            if (
-                state["reject"]
-                or body["expected_version"] != state["document"]["configuration_version"]
-            ):
-                route.fulfill(status=400, body="Thermal settings changed. Refresh before saving")
-                return
-            state["document"]["configuration"] = deepcopy(body["configuration"])
-            state["document"]["configuration_version"] = "c" * 64
-            route.fulfill(json=state["document"])
+            save_configuration(route)
         elif path == "/v1/thermal/intent":
-            body = route.request.post_data_json
-            state["intents"].append(body)
-            assert set(body) == {"device_id", "field", "value"}
-            assert body["device_id"] in {row["id"] for row in state["document"]["devices"]}
-            assert body["field"] in ("minimum_c", "enabled")
-            if state["reject"]:
-                route.fulfill(status=400, body="Thermal request rejected")
-                return
-            for rows in (
-                state["document"]["configuration"]["stores"],
-                state["document"]["devices"],
-            ):
-                row = next(row for row in rows if row["id"] == body["device_id"])
-                row[body["field"]] = body["value"]
-            route.fulfill(json=state["document"])
-        elif path in ("/thermal", "/appliance-settings/thermal"):
-            filename = "thermal.html" if path == "/thermal" else "appliance-settings/thermal.html"
-            html = (
-                (ASSETS / "pages" / filename)
-                .read_text(encoding="utf-8")
-                .replace("__OEP_BASE__", "/")
-            )
-            html = html.replace(
-                "<!-- OEP_NAVIGATION -->",
-                '<aside class="sidebar"><nav><a href="/thermal">Thermal storage</a></nav></aside>',
-            )
-            html = html.replace(
-                "<!-- OEP_APPLIANCE_SETTINGS -->",
-                (ASSETS / "partials/appliance-settings-navigation.html").read_text(
-                    encoding="utf-8"
-                ),
-            )
-            route.fulfill(body=html, content_type="text/html")
-        elif path.startswith("/setup/"):
-            asset = ASSETS / "public" / path.removeprefix("/setup/")
-            content_type = (
-                "text/javascript"
-                if asset.suffix == ".js"
-                else "text/css"
-                if asset.suffix == ".css"
-                else "image/svg+xml"
-                if asset.suffix == ".svg"
-                else "font/ttf"
-            )
-            route.fulfill(path=asset, content_type=content_type)
+            apply_intent(route)
         else:
-            route.abort()
+            _serve_thermal_asset(route, path)
 
     page.route("http://thermal.test/**", serve)
     page.goto("http://thermal.test/appliance-settings/thermal")
@@ -163,10 +177,8 @@ def test_add_application_lists_all_thermal_types_and_cancel_keeps_the_current_bo
     assert state["posts"] == []
 
 
-def test_space_heating_area_controls_source_filter_and_preserves_boiler(thermal_page):
-    """Use real Settings controls to filter sources, cancel drafts and save alongside the boiler."""
-    page, state = thermal_page
-    document = state["document"]
+def _add_room_catalogue(document):
+    """Populate real chooser categories, including meters held by EV and appliance cycles."""
     document["catalogue"]["areas"] = [
         {"id": "attic", "name": "Attic"},
         {"id": "living", "name": "Living room"},
@@ -189,11 +201,10 @@ def test_space_heating_area_controls_source_filter_and_preserves_boiler(thermal_
         if identity.startswith("sensor."):
             document["energy_consumers"].append({"entity_id": identity, "name": label})
     document["occupied_meters"] = ["sensor.reserved_ev", "sensor.reserved_cycle"]
-    page.reload()
-    saved_boiler = deepcopy(document["configuration"]["stores"])
-    page.get_by_role("button", name="Add application", exact=True).click()
-    page.get_by_role("button", name="Continue", exact=True).click()
-    expect(page.locator("#thermal-editor")).to_be_visible(timeout=4000)
+
+
+def _select_shared_heat_source(page):
+    """Check room-first filtering, include other rooms, and choose the shared meter."""
     page.get_by_label("Heating area", exact=True).select_option("living")
     climate = page.get_by_label("Temperature and target", exact=True)
     assert climate.locator("optgroup").evaluate_all(
@@ -213,6 +224,19 @@ def test_space_heating_area_controls_source_filter_and_preserves_boiler(thermal_
     )
     devices.select_option("sensor.quatt")
     picker.get_by_role("button", name="Add source", exact=True).click()
+
+
+def test_space_heating_area_controls_source_filter_and_preserves_boiler(thermal_page):
+    """Use real Settings controls to filter sources, cancel drafts and save alongside the boiler."""
+    page, state = thermal_page
+    document = state["document"]
+    _add_room_catalogue(document)
+    page.reload()
+    saved_boiler = deepcopy(document["configuration"]["stores"])
+    page.get_by_role("button", name="Add application", exact=True).click()
+    page.get_by_role("button", name="Continue", exact=True).click()
+    expect(page.locator("#thermal-editor")).to_be_visible(timeout=4000)
+    _select_shared_heat_source(page)
     power = page.get_by_label("Electrical input at full load (W)", exact=True)
     expect(power).to_have_count(0)
     page.get_by_label("Allow scheduling", exact=True).check()
@@ -906,14 +930,10 @@ def test_late_thermal_evidence_cannot_undo_committed_intent(thermal_monitor_page
     assert state["document"]["devices"][0]["enabled"] is False
 
 
-@pytest.mark.parametrize("failed_refresh", [False, True])
-def test_selecting_boiler_aligns_controls_evidence_and_intents_before_refresh(
-    thermal_monitor_page, failed_refresh
-):
-    """Two distinct boiler snapshots must switch synchronously even when refreshing is delayed or fails."""
-    page, state = thermal_monitor_page
+def _add_loft_boiler(document):
+    """Expose a separate archived plan, readings and configuration for a second boiler."""
     second_id = "00000000-0000-4000-8000-000000000102"
-    second = deepcopy(state["document"]["devices"][0])
+    second = deepcopy(document["devices"][0])
     second.update(
         id=second_id,
         name="Loft boiler",
@@ -927,7 +947,7 @@ def test_selecting_boiler_aligns_controls_evidence_and_intents_before_refresh(
     second["actual"].update(temperature_c=61.75, power_w=3000)
     for interval in second["planned"]:
         interval.update(power_w=3000, end_c=63.5)
-    configuration = deepcopy(state["document"]["configuration"]["stores"][0])
+    configuration = deepcopy(document["configuration"]["stores"][0])
     configuration.update(
         id=second_id,
         energy_entity="sensor.loft_boiler_energy",
@@ -937,14 +957,14 @@ def test_selecting_boiler_aligns_controls_evidence_and_intents_before_refresh(
         minimum_c=52.125,
         enabled=False,
     )
-    state["document"]["energy_consumers"].append(
+    document["energy_consumers"].append(
         {"entity_id": "sensor.loft_boiler_energy", "name": "Loft boiler", "upstream": None}
     )
     for entity_id, device_class, unit in (
         ("sensor.loft_boiler_temperature", "temperature", "°C"),
         ("sensor.loft_boiler_power", "power", "W"),
     ):
-        state["document"]["catalogue"]["entities"].append(
+        document["catalogue"]["entities"].append(
             {
                 "entity_id": entity_id,
                 "name": device_class.capitalize(),
@@ -953,8 +973,18 @@ def test_selecting_boiler_aligns_controls_evidence_and_intents_before_refresh(
                 "unit": unit,
             }
         )
-    state["document"]["devices"].append(second)
-    state["document"]["configuration"]["stores"].append(configuration)
+    document["devices"].append(second)
+    document["configuration"]["stores"].append(configuration)
+    return second_id
+
+
+@pytest.mark.parametrize("failed_refresh", [False, True])
+def test_selecting_boiler_aligns_controls_evidence_and_intents_before_refresh(
+    thermal_monitor_page, failed_refresh
+):
+    """Two distinct boiler snapshots must switch synchronously even when refreshing is delayed or fails."""
+    page, state = thermal_monitor_page
+    second_id = _add_loft_boiler(state["document"])
     page.get_by_role("button", name="Refresh evidence", exact=True).click()
     expect(page.locator("#thermal-store-select option")).to_have_count(2)
     requests = []
