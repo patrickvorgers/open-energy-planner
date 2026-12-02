@@ -35,17 +35,20 @@ function summaryInputValue(input, feedInDisabled) {
     return input.selectedOptions?.[0]?.textContent || input.value;
 }
 
+/** Show effective grid feed-in permission and the configured state of other switches. */
 function checkboxSummary(input, feedInDisabled) {
     if (input.id === "allow-feed-in" && feedInDisabled) return "Off";
     return input.checked ? "Enabled" : "Off";
 }
 
+/** Admit visible settings that contribute a fact to the saved summary. */
 function isSummaryInput(input) {
     if (input.closest(".calibration-fields")?.hidden) return false;
     if (excludedSummaryIds.has(input.id) || excludedSummaryKeys.has(input.dataset.key)) return false;
     return input.type !== "hidden" && !input.hasAttribute("data-view-control");
 }
 
+/** Prefer the accessible name and fall back to the field's label text. */
 function summaryInputTitle(input) {
     const ariaLabel = input.getAttribute("aria-label");
     if (ariaLabel) return ariaLabel;
@@ -375,12 +378,14 @@ export class InstallationLayout {
         find("installation-area").disabled = locked || this.editing;
     }
 
+    /** Use source ownership and readiness to decide whether the selected section can be edited. */
     #canEditArea(hasPriceControls) {
         if (this.area === 5) return hasPriceControls;
         if (this.area === 4) return this.controls.get(find("strategy")) === false;
         return this.ready && physicalAreas.includes(this.area);
     }
 
+    /** Apply the editor lock and wizard stage to the Save, Edit and Cancel controls. */
     #syncActions(wizardArea, locked, hasPriceControls) {
         const edit = find("edit-installation"), save = find("save"), discard = find("discard-installation");
         edit.hidden = wizardArea || this.editing || !this.#canEditArea(hasPriceControls);
@@ -392,12 +397,14 @@ export class InstallationLayout {
         this.#placeSaveBar(wizardArea, hasPriceControls);
     }
 
+    /** Expose Cancel for open settings drafts and respect the active save lock. */
     #syncDiscard(discard, wizardArea, locked) {
         discard.hidden = !this.editing || wizardArea;
         discard.textContent = "Cancel";
         if (this.editing && !locked) discard.disabled = false;
     }
 
+    /** Move the existing SaveBar with its draft state between the wizard and settings actions. */
     #placeSaveBar(wizardArea, hasPriceControls) {
         const saveBar = find("installation-save-bar");
         const preferenceArea = this.area === 4 || (this.area === 5 && hasPriceControls);
@@ -407,6 +414,7 @@ export class InstallationLayout {
         if (saveBar.parentElement !== actions) actions.append(saveBar);
     }
 
+    /** Match editor panel visibility and device-selector placement to the current view. */
     #syncPanels(locked) {
         const readOnly = !this.editing && physicalAreas.includes(this.area);
         for (const panel of document.querySelectorAll("#wizard > [data-step]")) {
@@ -420,6 +428,7 @@ export class InstallationLayout {
         }
     }
 
+    /** Move a device selector between its editor and the toolbar for the saved view. */
     #placeDeviceSelector(area, label, rows) {
         const useToolbar = !this.editing && this.area === area;
         const parent = useToolbar ? find("installation-device-toolbar") : rows.parentElement;
@@ -484,6 +493,7 @@ export class InstallationLayout {
         this.#appendSummaryStatus(summary, root, feedInDisabled);
     }
 
+    /** Collect the selected source's field, panel and ownership facts for the saved view. */
     #appendSummaryFacts(root, list, feedInDisabled) {
         const ownership = root?.querySelector("[data-panel-ownership]");
         if (ownership) summaryFact(list, "Panel settings", ownership.textContent);
@@ -494,6 +504,7 @@ export class InstallationLayout {
         return panelSections;
     }
 
+    /** Record the provenance of grid inputs and read-only battery capacity. */
     #appendCapacitySourceFacts(list, root) {
         if (this.area === 0) {
             for (const [title, value] of this.gridSources || []) summaryFact(list, title, value);

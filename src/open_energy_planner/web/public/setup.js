@@ -1248,6 +1248,7 @@ function showSavedSettings(message) {
     saveState.update(message);
 }
 
+/** Save the price-source draft and refresh price status after the write finishes. */
 async function savePricePreferences() {
     ++priceRequestVersion;
     try {
@@ -1257,6 +1258,7 @@ async function savePricePreferences() {
     } finally { refreshPriceSources(); }
 }
 
+/** Compare the draft strategy with its last confirmed server value. */
 function hasEditedStrategy() {
     return requestedStrategy !== null && $("strategy").value !== requestedStrategy;
 }
