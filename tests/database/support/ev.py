@@ -60,7 +60,7 @@ def recognition_plan(service):
     from open_energy_planner.optimization.domain import Interval, Status
     from open_energy_planner.planning import InputSnapshot
     from tests.app.ev.support.devices import NOW, observations
-    from tests.app.ev.test_ev_solver import solve
+    from tests.app.ev.support.solver import solve
 
     configuration, sources = settings(), catalogue()
     for index, vehicle in enumerate(configuration["vehicles"]):

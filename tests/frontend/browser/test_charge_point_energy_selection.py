@@ -6,8 +6,8 @@ from pathlib import Path
 from playwright.sync_api import expect
 
 from tests.app.ev.support.devices import catalogue, settings
+from tests.frontend.browser.ev_settings_fixture import add_ev_appliance
 from tests.frontend.browser.helpers import TOKEN, discover
-from tests.frontend.browser.test_appliance_settings import add_ev_appliance
 
 
 def prepare_charge_point(page, url):

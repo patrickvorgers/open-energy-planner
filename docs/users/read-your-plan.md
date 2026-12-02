@@ -58,6 +58,16 @@ Hover over a date, focus it with the keyboard or tap it to see its energy totals
 
 The blue **Zero on the meter** strip above the Optimizer time labels marks when the selected plan schedules that mode. Gaps mean it is inactive. Point to a blue block, focus it with the keyboard or tap it to see the full planned time range. The strip follows the visible chart range. Its schedule describes planned control, while the bars show expected energy flows.
 
+### Read the ERE note on a charging interval
+
+If a Dutch charge point includes ERE, inspect a charging interval in **Optimizer**.
+The tooltip says whether the time changed in the comparison with the tariff-only
+plan, stayed the same, or could not be established. The optimizer estimates the
+additional bookable energy over the whole provider period. A new period can use
+historical rates of charging and import before the first measurement posts.
+A manual charging session uses the normal EV request and replanning controls.
+OEP keeps the ERE estimate separate from supplier costs and battery **Savings**.
+
 ### Read the battery plan
 
 Open **Battery plan** under **Optimizer** to compare the batteries in the selected plan. Bars below zero show charging and bars above zero show discharging at the battery terminals. The lines show each battery's planned state of charge on the 0 to 100% scale. Batteries charging and discharging at the same time remain visible on opposite sides of zero.

@@ -72,7 +72,7 @@ def failure_route(kind, reject_operation, *, project_document=None):
             },
         )
     if kind == "ev":
-        ev_api.register(app, service, catalogue, repository, None, lock, service)
+        ev_api.register(app, service, catalogue, repository, None, lock, service, demand=None)
         return (
             app,
             "POST",

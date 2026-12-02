@@ -3,6 +3,7 @@
 from dataclasses import replace
 from datetime import timedelta
 
+from open_energy_planner.appliances.ev.ere import BookingCredit, period_bounds
 from open_energy_planner.appliances.ev.model import EVWork, refine
 from open_energy_planner.appliances.thermal.model import ThermalWork
 from open_energy_planner.appliances.thermal.service import refine as refine_heat
@@ -19,7 +20,7 @@ from tests.frontend.browser.documentation_fixture import START
 from tests.frontend.browser.documentation_fixture import seed as seed_household
 
 
-def seed(directory):
+def seed(directory, *, ere=False):
     """Preserve full solar/household variation and independently validate the solved flexible plan."""
     seed_household(directory)
     repository = SqlPlanRepository(directory)
@@ -40,6 +41,10 @@ def seed(directory):
             "variable",
         )
         problem = refine(problem, (vehicle,))
+        if ere:
+            first, last = period_bounds(START, "Europe/Amsterdam", "year")
+            credit = BookingCredit(first, last, ("example-point",), 0.083, 2000, 10000, 50, 150)
+            problem = replace(problem, ere_credits=(credit,))
         problem = replace(
             problem,
             thermal_work=(

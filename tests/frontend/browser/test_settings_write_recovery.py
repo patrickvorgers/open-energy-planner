@@ -3,13 +3,13 @@
 import pytest
 from playwright.sync_api import expect
 
+from tests.frontend.browser.ev_settings_fixture import add_ev_appliance
 from tests.frontend.browser.helpers import (
     TOKEN,
     add_thermal_appliance,
     discover_boiler_sources,
     wait_for_product_reads,
 )
-from tests.frontend.browser.test_appliance_settings import add_ev_appliance
 
 
 @pytest.mark.parametrize("editor", ["ev", "thermal"])

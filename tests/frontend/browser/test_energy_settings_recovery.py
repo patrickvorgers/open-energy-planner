@@ -6,6 +6,7 @@ import pytest
 from playwright.sync_api import expect
 
 from tests.app.ev.support.devices import settings
+from tests.frontend.browser.ev_settings_fixture import add_ev_appliance
 from tests.frontend.browser.helpers import (
     TOKEN,
     add_thermal_appliance,
@@ -13,7 +14,6 @@ from tests.frontend.browser.helpers import (
     start_electric_boiler_setup,
     wait_for_product_reads,
 )
-from tests.frontend.browser.test_appliance_settings import add_ev_appliance
 from tests.frontend.browser.test_charge_point_energy_selection import prepare_charge_point
 from tests.frontend.browser.thermal_fixture import document as thermal_document
 

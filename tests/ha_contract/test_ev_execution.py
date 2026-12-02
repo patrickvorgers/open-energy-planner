@@ -19,7 +19,7 @@ from open_energy_planner.optimization.domain import Status
 from open_energy_planner.savings.forecast import comparison
 from open_energy_planner.savings.scenarios import scenario
 from open_energy_planner.synthetic import capture
-from tests.app.ev.test_ev_solver import START, problem, solve, work
+from tests.app.ev.support.solver import START, problem, solve, work
 
 
 def ev_snapshot(inputs, revision):

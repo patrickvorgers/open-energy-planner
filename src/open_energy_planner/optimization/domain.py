@@ -110,7 +110,7 @@ class Costs:
     """Separate currency-valued grid cash flow, wear and terminal battery value.
 
     Cash cost is imports minus exports and bonuses plus wear. The minimized
-    objective is cash cost minus terminal value. Income fields are not net costs.
+    objective subtracts terminal value and estimated ERE income from cash cost.
     """
 
     import_cost: float
@@ -120,6 +120,7 @@ class Costs:
     cash_cost: float
     terminal_value: float
     objective: float
+    ere_income: float = 0
 
 
 class Status(StrEnum):

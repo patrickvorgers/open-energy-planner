@@ -1,12 +1,12 @@
 """Independent EV service, exact final stops, shared limits and financial checks."""
 
 from dataclasses import replace
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 
 import pytest
 
 from open_energy_planner.appliances.cycles.model import ApplianceWork, CycleProfile
-from open_energy_planner.appliances.ev.model import EVWork, refine
+from open_energy_planner.appliances.ev.model import refine
 from open_energy_planner.installation.model import BatteryState, InstallationProblem, PVUnit
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.adapters.highs import HighsSolver
@@ -18,52 +18,7 @@ from open_energy_planner.optimization.domain import (
     Strategy,
 )
 from open_energy_planner.solar.calculation.model import SolarInverter
-
-START = datetime(2026, 10, 26, 12, tzinfo=UTC)
-
-
-def work(**changes):
-    """Request 0.6 usable kWh in a 60-kWh car, at an explicitly fixed 11-kW wallbox."""
-    return replace(
-        EVWork(
-            "session-a",
-            "point-a",
-            "car-a",
-            START,
-            START + timedelta(hours=2),
-            60,
-            50,
-            51,
-            1400,
-            11000,
-            "on_off",
-        ),
-        **changes,
-    )
-
-
-def problem(works, *, prices=(0.5, 0.1), hours=1, limit=11000):
-    """Build an empty AC bus so every imported kWh and charging loss is independently attributable."""
-    base = InstallationProblem(
-        tuple(
-            Interval(START + timedelta(hours=hours * index), hours, price, 0)
-            for index, price in enumerate(prices)
-        ),
-        (),
-        (),
-        (),
-        limit,
-        11000,
-    )
-    return refine(base, works)
-
-
-def solve(inputs, strategy=Strategy.COST):
-    """Require a proved solver result and independently validate all physical/financial evidence."""
-    result = HighsSolver().solve(inputs, SolveOptions(strategy=strategy))
-    assert result.status == Status.OPTIMAL, result.stop_reason
-    validate(inputs, result.plan)
-    return result.plan
+from tests.app.ev.support.solver import START, problem, solve, work
 
 
 @pytest.mark.parametrize("selected, expected_power", [(1e-9, 0), (1, 0.000014)])

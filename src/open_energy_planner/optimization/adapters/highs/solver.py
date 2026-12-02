@@ -9,6 +9,7 @@ import highspy
 
 from open_energy_planner.installation.model import InstallationProblem
 from open_energy_planner.optimization.adapters.highs.consumption import prioritize_consumption
+from open_energy_planner.optimization.adapters.highs.ere import compare_timing
 from open_energy_planner.optimization.adapters.highs.installation import InstallationModelFactory
 from open_energy_planner.optimization.adapters.highs.progress import FinancialProgress
 from open_energy_planner.optimization.adapters.highs.recovery import (
@@ -259,7 +260,7 @@ class HighsSolver:
                 return SolveResult(
                     Status.ERROR, None, "native_run_error", build_seconds, solve_seconds, None
                 )
-            return _financial_result(
+            result = _financial_result(
                 model,
                 native,
                 build_seconds,
@@ -268,6 +269,7 @@ class HighsSolver:
                 progress,
                 financial_started,
             )
+            return compare_timing(model, result, deadline, solving)
         except (RuntimeError, ValueError, TypeError, IndexError, KeyError) as exc:
             # No partial candidate escapes build, native or extraction failures.
             elapsed = perf_counter() - started
