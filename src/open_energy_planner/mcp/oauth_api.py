@@ -1,0 +1,163 @@
+"""Expose bounded OAuth exchanges to the paired Home Assistant transport."""
+
+import re
+
+from aiohttp import web
+
+from ..ingress import INGRESS_PEER, prefix
+from ..runtime.settings_reads import mark_command_free
+from .access import NO_STORE
+from .oauth import (
+    BRIDGE_PATH,
+    CONSENT_PATH,
+    OAUTH_PATH,
+    READ_SCOPE,
+    RESOURCE_METADATA,
+    RESOURCE_PATH,
+    OAuthError,
+    https_origin,
+)
+
+
+def resource_metadata(origin, proof):
+    """Describe the exact resource and the authorization server that issues its tokens."""
+    return {
+        "resource": origin + RESOURCE_PATH,
+        "authorization_servers": [origin + OAUTH_PATH],
+        "bearer_methods_supported": ["header"],
+        "scopes_supported": [READ_SCOPE],
+        "resource_name": "Open Energy Planner",
+        "installation_proof": proof,
+    }
+
+
+def server_metadata(origin):
+    """Describe the public authorization-code and refresh flows available to MCP clients."""
+    return {
+        "issuer": origin + OAUTH_PATH,
+        "authorization_endpoint": origin + OAUTH_PATH + "/authorize",
+        "registration_endpoint": origin + OAUTH_PATH + "/register",
+        "token_endpoint": origin + OAUTH_PATH + "/token",
+        "response_types_supported": ["code"],
+        "grant_types_supported": ["authorization_code", "refresh_token"],
+        "token_endpoint_auth_methods_supported": ["none"],
+        "code_challenge_methods_supported": ["S256"],
+        "scopes_supported": [READ_SCOPE],
+    }
+
+
+def _string_args(body):
+    """Validate form data again at the app's paired request boundary."""
+    args = body.get("args")
+    if not isinstance(args, dict) or len(args) > 20:
+        raise OAuthError("invalid_request")
+    if not all(isinstance(value, str) and len(value) <= 2048 for value in args.values()):
+        raise OAuthError("invalid_request")
+    return args
+
+
+def _reply(status=200, body=None, *, challenge=None):
+    """Return only explicit HTTP results through the locally authenticated bridge."""
+    return web.json_response(
+        {"status": status, "body": body, "challenge": challenge}, headers=NO_STORE
+    )
+
+
+async def _rpc(oauth, origin, body, dispatch):
+    """Enforce OAuth access before invoking the same read-only MCP protocol."""
+    if not oauth.authorize(origin, body.get("authorization")):
+        metadata = origin + RESOURCE_METADATA
+        return _reply(401, challenge=f'Bearer resource_metadata="{metadata}", scope="{READ_SCOPE}"')
+    if body.get("method") != "POST":
+        return _reply(405)
+    status, payload = await dispatch(body.get("message"), body.get("protocol"))
+    return _reply(status, payload)
+
+
+def register_oauth(app, oauth, dispatch, app_details):
+    """Register paired transport and the ingress-only administration surface."""
+
+    async def bridge(request):
+        """Forward a verified Home Assistant request without distributing admin credentials."""
+        mark_command_free(request)
+        if prefix(request) or request.headers.get("X-OEP-View") != "commands":
+            raise web.HTTPForbidden(headers=NO_STORE)
+        if not request.app.get(INGRESS_PEER):
+            return _reply(404)
+        try:
+            body = await request.json()
+            origin = https_origin(body.get("origin")) if isinstance(body, dict) else None
+            if origin is None:
+                raise OAuthError("invalid_target")
+            return await _exchange(oauth, origin, body, dispatch, app_details)
+        except OAuthError as error:
+            return _reply(400, {"error": str(error)})
+        except (OSError, ValueError, TypeError, KeyError):
+            return _reply(503, {"error": "temporarily_unavailable"})
+
+    async def consent(request):
+        """Require authenticated Home Assistant ingress before showing or granting access."""
+        mark_command_free(request)
+        if not prefix(request):
+            raise web.HTTPForbidden(headers=NO_STORE)
+        try:
+            return await _consent(request, oauth)
+        except OAuthError:
+            raise web.HTTPNotFound(headers=NO_STORE) from None
+        except (ValueError, TypeError, KeyError):
+            raise web.HTTPBadRequest(headers=NO_STORE) from None
+        except OSError:
+            raise web.HTTPServiceUnavailable(headers=NO_STORE) from None
+
+    app.router.add_post(BRIDGE_PATH, bridge)
+    app.router.add_get(CONSENT_PATH, consent)
+    app.router.add_post(CONSENT_PATH, consent)
+    app.router.add_delete(CONSENT_PATH, consent)
+
+
+async def _exchange(oauth, origin, body, dispatch, app_details):
+    """Dispatch only the explicit HTTPS authorization and resource operations."""
+    operation = body.get("operation")
+    if operation == "resource":
+        return _reply(body=resource_metadata(origin, oauth.proof))
+    if operation == "server":
+        return _reply(body=server_metadata(origin))
+    if operation == "rpc":
+        return await _rpc(oauth, origin, body, dispatch)
+    if operation == "register":
+        args = body.get("args")
+        if not isinstance(args, dict):
+            raise OAuthError("invalid_client_metadata")
+        return _reply(201, oauth.register_client(origin, args))
+    if operation == "authorize":
+        details = app_details()
+        slug = re.fullmatch(r"/app/([A-Za-z0-9_-]+)", details or "")
+        panel = "/" + slug[1] if slug else "/hassio/dashboard"
+        return _reply(body={"handle": oauth.start(origin, _string_args(body)), "panel": panel})
+    if operation == "token":
+        return _reply(body=oauth.token(origin, _string_args(body)))
+    raise OAuthError("invalid_request")
+
+
+async def _consent(request, oauth):
+    """Display, consume or revoke an OAuth grant through authenticated ingress."""
+    if request.method == "GET":
+        handle = request.query.get("request", "")
+        result = oauth.consent(handle) if handle else {"has_grants": oauth.has_grants()}
+    else:
+        if request.content_type != "application/json":
+            raise ValueError("Invalid OAuth consent request")
+        body = await request.json()
+        if request.method == "DELETE":
+            if body != {}:
+                raise ValueError("Invalid OAuth consent request")
+            oauth.revoke()
+            result = {"has_grants": False}
+        else:
+            if not isinstance(body, dict) or type(body.get("allow")) is not bool:
+                raise ValueError("Invalid OAuth consent request")
+            handle = body.get("request")
+            if not isinstance(handle, str) or len(handle) != 43:
+                raise ValueError("Invalid OAuth request handle")
+            result = {"redirect": oauth.decide(handle, body["allow"])}
+    return web.json_response(result, headers=NO_STORE)

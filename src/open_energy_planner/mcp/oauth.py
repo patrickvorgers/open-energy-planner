@@ -1,0 +1,320 @@
+"""Installation-owned MCP OAuth registrations, browser requests and read grants."""
+
+import base64
+import hashlib
+import hmac
+import json
+import re
+import secrets
+from time import time
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+from ..storage.adapters.lifecycle.files import atomic_json
+
+RESOURCE_PATH = "/api/open_energy_planner/mcp"
+RESOURCE_METADATA = "/.well-known/oauth-protected-resource" + RESOURCE_PATH
+OAUTH_PATH = "/api/open_energy_planner/oauth"
+BRIDGE_PATH = "/v1/mcp-oauth/bridge"
+CONSENT_PATH = "/v1/mcp-oauth/consent"
+READ_SCOPE = "mcp:read"
+REQUEST_LIFETIME = 300
+CODE_LIFETIME = 60
+ACCESS_LIFETIME = 3600
+REFRESH_LIFETIME = 30 * 86400
+MAX_PENDING = 128
+MAX_CLIENTS = 256
+MAX_GRANTS = 64
+UNAPPROVED_CLIENT_LIFETIME = 600
+_VERIFIER = re.compile(r"[A-Za-z0-9._~-]{43,128}")
+_CHALLENGE = re.compile(r"[A-Za-z0-9_-]{43}")
+
+
+class OAuthError(ValueError):
+    """Report a standardized error without returning submitted data."""
+
+
+def _secret():
+    """Generate an opaque identifier with 256 bits of randomness."""
+    return secrets.token_urlsafe(32)
+
+
+def _digest(secret):
+    """Store verifiers for bearer credentials and authorization codes."""
+    return hashlib.sha256(secret.encode("utf-8")).hexdigest()
+
+
+def _challenge(verifier):
+    """Encode an S256 proof key without Base64 padding."""
+    return base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest()).decode()[:-1]
+
+
+def valid_redirect(value):
+    """Allow HTTPS or the native-app literal loopback exception."""
+    if not isinstance(value, str) or not 1 <= len(value) <= 1024:
+        return False
+    if not value.isascii() or any(char.isspace() or ord(char) < 33 for char in value):
+        return False
+    if "\\" in value or "#" in value:
+        return False
+    try:
+        parts = urlsplit(value)
+        port = parts.port
+    except ValueError:
+        return False
+    if parts.username is not None or not parts.hostname or parts.netloc.endswith(":"):
+        return False
+    if any(key in {"code", "error", "state"} for key, _ in parse_qsl(parts.query)):
+        return False
+    return parts.scheme == "https" or (
+        parts.scheme == "http" and parts.hostname in {"127.0.0.1", "::1"} and port is not None
+    )
+
+
+def https_origin(value):
+    """Recognize the canonical HTTPS origin that Home Assistant publishes."""
+    if not valid_redirect(value):
+        return None
+    parts = urlsplit(value)
+    if parts.scheme != "https" or parts.path not in {"", "/"} or parts.query:
+        return None
+    return urlunsplit(("https", parts.netloc.lower(), "", "", ""))
+
+
+def _with_query(redirect, **values):
+    """Add the OAuth response to the exactly registered redirect target."""
+    parts = urlsplit(redirect)
+    additions = urlencode({key: value for key, value in values.items() if value is not None})
+    query = parts.query + "&" + additions if parts.query else additions
+    return urlunsplit(parts._replace(query=query))
+
+
+class OAuthAccess:
+    """Issue revocable OAuth read access without storing plain bearer tokens."""
+
+    def __init__(self, directory, *, clock=time):
+        """Keep durable grants outside the database and challenges in memory."""
+        self.path = directory / "mcp-oauth.json"
+        self.clock = clock
+        self.proof = _secret()
+        self.pending = {}
+        self.codes = {}
+
+    def _read(self):
+        """Fail closed if saved OAuth data cannot be read."""
+        try:
+            state = json.loads(self.path.read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return {"clients": {}, "grants": {}}
+        if (
+            not isinstance(state, dict)
+            or not isinstance(state.get("clients"), dict)
+            or not isinstance(state.get("grants"), dict)
+        ):
+            raise TypeError("Invalid OAuth data")
+        return state
+
+    def _save(self, state):
+        """Replace one bounded credential snapshot atomically."""
+        atomic_json(self.path, state, mode=0o600)
+
+    def has_grants(self):
+        """Report whether there is still an authorized client."""
+        return any(
+            grant["refresh_until"] > self.clock() for grant in self._read()["grants"].values()
+        )
+
+    def revoke(self):
+        """Revoke grants and pending consent while preserving client registrations."""
+        state = self._read()
+        state["grants"] = {}
+        self._save(state)
+        self.pending.clear()
+        self.codes.clear()
+
+    def register_client(self, origin, args):
+        """Register public code-and-PKCE clients with exact redirect URI binding."""
+        redirects = args.get("redirect_uris")
+        if not isinstance(redirects, list) or not 1 <= len(redirects) <= 5:
+            raise OAuthError("invalid_redirect_uri")
+        if not all(valid_redirect(uri) for uri in redirects):
+            raise OAuthError("invalid_redirect_uri")
+        if args.get("token_endpoint_auth_method", "none") != "none":
+            raise OAuthError("invalid_client_metadata")
+        name = args.get("client_name", "MCP client")
+        if not isinstance(name, str) or not name.strip() or len(name) > 80:
+            raise OAuthError("invalid_client_metadata")
+        metadata = {
+            "redirect_uris": redirects,
+            "client_name": name,
+            "token_endpoint_auth_method": "none",
+            "grant_types": ["authorization_code", "refresh_token"],
+            "response_types": ["code"],
+        }
+        state = self._read()
+        clients = self._registered_clients(state)
+        state["clients"] = clients
+        if len(clients) >= MAX_CLIENTS:
+            raise OAuthError("temporarily_unavailable")
+        client_id = _secret()
+        clients[client_id] = {"origin": origin, "registered_at": self.clock(), **metadata}
+        self._save(state)
+        return {"client_id": client_id, **metadata}
+
+    def _registered_clients(self, state):
+        """Keep linked clients while allowing unused registrations to expire."""
+        now = self.clock()
+        protected = {
+            grant["client_id"] for grant in state["grants"].values() if grant["refresh_until"] > now
+        }
+        protected.update(item["client_id"] for item in self.pending.values() if item["until"] > now)
+        protected.update(item["client_id"] for item in self.codes.values() if item["until"] > now)
+        return {
+            key: client
+            for key, client in state["clients"].items()
+            if key in protected or client["registered_at"] + UNAPPROVED_CLIENT_LIFETIME > now
+        }
+
+    def start(self, origin, args):
+        """Validate both the client and the requested resource before showing consent."""
+        client = self._registered_clients(self._read()).get(args.get("client_id", ""))
+        if client is None or client["origin"] != origin:
+            raise OAuthError("invalid_client")
+        if args.get("redirect_uri") not in client["redirect_uris"]:
+            raise OAuthError("invalid_request")
+        if args.get("response_type") != "code" or args.get("code_challenge_method") != "S256":
+            raise OAuthError("invalid_request")
+        if not _CHALLENGE.fullmatch(args.get("code_challenge", "")):
+            raise OAuthError("invalid_request")
+        if args.get("resource", origin + RESOURCE_PATH) != origin + RESOURCE_PATH:
+            raise OAuthError("invalid_target")
+        if args.get("scope", READ_SCOPE) != READ_SCOPE:
+            raise OAuthError("invalid_scope")
+        self._prune()
+        if len(self.pending) + len(self.codes) >= MAX_PENDING:
+            raise OAuthError("temporarily_unavailable")
+        handle = _secret()
+        self.pending[handle] = {
+            **args,
+            "origin": origin,
+            "name": client["client_name"],
+            "until": self.clock() + REQUEST_LIFETIME,
+        }
+        return handle
+
+    def _prune(self):
+        """Discard expired browser requests and single-use codes."""
+        now = self.clock()
+        for collection in (self.pending, self.codes):
+            for key, item in tuple(collection.items()):
+                if item["until"] <= now:
+                    del collection[key]
+
+    def consent(self, handle):
+        """Return the client identity and redirect destination for explicit review."""
+        self._prune()
+        request = self.pending.get(handle)
+        if request is None:
+            raise OAuthError("invalid_request")
+        return {"client_name": request["name"], "redirect_uri": request["redirect_uri"]}
+
+    def decide(self, handle, allow):
+        """Consume authenticated consent and issue a single-use code only if approved."""
+        self._prune()
+        request = self.pending.pop(handle, None)
+        if request is None:
+            raise OAuthError("invalid_request")
+        redirect = request["redirect_uri"]
+        state = request.get("state")
+        if not allow:
+            return _with_query(redirect, error="access_denied", state=state)
+        code = _secret()
+        self.codes[_digest(code)] = {**request, "until": self.clock() + CODE_LIFETIME}
+        return _with_query(redirect, code=code, state=state)
+
+    def token(self, origin, args):
+        """Exchange a valid authorization code or rotate a refresh credential."""
+        grant_type = args.get("grant_type")
+        if args.get("resource", origin + RESOURCE_PATH) != origin + RESOURCE_PATH:
+            raise OAuthError("invalid_target")
+        if grant_type == "authorization_code":
+            return self._exchange_code(origin, args)
+        if grant_type == "refresh_token":
+            return self._refresh(origin, args)
+        raise OAuthError("unsupported_grant_type")
+
+    def _exchange_code(self, origin, args):
+        """Consume a code only after checking client, redirect and proof key."""
+        self._prune()
+        code = _digest(args.get("code", ""))
+        request = self.codes.get(code)
+        verifier = args.get("code_verifier", "")
+        if (
+            request is None
+            or request["origin"] != origin
+            or request["client_id"] != args.get("client_id")
+            or request["redirect_uri"] != args.get("redirect_uri")
+            or not _VERIFIER.fullmatch(verifier)
+            or not hmac.compare_digest(_challenge(verifier), request["code_challenge"])
+        ):
+            raise OAuthError("invalid_grant")
+        result = self._issue(origin, request["client_id"])
+        del self.codes[code]
+        return result
+
+    def _refresh(self, origin, args):
+        """Replace the matching refresh grant and invalidate its previous access token."""
+        key = _digest(args.get("refresh_token", ""))
+        grant = self._read()["grants"].get(key)
+        if (
+            grant is None
+            or grant["origin"] != origin
+            or grant["client_id"] != args.get("client_id")
+            or grant["refresh_until"] <= self.clock()
+        ):
+            raise OAuthError("invalid_grant")
+        if args.get("scope", READ_SCOPE) != READ_SCOPE:
+            raise OAuthError("invalid_scope")
+        return self._issue(origin, grant["client_id"], replace=key)
+
+    def _issue(self, origin, client_id, *, replace=None):
+        """Atomically save a bounded grant and release its credentials once."""
+        now = self.clock()
+        state = self._read()
+        grants = {
+            key: grant
+            for key, grant in state["grants"].items()
+            if key != replace and grant["refresh_until"] > now
+        }
+        if len(grants) >= MAX_GRANTS:
+            raise OAuthError("temporarily_unavailable")
+        access, refresh = _secret(), _secret()
+        grants[_digest(refresh)] = {
+            "origin": origin,
+            "client_id": client_id,
+            "access": _digest(access),
+            "access_until": now + ACCESS_LIFETIME,
+            "refresh_until": now + REFRESH_LIFETIME,
+        }
+        state["grants"] = grants
+        self._save(state)
+        return {
+            "access_token": access,
+            "refresh_token": refresh,
+            "token_type": "Bearer",
+            "scope": READ_SCOPE,
+            "expires_in": ACCESS_LIFETIME,
+        }
+
+    def authorize(self, origin, authorization):
+        """Accept only a current read grant for this exact HTTPS resource."""
+        if not isinstance(authorization, str) or not re.fullmatch(
+            r"Bearer [A-Za-z0-9_-]{43}", authorization
+        ):
+            return False
+        digest = _digest(authorization[7:])
+        return any(
+            grant["origin"] == origin
+            and grant["access_until"] > self.clock()
+            and hmac.compare_digest(grant["access"], digest)
+            for grant in self._read()["grants"].values()
+        )

@@ -22,7 +22,7 @@ def test_access_mcp_access_shows_each_token_once_and_revokes(app_page):
         "MCP (Model Context Protocol) lets a compatible AI assistant read data from Open Energy Planner."
     )
     expect(panel.get_by_role("status")).to_have_text("MCP access is disabled.")
-    expect(panel.locator("#mcp-url")).to_have_text(url + "/mcp")
+    expect(panel.locator("#mcp-url")).to_have_value(url + "/mcp")
     expect(panel.get_by_label("New read token")).to_be_hidden()
     instance_id = panel.locator("#mcp-installation-id").inner_text()
     panel.get_by_role("button", name="Enable and create token").click()
@@ -52,20 +52,13 @@ def test_access_mcp_access_shows_each_token_once_and_revokes(app_page):
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
 def test_ingress_mcp_address_uses_the_mapped_lan_port(app_page):
-    """Show no guessed address until Supervisor confirms the configurable LAN port."""
+    """Prefill the host and use only the Supervisor-confirmed, read-only port."""
     page, app_url = app_page
     page.goto(app_url + "/access")
     panel = page.get_by_role("region", name="MCP access")
     expect(panel).to_be_visible()
     expect(panel.locator("#mcp-address")).to_be_hidden()
-    expect(panel.locator("#mcp-url-help")).to_contain_text(
-        "Enter the local Home Assistant hostname or IP address"
-    )
-    panel.get_by_label("Local hostname or IP address").fill("homeassistant.local")
-    panel.get_by_label("MCP port").fill("61741")
-    expect(panel.locator("#mcp-url")).to_have_text("http://homeassistant.local:61741/mcp")
-    panel.get_by_label("Local hostname or IP address").fill("malformed/address")
-    expect(panel.locator("#mcp-address")).to_be_hidden()
+    expect(panel.get_by_label("Local hostname or IP address")).to_be_hidden()
 
     def with_mapped_port(route):
         """Supply Supervisor-side port evidence while keeping the real ingress session."""
@@ -75,5 +68,118 @@ def test_ingress_mcp_address_uses_the_mapped_lan_port(app_page):
 
     page.route(app_url + "/v1/mcp-access", with_mapped_port)
     page.reload()
-    expect(panel.locator("#mcp-url")).to_have_text("http://127.0.0.1:61742/mcp")
-    expect(panel.locator("#mcp-url-help")).to_be_hidden()
+    host = panel.get_by_label("Local hostname or IP address")
+    url = panel.get_by_label("Local MCP server URL")
+    expect(host).to_have_value("127.0.0.1")
+    expect(panel.locator("#mcp-port")).to_have_text("61742")
+    expect(url).to_have_value("http://127.0.0.1:61742/mcp")
+    expect(url).not_to_be_editable()
+    assert panel.get_by_role("spinbutton").count() == 0
+    host.fill("homeassistant.local")
+    expect(url).to_have_value("http://homeassistant.local:61742/mcp")
+    expect(panel.get_by_role("button", name="Copy URL", exact=True)).to_be_visible()
+    expect(panel.get_by_role("button", name="Copy setup prompt", exact=True)).to_be_visible()
+    host.fill("malformed/address")
+    expect(url).to_be_hidden()
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+def test_https_access_requires_this_installation_and_keeps_manual_host_editable(app_page):
+    """Offer OAuth only on a verified HTTPS resource, retaining a prefilled manual URL."""
+    from urllib.parse import urlsplit
+
+    page, app_url = app_page
+    origin = "https://home.example.test"
+    resource = "/api/open_energy_planner/mcp"
+    metadata = "/.well-known/oauth-protected-resource" + resource
+    issuer = "/api/open_energy_planner/oauth"
+    ingress = urlsplit(app_url).path
+    app_origin = app_url.removesuffix(ingress)
+    state = {"proof": None, "matches": False, "decision": None}
+    handle_id = "n" * 43
+    consent = ingress + "/v1/mcp-oauth/consent"
+    callback = "http://127.0.0.1:4625/callback"
+
+    def handle(route):
+        """Map synthetic browser TLS to trusted ingress and controlled discovery responses."""
+        path = urlsplit(route.request.url).path
+        if path == metadata:
+            route.fulfill(
+                json={
+                    "installation_proof": state["proof"]
+                    if state["matches"]
+                    else "not-this-installation",
+                    "resource": origin + resource,
+                    "authorization_servers": [origin + issuer],
+                }
+            )
+        elif path == resource:
+            route.fulfill(
+                status=401,
+                headers={"WWW-Authenticate": f'Bearer resource_metadata="{origin + metadata}"'},
+            )
+        elif path == "/.well-known/oauth-authorization-server" + issuer:
+            route.fulfill(
+                json={"issuer": origin + issuer, "code_challenge_methods_supported": ["S256"]}
+            )
+        elif path == consent:
+            if route.request.method == "POST":
+                state["decision"] = route.request.post_data_json
+                route.fulfill(json={"redirect": callback + "?code=synthetic-code"})
+            elif urlsplit(route.request.url).query:
+                route.fulfill(json={"client_name": "Example AI client", "redirect_uri": callback})
+            else:
+                route.fulfill(json={"has_grants": False})
+        elif path == ingress + "/v1/events":
+            route.fulfill(status=204)
+        elif path == ingress + "/v1/mcp-access":
+            response = route.fetch(url=app_origin + path)
+            body = {**response.json(), "host_port": 61531}
+            state["proof"] = body["https_proof"]
+            route.fulfill(response=response, json=body)
+        else:
+            route.fulfill(
+                response=route.fetch(url=route.request.url.replace(origin, app_origin, 1))
+            )
+
+    page.route(origin + "/**", handle)
+    page.goto(origin + ingress + "/access")
+    panel = page.get_by_role("region", name="MCP access")
+    expect(panel.get_by_role("region", name="Connect with HTTPS")).to_contain_text(
+        "MCP is not reachable over HTTPS at this address."
+    )
+    expect(panel.get_by_role("button", name="Copy HTTPS URL")).to_be_hidden()
+    host = panel.get_by_label("Local hostname or IP address")
+    local = panel.get_by_label("Local MCP server URL")
+    expect(host).to_have_value("home.example.test")
+    expect(local).to_have_value("http://home.example.test:61531/mcp")
+    host.fill("homeassistant.local")
+    expect(local).to_have_value("http://homeassistant.local:61531/mcp")
+
+    state["matches"] = True
+    page.reload()
+    expect(panel.get_by_label("MCP server URL", exact=True)).to_have_value(origin + resource)
+    page.evaluate("""Object.defineProperty(navigator, "clipboard", {value: {
+        writeText: async value => { window.copiedMcpValue = value; }
+    }})""")
+    panel.get_by_role("button", name="Copy HTTPS URL").click()
+    assert page.evaluate("window.copiedMcpValue") == origin + resource
+    panel.get_by_role("button", name="Copy HTTPS setup prompt").click()
+    prompt = page.evaluate("window.copiedMcpValue")
+    assert origin + resource in prompt and "OAuth sign-in" in prompt
+    assert "token" not in prompt
+    page.evaluate(
+        "handle => sessionStorage.setItem('open-energy-planner:mcp-consent', handle)", handle_id
+    )
+    page.reload()
+    approval = panel.get_by_role("region", name="Approve MCP access")
+    expect(approval).to_contain_text("Example AI client requests read-only access.")
+    expect(approval).to_contain_text(callback)
+    expect(approval.get_by_role("link", name="Return to client")).to_be_hidden()
+    approval.get_by_role("button", name="Allow read-only access").click()
+    expect(approval.get_by_role("link", name="Return to client")).to_have_attribute(
+        "href", callback + "?code=synthetic-code"
+    )
+    assert state["decision"] == {"request": handle_id, "allow": True}
+    assert page.evaluate("sessionStorage.getItem('open-energy-planner:mcp-consent')") is None
+    page.unroute_all(behavior="ignoreErrors")

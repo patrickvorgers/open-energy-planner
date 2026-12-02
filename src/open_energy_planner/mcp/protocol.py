@@ -4,15 +4,19 @@ import json
 import logging
 from functools import partial
 from inspect import isawaitable
+from pathlib import Path
 
 from aiohttp import web
 
 from ..core.units import BYTES_PER_KIB
+from ..pairing import PAIRING_KEY
 from ..runtime.diagnostics.logging import request_error_message
 from ..runtime.settings_reads import mark_command_free
 from .access import MCP_PATH, NO_STORE, MCPAccess, register_settings
 from .forecasts import FORECAST_TOOLS, ForecastTools
 from .insights import INSIGHT_TOOLS, InsightTools
+from .oauth import OAuthAccess
+from .oauth_api import register_oauth
 from .reports import REPORT_TOOLS, ReportTools
 from .schedules import SCHEDULE_TOOLS, ScheduleTools
 
@@ -276,9 +280,20 @@ def _register_endpoint(app, access, planning):
 
     app.router.add_route("*", MCP_PATH, endpoint)
 
+    async def oauth_dispatch(message, protocol):
+        """Use the same protocol and read handlers with an independent HTTPS credential."""
+        if protocol is not None and protocol not in PROTOCOL_VERSIONS:
+            return 400, {"error": "Unsupported MCP protocol version"}
+        response = await _dispatch(message, handlers)
+        return response.status, json.loads(response.text) if response.text else None
+
+    return oauth_dispatch
+
 
 def register(app, directory, planning, host_port=None):
     """Share one credential store between the MCP and installation routes."""
     access = MCPAccess(directory)
-    _register_endpoint(app, access, planning)
-    register_settings(app, access, planning.installation_id, host_port)
+    oauth = OAuthAccess(Path(directory))
+    dispatch = _register_endpoint(app, access, planning)
+    register_settings(app, access, planning.installation_id, host_port, oauth)
+    register_oauth(app, oauth, dispatch, lambda: app[PAIRING_KEY].ui_url)

@@ -42,6 +42,7 @@ async def running_chain(
     fixture_devices=True,
     before_start=None,
     peer_gateway=False,
+    mcp_ingress=False,
     compact_history=True,
 ):
     """Run isolated real HA and an authenticated test app with bounded lifecycle cleanup.
@@ -145,6 +146,7 @@ async def running_chain(
                     solver=FixtureSolver() if not live else None,
                     source="home_assistant" if live else "synthetic",
                     basis_source=future,
+                    ingress_peer="127.0.0.1" if mcp_ingress else None,
                 )
             )
             await runner.setup()
@@ -189,6 +191,8 @@ async def running_chain(
 
                 assert runner is not None
                 pairing = runner.app[PAIRING_KEY]
+                if mcp_ingress:
+                    pairing.ui_url = "/app/local_open_energy_planner"
                 tls_context, pin = certificate(root / "app", pairing.instance_id)
                 pairing.fingerprint = pin
                 secret = "fixture-ev-peer-proof-0123456789"
