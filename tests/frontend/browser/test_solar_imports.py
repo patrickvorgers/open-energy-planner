@@ -69,8 +69,11 @@ def _discover_prefilled_roof(page, url, body):
     ).ok
 
 
-def _assert_unconfirmed_solar_save(page, url, source, save, state, failure):
+def _assert_unconfirmed_solar_save(page, url, failure):
     """Verify a failed write preserves the ratings and every prior saved revision."""
+    source = page.locator("#solar-rows > fieldset").first
+    save = page.get_by_role("button", name="Save installation", exact=True)
+    state = page.locator("#installation-save-state")
     if failure == "unavailable":
         mode = "ingress" if "/api/hassio_ingress/" in url else "standalone"
         page.screenshot(
@@ -128,7 +131,7 @@ def test_new_prefilled_solar_source_can_retry_a_failed_setup_save(app_page, fail
     expect(source.get_by_label("Panel capacity (kWp)", exact=True)).to_have_value("1")
     save = page.get_by_role("button", name="Save installation", exact=True)
     expect(save).to_be_enabled()
-    _assert_unconfirmed_solar_save(page, url, source, save, state, failure)
+    _assert_unconfirmed_solar_save(page, url, failure)
     save.click()
     expect(state).to_contain_text("All changes saved")
     saved = read_settings(page, url)
@@ -499,10 +502,8 @@ def test_first_unreadable_link_has_no_assumed_panel_geometry(app_page, recovered
     )
 
 
-def _persist_legacy_roof_configuration(
-    page, url, orientation, capacity_w, azimuth_degrees, explicit_panels, panel_name
-):
-    """Store legacy panel geometry and exact watts through the versioned solar endpoint."""
+def _persist_legacy_roof_configuration(page, url, orientation, capacity_w, panel_name):
+    """Store exact watts and include explicit panel geometry only when a name was supplied."""
     body = discover(page, url)
     body["suggestions"].update(
         solar=True,
@@ -543,7 +544,7 @@ def _persist_legacy_roof_configuration(
                             "tilt": 35,
                         }
                     ]
-                    if explicit_panels
+                    if panel_name is not None
                     else [],
                 }
             ],
@@ -573,7 +574,7 @@ def test_unrelated_save_preserves_panel_watts_and_configuration_version(
     """Unchanged watt ratings and raw names survive the editor without drift or implicit legacy conversion."""
     page, url = app_page
     original = _persist_legacy_roof_configuration(
-        page, url, orientation, capacity_w, azimuth_degrees, explicit_panels, panel_name
+        page, url, orientation, capacity_w, panel_name if explicit_panels else None
     )
     connect_solar_setup(page, url)
     grid(page)

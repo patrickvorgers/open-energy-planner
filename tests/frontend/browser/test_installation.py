@@ -2262,12 +2262,8 @@ def test_explicit_preference_read_supersedes_pending_background_read(app_page, a
     assert read_settings(page, url)["installation"] == physical_before["installation"]
 
 
-def _verify_strategy_reload_overlapping_prices(
-    page, url, headers, physical_before, saved_goal, action
-):
+def _verify_strategy_reload_overlapping_prices(page, prices, physical_before, saved_goal, action):
     """Release the older price poll while explicit strategy reload owns the baseline."""
-    prices = page.request.get(url + "/v1/prices", headers=headers).json()
-    prices["market_area"] = "overlap-test"
     price_pending = []
 
     def hold_price(route):
@@ -2308,8 +2304,6 @@ def _verify_strategy_reload_overlapping_prices(
     strategy_pending[0].fulfill(json={"requested": saved_goal, "issue": None})
     expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
     expect(page.locator("#strategy")).to_have_value(saved_goal)
-    assert read_settings(page, url)["installation"] == physical_before["installation"]
-    assert page.request.get(url + "/v1/strategy", headers=headers).json()["requested"] == saved_goal
 
 
 def _assert_strategy_remains_saved_after_poll(page, url, headers, saved_goal):
@@ -2363,9 +2357,11 @@ def test_strategy_reload_owns_baseline_during_inflight_price_poll(app_page, acti
         headers=headers,
         data={"strategy": saved_goal, "expected_strategy": "minimize cost"},
     ).ok
-    _verify_strategy_reload_overlapping_prices(
-        page, url, headers, physical_before, saved_goal, action
-    )
+    prices = page.request.get(url + "/v1/prices", headers=headers).json()
+    prices["market_area"] = "overlap-test"
+    _verify_strategy_reload_overlapping_prices(page, prices, physical_before, saved_goal, action)
+    assert read_settings(page, url)["installation"] == physical_before["installation"]
+    assert page.request.get(url + "/v1/strategy", headers=headers).json()["requested"] == saved_goal
     _assert_strategy_remains_saved_after_poll(page, url, headers, saved_goal)
 
 
