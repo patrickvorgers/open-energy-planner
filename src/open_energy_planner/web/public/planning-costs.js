@@ -1,0 +1,268 @@
+/** Own the selected plan's cost cards, exact period reads and same-plan tooltip benefit. */
+import {money, when} from "./display.js";
+
+const SCENARIO_COST_HOSTS = [
+    ["optimizer", "ems-costs"],
+    ["self_consumption", "self-consumption-costs"],
+    ["without_battery", "reference-costs"],
+];
+
+
+/** Read original full-horizon scenario amounts without revaluing any flow. */
+function originalScenarioCosts(plan) {
+    const baseline = plan.scenarios?.without_battery?.comparison, self = plan.scenarios?.self_consumption?.comparison;
+    return {
+        optimizer: {costs: baseline?.ems_costs || self?.ems_costs, benefit_vs_without_battery: baseline?.expected_savings},
+        self_consumption: {costs: self?.reference_costs, benefit_vs_without_battery: plan.scenarios?.self_consumption?.expected_savings_vs_without_battery},
+        without_battery: {costs: baseline?.reference_costs}
+    };
+}
+/** Preserve the original value or select the applicable corrected-plan comparison. */
+function scenarioPeriodCosts(name, entry, basis) {
+    const original = {costs: entry?.costs, benefit: entry?.benefit_vs_without_battery};
+    if (!basis.valuation) return original;
+    if (name === "without_battery") {
+        return {...original, basis: "Original contract: A corrected no-battery valuation is unavailable."};
+    }
+    const {full, valuation, period} = basis;
+    const corrected = name === "optimizer" ? valuation.ems_costs : valuation.reference_costs;
+    return {
+        ...(full ? {costs: corrected, benefit: null} : original),
+        valuation: {costs: corrected, evaluated_at: valuation.evaluated_at, period, separate: !full},
+        originalCosts: basis.original[name]?.costs
+    };
+}
+
+/** Name the valuation basis shared by the three scenario period captions. */
+function periodValuationBasis(valuation, fullPeriod) {
+    if (!valuation) return "";
+    return fullPeriod
+        ? "Optimizer and self-consumption use the latest successful contract valuation. Without battery retains original contract rates."
+        : "Original contract rates for this selected period. The full original plan valuation is shown separately.";
+}
+
+/** Match only the complete original period to its corrected full-plan valuation. */
+function isFullPeriod(plan, period) {
+    if (!period || !plan) return false;
+    return Date.parse(period.start) === plan.start && Date.parse(period.end) === plan.end;
+}
+
+/** Add a history link when the selected period displays its original financial input. */
+function appendFullPlanLinks(plan, openOriginal) {
+    for (const caption of document.querySelectorAll(".scenario-period")) {
+        caption.append(" ");
+        const link = document.createElement("a"), target = new URL(location.href);
+        target.searchParams.set("plan", plan.id); link.href = target.href;
+        link.textContent = "Open full original plan";
+        link.addEventListener("click", event => {
+            if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+            event.preventDefault(); openOriginal(plan.id);
+        });
+        caption.append(link);
+    }
+}
+
+/** Show any server-owned issue next to the scenario it affects. */
+function appendPeriodScenarioIssues(scenarios) {
+    for (const [name, host] of SCENARIO_COST_HOSTS) {
+        const issue = scenarios?.[name]?.issue;
+        if (issue) document.getElementById(host).closest("figcaption").querySelector(".scenario-period").textContent += ` ${issue}`;
+    }
+}
+
+/** Use the same monetary fields for headline numbers and both contract cost breakdowns. */
+function appendScenarioMetric(parent, label, value, currency) {
+    const field = document.createElement("div"), name = document.createElement("dt"), amount = document.createElement("dd");
+    name.textContent = label; amount.textContent = `${money(value)} ${currency}`;
+    field.append(name, amount); parent.append(field);
+}
+
+/** Apply the displayed precision consistently when indicating zero or unknown benefit. */
+function scenarioBenefit(benefit) {
+    if (!Number.isFinite(benefit)) return {value: benefit, state: "unavailable"};
+    if (money(Math.abs(benefit)) === money(0)) return {value: 0, state: "zero"};
+    return {value: benefit, state: benefit > 0 ? "positive" : "negative"};
+}
+
+/** Use the financial API's own component values for either valuation basis. */
+function appendCostComponents(target, values, currency) {
+    appendScenarioMetric(target, "Import cost", values?.purchase, currency);
+    appendScenarioMetric(target, "Export income", values?.sale, currency);
+    appendScenarioMetric(target, "Bonus income", values?.bonus, currency);
+    appendScenarioMetric(target, "Net electricity cost", values?.electricity_cost ?? values?.grid_cash, currency);
+    appendScenarioMetric(target, "Wear", values?.wear, currency);
+    appendScenarioMetric(target, "Battery value change (not cash)", values?.inventory_change, currency);
+}
+
+/** Render the economic cost and applicable comparison benefit for the selected basis. */
+function scenarioCostTotals(costs, currency, benefit, showBenefit, separate) {
+    const totals = document.createElement("dl");
+    if (separate) totals.className = "selected-period-costs";
+    const costLabel = separate ? "Selected period economic cost: Original contract"
+        : costs?.economic_cost == null ? "Expected costs unavailable" : "Expected economic cost";
+    appendScenarioMetric(totals, costLabel, costs?.economic_cost, currency);
+    if (showBenefit) {
+        const {value, state} = scenarioBenefit(benefit);
+        const label = separate ? "Selected period benefit versus without battery: Original contract" : "Expected benefit versus without battery";
+        appendScenarioMetric(totals, label, value, currency);
+        totals.lastElementChild.dataset.benefitState = state;
+    }
+    return totals;
+}
+
+/** Preserve both original and corrected amounts in the expandable cost breakdown. */
+function scenarioCostDetails(costs, currency, {expanded, valuation, originalCosts}) {
+    const details = document.createElement("details"), summary = document.createElement("summary"), breakdown = document.createElement("dl");
+    summary.textContent = "Cost breakdown"; details.open = expanded;
+    appendCostComponents(breakdown, costs, currency);
+    const cashExplanation = document.createElement("p"), explanation = document.createElement("p");
+    cashExplanation.textContent = "Net electricity cost = import cost - export income - bonus income. Amounts are rounded for display. Totals use full precision.";
+    explanation.textContent = "Economic cost = net electricity cost + wear - battery value change. A positive value change reduces economic cost. Battery value change is not cash.";
+    details.append(summary);
+    if (valuation?.separate) {
+        const title = document.createElement("h4"); title.textContent = "Selected period: Original contract"; details.append(title);
+    }
+    details.append(breakdown, cashExplanation, explanation);
+    if (valuation?.separate) {
+        const updated = document.createElement("section"), title = document.createElement("h4"), amounts = document.createElement("dl");
+        updated.className = "valuation-costs"; title.textContent = "Latest valuation: Full original plan";
+        appendCostComponents(amounts, valuation.costs, currency); updated.append(title, amounts); details.append(updated);
+    }
+    if (valuation) {
+        const original = document.createElement("section"), title = document.createElement("h4"), amounts = document.createElement("dl");
+        original.className = "original-costs"; title.textContent = "Original expected costs";
+        appendScenarioMetric(amounts, "Original expected economic cost", originalCosts?.economic_cost, currency);
+        appendCostComponents(amounts, originalCosts, currency);
+        original.append(title, amounts); details.append(original);
+    }
+    return details;
+}
+
+/** Explain when the latest full-plan valuation was calculated and what it represents. */
+function scenarioValuationNote(basis, valuation, number) {
+    const note = document.createElement("p"); note.textContent = basis;
+    if (!valuation) return note;
+    note.className = "valuation-period";
+    const calculated = document.createElement("time"); calculated.dateTime = valuation.evaluated_at;
+    calculated.className = "valuation-calculated";
+    calculated.textContent = when(valuation.evaluated_at);
+    const period = valuation.period ? `From ${when(valuation.period.start)} to ${when(valuation.period.end)}: ${number(valuation.period.duration_h)} hours.` : "Period unavailable.";
+    note.replaceChildren("Contract updated: Calculated ", calculated, `: Full original plan: ${period} Repricing does not re-optimize the plan. Full-plan benefit versus without battery is unavailable because a corrected no-battery valuation is unavailable.`);
+    return note;
+}
+
+/** Display server-valued costs without mixing contract bases, retaining original amounts in the disclosure. */
+function renderScenarioCosts(host, {costs, currency, benefit, showBenefit, valuation, originalCosts, basis}, number) {
+    const expanded = host.querySelector("details")?.open || false;
+    const totals = scenarioCostTotals(costs, currency, benefit, showBenefit, valuation?.separate);
+    const details = scenarioCostDetails(costs, currency, {expanded, valuation, originalCosts});
+    host.replaceChildren(totals, details);
+    if (valuation?.separate) {
+        const updated = document.createElement("dl"); updated.className = "contract-valuation";
+        appendScenarioMetric(updated, "Latest expected economic cost: Full original plan", valuation.costs?.economic_cost, currency);
+        host.prepend(updated);
+    }
+    if (basis || valuation) host.insertBefore(scenarioValuationNote(basis, valuation, number), valuation?.separate ? totals : details);
+    if (!showBenefit) {
+        const note = document.createElement("p"); note.textContent = "Baseline without storage"; host.append(note);
+    }
+}
+
+/** Share successful financial slices only within this exact selection. */
+export function createPlanningCosts({api, number, openOriginal, positionDayTooltip}) {
+    let plan = null, currentKey = "", revision = 0;
+
+    function replacePlan(next) {
+        plan = next; currentKey = ""; revision++;
+    }
+
+    function windowCosts(selected, start, end) {
+        const key = `${start}:${end}`;
+        if (!selected.windows.has(key)) {
+            const query = new URLSearchParams({start: new Date(start).toISOString(), end: new Date(end).toISOString()});
+            const request = api(`v1/plans/${encodeURIComponent(selected.id)}/comparison?${query}`).catch(error => {
+                selected.windows.delete(key);
+                throw error;
+            });
+            selected.windows.set(key, request);
+        }
+        return selected.windows.get(key);
+    }
+
+    function render(period, scenarios, currency, message, selected = null) {
+        const basis = {valuation: selected?.projection.valuation, period: selected?.period,
+            original: selected && originalScenarioCosts(selected), full: isFullPeriod(selected, period)};
+        for (const [name, id] of SCENARIO_COST_HOSTS) {
+            const options = scenarioPeriodCosts(name, scenarios?.[name], basis);
+            renderScenarioCosts(document.getElementById(id), {...options, currency, showBenefit: name !== "without_battery"}, number);
+        }
+        const valuation = periodValuationBasis(basis.valuation, basis.full);
+        const caption = period && `From ${when(period.start)} to ${when(period.end)}.${valuation ? ` ${valuation}` : ""}`;
+        const text = message || caption || "No planned intervals in this period. Select an earlier plan or wait for a new plan.";
+        for (const node of document.querySelectorAll(".scenario-period")) node.textContent = text;
+    }
+
+    async function readPeriod(selected, start, end, request) {
+        try {
+            const data = await windowCosts(selected, start, end);
+            if (request !== revision || plan !== selected) return;
+            render(data.period, data.scenarios, selected.currency, undefined, selected);
+            if (selected.projection.valuation) appendFullPlanLinks(selected, openOriginal);
+            appendPeriodScenarioIssues(data.scenarios);
+        } catch (error) {
+            if (request !== revision || plan !== selected) return;
+            currentKey = "";
+            render(null, null, selected.currency, `Expected costs for the selected period are unavailable. ${error.message} Use Refresh overview to retry.`, selected);
+        }
+    }
+
+    async function showPeriod(start, end) {
+        const selected = plan;
+        if (!selected) return;
+        const key = `${selected.id}:${start}:${end}`;
+        if (currentKey === key) return;
+        currentKey = key;
+        const request = ++revision;
+        if (start <= selected.start && end >= selected.end) {
+            render(selected.period, originalScenarioCosts(selected), selected.currency, undefined, selected);
+            return;
+        }
+        render(null, null, selected.currency, "Loading expected costs for the selected period…", selected);
+        await readPeriod(selected, start, end, request);
+    }
+
+    async function dayBenefit(selected, scenario, start, end) {
+        try {
+            const scenarios = start === selected.start && end === selected.end
+                ? originalScenarioCosts(selected) : (await windowCosts(selected, start, end)).scenarios;
+            return scenarios?.[scenario]?.benefit_vs_without_battery;
+        } catch {
+            return undefined;
+        }
+    }
+
+    async function showDay(tooltip, button, scenario, start, end) {
+        const selected = plan;
+        const line = document.createElement("p");
+        line.className = "chart-tooltip-day-benefit";
+        line.setAttribute("aria-live", "polite");
+        const label = `Expected benefit versus without battery${selected?.projection.valuation ? " (original contract)" : ""}`;
+        line.textContent = `${label}: ${selected ? "Loading…" : "Unavailable"}`;
+        tooltip.querySelector(".balance-tooltip-groups").before(line);
+        if (!selected) return;
+        const benefit = await dayBenefit(selected, scenario, start, end);
+        if (plan !== selected || !line.isConnected || tooltip.hidden) return;
+        const {value, state} = scenarioBenefit(benefit);
+        const amount = state === "unavailable" ? "Unavailable" : `${money(value)} ${selected.currency}`.trim();
+        line.textContent = `${label}: ${amount}`;
+        positionDayTooltip(tooltip, button);
+    }
+
+    function clearTotals() {
+        for (const [name, id] of [...SCENARIO_COST_HOSTS].reverse()) {
+            renderScenarioCosts(document.getElementById(id), {currency: "", showBenefit: name !== "without_battery"}, number);
+        }
+    }
+
+    return {get plan() { return plan; }, replacePlan, render, showPeriod, showDay, clearTotals};
+}

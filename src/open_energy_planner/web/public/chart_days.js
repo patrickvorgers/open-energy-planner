@@ -42,15 +42,28 @@ function dayEnd(maximum, date, utc) {
     return Math.min(maximum, utc ? Date.parse(next + "T00:00:00Z") : calendarDayStart(next));
 }
 
+/** Describe relative dates independently from available header width. */
+function relativeDay(date, today, tomorrow) {
+    if (date === today) return "Today";
+    return date === tomorrow ? "Tomorrow" : null;
+}
+
+/** Shorten visible dates progressively while keeping the accessible date intact. */
+function compactDayParts(width) {
+    if (width >= COMPACT_HEADING_WIDTH) {
+        return {weekday: {weekday: "short"}, dateParts: {day: "numeric", month: "short"}};
+    }
+    return {weekday: {day: "numeric"}, dateParts: {month: "short"}};
+}
+
 /** Keep the full accessible description even when a clipped day has no room for text. */
 function dayHeadingText({date, start, today, tomorrow}, width, utc) {
     const instant = Date.parse(date + "T12:00:00Z");
     const format = parts => when(utc ? instant : start, parts, utc ? "UTC" : undefined);
-    const relative = date === today ? "Today" : date === tomorrow ? "Tomorrow" : null;
+    const relative = relativeDay(date, today, tomorrow);
     const full = `${relative ? relative + ": " : ""}${format({weekday: "long", year: "numeric", month: "long", day: "numeric"})}`;
     if (!(width >= MIN_HEADING_WIDTH)) return {full};
-    const weekday = width >= COMPACT_HEADING_WIDTH ? {weekday: "short"} : {day: "numeric"};
-    const dateParts = width >= COMPACT_HEADING_WIDTH ? {day: "numeric", month: "short"} : {month: "short"};
+    const {weekday, dateParts} = compactDayParts(width);
     return {
         full,
         title: width >= FULL_HEADING_WIDTH && relative ? relative : format(weekday),

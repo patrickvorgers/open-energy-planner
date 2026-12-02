@@ -1506,6 +1506,39 @@ def test_evidence_loading_failure_and_retry_do_not_show_stale_values(app_page):
 def test_same_named_batteries_keep_independent_graph_series(app_page):
     """Duplicate batteries retain distinct SoC/modes and the original 0.35-kWh legacy grid import after evidence loads."""
     page, url = app_page
+    plan = provide_legacy_duplicate_battery_archive(page, url)
+    page.clock.set_fixed_time(datetime.fromisoformat(plan["steps"][0]["start"]))
+    page.goto(url + "/overview")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    expect(page.locator("#overview-status")).to_contain_text("Connected")
+    expect(page.locator("#plan-chart-legend")).to_contain_text("Shared battery: 1: SoC")
+    expect(page.locator("#plan-chart-legend")).to_contain_text("Shared battery: 2: SoC")
+    assert page.evaluate(
+        "Chart.getChart(document.getElementById('plan-chart')).data.datasets.filter(dataset => dataset.yAxisID === 'soc').map(dataset => dataset.data.map(point => point.y))"
+    ) == [[50, 25, 25, 0], [75, 75, 75, 75]]
+    battery = page.locator("#inspect-values article").filter(
+        has=page.get_by_role("heading", name="Shared battery: 2", exact=True, include_hidden=True)
+    )
+    expect(battery).to_contain_text("Zero on the meter")
+    assert (
+        page.locator("#inspect-values")
+        .get_by_text("Grid import", exact=True)
+        .evaluate("term => term.nextElementSibling.textContent")
+        == "0.35 kWh"
+    )
+    page.locator("#price-chart").press("End")
+    expect(page.locator("#inspect-time")).to_have_value("1")
+    expect(battery).to_contain_text("125 W fixed power")
+    page.locator("#price-chart").press("Home")
+    expect(page.locator("#inspect-time")).to_have_value("0")
+    page.get_by_text("Understand this plan", exact=True).click()
+    page.get_by_text("Selected interval details", exact=True).click()
+    expect_duplicate_battery_evidence(page)
+
+
+def provide_legacy_duplicate_battery_archive(page, url):
+    """Preserve two exact storage identities and a legacy split grid import in the viewed archive."""
     headers = {"Authorization": "Bearer " + TOKEN}
     identity = page.request.get(url + "/v1/plans?limit=20", headers=headers).json()["plans"][0][
         "plan_id"
@@ -1546,33 +1579,11 @@ def test_same_named_batteries_keep_independent_graph_series(app_page):
             }
         ),
     )
-    page.clock.set_fixed_time(datetime.fromisoformat(plan["steps"][0]["start"]))
-    page.goto(url + "/overview")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
-    expect(page.locator("#overview-status")).to_contain_text("Connected")
-    expect(page.locator("#plan-chart-legend")).to_contain_text("Shared battery: 1: SoC")
-    expect(page.locator("#plan-chart-legend")).to_contain_text("Shared battery: 2: SoC")
-    assert page.evaluate(
-        "Chart.getChart(document.getElementById('plan-chart')).data.datasets.filter(dataset => dataset.yAxisID === 'soc').map(dataset => dataset.data.map(point => point.y))"
-    ) == [[50, 25, 25, 0], [75, 75, 75, 75]]
-    battery = page.locator("#inspect-values article").filter(
-        has=page.get_by_role("heading", name="Shared battery: 2", exact=True, include_hidden=True)
-    )
-    expect(battery).to_contain_text("Zero on the meter")
-    assert (
-        page.locator("#inspect-values")
-        .get_by_text("Grid import", exact=True)
-        .evaluate("term => term.nextElementSibling.textContent")
-        == "0.35 kWh"
-    )
-    page.locator("#price-chart").press("End")
-    expect(page.locator("#inspect-time")).to_have_value("1")
-    expect(battery).to_contain_text("125 W fixed power")
-    page.locator("#price-chart").press("Home")
-    expect(page.locator("#inspect-time")).to_have_value("0")
-    page.get_by_text("Understand this plan", exact=True).click()
-    page.get_by_text("Selected interval details", exact=True).click()
+    return plan
+
+
+def expect_duplicate_battery_evidence(page):
+    """The inspector binds both exact command modes and the original AC import to their identities."""
     for ordinal, mode in (
         (1, "Fixed power"),
         (2, "Zero on the meter: Local regulation is active."),

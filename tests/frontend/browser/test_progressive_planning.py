@@ -322,6 +322,28 @@ def test_compact_planning_preserves_commands_costs_and_original_archive(app_page
     identity = page.locator("#plan-version").input_value()
     headers = {"Authorization": "Bearer " + TOKEN}
     original = page.request.get(url + "/v1/plans/" + identity, headers=headers).json()
+    expect_compact_cost_disclosures(page)
+    page.get_by_text("Understand this plan", exact=True).click()
+    expect(page.locator("#plan-evidence")).to_contain_text("Initial stored energy")
+    expect(page.locator("#plan-evidence")).not_to_contain_text("Forecast version")
+    page.get_by_text("Selected interval details", exact=True).click()
+    expect(page.locator("#interval-evidence")).to_contain_text("Forecast and original prices")
+    expect(page.locator("#interval-evidence")).not_to_contain_text("Forecast version")
+    expect(page.get_by_role("heading", name="Detailed interval values", exact=True)).to_be_visible()
+    page.locator("#inspect-time").press("Home")
+    expect(page.locator("#inspect-values")).to_contain_text("Example home battery")
+    expect(page.locator("#inspect-values")).to_contain_text("Example AC roof")
+    expect(page.locator("#inspect-values")).to_contain_text("Planned grid exchange")
+    expect(page.locator("#plan-evidence")).not_to_contain_text("Original contract version")
+    assert_keyboard_interval_evidence(page, original)
+    expect(page.locator("#plan-evidence-panel")).to_contain_text("not measurements")
+    assert page.request.get(url + "/v1/plans/" + identity, headers=headers).json() == original
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    capture_compact_planning(page)
+
+
+def expect_compact_cost_disclosures(page):
+    """The compact page keeps the existing labelled cost disclosures keyboard accessible."""
     for label in (
         "Detailed interval energy",
         "Expected state and commands per battery",
@@ -336,18 +358,10 @@ def test_compact_planning_preserves_commands_costs_and_original_archive(app_page
         disclosure.focus()
         disclosure.press("Enter")
         expect(import_cost).to_be_visible()
-    page.get_by_text("Understand this plan", exact=True).click()
-    expect(page.locator("#plan-evidence")).to_contain_text("Initial stored energy")
-    expect(page.locator("#plan-evidence")).not_to_contain_text("Forecast version")
-    page.get_by_text("Selected interval details", exact=True).click()
-    expect(page.locator("#interval-evidence")).to_contain_text("Forecast and original prices")
-    expect(page.locator("#interval-evidence")).not_to_contain_text("Forecast version")
-    expect(page.get_by_role("heading", name="Detailed interval values", exact=True)).to_be_visible()
-    page.locator("#inspect-time").press("Home")
-    expect(page.locator("#inspect-values")).to_contain_text("Example home battery")
-    expect(page.locator("#inspect-values")).to_contain_text("Example AC roof")
-    expect(page.locator("#inspect-values")).to_contain_text("Planned grid exchange")
-    expect(page.locator("#plan-evidence")).not_to_contain_text("Original contract version")
+
+
+def assert_keyboard_interval_evidence(page, original):
+    """Focus reveals the same original values, native resolution and source groups."""
     values = page.locator("#inspect-values")
     expect(
         values.get_by_role(
@@ -385,9 +399,10 @@ def test_compact_planning_preserves_commands_costs_and_original_archive(app_page
         for source in original["input_snapshot"]["problem"]["pv_sources"]:
             if source["inverter_id"] == inverter["inverter_id"]:
                 expect(group).to_contain_text(original["comparison_names"][source["source_id"]])
-    expect(page.locator("#plan-evidence-panel")).to_contain_text("not measurements")
-    assert page.request.get(url + "/v1/plans/" + identity, headers=headers).json() == original
-    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def capture_compact_planning(page):
+    """Capture the full reference plan and its open disclosures at the current width."""
     captures = Path("results/ci/compact-planning")
     captures.mkdir(parents=True, exist_ok=True)
     page.evaluate("document.fonts.ready")
