@@ -268,8 +268,30 @@ def test_restore_rejects_incompatible_calibration_ledger_shapes(tracker, body):
 
 @pytest.mark.parametrize(
     ("position", "value"),
-    [(0, None), (2, 1), (3, 0), (4, 181)],
-    ids=["meter-binding", "direction-type", "capacity", "interval-days"],
+    [
+        (0, None),
+        (1, False),
+        (2, 1),
+        (3, 0),
+        (3, True),
+        (3, -1),
+        (4, 181),
+        (4, True),
+        (5, True),
+        (5, 0.125),
+    ],
+    ids=[
+        "soc-binding",
+        "power-binding",
+        "direction-type",
+        "zero-capacity",
+        "boolean-capacity",
+        "negative-capacity",
+        "long-interval",
+        "boolean-interval",
+        "boolean-hold",
+        "short-hold",
+    ],
 )
 def test_restore_rejects_invalid_calibration_policy_fields(tracker, position, value):
     """Saved policy fields must still denote a valid battery definition on restart."""
