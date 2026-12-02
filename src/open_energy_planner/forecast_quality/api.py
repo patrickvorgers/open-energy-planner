@@ -9,9 +9,9 @@ from zoneinfo import ZoneInfo
 
 from aiohttp import web
 
-from open_energy_planner.forecast_quality.bindings import bindings
+from open_energy_planner.forecast_quality.bindings import bindings, bindings_and_names
 from open_energy_planner.forecast_quality.history import HistoryArchive
-from open_energy_planner.home_assistant.names import display_plan, energy_source_names, source_names
+from open_energy_planner.home_assistant.names import display_plan, energy_source_names
 from open_energy_planner.runtime.diagnostics.logging import BackgroundLog, request_error_message
 
 from ..storage.adapters.documents import SqlDocuments
@@ -60,13 +60,11 @@ DAILY_FORECAST_EVIDENCE = web.AppKey("daily_forecast_evidence", Callable)
 
 def capture_sources(plan, demand, solar, catalogue, ev, thermal=None):
     """Freeze source identities outside the solver snapshot without altering its hash or old plans."""
-    plan["forecast_quality_sources"] = bindings(
+    sources, names = bindings_and_names(
         demand.configuration, solar.configuration, demand.consumers.selected, catalogue
     )
-    entities = {row["entity_id"] for row in plan["forecast_quality_sources"]}
-    plan["forecast_quality_names"] = {
-        entity: name for entity, name in source_names(catalogue).items() if entity in entities
-    }
+    plan["forecast_quality_sources"] = sources
+    plan["forecast_quality_names"] = names
     plan["display_sources"] = {
         **{
             row["source_id"]: row["entity_id"]
@@ -97,8 +95,9 @@ def capture_sources(plan, demand, solar, catalogue, ev, thermal=None):
         )
 
 
-async def _attach_satellite_radiation(series, read_satellite, start, end, now):
+async def _attach_satellite_radiation(series, read_satellite, window, now):
     """Add independent satellite evidence to eligible daily solar comparisons."""
+    start, end = window
     for source in series:
         location = source.pop("weather_location", None)
         if source.get("scope") != "solar" or not location:
@@ -112,8 +111,7 @@ async def _attach_satellite_radiation(series, read_satellite, start, end, now):
             source["radiation"] = radiation_view(
                 forecast,
                 satellite,
-                start,
-                end,
+                window,
                 now,
                 issue=": ".join(filter(None, (original["issue"], issue))) or None,
             )
@@ -377,7 +375,7 @@ def register(
         result = await read_day(request.match_info["day"])
         start, end = (datetime.fromisoformat(result[key]) for key in ("start", "end"))
         await _attach_satellite_radiation(
-            result["series"], radiation.read, start, end, datetime.now(UTC)
+            result["series"], radiation.read, (start, end), datetime.now(UTC)
         )
         return await response_with_models(result)
 
@@ -394,7 +392,7 @@ def register(
         if selected.get("scope") == "solar":
             start, end = (datetime.fromisoformat(result[key]) for key in ("start", "end"))
             await _attach_satellite_radiation(
-                [selected], radiation.read_cached, start, end, datetime.now(UTC)
+                [selected], radiation.read_cached, (start, end), datetime.now(UTC)
             )
         return {**result, "series": [selected]}
 
