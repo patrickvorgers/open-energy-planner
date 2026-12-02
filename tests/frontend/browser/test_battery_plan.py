@@ -127,7 +127,8 @@ def _battery_chart_state(page):
                     const power = dataset.data[index].y;
                     return sign * power > 0 ? total + power : total;
                 }, 0))));
-        return {soc: [chart.scales.soc.min, chart.scales.soc.max],
+        return {socMargins: [chart.scales.soc.getPixelForValue(100) - chart.chartArea.top,
+                    chart.chartArea.bottom - chart.scales.soc.getPixelForValue(0)],
             range: [chart.scales.x.min, chart.scales.x.max],
             optimizerRange: [optimizer.scales.x.min, optimizer.scales.x.max],
             pvColor: optimizerColor("Solar production: DC"),
@@ -149,7 +150,7 @@ def _battery_chart_state(page):
 
 def _assert_batteries_match_optimizer(state):
     """Require every battery series and combined terminal power to match the optimizer evidence."""
-    assert state["soc"] == [0, 100]
+    assert min(state["socMargins"]) >= 5
     assert state["range"] == state["optimizerRange"]
     assert state["chargeError"] < 0.00001
     assert state["dischargeError"] < 0.00001

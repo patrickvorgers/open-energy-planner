@@ -169,6 +169,28 @@ function renderScenarioCosts(host, {costs, currency, benefit, showBenefit, valua
     }
 }
 
+/** Format the server-owned cash breakdown with the same columns as interval prices. */
+function priceDayBreakdown(costs, currency) {
+    const table = document.createElement("table"), body = table.createTBody();
+    table.className = "chart-linked-cost";
+    const rows = [
+        ["Import cost", costs.purchase],
+        ["Export income", costs.sale],
+        ["Bonus income", costs.bonus],
+        ["Net electricity cost", costs.electricity_cost],
+    ];
+    if ("ere_income" in costs) rows.push(["Estimated ERE income", costs.ere_income]);
+    for (const [label, value] of rows) {
+        const row = body.insertRow(), name = document.createElement("th");
+        name.scope = "row"; name.textContent = label; row.append(name);
+        const amount = row.insertCell(), unit = row.insertCell();
+        amount.className = "chart-tooltip-value";
+        amount.textContent = Number.isFinite(value) ? money(value) : "Unavailable";
+        if (Number.isFinite(value)) unit.textContent = currency;
+    }
+    return table;
+}
+
 /** Share successful financial slices only within this exact selection. */
 export function createPlanningCosts({api, number, openOriginal, positionDayTooltip}) {
     let plan = null, currentKey = "", revision = 0;
@@ -266,6 +288,28 @@ export function createPlanningCosts({api, number, openOriginal, positionDayToolt
         positionDayTooltip(tooltip, button);
     }
 
+    /** Inspect this date without letting a closed or replaced tooltip accept a late response. */
+    async function showPriceDay(tooltip, button, owner, start, end) {
+        const content = document.createElement("div");
+        content.setAttribute("aria-live", "polite");
+        content.textContent = "Loading expected electricity costs…";
+        tooltip.querySelector(".chart-tooltip-explanation").before(content);
+        try {
+            const {scenarios, uses_forecast_prices: forecast} = await windowCosts(
+                plan?.id === owner.id ? plan : owner, start, end
+            );
+            if (!content.isConnected || tooltip.hidden) return;
+            const costs = scenarios?.optimizer?.costs;
+            if (!costs) throw new Error("Missing electricity costs");
+            content.replaceChildren(priceDayBreakdown(costs, owner.currency));
+            if (forecast) content.prepend("Estimate: Includes forecast prices.");
+        } catch {
+            if (!content.isConnected || tooltip.hidden) return;
+            content.textContent = "Expected electricity costs are unavailable.";
+        }
+        positionDayTooltip(tooltip, button);
+    }
+
     /** Reset all scenario amounts when the active Planning selection is cleared. */
     function clearTotals() {
         for (const [name, id] of [...SCENARIO_COST_HOSTS].reverse()) {
@@ -273,5 +317,5 @@ export function createPlanningCosts({api, number, openOriginal, positionDayToolt
         }
     }
 
-    return {/** Read the currently selected archive for companion views. */ get plan() { return plan; }, replacePlan, render, showPeriod, showDay, clearTotals};
+    return {/** Read the currently selected archive for companion views. */ get plan() { return plan; }, replacePlan, render, showPeriod, showDay, showPriceDay, clearTotals};
 }

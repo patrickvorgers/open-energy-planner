@@ -1,5 +1,6 @@
 """Display frozen ERE timing evidence on actual charging in the original plan."""
 
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -31,6 +32,43 @@ def test_optimizer_marks_ere_on_charging_quarters_only(app_page):
     pick_quarter(chart, active=False)
     expect(tooltip).to_be_visible()
     expect(tooltip.locator(".chart-tooltip-explanation").filter(has_text="ERE")).to_have_count(0)
+
+
+@pytest.mark.parametrize("app_site", ["ere_planning"], indirect=True)
+def test_price_days_allocate_the_original_ere_estimate(app_page):
+    """Reach the actual archived plan and verify the booking increase across both dates."""
+    page, url = app_page
+    page.clock.set_fixed_time(START)
+    page.goto(url + "/overview")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    wait_for_product_reads(page)
+    page.locator('[data-hours="0"]').click()
+    wait_for_product_reads(page)
+    plan_id = page.locator("#plan-version").input_value()
+    comparison = f"{url}/v1/plans/{plan_id}/comparison"
+    auth = {"Authorization": "Bearer " + TOKEN}
+    original = page.request.get(comparison + "?view=plan", headers=auth).json()["plan"]
+    assert original["ere"]["expected_income"] > 0
+    headings = (
+        page.locator("#price-chart")
+        .locator("..")
+        .get_by_role("button", name="Expected electricity costs for", exact=False)
+    )
+    tooltip = page.locator("#price-chart-tooltip")
+    earned = []
+    end = START + timedelta(days=1)
+    for index, (left, right) in enumerate(((START, end), (end, end + timedelta(days=1)))):
+        response = page.request.get(
+            comparison, params={"start": left.isoformat(), "end": right.isoformat()}, headers=auth
+        )
+        assert response.ok
+        income = response.json()["scenarios"]["optimizer"]["costs"]["ere_income"]
+        earned.append(income)
+        headings.nth(index).focus()
+        line = tooltip.get_by_role("row", name="Estimated ERE income", exact=False)
+        expect(line.get_by_role("cell")).to_have_text([f"{income:,.2f}", "EUR"])
+    assert sum(earned) == pytest.approx(original["ere"]["expected_income"])
 
 
 def pick_quarter(chart, *, active):

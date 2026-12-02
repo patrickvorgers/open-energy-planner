@@ -98,6 +98,57 @@ def test_partial_mixed_intervals_use_both_endpoint_stocks_and_add_up():
     assert sum(item["economic_cost"] for item in pieces) == pytest.approx(0.15)
 
 
+def test_ere_uses_original_booking_and_prices_use_only_the_visible_window():
+    """Only the credited interval belongs in the second window, even with earlier charging."""
+    plan = window_plan()
+    original = plan["input_snapshot"]["problem"]
+    middle = START + timedelta(hours=1)
+    end = middle + timedelta(minutes=30)
+    original["ev_work"] = [{"session_id": "car", "point_id": "charger"}]
+    original["ere_credits"] = [
+        {
+            "start": START.isoformat(),
+            "end": end.isoformat(),
+            "point_ids": ["charger"],
+            "rate": 0.2,
+            "measured_charge_kwh": 3,
+            "measured_import_kwh": 1,
+            "future_charge_kwh": 0,
+            "background_import_kwh": 0,
+        }
+    ]
+    plan["input_snapshot"]["tariff_evidence"] = [
+        {"start": START.isoformat(), "end": middle.isoformat(), "price_kind": "published"},
+        {"start": middle.isoformat(), "end": end.isoformat(), "price_kind": "forecast"},
+    ]
+    first, second = plan["expected_flows"]
+    first.update(grid_import=0, inverters=[], ev=[{"session_id": "car", "ac_kwh": 1}])
+    second.update(grid_import=1, inverters=[], ev=[{"session_id": "car", "ac_kwh": 1}])
+    results = [
+        window_summary(plan, {}, left, right)
+        for left, right in (
+            (START, middle),
+            (middle, end),
+            (START, end),
+            (middle + timedelta(minutes=15), end),
+        )
+    ]
+    assert [row["uses_forecast_prices"] for row in results] == [False, True, True, True]
+    costs = [row["scenarios"]["optimizer"]["costs"] for row in results]
+    assert [row["ere_income"] for row in costs] == pytest.approx([0, 0.2, 0.2, 0.1])
+    assert costs[1]["electricity_cost"] == pytest.approx(0.25)
+
+    original.pop("ere_credits")
+    assert (
+        "ere_income" not in window_summary(plan, {}, middle, end)["scenarios"]["optimizer"]["costs"]
+    )
+    plan["ere"] = {"expected_income": 0.2}
+    assert (
+        window_summary(plan, {}, middle, end)["scenarios"]["optimizer"]["costs"]["ere_income"]
+        is None
+    )
+
+
 def test_inventory_keeps_reserve_useful_volume_and_original_rate():
     """A .5-kWh useful cap already values the opening 2 kWh at .10, so further charging adds no value."""
     plan = window_plan()
