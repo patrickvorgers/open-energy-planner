@@ -13,6 +13,7 @@ from open_energy_planner.solar.calculation.model import (
     SolarImport,
     SolarPanel,
 )
+from open_energy_planner.solar.curtailment import CurtailmentHistory
 from open_energy_planner.solar.ha_forecasts import (
     HAProductionForecast,
     ProductionInterval,
@@ -306,52 +307,75 @@ def test_ha_comparison_is_independent_of_sibling_provider_revision(tmp_path):
     assert captures[0] == captures[1]
 
 
+def _comparison_provider(now, revision):
+    """Use a native quarter-hour start followed by the unchanged hourly provider values."""
+    original = provider(now)
+    origin = original.steps[0]
+    quarters = tuple(
+        ProductionInterval(origin.start + timedelta(minutes=15 * index), 0.25, 0.1)
+        for index in range(4)
+    )
+    return replace(original, configuration_revision=revision, steps=quarters + original.steps[1:])
+
+
+def _select_with_stored_ha(runtime, now, histories, *, revision="revision-a", feedback=None):
+    """Project the accepted provider's original AC quarters into one source comparison."""
+    configuration = runtime.configuration
+    original = _comparison_provider(now, revision)
+    body, suggestions, _raw = _ha_intake_payload(original)
+    predictions = parse_ha_predictions(body, suggestions, now)
+    runtime.save_ha(predictions)
+    baseline = prediction(now, 0.5, configuration=configuration)
+    models, issues = ha_energies(configuration, baseline, predictions, now)
+    assert not issues
+    return choose_sources(
+        runtime.store,
+        configuration,
+        baseline,
+        prediction(now, 0.6, configuration=configuration, model="pvwatts-calibrated-v2"),
+        (SimpleNamespace(source_id="pv0"),),
+        models,
+        histories,
+        now,
+        feedback=feedback,
+        ha_configuration_versions={"sensor.pv0": [revision]},
+        ha_references={"sensor.pv0": [original.version]},
+    )
+
+
+def _capture_reference_ha_days(runtime):
+    """Archive three forward forecasts with no actuals before any retrospective selection."""
+    for offset in range(3):
+        now = START + timedelta(days=offset)
+        chosen, status = _select_with_stored_ha(runtime, now, {})
+        assert chosen["pv0"][0] == "pvwatts"
+        assert status["pv0"]["mae_kwh"] == {}
+
+
+def _comparison_history(amount=0.4, *, entity="sensor.pv0"):
+    """Build measured hourly sums independently of every original forecast."""
+    return EnergyHistory(
+        entity,
+        tuple(
+            EnergyHour(START + timedelta(hours=index), index * amount, index * amount)
+            for index in range(97)
+        ),
+    )
+
+
 @pytest.mark.parametrize("hybrid", [False, True])
 def test_automatic_uses_three_identical_complete_days_and_survives_restart(tmp_path, hybrid):
     """HA's zero error beats PVWatts' 0.1 kWh and ML's 0.2 kWh on the same 72 realized hours."""
     store = make_store(tmp_path, SolarStore)
     configuration = plant()
-    configuration = replace(
-        configuration, inverters=(replace(configuration.inverters[0], hybrid=hybrid),)
+    store.save(
+        replace(configuration, inverters=(replace(configuration.inverters[0], hybrid=hybrid),))
     )
-    for day in range(3):
-        now = START + timedelta(days=day)
-        baseline = prediction(now, 0.5)
-        challenger = prediction(now, 0.6, model="pvwatts-calibrated-v2")
-        ha = {"pv0": prediction(now, 0.4).energies}
-        chosen, status = choose_sources(
-            store,
-            configuration,
-            baseline,
-            challenger,
-            (SimpleNamespace(source_id="pv0"),),
-            ha,
-            {},
-            now,
-            ha_configuration_versions={"sensor.pv0": ["revision-a"]},
-        )
-        assert chosen["pv0"][0] == "pvwatts"
-        assert status["pv0"]["mae_kwh"] == {}
-    restored = SolarStore(store.documents)
+    _capture_reference_ha_days(SolarRuntime(store))
+    restored = SolarRuntime(SolarStore(store.documents))
     now = START + timedelta(days=4, hours=1)
-    history = EnergyHistory(
-        "sensor.pv0",
-        tuple(
-            EnergyHour(START + timedelta(hours=index), index * 0.4, index * 0.4)
-            for index in range(4 * 24 + 1)
-        ),
-    )
-    chosen, status = choose_sources(
-        restored,
-        configuration,
-        prediction(now, 0.5),
-        prediction(now, 0.6),
-        (SimpleNamespace(source_id="pv0"),),
-        {"pv0": prediction(now, 0.4).energies},
-        {"sensor.pv0": history},
-        now,
-        ha_configuration_versions={"sensor.pv0": ["revision-a"]},
-    )
+    history = _comparison_history()
+    chosen, status = _select_with_stored_ha(restored, now, {"sensor.pv0": history})
     assert chosen["pv0"][0] == "ha"
     assert status["pv0"]["complete_days"] == 3
     assert status["pv0"]["comparison_days"] == [
@@ -360,16 +384,8 @@ def test_automatic_uses_three_identical_complete_days_and_survives_restart(tmp_p
     assert status["pv0"]["mae_kwh"] == pytest.approx(
         {"pvwatts": 0.1, "ml": 0.2, "ha": 0}, abs=1e-12
     )
-    changed, changed_status = choose_sources(
-        restored,
-        configuration,
-        prediction(now, 0.5),
-        prediction(now, 0.6),
-        (SimpleNamespace(source_id="pv0"),),
-        {"pv0": prediction(now, 0.4).energies},
-        {"sensor.pv0": history},
-        now,
-        ha_configuration_versions={"sensor.pv0": ["revision-b"]},
+    changed, changed_status = _select_with_stored_ha(
+        restored, now, {"sensor.pv0": history}, revision="revision-b"
     )
     assert changed["pv0"][0] == "pvwatts"
     assert changed_status["pv0"]["complete_days"] == 0
@@ -382,22 +398,59 @@ def test_automatic_uses_three_identical_complete_days_and_survives_restart(tmp_p
     broken = replace(
         history, hours=tuple(hour for index, hour in enumerate(history.hours) if index != 40)
     )
-    chosen, status = choose_sources(
-        restored,
-        configuration,
-        prediction(now, 0.5),
-        prediction(now, 0.6),
-        (SimpleNamespace(source_id="pv0"),),
-        {"pv0": prediction(now, 0.4).energies},
-        {"sensor.pv0": broken},
-        now,
-        ha_configuration_versions={"sensor.pv0": ["revision-a"]},
-    )
+    chosen, status = _select_with_stored_ha(restored, now, {"sensor.pv0": broken})
     assert chosen["pv0"][0] == "pvwatts"
     assert status["pv0"]["mae_kwh"] == {}
     assert "missing_measurements" in {
         item["reason"] for item in status["pv0"]["comparison_exclusions"]
     }
+
+
+def test_curtailment_excludes_a_complete_day_without_rewriting_original_ha_receipts(tmp_path):
+    """One curtailed measured day prevents selection from three original HA forecast days."""
+    store = make_store(tmp_path, SolarStore)
+    configuration = plant()
+    sensor = "binary_sensor.limited"
+    store.save(
+        replace(
+            configuration,
+            sources=(replace(configuration.sources[0], curtailment_entity_id=sensor),),
+        )
+    )
+    runtime = SolarRuntime(store)
+    _capture_reference_ha_days(runtime)
+    originals = list(store.documents.iter_prefix("ha-receipt-"))
+    captures = list(store.documents.iter_prefix("source-day-"))
+    first = next(
+        receipt for receipt in originals if receipt["prediction"]["observed_at"] == str(START)
+    )
+    assert first["entity_id"] == "sensor.pv0"
+    assert first["prediction"]["steps"][0] == {"start": str(START), "duration_h": 0.25, "kwh": 0.1}
+    original = _comparison_provider(START, "revision-a")
+    assert any(capture["ha_versions"] == [original.version] for capture in captures)
+
+    now = START + timedelta(days=4, hours=1)
+    history = {"sensor.pv0": _comparison_history()}
+    unrestricted = CurtailmentHistory(sensor, now, ())
+    chosen, status = _select_with_stored_ha(runtime, now, history, feedback={sensor: unrestricted})
+    assert chosen["pv0"][0] == "ha"
+    assert status["pv0"]["complete_days"] == 3
+
+    limited = START + timedelta(days=3, hours=3)
+    feedback = CurtailmentHistory(
+        sensor,
+        now,
+        ((START - timedelta(days=1), None), (limited, True), (limited + timedelta(hours=1), False)),
+    )
+    chosen, status = _select_with_stored_ha(runtime, now, history, feedback={sensor: feedback})
+    assert chosen["pv0"][0] == "pvwatts"
+    assert status["pv0"]["complete_days"] == 2
+    assert {
+        "day": limited.date().isoformat(),
+        "reason": "restricted_or_unverified_production",
+    } in status["pv0"]["comparison_exclusions"]
+    retained = list(store.documents.iter_prefix("ha-receipt-"))
+    assert all(receipt in retained for receipt in originals)
 
 
 @pytest.mark.parametrize(
@@ -462,6 +515,34 @@ def test_solar_selection_protects_daily_totals_only_after_repeated_errors(
     assert chosen["pv0"][0] == expected
 
 
+def _comparison_plant(count, shared, boundary, curtailed):
+    """Describe meter measurement boundaries and optional curtailment evidence independently."""
+    configuration = plant(count=count, shared=shared, limit=5000)
+    return replace(
+        configuration,
+        sources=tuple(
+            replace(
+                source,
+                capacity_w=5000,
+                measurement_boundary=boundary,
+                curtailment_entity_id="binary_sensor.limited"
+                if curtailed and source.source_id == "pv0"
+                else None,
+            )
+            for source in configuration.sources
+        ),
+    )
+
+
+def _comparison_histories(configuration, actual_kwh, sibling_present):
+    """Supply exact hourly measurement sums for the sources present in this case."""
+    return {
+        source.entity_id: _comparison_history(actual_kwh, entity=source.entity_id)
+        for source in configuration.sources
+        if source.source_id == "pv0" or sibling_present
+    }
+
+
 @pytest.mark.parametrize(
     "count,shared,boundary,actual_kwh,sibling_present,curtailed,expected_days",
     [
@@ -479,23 +560,7 @@ def test_automatic_requires_unclipped_comparable_meter_days(
     tmp_path, count, shared, boundary, actual_kwh, sibling_present, curtailed, expected_days
 ):
     """Two 2.5-kWh AC meters fill 5 kW and cannot promote ML. Below-limit/DC/independent days remain usable, missing data never means zero."""
-    from open_energy_planner.solar.curtailment import CurtailmentHistory
-
-    configuration = plant(count=count, shared=shared, limit=5000)
-    configuration = replace(
-        configuration,
-        sources=tuple(
-            replace(
-                source,
-                capacity_w=5000,
-                measurement_boundary=boundary,
-                curtailment_entity_id="binary_sensor.limited"
-                if curtailed and source.source_id == "pv0"
-                else None,
-            )
-            for source in configuration.sources
-        ),
-    )
+    configuration = _comparison_plant(count, shared, boundary, curtailed)
     store = make_store(tmp_path, SolarStore)
     fitted = tuple(SimpleNamespace(source_id=source.source_id) for source in configuration.sources)
 
@@ -525,17 +590,7 @@ def test_automatic_requires_unclipped_comparable_meter_days(
         )
     original_captures = list(store.documents.iter_prefix("source-day-"))
     now = START + timedelta(days=4, hours=1)
-    histories = {
-        source.entity_id: EnergyHistory(
-            source.entity_id,
-            tuple(
-                EnergyHour(START + timedelta(hours=index), index * actual_kwh, index * actual_kwh)
-                for index in range(97)
-            ),
-        )
-        for source in configuration.sources
-        if source.source_id == "pv0" or sibling_present
-    }
+    histories = _comparison_histories(configuration, actual_kwh, sibling_present)
     feedback = (
         {
             "binary_sensor.limited": CurtailmentHistory(
@@ -561,9 +616,8 @@ def test_automatic_requires_unclipped_comparable_meter_days(
     assert statuses["pv0"]["mae_kwh"] == (
         pytest.approx({"pvwatts": 0.1, "ml": 0}) if expected_days else {}
     )
-    assert all(
-        capture in list(store.documents.iter_prefix("source-day-")) for capture in original_captures
-    )
+    retained = list(store.documents.iter_prefix("source-day-"))
+    assert all(capture in retained for capture in original_captures)
 
 
 def test_capture_waits_for_every_available_candidate_then_freezes_the_same_build(tmp_path):
@@ -979,71 +1033,38 @@ def test_tree_activation_needs_its_own_forward_days_and_material_gain(
         inverters=(replace(configuration.inverters[0], hybrid=hybrid),),
     )
     fitted = (SimpleNamespace(source_id="pv0"),)
-    history = EnergyHistory(
-        "sensor.pv0",
-        tuple(
-            EnergyHour(START + timedelta(hours=index), index * 0.4, index * 0.4)
-            for index in range(97)
-        ),
-    )
-    for day in range(3):
-        now = START + timedelta(days=day)
-        choose_sources(
-            store, configuration, prediction(now, 0.5), prediction(now, 0.4), fitted, {}, {}, now
+    history = _comparison_history()
+
+    def compare(now, amount, *, histories=None, policy=None):
+        """Use the same resolved model shape while switching only the learned policy evidence."""
+        return choose_sources(
+            store,
+            configuration,
+            prediction(now, 0.5),
+            prediction(now, amount),
+            fitted,
+            {},
+            histories or {},
+            now,
+            ml_policies={"pv0": policy} if policy is not None else None,
         )
+
+    for day in range(3):
+        compare(START + timedelta(days=day), 0.4)
     now = START + timedelta(days=4, hours=1)
-    policies = {"pv0": "tree-policy-a"}
-    chosen, status = choose_sources(
-        store,
-        configuration,
-        prediction(now, 0.5),
-        prediction(now, challenger_kwh),
-        fitted,
-        {},
-        {"sensor.pv0": history},
-        now,
-        ml_policies=policies,
-    )
+    histories = {"sensor.pv0": history}
+    chosen, status = compare(now, challenger_kwh, histories=histories, policy="tree-policy-a")
     assert chosen["pv0"][0] == "pvwatts"
     assert status["pv0"]["complete_days"] == 0
     assert "collecting" in status["pv0"]["issue"]
     for day in range(3):
-        captured_at = START + timedelta(days=day)
-        choose_sources(
-            store,
-            configuration,
-            prediction(captured_at, 0.5),
-            prediction(captured_at, challenger_kwh),
-            fitted,
-            {},
-            {},
-            captured_at,
-            ml_policies=policies,
-        )
-    chosen, status = choose_sources(
-        store,
-        configuration,
-        prediction(now, 0.5),
-        prediction(now, challenger_kwh),
-        fitted,
-        {},
-        {"sensor.pv0": history},
-        now,
-        ml_policies=policies,
-    )
+        compare(START + timedelta(days=day), challenger_kwh, policy="tree-policy-a")
+    chosen, status = compare(now, challenger_kwh, histories=histories, policy="tree-policy-a")
     assert chosen["pv0"][0] == expected
     assert status["pv0"]["complete_days"] == 3
     assert status["pv0"]["mae_kwh"]["ml"] == pytest.approx(abs(challenger_kwh - 0.4))
-    changed, changed_status = choose_sources(
-        store,
-        configuration,
-        prediction(now, 0.5),
-        prediction(now, challenger_kwh),
-        fitted,
-        {},
-        {"sensor.pv0": history},
-        now,
-        ml_policies={"pv0": "tree-policy-b"},
+    changed, changed_status = compare(
+        now, challenger_kwh, histories=histories, policy="tree-policy-b"
     )
     assert changed["pv0"][0] == "pvwatts"
     assert changed_status["pv0"]["complete_days"] == 0
