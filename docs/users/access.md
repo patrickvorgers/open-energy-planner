@@ -40,14 +40,18 @@ flowchart TD
    occupied, change the MCP host port under **Open Energy Planner app → Network** and restart
    the app. Do not forward the port from your router. Standalone Open Energy Planner uses its
    existing local address and port.
-2. In Open Energy Planner, open **Settings → Access** and copy the server URL. If Open Energy Planner
-   cannot determine it, enter the local Home Assistant hostname or IP
-   address and the app's MCP port. Open Energy Planner builds the URL for you.
+2. In Open Energy Planner, open **Settings → Access**. When you open the app
+   from Home Assistant, its session opens the **MCP access** panel automatically.
+   On a standalone installation, enter your **Installation API token** and
+   select **Connect** to show the panel.
+3. Copy the server URL. If the panel has no URL, enter the local Home Assistant
+   hostname or IP address and the app's MCP port. Open Energy Planner builds
+   the URL for you.
    Choose **Enable and create token** and copy the new read token while
    it is displayed. **Copy setup prompt** includes the URL and instructions
    for the AI assistant. Enter the token privately in the client or its
    credential store.
-3. Set the token in an environment variable that Codex Desktop can read, such as
+4. Set the read token in an environment variable that Codex Desktop can read, such as
    `OEP_MCP_TOKEN`. Add the connection to the Codex host configuration using the
    URL shown in Open Energy Planner. Restart Codex and use `/mcp` to verify the connection.
 
