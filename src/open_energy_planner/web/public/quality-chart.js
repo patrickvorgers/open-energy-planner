@@ -1,3 +1,4 @@
+/** Plot recorded forecast, measurement and irradiance intervals with accessible evidence controls. */
 import {calendarDays, calendarTime} from "./chart_days.js";
 import {when, percentage} from "./display.js";
 
@@ -252,7 +253,7 @@ function hourlyEvidencePanel(canvas, plot) {
 }
 
 /** Own one chart's hover, touch and keyboard detail selection. */
-function qualityEvidence(canvas, plot, source, series, dayStart, dayEnd, evidenceTime) {
+function qualityEvidence(canvas, plot, source, series, {dayStart, dayEnd}, evidenceTime) {
     const tooltip = hourlyEvidencePanel(canvas, plot);
     const {datasets, rows} = series;
     let selectedInterval, renderedInterval, pinned = false;
@@ -272,6 +273,23 @@ function qualityEvidence(canvas, plot, source, series, dayStart, dayEnd, evidenc
         canvas.focus({preventScroll: true});
     });
 
+    /** Rebuild detail only when its interval or visible series have changed. */
+    function renderEvidence(chart, point) {
+        const {datasetIndex, dataIndex} = point;
+        selectedInterval = datasets[datasetIndex].intervalBounds[dataIndex];
+        const visible = datasets.map((_, index) => chart.isDatasetVisible(index));
+        const key = [selectedInterval.start, selectedInterval.end, ...visible].join(":");
+        if (key === renderedInterval) return;
+        renderedInterval = key;
+        const title = intervalTitle(rows[datasetIndex][dataIndex], evidenceTime);
+        const lines = selectedIntervalEvidence(source, series, selectedInterval, visible, title);
+        tooltip.replaceChildren(close, ...lines.map(line => {
+            const paragraph = document.createElement("p");
+            paragraph.textContent = line;
+            return paragraph;
+        }));
+    }
+
     /** Update selected evidence from Chart.js without showing unpinned hover on narrow screens. */
     function showEvidence({chart, tooltip: state}) {
         if (window.matchMedia("(max-width:640px)").matches && !pinned) {
@@ -285,20 +303,7 @@ function qualityEvidence(canvas, plot, source, series, dayStart, dayEnd, evidenc
         }
         const point = state.dataPoints[0];
         if (!point) return;
-        selectedInterval = datasets[point.datasetIndex].intervalBounds[point.dataIndex];
-        const visible = datasets.map((_, index) => chart.isDatasetVisible(index));
-        const key = [selectedInterval.start, selectedInterval.end, ...visible].join(":");
-        if (key !== renderedInterval) {
-            renderedInterval = key;
-            const hour = rows[point.datasetIndex][point.dataIndex];
-            const title = intervalTitle(hour, evidenceTime);
-            const lines = selectedIntervalEvidence(source, series, selectedInterval, visible, title);
-            tooltip.replaceChildren(close, ...lines.map(line => {
-                const paragraph = document.createElement("p");
-                paragraph.textContent = line;
-                return paragraph;
-            }));
-        }
+        renderEvidence(chart, point);
         tooltip.hidden = false;
     }
 
@@ -461,7 +466,7 @@ export function qualityChart(canvas, plot, source, day, evidenceTime) {
     const dayStart = Date.parse(day.start);
     const dayEnd = Date.parse(day.end);
     const series = qualitySeries(source);
-    const evidence = qualityEvidence(canvas, plot, source, series, dayStart, dayEnd, evidenceTime);
+    const evidence = qualityEvidence(canvas, plot, source, series, {dayStart, dayEnd}, evidenceTime);
     const chart = createQualityChart(canvas, series, dayStart, dayEnd, evidenceTime, evidence.showEvidence);
     evidence.bindChart(chart);
     plot.append(evidenceControls(chart, source.title, series, evidence.refreshSelection));

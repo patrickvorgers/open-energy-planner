@@ -324,24 +324,29 @@ class ConsumerView:
             "history_issues": dict(self.failures),
         }
         if forecasts:
-            document["result"] = dict(self.result) if self.result is not None else None
-        if forecasts and now is not None and (result := document["result"]) is not None:
-            if "devices" in result:
-                result["devices"] = [
-                    {
-                        **device,
-                        **{
-                            key: self._live_document(device[key], now)
-                            for key in ("forecast", "baseline_forecast")
-                            if key in device
-                        },
-                    }
-                    for device in result["devices"]
-                ]
-            for key in ("residual", "residual_baseline"):
-                if result.get(key):
-                    result[key] = self._live_document(result[key], now)
+            result = dict(self.result) if self.result is not None else None
+            if now is not None and result is not None:
+                self._refresh_live_result(result, now)
+            document["result"] = result
         return document
+
+    def _refresh_live_result(self, result, now):
+        """Refresh live forecasts while retaining saved status and comparison evidence."""
+        if "devices" in result:
+            result["devices"] = [
+                {
+                    **device,
+                    **{
+                        key: self._live_document(device[key], now)
+                        for key in ("forecast", "baseline_forecast")
+                        if key in device
+                    },
+                }
+                for device in result["devices"]
+            ]
+        for key in ("residual", "residual_baseline"):
+            if result.get(key):
+                result[key] = self._live_document(result[key], now)
 
 
 def build_components(
@@ -585,8 +590,10 @@ def component_history_ready(configuration, samples):
     } == set(range(HOURS_PER_DAY))
 
 
-def _recent_component_kwh(samples, now):
+def _recent_component_kwh(samples, now, replay_windows):
     """Read the contiguous completed feature window in mean kWh per hour."""
+    if replay_windows is None:
+        return None
     # A new measured hour updates a feature without changing the saved fit.
     measured = samples[-RECENT_HISTORY_HOURS:]
     if (
@@ -598,14 +605,13 @@ def _recent_component_kwh(samples, now):
     return None
 
 
-def _predict_component_candidates(predict_model, fitted, weather, samples, now, *, refresh_recent):
+def _predict_component_candidates(predict_model, fitted, weather, recent):
     """Predict the required baseline and retain each independently usable alternative."""
     baseline = fitted["baseline"]
     if not baseline.residual_profile:
         raise ValueError("At least seven complete days covering every hour are required")
     models = {"baseline": baseline}
     forecasts = {"baseline": predict_model(baseline)}
-    recent = _recent_component_kwh(samples, now) if refresh_recent else None
     for kind in ("ridge", "weather"):
         if kind not in fitted:
             continue
@@ -618,16 +624,10 @@ def _predict_component_candidates(predict_model, fitted, weather, samples, now, 
     return models, forecasts
 
 
-def _queue_component_replay(
-    replay_jobs, family, learner, replay, excluded_dates, selection, *, now
-):
+def _replay_exclusions(excluded_dates, windows):
     """Keep original live days out of the next background replay job."""
-    original_days = {
-        window["day"] for window in selection["windows"] if window.get("source") == "live"
-    }
-    replay_jobs.append(
-        (family, learner, partial(replay, (*excluded_dates, *original_days), now=now))
-    )
+    original_days = {window["day"] for window in windows if window.get("source") == "live"}
+    return (*excluded_dates, *original_days)
 
 
 def _component_selection_identity(configuration, boundary, models):
@@ -645,6 +645,23 @@ def _component_selection_identity(configuration, boundary, models):
             for name, model in models.items()
         ],
     ]
+
+
+def _component_selection_result(models, forecasts, selection):
+    """Expose the selected forecast and training quality with its original baseline."""
+    chosen = selection["selected"]
+    selection["selected_model"] = models[chosen].model_id
+    if "weather" in models:
+        weather_model = models["weather"]
+        selection["training_quality"] = {
+            "source_hours": weather_model.source_hours,
+            "used_hours": weather_model.training_hours,
+            "excluded_periods": [
+                {"start": start, "end": end, "reason": reason}
+                for start, end, reason in weather_model.excluded_periods
+            ],
+        }
+    return models[chosen], forecasts[chosen], selection, forecasts["baseline"]
 
 
 def component(
@@ -714,7 +731,7 @@ def component(
         configuration, samples, now, grid=grid, weather_version=weather_version
     )
     models, forecasts = _predict_component_candidates(
-        predict_model, fitted, weather, samples, now, refresh_recent=replay_windows is not None
+        predict_model, fitted, weather, _recent_component_kwh(samples, now, replay_windows)
     )
     replays = None
     if replay_windows is not None:
@@ -731,27 +748,14 @@ def component(
         replays=replays,
     )
     if replay_jobs is not None and documents is not None and replay_windows and len(models) > 1:
-        _queue_component_replay(
-            replay_jobs,
-            family,
-            learner,
-            partial(
-                replay.evaluate, documents, configuration, samples, weather, replay_windows, models
-            ),
-            excluded_dates,
-            selection,
-            now=now,
+        replay_inputs = replay.DeviceReplayInputs(
+            configuration,
+            samples,
+            weather,
+            replay_windows,
+            models,
+            _replay_exclusions(excluded_dates, selection["windows"]),
+            now,
         )
-    chosen = selection["selected"]
-    selection["selected_model"] = models[chosen].model_id
-    if "weather" in models:
-        weather_model = models["weather"]
-        selection["training_quality"] = {
-            "source_hours": weather_model.source_hours,
-            "used_hours": weather_model.training_hours,
-            "excluded_periods": [
-                {"start": start, "end": end, "reason": reason}
-                for start, end, reason in weather_model.excluded_periods
-            ],
-        }
-    return models[chosen], forecasts[chosen], selection, forecasts["baseline"]
+        replay_jobs.append((family, learner, partial(replay.evaluate, documents, replay_inputs)))
+    return _component_selection_result(models, forecasts, selection)

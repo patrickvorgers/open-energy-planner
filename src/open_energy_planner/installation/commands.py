@@ -1,7 +1,7 @@
 """Publish independent per-device commands only after full physical and financial validation."""
 
 from copy import deepcopy
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, field, replace
 from datetime import timedelta
 from math import ceil
 from uuid import uuid4
@@ -48,7 +48,15 @@ def _group_followers(problem, flows, units):
     return group_followers
 
 
-def _battery_commands(units, batteries, duration_h, group, followers, calibration_commands):
+@dataclass
+class _BatteryGroup:
+    """Track the followers and one fixed calibration request per battery in a control group."""
+
+    followers: set[str]
+    calibration_commands: dict[str, int] = field(default_factory=dict)
+
+
+def _battery_commands(units, batteries, duration_h, group):
     """Map terminal DC energy to signed whole watts, keeping one calibration target per group."""
     commands = {}
     for battery in batteries:
@@ -62,8 +70,8 @@ def _battery_commands(units, batteries, duration_h, group, followers, calibratio
         if abs(power - round(power)) > WHOLE_WATT_TOLERANCE:
             raise ValueError("Fractional device command")
         if unit.calibration_charge:
-            power = calibration_commands.setdefault((group, battery.device_id), round(power))
-        following = battery.device_id in followers
+            power = group.calibration_commands.setdefault(battery.device_id, round(power))
+        following = battery.device_id in group.followers
         commands[battery.device_id] = {
             "kind": "battery",
             "mode": "follow_grid_target" if following else "fixed_power",
@@ -105,34 +113,36 @@ def _add_non_battery_commands(problem, flow, commands):
 
 def _append_step(steps, step, *, require_adjacency):
     """Extend equal controls inside a group or compact them across an already continuous EV plan."""
-    if (
-        steps
-        and (not require_adjacency or steps[-1]["end"] == step["start"])
-        and all(steps[-1][key] == step[key] for key in ("devices", "grid_control_mode"))
-    ):
+    if steps and _same_controls(steps[-1], step, require_adjacency):
         steps[-1]["end"] = step["end"]
     else:
         steps.append(step)
+
+
+def _same_controls(previous, step, require_adjacency):
+    """Keep distinct instructions and optionally respect their time boundary."""
+    if require_adjacency and previous["end"] != step["start"]:
+        return False
+    return all(previous[key] == step[key] for key in ("devices", "grid_control_mode"))
 
 
 def _plan_steps(problem, flows):
     """Build device steps across billing boundaries, preserving each observable control change."""
     steps = []
     units = {unit.device_id: unit for unit in problem.batteries}
-    group_followers = _group_followers(problem, flows, units)
+    groups = {
+        group: _BatteryGroup(followers)
+        for group, followers in _group_followers(problem, flows, units).items()
+    }
     previous_group = None
-    calibration_commands = {}
     for interval_index, (interval, flow) in enumerate(zip(problem.intervals, flows, strict=True)):
-        group = interval.control_group or interval_index
-        followers = group_followers[group]
-        commands = _battery_commands(
-            units, flow.batteries, interval.duration_h, group, followers, calibration_commands
-        )
+        group = groups[interval.control_group or interval_index]
+        commands = _battery_commands(units, flow.batteries, interval.duration_h, group)
         _add_non_battery_commands(problem, flow, commands)
         step = {
             "start": interval.start.isoformat(),
             "end": (interval.start + timedelta(hours=interval.duration_h)).isoformat(),
-            "grid_control_mode": "zero_grid" if followers else "inactive",
+            "grid_control_mode": "zero_grid" if group.followers else "inactive",
             "devices": commands,
         }
         if interval.control_group is not None and interval.control_group == previous_group:

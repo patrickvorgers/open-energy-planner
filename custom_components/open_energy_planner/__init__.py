@@ -5,9 +5,11 @@ from .const import PLATFORMS, projection_id
 
 async def async_setup(hass, config):
     """Register authenticated bootstrap before there is an installation config entry."""
+    from .mcp_https import register as register_mcp_https
     from .supervisor import register
 
     register(hass)
+    register_mcp_https(hass)
     return True
 
 
