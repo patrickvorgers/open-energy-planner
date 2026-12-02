@@ -502,8 +502,8 @@ def test_first_unreadable_link_has_no_assumed_panel_geometry(app_page, recovered
     )
 
 
-def _persist_legacy_roof_configuration(page, url, orientation, capacity_w, panel_name):
-    """Store exact watts and include explicit panel geometry only when a name was supplied."""
+def _persist_legacy_roof_configuration(page, url, geometry):
+    """Store the fixture's exact roof geometry through the versioned solar endpoint."""
     body = discover(page, url)
     body["suggestions"].update(
         solar=True,
@@ -532,20 +532,8 @@ def _persist_legacy_roof_configuration(page, url, orientation, capacity_w, panel
                     "source_id": "roof",
                     "entity_id": "sensor.roof",
                     "inverter_id": "roof",
-                    "capacity_w": capacity_w,
-                    "orientation": orientation,
                     "tilt": 35,
-                    "panels": [
-                        {
-                            "panel_id": "exact",
-                            "name": panel_name,
-                            "capacity_w": 1005,
-                            "azimuth": 180,
-                            "tilt": 35,
-                        }
-                    ]
-                    if panel_name is not None
-                    else [],
+                    **geometry,
                 }
             ],
             "inverters": [{"inverter_id": "roof", "ac_limit_w": 3000}],
@@ -573,9 +561,18 @@ def test_unrelated_save_preserves_panel_watts_and_configuration_version(
 ):
     """Unchanged watt ratings and raw names survive the editor without drift or implicit legacy conversion."""
     page, url = app_page
-    original = _persist_legacy_roof_configuration(
-        page, url, orientation, capacity_w, panel_name if explicit_panels else None
-    )
+    geometry = {"capacity_w": capacity_w, "orientation": orientation, "panels": []}
+    if explicit_panels:
+        geometry["panels"] = [
+            {
+                "panel_id": "exact",
+                "name": panel_name,
+                "capacity_w": 1005,
+                "azimuth": 180,
+                "tilt": 35,
+            }
+        ]
+    original = _persist_legacy_roof_configuration(page, url, geometry)
     connect_solar_setup(page, url)
     grid(page)
     groups = page.locator("#solar-rows .solar-panel")

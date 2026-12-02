@@ -2262,7 +2262,7 @@ def test_explicit_preference_read_supersedes_pending_background_read(app_page, a
     assert read_settings(page, url)["installation"] == physical_before["installation"]
 
 
-def _verify_strategy_reload_overlapping_prices(page, prices, physical_before, saved_goal, action):
+def _verify_strategy_reload_overlapping_prices(page, prices, saved_goal, action):
     """Release the older price poll while explicit strategy reload owns the baseline."""
     price_pending = []
 
@@ -2286,7 +2286,6 @@ def _verify_strategy_reload_overlapping_prices(page, prices, physical_before, sa
             route.fulfill(json={"requested": saved_goal, "issue": None})
 
     page.route("**/v1/strategy", preference_response)
-    page.route("**/v1/setup?refresh=1", lambda route: route.fulfill(json=physical_before))
     with page.expect_request("**/v1/strategy"):
         page.get_by_role(
             "button",
@@ -2359,7 +2358,8 @@ def test_strategy_reload_owns_baseline_during_inflight_price_poll(app_page, acti
     ).ok
     prices = page.request.get(url + "/v1/prices", headers=headers).json()
     prices["market_area"] = "overlap-test"
-    _verify_strategy_reload_overlapping_prices(page, prices, physical_before, saved_goal, action)
+    page.route("**/v1/setup?refresh=1", lambda route: route.fulfill(json=physical_before))
+    _verify_strategy_reload_overlapping_prices(page, prices, saved_goal, action)
     assert read_settings(page, url)["installation"] == physical_before["installation"]
     assert page.request.get(url + "/v1/strategy", headers=headers).json()["requested"] == saved_goal
     _assert_strategy_remains_saved_after_poll(page, url, headers, saved_goal)
