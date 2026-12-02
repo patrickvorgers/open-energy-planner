@@ -135,6 +135,19 @@ def _collection_outcome(output, worker, returncode):
     return True, None
 
 
+def _summarize_collection(suite, image, elapsed, command, log, status, transcript):
+    """Append the command outcome and bounded failure output to the Actions summary."""
+    summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if summary:
+        with Path(summary).open("a", encoding="utf-8") as document:
+            document.write(f"### Packaged image check: {suite}\n\n")
+            document.write(f"**{status}** Â· `{image}` Â· {elapsed:.2f}s\n\n")
+            document.write(f"Command: `{shlex.join(command)}`\n\n")
+            document.write(f"Full output: `{log}` in the test reports artifact.\n\n")
+            if status == "FAIL":
+                document.write("```text\n" + transcript[-6000:] + "\n```\n\n")
+
+
 def check_images(compose, project, profile, suites):
     """Stop on the first load failure and retain image, command, full output and an Actions summary."""
     output = Path("results/ci")
@@ -157,15 +170,7 @@ def check_images(compose, project, profile, suites):
         if not passed:
             print(transcript, flush=True)
         print("::endgroup::", flush=True)
-        summary = os.environ.get("GITHUB_STEP_SUMMARY")
-        if summary:
-            with Path(summary).open("a", encoding="utf-8") as document:
-                document.write(f"### Packaged image check: {suite}\n\n")
-                document.write(f"**{status}** Â· `{image}` Â· {elapsed:.2f}s\n\n")
-                document.write(f"Command: `{shlex.join(command)}`\n\n")
-                document.write(f"Full output: `{log}` in the test reports artifact.\n\n")
-                if not passed:
-                    document.write("```text\n" + transcript[-6000:] + "\n```\n\n")
+        _summarize_collection(suite, image, elapsed, command, log, status, transcript)
         if not passed:
             if collection_error is not None:
                 raise collection_error
