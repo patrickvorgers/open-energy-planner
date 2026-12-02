@@ -223,11 +223,19 @@ def test_solar_monthly_discovery_and_annual_capture_preserve_gaps_and_empty_year
             assert empty["basis"] == prefix + "_history_chunk"
             assert [call[2] for call in calls] == ["month", "hour", "hour"]
             assert all(call[3] == {"energy": "kWh"} for call in calls)
+            assert available["request_version"] == "availability"
+            assert annual["request_version"] == "year"
+            assert empty["request_version"] == "empty-year"
+            assert calls[0][:2] == (datetime(1970, 1, 1, tzinfo=UTC), chunk_end)
             assert calls[0][4] == {"sum"}
-            assert calls[1][4] == {"sum", "state"}
+            assert calls[1][4] == calls[2][4] == {"sum", "state"}
             assert calls[1][:2] == (
                 chunk_start - timedelta(hours=1),
                 chunk_end + timedelta(hours=1),
+            )
+            assert calls[2][:2] == (
+                datetime(2023, 12, 31, 22, tzinfo=UTC),
+                datetime(2025, 1, 1, 1, tzinfo=UTC),
             )
 
     asyncio.run(scenario())
