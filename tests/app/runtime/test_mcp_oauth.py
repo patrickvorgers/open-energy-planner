@@ -11,6 +11,7 @@ from aiohttp.test_utils import TestClient, TestServer
 from open_energy_planner.app import create_app
 from open_energy_planner.build_info import BUILD_INFO, HEADER_FIELDS
 from open_energy_planner.mcp import oauth
+from open_energy_planner.mcp.network_access import NETWORK_PATH
 from open_energy_planner.mcp.oauth import (
     BRIDGE_PATH,
     CONSENT_PATH,
@@ -123,13 +124,14 @@ async def _exchange_code(client, registered, code):
     return exchanged["body"]
 
 
-async def _tools(client, token):
+async def _tools(client, token, *, source=None):
     """Read the actual MCP tool catalogue via the paired transport."""
     return await _bridge(
         client,
         "rpc",
         method="POST",
         authorization="Bearer " + token,
+        source=source,
         protocol="2025-11-25",
         message={"jsonrpc": "2.0", "id": 5, "method": "tools/list"},
     )
@@ -359,3 +361,66 @@ def test_oauth_errors_return_canonical_codes_without_exception_contents(caplog):
     private = "private-oauth-test-sentinel"
     assert oauth.public_oauth_error(oauth.OAuthError(private)) == "server_error"
     assert private not in caplog.text
+
+
+async def _save_local_networks(client, networks, *, status=200):
+    """Update the actual ingress-only policy endpoint."""
+    policy = {"local_only": True, "networks": networks}
+    async with client.put(NETWORK_PATH, headers=_INGRESS, json=policy) as response:
+        assert response.status == status
+        if status == 200:
+            assert await response.json() == policy
+
+
+def test_local_network_policy_stops_existing_tokens_and_persists(tmp_path):
+    """Apply the saved restriction to discovery and to an already authorized client."""
+
+    def app():
+        """Reload from the same access settings and OAuth credential files."""
+        return create_app(
+            tmp_path,
+            _ADMIN["Authorization"].split()[-1],
+            solver=ImmediateSolver(),
+            ingress_peer="127.0.0.1",
+        )
+
+    async def scenario():
+        """Switch scope without issuing another token."""
+        async with TestClient(TestServer(app())) as client:
+            registered, handle = await _start(client)
+            code = (await _decision(client, handle, allow=True))["code"][0]
+            tokens = await _exchange_code(client, registered, code)
+            token = tokens["access_token"]
+            assert (await _tools(client, token, source="198.51.100.8"))["status"] == 200
+            async with client.put(
+                NETWORK_PATH, headers=_ADMIN, json={"local_only": False, "networks": []}
+            ) as response:
+                assert response.status == 403
+            await _save_local_networks(client, ["192.168.10.0/24", "fd12:3456::/64"])
+            for invalid in ([], ["0.0.0.0/0"], ["192.168.10.5/24"], ["2001:db8::/32"]):
+                await _save_local_networks(client, invalid, status=400)
+            await _assert_local_oauth_policy(client, token)
+        async with TestClient(TestServer(app())) as client:
+            await _assert_local_oauth_policy(client, token)
+            corrupt = tmp_path / "mcp-https-network.json"
+            corrupt.write_text('{"local_only":true,"networks":[]}', encoding="utf-8")
+            assert (await _tools(client, token, source="192.168.10.12"))["status"] == 503
+            policy = {"local_only": False, "networks": ["192.168.10.0/24", "fd12:3456::/64"]}
+            async with client.put(NETWORK_PATH, headers=_INGRESS, json=policy) as response:
+                assert response.status == 200
+                assert await response.json() == policy
+            assert (await _tools(client, token, source="198.51.100.8"))["status"] == 200
+
+    asyncio.run(scenario())
+
+
+async def _assert_local_oauth_policy(client, token):
+    """Check all public operations and both allowed address families."""
+    for remote in (None, "198.51.100.8", "192.168.11.3", "invalid"):
+        denied = await _tools(client, token, source=remote)
+        assert denied["status"] == 403
+        assert denied["body"] == {"error": "local_network_required"}
+    for operation in ("resource", "server", "register", "authorize", "token"):
+        assert (await _bridge(client, operation, source="198.51.100.8"))["status"] == 403
+    for local in ("192.168.10.12", "::ffff:192.168.10.12", "fd12:3456::8"):
+        assert (await _tools(client, token, source=local))["status"] == 200

@@ -1,5 +1,6 @@
 /** Discover and approve read-only OAuth access through the paired Home Assistant origin. */
 import {bindCopy} from "./mcp-copy.js";
+import {bindNetwork} from "./mcp-network.js";
 
 const CONSENT_STORAGE = "open-energy-planner:mcp-consent";
 const CONSENT_PATH = "/v1/mcp-oauth/consent";
@@ -93,13 +94,17 @@ export function bindOAuth(api, field) {
     const revoke = field("https-revoke");
     const status = field("https-status");
     const url = field("https-url");
-    const prompt = field("setup-prompt");
+    const prompt = field("https-setup-prompt");
+    const copyStatus = field("https-copy-status");
+    const refresh = bindDiscovery(field);
+    let installationProof;
+    const loadNetwork = bindNetwork(api, field, policy => refresh(installationProof, policy));
 
-    bindCopy(field("https-copy"), () => url.value, url, field("copy-status"), "HTTPS URL");
+    bindCopy(field("https-copy"), () => url.value, url, copyStatus, "HTTPS URL");
     bindCopy(field("https-prompt"), () => url.value && (
         "Help me add Open Energy Planner as a read-only MCP server in this client. Server URL: " + url.value +
         ". Use Streamable HTTP and the client's OAuth sign-in. Ask me to review access in Home Assistant."
-    ), prompt, field("copy-status"), "HTTPS setup prompt");
+    ), prompt, copyStatus, "HTTPS setup prompt");
     revoke.onclick = async () => {
         revoke.disabled = true;
         try {
@@ -115,27 +120,43 @@ export function bindOAuth(api, field) {
 
     return async proof => {
         if (!proof) return;
+        installationProof = proof;
         const httpsPanel = field("https");
-        if (location.protocol !== "https:") {
-            const grants = await api(CONSENT_PATH).catch(() => null);
-            if (grants?.has_grants) {
-                httpsPanel.hidden = revoke.hidden = false;
-                status.textContent = "Open Home Assistant through HTTPS to connect another client.";
-            }
-            return;
-        }
         httpsPanel.hidden = false;
         void checkConsent();
         void api(CONSENT_PATH).then(grants => {
             revoke.hidden = !grants.has_grants;
         }).catch(() => {});
-        const endpoint = await discover(proof).catch(() => null);
-        if (!endpoint) {
-            status.textContent = "MCP is not reachable over HTTPS at this address. Check how your HTTPS proxy routes to Home Assistant or connect manually.";
+        await refresh(proof, await loadNetwork());
+    };
+}
+
+/** Keep discovery scoped to the latest saved policy and current browser origin. */
+function bindDiscovery(field) {
+    const status = field("https-status");
+    const address = field("https-address");
+    let request = 0;
+    return async (proof, policy) => {
+        const current = ++request;
+        address.hidden = true;
+        field("https-url").value = "";
+        field("https-copy-status").textContent = "";
+        field("https-setup-prompt").hidden = true;
+        if (location.protocol !== "https:") {
+            status.textContent = "Open Home Assistant through HTTPS to connect a client.";
             return;
         }
-        url.value = endpoint;
-        status.textContent = "";
-        field("https-address").hidden = false;
+        status.textContent = "Checking whether MCP is reachable at your Home Assistant address.";
+        const endpoint = await discover(proof).catch(() => null);
+        if (current !== request) return;
+        if (endpoint) {
+            field("https-url").value = endpoint;
+            status.textContent = "";
+            address.hidden = false;
+        } else {
+            status.textContent = policy?.local_only
+                ? "MCP is unavailable from this connection. Use an allowed local network and check that Home Assistant can verify the client address."
+                : "MCP is not reachable over HTTPS at this address. Check how your HTTPS proxy routes to Home Assistant or connect manually.";
+        }
     };
 }

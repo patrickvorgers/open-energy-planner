@@ -12,6 +12,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from ..runtime.diagnostics.logging import request_error_message
 from ..storage.adapters.lifecycle.files import BootstrapDurabilityError, atomic_json
+from .network_access import NetworkAccess
 
 RESOURCE_PATH = "/api/open_energy_planner/mcp"
 RESOURCE_METADATA = "/.well-known/oauth-protected-resource" + RESOURCE_PATH
@@ -169,6 +170,7 @@ class OAuthAccess:
     def __init__(self, directory, *, clock=time, elapsed=monotonic):
         """Keep durable grants outside the database and challenges in memory."""
         self.path = directory / "mcp-oauth.json"
+        self.network = NetworkAccess(directory)
         self.clock = clock
         self.elapsed = elapsed
         self.proof = _secret()

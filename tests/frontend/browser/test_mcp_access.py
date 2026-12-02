@@ -21,7 +21,7 @@ def test_access_mcp_access_shows_each_token_once_and_revokes(app_page):
     expect(panel).to_contain_text(
         "MCP (Model Context Protocol) lets a compatible AI assistant read data from Open Energy Planner."
     )
-    expect(panel.get_by_role("status")).to_have_text("Manual MCP access is disabled.")
+    expect(panel.locator("#mcp-status")).to_have_text("Manual MCP access is disabled.")
     expect(panel.locator("#mcp-url")).to_have_value(url + "/mcp")
     expect(panel.get_by_label("New read token")).to_be_hidden()
     instance_id = panel.locator("#mcp-installation-id").inner_text()
@@ -34,10 +34,11 @@ def test_access_mcp_access_shows_each_token_once_and_revokes(app_page):
         writeText: async () => { throw new DOMException("Clipboard unavailable"); }
     }})""")
     panel.get_by_role("button", name="Copy setup prompt").click()
-    prompt = panel.get_by_label("MCP setup prompt")
+    prompt = panel.get_by_label("MCP setup prompt", exact=True)
     expect(prompt).to_be_visible()
     assert url + "/mcp" in prompt.input_value()
     assert original not in prompt.input_value()
+    expect(panel.locator("#mcp-copy-status")).to_have_text("Copy the selected Setup prompt.")
     page.reload()
     _sign_in(page)
     expect(panel.locator("#mcp-installation-id")).to_have_text(instance_id)
@@ -47,7 +48,7 @@ def test_access_mcp_access_shows_each_token_once_and_revokes(app_page):
     assert token.input_value() != original
     panel.get_by_role("button", name="Revoke and disable").click()
     expect(token).to_be_hidden()
-    expect(panel.get_by_role("status")).to_have_text("Manual MCP access is disabled.")
+    expect(panel.locator("#mcp-status")).to_have_text("Manual MCP access is disabled.")
 
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
@@ -179,6 +180,28 @@ def test_https_access_requires_this_installation_and_keeps_manual_host_editable(
     prompt = page.evaluate("window.copiedMcpValue")
     assert origin + resource in prompt and "OAuth sign-in" in prompt
     assert "token" not in prompt
+    https_feedback = panel.locator("#mcp-https-copy-status")
+    expect(https_feedback).to_have_text("HTTPS setup prompt copied to clipboard.")
+    manual = panel.get_by_role("region", name="Connect manually with HTTP")
+    manual.get_by_role("button", name="Copy setup prompt", exact=True).click()
+    expect(manual.locator("#mcp-copy-status")).to_have_text("Setup prompt copied to clipboard.")
+    assert "http://home.example.test:61531/mcp" in page.evaluate("window.copiedMcpValue")
+    expect(https_feedback).to_have_text("HTTPS setup prompt copied to clipboard.")
+
+    scope = panel.get_by_label("HTTPS network access")
+    expect(scope).to_have_value("any")
+    scope.select_option("local")
+    allowed = panel.get_by_label("Allowed local networks")
+    expect(allowed).to_be_visible()
+    allowed.fill("0.0.0.0/0")
+    panel.get_by_role("button", name="Save network access").click()
+    expect(panel.locator("#mcp-network-status")).to_contain_text("Enter up to 16 private networks")
+    allowed.fill("192.168.10.0/24")
+    panel.get_by_role("button", name="Save network access").click()
+    expect(panel.locator("#mcp-network-status")).to_have_text("Network access saved.")
+    page.reload()
+    expect(scope).to_have_value("local")
+    expect(allowed).to_have_value("192.168.10.0/24")
     page.evaluate(
         "handle => sessionStorage.setItem('open-energy-planner:mcp-consent', handle)", handle_id
     )

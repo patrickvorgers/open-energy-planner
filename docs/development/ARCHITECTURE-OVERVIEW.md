@@ -38,7 +38,7 @@ flowchart LR
         ARCHIVE[("Shared database<br/>Configuration, history and plan archives")]
         INSIGHTS["Evaluate savings and forecast quality"]
         UI["Authenticated API and web UI<br/>Configuration, plans, insights and activity"]
-        MCP["Optional MCP interface<br/>Read-only evidence and grants"]
+        MCP["Optional MCP interface<br/>Network policy, read-only evidence and grants"]
         ARCHIVE --> INSIGHTS --> UI
     end
 
@@ -53,7 +53,7 @@ flowchart LR
     SOURCES --> CORE
     CORE -->|Validated plan| REPORTING
     CHECKS -->|Committed plan and input evidence| MCP
-    HTTPS -->|Paired read-only exchange| MCP
+    HTTPS -->|Paired exchange with verified client IP| MCP
     CORE -->|Complete plan| EXECUTION
 
     style CORE fill:#eef5fc,stroke:#1c5a90,color:#172c41

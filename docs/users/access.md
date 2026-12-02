@@ -34,7 +34,26 @@ Use **Disconnect all OAuth clients** in Access to revoke their access immediatel
 A previously connected client needs fresh consent to reconnect. Its registration
 expires 90 days after its last successful OAuth token exchange.
 
-## Connect manually
+### Limit HTTPS to your local networks
+
+Under **Connect with HTTPS**, choose **Local networks only** in **HTTPS network access**.
+Enter each allowed subnet with its prefix length, for example `192.168.1.0/24`, then
+select **Save network access**. Use private IPv4 or unique-local IPv6 subnets.
+The setting applies immediately, including to clients that already have a token.
+Existing installations start with **Allow local and remote connections**.
+
+For a reverse proxy, configure Home Assistant to trust the proxy and receive the
+original client address. Keep the trusted proxy ranges limited to proxy addresses.
+If Home Assistant can only see the address of a trusted proxy, the request is
+refused. A cloud-hosted MCP client uses its own network address even when you open
+it while at home. For clients on your home network, the same HTTPS URL can work
+with a local DNS override if your router changes the apparent source address.
+
+The setting covers HTTPS discovery, OAuth and MCP requests. You can still open
+Home Assistant and change Access settings through its existing sign-in. Manual
+HTTP access keeps its separate setting and credential.
+
+## Connect manually with HTTP
 
 Use this option on a trusted local network. Local HTTP sends the dedicated read
 token without encryption.
@@ -69,7 +88,9 @@ flowchart TD
     Client["MCP client"] -->|"HTTPS and OAuth token"| HA["Home Assistant HTTPS"]
     Client -->|"LAN HTTP and read token"| LAN["Supervisor port mapping"]
     Browser["Consent browser"] -->|"Authenticated ingress"| Access["Settings → Access"]
-    HA -->|"Paired, pinned TLS"| OAuth["OAuth and read-only MCP"]
+    HA -->|"Client IP over paired, pinned TLS"| Policy["HTTPS network policy"]
+    Policy --> OAuth["OAuth and read-only MCP"]
+    Access -->|"Save allowed networks"| Policy
     Access -->|"Grant or revoke consent"| OAuth
     LAN --> HTTP["Separate local MCP listener"]
     OAuth --> Data["Read plans, prices, measurements and reports"]
