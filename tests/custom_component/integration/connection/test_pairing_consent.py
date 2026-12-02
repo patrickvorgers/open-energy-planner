@@ -171,6 +171,15 @@ def test_discovery_consent_reaches_authenticated_catalogue(tmp_path, monkeypatch
                 await _standalone_consent(hass, entry, pairing, endpoint)
                 catalogue = (await wait_for_pairing(lambda: accepted, 700))[0]
                 assert sensor in {entry["entity_id"] for entry in catalogue["entities"]}
+                async with (
+                    ClientSession() as client,
+                    client.get(upstream + "/v1/setup", headers=header) as response,
+                ):
+                    assert response.status == 200
+                    setup = await response.json()
+                assert not setup["catalogue"]["stale"]
+                assert setup["catalogue"]["data"] == catalogue
+                assert catalogue["suggestions"]["grid_power_entities"] == [sensor]
 
     asyncio.run(scenario())
 
