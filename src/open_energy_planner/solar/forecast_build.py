@@ -355,7 +355,11 @@ class SolarForecastBuilder:
             if forecast is None:
                 continue
             available = {row.source_id for row in forecast.energies}
-            names = self._archived_model_names(forecast, applied, physical, selection, available)
+            names = (
+                selection.model_names
+                if forecast is selection.forecast
+                else self._projected_model_names(applied, physical, available)
+            )
             self.store.archive(
                 "quality-source-models",
                 forecast.version,
@@ -367,10 +371,8 @@ class SolarForecastBuilder:
             )
 
     @staticmethod
-    def _archived_model_names(forecast, applied, physical, selection, available):
-        """Use effective labels only for the selected forecast and learned labels only when applied."""
-        if forecast is selection.forecast:
-            return selection.model_names
+    def _projected_model_names(applied, physical, available):
+        """Use the physical label unless this alternative applied a learned model."""
         names = dict.fromkeys(available, physical.baseline.model)
         names.update((row.source_id, physical.models[row.source_id].schema) for row in applied)
         return names
