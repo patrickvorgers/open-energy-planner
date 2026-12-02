@@ -112,6 +112,7 @@ def _costs(problem, cash, initial, window):
     """Slice mean frozen flows and retain the original inventory curve at both edges."""
     start, end = window
     purchase, sale, bonus, wear = [], [], [], []
+    imports, exports = [], []
     previous = dict(initial)
     opening = closing = None
     for index, (step, row) in enumerate(cash.aligned):
@@ -127,9 +128,11 @@ def _costs(problem, cash, initial, window):
             if opening is None:
                 opening = _interpolated_stock(previous, stored, begin_fraction)
             closing = _interpolated_stock(previous, stored, end_fraction)
-            purchase.append(_energy(row["import_kwh"]) * step.buy_price * fraction)
+            imports.append(_energy(row["import_kwh"]) * fraction)
+            purchase.append(imports[-1] * step.buy_price)
             exported = cash.exported[index]
-            sale.append(exported * step.sell_price * fraction)
+            exports.append(exported * fraction)
+            sale.append(exports[-1] * step.sell_price)
             wear.append(_energy(row["wear"]) * fraction)
             bonus.extend(
                 _partial_bonus(cash.bonuses, index, exported, (begin_fraction, end_fraction))
@@ -137,11 +140,17 @@ def _costs(problem, cash, initial, window):
         previous = stored
     if opening is None or closing is None:
         raise ValueError(WINDOW_COST_ISSUE)
-    electricity = fsum(purchase) - fsum(sale) - fsum(bonus)
+    paid, received = fsum(purchase), fsum(sale)
+    imported, exported = fsum(imports), fsum(exports)
+    electricity = paid - received - fsum(bonus)
     change = inventory(problem, closing) - inventory(problem, opening)
     return {
-        "purchase": fsum(purchase),
-        "sale": fsum(sale),
+        "purchase": paid,
+        "sale": received,
+        "import_kwh": imported,
+        "export_kwh": exported,
+        "average_import_rate": paid / imported if imported else None,
+        "average_export_rate": received / exported if exported else None,
         "bonus": fsum(bonus),
         "wear": fsum(wear),
         "electricity_cost": electricity,
@@ -302,4 +311,9 @@ def _scenario_costs(plan, scenarios, name, window):
     costs = _costs(problem, cash, initial, window)
     if name == "optimizer":
         costs.update(_window_ere_income(plan, problem, window))
+        if "ere_income" in costs:
+            income = costs["ere_income"]
+            costs["net_cost_including_ere"] = (
+                costs["electricity_cost"] - income if income is not None else None
+            )
     return costs

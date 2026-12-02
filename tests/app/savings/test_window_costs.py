@@ -98,6 +98,27 @@ def test_partial_mixed_intervals_use_both_endpoint_stocks_and_add_up():
     assert sum(item["economic_cost"] for item in pieces) == pytest.approx(0.15)
 
 
+def test_window_rates_are_weighted_by_frozen_energy_and_clip_at_the_edges():
+    """Charge 1 kWh at .30, then use half of .5 kWh at .50 and half of .5 kWh export at .10."""
+    plan = window_plan()
+    plan["input_snapshot"]["problem"]["intervals"][1]["buy_price"] = 0.5
+    plan["expected_flows"][1]["grid_import"] = 0.5
+    stop = START + timedelta(hours=1, minutes=15)
+    costs = window_summary(plan, {}, START, stop)["scenarios"]["optimizer"]["costs"]
+    assert costs["import_kwh"] == pytest.approx(1.25)
+    assert costs["export_kwh"] == pytest.approx(0.25)
+    assert costs["purchase"] == pytest.approx(0.425)
+    assert costs["average_import_rate"] == pytest.approx(0.34)
+    assert costs["sale"] == pytest.approx(0.025)
+    assert costs["average_export_rate"] == pytest.approx(0.1)
+    assert costs["electricity_cost"] == pytest.approx(0.4)
+    first = window_summary(plan, {}, START, START + timedelta(hours=1))["scenarios"]["optimizer"][
+        "costs"
+    ]
+    assert first["export_kwh"] == 0
+    assert first["average_export_rate"] is None
+
+
 def test_ere_uses_original_booking_and_prices_use_only_the_visible_window():
     """Only the credited interval belongs in the second window, even with earlier charging."""
     plan = window_plan()
@@ -137,16 +158,16 @@ def test_ere_uses_original_booking_and_prices_use_only_the_visible_window():
     costs = [row["scenarios"]["optimizer"]["costs"] for row in results]
     assert [row["ere_income"] for row in costs] == pytest.approx([0, 0.2, 0.2, 0.1])
     assert costs[1]["electricity_cost"] == pytest.approx(0.25)
+    assert costs[1]["net_cost_including_ere"] == pytest.approx(0.05)
 
     original.pop("ere_credits")
     assert (
         "ere_income" not in window_summary(plan, {}, middle, end)["scenarios"]["optimizer"]["costs"]
     )
     plan["ere"] = {"expected_income": 0.2}
-    assert (
-        window_summary(plan, {}, middle, end)["scenarios"]["optimizer"]["costs"]["ere_income"]
-        is None
-    )
+    unavailable = window_summary(plan, {}, middle, end)["scenarios"]["optimizer"]["costs"]
+    assert unavailable["ere_income"] is None
+    assert unavailable["net_cost_including_ere"] is None
 
 
 def test_inventory_keeps_reserve_useful_volume_and_original_rate():

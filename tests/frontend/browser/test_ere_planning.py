@@ -63,11 +63,21 @@ def test_price_days_allocate_the_original_ere_estimate(app_page):
             comparison, params={"start": left.isoformat(), "end": right.isoformat()}, headers=auth
         )
         assert response.ok
-        income = response.json()["scenarios"]["optimizer"]["costs"]["ere_income"]
+        costs = response.json()["scenarios"]["optimizer"]["costs"]
+        income = costs["ere_income"]
+        net = costs["electricity_cost"] - income
         earned.append(income)
         headings.nth(index).focus()
-        line = tooltip.get_by_role("row", name="Estimated ERE income", exact=False)
-        expect(line.get_by_role("cell")).to_have_text([f"{income:,.2f}", "EUR"])
+        line = tooltip.get_by_role("row", name="Estimated ERE", exact=False)
+        expect(line.get_by_role("cell").last).to_have_text(f"{income:,.2f}")
+        total = tooltip.get_by_role("row", name="Net cost incl. ERE", exact=False)
+        expect(total.get_by_role("cell").last).to_have_text(f"{net:,.2f}")
+        if income > 0:
+            directory = Path("results/ci/price-day-costs")
+            directory.mkdir(parents=True, exist_ok=True)
+            page.screenshot(
+                path=str(directory / f"price-day-ere-{page.viewport_size['width']}.png")
+            )
     assert sum(earned) == pytest.approx(original["ere"]["expected_income"])
 
 

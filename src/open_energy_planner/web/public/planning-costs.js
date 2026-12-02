@@ -169,26 +169,48 @@ function renderScenarioCosts(host, {costs, currency, benefit, showBenefit, valua
     }
 }
 
-/** Format the server-owned cash breakdown with the same columns as interval prices. */
-function priceDayBreakdown(costs, currency) {
-    const table = document.createElement("table"), body = table.createTBody();
-    table.className = "chart-linked-cost";
-    const rows = [
-        ["Import cost", costs.purchase],
-        ["Export income", costs.sale],
-        ["Bonus income", costs.bonus],
-        ["Net electricity cost", costs.electricity_cost],
-    ];
-    if ("ere_income" in costs) rows.push(["Estimated ERE income", costs.ere_income]);
-    for (const [label, value] of rows) {
-        const row = body.insertRow(), name = document.createElement("th");
-        name.scope = "row"; name.textContent = label; row.append(name);
-        const amount = row.insertCell(), unit = row.insertCell();
-        amount.className = "chart-tooltip-value";
-        amount.textContent = Number.isFinite(value) ? money(value) : "Unavailable";
-        if (Number.isFinite(value)) unit.textContent = currency;
+/** Display original planned volumes, effective rates and cash in one table. */
+function priceDayBreakdown(costs, currency, number) {
+    const table = document.createElement("table");
+    table.className = "chart-linked-cost price-day-costs";
+    const columns = table.createTHead().insertRow();
+    for (const label of ["", "kWh", `Avg. ${currency}/kWh`, currency]) {
+        const heading = document.createElement("th");
+        heading.scope = "col"; heading.textContent = label; columns.append(heading);
     }
+    const income = [
+        ["Grid export", costs.export_kwh, costs.average_export_rate, costs.sale],
+        ["Export bonus", null, null, costs.bonus]
+    ];
+    const ere = "ere_income" in costs;
+    if (ere) income.push(["Estimated ERE", null, null, costs.ere_income]);
+    for (const [label, rows] of [
+        ["Expenses", [["Grid import", costs.import_kwh, costs.average_import_rate, costs.purchase]]],
+        ["Income", income],
+    ]) {
+        const group = table.createTBody(), heading = document.createElement("th");
+        heading.scope = "rowgroup"; heading.colSpan = 4;
+        heading.textContent = label; group.insertRow().append(heading);
+        for (const item of rows) appendPriceDayRow(group, item, number);
+    }
+    const totals = table.createTFoot();
+    if (ere) appendPriceDayRow(totals, ["Net electricity cost", null, null, costs.electricity_cost], number);
+    const total = ere ? ["Net cost incl. ERE", null, null, costs.net_cost_including_ere]
+        : ["Net electricity cost", null, null, costs.electricity_cost];
+    appendPriceDayRow(totals, total, number).className = "chart-tooltip-total";
     return table;
+}
+
+/** Leave inapplicable quantities and averages blank while marking missing money. */
+function appendPriceDayRow(group, [label, energy, rate, amount], number) {
+    const row = group.insertRow(), heading = document.createElement("th");
+    heading.scope = "row"; heading.textContent = label; row.append(heading);
+    for (const [value, format, missing] of [[energy, number, ""], [rate, number, ""], [amount, money, "—"]]) {
+        const cell = row.insertCell();
+        cell.className = "chart-tooltip-value";
+        cell.textContent = Number.isFinite(value) ? format(value) : missing;
+    }
+    return row;
 }
 
 /** Share successful financial slices only within this exact selection. */
@@ -301,7 +323,7 @@ export function createPlanningCosts({api, number, openOriginal, positionDayToolt
             if (!content.isConnected || tooltip.hidden) return;
             const costs = scenarios?.optimizer?.costs;
             if (!costs) throw new Error("Missing electricity costs");
-            content.replaceChildren(priceDayBreakdown(costs, owner.currency));
+            content.replaceChildren(priceDayBreakdown(costs, owner.currency, number));
             if (forecast) content.prepend("Estimate: Includes forecast prices.");
         } catch {
             if (!content.isConnected || tooltip.hidden) return;

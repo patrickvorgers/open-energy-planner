@@ -215,7 +215,8 @@ def test_overview_calendar_headers_refresh_without_duplicates(app_page):
     headings = optimizer_days.locator(":scope > *")
     original_headings = headings.all_text_contents()
     assert original_headings
-    expect(price_days).to_have_count(0)
+    price_headings = price_days.locator(":scope > *")
+    expect(price_headings).to_have_text(original_headings)
     before = page.evaluate(
         "JSON.stringify(Chart.getChart(document.getElementById('price-chart')).data)"
     )
@@ -227,7 +228,8 @@ def test_overview_calendar_headers_refresh_without_duplicates(app_page):
     }""")
     expect(optimizer_days).to_have_count(1)
     expect(headings).to_have_text(original_headings)
-    expect(price_days).to_have_count(0)
+    expect(price_days).to_have_count(1)
+    expect(price_headings).to_have_text(original_headings)
     assert (
         page.evaluate("JSON.stringify(Chart.getChart(document.getElementById('price-chart')).data)")
         == before

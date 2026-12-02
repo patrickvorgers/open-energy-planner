@@ -106,9 +106,20 @@ def test_price_day_headers_align_and_show_original_cash(app_page):
     )
     assert result.ok
     amounts = result.json()["scenarios"]["optimizer"]["costs"]
-    expect(tooltip.locator(".chart-tooltip-value")).to_have_text(
-        [f"{amounts[key]:,.2f}" for key in ("purchase", "sale", "bonus", "electricity_cost")]
-    )
+    expect(tooltip.get_by_role("columnheader")).to_have_text(["", "kWh", "Avg. EUR/kWh", "EUR"])
+    for label, direction, cash in (
+        ("Grid import", "import", "purchase"),
+        ("Grid export", "export", "sale"),
+    ):
+        energy = f"{amounts[direction + '_kwh']:,.3f}".rstrip("0").rstrip(".")
+        rate = f"{amounts['average_' + direction + '_rate']:,.3f}".rstrip("0").rstrip(".")
+        expect(
+            tooltip.get_by_role("row", name=label, exact=False).get_by_role("cell")
+        ).to_have_text([energy, rate, f"{amounts[cash]:,.2f}"])
+    for label, key in (("Export bonus", "bonus"), ("Net electricity cost", "electricity_cost")):
+        expect(
+            tooltip.get_by_role("row", name=label, exact=False).get_by_role("cell").last
+        ).to_have_text(f"{amounts[key]:,.2f}")
     expect(tooltip).not_to_contain_text("Includes forecast prices")
     expect(tooltip).not_to_contain_text("ERE")
     directory = Path("results/ci/price-day-costs")
