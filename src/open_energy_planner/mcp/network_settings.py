@@ -1,13 +1,17 @@
 """Manage the HTTPS network policy from authenticated Home Assistant ingress."""
 
+import logging
+
 from aiohttp import web
 
 from ..ingress import prefix
+from ..runtime.diagnostics.logging import request_error_message
 from ..runtime.settings_reads import mark_command_free
 from .access import NO_STORE
-from .network_access import network_document
+from .network_access import INVALID_NETWORK_POLICY, network_document
 
 NETWORK_PATH = "/v1/mcp-oauth/network"
+_LOGGER = logging.getLogger(__name__)
 
 
 async def _write(request, network):
@@ -17,7 +21,14 @@ async def _write(request, network):
     try:
         document = network.write(await request.json())
     except ValueError as error:
-        return web.json_response({"error": str(error)}, status=400, headers=NO_STORE)
+        message = request_error_message(
+            error,
+            logger=_LOGGER,
+            operation="Save HTTPS network access",
+            safe_messages=(INVALID_NETWORK_POLICY,),
+            fallback=INVALID_NETWORK_POLICY,
+        )
+        return web.json_response({"error": message}, status=400, headers=NO_STORE)
     return web.json_response(document, headers=NO_STORE)
 
 

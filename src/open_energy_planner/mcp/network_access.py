@@ -9,37 +9,38 @@ LOCAL_RANGES = tuple(
     ip_network(value) for value in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
 )
 MAX_NETWORKS = 16
+INVALID_NETWORK_POLICY = "Enter up to 16 private networks with their prefix lengths."
 
 
 def _networks(values):
     """Accept only explicit private IPv4 or unique-local IPv6 subnets."""
     if not isinstance(values, list) or not 1 <= len(values) <= MAX_NETWORKS:
-        raise ValueError("Enter between 1 and 16 local networks in CIDR notation.")
+        raise ValueError(INVALID_NETWORK_POLICY)
     return tuple(dict.fromkeys(_local_network(value) for value in values))
 
 
 def _local_network(value):
     """Limit local-only policy to explicit, bounded LAN ranges."""
     if not isinstance(value, str) or len(value) > 49 or "/" not in value or "%" in value:
-        raise ValueError("Enter local networks in CIDR notation.")
+        raise ValueError(INVALID_NETWORK_POLICY)
     try:
         network = ip_network(value)
     except ValueError:
-        raise ValueError("Enter a valid network address and prefix length.") from None
+        raise ValueError(INVALID_NETWORK_POLICY) from None
     if not any(
         network.version == allowed.version and network.subnet_of(allowed)
         for allowed in LOCAL_RANGES
     ):
-        raise ValueError("Use a private IPv4 or unique-local IPv6 network.")
+        raise ValueError(INVALID_NETWORK_POLICY)
     return network
 
 
 def _configuration(body):
     """Validate the complete network scope before persisting it."""
     if not isinstance(body, dict) or set(body) != {"local_only", "networks"}:
-        raise ValueError("Provide the network scope and allowed networks.")
+        raise ValueError(INVALID_NETWORK_POLICY)
     if type(body["local_only"]) is not bool:
-        raise ValueError("Choose a network scope.")
+        raise ValueError(INVALID_NETWORK_POLICY)
     values = body["networks"]
     networks = () if values == [] and not body["local_only"] else _networks(values)
     return body["local_only"], networks

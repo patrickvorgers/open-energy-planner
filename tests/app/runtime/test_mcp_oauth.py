@@ -483,3 +483,37 @@ def test_network_save_reports_the_active_policy_on_storage_failure(
             )
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("lookalike", [False, True])
+def test_network_save_hides_private_error_values(tmp_path, monkeypatch, caplog, lookalike):
+    """Report unknown failure identity without exposing exception arguments or private values."""
+    private = "synthetic-private-network-error"
+    public = "Enter up to 16 private networks with their prefix lengths."
+
+    def invalid(*_args, **_kwargs):
+        """Inject either an unknown error or one resembling an approved literal."""
+        raise ValueError(*(public, private) if lookalike else (private,))
+
+    async def scenario():
+        """Use the authenticated HTTP route and inspect the response and server log."""
+        app = create_app(
+            tmp_path,
+            _ADMIN["Authorization"].split()[-1],
+            solver=ImmediateSolver(),
+            ingress_peer="127.0.0.1",
+        )
+        async with TestClient(TestServer(app)) as client:
+            monkeypatch.setattr(network_access, "atomic_json", invalid)
+            async with client.put(
+                NETWORK_PATH,
+                headers=_INGRESS,
+                json={"local_only": True, "networks": ["192.168.10.0/24"]},
+            ) as response:
+                assert response.status == 400
+                assert await response.json() == {"error": public}
+        assert private not in caplog.text
+        assert "Save HTTPS network access failed (ValueError)" in caplog.text
+        assert ": invalid" in caplog.text
+
+    asyncio.run(scenario())
