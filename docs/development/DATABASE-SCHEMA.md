@@ -305,7 +305,7 @@ An unsupported version fails startup. This is not a released-schema migration le
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
 | `id` | Integer, PK | Singleton metadata identity. |
-| `version` | Integer | Implemented archive schema version, currently 2. |
+| `version` | Integer | Internal archive compatibility marker. |
 
 ### `oep_archive_values`
 
@@ -467,7 +467,7 @@ checks their existence before protecting targets. Hash-shaped nonreferences may
 retain extra evidence. Cross-family cycles are retained conservatively. Replacement
 and deletion update edges and discard unused dictionary entries in the same writer
 transaction. Plan publication handles owner and link batches separately and changes
-only its shared value owners. Schema version 2 requires the compact link layout.
+only its shared value owners.
 
 ### `oep_documents`
 
@@ -1493,7 +1493,7 @@ new query shape or materially larger payload is introduced.
   required private bootstrap files. HA's app-data backup can include SQLite.
   An external server requires its own consistent database backup. Do not copy
   a live SQLite main file alone while ignoring WAL/transaction consistency.
-- This guide describes schema version 2. Every database change requires updating
+- Every database change requires updating
   this dictionary, including semantic, index/query, JSON-contract and ownership
   changes even when the registry does not change. Update the applicable
   four-backend contract/transfer tests when their contract or transfer behavior

@@ -39,7 +39,7 @@ from open_energy_planner.storage.adapters.payloads import decode_payload, encode
 
 from .transactions import lifecycle_transaction
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 1
 SQLITE_BUSY_TIMEOUT_SECONDS = 5
 SQLITE_BUSY_TIMEOUT_MS = SQLITE_BUSY_TIMEOUT_SECONDS * 1000
 CONNECT_TIMEOUT_SECONDS = 5
