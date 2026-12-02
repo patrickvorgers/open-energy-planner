@@ -73,17 +73,7 @@ def test_charts_precede_simulations_and_evidence_waits_for_disclosure(app_page):
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
     expect(page.locator("#overview-status")).to_have_text("Plan loaded. Loading simulations…")
-    expect(page.locator("#plan-chart-legend")).to_contain_text("Grid import")
-    expect(page.locator("#price-chart-legend")).to_contain_text("Import rate")
-    for name in (
-        "Detailed interval energy",
-        "Expected state and commands per battery",
-        "Expected solar production and commands",
-        "Original and repriced expected costs",
-    ):
-        expect(page.get_by_text(name, exact=True)).to_have_count(0)
-    expect(page.locator("#inspect-time")).to_have_attribute("max", "191")
-    assert evidence == []
+    _assert_initial_plan_without_evidence(page, evidence)
     page.evaluate(
         "window.immediatePlanChart = Chart.getChart(document.getElementById('plan-chart'))"
     )
@@ -105,6 +95,27 @@ def test_charts_precede_simulations_and_evidence_waits_for_disclosure(app_page):
         open_chart_series(page, "energy-chart").get_by_label("Optimizer", exact=True)
     ).not_to_be_checked()
     assert evidence == []
+    captures = _capture_progressive_charts(page)
+    _assert_lazy_interval_evidence(page, evidence, captures)
+
+
+def _assert_initial_plan_without_evidence(page, evidence):
+    """Show the first plan and its controls before a simulation or evidence arrives."""
+    expect(page.locator("#plan-chart-legend")).to_contain_text("Grid import")
+    expect(page.locator("#price-chart-legend")).to_contain_text("Import rate")
+    for name in (
+        "Detailed interval energy",
+        "Expected state and commands per battery",
+        "Expected solar production and commands",
+        "Original and repriced expected costs",
+    ):
+        expect(page.get_by_text(name, exact=True)).to_have_count(0)
+    expect(page.locator("#inspect-time")).to_have_attribute("max", "191")
+    assert evidence == []
+
+
+def _capture_progressive_charts(page):
+    """Capture the completed view after restoring the grid import series."""
     captures = Path("results/ci/progressive-planning")
     captures.mkdir(parents=True, exist_ok=True)
     series = open_chart_series(page, "plan-chart").get_by_text("Chart series", exact=True)
@@ -116,6 +127,11 @@ def test_charts_precede_simulations_and_evidence_waits_for_disclosure(app_page):
     page.screenshot(
         path=str(captures / f"charts-{page.viewport_size['width']}.png"), full_page=True
     )
+    return captures
+
+
+def _assert_lazy_interval_evidence(page, evidence, captures):
+    """Keep the interval disclosure usable while its owned evidence request is pending."""
     page.get_by_text("Understand this plan", exact=True).click()
     expect(page.locator("#plan-evidence-status")).to_have_text("Loading original plan evidence…")
     page.wait_for_function("() => window.evidenceReadHeld === true")
@@ -217,6 +233,53 @@ def test_simulation_failure_keeps_plan_and_evidence_can_retry_independently(app_
 def test_late_supplement_never_changes_newly_selected_plan(app_page, stage, outcome):
     """An old plan's late simulation or evidence success/failure cannot alter the newly selected plan."""
     page, url = app_page
+    original_id, body, held = _serve_paired_planning_projections(page, url, stage)
+    page.goto(url + "/overview")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    expect(page.locator("#plan-description")).to_be_empty()
+    if stage == "evidence":
+        expect(page.locator("#overview-status")).to_contain_text("Connected")
+        page.get_by_text("Understand this plan", exact=True).click()
+        expect(page.locator("#plan-evidence-status")).to_contain_text("Loading")
+    else:
+        expect(page.locator("#overview-status")).to_contain_text("Loading simulations")
+    page.wait_for_function("() => window.projectionRouteHeld")
+    assert len(held) == 1
+    open_chart_series(page, "energy-chart").get_by_label("Optimizer", exact=True).uncheck()
+    page.locator("#plan-version").select_option("selected-plan")
+    expect(page.locator("#overview-status")).to_contain_text("Connected")
+    expect(page.locator("#plan-version option:checked")).to_contain_text("Minimize consumption")
+    if stage == "simulations":
+        page.get_by_text("Understand this plan", exact=True).click()
+    expect(page.locator("#plan-evidence")).to_contain_text("Selected plan evidence")
+    before = page.locator("#ems-costs").inner_text()
+    if outcome == "failure":
+        held[0].fulfill(status=503)
+    else:
+        late = {
+            "plan_id": original_id,
+            **(
+                {"evidence": body["evidence"]}
+                if stage == "evidence"
+                else {key: value for key, value in body.items() if key not in ("plan", "evidence")}
+            ),
+        }
+        held[0].fulfill(json=late)
+    wait_for_product_reads(page)
+    expect(page.locator("#overview-status")).to_contain_text("Connected")
+    expect(page.locator("#plan-version option:checked")).to_contain_text("Minimize consumption")
+    expect(page.locator("#plan-evidence")).to_contain_text("Selected plan evidence")
+    expect(page.locator("body")).not_to_contain_text("Old plan evidence")
+    expect(page.locator("body")).not_to_contain_text("Old plan simulation")
+    expect(
+        open_chart_series(page, "energy-chart").get_by_label("Optimizer", exact=True)
+    ).to_be_checked()
+    assert page.locator("#ems-costs").inner_text() == before
+
+
+def _serve_paired_planning_projections(page, url, stage):
+    """Read a real archive, then hold the requested old projection beside an independent selection."""
     headers = {"Authorization": "Bearer " + TOKEN}
     original = page.request.get(url + "/v1/plans", headers=headers).json()["plans"][0]
     body = page.request.get(
@@ -265,48 +328,7 @@ def test_late_supplement_never_changes_newly_selected_plan(app_page, stage, outc
         route.fulfill(json=response)
 
     page.route("**/comparison?view=*", projection)
-    page.goto(url + "/overview")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
-    expect(page.locator("#plan-description")).to_be_empty()
-    if stage == "evidence":
-        expect(page.locator("#overview-status")).to_contain_text("Connected")
-        page.get_by_text("Understand this plan", exact=True).click()
-        expect(page.locator("#plan-evidence-status")).to_contain_text("Loading")
-    else:
-        expect(page.locator("#overview-status")).to_contain_text("Loading simulations")
-    page.wait_for_function("() => window.projectionRouteHeld")
-    assert len(held) == 1
-    open_chart_series(page, "energy-chart").get_by_label("Optimizer", exact=True).uncheck()
-    page.locator("#plan-version").select_option("selected-plan")
-    expect(page.locator("#overview-status")).to_contain_text("Connected")
-    expect(page.locator("#plan-version option:checked")).to_contain_text("Minimize consumption")
-    if stage == "simulations":
-        page.get_by_text("Understand this plan", exact=True).click()
-    expect(page.locator("#plan-evidence")).to_contain_text("Selected plan evidence")
-    before = page.locator("#ems-costs").inner_text()
-    if outcome == "failure":
-        held[0].fulfill(status=503)
-    else:
-        late = {
-            "plan_id": original["plan_id"],
-            **(
-                {"evidence": body["evidence"]}
-                if stage == "evidence"
-                else {key: value for key, value in body.items() if key not in ("plan", "evidence")}
-            ),
-        }
-        held[0].fulfill(json=late)
-    wait_for_product_reads(page)
-    expect(page.locator("#overview-status")).to_contain_text("Connected")
-    expect(page.locator("#plan-version option:checked")).to_contain_text("Minimize consumption")
-    expect(page.locator("#plan-evidence")).to_contain_text("Selected plan evidence")
-    expect(page.locator("body")).not_to_contain_text("Old plan evidence")
-    expect(page.locator("body")).not_to_contain_text("Old plan simulation")
-    expect(
-        open_chart_series(page, "energy-chart").get_by_label("Optimizer", exact=True)
-    ).to_be_checked()
-    assert page.locator("#ems-costs").inner_text() == before
+    return original["plan_id"], body, held
 
 
 @pytest.mark.parametrize("app_site", ["solar_boundaries"], indirect=True)
@@ -446,22 +468,7 @@ def test_scenarios_apply_one_shared_scale_batch_after_progressive_first_plan(app
     page.clock.set_fixed_time(START)
     held = []
     page.route("**/comparison?view=simulations", lambda route: held.append(route))
-    page.add_init_script("""(() => {
-        window.balanceDraws=[];window.chartDraws=[];window.chartAssignments=0;
-        let implementation;
-        Object.defineProperty(window,'Chart',{configurable:true,get:()=>implementation,set:value=>{
-            window.chartAssignments++;
-            if (implementation === value) return;
-            implementation=value;
-            const update=value.prototype.update;
-            value.prototype.update=function(...args) {
-                if (args[0] !== 'resize') window.chartDraws.push(this.canvas?.id);
-                if (args[0] !== 'resize' && ['plan-chart','reference-chart','self-consumption-chart'].includes(this.canvas?.id)
-                    && this.data.datasets.some(dataset=>dataset.data.length)) window.balanceDraws.push(this.canvas.id);
-                return update.apply(this,args);
-            };
-        }});
-    })();""")
+    _observe_planning_chart_updates(page)
     page.goto(url + "/overview")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
@@ -487,23 +494,7 @@ def test_scenarios_apply_one_shared_scale_batch_after_progressive_first_plan(app
         == []
     )
     identities = ["plan-chart", "reference-chart", "self-consumption-chart"]
-    for action in (None, "Full period", "Next 6 hours"):
-        if action is not None:
-            page.evaluate("window.balanceDraws=[]")
-            page.get_by_role("button", name=action, exact=False).click()
-        result = page.evaluate(
-            """ids => ({
-            counts:ids.map(id=>window.balanceDraws.filter(value=>value===id).length),
-            bounds:ids.map(id=>{const chart=Chart.getChart(document.getElementById(id));return [chart.scales.y.min,chart.scales.y.max];})
-        })""",
-            identities,
-        )
-        expected_counts = {None: [0, 1, 1], "Full period": [0, 0, 0], "Next 6 hours": [1, 1, 1]}
-        assert result["counts"] == expected_counts[action], {
-            **result,
-            "chart_assignments": page.evaluate("window.chartAssignments"),
-        }
-        assert result["bounds"][0] == result["bounds"][1] == result["bounds"][2]
+    _assert_planning_shared_scale_batches(page, identities)
     page.evaluate("window.chartDraws=[]")
     page.get_by_role("button", name="Next 6 hours", exact=False).click()
     assert page.evaluate("window.chartDraws") == []
@@ -526,6 +517,47 @@ def test_scenarios_apply_one_shared_scale_batch_after_progressive_first_plan(app
     assert page.evaluate(
         "ids => ids.map(id=>window.balanceDraws.filter(value=>value===id).length)", identities
     ) == [0, 1, 1]
+
+
+def _observe_planning_chart_updates(page):
+    """Count actual Chart.js updates without replacing their behavior."""
+    page.add_init_script("""(() => {
+        window.balanceDraws=[];window.chartDraws=[];window.chartAssignments=0;
+        let implementation;
+        Object.defineProperty(window,'Chart',{configurable:true,get:()=>implementation,set:value=>{
+            window.chartAssignments++;
+            if (implementation === value) return;
+            implementation=value;
+            const update=value.prototype.update;
+            value.prototype.update=function(...args) {
+                if (args[0] !== 'resize') window.chartDraws.push(this.canvas?.id);
+                if (args[0] !== 'resize' && ['plan-chart','reference-chart','self-consumption-chart'].includes(this.canvas?.id)
+                    && this.data.datasets.some(dataset=>dataset.data.length)) window.balanceDraws.push(this.canvas.id);
+                return update.apply(this,args);
+            };
+        }});
+    })();""")
+
+
+def _assert_planning_shared_scale_batches(page, identities):
+    """Check exact redraw counts and common y-axis bounds for each period."""
+    for action in (None, "Full period", "Next 6 hours"):
+        if action is not None:
+            page.evaluate("window.balanceDraws=[]")
+            page.get_by_role("button", name=action, exact=False).click()
+        result = page.evaluate(
+            """ids => ({
+            counts:ids.map(id=>window.balanceDraws.filter(value=>value===id).length),
+            bounds:ids.map(id=>{const chart=Chart.getChart(document.getElementById(id));return [chart.scales.y.min,chart.scales.y.max];})
+        })""",
+            identities,
+        )
+        expected_counts = {None: [0, 1, 1], "Full period": [0, 0, 0], "Next 6 hours": [1, 1, 1]}
+        assert result["counts"] == expected_counts[action], {
+            **result,
+            "chart_assignments": page.evaluate("window.chartAssignments"),
+        }
+        assert result["bounds"][0] == result["bounds"][1] == result["bounds"][2]
 
 
 @pytest.mark.parametrize("app_site", ["solar_boundaries"], indirect=True)

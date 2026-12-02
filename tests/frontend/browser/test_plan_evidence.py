@@ -1192,6 +1192,61 @@ def test_forecast_price_intervals_are_dotted_in_current_and_original_charts(app_
     independently specified style of both intervals.
     """
     page, url = app_page
+    current = _provide_plan_price_classifications(page, url, kinds)
+    page.goto(url + "/overview")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    expect(page.locator("#price-chart-legend")).to_contain_text("Export rate incl. bonus")
+
+    assert page.evaluate("""() => Chart.getChart(document.getElementById('price-chart'))
+        .data.datasets.map(series => series.borderColor)""") == [
+        "#d9a300",
+        "#d56788",
+        "#399bc1",
+        "#9255b7",
+    ]
+    expected = [[kind == "forecast" for kind in kinds]] * 4
+    for chart_id in ("price-chart",):
+        assert _rendered_plan_price_intervals(page, chart_id) == expected
+        open_chart_series(page, chart_id).get_by_label("Import rate", exact=True).uncheck()
+        open_chart_series(page, chart_id).get_by_label("Import rate", exact=True).check()
+        assert _rendered_plan_price_intervals(page, chart_id) == expected
+    _assert_price_rate_provenance(page, kinds)
+    if kinds == ("published", "forecast"):
+        page.locator("#price-chart").scroll_into_view_if_needed()
+        page.screenshot(path=f"results/ci/current-price-lines-{page.viewport_size['width']}.png")
+    page.get_by_role("button", name="Next 6 hours", exact=True).click()
+    assert _rendered_plan_price_intervals(page, "price-chart") == expected
+    for tariff in current["intervals"]:
+        tariff["price_kind"] = "published"
+    page.get_by_role("button", name="Refresh overview", exact=True).click()
+    wait_for_product_reads(page)
+    assert _rendered_plan_price_intervals(page, "price-chart") == expected
+    page.route(
+        "**/v1/plans?**", lambda route: route.fulfill(json={"plans": [], "next_before": None})
+    )
+    page.get_by_role("button", name="Refresh overview", exact=True).click()
+    expect(page.locator("#current-price-status")).to_contain_text("Current tariff preview")
+    assert _rendered_plan_price_intervals(page, "price-chart") == [[False, False]] * 4
+    assert page.evaluate("""() => Chart.getChart(document.getElementById('price-chart'))
+        .data.datasets.map(series => series.borderColor)""") == [
+        "#d9a300",
+        "#d56788",
+        "#399bc1",
+        "#9255b7",
+    ]
+    page.unroute("**/v1/plans?**")
+    page.get_by_role("button", name="Refresh overview", exact=True).click()
+    expect(page.locator("#current-price-status")).to_be_empty()
+    assert _rendered_plan_price_intervals(page, "price-chart") == expected
+    if kinds == ("published", "forecast"):
+        page.locator('[data-hours="0"]').click()
+        page.locator("#price-chart").scroll_into_view_if_needed()
+        page.screenshot(path=f"results/ci/forecast-price-lines-{page.viewport_size['width']}.png")
+
+
+def _provide_plan_price_classifications(page, url, kinds):
+    """Preserve saved interval classification alongside a separate current-price input."""
     headers = {"Authorization": "Bearer " + TOKEN}
     plan_id = page.request.get(url + "/v1/plans?limit=1", headers=headers).json()["plans"][0][
         "plan_id"
@@ -1216,40 +1271,28 @@ def test_forecast_price_intervals_are_dotted_in_current_and_original_charts(app_
     }
     page.route("**/v1/plans/*/comparison?view=plan", lambda route: route.fulfill(json=comparison))
     page.route("**/v1/prices/inputs", lambda route: route.fulfill(json=current))
-    page.goto(url + "/overview")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
-    expect(page.locator("#price-chart-legend")).to_contain_text("Export rate incl. bonus")
+    return current
 
-    def rendered_intervals(chart_id):
-        """Read the resolved segment styles that Chart.js actually uses to stroke each interval."""
-        return page.evaluate(
-            """id => {
-                const chart = Chart.getChart(document.getElementById(id));
-                return chart.data.datasets.map((dataset, index) => {
-                    const line = chart.getDatasetMeta(index).dataset;
-                    return [0, 2].map(start => {
-                        const segment = line.segments.find(segment => segment.start <= start && segment.end >= start + 1);
-                        return (segment?.style?.borderDash || line.options.borderDash).length > 0;
-                    });
+
+def _rendered_plan_price_intervals(page, chart_id):
+    """Read the segment styles Chart.js uses to stroke each original interval."""
+    return page.evaluate(
+        """id => {
+            const chart = Chart.getChart(document.getElementById(id));
+            return chart.data.datasets.map((dataset, index) => {
+                const line = chart.getDatasetMeta(index).dataset;
+                return [0, 2].map(start => {
+                    const segment = line.segments.find(segment => segment.start <= start && segment.end >= start + 1);
+                    return (segment?.style?.borderDash || line.options.borderDash).length > 0;
                 });
-            }""",
-            chart_id,
-        )
+            });
+        }""",
+        chart_id,
+    )
 
-    assert page.evaluate("""() => Chart.getChart(document.getElementById('price-chart'))
-        .data.datasets.map(series => series.borderColor)""") == [
-        "#d9a300",
-        "#d56788",
-        "#399bc1",
-        "#9255b7",
-    ]
-    expected = [[kind == "forecast" for kind in kinds]] * 4
-    for chart_id in ("price-chart",):
-        assert rendered_intervals(chart_id) == expected
-        open_chart_series(page, chart_id).get_by_label("Import rate", exact=True).uncheck()
-        open_chart_series(page, chart_id).get_by_label("Import rate", exact=True).check()
-        assert rendered_intervals(chart_id) == expected
+
+def _assert_price_rate_provenance(page, kinds):
+    """Match each original interval's tooltip to the independently set rate provenance."""
     for interval_index, kind in enumerate(kinds):
         page.evaluate(
             """index => {
@@ -1264,37 +1307,6 @@ def test_forecast_price_intervals_are_dotted_in_current_and_original_charts(app_
             "forecast": "Forecast market rate",
         }.get(kind, "Market rate provenance unclassified")
         expect(page.locator("#price-chart-tooltip")).to_contain_text(label)
-    if kinds == ("published", "forecast"):
-        page.locator("#price-chart").scroll_into_view_if_needed()
-        page.screenshot(path=f"results/ci/current-price-lines-{page.viewport_size['width']}.png")
-    page.get_by_role("button", name="Next 6 hours", exact=True).click()
-    assert rendered_intervals("price-chart") == expected
-    for tariff in current["intervals"]:
-        tariff["price_kind"] = "published"
-    page.get_by_role("button", name="Refresh overview", exact=True).click()
-    wait_for_product_reads(page)
-    assert rendered_intervals("price-chart") == expected
-    page.route(
-        "**/v1/plans?**", lambda route: route.fulfill(json={"plans": [], "next_before": None})
-    )
-    page.get_by_role("button", name="Refresh overview", exact=True).click()
-    expect(page.locator("#current-price-status")).to_contain_text("Current tariff preview")
-    assert rendered_intervals("price-chart") == [[False, False]] * 4
-    assert page.evaluate("""() => Chart.getChart(document.getElementById('price-chart'))
-        .data.datasets.map(series => series.borderColor)""") == [
-        "#d9a300",
-        "#d56788",
-        "#399bc1",
-        "#9255b7",
-    ]
-    page.unroute("**/v1/plans?**")
-    page.get_by_role("button", name="Refresh overview", exact=True).click()
-    expect(page.locator("#current-price-status")).to_be_empty()
-    assert rendered_intervals("price-chart") == expected
-    if kinds == ("published", "forecast"):
-        page.locator('[data-hours="0"]').click()
-        page.locator("#price-chart").scroll_into_view_if_needed()
-        page.screenshot(path=f"results/ci/forecast-price-lines-{page.viewport_size['width']}.png")
 
 
 @pytest.mark.parametrize("app_site", ["savings"], indirect=True)
