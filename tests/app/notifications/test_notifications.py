@@ -44,6 +44,74 @@ def test_negative_export_difference_is_advisory_and_clears_on_recovery():
     assert notification_document("ready", "validated", None)["notifications"] == []
 
 
+async def _enable_retired_export_rule(session, url, body):
+    """Keep the original rule's uninitialized history alongside the current request."""
+    contract = settings()
+    contract["bonuses"] = [
+        {
+            "rule_id": identity,
+            "effective_from": effective,
+            "rate_formula": "0.04",
+            "cap_kwh": 100000,
+            "timezone": "UTC",
+        }
+        for identity, effective in (
+            ("retired", "2026-01-01T00:00:00+00:00"),
+            ("solar", "2026-02-01T00:00:00+00:00"),
+        )
+    ]
+    async with session.get(url + "/v1/contracts") as response:
+        contract["expected_version"] = (await response.json())["version"]
+    async with session.put(url + "/v1/contracts", json=contract) as response:
+        assert response.status == 200
+    async with session.get(url + "/v1/snapshot") as response:
+        request = (await response.json())["bonus_history"]["request"]
+    body["request_version"] = request["version"]
+    start = datetime.fromisoformat(request["start"]).timestamp()
+    end = datetime.fromisoformat(request["end"]).timestamp()
+    rows = body["statistics"][0]["hours"]
+    rows[:] = [row for row in rows if start <= row[0] < end]
+
+
+async def _check_export_source_recovery(session, url, owner, monkeypatch):
+    """Observe stale retained advice and restored fresh advice for each source fault."""
+
+    def invalid_evidence(*_args, **_kwargs):
+        """Simulate a statistics validation failure without fabricating replacement measurements."""
+        raise ValueError("bonus_counter_baseline_required")
+
+    for target, attribute, unavailable_value in (
+        (owner, "live", None),
+        (owner.live, "configuration", None),
+        (owner.contracts, "issue", "contract_cache_unavailable"),
+        (owner.bonus_counters, "issue", "counter_cache_unavailable"),
+        (owner.bonus_counters, "current", None),
+        (BonusCompiler, "current_evidence", invalid_evidence),
+    ):
+        with monkeypatch.context() as unavailable_source:
+            unavailable_source.setattr(target, attribute, unavailable_value)
+            async with session.get(url + "/v1/notifications") as response:
+                unavailable = await response.json()
+            assert "contract-statistics" in unavailable["unavailable_sources"]
+            retained = next(
+                notice
+                for notice in unavailable["notifications"]
+                if notice["code"] == "bonus_statistics_negative_difference"
+            )
+            assert retained["stale"] is True
+        async with session.get(url + "/v1/notifications") as response:
+            restored = await response.json()
+        assert "contract-statistics" not in restored["unavailable_sources"]
+        assert (
+            next(
+                notice
+                for notice in restored["notifications"]
+                if notice["code"] == "bonus_statistics_negative_difference"
+            )["stale"]
+            is False
+        )
+
+
 @pytest.mark.parametrize("retired_rule", [False, True])
 def test_negative_export_notification_uses_real_accepted_endpoint_evidence(
     tmp_path, monkeypatch, retired_rule
@@ -60,39 +128,11 @@ def test_negative_export_notification_uses_real_accepted_endpoint_evidence(
 
     monkeypatch.setattr(ContractAPI, "negative_export_meters", capture_owner)
 
-    def invalid_evidence(*_args, **_kwargs):
-        """Simulate a statistics validation failure without fabricating replacement measurements."""
-        raise ValueError("bonus_counter_baseline_required")
-
     async def scenario():
         async with running(tmp_path, with_export=True) as (session, url):
             _request, body = await prepare(session, url)
             if retired_rule:
-                contract = settings()
-                contract["bonuses"] = [
-                    {
-                        "rule_id": identity,
-                        "effective_from": effective,
-                        "rate_formula": "0.04",
-                        "cap_kwh": 100000,
-                        "timezone": "UTC",
-                    }
-                    for identity, effective in (
-                        ("retired", "2026-01-01T00:00:00+00:00"),
-                        ("solar", "2026-02-01T00:00:00+00:00"),
-                    )
-                ]
-                async with session.get(url + "/v1/contracts") as response:
-                    contract["expected_version"] = (await response.json())["version"]
-                async with session.put(url + "/v1/contracts", json=contract) as response:
-                    assert response.status == 200
-                async with session.get(url + "/v1/snapshot") as response:
-                    request = (await response.json())["bonus_history"]["request"]
-                body["request_version"] = request["version"]
-                start = datetime.fromisoformat(request["start"]).timestamp()
-                end = datetime.fromisoformat(request["end"]).timestamp()
-                rows = body["statistics"][0]["hours"]
-                rows[:] = [row for row in rows if start <= row[0] < end]
+                await _enable_retired_export_rule(session, url, body)
             rows = body["statistics"][0]["hours"]
             rows[:] = [rows[0], rows[-1]]
             reference = rows[0][1]
@@ -104,37 +144,7 @@ def test_negative_export_notification_uses_real_accepted_endpoint_evidence(
             assert any(
                 notice["code"] == "bonus_statistics_negative_difference" for notice in notices
             )
-            owner = owners[-1]
-            for target, attribute, unavailable_value in (
-                (owner, "live", None),
-                (owner.live, "configuration", None),
-                (owner.contracts, "issue", "contract_cache_unavailable"),
-                (owner.bonus_counters, "issue", "counter_cache_unavailable"),
-                (owner.bonus_counters, "current", None),
-                (BonusCompiler, "current_evidence", invalid_evidence),
-            ):
-                with monkeypatch.context() as unavailable_source:
-                    unavailable_source.setattr(target, attribute, unavailable_value)
-                    async with session.get(url + "/v1/notifications") as response:
-                        unavailable = await response.json()
-                    assert "contract-statistics" in unavailable["unavailable_sources"]
-                    retained = next(
-                        notice
-                        for notice in unavailable["notifications"]
-                        if notice["code"] == "bonus_statistics_negative_difference"
-                    )
-                    assert retained["stale"] is True
-                async with session.get(url + "/v1/notifications") as response:
-                    restored = await response.json()
-                assert "contract-statistics" not in restored["unavailable_sources"]
-                assert (
-                    next(
-                        notice
-                        for notice in restored["notifications"]
-                        if notice["code"] == "bonus_statistics_negative_difference"
-                    )["stale"]
-                    is False
-                )
+            await _check_export_source_recovery(session, url, owners[-1], monkeypatch)
             async with session.get(url + "/v1/contracts/budgets") as response:
                 budgets = (await response.json())["budgets"]
                 budget = next(item for item in budgets if item["rule_id"] == "solar")
