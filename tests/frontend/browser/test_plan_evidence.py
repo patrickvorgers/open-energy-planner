@@ -198,6 +198,65 @@ def test_new_publication_and_list_refresh_keep_selected_historical_plan(
     assert state["comparison_reads"][-1] == newest
 
 
+def add_frozen_household_component(plan):
+    """Represent 1.5 kWh of original demand with 1 kWh remaining per quarter."""
+    snapshot = plan["input_snapshot"]
+    steps = [
+        {"start": interval["start"], "duration_h": interval["duration_h"], "kwh": 1.0}
+        for interval in snapshot["problem"]["intervals"]
+    ]
+    snapshot["load_components"] = [
+        {
+            "entity_id": None,
+            "forecast_version": "synthetic-frozen-demand",
+            "steps": steps,
+            "forecast_steps": [{**step, "kwh": 1.5} for step in steps],
+        }
+    ]
+
+
+def assert_original_household_views(page):
+    """Keep original 6 kW forecast and remaining negative 4 kW AC use distinct."""
+    assert (
+        page.locator("#forecast-chart").evaluate(
+            "canvas => Chart.getChart(canvas).data.datasets[0].data[0].y"
+        )
+        == 6
+    )
+    balance = page.locator("#plan-chart").evaluate(
+        """canvas => Chart.getChart(canvas).data.datasets
+            .find(dataset => dataset.label === 'Household base: AC')?.data[0]?.y"""
+    )
+    assert balance == -4
+
+
+@pytest.mark.parametrize("app_site", ["savings"], indirect=True)
+def test_retained_original_keeps_frozen_demand_physical_balance_and_costs(automatic_plan_overview):
+    """Publication and manual archive refresh keep one selected original as the evidence owner."""
+    state = automatic_plan_overview
+    page = state["page"]
+    original = state["comparisons"]["older-plan"]
+    add_frozen_household_component(original["plan"])
+    selector = page.locator("#plan-version")
+    selector.select_option("older-plan")
+    expect(page.locator("#overview-status")).to_have_text("Connected")
+    assert_original_household_views(page)
+    cards = page.locator("#ems-costs > dl dd")
+    expected = cards.all_text_contents()
+    assert expected and all("EUR" in value for value in expected)
+
+    state["plans"] = [state["newer"], state["original"]]
+    with page.expect_response("**/v1/plans?limit=1"):
+        page.clock.run_for(15000)
+    expect(selector).to_have_value("older-plan")
+    page.get_by_role("button", name="Refresh overview", exact=True).click()
+    wait_for_product_reads(page)
+    expect(selector).to_have_value("older-plan")
+    assert_original_household_views(page)
+    expect(cards).to_have_text(expected)
+    assert state["newer"]["plan_id"] not in state["comparison_reads"]
+
+
 @pytest.mark.parametrize("app_site", ["savings"], indirect=True)
 @pytest.mark.parametrize("historical", [False, True])
 def test_price_poll_preserves_original_plan_markers(automatic_plan_overview, historical):
@@ -1133,6 +1192,61 @@ def test_forecast_price_intervals_are_dotted_in_current_and_original_charts(app_
     independently specified style of both intervals.
     """
     page, url = app_page
+    current = _provide_plan_price_classifications(page, url, kinds)
+    page.goto(url + "/overview")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    expect(page.locator("#price-chart-legend")).to_contain_text("Export rate incl. bonus")
+
+    assert page.evaluate("""() => Chart.getChart(document.getElementById('price-chart'))
+        .data.datasets.map(series => series.borderColor)""") == [
+        "#d9a300",
+        "#d56788",
+        "#399bc1",
+        "#9255b7",
+    ]
+    expected = [[kind == "forecast" for kind in kinds]] * 4
+    for chart_id in ("price-chart",):
+        assert _rendered_plan_price_intervals(page, chart_id) == expected
+        open_chart_series(page, chart_id).get_by_label("Import rate", exact=True).uncheck()
+        open_chart_series(page, chart_id).get_by_label("Import rate", exact=True).check()
+        assert _rendered_plan_price_intervals(page, chart_id) == expected
+    _assert_price_rate_provenance(page, kinds)
+    if kinds == ("published", "forecast"):
+        page.locator("#price-chart").scroll_into_view_if_needed()
+        page.screenshot(path=f"results/ci/current-price-lines-{page.viewport_size['width']}.png")
+    page.get_by_role("button", name="Next 6 hours", exact=True).click()
+    assert _rendered_plan_price_intervals(page, "price-chart") == expected
+    for tariff in current["intervals"]:
+        tariff["price_kind"] = "published"
+    page.get_by_role("button", name="Refresh overview", exact=True).click()
+    wait_for_product_reads(page)
+    assert _rendered_plan_price_intervals(page, "price-chart") == expected
+    page.route(
+        "**/v1/plans?**", lambda route: route.fulfill(json={"plans": [], "next_before": None})
+    )
+    page.get_by_role("button", name="Refresh overview", exact=True).click()
+    expect(page.locator("#current-price-status")).to_contain_text("Current tariff preview")
+    assert _rendered_plan_price_intervals(page, "price-chart") == [[False, False]] * 4
+    assert page.evaluate("""() => Chart.getChart(document.getElementById('price-chart'))
+        .data.datasets.map(series => series.borderColor)""") == [
+        "#d9a300",
+        "#d56788",
+        "#399bc1",
+        "#9255b7",
+    ]
+    page.unroute("**/v1/plans?**")
+    page.get_by_role("button", name="Refresh overview", exact=True).click()
+    expect(page.locator("#current-price-status")).to_be_empty()
+    assert _rendered_plan_price_intervals(page, "price-chart") == expected
+    if kinds == ("published", "forecast"):
+        page.locator('[data-hours="0"]').click()
+        page.locator("#price-chart").scroll_into_view_if_needed()
+        page.screenshot(path=f"results/ci/forecast-price-lines-{page.viewport_size['width']}.png")
+
+
+def _provide_plan_price_classifications(page, url, kinds):
+    """Preserve saved interval classification alongside a separate current-price input."""
     headers = {"Authorization": "Bearer " + TOKEN}
     plan_id = page.request.get(url + "/v1/plans?limit=1", headers=headers).json()["plans"][0][
         "plan_id"
@@ -1157,40 +1271,28 @@ def test_forecast_price_intervals_are_dotted_in_current_and_original_charts(app_
     }
     page.route("**/v1/plans/*/comparison?view=plan", lambda route: route.fulfill(json=comparison))
     page.route("**/v1/prices/inputs", lambda route: route.fulfill(json=current))
-    page.goto(url + "/overview")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
-    expect(page.locator("#price-chart-legend")).to_contain_text("Export rate incl. bonus")
+    return current
 
-    def rendered_intervals(chart_id):
-        """Read the resolved segment styles that Chart.js actually uses to stroke each interval."""
-        return page.evaluate(
-            """id => {
-                const chart = Chart.getChart(document.getElementById(id));
-                return chart.data.datasets.map((dataset, index) => {
-                    const line = chart.getDatasetMeta(index).dataset;
-                    return [0, 2].map(start => {
-                        const segment = line.segments.find(segment => segment.start <= start && segment.end >= start + 1);
-                        return (segment?.style?.borderDash || line.options.borderDash).length > 0;
-                    });
+
+def _rendered_plan_price_intervals(page, chart_id):
+    """Read the segment styles Chart.js uses to stroke each original interval."""
+    return page.evaluate(
+        """id => {
+            const chart = Chart.getChart(document.getElementById(id));
+            return chart.data.datasets.map((dataset, index) => {
+                const line = chart.getDatasetMeta(index).dataset;
+                return [0, 2].map(start => {
+                    const segment = line.segments.find(segment => segment.start <= start && segment.end >= start + 1);
+                    return (segment?.style?.borderDash || line.options.borderDash).length > 0;
                 });
-            }""",
-            chart_id,
-        )
+            });
+        }""",
+        chart_id,
+    )
 
-    assert page.evaluate("""() => Chart.getChart(document.getElementById('price-chart'))
-        .data.datasets.map(series => series.borderColor)""") == [
-        "#d9a300",
-        "#d56788",
-        "#399bc1",
-        "#9255b7",
-    ]
-    expected = [[kind == "forecast" for kind in kinds]] * 4
-    for chart_id in ("price-chart",):
-        assert rendered_intervals(chart_id) == expected
-        open_chart_series(page, chart_id).get_by_label("Import rate", exact=True).uncheck()
-        open_chart_series(page, chart_id).get_by_label("Import rate", exact=True).check()
-        assert rendered_intervals(chart_id) == expected
+
+def _assert_price_rate_provenance(page, kinds):
+    """Match each original interval's tooltip to the independently set rate provenance."""
     for interval_index, kind in enumerate(kinds):
         page.evaluate(
             """index => {
@@ -1205,37 +1307,6 @@ def test_forecast_price_intervals_are_dotted_in_current_and_original_charts(app_
             "forecast": "Forecast market rate",
         }.get(kind, "Market rate provenance unclassified")
         expect(page.locator("#price-chart-tooltip")).to_contain_text(label)
-    if kinds == ("published", "forecast"):
-        page.locator("#price-chart").scroll_into_view_if_needed()
-        page.screenshot(path=f"results/ci/current-price-lines-{page.viewport_size['width']}.png")
-    page.get_by_role("button", name="Next 6 hours", exact=True).click()
-    assert rendered_intervals("price-chart") == expected
-    for tariff in current["intervals"]:
-        tariff["price_kind"] = "published"
-    page.get_by_role("button", name="Refresh overview", exact=True).click()
-    wait_for_product_reads(page)
-    assert rendered_intervals("price-chart") == expected
-    page.route(
-        "**/v1/plans?**", lambda route: route.fulfill(json={"plans": [], "next_before": None})
-    )
-    page.get_by_role("button", name="Refresh overview", exact=True).click()
-    expect(page.locator("#current-price-status")).to_contain_text("Current tariff preview")
-    assert rendered_intervals("price-chart") == [[False, False]] * 4
-    assert page.evaluate("""() => Chart.getChart(document.getElementById('price-chart'))
-        .data.datasets.map(series => series.borderColor)""") == [
-        "#d9a300",
-        "#d56788",
-        "#399bc1",
-        "#9255b7",
-    ]
-    page.unroute("**/v1/plans?**")
-    page.get_by_role("button", name="Refresh overview", exact=True).click()
-    expect(page.locator("#current-price-status")).to_be_empty()
-    assert rendered_intervals("price-chart") == expected
-    if kinds == ("published", "forecast"):
-        page.locator('[data-hours="0"]').click()
-        page.locator("#price-chart").scroll_into_view_if_needed()
-        page.screenshot(path=f"results/ci/forecast-price-lines-{page.viewport_size['width']}.png")
 
 
 @pytest.mark.parametrize("app_site", ["savings"], indirect=True)
@@ -1506,6 +1577,39 @@ def test_evidence_loading_failure_and_retry_do_not_show_stale_values(app_page):
 def test_same_named_batteries_keep_independent_graph_series(app_page):
     """Duplicate batteries retain distinct SoC/modes and the original 0.35-kWh legacy grid import after evidence loads."""
     page, url = app_page
+    plan = provide_legacy_duplicate_battery_archive(page, url)
+    page.clock.set_fixed_time(datetime.fromisoformat(plan["steps"][0]["start"]))
+    page.goto(url + "/overview")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    expect(page.locator("#overview-status")).to_contain_text("Connected")
+    expect(page.locator("#plan-chart-legend")).to_contain_text("Shared battery: 1: SoC")
+    expect(page.locator("#plan-chart-legend")).to_contain_text("Shared battery: 2: SoC")
+    assert page.evaluate(
+        "Chart.getChart(document.getElementById('plan-chart')).data.datasets.filter(dataset => dataset.yAxisID === 'soc').map(dataset => dataset.data.map(point => point.y))"
+    ) == [[50, 25, 25, 0], [75, 75, 75, 75]]
+    battery = page.locator("#inspect-values article").filter(
+        has=page.get_by_role("heading", name="Shared battery: 2", exact=True, include_hidden=True)
+    )
+    expect(battery).to_contain_text("Zero on the meter")
+    assert (
+        page.locator("#inspect-values")
+        .get_by_text("Grid import", exact=True)
+        .evaluate("term => term.nextElementSibling.textContent")
+        == "0.35 kWh"
+    )
+    page.locator("#price-chart").press("End")
+    expect(page.locator("#inspect-time")).to_have_value("1")
+    expect(battery).to_contain_text("125 W fixed power")
+    page.locator("#price-chart").press("Home")
+    expect(page.locator("#inspect-time")).to_have_value("0")
+    page.get_by_text("Understand this plan", exact=True).click()
+    page.get_by_text("Selected interval details", exact=True).click()
+    expect_duplicate_battery_evidence(page)
+
+
+def provide_legacy_duplicate_battery_archive(page, url):
+    """Preserve two exact storage identities and a legacy split grid import in the viewed archive."""
     headers = {"Authorization": "Bearer " + TOKEN}
     identity = page.request.get(url + "/v1/plans?limit=20", headers=headers).json()["plans"][0][
         "plan_id"
@@ -1546,33 +1650,11 @@ def test_same_named_batteries_keep_independent_graph_series(app_page):
             }
         ),
     )
-    page.clock.set_fixed_time(datetime.fromisoformat(plan["steps"][0]["start"]))
-    page.goto(url + "/overview")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
-    expect(page.locator("#overview-status")).to_contain_text("Connected")
-    expect(page.locator("#plan-chart-legend")).to_contain_text("Shared battery: 1: SoC")
-    expect(page.locator("#plan-chart-legend")).to_contain_text("Shared battery: 2: SoC")
-    assert page.evaluate(
-        "Chart.getChart(document.getElementById('plan-chart')).data.datasets.filter(dataset => dataset.yAxisID === 'soc').map(dataset => dataset.data.map(point => point.y))"
-    ) == [[50, 25, 25, 0], [75, 75, 75, 75]]
-    battery = page.locator("#inspect-values article").filter(
-        has=page.get_by_role("heading", name="Shared battery: 2", exact=True, include_hidden=True)
-    )
-    expect(battery).to_contain_text("Zero on the meter")
-    assert (
-        page.locator("#inspect-values")
-        .get_by_text("Grid import", exact=True)
-        .evaluate("term => term.nextElementSibling.textContent")
-        == "0.35 kWh"
-    )
-    page.locator("#price-chart").press("End")
-    expect(page.locator("#inspect-time")).to_have_value("1")
-    expect(battery).to_contain_text("125 W fixed power")
-    page.locator("#price-chart").press("Home")
-    expect(page.locator("#inspect-time")).to_have_value("0")
-    page.get_by_text("Understand this plan", exact=True).click()
-    page.get_by_text("Selected interval details", exact=True).click()
+    return plan
+
+
+def expect_duplicate_battery_evidence(page):
+    """The inspector binds both exact command modes and the original AC import to their identities."""
     for ordinal, mode in (
         (1, "Fixed power"),
         (2, "Zero on the meter: Local regulation is active."),
@@ -1908,3 +1990,42 @@ def test_planning_listing_failure_only_updates_the_current_overview(
         expect(status).to_contain_text("Connected")
     else:
         expect(status).to_contain_text("Connected")
+
+
+@pytest.mark.parametrize("app_site", ["savings_corrected"], indirect=True)
+def test_incomplete_cost_scenario_preserves_the_original_plan_link(app_page):
+    """The scenario issue and a working history link share one selected-period caption."""
+    page, url = app_page
+    identity = "browser-original-plan"
+    history = f"{url}/v1/plans/{identity}"
+    original = page.request.get(history, headers={"Authorization": "Bearer " + TOKEN}).json()
+    first = datetime.fromisoformat(original["input_snapshot"]["problem"]["intervals"][0]["start"])
+    page.goto(url + f"/overview?plan={identity}")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    expect(page.locator("#ems-costs > dl dd").first).to_have_text("0.80 EUR")
+
+    issue = "Expected costs for this period are unavailable. Original plan evidence is incomplete."
+
+    def incomplete_reference(route):
+        """Keep the live server's period and the other scenarios while one reference is unavailable."""
+        costs = route.fetch().json()
+        costs["scenarios"]["without_battery"] = {"issue": issue}
+        route.fulfill(json=costs)
+
+    page.route("**/comparison?start=**", incomplete_reference)
+    page.clock.set_fixed_time(first + timedelta(minutes=15))
+    page.locator("#plan-version").dispatch_event("change")
+    caption = page.locator("#reference-costs").locator("..").locator(".scenario-period")
+    expect(caption).to_contain_text(issue)
+    link = caption.get_by_role("link", name="Open full original plan", exact=True)
+    expect(link).to_be_visible()
+    assert parse_qs(urlsplit(link.get_attribute("href")).query)["plan"] == [identity]
+
+    full_projection = history + "/comparison?view=plan"
+    with page.expect_response(lambda response: response.url == full_projection) as original_read:
+        link.click()
+    assert original_read.value.ok
+    expect(caption).not_to_contain_text(issue)
+    expect(page.locator("#ems-costs > dl dd").first).to_have_text("0.80 EUR")
+    expect(page.locator("#plan-version")).to_have_value(identity)
