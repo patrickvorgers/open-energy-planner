@@ -218,15 +218,18 @@ def _write_links(connection, kind, namespace, references, owners, old_targets):
     _forget_unused_targets(connection, old_targets.difference(targets.values()))
 
 
-def index_document(connection, namespace, name, value, now=None):
+def index_document(connection, namespace, name, value, now=None, *, metadata_exists=None):
     """Keep first-storage age and current outgoing links atomic with a document write.
 
     Old databases acquire their age when first indexed. Embedded model or
     provider timestamps cannot establish when that particular archive was saved.
     Mutable pointers retain their first-storage age but are never expiry candidates.
+    A caller may supply a presence check from the same serialized writer transaction.
     """
-    key = (DOCUMENT_METADATA.c.namespace == namespace) & (DOCUMENT_METADATA.c.name == name)
-    if connection.scalar(select(DOCUMENT_METADATA.c.name).where(key)) is None:
+    if metadata_exists is None:
+        key = (DOCUMENT_METADATA.c.namespace == namespace) & (DOCUMENT_METADATA.c.name == name)
+        metadata_exists = connection.scalar(select(DOCUMENT_METADATA.c.name).where(key)) is not None
+    if not metadata_exists:
         kind, identity = archive_family(namespace, name)
         if namespace == "demand" and inline_native_weights(value):
             kind, identity = None, None

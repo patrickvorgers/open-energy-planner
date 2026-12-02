@@ -161,13 +161,28 @@ class SqlDocuments:
         payload = encode_payload(serialized)
         with self.transaction():
             connection = self.pending.connection
-            if connection.scalar(select(DOCUMENTS.c.name).where(key)) is not None:
+            metadata_key = (DOCUMENT_METADATA.c.namespace == self.namespace) & (
+                DOCUMENT_METADATA.c.name == name
+            )
+            document_exists, metadata_exists = connection.execute(
+                select(
+                    select(DOCUMENTS.c.name).where(key).exists(),
+                    select(DOCUMENT_METADATA.c.name).where(metadata_key).exists(),
+                )
+            ).one()
+            if document_exists:
                 connection.execute(DOCUMENTS.update().where(key).values(payload=payload))
             else:
                 connection.execute(
                     DOCUMENTS.insert().values(namespace=self.namespace, name=name, payload=payload)
                 )
-            index_document(connection, self.namespace, name, json.loads(serialized))
+            index_document(
+                connection,
+                self.namespace,
+                name,
+                json.loads(serialized),
+                metadata_exists=metadata_exists,
+            )
 
     def ensure_unchanged(self, values):
         """Repair expected retained documents missing content, metadata or outgoing links."""
