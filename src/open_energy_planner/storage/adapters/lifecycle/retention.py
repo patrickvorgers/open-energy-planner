@@ -103,21 +103,15 @@ def thin(plans, documents, now, timezone):
     """
     plans.preserve_history(limit=RETENTION_BATCH_PLANS)
     progress = documents.read("retention.json") if documents.exists("retention.json") else {}
-    deleted = 0
     with documents.transaction():
         connection = documents.pending.connection
         rows = _thin_candidates(connection, now, progress.get("after"))
-        for row in rows:
-            identity = row["plan_id"]
-            if _protected_plan(connection, row, now, timezone):
-                continue
-            if not _historical_plan_preserved(connection, identity):
-                continue
+        deleted = _plans_ready_to_retire(connection, rows, now, timezone)
+        if deleted:
             connection.execute(
-                ACTIVATIONS.update().where(ACTIVATIONS.c.plan_id == identity).values(plan_id=None)
+                ACTIVATIONS.update().where(ACTIVATIONS.c.plan_id.in_(deleted)).values(plan_id=None)
             )
-            connection.execute(PLANS.delete().where(PLANS.c.plan_id == identity))
-            deleted += 1
+            connection.execute(PLANS.delete().where(PLANS.c.plan_id.in_(deleted)))
         garbage_pending = bool(deleted or progress.get("garbage_pending"))
         if garbage_pending:
             garbage_pending = collect_blocks(connection) > 0
@@ -131,12 +125,12 @@ def thin(plans, documents, now, timezone):
             },
         )
         _expire_verified_day(connection)
-    return deleted
+    return len(deleted)
 
 
 def _thin_candidates(connection, now, cursor):
     """Read one bounded page of plans beyond the durable timestamp and identity cursor."""
-    query = select(PLANS).where(
+    query = select(PLANS.c.plan_id, PLANS.c.generated_at).where(
         PLANS.c.generated_at < stamp(now - timedelta(hours=ALL_PLANS_HOURS))
     )
     if cursor:
@@ -154,35 +148,41 @@ def _thin_candidates(connection, now, cursor):
     )
 
 
-def _protected_plan(connection, row, now, timezone):
-    """Keep the first publication in the age bucket and every active plan."""
-    identity = row["plan_id"]
-    left, right = bucket(datetime.fromisoformat(row["generated_at"]), now, timezone)
-    keeper = connection.scalar(
-        select(PLANS.c.plan_id)
-        .where(PLANS.c.generated_at >= stamp(left), PLANS.c.generated_at < stamp(right))
-        .order_by(PLANS.c.generated_at, PLANS.c.plan_id)
-        .limit(1)
+def _plans_ready_to_retire(connection, rows, now, timezone):
+    """Evaluate one chronological page against the plans that survive each decision."""
+    if not rows:
+        return []
+    active = set(connection.scalars(select(STATE.c.plan_id).where(STATE.c.plan_id.is_not(None))))
+    keepers = {}
+    deleted = []
+    for row in rows:
+        identity = row["plan_id"]
+        if identity in active:
+            continue
+        bounds = bucket(datetime.fromisoformat(row["generated_at"]), now, timezone)
+        if bounds not in keepers:
+            # A keeper is at or before this row in the same chronological ordering.
+            # No later decision can remove a keeper already selected for these bounds.
+            keepers[bounds] = _bucket_keeper(connection, bounds, deleted)
+        if identity != keepers[bounds] and _historical_plan_preserved(connection, identity):
+            deleted.append(identity)
+    return deleted
+
+
+def _bucket_keeper(connection, bounds, deleted):
+    """Read the earliest surviving plan even when quarter, hour and local-day buckets overlap."""
+    left, right = bounds
+    query = select(PLANS.c.plan_id).where(
+        PLANS.c.generated_at >= stamp(left), PLANS.c.generated_at < stamp(right)
     )
-    active = connection.scalar(select(STATE.c.plan_id).where(STATE.c.plan_id == identity))
-    return identity == keeper or bool(active)
+    if deleted:
+        query = query.where(PLANS.c.plan_id.not_in(deleted))
+    return connection.scalar(query.order_by(PLANS.c.generated_at, PLANS.c.plan_id).limit(1))
 
 
 def _historical_plan_preserved(connection, identity):
-    """Prove the independent context and every activation link before removing a full plan."""
-    context = (
-        connection.execute(select(PLAN_CONTEXTS).where(PLAN_CONTEXTS.c.plan_id == identity))
-        .mappings()
-        .first()
-    )
-    if context is None:
-        return False
-    # Verify copied evidence before the irreversible removal of its original.
-    if context["payload"] is not None and (
-        digest(json.loads(decode_payload(context["payload"]))) != context["payload_hash"]
-    ):
-        raise ValueError("Historical calculation context hash mismatch")
-    unmapped = connection.scalar(
+    """Read only one context payload at a time and verify it before retiring its original."""
+    unmapped = (
         select(ACTIVATIONS.c.activated_at)
         .where(
             ACTIVATIONS.c.plan_id == identity,
@@ -193,9 +193,19 @@ def _historical_plan_preserved(connection, identity):
             )
             .exists(),
         )
-        .limit(1)
+        .exists()
     )
-    return unmapped is None
+    context = connection.execute(
+        select(PLAN_CONTEXTS.c.payload, PLAN_CONTEXTS.c.payload_hash, unmapped).where(
+            PLAN_CONTEXTS.c.plan_id == identity
+        )
+    ).first()
+    if context is None:
+        return False
+    payload, payload_hash, has_unmapped = context
+    if payload is not None and digest(json.loads(decode_payload(payload))) != payload_hash:
+        raise ValueError("Historical calculation context hash mismatch")
+    return not has_unmapped
 
 
 def _expire_verified_day(connection):
@@ -273,14 +283,9 @@ def recompress(documents):
     """
     progress = documents.read("compression.json") if documents.exists("compression.json") else {}
     completed = progress.get("completed", [])
-    tables = [
-        table
-        for table in SCHEMA.sorted_tables
-        if "payload" in table.c and table.name not in completed
-    ]
-    if not tables:
+    table = _compression_table(completed, progress.get("table"))
+    if table is None:
         return 0
-    table = next((table for table in tables if table.name == progress.get("table")), tables[0])
     keys = list(table.primary_key.columns)
     with documents.transaction():
         connection = documents.pending.connection
@@ -301,6 +306,19 @@ def recompress(documents):
             },
         )
     return changed
+
+
+def _compression_table(completed, current):
+    """Resume the recorded incomplete table before starting the next payload table."""
+    first = None
+    for table in SCHEMA.sorted_tables:
+        if "payload" not in table.c or table.name in completed:
+            continue
+        if table.name == current:
+            return table
+        if first is None:
+            first = table
+    return first
 
 
 def _compression_rows(connection, table, keys, cursor):

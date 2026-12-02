@@ -1,9 +1,13 @@
 """Transfer preflight reads original plans without modifying the source archive."""
 
+from datetime import datetime, timedelta
+
 import pytest
 from sqlalchemy import Index, event, inspect
 
+from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle.migration import migrate_archive
+from open_energy_planner.storage.adapters.lifecycle.retention import thin
 from open_energy_planner.storage.adapters.lifecycle.schema import PLANS, VALUES
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
     SqlPlanRepository,
@@ -100,3 +104,49 @@ def test_transfer_rejects_bad_historical_leaf_before_rebuilding_target(settlemen
         assert plans.get_plan("active-plan") == current
     finally:
         target.dispose()
+
+
+def test_verified_transfer_reopens_and_thins_with_original_context(settlement, tmp_path):
+    """Start from the copied target alone before removing an old duplicate on each backend."""
+    _runtime, _store, _docs, target, fixture_plans = settlement
+    original = fixture_plans.get_plan("original-plan")
+    generated_at = datetime.fromisoformat(original["generated_at"])
+    source_dir = tmp_path / "retention-source"
+    source = archive_engine(source_dir)
+    try:
+        original_repository = SqlPlanRepository(source_dir, engine=source)
+        plan_documents = {
+            "earliest": {**original, "plan_id": "earliest"},
+            "retire": {
+                **original,
+                "plan_id": "retire",
+                "generated_at": (generated_at + timedelta(minutes=1)).isoformat(),
+            },
+            "active": {
+                **original,
+                "plan_id": "active",
+                "generated_at": (generated_at + timedelta(minutes=2)).isoformat(),
+            },
+        }
+        for document in plan_documents.values():
+            original_repository.state["plan"] = document
+            original_repository.save()
+        original_context = original_repository.get_context("retire")
+        migrate_archive(source, target, overwrite_target=True)
+        source.dispose()
+        target.dispose()
+        reopened = SqlPlanRepository(tmp_path, engine=target)
+        assert reopened.state["plan"] == plan_documents["active"]
+        assert reopened.get_plan("retire") == plan_documents["retire"]
+        assert reopened.get_context("retire") == original_context
+        documents = SqlDocuments(target, "savings")
+        now = generated_at + timedelta(days=2)
+        assert thin(reopened, documents, now, "UTC") == 1
+        assert reopened.get_plan("earliest") == plan_documents["earliest"]
+        assert reopened.get_plan("active") == plan_documents["active"]
+        assert reopened.get_plan("retire") is None
+        assert reopened.get_context("retire") == original_context
+        assert thin(reopened, documents, now, "UTC") == 0
+        assert original_repository.get_plan("retire") == plan_documents["retire"]
+    finally:
+        source.dispose()
