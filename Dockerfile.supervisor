@@ -1,1 +1,1 @@
-FROM ghcr.io/home-assistant/amd64-hassio-supervisor:2026.11.0@sha256:49e57ffb0c0d1ad4d2e692326d1b318786d758d3a0814446ffc9e557e9b8e6de
+FROM ghcr.io/home-assistant/amd64-hassio-supervisor:2026.12.0@sha256:be247623c9f3320e6586f1e018aea60ade924e07aaa5abdf09c7eafb633d5ebd
