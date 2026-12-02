@@ -15,6 +15,7 @@ from open_energy_planner.storage.adapters.forecast_blocks import (
     pack_forecast,
     replace_forecast_links,
     unpack_document,
+    unpack_documents,
 )
 from open_energy_planner.storage.adapters.lifecycle.document_references import (
     DOCUMENT_OWNER,
@@ -158,7 +159,7 @@ class SqlDocuments:
                         DOCUMENTS.c.namespace == self.namespace, DOCUMENTS.c.name.in_(names)
                     )
                 ).all()
-                return {name: unpack_document(connection, payload) for name, payload in rows}
+                return unpack_documents(connection, rows)
         except SQLAlchemyError:
             raise OSError("Document archive read failed") from None
 
@@ -292,7 +293,7 @@ class SqlDocuments:
                     .order_by(DOCUMENTS.c.name)
                     .limit(ARCHIVE_BATCH_ROWS)
                 ).all()
-                values = [unpack_document(connection, payload) for _, payload in rows]
+                values = unpack_documents(connection, rows).values()
             yield from values
             if len(rows) < ARCHIVE_BATCH_ROWS:
                 return

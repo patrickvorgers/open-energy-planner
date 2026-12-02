@@ -3,6 +3,9 @@
 import gzip
 import json
 import zlib
+from collections import defaultdict
+from copy import deepcopy
+from dataclasses import dataclass
 from datetime import datetime
 from hashlib import sha256
 from itertools import batched, groupby, pairwise
@@ -77,6 +80,17 @@ def _bounds(row):
     return start, start + round(duration * 3600)
 
 
+@dataclass(frozen=True)
+class _Block:
+    """Canonical serialized rows and the fixed UTC bucket they belong to."""
+
+    bucket: int
+    rows: tuple[str, ...]
+    full: bool
+    raw: bytes
+    digest: str
+
+
 def _groups(value, intervals):
     """Retain original order and group by each interval's UTC start."""
     for bucket, group in groupby(zip(intervals, value), lambda row: row[0][0] // BLOCK_SECONDS):
@@ -84,7 +98,9 @@ def _groups(value, intervals):
         bounds = bucket * BLOCK_SECONDS, (bucket + 1) * BLOCK_SECONDS
         full = (members[0][0][0], members[-1][0][1]) == bounds
         full = full and all(left[0][1] == right[0][0] for left, right in pairwise(members))
-        yield bucket, tuple(_json(row) for _, row in members), full
+        rows = tuple(_json(row) for _, row in members)
+        raw = ("[" + ",".join(rows) + "]").encode()
+        yield _Block(bucket, rows, full, raw, sha256(raw).hexdigest())
 
 
 def _binary(raw):
@@ -104,72 +120,108 @@ def _rows(payload):
     return rows
 
 
-class _BlockWriter:
-    """Reuse exact whole blocks or contiguous slices of already stored full blocks."""
-
-    def __init__(self, connection):
-        """Keep candidate lists local to a single document write."""
-        self.connection = connection
-        self.candidates = {}
-
-    def reference(self, bucket, rows, full):
-        """Return a block ID or a block ID with a zero-based row offset and length."""
-        raw = ("[" + ",".join(rows) + "]").encode()
-        digest = sha256(raw).hexdigest()
-        existing = self.connection.scalar(
-            select(FORECAST_BLOCKS.c.id).where(FORECAST_BLOCKS.c.digest == digest)
+def _existing_blocks(connection, blocks):
+    """Resolve whole-block matches before considering any slices."""
+    table = FORECAST_BLOCKS
+    digests = sorted({block.digest for block in blocks})
+    existing = {}
+    for batch in batched(digests, BATCH_IDS):
+        existing.update(
+            connection.execute(
+                select(table.c.digest, table.c.id).where(table.c.digest.in_(batch))
+            ).all()
         )
+    return existing
+
+
+def _full_candidates(connection, buckets):
+    """Load complete blocks only for buckets that need an edge match."""
+    table = FORECAST_BLOCKS
+    candidates = defaultdict(list)
+    for batch in batched(sorted(buckets), BATCH_IDS):
+        rows = connection.execute(
+            select(table.c.full_bucket, table.c.id, table.c.payload)
+            .where(table.c.full_bucket.in_(batch))
+            .order_by(table.c.id)
+        )
+        for bucket, block_id, payload in rows:
+            candidates[bucket].append((block_id, tuple(map(_json, _rows(payload)))))
+    return candidates
+
+
+def _find_slice(candidates, rows):
+    """Require every serialized row in the requested slice to match exactly."""
+    for block_id, candidate in candidates:
+        try:
+            offset = candidate.index(rows[0])
+        except ValueError:
+            continue
+        if candidate[offset : offset + len(rows)] == rows:
+            return [block_id, offset, len(rows)]
+    return None
+
+
+class _BlockWriter:
+    """Resolve all blocks in a forecast and publish new blocks in bounded inserts."""
+
+    def __init__(self, connection, blocks):
+        """Preload whole and edge candidates once for the document."""
+        self.connection = connection
+        self.existing = _existing_blocks(connection, blocks)
+        buckets = {
+            block.bucket for block in blocks if not block.full and block.digest not in self.existing
+        }
+        self.candidates = _full_candidates(connection, buckets)
+        self.pending = []
+        self.next_id = None
+
+    def reference(self, block):
+        """Return a block ID or a block ID with a zero-based row offset and length."""
+        existing = self.existing.get(block.digest)
         if existing is not None:
             return existing
-        if not full:
-            match = self._find_slice(bucket, rows)
+        if not block.full:
+            match = _find_slice(self.candidates[block.bucket], block.rows)
             if match is not None:
                 return match
-        block_id = next_archive_id(self.connection, FORECAST_BLOCKS)
-        self.connection.execute(
-            FORECAST_BLOCKS.insert().values(
-                id=block_id,
-                digest=digest,
-                full_bucket=bucket if full else None,
-                payload=_binary(raw),
-            )
+        return self._add(block)
+
+    def _add(self, block):
+        """Allocate one private ID and make the new whole block available to later arrays."""
+        if self.next_id is None:
+            self.next_id = next_archive_id(self.connection, FORECAST_BLOCKS)
+        block_id = self.next_id
+        self.next_id += 1
+        self.pending.append(
+            {
+                "id": block_id,
+                "digest": block.digest,
+                "full_bucket": block.bucket if block.full else None,
+                "payload": _binary(block.raw),
+            }
         )
-        if full:
-            self.candidates.pop(bucket, None)
+        self.existing[block.digest] = block_id
+        if block.full:
+            self.candidates[block.bucket].append((block_id, block.rows))
         return block_id
 
-    def _find_slice(self, bucket, rows):
-        """Require every serialized row in the requested slice to match exactly."""
-        if bucket not in self.candidates:
-            table = FORECAST_BLOCKS
-            candidates = self.connection.execute(
-                select(table.c.id, table.c.payload).where(table.c.full_bucket == bucket)
-            )
-            self.candidates[bucket] = [
-                (block_id, tuple(map(_json, _rows(payload)))) for block_id, payload in candidates
-            ]
-        for block_id, candidate in self.candidates[bucket]:
-            try:
-                offset = candidate.index(rows[0])
-            except ValueError:
-                continue
-            if candidate[offset : offset + len(rows)] == rows:
-                return [block_id, offset, len(rows)]
-        return None
+    def flush(self):
+        """Store only new blocks, using the caller's single archive transaction."""
+        for batch in batched(self.pending, BATCH_IDS):
+            self.connection.execute(FORECAST_BLOCKS.insert(), list(batch))
 
 
-def _extract(value, path, series, writer):
+def _extract(value, path, series):
     """Record list paths explicitly so original metadata cannot collide with block markers."""
     if isinstance(value, dict):
-        return {key: _extract(item, (*path, key), series, writer) for key, item in value.items()}
+        return {key: _extract(item, (*path, key), series) for key, item in value.items()}
     if not isinstance(value, list):
         return value
     intervals = _intervals(value) if path and path[-1] in SERIES_FIELDS else ()
     if intervals:
-        references = [writer.reference(*group) for group in _groups(value, intervals)]
-        series.append([path, references])
+        series.append((path, tuple(_groups(value, intervals))))
         return None
-    return [_extract(item, (*path, index), series, writer) for index, item in enumerate(value)]
+    return [_extract(item, (*path, index), series) for index, item in enumerate(value)]
 
 
 def _block_id(reference):
@@ -180,11 +232,14 @@ def _block_id(reference):
 def pack_forecast(connection, value):
     """Encode admitted forecast arrays and return the exact set of referenced blocks."""
     series = []
-    manifest = _extract(value, (), series, _BlockWriter(connection))
+    manifest = _extract(value, (), series)
     if not series:
         return encode_payload(_json(value)), set()
-    links = {_block_id(reference) for _, series_refs in series for reference in series_refs}
-    payload = FORECAST_PAYLOAD_PREFIX + encode_payload(_json([manifest, series]))
+    writer = _BlockWriter(connection, tuple(block for _, blocks in series for block in blocks))
+    references = [(path, [writer.reference(block) for block in blocks]) for path, blocks in series]
+    writer.flush()
+    links = {_block_id(reference) for _, series_refs in references for reference in series_refs}
+    payload = FORECAST_PAYLOAD_PREFIX + encode_payload(_json([manifest, references]))
     return payload, links
 
 
@@ -192,7 +247,7 @@ def _linked_rows(blocks, reference):
     """Resolve a full block or validate a nonempty in-bounds slice before restoring it."""
     rows = blocks[_block_id(reference)]
     if type(reference) is int:
-        return rows
+        return deepcopy(rows)
     _, offset, count = reference
     if (
         type(offset) is not int
@@ -200,7 +255,7 @@ def _linked_rows(blocks, reference):
         or not 0 <= offset < offset + count <= len(rows)
     ):
         raise ValueError("Invalid stored forecast range")
-    return rows[offset : offset + count]
+    return deepcopy(rows[offset : offset + count])
 
 
 def _restore_series(manifest, series, blocks):
@@ -215,23 +270,56 @@ def _restore_series(manifest, series, blocks):
     return manifest
 
 
-def unpack_document(connection, payload):
-    """Read ordinary or block-encoded JSON with unchanged logical document contents."""
-    if not payload.startswith(FORECAST_PAYLOAD_PREFIX):
-        return json.loads(decode_payload(payload))
+def _manifests(payloads):
+    """Parse each representation and collect the IDs needed for the entire read page."""
+    parsed = {}
+    block_ids = set()
+    for name, payload in payloads:
+        if payload.startswith(FORECAST_PAYLOAD_PREFIX):
+            manifest, series, ids = _read_manifest(payload)
+            block_ids.update(ids)
+            parsed[name] = manifest, series
+        else:
+            parsed[name] = json.loads(decode_payload(payload)), ()
+    return parsed, block_ids
+
+
+def _read_manifest(payload):
+    """Validate the block envelope while plain-payload readers retain their original errors."""
     try:
         manifest, series = json.loads(decode_payload(payload.removeprefix(FORECAST_PAYLOAD_PREFIX)))
         block_ids = {_block_id(reference) for _, refs in series for reference in refs}
-        table = FORECAST_BLOCKS
-        blocks = {}
-        for batch in batched(sorted(block_ids), BATCH_IDS):
-            rows = connection.execute(
-                select(table.c.id, table.c.payload).where(table.c.id.in_(batch))
-            )
-            blocks.update((block_id, _rows(block_payload)) for block_id, block_payload in rows)
-        return _restore_series(manifest, series, blocks)
+        return manifest, series, block_ids
+    except (IndexError, KeyError, TypeError, ValueError):
+        raise ValueError("Stored forecast blocks are invalid or missing") from None
+
+
+def _load_blocks(connection, block_ids):
+    """Fetch each block once per page, bounding SQL parameters across all supported engines."""
+    table = FORECAST_BLOCKS
+    blocks = {}
+    for batch in batched(sorted(block_ids), BATCH_IDS):
+        rows = connection.execute(select(table.c.id, table.c.payload).where(table.c.id.in_(batch)))
+        blocks.update((block_id, _rows(block_payload)) for block_id, block_payload in rows)
+    return blocks
+
+
+def unpack_documents(connection, payloads):
+    """Read ordinary or block-encoded documents, sharing lookups across a batch."""
+    parsed, block_ids = _manifests(payloads)
+    try:
+        blocks = _load_blocks(connection, block_ids)
+        return {
+            name: _restore_series(manifest, series, blocks)
+            for name, (manifest, series) in parsed.items()
+        }
     except (IndexError, KeyError, TypeError, ValueError, zlib.error):
         raise ValueError("Stored forecast blocks are invalid or missing") from None
+
+
+def unpack_document(connection, payload):
+    """Restore one archive document with the same decoding rules as a page."""
+    return unpack_documents(connection, ((None, payload),))[None]
 
 
 def _collect_unused(connection, block_ids):

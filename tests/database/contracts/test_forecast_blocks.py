@@ -1,10 +1,11 @@
 """Exercise exact block sharing and retention through every archive backend."""
 
 import json
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import event, func, select
 
 from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle.document_retention import maintain_documents
@@ -111,3 +112,37 @@ def test_expiring_forecast_keeps_shared_blocks_until_last_owner_expires(archive)
         )
     assert maintain_documents(maintenance, now) == 1
     assert _block_count(engine) == 0
+
+
+def test_block_queries_are_batched_and_restored_documents_are_detached(archive):  # noqa: F811
+    """A full forecast batches writes, and overlapping reads share one block lookup."""
+    engine, _ = archive
+    documents = SqlDocuments(engine, "demand")
+    statements = []
+
+    def capture(_connection, _cursor, statement, _parameters, _context, _many):
+        """Track the real SQL statements aimed at the block table."""
+        if "oep_forecast_blocks" in statement:
+            statements.append(statement.strip().split()[0].upper())
+
+    with _sql_capture(engine, capture):
+        full, edge = forecast(0, 192), forecast(12, 180)
+        documents.write(FULL, full)
+        assert sorted(statements) == ["INSERT", "SELECT", "SELECT"]
+        documents.write(EDGE, edge)
+        statements.clear()
+        restored = documents.read_many([FULL, EDGE])
+        assert statements == ["SELECT"]
+        assert restored == {FULL: full, EDGE: edge}
+        restored[FULL]["forecast"]["steps"][12]["kwh"] = 42
+        assert restored[EDGE] == edge
+
+
+@contextmanager
+def _sql_capture(engine, callback):
+    """Observe SQL only for the lifetime of the test scope."""
+    event.listen(engine, "before_cursor_execute", callback)
+    try:
+        yield
+    finally:
+        event.remove(engine, "before_cursor_execute", callback)
