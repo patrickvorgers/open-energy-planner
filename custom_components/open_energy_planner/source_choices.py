@@ -38,8 +38,20 @@ async def _report_choice_failure(coordinator, request):
     except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
         raise
     except (ClientError, TimeoutError, ValueError, TypeError, KeyError):
-        # The app expires the request. A fresh explicit request can retry safely.
-        pass
+        _LOGGER.debug("Source choice failure could not be reported. The app expires the request.")
+
+
+async def _attempt_choice(coordinator, request):
+    """Stop when closed, report retryable failure, and propagate connection identity failures."""
+    try:
+        return await _publish_choice(coordinator, request)
+    except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
+        raise
+    except (ClientError, TimeoutError, ValueError, TypeError, KeyError):
+        if coordinator.closed:
+            return False
+        await _report_choice_failure(coordinator, request)
+        return True
 
 
 async def refresh_choices(coordinator, requests):
@@ -56,33 +68,29 @@ async def refresh_choices(coordinator, requests):
         if request["id"] in coordinator.choice_requests:
             continue
         coordinator.choice_requests.add(request["id"])
-        try:
-            if not await _publish_choice(coordinator, request):
-                return
-        except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
-            raise
-        except (ClientError, TimeoutError, ValueError, TypeError, KeyError):
-            if coordinator.closed:
-                return
-            await _report_choice_failure(coordinator, request)
+        if not await _attempt_choice(coordinator, request):
+            return
+
+
+def _choice_identity(request):
+    """Validate the individual envelope before checking duplicates across the request batch."""
+    if not isinstance(request, dict) or set(request) != {"id", "scope"}:
+        raise ValueError("Invalid source choice requests")
+    scope, identity = request["scope"], request["id"]
+    if scope not in SOURCE_CHOICE_SCOPES:
+        raise ValueError("Invalid source choice requests")
+    if not isinstance(identity, str) or len(identity) != 32:
+        raise ValueError("Invalid source choice requests")
+    return identity, scope
 
 
 def _validated_request_ids(requests):
     """Admit one complete set of unique request IDs and supported chooser scopes."""
     if not isinstance(requests, list) or len(requests) > len(SOURCE_CHOICE_SCOPES):
         raise ValueError("Invalid source choice requests")
-    if any(
-        not isinstance(request, dict)
-        or set(request) != {"id", "scope"}
-        or request["scope"] not in SOURCE_CHOICE_SCOPES
-        or not isinstance(request["id"], str)
-        or len(request["id"]) != 32
-        for request in requests
-    ):
-        raise ValueError("Invalid source choice requests")
-    identifiers = {request["id"] for request in requests}
-    if len(identifiers) != len(requests) or len({request["scope"] for request in requests}) != len(
-        requests
-    ):
+    admitted = [_choice_identity(request) for request in requests]
+    identifiers = {identity for identity, _scope in admitted}
+    scopes = {scope for _identity, scope in admitted}
+    if len(identifiers) != len(requests) or len(scopes) != len(requests):
         raise ValueError("Duplicate source choice requests")
     return identifiers
