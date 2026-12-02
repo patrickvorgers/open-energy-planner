@@ -257,7 +257,7 @@ Indexes are tied to actual query predicates. Unrelated foreign-key or JSON-paylo
 indexes are not added speculatively. The five-year price tests do not establish
 full-plan reconstruction or settlement-query performance at that scale.
 
-## Forecast block storage and offline conversion
+## Forecast block storage
 
 Solar production, household demand and device demand forecasts retain exact
 issued values. The document store groups interval arrays on fixed six-hour UTC
@@ -267,19 +267,7 @@ different values or no matching full block, it stores the exact partial block.
 The forecast window, interval precision and model provenance are unchanged.
 Mutable pointers, prices and weather snapshots retain their own storage paths.
 
-New writes use the shared schema. To compact existing development SQLite
-archives, stop the app and run the external tool from the matching checkout
-with the app dependencies installed:
-
-```bash
-PYTHONPATH=src python -m script.app.convert_forecast_blocks /path/to/archive.sqlite3 --vacuum
-```
-
-The converter checks every eligible document, verifies reconstructed values and
-checks SQLite integrity and foreign keys before committing the in-place rewrite.
-It does not create a database backup. SQLite can require temporary free space
-during the transaction and during the optional VACUUM. If VACUUM is interrupted,
-rerun the command while the app remains stopped. To restore inline forecasts for
-an older development build, run the same tool with `--restore-inline`. Start the
-matching app and verify that it can read an archived forecast and publish a new
-plan.
+New writes use the shared schema. An existing development SQLite archive can
+be rewritten through external maintenance while the app is stopped. The
+storage format is transparent to forecast readers, including original plans
+and forecast quality views.
