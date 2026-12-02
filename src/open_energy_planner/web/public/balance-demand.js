@@ -1,12 +1,15 @@
-// Read frozen household and device demand. Missing archive evidence cannot become measured energy.
+/** Read frozen household and device demand. Missing archive evidence cannot become measured energy. */
 export const MILLISECONDS_PER_HOUR = 3600000;
 export const TIMESTAMP_ROUNDOFF_MILLISECONDS = 1;
 export const BALANCE_TOLERANCE_KWH = 0.00001;
 // Match the independent physical validator's per-flow roundoff allowance.
 export const DISPLAY_ZERO_TOLERANCE_KWH = 0.0000001;
 const DEVICE_COLORS = ["#b55a9d", "#5868b5", "#b9673c", "#267e78", "#8b648c", "#8f7441"];
+/** Accept a finite numeric value without coercing missing or textual wire values. */
 export const finite = (value) => typeof value === "number" && Number.isFinite(value);
+/** Allow nonnegative archived kWh and the physical validator's small zero roundoff. */
 export const energy = (value) => finite(value) && value >= -DISPLAY_ZERO_TOLERANCE_KWH;
+/** Sum the supplied values while preserving their signed energy contributions. */
 export const total = (values) => values.reduce((sum, value) => sum + value, 0);
 
 /** Require exactly one model flow per frozen controlled device, without filling absent evidence. */
@@ -43,6 +46,7 @@ function componentEnergy(steps, interval) {
     return integrateComponentSteps(steps || [], start, timestampRemainder(interval.start), end);
 }
 
+/** Weight the archived demand steps by their overlap in relative milliseconds. Incomplete or discontinuous coverage stays unavailable. */
 function integrateComponentSteps(steps, start, remainder, end) {
     let cursor = 0;
     let result = 0;
@@ -68,6 +72,7 @@ export function householdForecastEnergy(plan, interval) {
     return values.every(energy) ? total(values) : null;
 }
 
+/** Match scheduled vehicle energy to its archive meter when present, then its charge point or session. */
 function chargerIdentity(work, chargerMeters) {
     return chargerMeters.get(work.point_id) || work.point_id || work.session_id;
 }
@@ -82,6 +87,7 @@ function contributionColor(components, tasks, workItems, chargerMeters) {
     return identity => DEVICE_COLORS[Math.max(0, colorIds.indexOf(identity)) % DEVICE_COLORS.length];
 }
 
+/** Read the planned AC intake of exactly one vehicle session in the archived interval. */
 function vehicleEnergy(plan, index, sessionId) {
     const flows = plan.expected_flows?.[index]?.ev || [];
     const matches = flows.filter(row => row?.session_id === sessionId);
@@ -114,6 +120,7 @@ function householdBalance(intervals, components) {
     });
 }
 
+/** Expose an appliance forecast already included in the original household demand. An unavailable household split leaves the contribution unknown. */
 function expectedDeviceContribution(component, base, {intervals, labels, deviceColor}) {
     const identity = component.entity_id;
     const name = labels.get(identity) || "Appliance";
@@ -124,6 +131,7 @@ function expectedDeviceContribution(component, base, {intervals, labels, deviceC
     };
 }
 
+/** Show each stored appliance interval's scheduled AC energy and preserve missing values as gaps. */
 function scheduledApplianceContribution(task, index, {intervals, labels, deviceColor}) {
     const identity = task.entity_id || task.task_id;
     const name = labels.get(task.entity_id) || `Appliance ${index + 1}`;

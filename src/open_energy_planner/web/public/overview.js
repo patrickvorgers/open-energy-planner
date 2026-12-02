@@ -34,6 +34,7 @@ const number = (value) => typeof value === "number" && Number.isFinite(value) ? 
 const valueText = (value, unit) => unit === "%" ? percentage(value, false) : unit === "W" ? Math.round(value).toLocaleString() : (isMoneyUnit(unit) ? money : number)(value);
 const periodCosts = createPlanningCosts({
     api, number, positionDayTooltip,
+    /** Switch to the full-horizon range and open the selected archived plan. */
     openOriginal(id) { selectPlanningRange(0); selectOriginal(id); }
 });
 /** Use the session route for bootstrap; ordinary reads use the current token. */

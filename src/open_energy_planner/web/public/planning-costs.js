@@ -54,6 +54,7 @@ function appendFullPlanLinks(plan, openOriginal) {
         const link = document.createElement("a"), target = new URL(location.href);
         target.searchParams.set("plan", plan.id); link.href = target.href;
         link.textContent = "Open full original plan";
+        /** Keep ordinary clicks within Planning while modified clicks use the original archive URL. */
         link.addEventListener("click", event => {
             if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
             event.preventDefault(); openOriginal(plan.id);
@@ -172,10 +173,12 @@ function renderScenarioCosts(host, {costs, currency, benefit, showBenefit, valua
 export function createPlanningCosts({api, number, openOriginal, positionDayTooltip}) {
     let plan = null, currentKey = "", revision = 0;
 
+    /** Replace the selected immutable plan and invalidate any pending period reads for the previous selection. */
     function replacePlan(next) {
         plan = next; currentKey = ""; revision++;
     }
 
+    /** Share period requests within one selected plan and evict failed reads so that the range can be retried. */
     function windowCosts(selected, start, end) {
         const key = `${start}:${end}`;
         if (!selected.windows.has(key)) {
@@ -189,6 +192,7 @@ export function createPlanningCosts({api, number, openOriginal, positionDayToolt
         return selected.windows.get(key);
     }
 
+    /** Render selected-period scenario costs alongside any full-plan correction while preserving the original basis. */
     function render(period, scenarios, currency, message, selected = null) {
         const basis = {valuation: selected?.projection.valuation, period: selected?.period,
             original: selected && originalScenarioCosts(selected), full: isFullPeriod(selected, period)};
@@ -202,6 +206,7 @@ export function createPlanningCosts({api, number, openOriginal, positionDayToolt
         for (const node of document.querySelectorAll(".scenario-period")) node.textContent = text;
     }
 
+    /** Apply the server period and its scenario issues only if the request still owns the active plan. */
     async function readPeriod(selected, start, end, request) {
         try {
             const data = await windowCosts(selected, start, end);
@@ -216,6 +221,7 @@ export function createPlanningCosts({api, number, openOriginal, positionDayToolt
         }
     }
 
+    /** Reuse original full-horizon costs or request the exact shorter window for the current plan. */
     async function showPeriod(start, end) {
         const selected = plan;
         if (!selected) return;
@@ -231,6 +237,7 @@ export function createPlanningCosts({api, number, openOriginal, positionDayToolt
         await readPeriod(selected, start, end, request);
     }
 
+    /** Read one original-plan scenario benefit for the requested day and leave unavailable evidence undefined. */
     async function dayBenefit(selected, scenario, start, end) {
         try {
             const scenarios = start === selected.start && end === selected.end
@@ -241,6 +248,7 @@ export function createPlanningCosts({api, number, openOriginal, positionDayToolt
         }
     }
 
+    /** Display the selected day's benefit only while the same plan still owns the open tooltip. */
     async function showDay(tooltip, button, scenario, start, end) {
         const selected = plan;
         const line = document.createElement("p");
@@ -258,11 +266,12 @@ export function createPlanningCosts({api, number, openOriginal, positionDayToolt
         positionDayTooltip(tooltip, button);
     }
 
+    /** Reset all scenario amounts when the active Planning selection is cleared. */
     function clearTotals() {
         for (const [name, id] of [...SCENARIO_COST_HOSTS].reverse()) {
             renderScenarioCosts(document.getElementById(id), {currency: "", showBenefit: name !== "without_battery"}, number);
         }
     }
 
-    return {get plan() { return plan; }, replacePlan, render, showPeriod, showDay, clearTotals};
+    return {/** Read the currently selected archive for companion views. */ get plan() { return plan; }, replacePlan, render, showPeriod, showDay, clearTotals};
 }

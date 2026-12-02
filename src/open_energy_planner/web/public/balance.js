@@ -142,6 +142,7 @@ export function batteryPlanSeries(plan, labels) {
     });
 }
 
+/** Pair the group's archived DC solar and battery terminals with converter AC exchange using their declared identities. */
 function terminalFlows(flow, {units, converters, localSources}) {
     return {
         solar: localSources.map(source => flow.solar?.find(entry => entry.source_id === source.source_id)?.used_kwh),
@@ -150,10 +151,12 @@ function terminalFlows(flow, {units, converters, localSources}) {
     };
 }
 
+/** Require complete charge and discharge kWh at one battery's DC terminal within the allowed zero roundoff. */
 function validBatteryFlow(row) {
     return row && energy(row.charge_kwh) && energy(row.discharge_kwh);
 }
 
+/** Require both directions of the converter's archived AC energy exchange. */
 function validConverterFlow(row) {
     return row && energy(row.import_kwh) && energy(row.export_kwh);
 }
@@ -174,10 +177,12 @@ function balanceConserved(row) {
     return Math.abs(total(Object.values(row))) <= BALANCE_TOLERANCE_KWH;
 }
 
+/** Accept an interval only when its saved start and positive duration support a physical projection. */
 function validBalanceInterval(interval) {
     return finite(interval.duration_h) && interval.duration_h > 0 && Number.isFinite(Date.parse(interval.start));
 }
 
+/** Use converter AC exchange for a converter group and meter grid exchange for the installation. */
 function exchangeForBalance(flow, converter, conversionFlows) {
     if (converter) return {imported: conversionFlows[0]?.import_kwh, exported: conversionFlows[0]?.export_kwh};
     return {imported: flow.grid_import, exported: flow.grid_export};
@@ -207,6 +212,7 @@ function conservedBalanceRow(evidence, demand, topology, exchange) {
     return balanceConserved(row) ? row : null;
 }
 
+/** Show standalone solar at converter AC output and retain local hybrid solar on DC. Remove the already-accounted standalone losses from the separate loss series. */
 function displaySolarBoundaries(row, {solar, conversionFlows}, converterLosses, {acSolar, localSources, converters}) {
     row.solar = total(solar.filter((_, index) => !acSolar.has(localSources[index].inverter_id)));
     row.solarAC = total(conversionFlows.filter((_, index) => acSolar.has(converters[index].inverter_id))
@@ -226,6 +232,7 @@ function balanceRow({plan, problem, consumption}, topology, interval, index) {
     return conservedBalanceRow(evidence, demand, topology, exchange);
 }
 
+/** Reuse the archived thermal meter's demand label and color when plotting its scheduled AC intake. */
 function thermalDisplay(work, index, {plan, consumption, labels}) {
     const meter = plan.input_snapshot?.thermal_evidence?.find(row => row.configuration.id === work.device_id)?.configuration.energy_entity;
     const name = labels.get(meter) || labels.get(work.device_id) || `Thermal store ${index + 1}`;
@@ -264,6 +271,7 @@ function vehicleStates(plan, problem, labels, intervals, batteryCount) {
     return series;
 }
 
+/** Describe whether the archived household trace includes all demand or a remaining base after separate devices. */
 function householdSeriesName(plan) {
     const components = plan.input_snapshot?.load_components;
     if (!components?.length) return "Household demand: AC";
@@ -271,6 +279,7 @@ function householdSeriesName(plan) {
     return base?.unseparated_entities?.length ? "Household remainder: AC" : "Household base: AC";
 }
 
+/** Choose the flow labels and legend groups for the installation or local converter boundary. */
 function flowDefinitions(plan, group) {
     const converter = Boolean(group.inverter);
     const definitions = [
@@ -285,11 +294,13 @@ function flowDefinitions(plan, group) {
     return definitions.filter(([key]) => flowVisible(key, group));
 }
 
+/** Exclude installation-only household demand from converter groups and omit battery flows when no battery is attached. */
 function flowVisible(key, group) {
     if (group.inverter && key === "load") return false;
     return group.units.length || !["charge", "discharge"].includes(key);
 }
 
+/** Translate each device's archived energy into a signed AC load while retaining gaps from invalid balance rows. */
 function deviceBalanceSeries({consumption, intervals}, rows) {
     return consumption.parts.map(part => ({
         ...flowSeries(part.name, part.color, intervals,
@@ -313,6 +324,7 @@ function balanceSeries(projection, group, rows) {
     ];
 }
 
+/** Identify standalone PV converters whose production is displayed at AC output instead of the local DC terminal. */
 function separateSolarInverters({inverters, units, sources}) {
     return new Set(inverters.filter(inverter => !inverter.hybrid
         && !units.some(unit => unit.inverter_id === inverter.inverter_id)
@@ -320,6 +332,7 @@ function separateSolarInverters({inverters, units, sources}) {
         .map(inverter => inverter.inverter_id));
 }
 
+/** Build one group per battery converter and keep only batteries attached to that converter. */
 function converterGroups({inverters, units}) {
     return inverters.filter(inverter => units.some(unit => unit.inverter_id === inverter.inverter_id))
         .map((inverter, index) => ({
@@ -328,6 +341,7 @@ function converterGroups({inverters, units}) {
         }));
 }
 
+/** Project the selected installation or converter group from its own physical terminals while counting unavailable intervals. */
 function balanceGroup(group, inventory, projection, acSolar) {
     const {inverters, sources} = inventory;
     const converters = !group.inverter ? inverters : inverters.filter(inverter => inverter.inverter_id === group.id);
@@ -337,6 +351,7 @@ function balanceGroup(group, inventory, projection, acSolar) {
     return {...group, series: balanceSeries(projection, group, rows), missing: rows.filter(row => row == null).length};
 }
 
+/** Project the saved plan into one installation AC balance and separate battery converter groups. */
 export function energyBalances(plan, labels) {
     const problem = plan.input_snapshot?.problem || {};
     const intervals = problem.intervals || [];
