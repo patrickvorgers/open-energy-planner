@@ -20,14 +20,8 @@ from tests.frontend.browser.helpers import TOKEN
 cycle_service = appliance_service_fixture
 
 
-@pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
-@pytest.mark.parametrize(
-    "app_page", [{"width": 1280, "height": 1000}, {"width": 390, "height": 844}], indirect=True
-)
-def test_planning_links_select_device_and_insights_retain_unshiftable_history(app_page):
-    """Device identity, eight recent cycles, retained models and narrow screens survive the page split."""
-    page, url = app_page
-    page.clock.install()
+def _planning_cycle_evidence():
+    """Provide independent cycle, reserved meter and unselected profile evidence."""
     start = datetime(2026, 11, 1, tzinfo=UTC)
     cycles = [
         {
@@ -76,6 +70,18 @@ def test_planning_links_select_device_and_insights_retain_unshiftable_history(ap
             {"entity_id": device["entity_id"], "name": device["name"]} for device in devices
         ],
     }
+    return devices, sources
+
+
+@pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
+@pytest.mark.parametrize(
+    "app_page", [{"width": 1280, "height": 1000}, {"width": 390, "height": 844}], indirect=True
+)
+def test_planning_links_select_device_and_insights_retain_unshiftable_history(app_page):
+    """Device identity, eight recent cycles, retained models and narrow screens survive the page split."""
+    page, url = app_page
+    page.clock.install()
+    devices, sources = _planning_cycle_evidence()
     page.route("**/v1/appliances", lambda route: route.fulfill(json={"devices": devices}))
     page.route("**/v1/consumers?view=settings", lambda route: route.fulfill(json=sources))
     page.goto(url + "/appliances")
