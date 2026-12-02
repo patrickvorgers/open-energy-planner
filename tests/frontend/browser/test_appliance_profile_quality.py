@@ -30,8 +30,12 @@ def test_profile_quality_explains_full_cycle_on_desktop_and_mobile(app_page, app
         path=f"results/ci/cycle-layout-{'statistics' if statistical else 'observed'}-{page.viewport_size['width']}.png",
         full_page=True,
     )
-    expect(page.locator("#profile-history")).to_contain_text(
-        "Provisional statistical profile" if statistical else "Continuously followed profile"
+    history = page.locator("#profile-history")
+    statistical_provenance = "Provisional statistical profile"
+    observed_provenance = "Continuously followed profile"
+    expect(history).to_contain_text(statistical_provenance if statistical else observed_provenance)
+    expect(history).not_to_contain_text(
+        observed_provenance if statistical else statistical_provenance
     )
     if not statistical:
         # Eighteen five-minute phases total 11800 W, plus a 900-W lift lasting twenty seconds.
