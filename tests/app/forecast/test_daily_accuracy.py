@@ -246,6 +246,30 @@ def test_corrupted_pending_forecast_is_preserved_and_cannot_promote(tmp_path):
     assert record["version"] != digest(record["capture"])
 
 
+@pytest.mark.parametrize("device_selection", [False, True])
+def test_digest_valid_forecast_from_another_family_is_never_frozen(tmp_path, device_selection):
+    """A valid archive digest cannot authorize evidence for another meter."""
+    documents = make_store(tmp_path, DemandStore).documents
+    options = {"replays": ()} if device_selection else {}
+    choose_daily(documents, "washer", "UTC", forecasts(START), {}, START, **options)
+    pending = next(documents.iter_prefix("accuracy-pending-"))
+    path = "accuracy-pending-" + pending["capture"]["family"] + ".json"
+    pending["capture"]["family"] = "unrelated-meter"
+    pending["version"] = digest(pending["capture"])
+    documents.write(path, pending)
+
+    now = START + timedelta(days=2)
+    result = choose_daily(
+        documents, "washer", "UTC", forecasts(now), measurements(now), now, **options
+    )
+
+    assert result["selected"] == "baseline"
+    assert result["status"] == "comparison_evidence_unreadable"
+    assert result["windows"] == []
+    assert list(documents.iter_prefix("accuracy-day-")) == []
+    assert documents.read(path) == pending
+
+
 def test_device_live_capture_reads_use_one_bounded_archive_query(tmp_path):
     """Read available, missing and controlled dates together without changing the original scores."""
     documents = make_store(tmp_path, DemandStore).documents
