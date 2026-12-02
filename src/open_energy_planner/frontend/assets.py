@@ -117,6 +117,7 @@ def _prefix_document_urls(html, base, asset_prefix):
         "/overview",
         "/setup",
         "/contract",
+        "/access",
         "/data-storage",
         "/consumers",
         "/appliance-cycles",
