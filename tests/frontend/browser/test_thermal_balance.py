@@ -71,8 +71,8 @@ def balance_page(browser):
         def serve(route):
             """Serve only the presentation module and a chart surface on a normal HTTP origin."""
             path = urlsplit(route.request.url).path
-            if path == "/balance.js":
-                route.fulfill(path=WEB / "balance.js", content_type="text/javascript")
+            if path in ("/balance.js", "/balance-demand.js"):
+                route.fulfill(path=WEB / path.removeprefix("/"), content_type="text/javascript")
             else:
                 route.fulfill(
                     body='<canvas id="balance" width="1000" height="500"></canvas>',
@@ -204,10 +204,17 @@ def test_nonthermal_plan_has_identical_existing_consumption_series(balance_page)
     assert sum(values.values()) == pytest.approx(0)
 
 
-def test_missing_vehicle_consumption_leaves_converter_evidence_intact(balance_page):
+@pytest.mark.parametrize("fault", ["absent", "duplicate", "wrong_session"])
+def test_missing_vehicle_consumption_leaves_converter_evidence_intact(balance_page, fault):
     """An invalid installation demand must not erase independently valid converter flows."""
     plan = joint_plan()
-    plan["expected_flows"][0].pop("ev")
+    flow = plan["expected_flows"][0]
+    if fault == "absent":
+        flow.pop("ev")
+    elif fault == "duplicate":
+        flow["ev"].append(deepcopy(flow["ev"][0]))
+    else:
+        flow["ev"][0]["session_id"] = "unbound-session"
     result = render(balance_page, plan)
     installation, converter = result["balances"]
     assert installation["missing"] == 1
