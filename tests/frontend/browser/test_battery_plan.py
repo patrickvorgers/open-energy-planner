@@ -1,5 +1,6 @@
 """Verify the optional Optimizer chart using a validated two-battery plan."""
 
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -7,6 +8,7 @@ from playwright.sync_api import expect
 
 from tests.frontend.browser.documentation_fixture import START
 from tests.frontend.browser.helpers import TOKEN, open_chart_series
+from tests.frontend.browser.test_planning_window_costs import HEADERS, assert_amounts, open_plan
 
 
 @pytest.mark.parametrize("app_site", ["battery_planning"], indirect=True)
@@ -43,6 +45,53 @@ def test_optimizer_battery_plan_shares_the_window_and_groups_each_battery(app_pa
     _assert_battery_series_controls(page, canvas, summary, garage)
     if width == 1440:
         _assert_battery_source_evidence(page, point, images)
+
+
+@pytest.mark.parametrize("app_site", ["battery_planning"], indirect=True)
+def test_retained_battery_chart_and_costs_use_one_saved_plan(app_page):
+    """The historical chart keeps its original battery trajectories and reference costs when cropped."""
+    page, url = app_page
+    with page.expect_response(
+        lambda response: response.url.endswith("/comparison?view=plan")
+    ) as chart_read:
+        identity = open_plan(page, url, now=START + timedelta(hours=9), linked=True)
+
+    original_url = url + f"/v1/plans/{identity}"
+    original = page.request.get(original_url, headers=HEADERS).json()
+    chart = chart_read.value
+    assert chart.ok
+    assert chart.url == original_url + "/comparison?view=plan"
+    projected = chart.json()["plan"]
+    assert projected["plan_id"] == identity
+    assert projected["expected_flows"] == original["expected_flows"]
+    assert any(routes for routes in projected["battery_flow_attribution"])
+
+    page.locator("#battery-plan-panel > summary").click()
+    page.wait_for_function("() => Boolean(Chart.getChart('battery-plan-chart'))")
+    full = _battery_chart_state(page)
+    _assert_batteries_match_optimizer(full)
+
+    with page.expect_response(
+        lambda response: response.url.startswith(original_url + "/comparison?start=")
+    ) as window_read:
+        page.get_by_role("button", name="Next 6 hours", exact=True).click()
+
+    window = window_read.value
+    assert window.ok
+    costs = window.json()
+    assert costs["valuation_basis"] == "original_plan"
+    assert costs["period"] == {
+        "start": START.isoformat(),
+        "end": (START + timedelta(hours=6)).isoformat(),
+        "duration_h": 6,
+    }
+    assert_amounts(page, costs)
+
+    cropped = _battery_chart_state(page)
+    assert cropped["series"] == full["series"]
+    assert cropped["range"] == cropped["optimizerRange"]
+    assert cropped["range"][1] - cropped["range"][0] == 6 * 60 * 60 * 1000
+    assert page.request.get(original_url, headers=HEADERS).json() == original
 
 
 def _open_battery_plan(page, images):
