@@ -3,7 +3,7 @@
 import asyncio
 import json
 import subprocess
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -189,6 +189,20 @@ def _supervisor_lifecycle_responses(stage, calls):
     return ha
 
 
+def _source_marker(marker):
+    """Read the recorded source identities if provisioning has published them."""
+    return json.loads(marker.read_text()) if marker.exists() else None
+
+
+def _lifecycle_result(stage, late_mismatch):
+    """Select the lifecycle outcome under test and the corresponding exception assertion."""
+    if stage == "failed_update":
+        return pytest.raises(RuntimeError, match="required app-store refresh failed")
+    if late_mismatch:
+        return pytest.raises(provision_supervisor.IsolationError, match="during onboarding")
+    return nullcontext()
+
+
 @pytest.mark.parametrize(
     "stage", ["first", "warm", "update", "removed", "integration", "fixture", "failed_update"]
 )
@@ -204,13 +218,17 @@ def test_supervisor_lifecycle_does_not_restart_initial_or_unchanged_core(
     root = tmp_path / "developer"
     root.mkdir()
     original = {"app": "original", "integration": "original", "fixture": "original"}
-    expected = dict(original)
-    if stage in {"update", "failed_update"}:
-        expected["app"] = "updated"
-    elif stage in {"integration", "fixture"}:
-        expected[stage] = "updated"
-    if stage != "first":
-        (root / "source.json").write_text(json.dumps(original))
+    updated_source = {
+        "update": "app",
+        "failed_update": "app",
+        "integration": "integration",
+        "fixture": "fixture",
+    }.get(stage)
+    expected = {**original, updated_source: "updated"} if updated_source else original
+    marker = root / "source.json"
+    initial = None if stage == "first" else original
+    if initial is not None:
+        marker.write_text(json.dumps(initial))
     calls = []
     ha = _supervisor_lifecycle_responses(stage, calls)
 
@@ -230,11 +248,7 @@ def test_supervisor_lifecycle_does_not_restart_initial_or_unchanged_core(
     def verify_package():
         """Record verification after setup and before the source success marker can change."""
         assert len(completed) == 2
-        marker = root / "source.json"
-        if stage == "first":
-            assert not marker.exists()
-        else:
-            assert json.loads(marker.read_text()) == original
+        assert _source_marker(marker) == initial
         package_checks.append("verified")
         return {"status": "matched"}
 
@@ -248,19 +262,16 @@ def test_supervisor_lifecycle_does_not_restart_initial_or_unchanged_core(
     monkeypatch.setattr(provision_supervisor.provision_ha, "provision", complete)
     monkeypatch.setattr(provision_supervisor, "finish_setup", complete)
     monkeypatch.setattr(provision_supervisor, "verify_installed_package", verify_package)
-    if stage == "failed_update":
-        with pytest.raises(RuntimeError, match="required app-store refresh failed"):
-            provision_supervisor.main()
-    elif late_mismatch:
-        with pytest.raises(provision_supervisor.IsolationError, match="during onboarding"):
-            provision_supervisor.main()
-    else:
+    refresh_failed = stage == "failed_update"
+    provisioned = not (refresh_failed or late_mismatch)
+    with _lifecycle_result(stage, late_mismatch):
         provision_supervisor.main()
-    assert image_checks == ([0] if stage == "failed_update" else [0, 2])
-    assert package_checks == ([] if stage == "failed_update" else ["verified"])
-    assert ("Real Supervisor developer environment ready." in capsys.readouterr().out) is not (
-        late_mismatch or stage == "failed_update"
-    )
+    image_history, verified_packages = ([0], []) if refresh_failed else ([0, 2], ["verified"])
+    assert image_checks == image_history
+    assert package_checks == verified_packages
+    assert (
+        "Real Supervisor developer environment ready." in capsys.readouterr().out
+    ) is provisioned
     expected_command_counts = {
         ("core", "restart"): stage in {"update", "integration", "fixture", "failed_update"},
         ("store", "reload"): stage not in {"warm", "integration", "fixture"},
@@ -269,13 +280,7 @@ def test_supervisor_lifecycle_does_not_restart_initial_or_unchanged_core(
     }
     for command, called in expected_command_counts.items():
         assert calls.count(command) == int(called)
-    marker = root / "source.json"
-    if late_mismatch and stage == "first":
-        assert not marker.exists()
-    else:
-        assert json.loads(marker.read_text()) == (
-            original if late_mismatch or stage == "failed_update" else expected
-        )
+    assert _source_marker(marker) == (expected if provisioned else initial)
 
 
 @pytest.mark.parametrize(

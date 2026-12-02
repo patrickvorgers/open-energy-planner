@@ -34,28 +34,30 @@ async def _authenticate_test_connection(connection, active_failure, token, priva
 
 def _assert_supervisor_diagnostics(caplog, failure, recovery, requests, connections):
     """Distinguish public failure messages and the exact recovery exchange counts."""
-    messages = [record.message for record in caplog.records if record.name == supervisor.__name__]
+    messages = "\n".join(
+        record.message for record in caplog.records if record.name == supervisor.__name__
+    )
     expected = {
         "unknown_command": ("installation cannot be verified", "restart Home Assistant Core"),
         "auth_invalid": ("Supervisor token and permissions", "restart the app"),
     }
+    rejected_auth = ("Supervisor token and permissions", "authentication rejected")
+    forbidden = {
+        "handshake": rejected_auth,
+        "auth_malformed": rejected_auth,
+        "transport": (),
+        "malformed": (),
+    }
     for text in expected.get(failure, ()):
-        assert any(text in message for message in messages)
-
-    forbidden = []
-    if failure in {"handshake", "auth_malformed"}:
-        forbidden.extend(("Supervisor token and permissions", "authentication rejected"))
-        assert not requests
-    if failure not in {"transport", "malformed", "handshake", "auth_malformed"}:
-        forbidden.append("Supervisor connection unavailable")
-    for text in forbidden:
-        assert not any(text in message for message in messages)
+        assert text in messages
+    for text in forbidden.get(failure, ("Supervisor connection unavailable",)):
+        assert text not in messages
     if recovery:
         assert len(connections) == 2
         assert len(requests) == (1 if failure == "auth_invalid" else 2)
     elif failure in {"auth_invalid", "handshake", "auth_malformed"}:
         assert not requests
-        assert any("Retrying in 10 seconds" in message for message in messages)
+        assert "Retrying in 10 seconds" in messages
 
 
 @pytest.mark.parametrize(

@@ -319,6 +319,7 @@ def test_model_readiness_timeout_identifies_untrained_weather_component(monkeypa
     with pytest.raises(RuntimeError, match="Actual model readiness") as caught:
         supervisor_smoke.model_history()
     assert "sensor.oep_test_heat_pump_energy" in str(caught.value)
+    assert "sensor.oep_test_dishwasher_energy" in str(caught.value)
     assert "weekday-hour-v2" in str(caught.value)
     assert '"weather": false' in str(caught.value)
     assert str(caught.value.__cause__) == "fixture readiness deadline"
