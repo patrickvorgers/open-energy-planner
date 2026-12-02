@@ -8,6 +8,14 @@ from threading import local
 from sqlalchemy import select
 from sqlalchemy.exc import SQLAlchemyError
 
+from open_energy_planner.storage.adapters.forecast_blocks import (
+    FORECAST_PAYLOAD_PREFIX,
+    archive_has_blocks,
+    forget_forecast_links,
+    pack_forecast,
+    replace_forecast_links,
+    unpack_document,
+)
 from open_energy_planner.storage.adapters.lifecycle.document_references import (
     DOCUMENT_OWNER,
     forget_documents,
@@ -23,7 +31,7 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
     IDENTITY_LENGTH,
 )
 from open_energy_planner.storage.adapters.lifecycle.transactions import lifecycle_transaction
-from open_energy_planner.storage.adapters.payloads import decode_payload, encode_payload
+from open_energy_planner.storage.adapters.payloads import encode_payload
 
 DOCUMENT_NAMESPACES = (
     "contracts",
@@ -116,51 +124,56 @@ class SqlDocuments:
         except SQLAlchemyError:
             raise OSError("Document archive read failed") from None
 
+    def _read_scope(self, forecast=False):
+        """Keep multi-statement forecast reads concurrent-safe under the app writer guard."""
+        active = getattr(self.pending, "connection", None)
+        if active is not None:
+            return nullcontext(active)
+        return lifecycle_transaction(self.engine) if forecast else self.engine.connect()
+
     def read(self, name):
         """Read detached JSON, preserving explicit missing/corrupt historical data errors."""
         key = self._key(name)
         try:
-            with (
-                nullcontext(self.pending.connection)
-                if getattr(self.pending, "connection", None) is not None
-                else self.engine.connect() as connection
-            ):
+            with self._read_scope(archive_has_blocks(self.namespace, name)) as connection:
                 payload = connection.scalar(select(DOCUMENTS.c.payload).where(key))
+                if payload is None:
+                    raise FileNotFoundError("Archived document is missing")
+                return unpack_document(connection, payload)
         except SQLAlchemyError:
             raise OSError("Document archive read failed") from None
-        if payload is None:
-            raise FileNotFoundError("Archived document is missing")
-        return json.loads(decode_payload(payload))
 
     def read_many(self, names):
-        """Snapshot known document pointers in one SQL statement. Missing identities remain absent."""
+        """Snapshot known document pointers. Missing identities remain absent."""
         names = tuple(dict.fromkeys(names))
         for name in names:
             self._key(name)
         if not names:
             return {}
+        forecast = any(archive_has_blocks(self.namespace, name) for name in names)
         try:
-            with (
-                nullcontext(self.pending.connection)
-                if getattr(self.pending, "connection", None) is not None
-                else self.engine.connect() as connection
-            ):
+            with self._read_scope(forecast) as connection:
                 rows = connection.execute(
                     select(DOCUMENTS.c.name, DOCUMENTS.c.payload).where(
                         DOCUMENTS.c.namespace == self.namespace, DOCUMENTS.c.name.in_(names)
                     )
                 ).all()
+                return {name: unpack_document(connection, payload) for name, payload in rows}
         except SQLAlchemyError:
             raise OSError("Document archive read failed") from None
-        return {name: json.loads(decode_payload(payload)) for name, payload in rows}
 
     def write(self, name, value):
         """Persist finite JSON without exposing connection parameters in errors."""
         key = self._key(name)
         serialized = _serialize(value)
-        payload = encode_payload(serialized)
+        document = json.loads(serialized)
+        forecast = archive_has_blocks(self.namespace, name)
         with self.transaction():
             connection = self.pending.connection
+            if forecast:
+                payload, block_ids = pack_forecast(connection, document)
+            else:
+                payload = encode_payload(serialized)
             metadata_key = (DOCUMENT_METADATA.c.namespace == self.namespace) & (
                 DOCUMENT_METADATA.c.name == name
             )
@@ -176,11 +189,13 @@ class SqlDocuments:
                 connection.execute(
                     DOCUMENTS.insert().values(namespace=self.namespace, name=name, payload=payload)
                 )
+            if forecast:
+                replace_forecast_links(connection, self.namespace, name, block_ids)
             index_document(
                 connection,
                 self.namespace,
                 name,
-                json.loads(serialized),
+                document,
                 metadata_exists=metadata_exists,
             )
 
@@ -197,7 +212,11 @@ class SqlDocuments:
                 for name, value in batch:
                     serialized = _serialize(value)
                     expected = encode_payload(serialized), reference_hashes(json.loads(serialized))
-                    if existing.get(name) != expected:
+                    actual = existing.get(name)
+                    if actual and actual[0].startswith(FORECAST_PAYLOAD_PREFIX):
+                        restored = unpack_document(self.pending.connection, actual[0])
+                        actual = encode_payload(_serialize(restored)), actual[1]
+                    if actual != expected:
                         self.write(name, value)
 
     def _indexed_payloads(self, names):
@@ -234,11 +253,7 @@ class SqlDocuments:
         self._key(prefix)
         self._key(boundary)
         try:
-            with (
-                nullcontext(self.pending.connection)
-                if getattr(self.pending, "connection", None) is not None
-                else self.engine.connect() as connection
-            ):
+            with self._read_scope(self.namespace in {"demand", "solar"}) as connection:
                 row = connection.execute(
                     select(DOCUMENTS.c.name, DOCUMENTS.c.payload)
                     .where(
@@ -250,14 +265,15 @@ class SqlDocuments:
                     .order_by(DOCUMENTS.c.name)
                     .limit(1)
                 ).first()
+                return (row.name, unpack_document(connection, row.payload)) if row else None
         except SQLAlchemyError:
             raise OSError("Document archive read failed") from None
-        return (row.name, json.loads(decode_payload(row.payload))) if row else None
 
     def delete(self, name):
         """Idempotently delete one exact namespace-owned identity in the shared transaction."""
         key = self._key(name)
         with self.transaction():
+            forget_forecast_links(self.pending.connection, self.namespace, (name,))
             self.pending.connection.execute(DOCUMENTS.delete().where(key))
             forget_documents(self.pending.connection, self.namespace, (name,))
 
@@ -265,11 +281,7 @@ class SqlDocuments:
         """Stream namespace-bound JSON, reusing an active transaction and bounding reconstruction memory."""
         self._key(prefix)
         try:
-            with (
-                nullcontext(self.pending.connection)
-                if getattr(self.pending, "connection", None) is not None
-                else self.engine.connect() as connection
-            ):
+            with self._read_scope(self.namespace in {"demand", "solar"}) as connection:
                 rows = connection.execute(
                     select(DOCUMENTS.c.payload)
                     .where(
@@ -279,6 +291,6 @@ class SqlDocuments:
                     .execution_options(yield_per=ARCHIVE_BATCH_ROWS)
                 )
                 for (payload,) in rows:
-                    yield json.loads(decode_payload(payload))
+                    yield unpack_document(connection, payload)
         except SQLAlchemyError:
             raise OSError("Document archive read failed") from None

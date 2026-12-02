@@ -717,7 +717,8 @@ history/weather versions. Compact manifests retain receipt-time runs, so weather
 values can be reused without losing knowledge-time evidence. No routine cleanup
 is introduced. Lifetime disk usage is deliberately unbounded: quarter-hourly
 physical/candidate forecasts and new receipt manifests remain archived, even
-when daily values are reused. There is no guaranteed MB/day budget. It depends
+when daily values are reused. Issued forecast intervals reuse
+[fixed UTC blocks](PLAN-ARCHIVE.md#forecast-block-storage-and-offline-conversion). There is no guaranteed MB/day budget. It depends
 on source count, available history and changing weather. Final storage must add
 capacity monitoring, deployment sizing and lossless compaction before SD-card
 deployment. Automatic retention/pruning would contradict the agreed permanent

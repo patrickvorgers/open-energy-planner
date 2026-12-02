@@ -83,22 +83,15 @@ def corrupt_document(directory, namespace, name, raw_payload):
 
 
 def read_document(directory, namespace, name):
-    """Read exact decoded JSON text so immutable evidence assertions remain independent of lossless storage encoding."""
-    from sqlalchemy import select
+    """Read canonical logical JSON independently of the archive's physical representation."""
+    from open_energy_planner.storage.adapters.documents import SqlDocuments, _serialize
 
-    from open_energy_planner.storage.adapters.lifecycle.schema import DOCUMENTS
-    from open_energy_planner.storage.adapters.payloads import decode_payload
-
-    with (
-        closing(SqlPlanRepository(directory)) as archive,
-        archive.engine.connect() as connection,
-    ):
-        payload = connection.scalar(
-            select(DOCUMENTS.c.payload).where(
-                DOCUMENTS.c.namespace == namespace, DOCUMENTS.c.name == name
-            )
-        )
-        return decode_payload(payload) if payload is not None else None
+    with closing(SqlPlanRepository(directory)) as archive:
+        documents = SqlDocuments(archive.engine, namespace)
+        try:
+            return _serialize(documents.read(name))
+        except FileNotFoundError:
+            return None
 
 
 def make_store(directory, store_type):

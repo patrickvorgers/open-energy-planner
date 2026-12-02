@@ -7,15 +7,17 @@ from sqlalchemy import (
     Column,
     Double,
     ForeignKey,
+    ForeignKeyConstraint,
     Index,
     Integer,
+    LargeBinary,
     MetaData,
     String,
     Table,
     Text,
     UniqueConstraint,
 )
-from sqlalchemy.dialects.mysql import LONGTEXT, VARCHAR
+from sqlalchemy.dialects.mysql import LONGBLOB, LONGTEXT, VARCHAR
 
 HASH_LENGTH = 64
 IDENTITY_LENGTH = 128
@@ -246,6 +248,31 @@ DOCUMENT_LINKS = archive_table(
 )
 DOCUMENT_LINKS.dialect_options["sqlite"]["with_rowid"] = False
 Index("oep_document_incoming", DOCUMENT_LINKS.c.target_id, DOCUMENT_LINKS.c.owner_id)
+
+FORECAST_BLOCKS = archive_table(
+    "oep_forecast_blocks",
+    Column("id", DOCUMENT_LINK_ID, primary_key=True, autoincrement=False),
+    Column("digest", text_key(HASH_LENGTH), nullable=False, unique=True),
+    Column("full_bucket", BigInteger, index=True),
+    Column("payload", LargeBinary().with_variant(LONGBLOB(), "mysql", "mariadb"), nullable=False),
+)
+
+FORECAST_MANIFESTS = archive_table(
+    "oep_forecast_manifests",
+    Column("id", DOCUMENT_LINK_ID, primary_key=True, autoincrement=False),
+    Column("namespace", text_key(IDENTITY_LENGTH), nullable=False),
+    Column("name", text_key(IDENTITY_LENGTH), nullable=False),
+    UniqueConstraint("namespace", "name"),
+    ForeignKeyConstraint(("namespace", "name"), (DOCUMENTS.c.namespace, DOCUMENTS.c.name)),
+)
+
+FORECAST_BLOCK_LINKS = archive_table(
+    "oep_forecast_block_links",
+    Column("manifest_id", DOCUMENT_LINK_ID, ForeignKey(FORECAST_MANIFESTS.c.id), primary_key=True),
+    Column("block_id", DOCUMENT_LINK_ID, ForeignKey(FORECAST_BLOCKS.c.id), primary_key=True),
+)
+FORECAST_BLOCK_LINKS.dialect_options["sqlite"]["with_rowid"] = False
+Index("oep_forecast_block_owners", FORECAST_BLOCK_LINKS.c.block_id)
 
 ACTIVATIONS = archive_table(
     "oep_plan_activations",

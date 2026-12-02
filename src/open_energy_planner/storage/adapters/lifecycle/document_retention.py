@@ -6,6 +6,10 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import and_, or_, select
 
+from open_energy_planner.storage.adapters.forecast_blocks import (
+    forget_forecast_links,
+    unpack_document,
+)
 from open_energy_planner.storage.adapters.payloads import decode_payload
 
 from .document_references import (
@@ -88,7 +92,7 @@ def _backfill(connection, progress, now):
             query = query.where(_after_pair(DOCUMENTS.c.namespace, DOCUMENTS.c.name, cursor))
         rows = connection.execute(query.limit(REFERENCE_BACKFILL_BATCH_ROWS)).mappings().all()
         for row in rows:
-            value = json.loads(decode_payload(row["payload"]))
+            value = unpack_document(connection, row["payload"])
             index_document(connection, row["namespace"], row["name"], value, now)
         return (
             {"stage": "documents", "after": [rows[-1]["namespace"], rows[-1]["name"]]}
@@ -247,6 +251,7 @@ def _expire(connection, progress, now):
         if not names or _referenced(connection, namespace, identity, names):
             continue
         # Later protection checks must already see these owners as absent.
+        forget_forecast_links(connection, namespace, names)
         connection.execute(
             DOCUMENTS.delete().where(
                 DOCUMENTS.c.namespace == namespace, DOCUMENTS.c.name.in_(names)
