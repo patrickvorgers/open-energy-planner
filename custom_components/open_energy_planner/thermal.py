@@ -304,24 +304,29 @@ def _validate_boiler_text(device):
             raise ValueError("Invalid thermal text")
 
 
+def _validate_boiler_physics(device):
+    """Validate measurements, configured heater power and a declared demand profile."""
+    for field, (minimum, maximum) in THERMAL_CONFIGURATION_BOUNDS.items():
+        number(device[field], minimum, maximum)
+    if device["ambient_c"] > device["maximum_c"]:
+        raise ValueError("Tank surroundings exceed the supported planning maximum")
+    if not float(device["heater_w"]).is_integer():
+        raise ValueError("Thermal heater power must use whole watts")
+    profile = device["draw_profile_kwh"]
+    if not isinstance(profile, list) or len(profile) != THERMAL_PROFILE_HOURS:
+        raise ValueError("Invalid thermal demand profile")
+    for quantity in profile:
+        number(quantity, 0, MAX_THERMAL_HOURLY_DRAW_KWH)
+    if sum(profile) <= 0:
+        raise ValueError("Thermal demand profile must include heat demand")
+
+
 def validate_boiler_details(device, physical_fields, display_fields):
     """Check optional boiler physics and display summaries."""
     if physical_fields & device.keys():
         if not physical_fields <= device.keys():
             raise ValueError("Incomplete thermal physical configuration")
-        for field, (minimum, maximum) in THERMAL_CONFIGURATION_BOUNDS.items():
-            number(device[field], minimum, maximum)
-        if device["ambient_c"] > device["maximum_c"]:
-            raise ValueError("Tank surroundings exceed the supported planning maximum")
-        if not float(device["heater_w"]).is_integer():
-            raise ValueError("Thermal heater power must use whole watts")
-        profile = device["draw_profile_kwh"]
-        if not isinstance(profile, list) or len(profile) != THERMAL_PROFILE_HOURS:
-            raise ValueError("Invalid thermal demand profile")
-        for quantity in profile:
-            number(quantity, 0, MAX_THERMAL_HOURLY_DRAW_KWH)
-        if sum(profile) <= 0:
-            raise ValueError("Thermal demand profile must include heat demand")
+        _validate_boiler_physics(device)
     for field in display_fields & device.keys():
         if device[field] is not None:
             number(
@@ -361,23 +366,33 @@ def validate_boiler_schedule(device):
         raise ValueError("Invalid thermal schedule")
     previous_end = None
     for step in planned:
-        if not isinstance(step, dict) or set(step) != {
-            "start",
-            "end",
-            "power_w",
-            "end_c",
-            "shortfall_kwh",
-        }:
-            raise ValueError("Invalid thermal step")
-        start, end = timestamp(step["start"]), timestamp(step["end"])
-        if start >= end or previous_end is not None and start != previous_end:
-            raise ValueError("Invalid thermal interval order")
-        previous_end = end
-        number(step["power_w"], 0, device["heater_w"])
-        if step["power_w"] not in (0, device["heater_w"]):
-            raise ValueError("Thermal heating must use fixed power")
-        number(step["end_c"], MIN_TEMPERATURE_C, device["maximum_c"])
-        number(step["shortfall_kwh"], 0, MAX_THERMAL_ENERGY_KWH)
+        previous_end = _validate_step_times(step, previous_end)
+        _validate_step_physics(device, step)
+
+
+def _validate_step_times(step, previous_end):
+    """Validate a plan step's shape and admit only adjacent increasing intervals."""
+    if not isinstance(step, dict) or set(step) != {
+        "start",
+        "end",
+        "power_w",
+        "end_c",
+        "shortfall_kwh",
+    }:
+        raise ValueError("Invalid thermal step")
+    start, end = timestamp(step["start"]), timestamp(step["end"])
+    if start >= end or previous_end is not None and start != previous_end:
+        raise ValueError("Invalid thermal interval order")
+    return end
+
+
+def _validate_step_physics(device, step):
+    """Validate independently that the step uses the physical fixed heater and tank limits."""
+    number(step["power_w"], 0, device["heater_w"])
+    if step["power_w"] not in (0, device["heater_w"]):
+        raise ValueError("Thermal heating must use fixed power")
+    number(step["end_c"], MIN_TEMPERATURE_C, device["maximum_c"])
+    number(step["shortfall_kwh"], 0, MAX_THERMAL_ENERGY_KWH)
 
 
 def receive_shared_sources(shared, modes):
@@ -389,12 +404,7 @@ def receive_shared_sources(shared, modes):
 
 def _receive_shared_source(meter, source, modes):
     """Validate one shared meter and the current reported mode."""
-    if (
-        not SENSOR_PATTERN.fullmatch(identifier(meter))
-        or not isinstance(source, dict)
-        or set(source) != {"meter", "name", "options"}
-        or source["meter"] != meter
-    ):
+    if not SENSOR_PATTERN.fullmatch(identifier(meter)) or not _matches_shared_meter(source, meter):
         raise ValueError("Invalid shared thermal source")
     name, rows = source["name"], source["options"]
     if not isinstance(name, str) or len(name) > MAX_THERMAL_TEXT_LENGTH:
@@ -410,6 +420,15 @@ def _receive_shared_source(meter, source, modes):
         "options": options,
         "mode": deepcopy(mode),
     }
+
+
+def _matches_shared_meter(source, meter):
+    """Require the documented source shape and the same reserved Energy meter."""
+    return (
+        isinstance(source, dict)
+        and set(source) == {"meter", "name", "options"}
+        and source["meter"] == meter
+    )
 
 
 def _receive_reported_mode(mode, options):
@@ -470,18 +489,18 @@ def _receive_room_scheduling(application):
         return {}
     meter = identifier(sources[0].get("energy_entity"))
     name = application.get("name")
-    if (
-        not SENSOR_PATTERN.fullmatch(meter)
-        or not isinstance(name, str)
-        or not name.strip()
-        or len(name) > MAX_THERMAL_TEXT_LENGTH
-    ):
+    if not SENSOR_PATTERN.fullmatch(meter) or not _valid_room_name(name):
         raise ValueError("Invalid room energy meter")
     return {
         "name": name,
         "energy_entity": meter,
         "maximum_preheat_c": number(application["maximum_preheat_c"], 0, 3),
     }
+
+
+def _valid_room_name(name):
+    """Require a nonempty display name within the shared thermal text limit."""
+    return isinstance(name, str) and bool(name.strip()) and len(name) <= MAX_THERMAL_TEXT_LENGTH
 
 
 def command(coordinator, device_id):
@@ -513,21 +532,25 @@ def room_command(coordinator, identity):
         frozen = _frozen_room_binding(coordinator, document, binding)
         if frozen is None:
             return None
-        now = dt_util.utcnow()
-        if now < timestamp(frozen["ready_at"]):
-            return None
-        reading = read_climate(coordinator.hass, binding, now)
-        limit = frozen["target_c"] + frozen["maximum_preheat_c"]
-        if not _room_reading_allows_request(reading, frozen["target_c"], limit):
-            return None
-        power = _requested_thermal_power(
-            coordinator.schedule.project(now), identity, frozen["heater_w"]
-        )
-        if power is None or (power == 0 and reading["temperature_c"] < reading["target_c"]):
-            return None
-        return power > 0, limit
+        return _admitted_room_request(coordinator, binding, frozen, dt_util.utcnow())
     except (AttributeError, KeyError, TypeError, ValueError, StopIteration, OverflowError):
         return None
+
+
+def _admitted_room_request(coordinator, binding, frozen, now):
+    """Require readiness, a still-current reference and a valid control for this instant."""
+    if now < timestamp(frozen["ready_at"]):
+        return None
+    reading = read_climate(coordinator.hass, binding, now)
+    limit = frozen["target_c"] + frozen["maximum_preheat_c"]
+    if not _room_reading_allows_request(reading, frozen["target_c"], limit):
+        return None
+    power = _requested_thermal_power(
+        coordinator.schedule.project(now), binding["id"], frozen["heater_w"]
+    )
+    if power is None or (power == 0 and reading["temperature_c"] < reading["target_c"]):
+        return None
+    return power > 0, limit
 
 
 def _current_boiler_binding(coordinator, device_id):
@@ -691,26 +714,35 @@ def register_entities(coordinator, async_add_entities, platform):
             )
         return desired
 
+    def refresh_name(row):
+        """Keep the app-managed device name current without changing its registry identity."""
+        registry = dr.async_get(hass)
+        device = registry.async_get_device(
+            identifiers={(DOMAIN, projection_id(entry) + "_thermal_" + row["id"])}
+        )
+        if device and device.name != row["name"]:
+            registry.async_update_device(device.id, name=row["name"])
+
+    def retire_undesired(desired):
+        """Schedule one removal for each entity no longer in the active projection."""
+        for key, entity in list(entities.items()):
+            if key not in desired and key not in removing:
+                removing.add(key)
+                entry.async_create_task(hass, remove(key, entity), "Remove thermal entity")
+
     @callback
     def update():
         """Create stable app-owned entities and reconcile changed catalogue membership."""
         desired = desired_entities()
         additions = []
         for key, (row, factory) in desired.items():
-            device = dr.async_get(hass).async_get_device(
-                identifiers={(DOMAIN, projection_id(entry) + "_thermal_" + row["id"])}
-            )
-            if device and device.name != row["name"]:
-                dr.async_get(hass).async_update_device(device.id, name=row["name"])
+            refresh_name(row)
             if key not in entities and key not in removing:
                 entities[key] = factory(coordinator, row, key[1])
                 additions.append(entities[key])
         if additions:
             add_grouped_entities(coordinator, async_add_entities, additions)
-        for key, entity in list(entities.items()):
-            if key not in desired and key not in removing:
-                removing.add(key)
-                entry.async_create_task(hass, remove(key, entity), "Remove thermal entity")
+        retire_undesired(desired)
 
     entry.async_on_unload(coordinator.subscribe(update))
     update()

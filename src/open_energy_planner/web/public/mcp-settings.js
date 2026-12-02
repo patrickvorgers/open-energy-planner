@@ -1,32 +1,89 @@
-/** Bind the independent MCP credential controls to the authenticated Installation session. */
-export function mcpSettings(api) {
+/** Present MCP connection options through the authenticated Access page. */
+import {bindSettingsActions} from "./settings-actions.js";
+import {bindCopy} from "./mcp-copy.js";
+import {bindOAuth} from "./mcp-oauth.js";
+
+const base = new URL(document.querySelector('meta[name="oep-api-base"]').content, location.href);
+const connect = document.getElementById("connect");
+const accessStatus = document.getElementById("access-status");
+const READ_TIMEOUT_MS = 10000;
+let installationToken = "";
+
+/** Use the installation credential only on Open Energy Planner's same-origin administration routes. */
+async function api(path, method = "GET", body) {
+    const headers = installationToken ? {Authorization: "Bearer " + installationToken} : {};
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    const response = await fetch(new URL(path.replace(/^\//, ""), base), {
+        method, headers, body: JSON.stringify(body), cache: "no-store",
+        redirect: "error", signal: AbortSignal.timeout(READ_TIMEOUT_MS)
+    });
+    if (!response.ok) {
+        const error = new Error("Access request failed.");
+        error.status = response.status;
+        throw error;
+    }
+    return response.json();
+}
+
+/** Keep all MCP credentials out of instructions intended for an AI assistant. */
+function bindMcpSettings() {
     const field = (name) => document.getElementById("mcp-" + name);
     const issue = field("issue"), revoke = field("revoke"), status = field("status");
     let busy = false;
+    let mappedPort = null;
+    const url = field("url"), copyStatus = field("copy-status");
+    const prompt = field("setup-prompt"), localHost = field("local-host");
+    const discoverOAuth = bindOAuth(api, field);
+    const promptText = () => url.value && (
+        "Help me add Open Energy Planner as a read-only MCP server in this client. Server URL: " +
+        url.value + ". Use Streamable HTTP. Show me where to enter the Open Energy Planner read token privately in the client's settings. Do not ask me to paste it into this chat."
+    );
+    bindCopy(field("copy-url"), () => url.value, url, copyStatus, "URL");
+    bindCopy(field("copy-prompt"), promptText, prompt, copyStatus, "Setup prompt");
 
-    function renderAddress({url, host_port: hostPort}) {
-        const endpoint = url ? new URL(url, location.origin) : null;
-        if (endpoint) {
-            field("url").textContent = endpoint.href;
-        } else if (hostPort && location.protocol === "http:") {
-            const localEndpoint = new URL("/mcp", location.origin);
-            localEndpoint.port = hostPort;
-            field("url").textContent = localEndpoint.href;
-        } else {
-            field("url").textContent = "";
-        }
-        const hasAddress = Boolean(field("url").textContent);
-        field("address").hidden = !hasAddress;
-        field("port").textContent = hostPort ?? "";
-        field("port-row").hidden = hasAddress || !hostPort;
-        field("url-help").hidden = hasAddress;
+    /** Update the URL and clear any prompt copied from the preceding address. */
+    function showEndpoint(endpoint) {
+        url.value = endpoint?.href ?? "";
+        field("address").hidden = !url.value;
+        field("prompt-row").hidden = !url.value;
+        prompt.hidden = true;
+        copyStatus.textContent = "";
     }
+
+    /** Assemble a URL from a hostname and the port confirmed by Supervisor. */
+    function manualEndpoint() {
+        const input = localHost.value.trim();
+        if (!mappedPort || !/^(?:[a-z0-9.-]+|\[[0-9a-f:.]+\])$/i.test(input)) {
+            showEndpoint(null);
+            return;
+        }
+        try {
+            showEndpoint(new URL("http://" + input + ":" + mappedPort + "/mcp"));
+        } catch {
+            showEndpoint(null);
+        }
+    }
+
+    /** Prefill the browser host without implying it reaches the mapped LAN port. */
+    function renderAddress({url: address, host_port: hostPort, https_proof: proof}) {
+        mappedPort = hostPort;
+        field("port").textContent = hostPort ?? "";
+        field("port-row").hidden = !hostPort;
+        field("url-help").hidden = Boolean(address) || !hostPort;
+        field("port-unavailable").hidden = Boolean(address || hostPort);
+        localHost.value = location.hostname;
+        if (address) showEndpoint(new URL(address, location.origin));
+        else manualEndpoint();
+        void discoverOAuth(proof);
+    }
+
+    localHost.oninput = manualEndpoint;
 
     function render(state) {
         field("installation-id").textContent = state.installation_id;
         issue.textContent = state.enabled ? "Replace token" : "Enable and create token";
         revoke.hidden = !state.enabled;
-        status.textContent = state.enabled ? "Read-only access is enabled." : "MCP access is disabled.";
+        status.textContent = state.enabled ? "Manual MCP access is enabled." : "Manual MCP access is disabled.";
         field("new-token").value = state.token ?? "";
         field("token-result").hidden = !state.token;
     }
@@ -56,8 +113,38 @@ export function mcpSettings(api) {
             render(state);
             issue.disabled = false;
             field("access").hidden = false;
+            return true;
         } catch {
             field("access").hidden = true;
+            return false;
         }
     };
 }
+
+bindSettingsActions();
+const loadSettings = bindMcpSettings();
+
+/** Load Access without fetching or changing physical installation settings. */
+async function loadAccess() {
+    const button = connect.querySelector("button");
+    button.disabled = true;
+    try {
+        const available = await loadSettings();
+        connect.hidden = available;
+        accessStatus.textContent = available ? "" : "MCP settings are unavailable. Check your connection and try again.";
+        if (available) connect.reset();
+    } finally {
+        button.disabled = false;
+    }
+}
+
+connect.onsubmit = event => {
+    event.preventDefault();
+    installationToken = document.getElementById("token").value;
+    void loadAccess();
+};
+api("setup/session").then(session => {
+    if (session.ingress) return loadAccess();
+}).catch(() => {
+    accessStatus.textContent = "Connection status is unavailable. Refresh to try again.";
+});

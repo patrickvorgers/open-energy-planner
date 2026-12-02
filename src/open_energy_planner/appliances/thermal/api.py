@@ -80,6 +80,33 @@ PUBLIC_VALIDATION_MESSAGES = (
 )
 
 
+def _configuration_write(service, catalogue, body):
+    """Prepare a versioned settings write and retain existing applications in legacy clients."""
+    if body["expected_version"] != service.configuration_version:
+        raise ValueError("Thermal settings changed. Refresh before saving")
+    configuration = body["configuration"]
+    if "applications" not in configuration and "applications" in service.state:
+        configuration = {**configuration, "applications": service.state["applications"]}
+    validate_new_assignments(
+        configuration["stores"],
+        service.state["stores"],
+        service.consumers.selected,
+        service.ev.state["points"],
+    )
+    choices = catalogue.choices.catalogue("thermal", catalogue.value, datetime.now(UTC))
+    return service.configure, (configuration, choices)
+
+
+def _intent_write(service, catalogue, body):
+    """Update only a supported operational field without mutating the saved draft in place."""
+    configuration = deepcopy(service.state)
+    row = next((row for row in configuration["stores"] if row["id"] == body["device_id"]), None)
+    if row is None or body["field"] not in ("enabled", "minimum_c"):
+        raise ValueError("Unknown thermal control")
+    row[body["field"]] = body["value"]
+    return service.configure, (configuration, catalogue.value)
+
+
 def register(app, service, catalogue, repository, live, lock):
     """Reuse app authorization, publication locking and cancellation-safe durable writes."""
 
@@ -108,6 +135,25 @@ def register(app, service, catalogue, repository, live, lock):
                 }
             )
 
+    def operation_write(operation, body):
+        """Resolve the arguments for one closed, publication-affecting mutation."""
+        if operation == "configuration" and set(body) == {"configuration", "expected_version"}:
+            return _configuration_write(service, catalogue, body)
+        if operation == "observations":
+            return service.receive, (body, datetime.now(UTC), repository.state["plan"])
+        if operation == "intent" and set(body) == {"device_id", "field", "value"}:
+            return _intent_write(service, catalogue, body)
+        raise ValueError("Unsupported thermal operation or fields")
+
+    async def report_mode(body):
+        """Persist current attribution without scheduling a planning refresh."""
+        cancelled = await complete_write(
+            service.report_mode, body["meter"], body["application_id"], datetime.now(UTC)
+        )
+        if cancelled:
+            raise cancelled
+        return web.json_response(document())
+
     async def mutate(request):
         """Reject partial or stale writes before they can change live planning intent."""
         try:
@@ -116,60 +162,9 @@ def register(app, service, catalogue, repository, live, lock):
             if not isinstance(body, dict):
                 raise TypeError("A thermal operation must be an object")
             async with lock:
-                if operation == "configuration" and set(body) == {
-                    "configuration",
-                    "expected_version",
-                }:
-                    if body["expected_version"] != service.configuration_version:
-                        raise ValueError("Thermal settings changed. Refresh before saving")
-                    configuration = body["configuration"]
-                    if "applications" not in configuration and "applications" in service.state:
-                        configuration = {
-                            **configuration,
-                            "applications": service.state["applications"],
-                        }
-                    validate_new_assignments(
-                        configuration["stores"],
-                        service.state["stores"],
-                        service.consumers.selected,
-                        service.ev.state["points"],
-                    )
-                    function, arguments = (
-                        service.configure,
-                        (
-                            configuration,
-                            catalogue.choices.catalogue(
-                                "thermal", catalogue.value, datetime.now(UTC)
-                            ),
-                        ),
-                    )
-                elif operation == "observations":
-                    function, arguments = (
-                        service.receive,
-                        (body, datetime.now(UTC), repository.state["plan"]),
-                    )
-                elif operation == "mode" and set(body) == {"meter", "application_id"}:
-                    cancellation = await complete_write(
-                        service.report_mode,
-                        body["meter"],
-                        body["application_id"],
-                        datetime.now(UTC),
-                    )
-                    if cancellation:
-                        raise cancellation
-                    return web.json_response(document())
-                elif operation == "intent" and set(body) == {"device_id", "field", "value"}:
-                    configuration = deepcopy(service.state)
-                    row = next(
-                        (row for row in configuration["stores"] if row["id"] == body["device_id"]),
-                        None,
-                    )
-                    if row is None or body["field"] not in ("enabled", "minimum_c"):
-                        raise ValueError("Unknown thermal control")
-                    row[body["field"]] = body["value"]
-                    function, arguments = service.configure, (configuration, catalogue.value)
-                else:
-                    raise ValueError("Unsupported thermal operation or fields")
+                if operation == "mode" and set(body) == {"meter", "application_id"}:
+                    return await report_mode(body)
+                function, arguments = operation_write(operation, body)
                 cancelled = await complete_write(function, *arguments)
                 if live:
                     await live.refresh_async()
