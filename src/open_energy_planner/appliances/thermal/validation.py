@@ -1,6 +1,7 @@
 """Independent heat-balance arithmetic and electrical command validation."""
 
-from datetime import timedelta
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from math import exp, isfinite
 
 from open_energy_planner.core.units import SECONDS_PER_HOUR, SECONDS_PER_MINUTE, WATTS_PER_KW
@@ -9,6 +10,18 @@ from open_energy_planner.planning_policy import FINE_INTERVAL_MINUTES
 THERMAL_COMMAND_WATT_TOLERANCE = 1e-5
 SMALL_DECAY_EXPONENT = 1e-6
 THERMAL_TIME_TOLERANCE_SECONDS = 1e-6
+QUARTER_SECONDS = FINE_INTERVAL_MINUTES * SECONDS_PER_MINUTE
+
+
+@dataclass(frozen=True)
+class AdmittedInterval:
+    """Track only the physical portion of a solver interval after state admission."""
+
+    index: int
+    start: datetime
+    end: datetime
+
+    duration_hours: float
 
 
 def validate(problem, plan, tolerance):
@@ -22,7 +35,6 @@ def validate(problem, plan, tolerance):
     works = {work.device_id: work for work in getattr(problem, "thermal_work", ())}
     previous = {identity: work.initial_c for identity, work in works.items()}
     controls = {}
-    quarter_seconds = FINE_INTERVAL_MINUTES * SECONDS_PER_MINUTE
 
     for interval_index, (step, flow) in enumerate(zip(problem.intervals, plan.flows, strict=True)):
         rows = {row.device_id: row for row in flow.thermal}
@@ -34,13 +46,11 @@ def validate(problem, plan, tolerance):
             work = works[identity]
             _validate_evidence(work, row, interval_index, tolerance)
             active_start = max(step.start, work.state_at or step.start)
-            duration_hours = max(0, (end - active_start).total_seconds())
-            duration_hours /= SECONDS_PER_HOUR
+            duration_hours = max(0, (end - active_start).total_seconds()) / SECONDS_PER_HOUR
             if duration_hours:
-                _validate_command(work, row, active_start, end, quarter_seconds, controls)
-                expected_temperature = _expected_temperature(
-                    work, row, interval_index, previous[identity], duration_hours
-                )
+                active = AdmittedInterval(interval_index, active_start, end, duration_hours)
+                _validate_command(work, row, active, controls)
+                expected_temperature = _expected_temperature(work, row, active, previous[identity])
             else:
                 _require(
                     abs(row.power_w) <= THERMAL_COMMAND_WATT_TOLERANCE,
@@ -106,12 +116,13 @@ def _validate_evidence(work, row, interval_index, tolerance):
     )
 
 
-def _validate_command(work, row, active_start, end, quarter_seconds, controls):
+def _validate_command(work, row, active, controls):
     """Allow heater commands only after readiness and keep refined pieces on one quarter command."""
-    if active_start >= work.ready_at:
-        quarter = int(active_start.timestamp()) // quarter_seconds
+    if active.start >= work.ready_at:
+        quarter = int(active.start.timestamp()) // QUARTER_SECONDS
         _require(
-            end.timestamp() <= (quarter + 1) * quarter_seconds + THERMAL_TIME_TOLERANCE_SECONDS,
+            active.end.timestamp()
+            <= (quarter + 1) * QUARTER_SECONDS + THERMAL_TIME_TOLERANCE_SECONDS,
             "Thermal refined control interval",
         )
         control_key = (work.device_id, quarter)
@@ -127,9 +138,12 @@ def _validate_command(work, row, active_start, end, quarter_seconds, controls):
         )
 
 
-def _expected_temperature(work, row, interval_index, previous, duration_hours):
+def _expected_temperature(work, row, active, previous):
     """Evaluate the independent heat equation for the admitted portion of an interval."""
-    decay_exponent = work.loss_w_per_c * duration_hours / WATTS_PER_KW / work.capacity_kwh_per_c
+    interval_index = active.index
+    decay_exponent = (
+        work.loss_w_per_c * active.duration_hours / WATTS_PER_KW / work.capacity_kwh_per_c
+    )
     decay = exp(-decay_exponent)
     heating_factor = (
         1 - decay_exponent / 2 + decay_exponent * decay_exponent / 6
