@@ -420,20 +420,71 @@ def test_replay_retains_unloaded_weather_days_and_admits_only_current_evidence(
     assert fits == [older_origin + timedelta(hours=6)]
 
 
+def _seed_consumer_replay_history(runtime, measured, now, consumers):
+    """Populate real Recorder receipts for the household and the two selected devices."""
+    from open_energy_planner.history.importer import parse_report
+    from tests.app.demand.history_support import history_report, receive_source
+    from tests.app.demand.test_demand import channel
+
+    heat, calendar = consumers
+    configuration = runtime.configuration
+    household = channel("sensor.house", [row.residual_kwh + 0.5 for row in measured])
+    receive_source(runtime, household, now)
+    assert set(runtime.histories) == {"sensor.house"}
+    for entity, increments in (
+        (heat, [row.residual_kwh for row in measured]),
+        (calendar, [0.1] * len(measured)),
+    ):
+        retained = channel(entity, increments)
+        for _ in range(5):
+            pending = runtime.consumers.request(configuration, now)
+            if pending is None or pending["entity_id"] != entity:
+                break
+            report = parse_report(history_report(pending, retained))
+            runtime.consumers.receive(pending, report, now=now)
+        assert entity in runtime.consumers.histories
+
+    assert runtime.consumers.request(configuration, now) is None
+
+
+def _original_replay_weather_reader(store, now, location):
+    """Prepare a reader that persists and validates each exact original weather receipt."""
+    from open_energy_planner.storage.adapters.documents import SqlDocuments
+    from open_energy_planner.storage.series import SeriesArchive
+    from open_energy_planner.weather.provider import forecast_weather_query
+    from open_energy_planner.weather.run_cache import ForecastWeatherCache
+
+    cache = ForecastWeatherCache(SeriesArchive(SqlDocuments(store.documents.engine, "weather")))
+
+    def original(days_ago, *, delay=0, temperature=6):
+        """Read the archived original provider receipt for this replay window."""
+        initial = now - timedelta(days=days_ago) + timedelta(hours=delay)
+        query = forecast_weather_query(location, initial)
+        run = ForecastWeatherRun(
+            initialized_at=initial,
+            received_at=now,
+            location_version=query["location_version"],
+            hours=tuple(
+                WeatherHour(initial + timedelta(hours=hour), 0, 0, 0, temperature, 0, now)
+                for hour in range(95)
+            ),
+        )
+        cache.write(query, run)
+        restored = cache.read(query)
+        assert restored.version == run.version
+        return restored
+
+    return original
+
+
 def _restored_consumer_replay_runtime(tmp_path):
     """Restore both selected device meters and the original weather receipt provider."""
     from dataclasses import replace
 
     from open_energy_planner.appliances.forecasting import parse_selection
     from open_energy_planner.demand.runtime import DemandRuntime
-    from open_energy_planner.history.importer import parse_report
     from open_energy_planner.installation.location import SiteLocation
-    from open_energy_planner.storage.adapters.documents import SqlDocuments
-    from open_energy_planner.storage.series import SeriesArchive
-    from open_energy_planner.weather.provider import forecast_weather_query
-    from open_energy_planner.weather.run_cache import ForecastWeatherCache
-    from tests.app.demand.history_support import history_report, receive_source
-    from tests.app.demand.test_demand import channel, config
+    from tests.app.demand.test_demand import config
     from tests.app.forecast.support.weather_learning import START, history
 
     heat, calendar = "sensor.heat", "sensor.laundry"
@@ -459,23 +510,7 @@ def _restored_consumer_replay_runtime(tmp_path):
         ),
         runtime.consumers.version,
     )
-    household = channel("sensor.house", [row.residual_kwh + 0.5 for row in measured])
-    receive_source(runtime, household, now)
-    assert set(runtime.histories) == {"sensor.house"}
-    for entity, increments in (
-        (heat, [row.residual_kwh for row in measured]),
-        (calendar, [0.1] * len(measured)),
-    ):
-        retained = channel(entity, increments)
-        for _ in range(5):
-            pending = runtime.consumers.request(configuration, now)
-            if pending is None or pending["entity_id"] != entity:
-                break
-            report = parse_report(history_report(pending, retained))
-            runtime.consumers.receive(pending, report, now=now)
-        assert entity in runtime.consumers.histories
-
-    assert runtime.consumers.request(configuration, now) is None
+    _seed_consumer_replay_history(runtime, measured, now, (heat, calendar))
 
     durable_household, durable_consumers = runtime.histories, runtime.consumers.histories
     store.documents.engine.dispose()
@@ -493,26 +528,7 @@ def _restored_consumer_replay_runtime(tmp_path):
         now + timedelta(hours=2),
     )
 
-    cache = ForecastWeatherCache(SeriesArchive(SqlDocuments(store.documents.engine, "weather")))
-
-    def original(days_ago, *, delay=0, temperature=6):
-        """Read the archived original provider receipt for this replay window."""
-        initial = now - timedelta(days=days_ago) + timedelta(hours=delay)
-        query = forecast_weather_query(location, initial)
-        run = ForecastWeatherRun(
-            initialized_at=initial,
-            received_at=now,
-            location_version=query["location_version"],
-            hours=tuple(
-                WeatherHour(initial + timedelta(hours=hour), 0, 0, 0, temperature, 0, now)
-                for hour in range(95)
-            ),
-        )
-        cache.write(query, run)
-        restored = cache.read(query)
-        assert restored.version == run.version
-        return restored
-
+    original = _original_replay_weather_reader(store, now, location)
     return runtime, store, configuration, now, heat, calendar, original
 
 
