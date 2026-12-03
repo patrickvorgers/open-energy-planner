@@ -700,12 +700,6 @@ def test_live_bootstrap_builds_complete_plan_from_settings_forecasts_prices_and_
         assert cell["minimum_kwh"] == 1.2
         assert cell["recover_reserve"] is True
         assert plan["expected_flows"][0]["batteries"][0]["charge_kwh"] > 0
-        assert (
-            next(device for device in state["installation"]["devices"] if device["id"] == "bat0")[
-                "reserve_status"
-            ]
-            == "recovery_required"
-        )
 
         class ProjectionClock(datetime):
             """Read reserve projections at the validated publication instant, before input expiry."""
@@ -717,9 +711,13 @@ def test_live_bootstrap_builds_complete_plan_from_settings_forecasts_prices_and_
 
         with monkeypatch.context() as projection:
             projection.setattr(installation_api, "datetime", ProjectionClock)
-            for path in ("setup", "installation"):
+            for path in ("snapshot", "setup", "installation"):
                 async with session.get(url + "/v1/" + path) as response:
-                    devices = (await response.json())["devices"]
+                    assert response.ok, await response.text()
+                    document = await response.json()
+                    if path == "snapshot":
+                        document = document["installation"]
+                    devices = document["devices"]
                     assert (
                         next(device for device in devices if device["id"] == "bat0")[
                             "reserve_status"
