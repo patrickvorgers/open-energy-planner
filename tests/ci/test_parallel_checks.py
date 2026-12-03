@@ -348,6 +348,44 @@ def test_preparation_exports_shared_native_image_once_and_retains_all_aliases(
     }
 
 
+def _lane_report_zip(profile, machine, fault):
+    """Create the same completion receipt and JUnit files uploaded by one machine."""
+    lane = machine["lane"]
+    suites = parallel.lane_suites(profile)[lane]
+    receipt = {
+        "profile": profile,
+        "source_tree": "2" * 40,
+        "run_id": "123",
+        "run_attempt": "3" if fault == "attempt" else "2",
+        "tested_commit": "1" * 40,
+        "lane": lane,
+        "completed": sorted(suites),
+        "executed_tests": {suite: 1 for suite in suites},
+    }
+    content = io.BytesIO()
+    with zipfile.ZipFile(content, "w") as archive:
+        archive.writestr(f"lane-completion-{machine['name']}.json", json.dumps(receipt))
+        for suite in suites:
+            name = "supervisor-replay" if suite == "supervisor" else suite
+            failure = "<failure />" if fault == "failed" else ""
+            archive.writestr(
+                f"{name}.xml",
+                f'<testsuite tests="1"><testcase classname="{suite}" name="known">'
+                f"{failure}</testcase></testsuite>",
+            )
+    return content.getvalue()
+
+
+def _restore_lane_artifacts(download_path, archives):
+    """Model the downloader's observed single-result and named multi-result layouts."""
+    for name, content in archives.items():
+        # The pinned v8 action flattens one match even when merge-multiple is false.
+        destination = download_path if len(archives) == 1 else download_path / name
+        destination.mkdir(parents=True)
+        with zipfile.ZipFile(io.BytesIO(content)) as archive:
+            archive.extractall(destination)
+
+
 @pytest.mark.parametrize("fault", ["none", "missing", "extra", "attempt", "failed"])
 @pytest.mark.parametrize(
     "profile,names,expected_download_path",
@@ -384,43 +422,15 @@ def test_exported_report_path_joins_single_and_multiple_downloads_without_relaxi
     assert outputs["report_download_path"] == expected_download_path
     machines = json.loads(outputs["matrix"])["include"]
     assert [machine["name"] for machine in machines] == names
-    archives = {}
-    for machine in machines:
-        lane = machine["lane"]
-        suites = parallel.lane_suites(profile)[lane]
-        receipt = {
-            "profile": profile,
-            "source_tree": "2" * 40,
-            "run_id": "123",
-            "run_attempt": "3" if fault == "attempt" else "2",
-            "tested_commit": "1" * 40,
-            "lane": lane,
-            "completed": sorted(suites),
-            "executed_tests": {suite: 1 for suite in suites},
-        }
-        content = io.BytesIO()
-        with zipfile.ZipFile(content, "w") as archive:
-            archive.writestr(f"lane-completion-{machine['name']}.json", json.dumps(receipt))
-            for suite in suites:
-                name = "supervisor-replay" if suite == "supervisor" else suite
-                failure = "<failure />" if fault == "failed" else ""
-                archive.writestr(
-                    f"{name}.xml",
-                    f'<testsuite tests="1"><testcase classname="{suite}" name="known">'
-                    f"{failure}</testcase></testsuite>",
-                )
-        archives[f"ci-reports-{machine['name']}"] = content.getvalue()
+    archives = {
+        f"ci-reports-{machine['name']}": _lane_report_zip(profile, machine, fault)
+        for machine in machines
+    }
     if fault == "missing":
         archives.pop(next(iter(archives)))
     elif fault == "extra":
         archives["ci-reports-unselected"] = next(iter(archives.values()))
-    download_path = Path(outputs["report_download_path"])
-    for name, content in archives.items():
-        # The pinned v8 action flattens one match even when merge-multiple is false.
-        destination = download_path if len(archives) == 1 else download_path / name
-        destination.mkdir(parents=True)
-        with zipfile.ZipFile(io.BytesIO(content)) as archive:
-            archive.extractall(destination)
+    _restore_lane_artifacts(Path(outputs["report_download_path"]), archives)
     if fault == "none":
         parallel.join_reports(profile, Path(".local/ci-lanes"))
         completion.verify_completion(profile, "2" * 40)
@@ -511,7 +521,17 @@ def test_browser_image_load_copies_only_its_original_worker_inventory(hosted_ide
 
 @pytest.mark.parametrize(
     "fault",
-    ["none", "missing", "extra", "tree", "attempt", "suite", "count", "failed", "foreign-report"],
+    [
+        "none",
+        "missing",
+        "extra",
+        "tree",
+        "attempt",
+        "suite",
+        "count",
+        "failed",
+        "foreign-report",
+    ],
 )
 def test_join_requires_every_original_lane_and_rechecks_actual_reports(
     hosted_identity, monkeypatch, fault
@@ -569,6 +589,29 @@ def test_join_requires_every_original_lane_and_rechecks_actual_reports(
             "unit-supervisor": 1,
             "supervisor": 1,
         }
+
+
+def test_changed_checkout_cannot_publish_completion(hosted_identity, monkeypatch):
+    """A checkout change after successful lane validation leaves no completion receipt."""
+    profile = "ci"
+    plan = prepare_plan(profile)
+    (native,) = plan["machines"]
+    lanes = Path(".local/ci-lanes")
+    artifact = "ci-reports-native"
+    _restore_lane_artifacts(lanes / artifact, {artifact: _lane_report_zip(profile, native, "none")})
+    original_copy = parallel._copy_preflight_reports
+
+    def copy_then_change_checkout(destination):
+        """Move the checkout after validating the original lane evidence."""
+        original_copy(destination)
+        monkeypatch.setattr(parallel, "checkout_tree", lambda: "3" * 40)
+        monkeypatch.setattr(completion, "checkout_tree", lambda: "3" * 40)
+
+    monkeypatch.setattr(parallel, "_copy_preflight_reports", copy_then_change_checkout)
+    with pytest.raises(RuntimeError, match="Checkout changed while joining parallel evidence"):
+        parallel.join_reports(profile, lanes)
+    assert not completion.REPORT.exists()
+    assert (completion.REPORT.parent / "ci.xml").is_file()
 
 
 def _write_browser_join_lanes(profile, lanes, monkeypatch):
@@ -728,6 +771,44 @@ def test_query_performance_has_separate_required_source_bound_completion(
         }
 
 
+def _assert_shared_database_launch(calls):
+    """Separate whole-backend startup from the single selected database test launch."""
+    launches = [command for command in calls if "run" in command and "db-tests" in command]
+    assert len(launches) == 1
+    assert any(command[-3:] == ["postgres-test", "mariadb-test", "mysql-test"] for command in calls)
+
+
+def _assert_backend_database_launch(calls, lane):
+    """Keep the original backend-specific test shard and service expectations."""
+    backend = lane.removeprefix("database-contracts-")
+    assert any(command[-3:-1] == ["--contract-backend", backend] for command in calls)
+    services = {
+        "sqlite": [],
+        "postgresql": ["postgres-test"],
+        "mariadb": ["mariadb-test"],
+        "mysql": ["mysql-test"],
+    }
+    starts = [command[command.index("--wait") + 1 :] for command in calls if "--wait" in command]
+    assert starts == ([services[backend]] if services[backend] else [])
+
+
+def _assert_hosted_database_launches(calls, lane):
+    """Check that service setup and database scans belong to their exact hosted lane."""
+    assert any("db-tests" in command for command in calls) is (
+        lane in {"databases", *BACKEND_LANES, "performance-queries"}
+    )
+    assert any(command[-1] == "performance-queries" for command in calls) is (
+        lane == "performance-queries"
+    )
+    if lane in {"databases", "performance-queries"}:
+        _assert_shared_database_launch(calls)
+    if lane in BACKEND_LANES:
+        _assert_backend_database_launch(calls, lane)
+    if lane == "databases":
+        assert any("database-migrations" in command for command in calls)
+        assert not any("database-contracts" in command for command in calls)
+
+
 @pytest.mark.parametrize("fails", [False, True])
 @pytest.mark.parametrize(
     "lane",
@@ -780,36 +861,9 @@ def test_hosted_controller_executes_only_its_assigned_real_command_boundaries(
     assert any(command[-1] == "script.supervisor.check_supervisor" for command in calls) is (
         lane == "supervisor"
     )
-    assert any("db-tests" in command for command in calls) is (
-        lane in {"databases", *BACKEND_LANES, "performance-queries"}
-    )
-    assert any(command[-1] == "performance-queries" for command in calls) is (
-        lane == "performance-queries"
-    )
-    if lane in {"databases", "performance-queries"}:
-        launches = [command for command in calls if "run" in command and "db-tests" in command]
-        assert len(launches) == 1
-        assert any(
-            command[-3:] == ["postgres-test", "mariadb-test", "mysql-test"] for command in calls
-        )
     assert any("--ci-only" in command for command in calls) is (lane == "native")
     assert any("ha-controls" == command[-1] for command in calls) is (lane == "ha")
-    if lane in BACKEND_LANES:
-        backend = lane.removeprefix("database-contracts-")
-        assert any(command[-3:-1] == ["--contract-backend", backend] for command in calls)
-        services = {
-            "sqlite": [],
-            "postgresql": ["postgres-test"],
-            "mariadb": ["mariadb-test"],
-            "mysql": ["mysql-test"],
-        }
-        starts = [
-            command[command.index("--wait") + 1 :] for command in calls if "--wait" in command
-        ]
-        assert starts == ([services[backend]] if services[backend] else [])
-    if lane == "databases":
-        assert any("database-migrations" in command for command in calls)
-        assert not any("database-contracts" in command for command in calls)
+    _assert_hosted_database_launches(calls, lane)
 
 
 @pytest.mark.parametrize(

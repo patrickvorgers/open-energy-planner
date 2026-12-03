@@ -3,7 +3,7 @@
 Use the non-diagnostic sensors on OEP's virtual Home Assistant devices to read
 planning advice, inspect measurements and connect your own physical-device
 automations. This reference explains each sensor by device type, including the
-binary sensors used for charging and heating permission. Diagnostic entities are
+binary sensors for zero-grid, solar production, charging and heating requests. Diagnostic entities are
 outside this reference.
 
 Open **Settings > Devices & services > Open Energy Planner**, choose the planning
@@ -61,6 +61,15 @@ part of this sensor reference.
 
 ## Grid
 
+**Zero on the meter requested**
+
+Binary `on` when the current plan calls for a 0 W setpoint at the net meter, and
+`off` when a current command does not request zero-grid control. The signal is
+`unavailable` when there is no usable current command. Use it to decide when
+your local controller should follow the Grid target. Each battery's **Control
+mode** shows whether that battery participates. To see the physical result,
+check measured net power.
+
 **Control mode**
 
 `zero_grid` means the current command activates the zero-grid goal. `inactive` means that goal is not active. **Use:** Select whether your local controller should follow the grid goal.
@@ -81,6 +90,13 @@ the same grid target. See [zero-grid examples](#zero-grid-examples) for how to u
 the Grid and battery signals together.
 
 ## Solar
+
+**Production permitted**
+
+Binary `on` when the plan permits production and `off` when it proposes
+switching production off. It is `unavailable` without a usable current command.
+Only configured solar sources with on/off curtailment permission expose this
+signal. Existing automations can continue using the **Enabled target** sensor.
 
 **Enabled target**
 

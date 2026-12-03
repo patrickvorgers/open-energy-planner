@@ -1,23 +1,26 @@
 """Exercise actual authenticated history admission, bounded public errors and event-loop responsiveness."""
 
 import asyncio
-import json
+from contextlib import closing
 from threading import Event, Thread
 from urllib.request import Request, urlopen
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
+from sqlalchemy import select
 
 from open_energy_planner.app import create_app
 from open_energy_planner.build_info import BUILD_INFO
 from open_energy_planner.demand import api as demand_api
 from open_energy_planner.demand.runtime import DemandRuntime
+from open_energy_planner.storage.adapters.lifecycle.schema import DOCUMENTS
+from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
+from open_energy_planner.storage.adapters.payloads import decode_payload
 from tests.app.demand.history_support import history_report
 from tests.app.demand.test_demand import channel
 from tests.app.demand.test_demand_app import definition, history_body
 from tests.app.forecast.support.http import configure_forecasts, running_forecasts
 from tests.app.planning.test_live_app import TOKEN
-from tests.database.support.archive import list_documents, read_document
 from tests.ha_contract.support.metadata import setup_metadata
 
 SENTINEL = "SYNTHETIC_PRIVATE_HISTORY_ERROR"
@@ -42,6 +45,15 @@ async def configure_history(client):
     )
     assert response.status == 200
     return (await response.json())["request"]
+
+
+def _demand_payloads(directory):
+    """Read the original payloads of every committed demand document in one query."""
+    with closing(SqlPlanRepository(directory)) as archive, archive.engine.connect() as connection:
+        payloads = connection.scalars(
+            select(DOCUMENTS.c.payload).where(DOCUMENTS.c.namespace == "demand")
+        ).all()
+    return [decode_payload(payload) for payload in payloads]
 
 
 @pytest.mark.parametrize(
@@ -71,8 +83,9 @@ def test_history_http_rejects_private_malformed_and_lookalike_errors(tmp_path, e
             status = await (await client.get("/v1/demand", headers=AUTH)).json()
             assert status["history_issues"] == {}
             assert status["request"]["version"] == pending["version"]
-        for name in list_documents(tmp_path, "demand"):
-            assert SENTINEL not in json.dumps(read_document(tmp_path, "demand", name))
+        payloads = _demand_payloads(tmp_path)
+        assert payloads
+        assert all(SENTINEL not in payload for payload in payloads)
 
     asyncio.run(scenario())
 

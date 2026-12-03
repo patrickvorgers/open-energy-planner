@@ -222,11 +222,14 @@ def test_failed_activation_pointer_write_is_retryable_without_replacing_old_evid
     assert store.documents.read(key) == previous
 
 
-@pytest.mark.parametrize("altered", ["range", "identity", "entity"])
+@pytest.mark.parametrize("altered", ["range", "identity", "entity", "year"])
 def test_warm_chunk_cache_does_not_bypass_source_or_range_binding(archive, monkeypatch, altered):
-    """A validated reference cannot authorize another sensor, identity or descriptor range."""
+    """A validated reference admits only its original sensor, identity, year and descriptor range."""
     _store, runtime, _history, _now, _last = current_history(archive, monkeypatch)
-    state = deepcopy(runtime.history_import.states["sensor.house"])
+    importer = runtime.history_import
+    accepted = importer.states["sensor.house"]
+    accepted_chunk = importer._chunk(accepted, accepted["chunks"][0])
+    state = deepcopy(accepted)
     descriptor = state["chunks"][0]
     if altered == "range":
         descriptor["end"] = (
@@ -234,10 +237,13 @@ def test_warm_chunk_cache_does_not_bypass_source_or_range_binding(archive, monke
         ).isoformat()
     elif altered == "identity":
         state["statistics_identity"]["metadata_id"] = 18
-    else:
+    elif altered == "entity":
         state["entity_id"] = "sensor.other"
+    else:
+        descriptor["year"] -= 1
     with pytest.raises(ValueError, match="cached energy history chunk"):
-        runtime.history_import._chunk(state, descriptor)
+        importer._chunk(state, descriptor)
+    assert importer._chunk(accepted, accepted["chunks"][0]) == accepted_chunk
 
 
 @pytest.mark.parametrize("reload", ["restore", "restart"])
