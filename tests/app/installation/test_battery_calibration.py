@@ -795,6 +795,38 @@ def test_scheduled_calibration_can_use_cheaper_hours_after_the_nominal_date():
     assert forecast_hold_end(unit, inputs.intervals, result.plan.flows) == latest
 
 
+@pytest.mark.planner_scenario
+@pytest.mark.parametrize("hold_minutes", [20, 30])
+def test_scheduled_hold_can_finish_in_the_final_interval(hold_minutes):
+    """Complete a provable hold even when no further command interval follows."""
+    from open_energy_planner.installation.calibration import forecast_hold_end
+
+    original = problem(interval_count=4)
+    horizon_end = NOW + timedelta(hours=1)
+    unit = replace(
+        original.batteries[0],
+        calibration_charge=True,
+        calibration_hold_hours=hold_minutes / 60,
+        calibration_due_at=horizon_end,
+    )
+    inputs = replace(
+        original,
+        batteries=(unit,),
+        intervals=tuple(
+            replace(step, buy_price=10 if index < 2 else 1)
+            for index, step in enumerate(original.intervals)
+        ),
+    )
+    result = HighsSolver().solve(inputs)
+    assert result.status == Status.OPTIMAL, result
+    validate(inputs, result.plan)
+    battery = [flow.batteries[0] for flow in result.plan.flows]
+    assert [row.charge_kwh for row in battery] == pytest.approx([1, 1, 0, 0])
+    assert [row.discharge_kwh for row in battery] == pytest.approx([0, 0, 0, 0])
+    completion = NOW + timedelta(minutes=30 + hold_minutes)
+    assert forecast_hold_end(unit, inputs.intervals, result.plan.flows) == completion
+
+
 @pytest.mark.parametrize(
     ("changes", "message"),
     [

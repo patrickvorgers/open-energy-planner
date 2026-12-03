@@ -20,19 +20,22 @@ def _hold_options(context, unit, variables, group_starts):
 
     Each option holds the start and release interval positions, a HiGHS binary,
     and lateness as a fraction of the available horizon in elapsed seconds.
-    Round release up to the next control-group boundary.
+    Round release up to the next control boundary, including the horizon end.
     """
     hold = timedelta(hours=unit.calibration_hold_hours)
-    starts = [context.intervals[index].start for index in group_starts]
-    deadline = max(unit.calibration_due_at, starts[0])
-    horizon_seconds = max(1, (starts[-1] - starts[0]).total_seconds())
+    last = context.intervals[-1]
+    boundaries = (*group_starts, len(context.intervals))
+    boundary_times = [context.intervals[index].start for index in group_starts]
+    boundary_times.append(last.start + timedelta(hours=last.duration_h))
+    deadline = max(unit.calibration_due_at, boundary_times[0])
+    horizon_seconds = max(1, (boundary_times[-1] - boundary_times[0]).total_seconds())
     options = []
     for group_index, interval_index in enumerate(group_starts):
-        release = starts[group_index] + hold
+        release = boundary_times[group_index] + hold
         if unit.calibration_earliest_at is not None and release < unit.calibration_earliest_at:
             continue
-        release_index = bisect_left(starts, release)
-        if release_index == len(starts):
+        release_index = bisect_left(boundary_times, release)
+        if release_index == len(boundary_times):
             break
         full = context.native.addBinary()
         stored = (
@@ -40,7 +43,7 @@ def _hold_options(context, unit, variables, group_starts):
         )
         context.native.addConstr(stored >= unit.battery.capacity_kwh * full)
         delay = max(0, (release - deadline).total_seconds()) / horizon_seconds
-        options.append((interval_index, group_starts[release_index], full, delay))
+        options.append((interval_index, boundaries[release_index], full, delay))
     return options
 
 
