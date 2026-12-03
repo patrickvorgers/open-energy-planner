@@ -116,10 +116,12 @@ def test_price_chart_explains_the_optional_ere_price_on_charging_quarters(app_pa
     credit = original_interval_credit(original, selected["time"])
     estimated_rate = credit["estimated_income"] / credit["charging_kwh"]
     expected = selected["buy"] - estimated_rate
-    expect(tooltip.get_by_role("row", name="Estimated ERE credit")).to_contain_text(
-        f"{-estimated_rate:.2f}"
+    rates = tooltip.locator(".chart-linked-rates")
+    expect(rates.get_by_role("rowheader")).to_have_text(
+        ["Spot market rate", "Import rate", label, "Export rate"]
     )
-    expect(tooltip.get_by_role("row", name=label)).to_contain_text(f"{expected:.2f}")
+    expect(rates.get_by_role("row", name=label)).to_contain_text(f"{expected:.2f}")
+    expect(tooltip.get_by_role("row", name="Estimated ERE credit")).to_have_count(0)
     expect(tooltip.locator(".chart-tooltip-explanation").filter(has_text="ERE")).to_have_count(0)
 
     series_menu.click()

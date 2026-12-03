@@ -346,26 +346,17 @@ function linkedCostTable({imports, exports, currency, spotRate, buyRate, sellRat
     const rates = table.createTBody();
     rates.className = "chart-linked-rates";
     const unit = `${currency}/kWh`;
-    appendCostRow(rates, PRICE_SERIES.spot.name, spotRate, money, unit, PRICE_SERIES.spot.color);
-    appendCostRow(rates, PRICE_SERIES.buy.name, buyRate, money, unit, PRICE_SERIES.buy.color);
-    appendCostRow(rates, PRICE_SERIES.sell.name, sellRate, money, unit, PRICE_SERIES.sell.color);
-    if (includesBonus) appendCostRow(rates, PRICE_SERIES.bonus.name, bonusRate, money, unit, PRICE_SERIES.bonus.color);
-    if (erePrice) appendEreRates(table.createTBody(), erePrice, buyRate);
+    const appendRate = (series, amount) => appendCostRow(rates, series.name, amount, money, unit, series);
+    appendRate(PRICE_SERIES.spot, spotRate);
+    appendRate(PRICE_SERIES.buy, buyRate);
+    if (erePrice) appendRate(PRICE_SERIES.ere, erePrice.importRate - erePrice.creditRate);
+    appendRate(PRICE_SERIES.sell, sellRate);
+    if (includesBonus) appendRate(PRICE_SERIES.bonus, bonusRate);
     return table;
 }
 
-/** Keep the conditional EV price separate from supplier rates and settled costs. */
-function appendEreRates(group, {importRate, creditRate}, buyRate) {
-    group.className = "chart-linked-rates";
-    if (!Number.isFinite(buyRate) || money(importRate) !== money(buyRate)) {
-        appendCostRow(group, "Import rate for EV charging", importRate, money, "EUR/kWh");
-    }
-    appendCostRow(group, "Estimated ERE credit", creditRate ? -creditRate : 0, money, "EUR/kWh");
-    appendCostRow(group, PRICE_SERIES.ere.name, importRate - creditRate, money, "EUR/kWh", PRICE_SERIES.ere.color, true);
-}
-
 /** Use the same numeric and unit columns as the energy table. */
-function appendCostRow(group, name, amount, format, symbol, color = null, conditional = false) {
+function appendCostRow(group, name, amount, format, symbol, {color, conditional} = {}) {
     const row = group.insertRow();
     const label = document.createElement("th");
     label.scope = "row";

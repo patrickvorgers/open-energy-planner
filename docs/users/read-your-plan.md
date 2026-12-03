@@ -68,10 +68,11 @@ historical rates of charging and import before the first measurement posts.
 A manual charging session uses the normal EV request and replanning controls.
 OEP keeps the ERE estimate separate from supplier costs and battery **Savings**.
 
-In **Price inputs**, selecting a quarter with planned ERE charging shows the
-estimated credit per participating EV kWh and **Import rate incl. ERE**.
-That rate subtracts the portion of the booking-period estimate allocated to
-the charging interval. It can include a partial credit or zero credit.
+In **Price inputs**, selecting a quarter with planned ERE charging shows
+**Import rate incl. ERE** directly below **Import rate**, mirroring the
+placement of **Export rate incl. bonus**. It subtracts the portion of the
+booking-period estimate allocated to the charging interval per participating
+EV kWh. It can include a partial credit or zero credit.
 If a quarter contains more than one charging fragment, these rates are
 weighted by the planned participating EV energy.
 
