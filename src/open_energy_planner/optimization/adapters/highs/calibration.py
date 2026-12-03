@@ -16,7 +16,12 @@ CALIBRATION_PRIORITY_TOLERANCE = 1e-8
 
 
 def _hold_options(context, unit, variables, group_starts):
-    """Choose one full-charge boundary and index its release at a control boundary."""
+    """Build feasible full-charge choices keyed by original interval positions.
+
+    Each option holds the start and release interval positions, a HiGHS binary,
+    and lateness as a fraction of the available horizon in elapsed seconds.
+    Round release up to the next control-group boundary.
+    """
     hold = timedelta(hours=unit.calibration_hold_hours)
     starts = [context.intervals[index].start for index in group_starts]
     deadline = max(unit.calibration_due_at, starts[0])
@@ -65,7 +70,11 @@ def _hold_discharge_limits(context, unit, discharge, options, scheduled):
 
 
 def add_calibration_constraints(context, binding, unit, groups):
-    """Allow forecast discharge after a complete hold and retain a bounded shortfall."""
+    """Add calibration constraints and permit forecast discharge after a complete hold.
+
+    For a scheduled calibration, register its missed-hold and timing penalties
+    on the calibration port consumed by prioritize_calibration.
+    """
     variables = binding.variables
     discharge = variables["discharge"]
     if unit.calibration_due_at is not None:
@@ -94,7 +103,24 @@ def add_calibration_constraints(context, binding, unit, groups):
 
 
 def prioritize_calibration(model, deadline):
-    """Prove the availability of timely holds before optimizing their financial timing."""
+    """Prove calibration priority before the monetary solve.
+
+    Temporarily replace the native objective with the calibration penalties,
+    use the remaining time budget, and restore the objective on exit. On
+    success, constrain the proven penalty and seed the monetary solve.
+
+    Args:
+        model: Built HiGHS model with device bindings and calibration ports.
+        deadline: Absolute perf_counter timestamp in seconds.
+
+    Returns:
+        None when no priority is needed or the penalty optimum is proven.
+        Otherwise battery_calibration_time_limit, battery_calibration_native_error
+        or battery_calibration_unproven.
+
+    Raises:
+        ValueError: HiGHS rejected the feasible calibration seed.
+    """
     native = model.context.native
     penalties = [
         binding.ports["calibration"]

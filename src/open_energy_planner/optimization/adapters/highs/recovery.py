@@ -58,8 +58,10 @@ def prioritize_reserve(model, problem: InstallationProblem, deadline):
     refinement cannot add new reserve priorities. Empty checkpoints retain every end.
 
     Opted-in batteries initially below reserve target their configured reserve.
-    Active calibration charges target full capacity. Fix each proven optimum
-    before advancing and stop once all participating targets are restored.
+    A calibration charge without a scheduled completion boundary targets full
+    capacity. The calibration priority stage handles scheduled holds. Fix each
+    proven optimum before advancing and stop once all participating targets
+    are restored.
     Shared limits can require choosing which battery recovers first. Monetary
     optimization breaks ties only inside the proven aggregate shortfall profile.
     The same wall-clock budget covers every stage. An unproven priority returns
@@ -108,7 +110,7 @@ def prioritize_reserve(model, problem: InstallationProblem, deadline):
 
 
 def _reserve_targets(problem):
-    """Choose opted-in reserve shortfalls and full-capacity calibration targets."""
+    """Select opted-in reserve shortfalls and calibration charges without a due date."""
     return [
         (
             "bat:" + battery_item.device_id,
