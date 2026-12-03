@@ -3,6 +3,7 @@
 import json
 import re
 import secrets
+from ipaddress import ip_address
 from time import monotonic
 
 from aiohttp import ClientError, web
@@ -45,6 +46,19 @@ def _origin(request):
         return str(request.url.origin())
     except ValueError:
         raise web.HTTPBadRequest(headers=RESPONSE_HEADERS) from None
+
+
+def _source(request, hass):
+    """Use Home Assistant's effective remote IP and never admit a trusted proxy itself."""
+    try:
+        address = ip_address(request.remote)
+    except ValueError:
+        return None
+    client_address = getattr(address, "ipv4_mapped", None) or address
+    proxies = getattr(hass.http, "trusted_proxies", ())
+    if any(address in network or client_address in network for network in proxies):
+        return None
+    return str(client_address)
 
 
 def _client(hass):
@@ -224,6 +238,7 @@ class MCPHTTPSView(HomeAssistantView):
         if operation in {"authorize", "register", "token"}:
             self._limit(request)
         payload = await _request_payload(request, operation, origin)
+        payload["source"] = _source(request, hass)
         try:
             reply = await client.request("POST", BRIDGE_PATH, payload)
             return _response(operation, reply)

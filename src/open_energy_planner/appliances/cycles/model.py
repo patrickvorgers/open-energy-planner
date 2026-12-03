@@ -228,11 +228,9 @@ def average_profiles(previous, learned, *, previous_weight=None):
     weight = previous.samples if previous_weight is None else previous_weight
     if type(weight) not in (int, float) or not isfinite(weight) or weight < 0:
         raise ValueError("Invalid retained cycle weight")
-    duration = max(previous.duration_seconds, learned.duration_seconds)
-    phase_seconds = max(previous.phase_seconds, learned.phase_seconds)
     if previous.phase_durations_seconds is not None or learned.phase_durations_seconds is not None:
         return _average_irregular(previous, learned, weight)
-    return _average_uniform(previous, learned, weight, duration, phase_seconds)
+    return _average_uniform(previous, learned, weight)
 
 
 def _phase_union(previous_boundaries, learned_boundaries):
@@ -246,36 +244,25 @@ def _phase_union(previous_boundaries, learned_boundaries):
     return boundaries
 
 
+def _aligned_power(powers, source_boundaries, target_starts):
+    """Sweep source phase ends once and yield zero after the measured trace ends."""
+    index = 0
+    for start in target_starts:
+        while index < len(powers) and source_boundaries[index + 1] <= start:
+            index += 1
+        yield powers[index] if index < len(powers) else 0
+
+
 def _average_irregular(previous, learned, weight):
-    """Sweep aligned irregular phases and treat exhausted sources as zero."""
-    previous_boundaries, learned_boundaries = (
-        previous.phase_boundaries,
-        learned.phase_boundaries,
-    )
+    """Average two traces on their common bounded grid without changing measured energy."""
+    previous_boundaries = previous.phase_boundaries
+    learned_boundaries = learned.phase_boundaries
     boundaries = _phase_union(previous_boundaries, learned_boundaries)
-    previous_index, learned_index = 0, 0
-    powers = []
-    for left in boundaries[:-1]:
-        while (
-            previous_index + 1 < len(previous_boundaries)
-            and previous_boundaries[previous_index + 1] <= left
-        ):
-            previous_index += 1
-        while (
-            learned_index + 1 < len(learned_boundaries)
-            and learned_boundaries[learned_index + 1] <= left
-        ):
-            learned_index += 1
-        # Every union interval lies within one phase per source. Exhausted sources contribute zero.
-        previous_power = (
-            previous.power_w[previous_index] if previous_index < len(previous.power_w) else 0
-        )
-        learned_power = (
-            learned.power_w[learned_index] if learned_index < len(learned.power_w) else 0
-        )
-        powers.append((previous_power * weight + learned_power) / (weight + 1))
+    target_starts = boundaries[:-1]
+    prior = _aligned_power(previous.power_w, previous_boundaries, target_starts)
+    current = _aligned_power(learned.power_w, learned_boundaries, target_starts)
     return CycleProfile(
-        tuple(powers),
+        tuple((old * weight + new) / (weight + 1) for old, new in zip(prior, current, strict=True)),
         previous.samples + 1,
         "synthetic" if "synthetic" in (previous.evidence, learned.evidence) else "measured",
         # Subtraction can put adjacent microsecond boundaries below the minimum duration.
@@ -301,8 +288,10 @@ def _phase_energy(cycle, left, right):
     )
 
 
-def _average_uniform(previous, learned, weight, duration, phase_seconds):
+def _average_uniform(previous, learned, weight):
     """Rebin two uniform traces at the coarser cadence, including any final partial phase."""
+    duration = max(previous.duration_seconds, learned.duration_seconds)
+    phase_seconds = max(previous.phase_seconds, learned.phase_seconds)
     powers = tuple(
         (
             _phase_energy(

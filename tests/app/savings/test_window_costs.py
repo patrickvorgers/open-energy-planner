@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from contextlib import closing
 from copy import deepcopy
 from dataclasses import asdict, replace
 from datetime import timedelta
@@ -12,6 +13,8 @@ from aiohttp import ClientSession
 from open_energy_planner.savings.forecast import comparison
 from open_energy_planner.savings.scenarios import scenarios
 from open_energy_planner.savings.windows import window_summary
+from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
+from tests.app.contract.test_contract_app import running
 from tests.app.savings.support.scenarios import START, problem
 
 
@@ -213,21 +216,15 @@ def test_expired_plan_has_no_remaining_costs_instead_of_zero():
 
 def test_window_http_authentication_validation_and_read_only_totals(tmp_path, monkeypatch):
     """Authenticated slices return .075 without rewriting the archive. Bad dates and anonymous requests fail safely."""
-    from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
-    from tests.app.contract.test_contract_app import running
-
     plan = {
         **window_plan(),
         "plan_id": "window-test",
         "generated_at": START.isoformat(),
         "currency": "EUR",
     }
-    repository = SqlPlanRepository(tmp_path)
-    try:
+    with closing(SqlPlanRepository(tmp_path)) as repository:
         repository.state["plan"] = plan
         repository.save()
-    finally:
-        repository.close()
 
     async def check():
         """Read the real authenticated route with both valid and invalid period requests."""
@@ -271,6 +268,56 @@ def test_window_http_authentication_validation_and_read_only_totals(tmp_path, mo
                 assert "Expected costs for this period are unavailable" in body
                 assert "private-sentinel" not in body
             async with session.get(url + "/v1/plans/window-test") as response:
+                assert await response.json() == plan
+
+    asyncio.run(check())
+
+
+def test_retained_plan_routes_and_window_costs_use_the_same_original_battery(tmp_path):
+    """An archived grid charge and later export reconcile with the original partial cost."""
+    plan = {
+        **window_plan(),
+        "plan_id": "archived-battery-window",
+        "generated_at": START.isoformat(),
+        "currency": "EUR",
+    }
+    for flow, charged in zip(plan["expected_flows"], (1, 0), strict=True):
+        flow["batteries"][0]["charge_kwh"] = charged
+        flow["inverters"] = [
+            {"inverter_id": "inv", "import_kwh": charged, "export_kwh": flow["grid_export"]}
+        ]
+        flow["solar"] = [{"source_id": "roof", "used_kwh": 0}]
+    with closing(SqlPlanRepository(tmp_path)) as repository:
+        repository.state["plan"] = plan
+        repository.save()
+
+    async def check():
+        """Compare two authenticated projections and the original saved archive."""
+        async with running(tmp_path) as (session, url):
+            full_path = url + "/v1/plans/archived-battery-window"
+            path = full_path + "/comparison"
+            async with session.get(path, params={"view": "plan"}) as response:
+                assert response.status == 200
+                chart = (await response.json())["plan"]
+            assert chart["battery_flow_attribution"] == [
+                {"battery": {"charge": {"grid_import": 1, "pv_ac": 0, "pv_dc": 0, "other": 0}}},
+                {"battery": {"discharge": {"grid_export": 0.5, "own_use": 0, "other": 0}}},
+            ]
+
+            query = {
+                "start": (START + timedelta(minutes=30)).isoformat(),
+                "end": (START + timedelta(minutes=75)).isoformat(),
+            }
+            async with session.get(path, params=query) as response:
+                assert response.status == 200
+                costs = await response.json()
+            assert costs["valuation_basis"] == "original_plan"
+            assert costs["period"]["duration_h"] == 0.75
+            retained = costs["scenarios"]
+            assert retained["optimizer"]["costs"]["economic_cost"] == pytest.approx(0.075)
+            assert retained["without_battery"]["costs"]["economic_cost"] == 0
+            assert retained["self_consumption"]["costs"]["economic_cost"] == 0
+            async with session.get(full_path) as response:
                 assert await response.json() == plan
 
     asyncio.run(check())

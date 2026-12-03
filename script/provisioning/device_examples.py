@@ -5,6 +5,7 @@ import json
 import os
 import tempfile
 from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from math import isclose, isfinite
 from pathlib import Path
@@ -40,14 +41,21 @@ class ExampleJournal:
             if self.path.exists()
             else {"version": 1, "completed": [], "appliances": {}}
         )
-        if (
-            not {"version", "completed", "appliances"} <= self.state.keys()
-            or not self.state.keys() <= {"version", "completed", "appliances", "ev_configuration"}
-            or self.state["version"] != 1
-            or not isinstance(self.state["completed"], list)
-            or not isinstance(self.state["appliances"], dict)
-        ):
+        self._validate_state()
+
+    def _validate_state(self):
+        """Keep the original receipt version and field shapes at the journal boundary."""
+        required_fields = {"version", "completed", "appliances"}
+        if not required_fields <= self.state.keys() <= required_fields | {"ev_configuration"}:
             raise ValueError("Unreadable example provisioning state")
+        if self.state["version"] != 1 or not self._receipts_are_valid():
+            raise ValueError("Unreadable example provisioning state")
+
+    def _receipts_are_valid(self):
+        """Check the persisted collection types before the bootstrap mutates receipts."""
+        return isinstance(self.state["completed"], list) and isinstance(
+            self.state["appliances"], dict
+        )
 
     def save(self):
         """Atomically replace only this technical receipt after each successful boundary."""
@@ -123,17 +131,24 @@ def zonneplan_contract(timezone, now=None):
 def unchanged_original_contract(document):
     """Recognize only the former exact, unmodified default, never a user's contract."""
     periods = document.get("periods", [])
-    return (
-        document.get("contract_id") == "interactive-test-only"
-        and document.get("market_area") == "NL"
-        and document.get("currency") == "EUR"
-        and not document.get("bonuses")
-        and len(periods) == 1
-        and periods[0].get("effective_from") == "2026-01-01T00:00:00+00:00"
-        and periods[0].get("effective_until") is None
-        and not periods[0].get("contract_start")
-        and periods[0].get("import_formula") == "(market + 0.10) * 1.21"
-        and periods[0].get("export_formula") == "market - 0.02"
+    identity = {"contract_id": "interactive-test-only", "market_area": "NL", "currency": "EUR"}
+    if any(document.get(field) != value for field, value in identity.items()):
+        return False
+    if document.get("bonuses") or len(periods) != 1:
+        return False
+    return _original_contract_period(periods[0])
+
+
+def _original_contract_period(period):
+    """Compare the original formula values and retain the legacy missing start allowance."""
+    fields = {
+        "effective_from": "2026-01-01T00:00:00+00:00",
+        "effective_until": None,
+        "import_formula": "(market + 0.10) * 1.21",
+        "export_formula": "market - 0.02",
+    }
+    return not period.get("contract_start") and all(
+        period.get(field) == value for field, value in fields.items()
     )
 
 
@@ -142,23 +157,31 @@ BOOTSTRAP_POWER_TOLERANCE_W = 0.000001
 
 def original_cycle_profile(profile, powers):
     """Recognize the old single synthetic bootstrap sample despite harmless integration rounding."""
-    if (
-        not isinstance(profile, dict)
-        or type(profile.get("samples")) is not int
-        or profile.get("samples") != 1
-        or profile.get("evidence") != "synthetic"
-    ):
+    if not isinstance(profile, dict):
         return False
-    actual = profile.get("power_w")
+    if type(profile.get("samples")) is not int or profile["samples"] != 1:
+        return False
+    return profile.get("evidence") == "synthetic" and _original_cycle_powers(
+        profile.get("power_w"), powers
+    )
+
+
+def _original_cycle_powers(actual, powers):
+    """Accept only a complete finite sample matching the original power vector."""
+    if not isinstance(actual, (list, tuple)) or len(actual) != len(powers):
+        return False
+    return all(
+        _same_bootstrap_power(value, expected)
+        for value, expected in zip(actual, powers, strict=True)
+    )
+
+
+def _same_bootstrap_power(value, expected):
+    """Keep the old sample's rounding allowance without accepting booleans or infinities."""
     return (
-        isinstance(actual, (list, tuple))
-        and len(actual) == len(powers)
-        and all(
-            type(value) in (int, float)
-            and isfinite(value)
-            and isclose(value, expected, rel_tol=0, abs_tol=BOOTSTRAP_POWER_TOLERANCE_W)
-            for value, expected in zip(actual, powers, strict=True)
-        )
+        type(value) in (int, float)
+        and isfinite(value)
+        and isclose(value, expected, rel_tol=0, abs_tol=BOOTSTRAP_POWER_TOLERANCE_W)
     )
 
 
@@ -256,18 +279,28 @@ def unchanged_ev_configuration(document, intended, options):
     """Recover only the intended simulator bindings/settings, ignoring computed telemetry and names."""
     if intended is None or intended != ev_configuration(options):
         return False
-    for section, intended_rows in intended.items():
-        saved = document[section]
-        if len(saved) != len(intended_rows):
-            return False
-        for expected in intended_rows:
-            actual = next((row for row in saved if row["id"] == expected["id"]), {})
-            if any(actual.get(field) != value for field, value in expected.items()):
-                return False
+    if any(not _unchanged_ev_rows(document[section], rows) for section, rows in intended.items()):
+        return False
     return all(
         not row.get("departure_override") and not row.get("soc_timestamp_attribute")
         for row in document["vehicles"]
     )
+
+
+def _unchanged_ev_rows(saved, intended):
+    """Compare only saved configuration fields, keeping the original row identity rule."""
+    if len(saved) != len(intended):
+        return False
+    for expected in intended:
+        actual = next((row for row in saved if row["id"] == expected["id"]), {})
+        if any(actual.get(field) != value for field, value in expected.items()):
+            return False
+    return True
+
+
+def _source_choices_completed(status):
+    """Recognize only an explicit completed, successful source-choice result."""
+    return status.get("pending") is False and status.get("failed") is False
 
 
 async def ensure_source_choices(request, scope, required):
@@ -285,11 +318,7 @@ async def ensure_source_choices(request, scope, required):
         metadata = (status.get("catalogue") or {}).get("entities", [])
         return required - {source["entity_id"] for source in metadata}
 
-    if (
-        status.get("pending") is False
-        and status.get("failed") is False
-        and not missing_sources(status)
-    ):
+    if _source_choices_completed(status) and not missing_sources(status):
         return
     if status.get("pending") is not True:
         await request("POST", path, {})
@@ -300,7 +329,7 @@ async def ensure_source_choices(request, scope, required):
                 "Development example source choices failed or timed out. "
                 "Check the HA connection and fixture sources, then retry provisioning"
             )
-        if status.get("pending") is False and status.get("failed") is False:
+        if _source_choices_completed(status):
             if missing_sources(status):
                 raise ValueError("Development example source choices lack required fixture sensors")
             return
@@ -327,101 +356,134 @@ async def _wait_for_fixture(request, required):
     )
 
 
-async def _configure_appliances(request, journal, profiles, consumers, now):
-    """Seed permitted profiles and upgrade only unchanged, provisioner-owned examples."""
-    available = {row["entity_id"] for row in consumers["selected"]}
-    power_bindings = {row["entity_id"]: row.get("power_entity") for row in consumers["options"]}
-    await _seed_appliances(request, journal, profiles, available, power_bindings, now)
-    await _upgrade_appliances(request, journal, profiles, available, power_bindings, now)
+@dataclass(frozen=True)
+class _ApplianceExample:
+    """Bind the example profile to the currently selected source and its expected power meter."""
+
+    name: str
+    profile: dict
+    source_selected: bool
+    now: datetime
+
+    @property
+    def entity(self):
+        """Use the canonical synthetic energy entity for this profile."""
+        return f"sensor.oep_test_{self.name}_energy"
+
+    def learning_evidence(self):
+        """Generate the original synthetic detector input for the selected appliance."""
+        return learning_example(
+            self.entity, self.profile["power_w"], self.now, cycles=1 if self.name == "dryer" else 2
+        )
 
 
-async def _seed_appliances(request, journal, profiles, available, power_bindings, now):
+def _appliances_for_selection(profiles, consumers, now):
+    """Record the Energy selection and power mapping before either profile pass."""
+    selected = {row["entity_id"] for row in consumers["selected"]}
+    bindings = {row["entity_id"]: row.get("power_entity") for row in consumers["options"]}
+    examples = []
+    for name, profile in profiles.items():
+        entity = f"sensor.oep_test_{name}_energy"
+        has_binding = entity in selected and bindings.get(entity) == f"sensor.oep_test_{name}_power"
+        examples.append(_ApplianceExample(name, profile, has_binding, now))
+    return examples
+
+
+def _example_device(document, entity):
+    """Locate the original appliance row without replacing duplicate ordering."""
+    return next((row for row in document["devices"] if row["entity_id"] == entity), None)
+
+
+def _can_seed_appliance(journal, example, existing):
+    """Leave user-owned or differently wired devices untouched."""
+    if "owns:consumers" not in journal.state["completed"] or not example.source_selected:
+        return False
+    return not existing or example.entity in journal.state["appliances"]
+
+
+def _eligible_for_initial_learning(existing):
+    """Train a new or explicitly unused device without changing current work."""
+    return existing is None or (
+        existing.get("shiftable") and not existing.get("task") and not existing.get("profile")
+    )
+
+
+def _retain_learning_evidence(journal, example):
+    """Persist first-run ownership before the initial appliance may be created."""
+    if example.entity not in journal.state["appliances"]:
+        journal.state["appliances"][example.entity] = example.learning_evidence()
+        journal.save()
+
+
+async def _record_dryer_default(request, example, revision):
+    """Retain the explicit 180-minute dryer example and its version precondition."""
+    await request(
+        "POST",
+        "/v1/appliances/manual_profile",
+        {
+            "entity_id": example.entity,
+            "duration_minutes": 180,
+            "energy_kwh": 1.4,
+            "expected_version": revision,
+        },
+    )
+
+
+async def _learn_new_appliance(request, journal, example):
+    """Submit only the original synthetic detector inputs for a new owned example."""
+    if example.name == "dryer":
+        current = await request("GET", "/v1/appliances")
+        await _record_dryer_default(request, example, current["revision"])
+    evidence = journal.state["appliances"][example.entity]
+    if "rows" not in evidence:
+        evidence = example.learning_evidence()
+    await request("POST", "/v1/appliances/history", evidence)
+
+
+async def _seed_appliances(request, journal, examples):
     """Create and train only the simulator devices this journal owns."""
-    completed = journal.state["completed"]
-    for name, example in profiles.items():
-        key, entity = "appliance:" + name, f"sensor.oep_test_{name}_energy"
-        if key in completed:
+    for example in examples:
+        key = "appliance:" + example.name
+        if key in journal.state["completed"]:
             continue
         document = await request("GET", "/v1/appliances")
-        existing = next((row for row in document["devices"] if row["entity_id"] == entity), None)
-        if (
-            "owns:consumers" not in completed
-            or entity not in available
-            or power_bindings.get(entity) != f"sensor.oep_test_{name}_power"
-            or (existing and entity not in journal.state["appliances"])
-        ):
-            journal.complete(key)
-            continue
-        if entity not in journal.state["appliances"]:
-            journal.state["appliances"][entity] = learning_example(
-                entity, example["power_w"], now, cycles=1 if name == "dryer" else 2
-            )
-            journal.save()
-        if existing is None:
-            await request("POST", "/v1/appliances/device", {"entity_id": entity, "shiftable": True})
-        if existing is None or (
-            existing.get("shiftable") and not existing.get("task") and not existing.get("profile")
-        ):
-            if name == "dryer":
-                current = await request("GET", "/v1/appliances")
+        existing = _example_device(document, example.entity)
+        if _can_seed_appliance(journal, example, existing):
+            _retain_learning_evidence(journal, example)
+            if existing is None:
                 await request(
                     "POST",
-                    "/v1/appliances/manual_profile",
-                    {
-                        "entity_id": entity,
-                        "duration_minutes": 180,
-                        "energy_kwh": 1.4,
-                        "expected_version": current["revision"],
-                    },
+                    "/v1/appliances/device",
+                    {"entity_id": example.entity, "shiftable": True},
                 )
-            evidence = journal.state["appliances"][entity]
-            if "rows" not in evidence:
-                evidence = learning_example(
-                    entity, example["power_w"], now, cycles=1 if name == "dryer" else 2
-                )
-            await request("POST", "/v1/appliances/history", evidence)
+            if _eligible_for_initial_learning(existing):
+                await _learn_new_appliance(request, journal, example)
         journal.complete(key)
 
 
-async def _upgrade_appliances(request, journal, profiles, available, power_bindings, now):
+def _can_upgrade_appliance(journal, example, existing):
+    """Require both ownership and an unchanged, inactive bootstrap profile."""
+    if "owns:consumers" not in journal.state["completed"] or not example.source_selected:
+        return False
+    if not existing or not existing.get("shiftable") or existing.get("task"):
+        return False
+    return original_cycle_profile(existing.get("profile"), example.profile["power_w"]) and not (
+        existing.get("manual_profile")
+    )
+
+
+async def _upgrade_appliances(request, journal, examples):
     """Upgrade only the exact former bootstrap profiles for owned devices."""
-    completed = journal.state["completed"]
-    for name, example in profiles.items():
-        key = "automatic-learning-v1:" + name
-        if key in completed:
+    for example in examples:
+        key = "automatic-learning-v1:" + example.name
+        if key in journal.state["completed"]:
             continue
-        entity = f"sensor.oep_test_{name}_energy"
         document = await request("GET", "/v1/appliances")
-        existing = next((row for row in document["devices"] if row["entity_id"] == entity), None)
-        if (
-            "owns:consumers" in completed
-            and entity in available
-            and power_bindings.get(entity) == f"sensor.oep_test_{name}_power"
-            and existing
-            and existing.get("shiftable")
-            and not existing.get("task")
-            and original_cycle_profile(existing.get("profile"), example["power_w"])
-            and not existing.get("manual_profile")
-        ):
-            # Only the exact former bootstrap default is eligible. User profiles stay untouched.
-            if name == "dryer":
-                await request(
-                    "POST",
-                    "/v1/appliances/manual_profile",
-                    {
-                        "entity_id": entity,
-                        "duration_minutes": 180,
-                        "energy_kwh": 1.4,
-                        "expected_version": document["revision"],
-                    },
-                )
-            await request(
-                "POST",
-                "/v1/appliances/history",
-                learning_example(
-                    entity, example["power_w"], now, cycles=1 if name == "dryer" else 2
-                ),
-            )
+        existing = _example_device(document, example.entity)
+        if _can_upgrade_appliance(journal, example, existing):
+            if example.name == "dryer":
+                await _record_dryer_default(request, example, document["revision"])
+            await request("POST", "/v1/appliances/history", example.learning_evidence())
         journal.complete(key)
 
 
@@ -445,26 +507,26 @@ async def _configure_consumers(journal, initialize, consumers, selected):
     return consumers
 
 
-async def _configure_ev(request, journal, initialize, intended_ev, source_choices, options):
+async def _configure_ev(request, journal, initialize, fixture):
     """Install the EV example or verify ownership after an ambiguous prior write."""
     completed = journal.state["completed"]
     if "ev" not in completed:
         document = await request("GET", "/v1/ev")
         if not document["vehicles"] and not document["points"] and "attempted:ev" not in completed:
-            await ensure_source_choices(request, "ev", source_choices)
-            journal.state["ev_configuration"] = intended_ev
+            await ensure_source_choices(request, "ev", fixture.choice_sources["ev"])
+            journal.state["ev_configuration"] = fixture.ev
             journal.save()
             await initialize(
                 "ev",
                 "POST",
                 "/v1/ev/configuration",
                 {
-                    "configuration": intended_ev,
+                    "configuration": fixture.ev,
                     "expected_version": document["configuration_version"],
                 },
             )
         elif "attempted:ev" in completed and unchanged_ev_configuration(
-            document, journal.state.get("ev_configuration"), options
+            document, journal.state.get("ev_configuration"), fixture.options
         ):
             journal.complete("owns:ev", "ev")
         journal.complete("ev")
@@ -507,6 +569,70 @@ async def _configure_bonus(request, journal, now):
         journal.complete("bonus")
 
 
+@dataclass(frozen=True)
+class _ExampleSourceChoices:
+    """Keep example source identities with the catalogue that resolved their bindings."""
+
+    options: list[dict]
+    ev: dict
+    choice_sources: dict[str, set[str]]
+
+
+def _required_sources(configuration):
+    """Collect all simulator entities named by a device configuration."""
+    return {
+        entity_id
+        for configurations in configuration.values()
+        for device in configurations
+        for field, entity_id in device.items()
+        if field.endswith("_entity")
+    }
+
+
+def _example_source_choices(options):
+    """Resolve and retain the expected EV and thermal sources before configuring either."""
+    ev = ev_configuration(options)
+    return _ExampleSourceChoices(
+        options,
+        ev,
+        {"ev": _required_sources(ev), "thermal": _required_sources(boiler_configuration())},
+    )
+
+
+def _development_consumers(profiles):
+    """Describe the configured example consumer cohort in stable fixture order."""
+    return [
+        {"entity_id": "sensor.oep_test_heat_pump_energy", "weather_sensitive": True},
+        *(
+            {"entity_id": f"sensor.oep_test_{name}_energy", "weather_sensitive": False}
+            for name in profiles
+        ),
+    ]
+
+
+def _completed_examples(completed, profiles):
+    """Check all product receipts before opening any write-capable session work."""
+    return {
+        "consumers",
+        "ev",
+        "thermal",
+        "bonus",
+        *("appliance:" + name for name in profiles),
+        *("automatic-learning-v1:" + name for name in profiles),
+    } <= set(completed)
+
+
+async def _preflight_source_choices(request, completed, fixture):
+    """Wait for scoped choices before any selected device can become owned."""
+    for scope, sections in (("ev", ("vehicles", "points")), ("thermal", ("stores",))):
+        if scope in completed or "attempted:" + scope in completed:
+            continue
+        document = await request("GET", "/v1/" + scope)
+        configuration = document if scope == "ev" else document["configuration"]
+        if not any(configuration[section] for section in sections):
+            await ensure_source_choices(request, scope, fixture.choice_sources[scope])
+
+
 async def configure(request, journal, now=None):
     """Use normal product APIs to fill only unowned simulator examples and retain all existing work."""
     now = now or datetime.now(UTC)
@@ -525,59 +651,27 @@ async def configure(request, journal, now=None):
         return result
 
     profiles = json.loads(PROFILE_FILE.read_text())
-    if {
-        "consumers",
-        "ev",
-        "thermal",
-        "bonus",
-        *("appliance:" + name for name in profiles),
-        *("automatic-learning-v1:" + name for name in profiles),
-    } <= set(completed):
+    if _completed_examples(completed, profiles):
         return
     setup = await request("GET", "/v1/setup")
     if any(setup.get(key) is None for key in ("installation", "solar", "demand")):
         print("Device examples deferred. Complete the preserved partial installation first.")
         return
-    selected = [
-        {"entity_id": "sensor.oep_test_heat_pump_energy", "weather_sensitive": True},
-        *(
-            {"entity_id": f"sensor.oep_test_{name}_energy", "weather_sensitive": False}
-            for name in profiles
-        ),
-    ]
+    selected = _development_consumers(profiles)
     required = {row["entity_id"] for row in selected} | {
         "sensor.oep_test_wallbox_a_energy",
         "sensor.oep_test_wallbox_b_energy",
         "sensor.oep_test_boiler_energy",
     }
     consumers = await _wait_for_fixture(request, required)
-    intended_ev = ev_configuration(consumers["options"])
-    choice_sources = {
-        scope: {
-            entity_id
-            for configurations in configuration.values()
-            for device in configurations
-            for field, entity_id in device.items()
-            if field.endswith("_entity")
-        }
-        for scope, configuration in (
-            ("ev", intended_ev),
-            ("thermal", boiler_configuration()),
-        )
-    }
-    for scope, sections in (("ev", ("vehicles", "points")), ("thermal", ("stores",))):
-        if scope in completed or "attempted:" + scope in completed:
-            continue
-        document = await request("GET", "/v1/" + scope)
-        configuration = document if scope == "ev" else document["configuration"]
-        if not any(configuration[section] for section in sections):
-            await ensure_source_choices(request, scope, choice_sources[scope])
+    fixture = _example_source_choices(consumers["options"])
+    await _preflight_source_choices(request, completed, fixture)
     consumers = await _configure_consumers(journal, initialize, consumers, selected)
-    await _configure_appliances(request, journal, profiles, consumers, now)
-    await _configure_ev(
-        request, journal, initialize, intended_ev, choice_sources["ev"], consumers["options"]
-    )
-    await _configure_thermal(request, journal, initialize, choice_sources["thermal"])
+    appliances = _appliances_for_selection(profiles, consumers, now)
+    await _seed_appliances(request, journal, appliances)
+    await _upgrade_appliances(request, journal, appliances)
+    await _configure_ev(request, journal, initialize, fixture)
+    await _configure_thermal(request, journal, initialize, fixture.choice_sources["thermal"])
     await _configure_bonus(request, journal, now)
 
 

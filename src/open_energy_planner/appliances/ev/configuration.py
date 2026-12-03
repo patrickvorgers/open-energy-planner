@@ -1,5 +1,6 @@
 """Bounded vehicle/charge-point settings, using HA identities rather than vendor APIs."""
 
+from dataclasses import dataclass
 from datetime import time
 from uuid import UUID
 
@@ -139,13 +140,18 @@ def _validate_vehicle_limits(row):
         raise ValueError("Maximum charging power requires whole watts")
 
 
-def _validate_charge_point_sources(row, metadata, consumers):
+@dataclass(frozen=True)
+class ChargePointSources:
+    """Hold HA sensor metadata and Energy consumer choices for this incoming configuration."""
+
+    metadata: dict
+    energy_consumers: dict
+
+
+def _validate_charge_point_sources(row, sources):
     """Check the Energy-owned power link before admitting the physical connection source."""
     entity(row["energy_entity"], "sensor")
-    energy_source = next(
-        (source for source in consumers.options if source["entity_id"] == row["energy_entity"]),
-        None,
-    )
+    energy_source = sources.energy_consumers.get(row["energy_entity"])
     if energy_source is not None:
         if not energy_source.get("power_entity"):
             raise ValueError(
@@ -155,10 +161,10 @@ def _validate_charge_point_sources(row, metadata, consumers):
             raise ValueError(
                 "Use the power sensor configured for this device in Home Assistant Energy"
             )
-    power = metadata.get(entity(row["power_entity"], "sensor"), {})
+    power = sources.metadata.get(entity(row["power_entity"], "sensor"), {})
     if power.get("device_class") != "power" or power.get("unit") not in ("W", "kW"):
         raise ValueError("Select an AC charging power sensor")
-    if entity(row["connected_entity"], "binary_sensor") not in metadata:
+    if entity(row["connected_entity"], "binary_sensor") not in sources.metadata:
         raise ValueError("Select the charge point's vehicle-connected binary sensor")
 
 
@@ -176,7 +182,18 @@ def _validate_charge_point_limits(row):
         raise ValueError("Charge-point limits require whole watts")
 
 
-def _charge_point(row, metadata, consumers, vehicle_ids, appliances):
+def _validate_allowed_vehicles(allowed, vehicle_ids):
+    """Require a nonempty selection of unique, known vehicle IDs."""
+    if (
+        not isinstance(allowed, list)
+        or not allowed
+        or len(set(allowed)) != len(allowed)
+        or not set(allowed) <= vehicle_ids
+    ):
+        raise ValueError("Select the vehicles allowed at this charge point")
+
+
+def _charge_point(row, sources, vehicle_ids, appliances):
     """Validate one Energy-owned charge point and its permitted vehicles."""
     if not isinstance(row, dict) or set(row) - {"ere"} != {
         "id",
@@ -190,16 +207,9 @@ def _charge_point(row, metadata, consumers, vehicle_ids, appliances):
     }:
         raise ValueError("Invalid charge-point fields")
     identity(row["id"])
-    _validate_charge_point_sources(row, metadata, consumers)
+    _validate_charge_point_sources(row, sources)
     _validate_charge_point_limits(row)
-    allowed = row["vehicle_ids"]
-    if (
-        not isinstance(allowed, list)
-        or not allowed
-        or len(set(allowed)) != len(allowed)
-        or not set(allowed) <= vehicle_ids
-    ):
-        raise ValueError("Select the vehicles allowed at this charge point")
+    _validate_allowed_vehicles(row["vehicle_ids"], vehicle_ids)
     if appliances.state["devices"].get(row["energy_entity"], {}).get("shiftable"):
         raise ValueError("A charge point cannot also be a shiftable cycle appliance")
     result = {key: value for key, value in row.items() if key != "ere"}
@@ -245,9 +255,11 @@ def configuration(body, catalogue, consumers, appliances, previous_points):
         raise TypeError("Expected vehicle and charge-point lists")
     vehicles = [_vehicle(row, metadata) for row in body["vehicles"]]
     vehicle_ids = _vehicle_identities(vehicles)
-    points = [
-        _charge_point(row, metadata, consumers, vehicle_ids, appliances) for row in body["points"]
-    ]
+    energy_consumers = {}
+    for source in consumers.options:
+        energy_consumers.setdefault(source["entity_id"], source)
+    sources = ChargePointSources(metadata, energy_consumers)
+    points = [_charge_point(row, sources, vehicle_ids, appliances) for row in body["points"]]
     _validate_point_ownership(points, vehicle_ids)
     policies = {
         (point["ere"]["period"], point["ere"]["rate"]) for point in points if "ere" in point

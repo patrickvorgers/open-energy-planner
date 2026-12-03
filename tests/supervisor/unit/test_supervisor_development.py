@@ -3,7 +3,7 @@
 import asyncio
 import json
 import subprocess
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -162,6 +162,47 @@ def test_developer_commands_retain_volumes_and_target_only_the_developer_project
     ]
 
 
+def _supervisor_lifecycle_responses(stage, calls):
+    """Configure private Supervisor responses for the requested lifecycle regression."""
+    responses = {
+        ("supervisor", "info"): {"version": "2026.10.5"},
+        ("core", "info"): {"version": "2026.10.4"},
+        ("info",): {"state": "running"},
+        ("apps", "info", "local_open_energy_planner"): {"state": "started"},
+    }
+
+    def ha(*arguments):
+        """Expose only independent Supervisor lifecycle responses and record mutating commands."""
+        calls.append(arguments)
+        if arguments == ("apps",):
+            return {
+                "addons": []
+                if stage in {"first", "removed"}
+                else [{"slug": "local_open_energy_planner"}]
+            }
+        if arguments == ("store", "reload") and stage in {"warm", "integration", "fixture"}:
+            pytest.fail("An unchanged installed app must not reload external app stores")
+        if arguments == ("store", "reload") and stage == "failed_update":
+            raise RuntimeError("fixture required app-store refresh failed")
+        return responses.get(arguments, {})
+
+    return ha
+
+
+def _source_marker(marker):
+    """Read the recorded source identities if provisioning has published them."""
+    return json.loads(marker.read_text()) if marker.exists() else None
+
+
+def _lifecycle_result(stage, late_mismatch):
+    """Select the lifecycle outcome under test and the corresponding exception assertion."""
+    if stage == "failed_update":
+        return pytest.raises(RuntimeError, match="required app-store refresh failed")
+    if late_mismatch:
+        return pytest.raises(provision_supervisor.IsolationError, match="during onboarding")
+    return nullcontext()
+
+
 @pytest.mark.parametrize(
     "stage", ["first", "warm", "update", "removed", "integration", "fixture", "failed_update"]
 )
@@ -177,37 +218,19 @@ def test_supervisor_lifecycle_does_not_restart_initial_or_unchanged_core(
     root = tmp_path / "developer"
     root.mkdir()
     original = {"app": "original", "integration": "original", "fixture": "original"}
-    expected = dict(original)
-    if stage in {"update", "failed_update"}:
-        expected["app"] = "updated"
-    elif stage in {"integration", "fixture"}:
-        expected[stage] = "updated"
-    if stage != "first":
-        (root / "source.json").write_text(json.dumps(original))
+    updated_source = {
+        "update": "app",
+        "failed_update": "app",
+        "integration": "integration",
+        "fixture": "fixture",
+    }.get(stage)
+    expected = {**original, updated_source: "updated"} if updated_source else original
+    marker = root / "source.json"
+    initial = None if stage == "first" else original
+    if initial is not None:
+        marker.write_text(json.dumps(initial))
     calls = []
-
-    def ha(*arguments):
-        """Expose only independent Supervisor lifecycle responses and record mutating commands."""
-        calls.append(arguments)
-        if arguments == ("supervisor", "info"):
-            return {"version": "2026.10.5"}
-        if arguments == ("core", "info"):
-            return {"version": "2026.10.4"}
-        if arguments == ("info",):
-            return {"state": "running"}
-        if arguments == ("apps",):
-            return {
-                "addons": []
-                if stage in {"first", "removed"}
-                else [{"slug": "local_open_energy_planner"}]
-            }
-        if arguments == ("store", "reload") and stage in {"warm", "integration", "fixture"}:
-            pytest.fail("An unchanged installed app must not reload external app stores")
-        if arguments == ("store", "reload") and stage == "failed_update":
-            raise RuntimeError("fixture required app-store refresh failed")
-        if arguments[:2] == ("apps", "info"):
-            return {"state": "started"}
-        return {}
+    ha = _supervisor_lifecycle_responses(stage, calls)
 
     completed, image_checks = [], []
     package_checks = []
@@ -225,11 +248,7 @@ def test_supervisor_lifecycle_does_not_restart_initial_or_unchanged_core(
     def verify_package():
         """Record verification after setup and before the source success marker can change."""
         assert len(completed) == 2
-        marker = root / "source.json"
-        if stage == "first":
-            assert not marker.exists()
-        else:
-            assert json.loads(marker.read_text()) == original
+        assert _source_marker(marker) == initial
         package_checks.append("verified")
         return {"status": "matched"}
 
@@ -243,38 +262,25 @@ def test_supervisor_lifecycle_does_not_restart_initial_or_unchanged_core(
     monkeypatch.setattr(provision_supervisor.provision_ha, "provision", complete)
     monkeypatch.setattr(provision_supervisor, "finish_setup", complete)
     monkeypatch.setattr(provision_supervisor, "verify_installed_package", verify_package)
-    if stage == "failed_update":
-        with pytest.raises(RuntimeError, match="required app-store refresh failed"):
-            provision_supervisor.main()
-    elif late_mismatch:
-        with pytest.raises(provision_supervisor.IsolationError, match="during onboarding"):
-            provision_supervisor.main()
-    else:
+    refresh_failed = stage == "failed_update"
+    provisioned = not (refresh_failed or late_mismatch)
+    with _lifecycle_result(stage, late_mismatch):
         provision_supervisor.main()
-    assert image_checks == ([0] if stage == "failed_update" else [0, 2])
-    assert package_checks == ([] if stage == "failed_update" else ["verified"])
-    assert ("Real Supervisor developer environment ready." in capsys.readouterr().out) is not (
-        late_mismatch or stage == "failed_update"
-    )
-    assert calls.count(("core", "restart")) == (
-        1 if stage in {"update", "integration", "fixture", "failed_update"} else 0
-    )
-    assert calls.count(("store", "reload")) == (
-        0 if stage in {"warm", "integration", "fixture"} else 1
-    )
-    assert calls.count(("apps", "rebuild", "local_open_energy_planner", "--force")) == (
-        1 if stage == "update" else 0
-    )
-    assert calls.count(("apps", "install", "local_open_energy_planner")) == (
-        1 if stage in {"first", "removed"} else 0
-    )
-    marker = root / "source.json"
-    if late_mismatch and stage == "first":
-        assert not marker.exists()
-    else:
-        assert json.loads(marker.read_text()) == (
-            original if late_mismatch or stage == "failed_update" else expected
-        )
+    image_history, verified_packages = ([0], []) if refresh_failed else ([0, 2], ["verified"])
+    assert image_checks == image_history
+    assert package_checks == verified_packages
+    assert (
+        "Real Supervisor developer environment ready." in capsys.readouterr().out
+    ) is provisioned
+    expected_command_counts = {
+        ("core", "restart"): stage in {"update", "integration", "fixture", "failed_update"},
+        ("store", "reload"): stage not in {"warm", "integration", "fixture"},
+        ("apps", "rebuild", "local_open_energy_planner", "--force"): stage == "update",
+        ("apps", "install", "local_open_energy_planner"): stage in {"first", "removed"},
+    }
+    for command, called in expected_command_counts.items():
+        assert calls.count(command) == int(called)
+    assert _source_marker(marker) == (expected if provisioned else initial)
 
 
 @pytest.mark.parametrize(
@@ -376,7 +382,19 @@ def test_recreated_developer_namespace_replaces_only_supervisor_owned_containers
     assert (tmp_path / "engine-namespace").read_text() != "old-network-namespace"
 
 
-def test_sample_configuration_precedes_operational_connection_readiness(monkeypatch, capsys):
+@pytest.fixture
+def isolated_product_endpoint(monkeypatch):
+    """Provide private app metadata and the successful setup response for a local fixture."""
+    monkeypatch.setattr(provision_supervisor, "ha", lambda *args: {"ip_address": "172.30.33.0"})
+    monkeypatch.setattr(provision_supervisor, "run", lambda *args: "private-test-token")
+    monkeypatch.setattr(
+        provision_supervisor, "read_app", lambda *args: {"annual_estimate": {"days": 32}}
+    )
+
+
+def test_sample_configuration_precedes_operational_connection_readiness(
+    monkeypatch, capsys, isolated_product_endpoint
+):
     """Initial sample settings clear an operational not-ready issue before the strict Supervisor check runs."""
     monkeypatch.setattr(provision_supervisor.os, "environ", dict(provision_supervisor.os.environ))
     events = []
@@ -415,11 +433,6 @@ def test_sample_configuration_precedes_operational_connection_readiness(monkeypa
         assert await example_request("GET", "/v1/ev") == {"current": True}
         events.append("confirmed")
 
-    monkeypatch.setattr(provision_supervisor, "ha", lambda *args: {"ip_address": "172.30.33.0"})
-    monkeypatch.setattr(provision_supervisor, "run", lambda *args: "private-test-token")
-    monkeypatch.setattr(
-        provision_supervisor, "read_app", lambda *args: {"annual_estimate": {"days": 32}}
-    )
     monkeypatch.setattr(provision_supervisor.provision_sample_settings, "provision", sample)
     monkeypatch.setattr(provision_supervisor.provision_device_examples, "provision", examples)
     monkeypatch.setattr(

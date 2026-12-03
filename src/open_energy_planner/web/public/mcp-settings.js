@@ -17,7 +17,11 @@ async function api(path, method = "GET", body) {
         method, headers, body: JSON.stringify(body), cache: "no-store",
         redirect: "error", signal: AbortSignal.timeout(READ_TIMEOUT_MS)
     });
-    if (!response.ok) throw new Error("Access request failed.");
+    if (!response.ok) {
+        const error = new Error("Access request failed.");
+        error.status = response.status;
+        throw error;
+    }
     return response.json();
 }
 
@@ -43,7 +47,7 @@ function bindMcpSettings() {
         field("address").hidden = !url.value;
         field("prompt-row").hidden = !url.value;
         prompt.hidden = true;
-        copyStatus.hidden = true;
+        copyStatus.textContent = "";
     }
 
     /** Assemble a URL from a hostname and the port confirmed by Supervisor. */

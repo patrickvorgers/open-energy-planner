@@ -42,16 +42,20 @@ def validated_efficiency_stages(stages):
     previous_power = previous_delivered = 0
     checked = []
     for stage in stages:
-        if not isinstance(stage, (list, tuple)) or len(stage) != 2:
-            raise ValueError("Specify AC power and efficiency for every charging stage")
-        power = number(stage[0], 1, MAX_EV_POWER_W)
-        efficiency = number(stage[1], 1, FULL_SOC_PERCENT)
+        power, efficiency = _efficiency_stage(stage)
         delivered = power * efficiency
         if power != round(power) or power <= previous_power or delivered <= previous_delivered:
             raise ValueError("Each stage must increase both AC and battery power")
         checked.append((int(power), efficiency))
         previous_power, previous_delivered = power, delivered
     return tuple(checked)
+
+
+def _efficiency_stage(stage):
+    """Validate the shape and independent physical unit bounds of one AC stage."""
+    if not isinstance(stage, (list, tuple)) or len(stage) != 2:
+        raise ValueError("Specify AC power and efficiency for every charging stage")
+    return number(stage[0], 1, MAX_EV_POWER_W), number(stage[1], 1, FULL_SOC_PERCENT)
 
 
 def delivery_points(stages):
@@ -109,6 +113,16 @@ class EVWork:
 
     def __post_init__(self):
         """Require immutable identities, an aware time window and physically meaningful charge limits."""
+        self._validate_identity_and_window()
+        self._validate_charge_limits()
+
+        # Archived JSON represents the stage pairs as lists.
+        object.__setattr__(
+            self, "efficiency_stages", validated_efficiency_stages(self.efficiency_stages)
+        )
+
+    def _validate_identity_and_window(self):
+        """Check stable identities and require aware, ordered physical deadlines."""
         for value in (self.session_id, self.point_id, self.vehicle_id):
             if not isinstance(value, str) or not value or len(value) > 64:
                 raise ValueError("Invalid EV identity")
@@ -118,6 +132,9 @@ class EVWork:
             or self.deadline <= self.ready_at
         ):
             raise ValueError("Invalid EV charging window")
+
+    def _validate_charge_limits(self):
+        """Bound useful energy, SoC, and attainable whole-watt commands."""
         number(self.capacity_kwh, EV_ENERGY_TOLERANCE_KWH, MAX_EV_CAPACITY_KWH)
         number(self.initial_soc, 0, FULL_SOC_PERCENT)
         number(self.target_soc, 0, FULL_SOC_PERCENT)
@@ -127,11 +144,6 @@ class EVWork:
             raise ValueError("EV command limits require whole watts")
         if self.control not in ("on_off", "variable"):
             raise ValueError("Only controllable EV work enters the solver")
-
-        # Archived JSON represents the stage pairs as lists.
-        object.__setattr__(
-            self, "efficiency_stages", validated_efficiency_stages(self.efficiency_stages)
-        )
 
     @property
     def delivery_points(self):
@@ -230,31 +242,11 @@ def tail_options(work, intervals):
 
 def refine(problem, works):
     """Split exact EV stop/arrival/departure edges without freeing other devices' command groups."""
-    from open_energy_planner.installation.model import slice_interval
-
     grouped = tuple(
         replace(step, control_group=step.control_group or f"ev-control:{index}")
         for index, step in enumerate(problem.intervals)
     )
-    edges = set()
-    for work in works:
-        if work.required_kwh <= EV_ENERGY_TOLERANCE_KWH:
-            continue
-        durations = {seconds for _power, seconds in tail_options(work, grouped)}
-        for window in windows(work, grouped):
-            edges.update((window.start, window.end))
-            edges.update(
-                window.start + timedelta(seconds=seconds)
-                for seconds in durations
-                if seconds < window.duration_h * SECONDS_PER_HOUR
-            )
-    intervals, parents = [], []
-    for index, step in enumerate(grouped):
-        end = step.start + timedelta(hours=step.duration_h)
-        boundaries = sorted({step.start, end, *(edge for edge in edges if step.start < edge < end)})
-        for left, right in pairwise(boundaries):
-            intervals.append(slice_interval(step, left, right))
-            parents.append(index)
+    intervals, parents = _split_charge_intervals(grouped, _charging_edges(works, grouped))
     return replace(
         problem,
         intervals=tuple(intervals),
@@ -276,6 +268,37 @@ def refine(problem, works):
             for bonus in problem.export_bonuses
         ),
     )
+
+
+def _charging_edges(works, intervals):
+    """Collect viable departure, arrival and partial-stop timing boundaries."""
+    edges = set()
+    for work in works:
+        if work.required_kwh <= EV_ENERGY_TOLERANCE_KWH:
+            continue
+        durations = {seconds for _power, seconds in tail_options(work, intervals)}
+        for window in windows(work, intervals):
+            edges.update((window.start, window.end))
+            edges.update(
+                window.start + timedelta(seconds=seconds)
+                for seconds in durations
+                if seconds < window.duration_h * SECONDS_PER_HOUR
+            )
+    return edges
+
+
+def _split_charge_intervals(grouped, edges):
+    """Split only at interior EV edges and retain every original interval parent."""
+    from open_energy_planner.installation.model import slice_interval
+
+    intervals, parents = [], []
+    for index, step in enumerate(grouped):
+        end = step.start + timedelta(hours=step.duration_h)
+        boundaries = sorted({step.start, end, *(edge for edge in edges if step.start < edge < end)})
+        for left, right in pairwise(boundaries):
+            intervals.append(slice_interval(step, left, right))
+            parents.append(index)
+    return intervals, parents
 
 
 @dataclass(frozen=True)

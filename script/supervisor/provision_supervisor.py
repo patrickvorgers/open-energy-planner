@@ -95,11 +95,8 @@ class NoSupervisorRedirects(HTTPRedirectHandler):
         return
 
 
-def reload_acceptance_store():
-    """Reload only the disposable Supervisor store without the CLI's fixed 30-second timeout."""
-    if os.environ.get("OEP_SUPERVISOR_SMOKE") != "1":
-        raise IsolationError("Direct store reload requires disposable Supervisor acceptance")
-    require_private_engine()
+def _acceptance_store_token():
+    """Read the credential from the verified private Supervisor and CLI containers."""
     try:
         cli, supervisor = json.loads(run(*DOCKER, "inspect", "hassio_cli", "hassio_supervisor"))
         if (
@@ -118,10 +115,19 @@ def reload_acceptance_store():
             raise ValueError("Invalid private Supervisor credential")
     except (OSError, subprocess.SubprocessError, ValueError, TypeError, KeyError):
         raise RuntimeError("Cannot verify private Supervisor store access") from None
+    return tokens[0]
+
+
+def reload_acceptance_store():
+    """Reload only the disposable Supervisor store without the CLI's fixed 30-second timeout."""
+    if os.environ.get("OEP_SUPERVISOR_SMOKE") != "1":
+        raise IsolationError("Direct store reload requires disposable Supervisor acceptance")
+    require_private_engine()
+    token = _acceptance_store_token()
     request = Request(
         f"http://{PRIVATE_SUPERVISOR_ADDRESS}/store/reload",
         method="POST",
-        headers={"Authorization": f"Bearer {tokens[0]}"},
+        headers={"Authorization": f"Bearer {token}"},
     )
     opener = build_opener(ProxyHandler({}), NoSupervisorRedirects())
     try:
@@ -190,14 +196,34 @@ def source_digest(directory):
     return digest.hexdigest()
 
 
-def prepare_sources(previous):
-    """Stage an accepted CI pair, with candidate source staging confined to disposable acceptance."""
+def _source_pair():
+    """Select the verified CI pair or the disposable acceptance fixture."""
     if os.environ.get("OEP_SUPERVISOR_SMOKE") == "1":
         app = ROOT / ".local/dev/test-app"
         integration = ROOT / "custom_components/open_energy_planner"
     else:
         _manifest, bundle = dev_bundle.load(ROOT)
         app, integration = bundle / "app", bundle / "integration"
+    return app, integration
+
+
+def _seed_sample_configuration(core):
+    """Seed missing sample files while preserving established configuration."""
+    for name, source in (
+        ("configuration.yaml", ROOT / "test_environment/configuration.yaml"),
+        ("oep-test.yaml", ROOT / "test_environment/dashboard.yaml"),
+    ):
+        destination = core / name
+        if not destination.exists():
+            shutil.copyfile(source, destination)
+    automation = core / "automations.yaml"
+    if not automation.exists():
+        automation.write_text("[]\n", encoding="utf-8")
+
+
+def prepare_sources(previous):
+    """Stage an accepted CI pair, with candidate source staging confined to disposable acceptance."""
+    app, integration = _source_pair()
     validate_sources(
         ROOT, (app.relative_to(ROOT), integration.relative_to(ROOT), "test_environment")
     )
@@ -224,17 +250,7 @@ def prepare_sources(previous):
     ):
         if expected[key] != previous.get(key):
             public_tree(source, integrations / name)
-    # Only the first start supplies sample configuration. Existing intent is authoritative.
-    for name, source in (
-        ("configuration.yaml", ROOT / "test_environment/configuration.yaml"),
-        ("oep-test.yaml", ROOT / "test_environment/dashboard.yaml"),
-    ):
-        destination = core / name
-        if not destination.exists():
-            shutil.copyfile(source, destination)
-    automation = core / "automations.yaml"
-    if not automation.exists():
-        automation.write_text("[]\n", encoding="utf-8")
+    _seed_sample_configuration(core)
     return expected
 
 
@@ -432,6 +448,26 @@ def _start_platform():
     require_platform_images()
 
 
+def _ensure_app_started(app_changed):
+    """Reconcile the app source and wait for the installed app to start."""
+    installed_apps = ha("apps").get("addons", [])
+    app_installed = any(app_record["slug"] == APP_SLUG for app_record in installed_apps)
+    if not app_installed or app_changed:
+        ha("store", "reload")
+    if not app_installed:
+        ha("apps", "install", APP_SLUG)
+    elif app_changed:
+        ha("apps", "rebuild", APP_SLUG, "--force")
+    if ha("apps", "info", APP_SLUG).get("state") != "started":
+        ha("apps", "start", APP_SLUG)
+    print("OEP is installed through the actual Supervisor.", flush=True)
+    wait_for(
+        lambda: ha("apps", "info", APP_SLUG).get("state") == "started",
+        "the installed OEP app",
+        timeout=APP_READY_TIMEOUT_SECONDS,
+    )
+
+
 def main():
     """Provision the isolated local app once, preserving its storage and skipping unchanged rebuilds."""
     import fcntl
@@ -455,23 +491,7 @@ def main():
         )
         asyncio.run(provision_ha.provision())
         print("Home Assistant onboarding is ready.", flush=True)
-        installed_apps = ha("apps").get("addons", [])
-        app_installed = any(app_record["slug"] == APP_SLUG for app_record in installed_apps)
-        app_changed = expected.get("app") != previous.get("app")
-        if not app_installed or app_changed:
-            ha("store", "reload")
-        if not app_installed:
-            ha("apps", "install", APP_SLUG)
-        elif app_changed:
-            ha("apps", "rebuild", APP_SLUG, "--force")
-        if ha("apps", "info", APP_SLUG).get("state") != "started":
-            ha("apps", "start", APP_SLUG)
-        print("OEP is installed through the actual Supervisor.", flush=True)
-        wait_for(
-            lambda: ha("apps", "info", APP_SLUG).get("state") == "started",
-            "the installed OEP app",
-            timeout=APP_READY_TIMEOUT_SECONDS,
-        )
+        _ensure_app_started(expected.get("app") != previous.get("app"))
         asyncio.run(finish_setup())
         if os.environ.get("OEP_SUPERVISOR_SMOKE") != "1":
             wait_for(

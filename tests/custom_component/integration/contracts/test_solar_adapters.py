@@ -319,83 +319,124 @@ def _assert_naive_provider_daily_total_night_coverage():
     assert integral(rows, day_start, day_start + timedelta(days=1)) == pytest.approx(1)
 
 
+async def _accepted_core_solar_provider(hass, oep_entry, url):
+    """Make HA publish a real selected provider and verify its accepted roof geometry."""
+    from aiohttp import ClientSession
+    from homeassistant.config_entries import ConfigEntry, ConfigEntryState
+
+    from tests.custom_component.support.chain import TOKEN, configure_energy
+
+    configured = ConfigEntry(
+        data={"latitude": 52, "longitude": 6},
+        options={"inverter_size": 12000},
+        domain="forecast_solar",
+        entry_id="eleven",
+        source="user",
+        title="Roof",
+        unique_id=None,
+        version=2,
+        state=ConfigEntryState.LOADED,
+        minor_version=1,
+        discovery_keys=MappingProxyType({}),
+        subentries_data=[
+            {
+                "subentry_id": "plane",
+                "subentry_type": "plane",
+                "title": "Roof plane",
+                "unique_id": None,
+                "data": {"modules_power": 3410, "azimuth": 205, "declination": 45},
+            }
+        ],
+    )
+    hass.config_entries._entries[configured.entry_id] = configured
+    hass.states.async_set(
+        "sensor.roof",
+        12,
+        {
+            "unit_of_measurement": "kWh",
+            "device_class": "energy",
+            "state_class": "total_increasing",
+        },
+    )
+    await configure_energy(
+        hass,
+        oep_entry,
+        [
+            {
+                "type": "solar",
+                "stat_energy_from": "sensor.roof",
+                "config_entry_solar_forecast": ["eleven"],
+            }
+        ],
+    )
+    async with (
+        ClientSession(headers={"Authorization": f"Bearer {TOKEN}"}) as session,
+        session.get(url + "/v1/setup") as response,
+    ):
+        assert response.status == 200
+        result = await response.json()
+    proposal = result["catalogue"]["data"]["suggestions"]["solar_configurations"][0]
+    assert proposal["issue"] is None
+    assert proposal["providers"][0]["panels"] == [
+        {
+            "panel_id": "eleven.plane",
+            "name": "Roof",
+            "capacity_w": 3410,
+            "azimuth": 205,
+            "tilt": 45,
+        }
+    ]
+    return configured, proposal
+
+
+async def _assert_discovered_provider_boundaries(bridge, proposal, day):
+    """Distinguish a cached reading with exact night gaps from an observed refresh."""
+    from datetime import timedelta
+
+    from homeassistant.util import dt as dt_util
+
+    initial = await bridge.capture([proposal], dt_util.utcnow())
+    forwarded = initial["groups"][0]["providers"][0]
+    assert forwarded["provider_refreshed_at"] is None
+    assert forwarded["provider_issued_at"] is None
+    steps = {row["start"]: row["kwh"] for row in forwarded["steps"]}
+    assert steps[day.isoformat()] == 0
+    assert steps[(day + timedelta(hours=11)).isoformat()] == 0.4
+    assert steps[(day + timedelta(hours=12)).isoformat()] == 0
+    assert (day + timedelta(hours=7)).isoformat() not in steps
+    assert steps[(day + timedelta(hours=19)).isoformat()] == 0
+    return forwarded["configuration_revision"]
+
+
+async def _post_captured_forecast(url, capture):
+    """Require the actual app to accept the normalized provider report."""
+    from aiohttp import ClientSession
+
+    from tests.custom_component.support.chain import TOKEN
+
+    async with (
+        ClientSession(headers={"Authorization": f"Bearer {TOKEN}"}) as session,
+        session.post(url + "/v1/solar/ha-forecasts", json=capture) as response,
+    ):
+        assert response.status == 200, await response.text()
+
+
 def test_selected_core_planes_reach_the_app_catalogue():
     """Real Energy associations preserve exact planes across the authenticated HA/app exchange."""
     from datetime import timedelta
 
-    from aiohttp import ClientSession
     from forecast_solar import Estimate
     from homeassistant.components.forecast_solar.coordinator import (
         ForecastSolarDataUpdateCoordinator,
     )
-    from homeassistant.config_entries import ConfigEntry, ConfigEntryState
     from homeassistant.util import dt as dt_util
 
-    from tests.custom_component.support.chain import TOKEN, configure_energy, running_chain
+    from tests.custom_component.support.chain import running_chain
 
     async def scenario():
         """Seed a loaded Forecast.Solar cache without making external provider requests."""
         async with running_chain(live=True, recorder=True) as (hass, oep_entry, url, _root):
-            configured = ConfigEntry(
-                data={"latitude": 52, "longitude": 6},
-                options={"inverter_size": 12000},
-                domain="forecast_solar",
-                entry_id="eleven",
-                source="user",
-                title="Roof",
-                unique_id=None,
-                version=2,
-                state=ConfigEntryState.LOADED,
-                minor_version=1,
-                discovery_keys=MappingProxyType({}),
-                subentries_data=[
-                    {
-                        "subentry_id": "plane",
-                        "subentry_type": "plane",
-                        "title": "Roof plane",
-                        "unique_id": None,
-                        "data": {"modules_power": 3410, "azimuth": 205, "declination": 45},
-                    }
-                ],
-            )
-            hass.config_entries._entries[configured.entry_id] = configured
-            hass.states.async_set(
-                "sensor.roof",
-                12,
-                {
-                    "unit_of_measurement": "kWh",
-                    "device_class": "energy",
-                    "state_class": "total_increasing",
-                },
-            )
-            await configure_energy(
-                hass,
-                oep_entry,
-                [
-                    {
-                        "type": "solar",
-                        "stat_energy_from": "sensor.roof",
-                        "config_entry_solar_forecast": ["eleven"],
-                    }
-                ],
-            )
-            async with (
-                ClientSession(headers={"Authorization": f"Bearer {TOKEN}"}) as session,
-                session.get(url + "/v1/setup") as response,
-            ):
-                assert response.status == 200
-                result = await response.json()
-            proposal = result["catalogue"]["data"]["suggestions"]["solar_configurations"][0]
-            assert proposal["issue"] is None
-            assert proposal["providers"][0]["panels"] == [
-                {
-                    "panel_id": "eleven.plane",
-                    "name": "Roof",
-                    "capacity_w": 3410,
-                    "azimuth": 205,
-                    "tilt": 45,
-                }
-            ]
+            configured, proposal = await _accepted_core_solar_provider(hass, oep_entry, url)
             coordinator = ForecastSolarDataUpdateCoordinator(hass, configured)
             configured.runtime_data = coordinator
             day = dt_util.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
@@ -421,29 +462,15 @@ def test_selected_core_planes_reach_the_app_catalogue():
 
             assert await forecast_solar_prediction(hass, configured)
             bridge = oep_entry.runtime_data.solar_forecast_bridge
-            initial = await bridge.capture([proposal], dt_util.utcnow())
-            forwarded = initial["groups"][0]["providers"][0]
-            assert forwarded["provider_refreshed_at"] is None
-            assert forwarded["provider_issued_at"] is None
-            steps = {row["start"]: row["kwh"] for row in forwarded["steps"]}
-            assert steps[day.isoformat()] == 0
-            assert steps[(day + timedelta(hours=11)).isoformat()] == 0.4
-            assert steps[(day + timedelta(hours=12)).isoformat()] == 0
-            assert (day + timedelta(hours=7)).isoformat() not in steps
-            assert steps[(day + timedelta(hours=19)).isoformat()] == 0
+            initial_revision = await _assert_discovered_provider_boundaries(bridge, proposal, day)
             coordinator.async_set_updated_data(estimate)
             refreshed = await bridge.capture([proposal], dt_util.utcnow())
             assert refreshed["groups"][0]["providers"][0]["provider_refreshed_at"] is not None
             assert refreshed["groups"][0]["providers"][0]["provider_issued_at"] is None
-            initial_revision = forwarded["configuration_revision"]
             assert (
                 refreshed["groups"][0]["providers"][0]["configuration_revision"] == initial_revision
             )
-            async with (
-                ClientSession(headers={"Authorization": f"Bearer {TOKEN}"}) as session,
-                session.post(url + "/v1/solar/ha-forecasts", json=refreshed) as response,
-            ):
-                assert response.status == 200, await response.text()
+            await _post_captured_forecast(url, refreshed)
             hass.config_entries.async_update_entry(
                 configured,
                 options={
@@ -466,11 +493,7 @@ def test_selected_core_planes_reach_the_app_catalogue():
             assert changed_provider["configuration_revision"] != initial_revision
             assert changed_provider["provider_refreshed_at"] is not None
             assert "never-forward-config-key" not in str(changed)
-            async with (
-                ClientSession(headers={"Authorization": f"Bearer {TOKEN}"}) as session,
-                session.post(url + "/v1/solar/ha-forecasts", json=changed) as response,
-            ):
-                assert response.status == 200, await response.text()
+            await _post_captured_forecast(url, changed)
             assert replacement._listeners
             bridge.close()
             assert not coordinator._listeners
@@ -644,6 +667,116 @@ def test_optional_solar_geometry_uses_actual_transfer_envelope(monkeypatch, over
     assert body == original
 
 
+def _extend_solar_catalogue(body):
+    """Exercise pagination with valid extra sensors that have no usable provider."""
+    template = body["entities"][-1]
+    for index in range(1600):
+        entity_id = f"sensor.solar_meter_{index:04}"
+        body["entities"].append(
+            {
+                **template,
+                "entity_id": entity_id,
+                "name": f"Synthetic solar source {index:04}",
+            }
+        )
+        body["suggestions"]["solar_sources"].append(entity_id)
+        body["suggestions"]["terms"].append({"entity_id": entity_id, "sign": 1})
+        body["suggestions"]["solar_configurations"].append(
+            {
+                "entity_id": entity_id,
+                "providers": [],
+                "issue": "solar_configuration_not_available",
+            }
+        )
+
+
+def _assert_large_catalogue_evidence(coordinator, accepted, wire_sizes, evidence_properties):
+    """Record the exact accepted projection and the request/reply size boundaries."""
+    import json
+
+    assert coordinator.devices == accepted["devices"]
+    reply_bytes = len(json.dumps(accepted).encode())
+    assert 262144 < reply_bytes < 4194304
+    assert len(coordinator.devices) == 1602
+    evidence_properties.extend(
+        [
+            ("catalogue_reply_bytes", reply_bytes),
+            ("catalogue_devices", len(coordinator.devices)),
+            ("largest_source_page_bytes", max(wire_sizes)),
+        ]
+    )
+
+
+async def _assert_original_solar_receipt(coordinator, root, uploaded, captured):
+    """Verify immutable AC quarters and refuse changed Energy associations through the real app."""
+    import json
+    from copy import deepcopy
+
+    from aiohttp import ClientResponseError
+
+    from tests.database.support.archive import list_documents, read_document
+
+    receipt_names = [
+        name
+        for name in await coordinator.hass.async_add_executor_job(
+            list_documents, root / "app", "solar"
+        )
+        if name.startswith("ha-receipt-")
+    ]
+    assert len(receipt_names) == 1
+    receipt_text = await coordinator.hass.async_add_executor_job(
+        read_document, root / "app", "solar", receipt_names[0]
+    )
+    receipt = json.loads(receipt_text)
+    assert receipt["entity_id"] == "sensor.small"
+    assert receipt["prediction"]["configuration"]["entry_id"] == "other"
+    saved_steps = receipt["prediction"]["steps"]
+    assert len(saved_steps) == 1
+    assert datetime.fromisoformat(saved_steps[0]["start"]) == captured
+    assert saved_steps[0]["duration_h"] == 0.25
+    assert saved_steps[0]["kwh"] == 0.25
+    for change in ("unknown_meter", "changed_provider"):
+        invalid = deepcopy(uploaded)
+        if change == "unknown_meter":
+            invalid["groups"][0]["entity_id"] = "sensor.not_selected"
+        else:
+            invalid["groups"][0]["providers"][0]["configuration"]["entry_id"] = "changed-provider"
+        with pytest.raises(ClientResponseError) as rejected:
+            await coordinator.client.request("POST", "/v1/solar/ha-forecasts", invalid)
+        assert rejected.value.status == 400
+    assert (
+        await coordinator.hass.async_add_executor_job(
+            read_document, root / "app", "solar", receipt_names[0]
+        )
+        == receipt_text
+    )
+
+
+def _cache_solar_forecast_providers(hass, oep_entry, providers, captured):
+    """Seed each actual coordinator cache with an independent end-labelled quarter."""
+    import logging
+    from datetime import timedelta
+
+    from forecast_solar import Estimate
+    from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
+
+    end = captured + timedelta(minutes=15)
+    for provider in providers:
+        cache = DataUpdateCoordinator(
+            hass, logging.getLogger(__name__), name=provider.title, config_entry=oep_entry
+        )
+        cache.async_set_updated_data(
+            Estimate(
+                watts={captured: 1000, end: 1000},
+                wh_period={captured: 200, end: 250},
+                wh_days={},
+                api_rate_limit=12,
+                api_timezone="UTC",
+            )
+        )
+        provider.runtime_data = cache
+
+
 @pytest.mark.parametrize("transfer_result", ["accepted", "accepted_large", "partial", "mixed"])
 def test_forecast_capture_uses_only_accepted_normalized_catalogue(
     monkeypatch, transfer_result, request
@@ -651,13 +784,9 @@ def test_forecast_capture_uses_only_accepted_normalized_catalogue(
     """Only accepted normalized geometry reaches real forecast capture and authenticated app parsing."""
     evidence_properties = request.node.user_properties
     import json
-    import logging
     from copy import deepcopy
-    from datetime import timedelta
 
     from aiohttp import ClientSession
-    from forecast_solar import Estimate
-    from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
     from homeassistant.util import dt as dt_util
 
     from custom_components.open_energy_planner import catalogue as catalogue_module
@@ -681,25 +810,7 @@ def test_forecast_capture_uses_only_accepted_normalized_catalogue(
             captured = dt_util.utcnow()
             body, providers = _solar_transfer_fixture(monkeypatch, 1, captured)
             if transfer_result == "accepted_large":
-                template = body["entities"][-1]
-                for index in range(1600):
-                    entity_id = f"sensor.solar_meter_{index:04}"
-                    body["entities"].append(
-                        {
-                            **template,
-                            "entity_id": entity_id,
-                            "name": f"Synthetic solar source {index:04}",
-                        }
-                    )
-                    body["suggestions"]["solar_sources"].append(entity_id)
-                    body["suggestions"]["terms"].append({"entity_id": entity_id, "sign": 1})
-                    body["suggestions"]["solar_configurations"].append(
-                        {
-                            "entity_id": entity_id,
-                            "providers": [],
-                            "issue": "solar_configuration_not_available",
-                        }
-                    )
+                _extend_solar_catalogue(body)
             original = deepcopy(body)
             lookup = {provider.entry_id: provider for provider in providers}
             original_get_entry = hass.config_entries.async_get_entry
@@ -709,21 +820,7 @@ def test_forecast_capture_uses_only_accepted_normalized_catalogue(
                 return lookup.get(identity) or original_get_entry(identity)
 
             monkeypatch.setattr(hass.config_entries, "async_get_entry", get_entry)
-            end = captured + timedelta(minutes=15)
-            for provider in providers:
-                cache = DataUpdateCoordinator(
-                    hass, logging.getLogger(__name__), name=provider.title, config_entry=oep_entry
-                )
-                cache.async_set_updated_data(
-                    Estimate(
-                        watts={captured: 1000, end: 1000},
-                        wh_period={captured: 200, end: 250},
-                        wh_days={},
-                        api_rate_limit=12,
-                        api_timezone="UTC",
-                    )
-                )
-                provider.runtime_data = cache
+            _cache_solar_forecast_providers(hass, oep_entry, providers, captured)
 
             async def catalogue(_hass, *, selected=None):
                 """Supply the same captured immutable metadata to the real transfer coordinator."""
@@ -800,59 +897,10 @@ def test_forecast_capture_uses_only_accepted_normalized_catalogue(
                 assert after["entities"] == original["entities"]
                 assert after["suggestions"]["terms"] == original["suggestions"]["terms"]
                 if transfer_result == "accepted_large":
-                    assert coordinator.devices == accepted_devices[0]["devices"]
-                    reply_bytes = len(json.dumps(accepted_devices[0]).encode())
-                    assert 262144 < reply_bytes < 4194304
-                    assert len(coordinator.devices) == 1602
-                    evidence_properties.extend(
-                        [
-                            ("catalogue_reply_bytes", reply_bytes),
-                            ("catalogue_devices", len(coordinator.devices)),
-                            ("largest_source_page_bytes", max(wire_sizes)),
-                        ]
+                    _assert_large_catalogue_evidence(
+                        coordinator, accepted_devices[0], wire_sizes, evidence_properties
                     )
-                    from aiohttp import ClientResponseError
-
-                    from tests.database.support.archive import list_documents, read_document
-
-                    receipt_names = [
-                        name
-                        for name in await hass.async_add_executor_job(
-                            list_documents, _root / "app", "solar"
-                        )
-                        if name.startswith("ha-receipt-")
-                    ]
-                    assert len(receipt_names) == 1
-                    receipt_text = await hass.async_add_executor_job(
-                        read_document, _root / "app", "solar", receipt_names[0]
-                    )
-                    receipt = json.loads(receipt_text)
-                    assert receipt["entity_id"] == "sensor.small"
-                    assert receipt["prediction"]["configuration"]["entry_id"] == "other"
-                    saved_steps = receipt["prediction"]["steps"]
-                    assert len(saved_steps) == 1
-                    assert datetime.fromisoformat(saved_steps[0]["start"]) == captured
-                    assert saved_steps[0]["duration_h"] == 0.25
-                    assert saved_steps[0]["kwh"] == 0.25
-                    for change in ("unknown_meter", "changed_provider"):
-                        invalid = deepcopy(uploads[0])
-                        if change == "unknown_meter":
-                            invalid["groups"][0]["entity_id"] = "sensor.not_selected"
-                        else:
-                            invalid["groups"][0]["providers"][0]["configuration"]["entry_id"] = (
-                                "changed-provider"
-                            )
-                        with pytest.raises(ClientResponseError) as rejected:
-                            await coordinator.client.request(
-                                "POST", "/v1/solar/ha-forecasts", invalid
-                            )
-                        assert rejected.value.status == 400
-                    assert (
-                        await hass.async_add_executor_job(
-                            read_document, _root / "app", "solar", receipt_names[0]
-                        )
-                        == receipt_text
-                    )
+                    await _assert_original_solar_receipt(coordinator, _root, uploads[0], captured)
             else:
                 assert not catalogue_accepted
                 assert captures == uploads == predicted_entries == []

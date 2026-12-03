@@ -39,14 +39,20 @@ MAX_TCP_PORT = 65535
 IPV6_VERSION = 6
 
 
-def _discovery_target(host, port, properties):
-    """Validate advertisement hints and normalize the pinned HTTPS endpoint."""
+def _discovery_identity(properties):
+    """Read the advertised identity and pin without trusting either as authority."""
     instance = properties["instance_id"]
     pin = properties["fingerprint"]
     if not isinstance(instance, str) or not re.fullmatch(r"[a-f0-9-]{36}", instance):
         raise ValueError()
     if not isinstance(pin, str) or not re.fullmatch(r"[a-f0-9]{64}", pin):
         raise ValueError()
+    return instance, pin
+
+
+def _discovery_target(host, port, properties):
+    """Validate advertisement hints and normalize the pinned HTTPS endpoint."""
+    instance, pin = _discovery_identity(properties)
     if (
         properties.get("release") != RELEASE
         or type(port) is not int
@@ -132,17 +138,10 @@ class PlannerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         except (KeyError, ValueError, TypeError):
             return self.async_abort(reason="invalid_discovery")
         await self.async_set_unique_id(instance)
-        existing = self._async_current_entries()
-        for entry in existing:
-            if entry.unique_id != instance or not entry.data.get("fingerprint"):
-                continue
-            if entry.data["fingerprint"] != pin:
-                return self.async_abort(reason="identity_changed")
-            if getattr(self, "_repair", False) or automatic_secret is not None:
-                continue
-            if entry.data.get("replacement_pending") and not entry.disabled_by:
-                return await self._bind(instance, {**entry.data, "url": url}, reconnect_entry=entry)
-            return await self._refresh_discovered_address(entry, instance, url)
+        resume = not getattr(self, "_repair", False) and automatic_secret is None
+        existing = await self._reconcile_discovered_entry(instance, pin, url, resume=resume)
+        if existing is not None:
+            return existing
         self._pair_url, self._pair_pin, self._pair_instance = url, pin, instance
         self._pair_secret = secrets.token_urlsafe(PAIRING_CREDENTIAL_ENTROPY_BYTES)
         proof = hashlib.sha256(self._pair_secret.encode()).hexdigest()
@@ -158,6 +157,21 @@ class PlannerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             self._wait_for_consent(), "OEP app consent"
         )
         return await self.async_step_pairing()
+
+    async def _reconcile_discovered_entry(self, instance, pin, url, *, resume):
+        """Keep a saved pin authoritative and resume or refresh an existing entry when allowed."""
+        for entry in self._async_current_entries():
+            if entry.unique_id != instance or not entry.data.get("fingerprint"):
+                continue
+            if entry.data["fingerprint"] != pin:
+                return self.async_abort(reason="identity_changed")
+            if resume:
+                if entry.data.get("replacement_pending") and not entry.disabled_by:
+                    return await self._bind(
+                        instance, {**entry.data, "url": url}, reconnect_entry=entry
+                    )
+                return await self._refresh_discovered_address(entry, instance, url)
+        return None
 
     async def _refresh_discovered_address(self, entry, instance, url):
         """Confirm a changed endpoint before updating an existing paired connection."""
@@ -287,10 +301,14 @@ class PlannerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 (item for item in entries if item.unique_id == instance), entries[0]
             )
             return await self._bind_existing(
-                entry, entries, instance, data, reconnecting=reconnect_entry is not None
+                entry,
+                entries,
+                instance,
+                data,
+                verify_update=reconnect_entry is not None or len(entries) > 1,
             )
 
-    async def _bind_existing(self, entry, entries, instance, data, *, reconnecting):
+    async def _bind_existing(self, entry, entries, instance, data, *, verify_update):
         """Reconcile an existing binding while the caller holds the binding lock."""
         replacing = entry.unique_id != instance
         if not _can_replace_binding(entry, data, replacing):
@@ -300,18 +318,23 @@ class PlannerConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         data = _binding_projection(entry, data, replacing)
         manager = self.hass.config_entries
         try:
-            if replacing or len(entries) > 1 or reconnecting:
-                await self._verify_binding(instance, data)
-            if replacing:
-                loaded = await self._replace_entry(manager, entry, instance, data)
-            else:
-                loaded = await self._update_entry(manager, entry, data)
+            loaded = await self._load_binding(
+                manager, entry, instance, data, replacing=replacing, verify_update=verify_update
+            )
             if not loaded or not await self._complete_binding(manager, entries, entry):
                 return self.async_abort(reason="pairing_failed")
         except (ClientError, TimeoutError, ValueError, HomeAssistantError, OSError):
             logging.getLogger(__name__).debug("App connection update failed", exc_info=True)
             return self.async_abort(reason="pairing_failed")
         return self.async_abort(reason="already_configured")
+
+    async def _load_binding(self, manager, entry, instance, data, *, replacing, verify_update):
+        """Verify when required before installing a replacement or updating the same entry."""
+        if replacing or verify_update:
+            await self._verify_binding(instance, data)
+        if replacing:
+            return await self._replace_entry(manager, entry, instance, data)
+        return await self._update_entry(manager, entry, data)
 
     async def _verify_binding(self, instance, data):
         """Verify the live identity before resuming setup or withdrawing any devices."""
