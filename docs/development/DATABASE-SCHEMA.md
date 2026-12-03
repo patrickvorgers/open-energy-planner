@@ -185,8 +185,10 @@ above its retained maximum while creating a new live-subscription epoch.
 Completed requires `usable` to be true. Writes and startup prune records whose
 start is over seven days old. Hourly housekeeping also prunes idle installations.
 Reads enforce the rolling boundary. Upsert
-and pruning share a transaction. Live replay, availability, schedules and
-notification projections remain process-local. See [activity events](ACTIVITY-EVENTS.md)
+and pruning share a transaction. Startup batches the interruption updates in
+the same recovery transaction as pruning and terminal-outcome reads. Each
+interrupted execution keeps its identity, original start, and existing context.
+Live replay, availability, schedules and notification projections remain process-local. See [activity events](ACTIVITY-EVENTS.md)
 for asynchronous-write limits and subscription recovery.
 
 ## Relationships with plans
