@@ -8,7 +8,13 @@ def test_five_pages_and_workspace_share_only_concurrent_session_reads(app_page):
     """Five real pages and the nested workspace make one public read each, with no authorization header."""
     page, url = app_page
     pending_reads = []
-    page.route("**/setup/session", lambda route: pending_reads.append(route))
+
+    def hold(route):
+        """Signal only after Playwright receives the real public session request."""
+        pending_reads.append(route)
+        page.evaluate("count => {window.sessionHeldCount = count;}", len(pending_reads))
+
+    page.route("**/setup/session", hold)
     for path in (
         "/overview",
         "/setup",
@@ -20,6 +26,7 @@ def test_five_pages_and_workspace_share_only_concurrent_session_reads(app_page):
         pending_reads.clear()
         # Keep the real read outstanding until the page and its iframe have run their startup scripts.
         page.goto(url + path, wait_until="load")
+        page.wait_for_function("() => window.sessionHeldCount >= 1")
         assert len(pending_reads) == 1, path
         read = pending_reads[0]
         assert "authorization" not in read.request.headers

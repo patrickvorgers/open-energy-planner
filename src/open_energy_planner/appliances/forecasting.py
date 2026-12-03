@@ -411,8 +411,12 @@ def build_components(
             else controlled_days.get(item["entity_id"], ()),
         )
 
+    reconstruct = DemandReconstructor().reconstruct
     records, forecasts = _separate_ready_consumers(
-        configuration.timezone, selected, histories, now, forecast_selected
+        configuration.timezone,
+        selected,
+        partial(reconstruct, histories=histories, before=now),
+        forecast_selected,
     )
     separated = [item["entity_id"] for item in records]
     configuration = replace(
@@ -422,9 +426,7 @@ def build_components(
         ),
     )
     try:
-        residual = DemandReconstructor().reconstruct(
-            configuration, (*household_histories, *histories), before=now
-        )
+        residual = reconstruct(configuration, (*household_histories, *histories), before=now)
         residual_configuration = replace(configuration, exclusions=())
         _, remaining, residual_selection, baseline_forecast = forecast_component(
             residual_configuration,
@@ -440,11 +442,9 @@ def build_components(
     except ValueError:
         return None, _unavailable_composition(records)
     return _combine_ready_consumers(
-        residual_configuration,
-        now,
-        weather_version,
-        forecasts,
         remaining,
+        forecasts,
+        weather_version,
         {
             "devices": records,
             "residual_baseline": baseline,
@@ -474,13 +474,13 @@ def _component_admission_issue(configuration, selected, options):
     return None
 
 
-def _separate_ready_consumers(timezone, selected, histories, now, forecast_selected):
+def _separate_ready_consumers(timezone, selected, reconstruct_selected, forecast_selected):
     """Forecast each ready meter and produce matching records in selection order."""
     records, forecasts = [], []
     for item in selected:
         try:
             single = DemandConfiguration(timezone, 0, (EnergyTerm(item["entity_id"], 1),))
-            samples = DemandReconstructor().reconstruct(single, histories, before=now)
+            samples = reconstruct_selected(single)
             model, forecast, selection, baseline_forecast = forecast_selected(single, samples, item)
         except ValueError:
             continue
@@ -521,11 +521,9 @@ def _unavailable_composition(records):
 
 
 def _combine_ready_consumers(
-    configuration,
-    now,
-    weather_version,
-    forecasts,
     remaining,
+    forecasts,
+    weather_version,
     evidence,
     *,
     has_unavailable_components,
@@ -551,7 +549,7 @@ def _combine_ready_consumers(
         forecast = DemandForecast(
             # Keep the public household boundary unchanged. Selection family and
             # training identity additionally retain the component configuration.
-            configuration.version,
+            remaining.configuration_version,
             digest(
                 [
                     evidence["configuration_version"],
@@ -559,7 +557,7 @@ def _combine_ready_consumers(
                     [part.version for part in forecasts],
                 ]
             ),
-            now,
+            remaining.issued_at,
             COMPOSITE_MODEL_ID,
             total,
             (),
@@ -664,6 +662,11 @@ def _component_selection_result(models, forecasts, selection):
     return models[chosen], forecasts[chosen], selection, forecasts["baseline"]
 
 
+def _needs_component_replay(jobs, documents, windows, models):
+    """Compare fitted alternatives only when a durable archive and original windows are available."""
+    return jobs is not None and documents is not None and bool(windows) and len(models) > 1
+
+
 def component(
     configuration,
     samples,
@@ -747,7 +750,7 @@ def component(
         excluded_dates=excluded_dates,
         replays=replays,
     )
-    if replay_jobs is not None and documents is not None and replay_windows and len(models) > 1:
+    if _needs_component_replay(replay_jobs, documents, replay_windows, models):
         replay_inputs = replay.DeviceReplayInputs(
             configuration,
             samples,

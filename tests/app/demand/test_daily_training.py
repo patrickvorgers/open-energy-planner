@@ -27,6 +27,7 @@ from open_energy_planner.demand.calculation.model import (
     EnergyTerm,
     digest,
 )
+from open_energy_planner.demand.evaluation import evaluation_cutoffs
 from open_energy_planner.demand.runtime import DemandRuntime
 from open_energy_planner.demand.storage import DemandStore
 from open_energy_planner.demand.training import daily_models
@@ -721,6 +722,37 @@ def test_household_runtime_uses_one_daily_binding_without_weather_candidate(
     assert [learner.call_count for learner in fit_counts] == [1, 1, 0]
     assert len(list(demand_store.documents.iter_prefix("active-training-"))) == 1
     assert runtime.forecast.model == "weekday-hour-v2"
+
+
+def test_incomplete_decision_window_reverts_to_baseline_and_retains_shadow(
+    demand_store, configuration
+):
+    """A missing realization hour invalidates promotion but keeps the original prediction."""
+    runtime = household_runtime(demand_store, configuration)
+    runtime.scorer = SimpleNamespace(
+        cost=lambda *_args: pytest.fail("Incomplete first window must fail before scoring")
+    )
+    history = runtime.histories["sensor.house"]
+    missing_at = evaluation_cutoffs(NOW)[0] + timedelta(hours=1)
+    runtime.histories["sensor.house"] = replace(
+        history, hours=tuple(hour for hour in history.hours if hour.start != missing_at)
+    )
+    runtime.data_versions["sensor.house"] = "gap-in-decision-window"
+    runtime.select_learned(True)
+
+    assert runtime.install(runtime.build(runtime.job(NOW)), NOW)
+    assert runtime.model_status == "shadow_feature_or_evaluation_coverage_missing"
+    assert runtime.comparison is None
+    assert runtime.forecast == runtime.baseline
+    assert runtime.forecast.model == "weekday-hour-v2"
+    assert runtime.candidate.model == "ridge-v2"
+    documents = demand_store.documents
+    document = documents.read("quality-candidates-" + runtime.forecast.version + ".json")
+    assert document["forecasts"] == [
+        {"version": runtime.forecast.version, "model": runtime.forecast.model},
+        {"version": runtime.candidate.version, "model": runtime.candidate.model},
+    ]
+    assert documents.exists("forecast-" + runtime.candidate.version + ".json")
 
 
 @pytest.mark.parametrize("remaining_hours,scorer", [(144, False), (0, False), (0, True)])
