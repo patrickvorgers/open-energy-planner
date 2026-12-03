@@ -65,6 +65,37 @@ def test_ev_fixture_fills_only_missing_owned_energy_power_links(existing_power):
     asyncio.run(scenario())
 
 
+async def _retain_explicit_wallbox_power(hass, entry, retained_power):
+    """Install one explicitly owned grid-independent wallbox power choice before fixture setup."""
+    from homeassistant.components.energy.data import async_get_manager
+    from homeassistant.helpers import entity_registry as er
+
+    registry = er.async_get(hass)
+    registry.async_get_or_create(
+        "sensor",
+        "oep_test_fixture",
+        "retained_wallbox_power",
+        config_entry=entry,
+        suggested_object_id="retained_wallbox_power",
+        original_device_class="power",
+        unit_of_measurement="W",
+    )
+    hass.states.async_set(
+        retained_power, "456", {"unit_of_measurement": "W", "device_class": "power"}
+    )
+    meter = registry.async_get_or_create(
+        "sensor",
+        "oep_test_fixture",
+        "ev_wallbox_a_energy",
+        config_entry=entry,
+        suggested_object_id="oep_test_wallbox_a_energy",
+    ).entity_id
+    manager = await async_get_manager(hass)
+    await manager.async_update(
+        {"device_consumption": [{"stat_consumption": meter, "stat_rate": retained_power}]}
+    )
+
+
 async def _seed_and_publish_example_sources(hass, entry, retained_power):
     """Seed Home Assistant Energy and publish native EV and Thermal examples."""
     hass.states.async_set("sensor.grid", "0", {"unit_of_measurement": "W", "device_class": "power"})
@@ -83,33 +114,7 @@ async def _seed_and_publish_example_sources(hass, entry, retained_power):
         [{"type": "grid", "stat_energy_from": "sensor.import", "stat_rate": "sensor.grid"}],
     )
     if retained_power:
-        from homeassistant.components.energy.data import async_get_manager
-        from homeassistant.helpers import entity_registry as er
-
-        registry = er.async_get(hass)
-        registry.async_get_or_create(
-            "sensor",
-            "oep_test_fixture",
-            "retained_wallbox_power",
-            config_entry=entry,
-            suggested_object_id="retained_wallbox_power",
-            original_device_class="power",
-            unit_of_measurement="W",
-        )
-        hass.states.async_set(
-            retained_power, "456", {"unit_of_measurement": "W", "device_class": "power"}
-        )
-        meter = registry.async_get_or_create(
-            "sensor",
-            "oep_test_fixture",
-            "ev_wallbox_a_energy",
-            config_entry=entry,
-            suggested_object_id="oep_test_wallbox_a_energy",
-        ).entity_id
-        manager = await async_get_manager(hass)
-        await manager.async_update(
-            {"device_consumption": [{"stat_consumption": meter, "stat_rate": retained_power}]}
-        )
+        await _retain_explicit_wallbox_power(hass, entry, retained_power)
     await setup_ev(hass, entry)
     await setup_thermal(hass, entry)
     coordinator = entry.runtime_data

@@ -19,8 +19,8 @@ from custom_components.open_energy_planner.const import DOMAIN
 from tests.custom_component.support.chain import running_chain
 
 
-@pytest.mark.parametrize("device_remains", [False, True])
-def test_appliance_event_and_expiry_notice_follow_admitted_attempt(device_remains):
+@pytest.mark.parametrize("device_state", ["removed", "present", "late"])
+def test_appliance_event_and_expiry_notice_follow_admitted_attempt(device_state):
     """Emit fresh requests, report expiry once and clear the notice on recovery."""
     from homeassistant.components import persistent_notification
     from homeassistant.core import callback
@@ -34,11 +34,16 @@ def test_appliance_event_and_expiry_notice_follow_admitted_attempt(device_remain
             entity = "sensor.synthetic_appliance_attempt"
             identity = consumer_identity(entity)
             registry = dr.async_get(hass)
-            device = registry.async_get_or_create(
-                config_entry_id=entry.entry_id,
-                identifiers={(DOMAIN, projection_id(entry) + "_" + identity)},
-                name="Synthetic appliance attempt",
-            )
+
+            def register_device():
+                """Register the device before or after the first projection."""
+                return registry.async_get_or_create(
+                    config_entry_id=entry.entry_id,
+                    identifiers={(DOMAIN, projection_id(entry) + "_" + identity)},
+                    name="Synthetic appliance attempt",
+                )
+
+            device = register_device() if device_state != "late" else None
             coordinator = SimpleNamespace(
                 hass=hass, entry=entry, consumer_forecasts={"options": [{"entity_id": entity}]}
             )
@@ -88,8 +93,14 @@ def test_appliance_event_and_expiry_notice_follow_admitted_attempt(device_remain
                 publish("requested", active, requested=True)
                 publish("requested", expired, requested=True)
                 publish("start_not_confirmed", expired)
+                if device_state == "late":
+                    await hass.async_block_till_done()
+                    assert create.call_count == 1
+                    assert not events
+                    device = register_device()
                 publish("start_not_confirmed", expired)
-                if not device_remains:
+                publish("start_not_confirmed", expired)
+                if device_state == "removed":
                     registry.async_remove_device(device.id)
                 publish("cancelled", expired)
                 publish("cancelled", expired)
@@ -99,20 +110,96 @@ def test_appliance_event_and_expiry_notice_follow_admitted_attempt(device_remain
                 dismiss.assert_called_once_with(hass, notification_id)
             await hass.async_block_till_done()
             attempt = {"device_id": device.id, "task_id": "task", "attempt_id": "attempt"}
-            assert events[:2] == [
-                (f"{DOMAIN}_appliance_request", {**attempt, "expires_at": active}),
-                (f"{DOMAIN}_appliance_expired", attempt),
-            ]
-            assert events[2:] == (
-                [
+            expected = []
+            if device_state != "late":
+                expected.append((f"{DOMAIN}_appliance_request", {**attempt, "expires_at": active}))
+            expected.append((f"{DOMAIN}_appliance_expired", attempt))
+            if device_state != "removed":
+                expected.append(
                     (
                         f"{DOMAIN}_appliance_cancelled",
                         {**attempt, "previous_status": "start_not_confirmed"},
                     )
-                ]
-                if device_remains
-                else []
+                )
+            assert events == expected
+
+    asyncio.run(scenario())
+
+
+def _requested_appliance(entity, attempt_id, expires_at):
+    """Provide one app-owned request and the task that authorizes it."""
+    return {
+        "entity_id": entity,
+        "shiftable": True,
+        "task": {
+            "id": "test-task",
+            "status": "requested",
+            "deadline": expires_at,
+            "profile": {"power_w": [1000]},
+            "attempt": {"id": attempt_id, "expires_at": expires_at},
+        },
+        "request": {"task_id": "test-task", "attempt_id": attempt_id, "expires_at": expires_at},
+    }
+
+
+def test_rejected_device_cannot_publish_new_attempt_and_valid_retry_adopts_it():
+    """Keep the previous state and event history until every appliance row is admitted."""
+    from homeassistant.core import callback
+
+    from custom_components.open_energy_planner.appliances import receive
+    from custom_components.open_energy_planner.const import projection_id
+
+    async def scenario():
+        """Use the actual device registry, receiver and event bus for both deliveries."""
+        async with running_chain(fixture_devices=False) as (hass, entry, _url, _root):
+            entity, other = "sensor.synthetic_appliance", "sensor.other_appliance"
+            device = dr.async_get(hass).async_get_or_create(
+                config_entry_id=entry.entry_id,
+                identifiers={(DOMAIN, projection_id(entry) + "_" + consumer_identity(entity))},
+                name="Synthetic appliance",
             )
+            coordinator = SimpleNamespace(
+                hass=hass,
+                entry=entry,
+                consumer_forecasts={"options": [{"entity_id": entity}, {"entity_id": other}]},
+            )
+            expires_at = (dt_util.utcnow() + timedelta(hours=1)).isoformat()
+            events = []
+
+            @callback
+            def collect(event):
+                """Capture each real bus request for this appliance."""
+                events.append(event.data)
+
+            hass.bus.async_listen(f"{DOMAIN}_appliance_request", collect)
+            receive(
+                coordinator,
+                {"devices": [_requested_appliance(entity, "prior-attempt", expires_at)]},
+            )
+            await hass.async_block_till_done()
+            before = coordinator.appliances
+            assert [event["attempt_id"] for event in events] == ["prior-attempt"]
+
+            current = _requested_appliance(entity, "current-attempt", expires_at)
+            invalid = _requested_appliance(other, "other-attempt", expires_at)
+            invalid["request"]["attempt_id"] = "wrong-attempt"
+            with pytest.raises(ValueError, match="Start request does not match its task"):
+                receive(coordinator, {"devices": [current, invalid]})
+            await hass.async_block_till_done()
+            assert coordinator.appliances is before
+            assert [event["attempt_id"] for event in events] == ["prior-attempt"]
+
+            receive(coordinator, {"devices": [current]})
+            await hass.async_block_till_done()
+            assert coordinator.appliances["devices"] == [current]
+            assert events[1:] == [
+                {
+                    "device_id": device.id,
+                    "task_id": "test-task",
+                    "attempt_id": "current-attempt",
+                    "expires_at": expires_at,
+                }
+            ]
 
     asyncio.run(scenario())
 

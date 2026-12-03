@@ -18,6 +18,21 @@ async def import_fine(hass, metadata, statistics, hourly=None):
     Reuse the latest short-term sum-minus-state origin, falling back to retained
     hourly history. Only a new meter without either history uses negative final
     state as its offset. Recorder owns all queued writes. Source rows are copied."""
+    _validate_fine_boundaries(statistics)
+    if not statistics:
+        return
+    recorder = get_instance(hass)
+    previous = await _previous_statistics(hass, recorder, metadata["statistic_id"])
+    offset = previous[0]["sum"] - previous[0]["state"] if previous else -statistics[-1]["state"]
+    recorder.async_import_statistics(
+        metadata, align_statistics(statistics, offset), StatisticsShortTerm
+    )
+    if hourly is not None:
+        async_import_statistics(hass, metadata, align_statistics(hourly, offset))
+
+
+def _validate_fine_boundaries(statistics):
+    """Require timestamps on Recorder five-minute boundaries."""
     if any(
         row["start"].tzinfo is None
         or row["start"].minute % STATISTIC_MINUTES
@@ -26,26 +41,22 @@ async def import_fine(hass, metadata, statistics, hourly=None):
         for row in statistics
     ):
         raise ValueError("Simulated fine statistics must start on aware five-minute boundaries")
-    if not statistics:
-        return
-    recorder = get_instance(hass)
+
+
+async def _previous_statistics(hass, recorder, statistic_id):
+    """Prefer the fine sum origin before falling back to hourly history."""
     latest = await recorder.async_add_executor_job(
         get_last_short_term_statistics,
         hass,
         1,
-        metadata["statistic_id"],
+        statistic_id,
         False,
         {"sum", "state"},
     )
-    previous = latest.get(metadata["statistic_id"], [])
+    previous = latest.get(statistic_id, [])
     if not previous:
         retained = await recorder.async_add_executor_job(
-            get_last_statistics, hass, 1, metadata["statistic_id"], False, {"sum", "state"}
+            get_last_statistics, hass, 1, statistic_id, False, {"sum", "state"}
         )
-        previous = retained.get(metadata["statistic_id"], [])
-    offset = previous[0]["sum"] - previous[0]["state"] if previous else -statistics[-1]["state"]
-    recorder.async_import_statistics(
-        metadata, align_statistics(statistics, offset), StatisticsShortTerm
-    )
-    if hourly is not None:
-        async_import_statistics(hass, metadata, align_statistics(hourly, offset))
+        previous = retained.get(statistic_id, [])
+    return previous

@@ -1,13 +1,12 @@
 """Thin device-targeted appliance actions and read-only task projection. The app owns all decisions."""
 
 import hashlib
-from datetime import date, time, timedelta
+from datetime import timedelta
 from functools import partial
-from itertools import accumulate, pairwise
+from itertools import pairwise
 from math import isfinite
 
 import voluptuous as vol
-from homeassistant.components import persistent_notification
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.history import get_significant_states
 from homeassistant.components.recorder.statistics import statistics_during_period
@@ -17,128 +16,19 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import device_registry as dr
 from homeassistant.util import dt as dt_util
 
+from .appliance_events import ApplianceEvents
+from .appliance_profiles import MAX_CYCLE_HISTORY_HOURS, profile_duration, profile_energy
+from .appliance_profiles import profile_phase_limit as profile_phase_limit  # noqa: PLC0414 - Preserve existing imports.
+from .appliance_profiles import profile_phase_seconds as profile_phase_seconds  # noqa: PLC0414 - Preserve existing imports.
+from .appliance_projection import TASK_STATUSES, validated_appliances
 from .const import DOMAIN, projection_id
 from .consumer_sensors import CONSUMER_ID_HEX_LENGTH, ConsumerSensor
 from .protocol import timestamp
 from .subentries import add_grouped_entities, retire_empty_groups
 
-MAX_CYCLE_HISTORY_HOURS = 12
 FINE_STATISTIC_MINUTES = 5
 MAX_CYCLE_READING_GAP_SECONDS = 900
-FINE_PROFILE_SECONDS = 5 * 60
-MAX_PROFILE_PHASES = MAX_CYCLE_HISTORY_HOURS * 3600 // FINE_PROFILE_SECONDS
-MAX_IRREGULAR_PROFILE_PHASES = 2048
-MAX_CYCLE_POWER_W = 20000
-MAX_CORRELATION_LENGTH = 64
-PROFILE_INTERVAL_HOURS = 0.25
-WATTS_PER_KILOWATT = 1000
 ENERGY_UNIT_FACTORS = {"Wh": 0.001, "kWh": 1, "MWh": 1000}
-TASK_STATUSES = (
-    "cancelled",
-    "pending",
-    "scheduled",
-    "requested",
-    "start_not_confirmed",
-    "running",
-    "execution_observed",
-    "completed",
-    "deadline_not_achievable",
-    "forecast_not_ready",
-)
-
-
-def profile_phase_seconds(profile):
-    """Admit measured five-minute and legacy estimated quarter-hour phases only."""
-    seconds = profile.get("phase_seconds", int(PROFILE_INTERVAL_HOURS * 3600))
-    if type(seconds) is not int or seconds not in (
-        FINE_PROFILE_SECONDS,
-        int(PROFILE_INTERVAL_HOURS * 3600),
-    ):
-        raise ValueError("Invalid cycle phase duration")
-    return seconds
-
-
-def profile_phase_limit(profile):
-    """Keep explicit irregular and legacy uniform phase counts within their separate wire contracts."""
-    return (
-        MAX_IRREGULAR_PROFILE_PHASES
-        if profile.get("phase_durations_seconds") is not None
-        else MAX_PROFILE_PHASES
-    )
-
-
-def _irregular_profile_duration(profile):
-    """Validate explicit elapsed phases and return the rounded total duration."""
-    durations = profile["phase_durations_seconds"]
-    if (
-        not isinstance(durations, (list, tuple))
-        or len(durations) != len(profile["power_w"])
-        or not 1 <= len(durations) <= MAX_IRREGULAR_PROFILE_PHASES
-        or profile.get("measured_duration_seconds") is not None
-        or any(
-            type(value) not in (int, float) or not isfinite(value) or value < 1e-6
-            for value in durations
-        )
-    ):
-        raise ValueError("Invalid measured cycle duration")
-    duration = round(sum(durations), 6)
-    if not 900 <= duration <= MAX_CYCLE_HISTORY_HOURS * 3600:
-        raise ValueError("Invalid measured cycle duration")
-    return duration
-
-
-def profile_duration(profile):
-    """Validate the nominal phase and either explicit elapsed phases or a partial ending."""
-    phase_seconds = profile_phase_seconds(profile)
-    if profile.get("phase_durations_seconds") is not None:
-        return _irregular_profile_duration(profile)
-    full = len(profile["power_w"]) * phase_seconds
-    if full > MAX_CYCLE_HISTORY_HOURS * 3600:
-        raise ValueError("Invalid measured cycle duration")
-    measured = profile.get("measured_duration_seconds")
-    if measured is None:
-        return full
-    if (
-        type(measured) not in (int, float)
-        or not isfinite(measured)
-        or not full - phase_seconds < measured <= full
-    ):
-        raise ValueError("Invalid measured cycle duration")
-    return measured
-
-
-def profile_energy(profile):
-    """Integrate admitted phase durations for the read-only cycle-energy sensor."""
-    duration = profile_duration(profile)
-    if profile.get("phase_durations_seconds") is not None:
-        return (
-            sum(
-                power * (right - left)
-                for power, (left, right) in zip(
-                    profile["power_w"],
-                    pairwise(
-                        (
-                            0,
-                            *(
-                                round(value, 6)
-                                for value in accumulate(profile["phase_durations_seconds"])
-                            ),
-                        )
-                    ),
-                )
-            )
-            / 3600
-            / WATTS_PER_KILOWATT
-        )
-    phase_seconds = profile_phase_seconds(profile)
-    return (
-        sum(
-            power * min(phase_seconds, duration - index * phase_seconds)
-            for index, power in enumerate(profile["power_w"])
-        )
-        / 3600
-        / WATTS_PER_KILOWATT
-    )
 
 
 def consumer_identity(entity):
@@ -364,79 +254,6 @@ def _validate_claim(result, body):
         raise ValueError("Start claim is invalid or expired")
 
 
-def _validate_cycle_profile(profile, reason):
-    """Require a bounded optional cycle profile and validate its duration."""
-    if profile is None:
-        return
-    powers = profile.get("power_w") if isinstance(profile, dict) else None
-    if not isinstance(powers, list) or not 1 <= len(powers) <= profile_phase_limit(profile):
-        raise ValueError(reason)
-    if any(
-        type(power) not in (int, float)
-        or not isfinite(power)
-        or not 0 <= power <= MAX_CYCLE_POWER_W
-        for power in powers
-    ):
-        raise ValueError(reason)
-    profile_duration(profile)
-
-
-def _validate_task(row):
-    """Validate accepted work and its correlated start request before any HA event."""
-    task = row.get("task")
-    if task is not None:
-        _validate_accepted_task(task)
-    request = row.get("request")
-    if request:
-        _validate_start_request(request, task)
-
-
-def _validate_accepted_task(task):
-    """Check the accepted work and its optional correlated execution attempt."""
-    if (
-        not isinstance(task, dict)
-        or task.get("status") not in TASK_STATUSES
-        or not isinstance(task.get("id"), str)
-        or not 1 <= len(task["id"]) <= MAX_CORRELATION_LENGTH
-    ):
-        raise ValueError("Invalid appliance status")
-    _validate_cycle_profile(task.get("profile"), "Invalid accepted cycle profile")
-    timestamp(task["deadline"])
-    if task.get("scheduled_start"):
-        timestamp(task["scheduled_start"])
-    attempt = task.get("attempt")
-    if task["status"] in ("requested", "running", "start_not_confirmed") and attempt is None:
-        raise ValueError("Execution status requires its correlated attempt")
-    if attempt is not None:
-        if (
-            not isinstance(attempt, dict)
-            or not isinstance(attempt.get("id"), str)
-            or not 1 <= len(attempt["id"]) <= MAX_CORRELATION_LENGTH
-        ):
-            raise ValueError("Invalid appliance attempt")
-        timestamp(attempt["expires_at"])
-
-
-def _validate_start_request(request, task):
-    """Admit a request only when its task, attempt and expiration are explicit and consistent."""
-    if not isinstance(request, dict):
-        raise ValueError("Invalid start request")  # noqa: TRY004 - Preserve the existing ValueError validation contract.
-    timestamp(request["expires_at"])
-    if any(
-        not isinstance(request.get(key), str)
-        or not 1 <= len(request[key]) <= MAX_CORRELATION_LENGTH
-        for key in ("task_id", "attempt_id")
-    ):
-        raise ValueError("Invalid appliance request identity")
-    if (
-        not task
-        or not task.get("attempt")
-        or request["task_id"] != task["id"]
-        or request["attempt_id"] != task["attempt"]["id"]
-    ):
-        raise ValueError("Start request does not match its task")
-
-
 def receive(coordinator, value):
     """Validate optional task projection and emit request/expiry events once per state transition."""
     from .wire_limits import MAX_APPLIANCE_RESPONSE_BYTES, validate_projection_size
@@ -447,92 +264,19 @@ def receive(coordinator, value):
     previous = getattr(coordinator, "appliances", {})
     old = {row["entity_id"]: row for row in previous.get("devices", [])}
     known = {item["entity_id"] for item in coordinator.consumer_forecasts.get("options", [])}
-    rows = _validated_appliances(value.get("devices", []), known)
+    rows = validated_appliances(value.get("devices", []), known)
     # Validate the entire optional document before publishing any event.
+    previously_pending = getattr(coordinator, "pending_appliance_expiry_events", set())
+    still_pending = set()
     for row in rows:
-        _publish_task_events(coordinator, row, old.get(row["entity_id"], {}))
-    coordinator.appliances = {**value, "devices": rows}
-
-
-def _validated_appliances(devices, known):
-    """Validate the complete projection and retain only current Energy appliances."""
-    rows, seen = [], set()
-    for row in devices:
-        if not isinstance(row, dict) or not isinstance(row.get("entity_id"), str):
-            raise TypeError("Invalid Energy appliance")
-        if row["entity_id"] not in known:
-            continue
-        if row["entity_id"] in seen or type(row.get("shiftable")) is not bool:
-            raise ValueError("Duplicate appliance or invalid permission")
-        seen.add(row["entity_id"])
-        _validate_cycle_profile(row.get("profile"), "Invalid average cycle profile")
-        if row.get("finish_date") is not None:
-            date.fromisoformat(row["finish_date"])
-        if (
-            row.get("finish_time") is not None
-            and time.fromisoformat(row["finish_time"]).tzinfo is not None
+        entity_id = row["entity_id"]
+        identity = consumer_identity(entity_id)
+        if ApplianceEvents.for_device(coordinator, identity).publish(
+            row, old.get(entity_id, {}), expiry_event_pending=entity_id in previously_pending
         ):
-            raise ValueError("Invalid local finish time")
-        if row.get("finish_before") is not None:
-            timestamp(row["finish_before"])
-        _validate_task(row)
-        rows.append(row)
-    return rows
-
-
-def _publish_task_events(coordinator, row, before):
-    """Publish accepted task transitions and unexpired start requests for one appliance."""
-    task = row.get("task")
-    identity = consumer_identity(row["entity_id"])
-    device = dr.async_get(coordinator.hass).async_get_device_by_identifier(
-        (DOMAIN, projection_id(coordinator.entry) + "_" + identity), coordinator.entry.entry_id
-    )
-    previous_task = before.get("task")
-    if (
-        device
-        and task
-        and task["status"] == "cancelled"
-        and previous_task
-        and previous_task["id"] == task["id"]
-        and previous_task["status"] != "cancelled"
-    ):
-        coordinator.hass.bus.async_fire(
-            DOMAIN + "_appliance_cancelled",
-            {
-                "device_id": device.id,
-                "task_id": task["id"],
-                "attempt_id": (task.get("attempt") or {}).get("id"),
-                "previous_status": previous_task["status"],
-            },
-        )
-    if device and row.get("request") and dt_util.utcnow() < timestamp(row["request"]["expires_at"]):
-        coordinator.hass.bus.async_fire(
-            DOMAIN + "_appliance_request", {"device_id": device.id, **row["request"]}
-        )
-    _publish_start_expiry(coordinator.hass, device, identity, task, previous_task)
-
-
-def _publish_start_expiry(hass, device, identity, task, previous_task):
-    """Notify on entry into start-not-confirmed and clear the same notice on recovery."""
-    previous_expired = (previous_task or {}).get("status") == "start_not_confirmed"
-    notification_id = DOMAIN + ".appliance." + identity
-    if device and task and task["status"] == "start_not_confirmed" and not previous_expired:
-        persistent_notification.async_create(
-            hass,
-            "The appliance start was not confirmed. Verify physical execution or confirm cancellation before retrying.",
-            title="Open Energy Planner: Start not confirmed",
-            notification_id=notification_id,
-        )
-        hass.bus.async_fire(
-            DOMAIN + "_appliance_expired",
-            {
-                "device_id": device.id,
-                "task_id": task["id"],
-                "attempt_id": task["attempt"]["id"],
-            },
-        )
-    if previous_expired and task and task["status"] != "start_not_confirmed":
-        persistent_notification.async_dismiss(hass, notification_id)
+            still_pending.add(entity_id)
+    coordinator.pending_appliance_expiry_events = still_pending
+    coordinator.appliances = {**value, "devices": rows}
 
 
 class ApplianceSensor(ConsumerSensor):
@@ -596,32 +340,38 @@ class ApplianceSensor(ConsumerSensor):
 
     @property
     def native_value(self):
-        """Distinguish a current request from schedule/status facts. Never expose a writable physical switch."""
+        """Project read-only task facts and expose a start only with command authority."""
         row = self.row()
         task = row.get("task") or {}
-        if self.key == "task_status":
-            return task.get("status", "idle")
-        if self.key == "planned_start":
-            return timestamp(task["scheduled_start"]) if task.get("scheduled_start") else None
-        learned = task.get("profile") or row.get("profile")
-        if self.key == "cycle_duration":
-            return profile_duration(learned) / 60 if learned else None
-        if self.key == "planned_completion":
-            return (
-                timestamp(task["scheduled_start"]) + timedelta(seconds=profile_duration(learned))
-                if learned and task.get("scheduled_start")
-                else None
-            )
-        if self.key == "start_request":
-            request = row.get("request")
-            return (
-                "start"
-                if request
-                and dt_util.utcnow() < timestamp(request["expires_at"])
-                and self.coordinator.projection.command is not None
-                else "idle"
-            )
+        match self.key:
+            case "task_status":
+                return task.get("status", "idle")
+            case "planned_start":
+                scheduled = task.get("scheduled_start")
+                return timestamp(scheduled) if scheduled else None
+            case "cycle_duration" | "planned_completion":
+                return self._cycle_time(row, task)
+            case "start_request":
+                return self._start_request_value(row.get("request"))
         return profile_energy(row["profile"]) if row.get("profile") else None
+
+    def _cycle_time(self, row, task):
+        """Use the frozen task profile when present and the learned profile otherwise."""
+        learned = task.get("profile") or row.get("profile")
+        if not learned:
+            return None
+        if self.key == "cycle_duration":
+            return profile_duration(learned) / 60
+        scheduled = task.get("scheduled_start")
+        if not scheduled:
+            return None
+        return timestamp(scheduled) + timedelta(seconds=profile_duration(learned))
+
+    def _start_request_value(self, request):
+        """A projected request can surface only before expiry with a current command."""
+        if not request or dt_util.utcnow() >= timestamp(request["expires_at"]):
+            return "idle"
+        return "start" if self.coordinator.projection.command is not None else "idle"
 
     @property
     def extra_state_attributes(self):
@@ -635,6 +385,21 @@ class ApplianceSensor(ConsumerSensor):
             "expires_at": attempt.get("expires_at"),
             "deadline": task.get("deadline"),
         }
+
+
+def _desired_appliance_entities(coordinator, keys):
+    """Select shiftable task entities only for devices still in the Energy dashboard."""
+    names = {
+        item["entity_id"]: item["name"]
+        for item in coordinator.consumer_forecasts.get("options", [])
+    }
+    desired = {
+        (row["entity_id"], key)
+        for row in coordinator.appliances.get("devices", [])
+        if row.get("shiftable") and row["entity_id"] in names
+        for key in keys
+    }
+    return names, desired
 
 
 def register_entities(
@@ -677,16 +442,7 @@ def register_entities(
     @callback
     def update():
         """Reconcile app-owned shift permissions without creating user helpers."""
-        names = {
-            item["entity_id"]: item["name"]
-            for item in coordinator.consumer_forecasts.get("options", [])
-        }
-        desired = {
-            (row["entity_id"], key)
-            for row in coordinator.appliances.get("devices", [])
-            if row.get("shiftable") and row["entity_id"] in names
-            for key in keys
-        }
+        names, desired = _desired_appliance_entities(coordinator, keys)
         added = []
         for key in desired:
             if key not in entities and key not in pending_removal_keys:
