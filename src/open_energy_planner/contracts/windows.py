@@ -2,7 +2,8 @@
 
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
-from functools import lru_cache
+from functools import lru_cache, partial
+from re import compile as compile_pattern
 from zoneinfo import ZoneInfo
 
 from astral import Observer
@@ -17,6 +18,8 @@ BONUS_WINDOW_RESOLUTION = timedelta(minutes=1)
 MONTHS_PER_YEAR = 12
 OFFSET_SCAN_STEP = timedelta(hours=1)
 TRANSITION_PRECISION = timedelta(microseconds=1)
+
+CLOCK_MINUTE = compile_pattern(r"[0-9]{2}:[0-9]{2}")
 
 
 @lru_cache(maxsize=SOLAR_EVENT_CACHE_ENTRIES)
@@ -43,15 +46,7 @@ class ClockWindow:
     def __post_init__(self):
         """Reject incomplete, equal or non-HH:MM clock endpoints."""
         for value in (self.start_time, self.end_time):
-            if (
-                not isinstance(value, str)
-                or len(value) != 5
-                or value[2] != ":"
-                or not value[:2].isascii()
-                or not value[:2].isdigit()
-                or not value[3:].isascii()
-                or not value[3:].isdigit()
-            ):
+            if not isinstance(value, str) or CLOCK_MINUTE.fullmatch(value) is None:
                 raise ValueError("Clock windows require HH:MM")
             time.fromisoformat(value)
         if self.start_time == self.end_time:
@@ -77,6 +72,12 @@ class BonusWindow:
         """Require only fields belonging to the selected strategy."""
         if self.kind not in ("always", "clock", "daylight", "monthly_schedule"):
             raise ValueError("Unsupported bonus window")
+        self._validate_window_fields()
+        if not self._valid_monthly_schedule():
+            raise ValueError("Monthly schedule requires twelve clock ranges or nulls")
+
+    def _validate_window_fields(self):
+        """Keep daylight references and clock fields exclusive to their own strategies."""
         if self.daylight_location is not None and (
             self.kind != "daylight" or not isinstance(self.daylight_location, ReferencePlace)
         ):
@@ -85,8 +86,6 @@ class BonusWindow:
             ClockWindow(self.start_time, self.end_time)
         elif self.start_time is not None or self.end_time is not None:
             raise ValueError("Only clock windows accept top-level clock fields")
-        if not self._valid_monthly_schedule():
-            raise ValueError("Monthly schedule requires twelve clock ranges or nulls")
 
     def _valid_monthly_schedule(self):
         """Check the separately owned shape of a monthly schedule."""
@@ -133,18 +132,11 @@ class BonusWindow:
             )
             return start.astimezone(UTC) <= instant < end.astimezone(UTC)
         wall = local.time().replace(tzinfo=None)
-        for opening_day in (local.date(), local.date() - timedelta(days=1)):
-            clock = self.clock_on(opening_day)
-            if clock is None:
-                continue
-            start, end = time.fromisoformat(clock.start_time), time.fromisoformat(clock.end_time)
-            if opening_day == local.date():
-                inside = start <= wall < end if start < end else wall >= start
-                if inside:
-                    return True
-            elif start > end and wall < end:
-                return True
-        return False
+        today = local.date()
+        previous_day = today - timedelta(days=1)
+        return _contains_clock(self.clock_on(today), wall, opening_day=True) or _contains_clock(
+            self.clock_on(previous_day), wall, opening_day=False
+        )
 
     def boundaries(self, start, end, *, timezone, location=None):
         """Return exact UTC clock/solar edges, including real offset transitions.
@@ -175,39 +167,59 @@ class BonusWindow:
                 edges.update(self._clock_edges(day, zone))
             day += timedelta(days=1)
         if self.kind in ("clock", "monthly_schedule"):
-            edges.update(self._offset_transition_edges(start, end, zone, timezone, location))
+            eligibility = partial(self.contains, timezone=timezone, location=location)
+            edges.update(_offset_transition_edges(start, end, zone, eligibility))
         return tuple(sorted(edge for edge in edges if start < edge < end))
 
     def _clock_edges(self, day, zone):
         """Yield both folds for real local clock edges owned by this opening date."""
         clock = self.clock_on(day)
-        if clock is not None:
-            closing_day = day + timedelta(days=clock.start_time > clock.end_time)
-            for edge_day, value in ((day, clock.start_time), (closing_day, clock.end_time)):
-                for fold in (0, 1):
-                    local = datetime.combine(edge_day, time.fromisoformat(value), zone).replace(
-                        fold=fold
-                    )
-                    instant = local.astimezone(UTC)
-                    if instant.astimezone(zone).replace(tzinfo=None) == local.replace(tzinfo=None):
-                        yield instant
+        if clock is None:
+            return
+        closing_day = day + timedelta(days=clock.start_time > clock.end_time)
+        yield from _real_clock_instants(day, clock.start_time, zone)
+        yield from _real_clock_instants(closing_day, clock.end_time, zone)
 
-    def _offset_transition_edges(self, start, end, zone, timezone, location):
-        """Locate real offset changes that also change payment eligibility."""
-        cursor = start
-        while cursor < end:
-            following = min(cursor + OFFSET_SCAN_STEP, end)
-            offset = cursor.astimezone(zone).utcoffset()
-            if following.astimezone(zone).utcoffset() != offset:
-                lower, upper = cursor, following
-                while upper - lower > TRANSITION_PRECISION:
-                    middle = lower + (upper - lower) // 2
-                    if middle.astimezone(zone).utcoffset() == offset:
-                        lower = middle
-                    else:
-                        upper = middle
-                if self.contains(
-                    upper - TRANSITION_PRECISION, timezone=timezone, location=location
-                ) != self.contains(upper, timezone=timezone, location=location):
-                    yield upper
-            cursor = following
+
+def _contains_clock(clock, wall, *, opening_day):
+    """Continue an overnight range only from the date that selected its policy."""
+    if clock is None:
+        return False
+    start, end = time.fromisoformat(clock.start_time), time.fromisoformat(clock.end_time)
+    if start < end:
+        return opening_day and start <= wall < end
+    return wall >= start if opening_day else wall < end
+
+
+def _real_clock_instants(day, value, zone):
+    """Yield the possible UTC folds for a wall time that survives a round trip."""
+    clock = time.fromisoformat(value)
+    wall = datetime.combine(day, clock)
+    for fold in (0, 1):
+        instant = wall.replace(tzinfo=zone, fold=fold).astimezone(UTC)
+        if instant.astimezone(zone).replace(tzinfo=None) == wall:
+            yield instant
+
+
+def _first_offset_change(lower, upper, zone, offset):
+    """Find the first changed instant on this hourly bracket to microsecond precision."""
+    while upper - lower > TRANSITION_PRECISION:
+        middle = lower + (upper - lower) // 2
+        if middle.astimezone(zone).utcoffset() == offset:
+            lower = middle
+        else:
+            upper = middle
+    return upper
+
+
+def _offset_transition_edges(start, end, zone, eligibility):
+    """Yield real offset transitions only when they change payment eligibility."""
+    cursor = start
+    while cursor < end:
+        following = min(cursor + OFFSET_SCAN_STEP, end)
+        offset = cursor.astimezone(zone).utcoffset()
+        if following.astimezone(zone).utcoffset() != offset:
+            transition = _first_offset_change(cursor, following, zone, offset)
+            if eligibility(transition - TRANSITION_PRECISION) != eligibility(transition):
+                yield transition
+        cursor = following

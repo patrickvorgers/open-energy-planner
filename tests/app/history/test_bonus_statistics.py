@@ -62,7 +62,7 @@ def test_complete_sum_history_counts_resets_without_live_physical_reading():
     assert seed.statistics.prefix_kwh == 0
     assert seed.statistics.used(NOW) == 8
     contract, config = inputs()
-    evidence = BonusCompiler().current_evidence(contract, NOW, book, config, None)[0]
+    evidence = BonusCompiler().current_evidence(contract, NOW, book, config)[0]
     assert evidence.initial_kwh == 8
     assert evidence.meter_kwh == 108
     assert BonusHistory().request(contract, config, book, NOW) is None
@@ -86,7 +86,7 @@ def test_counter_seed_cannot_follow_a_changed_export_source():
         revision="config-2",
     )
     with pytest.raises(ValueError, match="bonus_counter_baseline_required"):
-        BonusCompiler().current_evidence(contract, NOW, book, changed, None)
+        BonusCompiler().current_evidence(contract, NOW, book, changed)
 
 
 @pytest.mark.parametrize(
@@ -529,7 +529,7 @@ def test_physical_archive_cannot_authorize_or_suppress_annual_statistics():
     request = BonusHistory().request(contract, config, physical, NOW)
     assert request is not None
     with pytest.raises(ValueError, match="baseline_required"):
-        BonusCompiler().current_evidence(contract, NOW, physical, config, None)
+        BonusCompiler().current_evidence(contract, NOW, physical, config)
     book = derive_statistics(request, parse_statistics(report(request), request), physical, NOW)
     assert book.seeds[0].statistics.used(NOW) == 8
 

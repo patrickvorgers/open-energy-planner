@@ -51,19 +51,8 @@ def test_price_status_explains_unreadable_preference_without_claiming_retention(
     )
 
 
-@pytest.mark.parametrize("app_site", ["prices"], indirect=True)
-def test_manual_price_source_preserves_draft_on_poll_and_saves_only_source_preferences(app_page):
-    """Desktop/mobile users retain installation edits and focused source choices across polling and an independent save."""
-    page, url = app_page
-    page.clock.install()
-    discover(page, url)
-    connect(page)
-    page.get_by_label("Maximum grid import (kW)", exact=True).fill("6")
-    show_installation_sources(page)
-    controls = page.locator("[data-price-preference]")
-    expect(controls).to_have_count(3)
-    expect(controls.nth(1)).to_be_disabled()
-    page.get_by_role("button", name="Edit installation", exact=True).click()
+def _assert_eligible_price_sources_match_the_selected_window(page, url, controls):
+    """Keep the same provider admission in the editor and direct preference endpoint."""
     for window_index in (0, 1):
         assert (
             controls.nth(window_index)
@@ -92,17 +81,10 @@ def test_manual_price_source_preserves_draft_on_poll_and_saves_only_source_prefe
     )
     assert rejected_preference.status == 400
     assert "does not support" in rejected_preference.text()
-    assert controls.nth(0).evaluate(
-        "control => control.getBoundingClientRect().top >= document.getElementById('installation-toolbar').getBoundingClientRect().bottom"
-    )
-    controls.nth(1).select_option("jeroen_nl")
-    controls.nth(1).focus()
-    with page.expect_response(
-        lambda response: response.url.endswith("/v1/prices") and response.request.method == "GET"
-    ):
-        page.clock.fast_forward(31000)
-    expect(controls.nth(1)).to_have_value("jeroen_nl")
-    expect(controls.nth(1)).to_be_focused()
+
+
+def _assert_only_source_preference_is_persisted(page, url, controls):
+    """Keep source preference writes independent of the retained physical draft."""
     writes = []
     page.on(
         "request", lambda request: writes.append(request.url) if request.method == "PUT" else None
@@ -117,6 +99,34 @@ def test_manual_price_source_preserves_draft_on_poll_and_saves_only_source_prefe
     expect(row).to_contain_text("Automatic recommendation: EnergyPriceForecast EU")
     assert writes and all(url.endswith("/v1/prices/preferences") for url in writes)
     assert read_settings(page, url)["installation"] is None
+
+
+@pytest.mark.parametrize("app_site", ["prices"], indirect=True)
+def test_manual_price_source_preserves_draft_on_poll_and_saves_only_source_preferences(app_page):
+    """Desktop/mobile users retain installation edits and focused source choices across polling and an independent save."""
+    page, url = app_page
+    page.clock.install()
+    discover(page, url)
+    connect(page)
+    page.get_by_label("Maximum grid import (kW)", exact=True).fill("6")
+    show_installation_sources(page)
+    controls = page.locator("[data-price-preference]")
+    expect(controls).to_have_count(3)
+    expect(controls.nth(1)).to_be_disabled()
+    page.get_by_role("button", name="Edit installation", exact=True).click()
+    _assert_eligible_price_sources_match_the_selected_window(page, url, controls)
+    assert controls.nth(0).evaluate(
+        "control => control.getBoundingClientRect().top >= document.getElementById('installation-toolbar').getBoundingClientRect().bottom"
+    )
+    controls.nth(1).select_option("jeroen_nl")
+    controls.nth(1).focus()
+    with page.expect_response(
+        lambda response: response.url.endswith("/v1/prices") and response.request.method == "GET"
+    ):
+        page.clock.fast_forward(31000)
+    expect(controls.nth(1)).to_have_value("jeroen_nl")
+    expect(controls.nth(1)).to_be_focused()
+    _assert_only_source_preference_is_persisted(page, url, controls)
     page.get_by_role("button", name="Back to setup", exact=True).click()
     page.get_by_role("button", name="Continue", exact=True).click()
     expect(page.get_by_label("Maximum grid import (kW)", exact=True)).to_have_value("6")

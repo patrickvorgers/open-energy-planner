@@ -33,6 +33,6 @@ def test_current_bonus_evidence_only_requires_baselines_for_requested_families()
     schedule = replace(contract(), bonuses=(rule,))
     compiler = BonusCompiler()
 
-    assert compiler.current_evidence(schedule, NOW, None, None, None, identities={"excluded"}) == ()
+    assert compiler.current_evidence(schedule, NOW, None, None, identities={"excluded"}) == ()
     with pytest.raises(ValueError, match="bonus_counter_baseline_required"):
-        compiler.current_evidence(schedule, NOW, None, None, None, identities={"preview"})
+        compiler.current_evidence(schedule, NOW, None, None, identities={"preview"})
