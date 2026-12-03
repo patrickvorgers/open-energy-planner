@@ -68,6 +68,13 @@ PROVIDER_BOT_LOGINS = (
     "kody-ai[bot]",
     "chatgpt-codex-connector[bot]",
 )
+CODERABBIT_PLAN_QUOTA_PREFIX = (
+    "<!-- coderabbit-ai-generated:v1 -->\n\n"
+    "<!-- This is an auto-generated reply by CodeRabbit -->\n"
+    "Your [plan](https://docs.coderabbit.ai/management/plans) includes PR reviews "
+    "subject to [rate limits](https://docs.coderabbit.ai/management/plans#rate-limits). "
+    "More reviews will be available in "
+)
 GREPTILE_CREDIT_DENIAL = (
     r"Your organization has run out of review credits\. "
     r"\[Add credits\]\(https://app\.greptile\.com/-/switch-tenant\?"
@@ -356,6 +363,13 @@ def _quota_retry_time(wait, created):
 
 def quota_reply(body, created):
     """Recognize observed CodeRabbit availability sentences, never inferring quota from errors."""
+
+    if body.startswith(CODERABBIT_PLAN_QUOTA_PREFIX):
+        interval = body.removeprefix(CODERABBIT_PLAN_QUOTA_PREFIX)
+        observed = re.fullmatch(r"([1-9][0-9]{0,4}) (minutes)\.", interval)
+        if observed is None:
+            return "unknown", None
+        return "limited", _quota_retry_time(observed, created)
     available = (
         "Reviews are available now." in body
         and "Your [plan](https://docs.coderabbit.ai/management/plans) includes PR reviews" in body

@@ -29,6 +29,14 @@ LIMITED = (
     "Your current included review allowance is based on your included PR review "
     "attempts over the past 7 days. Your next review will be available in 30 minutes."
 )
+NEW_PLAN_QUOTA = (
+    "<!-- coderabbit-ai-generated:v1 -->\n\n"
+    "<!-- This is an auto-generated reply by CodeRabbit -->\n"
+    "Your [plan](https://docs.coderabbit.ai/management/plans) includes PR reviews "
+    "subject to [rate limits](https://docs.coderabbit.ai/management/plans#rate-limits). "
+    "More reviews will be available in {minutes} minutes."
+)
+
 GREPTILE_NO_CREDITS = (
     "Your organization has run out of review credits. "
     "[Add credits](https://app.greptile.com/-/switch-tenant?"
@@ -3058,7 +3066,7 @@ def test_known_quota_reply_cannot_absorb_other_partial_feedback(answer, change):
         assert client.provider_commands() == commands
 
 
-@pytest.mark.parametrize("answer", [AVAILABLE, LIMITED])
+@pytest.mark.parametrize("answer", [AVAILABLE, LIMITED, NEW_PLAN_QUOTA.format(minutes=5)])
 @pytest.mark.parametrize("change", ["edit-reply", "delete-reply", "late-partial"])
 def test_quota_reply_must_remain_exact_between_validation_and_send(monkeypatch, answer, change):
     """A validated capacity reply authorizes no modified reply or concurrent partial publication."""
@@ -3088,3 +3096,105 @@ def test_quota_reply_must_remain_exact_between_validation_and_send(monkeypatch, 
     assert invoked == [True]
     assert client.state()["phase"] == "blocked"
     assert client.provider_commands() == commands
+
+
+@pytest.mark.parametrize("minutes", [5, 30])
+@pytest.mark.parametrize("paused", [False, True])
+def test_exact_coderabbit_plan_limit_uses_existing_fallback_and_persists_retry(
+    monkeypatch, minutes, paused
+):
+    """Use only the configured fallback, once, and retain the reply-relative deadline."""
+    if paused:
+        monkeypatch.setenv("OEP_GREPTILE_PAUSED", "true")
+    client = GitHubEvidence()
+    client.run(explicit=True)
+    reply_time = NOW + timedelta(minutes=2)
+    client.now = reply_time
+    client.reply(NEW_PLAN_QUOTA.format(minutes=minutes))
+    client.run(minutes=4)
+    state = client.state()
+    assert state["resume"] == (reply_time + timedelta(minutes=minutes)).isoformat()
+    assert state["phase"] == ("codex" if paused else "greptile")
+    expected = [
+        "@coderabbitai rate limit",
+        "@codex review" if paused else "@greptileai review this draft",
+    ]
+    assert client.provider_commands() == expected
+    client.run(explicit=True, minutes=4)
+    client.run(minutes=5)
+    assert client.provider_commands() == expected
+    assert client.state()["resume"] == state["resume"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "wrong-bot",
+        "wrong-actor-type",
+        "quote",
+        "different-url",
+        "before-request",
+        "old-id",
+        "duplicate",
+        "generic",
+        "zero",
+        "signed",
+        "leading-zero",
+        "non-ascii",
+        "too-long",
+        "over-budget",
+        "range",
+        "wrong-unit",
+        "trailing-text",
+    ],
+)
+def test_coderabbit_plan_limit_requires_exact_fresh_unambiguous_metadata(change):
+    """Decline unrelated text, invalid intervals and replies outside one authenticated request."""
+    client = GitHubEvidence()
+    exact = NEW_PLAN_QUOTA.format(minutes=5)
+    if change == "old-id":
+        client.reply(exact)
+    client.run(explicit=True)
+    variants = {
+        "wrong-actor-type": exact,
+        "quote": "> " + exact,
+        "different-url": exact.replace("docs.coderabbit.ai", "example.invalid"),
+        "generic": "<!-- This is an auto-generated reply by CodeRabbit -->\n"
+        "More reviews will be available in 5 minutes.",
+        "zero": NEW_PLAN_QUOTA.format(minutes="0"),
+        "signed": NEW_PLAN_QUOTA.format(minutes="+5"),
+        "leading-zero": NEW_PLAN_QUOTA.format(minutes="05"),
+        "non-ascii": NEW_PLAN_QUOTA.format(minutes="٥"),
+        "too-long": NEW_PLAN_QUOTA.format(minutes="999999"),
+        "over-budget": NEW_PLAN_QUOTA.format(minutes="10081"),
+        "range": NEW_PLAN_QUOTA.format(minutes="5/30"),
+        "wrong-unit": exact.replace("minutes", "hours"),
+        "trailing-text": exact + " Review findings follow.",
+    }
+    if change == "wrong-bot":
+        client.comment(exact, "unrelated-provider[bot]")
+    elif change == "wrong-actor-type":
+        client.comment(exact, "coderabbitai[bot]", "User")
+    elif change == "before-request":
+        client.now = NOW - timedelta(seconds=1)
+        client.reply(exact)
+    elif change == "duplicate":
+        client.reply(exact)
+        client.reply(NEW_PLAN_QUOTA.format(minutes=30))
+    elif change != "old-id":
+        client.reply(variants[change])
+    client.run()
+    client.run(minutes=16)
+    assert client.provider_commands() == ["@coderabbitai rate limit"]
+    assert client.state()["phase"] == "blocked"
+
+
+@pytest.mark.parametrize("answer", [AVAILABLE, LIMITED, NEW_PLAN_QUOTA.format(minutes=5)])
+def test_coderabbit_plan_limit_remains_compatible_with_old_quota_formats(answer):
+    """Preserve old available and rate-limited decisions alongside the exact new reply."""
+    status, deadline = review.quota_reply(answer, NOW)
+    if answer == AVAILABLE:
+        assert (status, deadline) == ("available", None)
+    else:
+        minutes = 30 if answer == LIMITED else 5
+        assert (status, deadline) == ("limited", NOW + timedelta(minutes=minutes))
