@@ -163,6 +163,17 @@ def _archive_binding(engine):
     return binding
 
 
+def _recorded_archive_binding(recorded):
+    """Normalize SQLite paths recorded before archive bindings used a basename."""
+    previous_binding = recorded["location"] if recorded else None
+    if previous_binding and previous_binding.get("driver") == "sqlite":
+        return {
+            **previous_binding,
+            "database": Path(previous_binding["database"]).name,
+        }
+    return previous_binding
+
+
 class SqlPlanRepository:
     """Own app state and immutable plans, committing references before publication.
 
@@ -217,12 +228,7 @@ class SqlPlanRepository:
 
     def _check_archive_binding(self, directory, binding, recorded, migrate_database):
         """Open the recorded archive only, or transfer it after explicit overwrite consent."""
-        previous_binding = recorded["location"] if recorded else None
-        if previous_binding and previous_binding.get("driver") == "sqlite":
-            previous_binding = {
-                **previous_binding,
-                "database": Path(previous_binding["database"]).name,
-            }
+        previous_binding = _recorded_archive_binding(recorded)
         if previous_binding is None:
             return
         if previous_binding == binding:
@@ -373,25 +379,23 @@ class SqlPlanRepository:
             select(PLAN_CONTEXTS.c.plan_id).where(PLAN_CONTEXTS.c.plan_id == identity)
         ):
             return
-        self._insert_context(connection, plan)
+        connection.execute(PLAN_CONTEXTS.insert(), self._context_row(plan))
 
     @staticmethod
-    def _insert_context(connection, plan):
-        """Store a known-missing context inside the caller's archive transaction."""
+    def _context_row(plan):
+        """Prepare the immutable context shared by publication and legacy backfill."""
         controls = plan.get("forecast_quality_controlled", [])
         context = historical_context(plan)
-        connection.execute(
-            PLAN_CONTEXTS.insert().values(
-                plan_id=plan["plan_id"],
-                generated_at=datetime.fromisoformat(plan["generated_at"])
-                .astimezone(UTC)
-                .isoformat(timespec="microseconds"),
-                controls=encode_payload(canonical(controls)),
-                controls_hash=digest(controls),
-                payload=encode_payload(canonical(context)),
-                payload_hash=digest(context),
-            )
-        )
+        return {
+            "plan_id": plan["plan_id"],
+            "generated_at": datetime.fromisoformat(plan["generated_at"])
+            .astimezone(UTC)
+            .isoformat(timespec="microseconds"),
+            "controls": encode_payload(canonical(controls)),
+            "controls_hash": digest(controls),
+            "payload": encode_payload(canonical(context)),
+            "payload_hash": digest(context),
+        }
 
     def preserve_history(self, *, limit=16):
         """Backfill a bounded batch of original contexts and activation identities before any thinning.
@@ -410,11 +414,12 @@ class SqlPlanRepository:
                 .order_by(PLANS.c.generated_at, PLANS.c.plan_id)
                 .limit(limit)
             ).all()
-            for identity, reference in missing:
-                plan = self._read_record(connection, reference, {})
-                if plan.get("plan_id") != identity:
-                    raise ValueError("Archived plan identity mismatch")
-                self._insert_context(connection, plan)
+            if missing:
+                context_rows = [
+                    self._context_row(self._read_referenced_plan(connection, identity, reference))
+                    for identity, reference in missing
+                ]
+                connection.execute(PLAN_CONTEXTS.insert(), context_rows)
             activations = (
                 connection.execute(
                     select(ACTIVATIONS.c.activated_at, ACTIVATIONS.c.plan_id)
@@ -542,22 +547,27 @@ class SqlPlanRepository:
         if fields is not None:
             query = query.where(PARTS.c.field.in_(fields))
         rows = connection.execute(query).mappings().all()
-        value = {}
-        for row in rows:
-            if row["record_ref"]:
-                value[row["field"]] = cls._read_record(
-                    connection,
-                    row["record_ref"],
-                    cache,
-                    depth + 1,
-                    fields=snapshot_fields if row["field"] == "input_snapshot" else None,
-                )
-            else:
-                value[row["field"]] = cls._read_input_block(row["payload"], row["value_ref"])
+        value = {
+            row["field"]: cls._read_part(connection, row, cache, depth, snapshot_fields)
+            for row in rows
+        }
         if fields is None and snapshot_fields is None and digest(value) != ref:
             raise ValueError("Archive record hash mismatch")
         cache[ref] = value
         return value
+
+    @classmethod
+    def _read_part(cls, connection, row, cache, depth, snapshot_fields):
+        """Decode a leaf or recurse into the requested fields of a nested record."""
+        if row["record_ref"]:
+            return cls._read_record(
+                connection,
+                row["record_ref"],
+                cache,
+                depth + 1,
+                fields=snapshot_fields if row["field"] == "input_snapshot" else None,
+            )
+        return cls._read_input_block(row["payload"], row["value_ref"])
 
     @staticmethod
     def _read_input_block(payload, reference):
@@ -574,9 +584,16 @@ class SqlPlanRepository:
         ref = connection.scalar(select(PLANS.c.record_ref).where(PLANS.c.plan_id == plan_id))
         if not ref:
             return None
+        return self._read_referenced_plan(
+            connection, plan_id, ref, fields=fields, snapshot_fields=snapshot_fields
+        )
+
+    @classmethod
+    def _read_referenced_plan(cls, connection, plan_id, ref, *, fields=None, snapshot_fields=None):
+        """Read and validate a publication using its already selected archive reference."""
         fields = tuple(fields) if fields is not None else None
         omit_plan_id = fields is not None and "plan_id" not in fields
-        plan = self._read_record(
+        plan = cls._read_record(
             connection,
             ref,
             {},

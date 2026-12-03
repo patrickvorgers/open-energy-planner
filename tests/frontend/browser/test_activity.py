@@ -299,6 +299,48 @@ def test_activity_subjects_and_failed_plan_periods_remain_readable(app_page):
     page.screenshot(path=str(directory / f"modules-{page.viewport_size['width']}.png"))
 
 
+def _watch_archive_navigation(page):
+    """Observe writes and comparison reads only during the archive-link navigation."""
+    writes, comparisons = [], []
+    page.on(
+        "request",
+        lambda request: (
+            writes.append(request.url) if request.method not in ("GET", "HEAD") else None
+        ),
+    )
+    page.on(
+        "request",
+        lambda request: comparisons.append(request.url) if "/comparison" in request.url else None,
+    )
+    return writes, comparisons
+
+
+def _assert_linked_plan_retained(page, identity, selection, plan):
+    """Keep the selected identity even after a refresh, including a missing immutable archive."""
+    expect(page.locator("#plan-version")).to_have_value(identity)
+    if selection == "missing":
+        expect(page.locator("#overview-status")).to_contain_text(
+            "The linked plan could not be loaded"
+        )
+        expect(page.locator("#plan-description")).to_have_text("Selected plan could not be loaded.")
+    else:
+        expect(page.locator("#overview-status")).to_contain_text("Connected")
+        expect(page.locator("#plan-description")).to_be_empty()
+        expect(page.locator("#plan-version option:checked")).not_to_have_text(
+            "Selected archived plan"
+        )
+    page.clock.run_for(15001)
+    wait_for_product_reads(page)
+    expect(page.locator("#plan-version")).to_have_value(identity)
+    if selection != "missing":
+        assert (
+            page.evaluate(
+                "Chart.getChart(document.getElementById('plan-chart')).options.scales.x.min"
+            )
+            == datetime.fromisoformat(plan["steps"][0]["start"]).timestamp() * 1000
+        )
+
+
 @pytest.mark.parametrize("app_site", ["activity_plans", "activity_ingress"], indirect=True)
 @pytest.mark.parametrize("selection", ["listed", "older", "missing"])
 def test_activity_plan_link_reads_exact_archive_without_mutation_or_fallback(app_page, selection):
@@ -326,17 +368,7 @@ def test_activity_plan_link_reads_exact_archive_without_mutation_or_fallback(app
     row = page.locator("#activity-list details").filter(has_text="Recalculate plan value")
     expect(row).to_have_count(1)
     row.locator("summary").click()
-    writes, comparisons = [], []
-    page.on(
-        "request",
-        lambda request: (
-            writes.append(request.url) if request.method not in ("GET", "HEAD") else None
-        ),
-    )
-    page.on(
-        "request",
-        lambda request: comparisons.append(request.url) if "/comparison" in request.url else None,
-    )
+    writes, comparisons = _watch_archive_navigation(page)
     if selection == "older":
         page.route(
             "**/v1/plans?limit=20",
@@ -351,28 +383,7 @@ def test_activity_plan_link_reads_exact_archive_without_mutation_or_fallback(app
         )
         page.get_by_label("Installation API token").fill(TOKEN)
         page.get_by_role("button", name="Connect", exact=True).click()
-    expect(page.locator("#plan-version")).to_have_value(identity)
-    if selection == "missing":
-        expect(page.locator("#overview-status")).to_contain_text(
-            "The linked plan could not be loaded"
-        )
-        expect(page.locator("#plan-description")).to_have_text("Selected plan could not be loaded.")
-    else:
-        expect(page.locator("#overview-status")).to_contain_text("Connected")
-        expect(page.locator("#plan-description")).to_be_empty()
-        expect(page.locator("#plan-version option:checked")).not_to_have_text(
-            "Selected archived plan"
-        )
-    page.clock.run_for(15001)
-    wait_for_product_reads(page)
-    expect(page.locator("#plan-version")).to_have_value(identity)
-    if selection != "missing":
-        assert (
-            page.evaluate(
-                "Chart.getChart(document.getElementById('plan-chart')).options.scales.x.min"
-            )
-            == datetime.fromisoformat(plan["steps"][0]["start"]).timestamp() * 1000
-        )
+    _assert_linked_plan_retained(page, identity, selection, plan)
     assert comparisons and all(f"/{identity}/comparison" in request for request in comparisons)
     assert writes == []
     assert (
@@ -498,29 +509,8 @@ def test_module_details_keep_keyboard_focus_and_open_state_during_live_updates(a
     expect(prices.get_by_text("New producer starts collapsed", exact=True)).not_to_be_visible()
 
 
-@pytest.mark.parametrize("app_site", ["activity"], indirect=True)
-@pytest.mark.parametrize(
-    "app_page",
-    [{"width": 1440, "height": 900}, {"width": 768, "height": 1024}, {"width": 390, "height": 844}],
-    indirect=True,
-)
-def test_module_status_hierarchy_preserves_collapsed_groups_and_live_states(app_page):
-    """Prices hide the single market, and keyboard groups retain collapse and focus through live recovery."""
-    page, url = app_page
-    discover(page, url)
-    page.goto(url + "/activity")
-    page.get_by_label("Installation API token").fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
-    prices = page.get_by_role("region", name="Prices", exact=True)
-    expect(prices).to_be_visible()
-    expect(prices.locator("details[data-owner]")).to_have_count(3)
-    for name in ("Nord Pool: Available", "EpexPredictor: Unavailable", "Jeroen.nl: Available"):
-        expect(prices.get_by_text(name, exact=True)).to_be_visible()
-    for summary in prices.locator("summary").all_text_contents():
-        assert ": NL" not in summary and ": BE" not in summary
-    weather = page.get_by_role("region", name="Weather", exact=True)
-    for name in ("Overview: Available", "Solar: Degraded", "Temperature: Available"):
-        expect(weather.get_by_text(name, exact=True)).to_be_visible()
+def _assert_module_group_geometry(page):
+    """Measure one connected render without mixing elements from different live updates."""
     # Live updates replace module nodes, so measure one connected render atomically.
     geometry = page.evaluate("""() => ["Prices", "Weather"].map(name => {
         const group = [...document.querySelectorAll("#activity-health .activity-health-group")]
@@ -544,11 +534,10 @@ def test_module_status_hierarchy_preserves_collapsed_groups_and_live_states(app_
         )
         assert measurement["heading"]["x"] - measurement["summary"]["x"] >= 12
         assert abs(measurement["heading"]["x"] - measurement["child"]["x"]) <= 1
-    weather_heading = weather.locator(":scope > details[data-module-group] > summary")
-    weather_heading.click()
-    expect(weather.get_by_text("Solar: Degraded", exact=True)).not_to_be_visible()
-    weather_heading.click()
-    expect(page.get_by_role("heading", name="Demand", exact=True)).to_have_count(0)
+
+
+def _assert_collapsed_price_recovery(page, url, prices):
+    """Keep the collapsed price group and focus through a real producer recovery."""
     source = prices.get_by_text("EpexPredictor: Unavailable", exact=True)
     source.focus()
     source.press("Enter")
@@ -579,6 +568,11 @@ def test_module_status_hierarchy_preserves_collapsed_groups_and_live_states(app_
     expect(page.locator("#activity-list .activity-row")).to_have_count(1)
     expect(page.locator("#activity-status")).to_have_text("")
     expect(prices.get_by_text("NL forecast recovered.", exact=True)).to_be_visible()
+    return price_heading
+
+
+def _assert_replaced_single_market(page, url, prices):
+    """Withdraw previous-area producers before asserting the replacement market."""
     # Switch the one configured market only after withdrawing all previous-area producers.
     for adapter in ("nord_pool", "epex_predictor", "jeroen_nl"):
         assert page.request.post(
@@ -602,20 +596,10 @@ def test_module_status_hierarchy_preserves_collapsed_groups_and_live_states(app_
     expect(prices).not_to_contain_text("NL forecast recovered.")
     for summary in prices.locator("summary").all_text_contents():
         assert ": NL" not in summary and ": BE" not in summary
-    capture = Path("results/ci/activity-module-groups")
-    capture.mkdir(parents=True, exist_ok=True)
-    page.evaluate("window.scrollTo({top: 0, behavior: 'instant'})")
-    page.screenshot(
-        path=str(capture / f"hierarchy-{page.viewport_size['width']}.png"), full_page=True
-    )
-    price_heading.focus()
-    price_heading.press("Enter")
-    expect(prices.get_by_text("Jeroen.nl: Available", exact=True)).not_to_be_visible()
-    page.evaluate("window.scrollTo({top: 0, behavior: 'instant'})")
-    page.screenshot(
-        path=str(capture / f"collapsed-{page.viewport_size['width']}.png"), full_page=True
-    )
-    price_heading.press("Enter")
+
+
+def _assert_empty_groups_removed(page, url, prices, weather):
+    """Removing the last child removes only its owning health group."""
     for owner in (
         "prices:nord_pool",
         "prices:nord_pool:NL",
@@ -647,24 +631,55 @@ def test_module_status_hierarchy_preserves_collapsed_groups_and_live_states(app_
 
 
 @pytest.mark.parametrize("app_site", ["activity"], indirect=True)
-def test_activity_filter_pagination_live_updates_and_keyboard_details(app_page):
-    """Exercise real authenticated history, filters, cursor updates and accessible disclosure."""
+@pytest.mark.parametrize(
+    "app_page",
+    [{"width": 1440, "height": 900}, {"width": 768, "height": 1024}, {"width": 390, "height": 844}],
+    indirect=True,
+)
+def test_module_status_hierarchy_preserves_collapsed_groups_and_live_states(app_page):
+    """Prices hide the single market, and keyboard groups retain collapse and focus through live recovery."""
     page, url = app_page
     discover(page, url)
     page.goto(url + "/activity")
     page.get_by_label("Installation API token").fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
-    expect(page.locator("#activity-list .activity-row")).to_have_count(25)
-    if page.viewport_size["width"] < 500:
-        day = page.locator("#activity-period").bounding_box()
-        kind = page.get_by_label("Activity type").bounding_box()
-        assert day["y"] + day["height"] <= kind["y"]
-        assert abs(day["x"] - kind["x"]) < 4
-    expect(page.locator("#activity-list")).to_contain_text("Recovered")
-    expect(page.locator("#activity-list")).to_contain_text("Running")
-    history = page.locator("#activity-list .activity-row")
-    capture = Path("results/ci/activity")
+    prices = page.get_by_role("region", name="Prices", exact=True)
+    expect(prices).to_be_visible()
+    expect(prices.locator("details[data-owner]")).to_have_count(3)
+    for name in ("Nord Pool: Available", "EpexPredictor: Unavailable", "Jeroen.nl: Available"):
+        expect(prices.get_by_text(name, exact=True)).to_be_visible()
+    for summary in prices.locator("summary").all_text_contents():
+        assert ": NL" not in summary and ": BE" not in summary
+    weather = page.get_by_role("region", name="Weather", exact=True)
+    for name in ("Overview: Available", "Solar: Degraded", "Temperature: Available"):
+        expect(weather.get_by_text(name, exact=True)).to_be_visible()
+    _assert_module_group_geometry(page)
+    weather_heading = weather.locator(":scope > details[data-module-group] > summary")
+    weather_heading.click()
+    expect(weather.get_by_text("Solar: Degraded", exact=True)).not_to_be_visible()
+    weather_heading.click()
+    expect(page.get_by_role("heading", name="Demand", exact=True)).to_have_count(0)
+    price_heading = _assert_collapsed_price_recovery(page, url, prices)
+    _assert_replaced_single_market(page, url, prices)
+    capture = Path("results/ci/activity-module-groups")
     capture.mkdir(parents=True, exist_ok=True)
+    page.evaluate("window.scrollTo({top: 0, behavior: 'instant'})")
+    page.screenshot(
+        path=str(capture / f"hierarchy-{page.viewport_size['width']}.png"), full_page=True
+    )
+    price_heading.focus()
+    price_heading.press("Enter")
+    expect(prices.get_by_text("Jeroen.nl: Available", exact=True)).not_to_be_visible()
+    page.evaluate("window.scrollTo({top: 0, behavior: 'instant'})")
+    page.screenshot(
+        path=str(capture / f"collapsed-{page.viewport_size['width']}.png"), full_page=True
+    )
+    price_heading.press("Enter")
+    _assert_empty_groups_removed(page, url, prices, weather)
+
+
+def _assert_complete_history_pagination(page, history, capture):
+    """Visit every distinct activity once and return to the exact original first page."""
     first_page = history.evaluate_all("rows => rows.map(row => row.dataset.activityId)")
     identities = set(first_page)
     for page_number, count in ((2, 25), (3, 25), (4, 25), (5, 7)):
@@ -686,12 +701,10 @@ def test_activity_filter_pagination_live_updates_and_keyboard_details(app_page):
         expect(page.locator("#activity-page")).to_have_text(f"Page {page_number}")
     assert history.evaluate_all("rows => rows.map(row => row.dataset.activityId)") == first_page
     expect(page.get_by_role("button", name="Previous", exact=True)).to_be_disabled()
-    row_span = page.locator("#activity-list summary").evaluate_all(
-        "rows => {const first = rows.slice(0,8).map(row => row.getBoundingClientRect()); return first.at(-1).bottom - first[0].top;}"
-    )
-    assert row_span <= (576 if page.viewport_size["width"] < 500 else 400)
-    page.evaluate("window.scrollTo({top: 0, behavior: 'instant'})")
-    page.screenshot(path=str(capture / f"dense-{page.viewport_size['width']}.png"), full_page=False)
+
+
+def _assert_live_weather_keeps_disclosure(page, url, capture):
+    """Merge the live weather outcome while preserving the original disclosure and keyboard focus."""
     page.get_by_label("Activity type").select_option("weather")
     expect(page.locator("#activity-list .activity-row")).to_have_count(2)
     details = page.locator("#activity-list details").filter(has_text="Recovered")
@@ -713,6 +726,35 @@ def test_activity_filter_pagination_live_updates_and_keyboard_details(app_page):
     page.screenshot(
         path=str(capture / f"weather-{page.viewport_size['width']}.png"), full_page=True
     )
+
+
+@pytest.mark.parametrize("app_site", ["activity"], indirect=True)
+def test_activity_filter_pagination_live_updates_and_keyboard_details(app_page):
+    """Exercise real authenticated history, filters, cursor updates and accessible disclosure."""
+    page, url = app_page
+    discover(page, url)
+    page.goto(url + "/activity")
+    page.get_by_label("Installation API token").fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    expect(page.locator("#activity-list .activity-row")).to_have_count(25)
+    if page.viewport_size["width"] < 500:
+        day = page.locator("#activity-period").bounding_box()
+        kind = page.get_by_label("Activity type").bounding_box()
+        assert day["y"] + day["height"] <= kind["y"]
+        assert abs(day["x"] - kind["x"]) < 4
+    expect(page.locator("#activity-list")).to_contain_text("Recovered")
+    expect(page.locator("#activity-list")).to_contain_text("Running")
+    history = page.locator("#activity-list .activity-row")
+    capture = Path("results/ci/activity")
+    capture.mkdir(parents=True, exist_ok=True)
+    _assert_complete_history_pagination(page, history, capture)
+    row_span = page.locator("#activity-list summary").evaluate_all(
+        "rows => {const first = rows.slice(0,8).map(row => row.getBoundingClientRect()); return first.at(-1).bottom - first[0].top;}"
+    )
+    assert row_span <= (576 if page.viewport_size["width"] < 500 else 400)
+    page.evaluate("window.scrollTo({top: 0, behavior: 'instant'})")
+    page.screenshot(path=str(capture / f"dense-{page.viewport_size['width']}.png"), full_page=False)
+    _assert_live_weather_keeps_disclosure(page, url, capture)
     page.get_by_label("Activity type").select_option("training")
     expect(page.locator("#activity-list .activity-row")).to_have_count(1)
     choose_day(page, "2020-01-01")
@@ -902,6 +944,62 @@ def test_pagination_restores_keyboard_focus_after_held_and_failed_reads(app_page
     expect(day).to_be_focused()
 
 
+def _hold_activity_history_reads(page):
+    """Measure browser reads independently of fixture API writes."""
+    held, requests = [], []
+
+    def started(request):
+        """Measure only browser history requests, excluding the independent fixture API client."""
+        if "/v1/activities?" in request.url:
+            requests.append(request)
+
+    def hold(route):
+        """Keep each actual history response pending until the test explicitly completes it."""
+        held.append(route)
+        page.evaluate("count => window.resetHistoryReads = count", len(held))
+
+    page.on("request", started)
+    page.route("**/v1/activities?**", hold)
+    return held, requests
+
+
+def _assert_two_replay_resets_are_coalesced(page, url, held, requests, next_page):
+    """Two resets cannot start a second request before the held page has settled."""
+    for reset_number in (1, 2):
+        marker = f"Synthetic subscription reset {reset_number}."
+        assert page.request.post(
+            url + "/_test/activity-reset",
+            headers={"Authorization": f"Bearer {TOKEN}"},
+            data={"detail": marker},
+        ).ok
+        expect(page.locator("#activity-health")).to_contain_text(marker)
+    assert len(held) == 1 and len(requests) == 1
+    expect(next_page).to_be_disabled()
+    next_page.dispatch_event("click")
+    assert len(held) == 1
+
+
+def _complete_post_reset_page_with_live_update(page, url, held_route):
+    """Finish one execution while the replacement history response is still held."""
+    response = page.request.get(
+        held_route.request.url, headers={"Authorization": f"Bearer {TOKEN}"}
+    ).json()
+    identity = next(row["id"] for row in response["activities"] if row["state"] == "running")
+    assert page.request.post(
+        url + "/_test/activity-finish",
+        headers={"Authorization": f"Bearer {TOKEN}"},
+        data={"activity_id": identity},
+    ).ok
+    assert page.request.post(
+        url + "/_test/activity-health",
+        headers={"Authorization": f"Bearer {TOKEN}"},
+        data={"owner": "weather", "state": "available", "detail": "Post-reset outcome received."},
+    ).ok
+    expect(page.locator("#activity-health")).to_contain_text("Post-reset outcome received.")
+    held_route.fulfill(json=response)
+    return identity
+
+
 @pytest.mark.parametrize("app_site", ["activity"], indirect=True)
 @pytest.mark.parametrize(
     ("first_failure", "move_focus"), [(False, False), (True, False), (False, True)]
@@ -921,36 +1019,12 @@ def test_live_resets_queue_one_read_without_releasing_pagination_focus(
     page.get_by_role("button", name="Next", exact=True).click()
     expect(page.locator("#activity-page")).to_have_text("Page 2")
     wait_for_product_reads(page)
-    held, requests = [], []
-
-    def started(request):
-        """Measure only browser history requests, excluding the independent fixture API client."""
-        if "/v1/activities?" in request.url:
-            requests.append(request)
-
-    def hold(route):
-        """Keep each actual history response pending until the test explicitly completes it."""
-        held.append(route)
-        page.evaluate("count => window.resetHistoryReads = count", len(held))
-
-    page.on("request", started)
-    page.route("**/v1/activities?**", hold)
+    held, requests = _hold_activity_history_reads(page)
     next_page = page.get_by_role("button", name="Next", exact=True)
     next_page.focus()
     next_page.press("Enter")
     page.wait_for_function("() => window.resetHistoryReads === 1")
-    for reset_number in (1, 2):
-        marker = f"Synthetic subscription reset {reset_number}."
-        assert page.request.post(
-            url + "/_test/activity-reset",
-            headers={"Authorization": f"Bearer {TOKEN}"},
-            data={"detail": marker},
-        ).ok
-        expect(page.locator("#activity-health")).to_contain_text(marker)
-    assert len(held) == 1 and len(requests) == 1
-    expect(next_page).to_be_disabled()
-    next_page.dispatch_event("click")
-    assert len(held) == 1
+    _assert_two_replay_resets_are_coalesced(page, url, held, requests, next_page)
     if move_focus:
         day_trigger(page).focus()
     if first_failure:
@@ -964,22 +1038,7 @@ def test_live_resets_queue_one_read_without_releasing_pagination_focus(
     expect(next_page).to_be_disabled()
     expect(page.locator("#activity-list")).to_have_attribute("aria-busy", "true")
     next_page.dispatch_event("click")
-    response = page.request.get(
-        held[1].request.url, headers={"Authorization": f"Bearer {TOKEN}"}
-    ).json()
-    identity = next(row["id"] for row in response["activities"] if row["state"] == "running")
-    assert page.request.post(
-        url + "/_test/activity-finish",
-        headers={"Authorization": f"Bearer {TOKEN}"},
-        data={"activity_id": identity},
-    ).ok
-    assert page.request.post(
-        url + "/_test/activity-health",
-        headers={"Authorization": f"Bearer {TOKEN}"},
-        data={"owner": "weather", "state": "available", "detail": "Post-reset outcome received."},
-    ).ok
-    expect(page.locator("#activity-health")).to_contain_text("Post-reset outcome received.")
-    held[1].fulfill(json=response)
+    identity = _complete_post_reset_page_with_live_update(page, url, held[1])
     wait_for_product_reads(page)
     expect(page.locator("#activity-page")).to_have_text("Page 3")
     expect(page.locator(f'[data-activity-id="{identity}"] .activity-state')).to_have_text(

@@ -185,8 +185,10 @@ above its retained maximum while creating a new live-subscription epoch.
 Completed requires `usable` to be true. Writes and startup prune records whose
 start is over seven days old. Hourly housekeeping also prunes idle installations.
 Reads enforce the rolling boundary. Upsert
-and pruning share a transaction. Live replay, availability, schedules and
-notification projections remain process-local. See [activity events](ACTIVITY-EVENTS.md)
+and pruning share a transaction. Startup batches the interruption updates in
+the same recovery transaction as pruning and terminal-outcome reads. Each
+interrupted execution keeps its identity, original start, and existing context.
+Live replay, availability, schedules and notification projections remain process-local. See [activity events](ACTIVITY-EVENTS.md)
 for asynchronous-write limits and subscription recovery.
 
 ## Relationships with plans
@@ -309,8 +311,12 @@ context and thermal context retain their execution safeguards.
 The [one-time command format update](INSTALLATION-PLANNING.md#one-time-grid-command-format-update)
 replaces former boolean grid fields and rehashes the changed records and
 contexts. It preserves plan IDs, activation history, and measurement/configuration
-evidence. That command conversion leaves the SQL tables, columns and indexes intact. Read-only history reconstructs the stored documents directly.
-Executable advice requires the current plan wire schema.
+evidence. It updates plan record pointers with one statement per bounded page.
+Detached contexts retain one bound payload per row within each driver batch so
+the archive does not have to fit a page's entire payload in one SQL statement.
+A bounded read verifies the changed contexts before commit. The SQL tables,
+columns and indexes remain intact. Read-only history reconstructs the stored
+documents directly. Executable advice requires the current plan wire schema.
 
 ### `oep_archive_meta`
 

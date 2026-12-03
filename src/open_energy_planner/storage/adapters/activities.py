@@ -2,13 +2,18 @@
 
 import json
 from datetime import timedelta
+from itertools import batched
 
-from sqlalchemy import delete, select
+from sqlalchemy import case, delete, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from .lifecycle.schema import ACTIVITIES
 from .lifecycle.transactions import lifecycle_transaction
 from .payloads import decode_payload, encode_payload
+
+# Each interruption uses three bind values. Stay below the smallest supported
+# SQLite parameter limit while keeping the same statement shape across backends.
+RESTART_UPDATE_BATCH_SIZE = 128
 
 
 class ActivityStore:
@@ -97,6 +102,28 @@ class ActivityStore:
         except SQLAlchemyError:
             raise OSError("Activity history could not be recovered") from None
 
+    def _interrupt_running(self, connection, now):
+        """Interrupt retained unfinished rows in bounded batches within the recovery transaction."""
+        running = select(ACTIVITIES.c.payload).where(ACTIVITIES.c.state == "running")
+        finished_at = now.isoformat()
+        replacements = []
+        for payload in connection.scalars(running):
+            row = json.loads(decode_payload(payload))
+            row.update(
+                state="interrupted",
+                finished_at=finished_at,
+                detail="Restarted before a definitive outcome was recorded.",
+            )
+            replacements.append((row["id"], encode_payload(json.dumps(row))))
+        for entries in batched(replacements, RESTART_UPDATE_BATCH_SIZE):
+            payloads = dict(entries)
+            interrupt = (
+                ACTIVITIES.update()
+                .where(ACTIVITIES.c.id.in_(payloads))
+                .values(state="interrupted", payload=case(payloads, value=ACTIVITIES.c.id))
+            )
+            connection.execute(interrupt)
+
     def _restart(self, now):
         """A lost process cannot claim completion or failure for its unfinished work."""
         with lifecycle_transaction(self.engine) as connection:
@@ -105,23 +132,7 @@ class ActivityStore:
                     ACTIVITIES.c.started_at < (now - timedelta(days=7)).isoformat()
                 )
             )
-            rows = list(
-                connection.scalars(
-                    select(ACTIVITIES.c.payload).where(ACTIVITIES.c.state == "running")
-                )
-            )
-            for payload in rows:
-                row = json.loads(decode_payload(payload))
-                row.update(
-                    state="interrupted",
-                    finished_at=now.isoformat(),
-                    detail="Restarted before a definitive outcome was recorded.",
-                )
-                connection.execute(
-                    ACTIVITIES.update()
-                    .where(ACTIVITIES.c.id == row["id"])
-                    .values(state="interrupted", payload=encode_payload(json.dumps(row)))
-                )
+            self._interrupt_running(connection, now)
             latest, sequence = {}, 0
             for payload in connection.scalars(
                 select(ACTIVITIES.c.payload)
