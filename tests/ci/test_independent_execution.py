@@ -21,6 +21,29 @@ def browser_controller_boundary(monkeypatch):
     observe_browser_boundary(monkeypatch)
 
 
+def _executed_services(calls):
+    """Select only workload services from the recorded Compose launch commands."""
+    return {
+        command[command.index("--entrypoint") + 2]
+        if "--entrypoint" in command
+        else command[command.index("--rm") + 1]
+        for command in calls
+        if "run" in command and "--rm" in command
+    }
+
+
+def _assert_app_smoke_before_demand(calls, profile):
+    """Keep the original smoke launch before a selected demand workload."""
+    if "unit-app-demand" in selected_suites(profile):
+        smoke = next(
+            index for index, command in enumerate(calls) if command[-1] == "script/app/smoke_app.py"
+        )
+        domain = next(
+            index for index, command in enumerate(calls) if command[-1] == "unit-app-demand"
+        )
+        assert smoke < domain
+
+
 @pytest.mark.parametrize(
     "profile,expected_services,supervisor",
     [
@@ -54,22 +77,8 @@ def test_independent_selection_executes_exact_suites_and_reports_them(
     )
     monkeypatch.setattr(sys, "argv", ["ci.py", "--profile", profile])
     runpy.run_path(str(ROOT / "script/ci/ci.py"), run_name="__main__")
-    services = {
-        command[command.index("--entrypoint") + 2]
-        if "--entrypoint" in command
-        else command[command.index("--rm") + 1]
-        for command in calls
-        if "run" in command and "--rm" in command
-    }
-    assert services == expected_services
-    if "unit-app-demand" in selected_suites(profile):
-        smoke = next(
-            index for index, command in enumerate(calls) if command[-1] == "script/app/smoke_app.py"
-        )
-        domain = next(
-            index for index, command in enumerate(calls) if command[-1] == "unit-app-demand"
-        )
-        assert smoke < domain
+    assert _executed_services(calls) == expected_services
+    _assert_app_smoke_before_demand(calls, profile)
     assert completed == [(profile, check_suite_completion.required_suites(profile))]
     assert (
         any(command[-1] == "script.supervisor.check_supervisor" for command in calls) is supervisor
@@ -88,18 +97,16 @@ def test_failed_selected_suite_cannot_publish_completion(monkeypatch, tmp_path, 
     completed = []
     report = tmp_path / "completion.json"
     report.write_text("stale success", encoding="utf-8")
+    failure_argument = {
+        "ci": "--ci-only",
+        "unit-supervisor": "unit-supervisor",
+        "supervisor": "script.supervisor.check_supervisor",
+    }[failure]
 
     def run(command, **options):
         """Fail the chosen real subprocess boundary without starting a container."""
         calls.append(command)
-        if (
-            failure == "ci"
-            and command[-1] == "--ci-only"
-            or failure == "unit-supervisor"
-            and command[-1] == "unit-supervisor"
-            or failure == "supervisor"
-            and command[-1] == "script.supervisor.check_supervisor"
-        ):
+        if command[-1] == failure_argument:
             raise subprocess.CalledProcessError(1, command)
 
     monkeypatch.setattr(subprocess, "run", run)
