@@ -78,7 +78,6 @@ const syncChartLegends = new WeakMap();
 const DEVICE_ROUNDING_KW = 0.1;
 // Absorb only machine-precision addition error at the display threshold.
 const DEVICE_ROUNDING_TOLERANCE_KW = DEVICE_ROUNDING_KW * Number.EPSILON;
-const hiddenPriceSeries = new Set();
 const palette = ["#078b80", "#e49b38", "#5d70bc", "#d56788", "#399bc1", "#8a65ad"];
 const INTERVAL_BAR_FILL = 0.9;
 const BATTERY_FLOW_DISPLAY_MIN = 0.0005;
@@ -105,7 +104,9 @@ const PRICE_SERIES = {
     buy: {name: "Import rate", color: "#d56788"},
     sell: {name: "Export rate", color: "#399bc1"},
     bonus: {name: "Export rate incl. bonus", color: "#9255b7"},
+    ere: {name: "Import rate incl. ERE", color: "#2452d6", borderDash: [4, 3]},
 };
+const hiddenPriceSeries = new Set([PRICE_SERIES.ere.name]);
 let linkedInterval = null;
 let planningQuarters = new Map();
 const isLinkedChart = id => LINKED_CHART_IDS.includes(id);
@@ -338,7 +339,7 @@ function balanceTooltipData(chart, {dataPoints, interval: pinnedInterval}, time)
     return interval ? {items: bars, interval} : pointReadout;
 }
 /** Show quarter cash estimates using the original plan rates before the bonus volume cap. Missing evidence remains unknown. */
-function linkedCostTable({imports, exports, currency, spotRate, buyRate, sellRate, bonusRate, includesBonus}) {
+function linkedCostTable({imports, exports, currency, spotRate, buyRate, sellRate, bonusRate, includesBonus, erePrice}) {
     const table = document.createElement("table");
     table.className = "chart-linked-cost";
     for (const [label, {energy, rate, cost, varies}, amountLabel] of [
@@ -358,25 +359,21 @@ function linkedCostTable({imports, exports, currency, spotRate, buyRate, sellRat
     const rates = table.createTBody();
     rates.className = "chart-linked-rates";
     const unit = `${currency}/kWh`;
-    appendCostRow(rates, PRICE_SERIES.spot.name, spotRate, money, unit, PRICE_SERIES.spot.color);
-    appendCostRow(rates, PRICE_SERIES.buy.name, buyRate, money, unit, PRICE_SERIES.buy.color);
-    appendCostRow(rates, PRICE_SERIES.sell.name, sellRate, money, unit, PRICE_SERIES.sell.color);
-    if (includesBonus) appendCostRow(rates, PRICE_SERIES.bonus.name, bonusRate, money, unit, PRICE_SERIES.bonus.color);
+    const appendRate = (series, amount) => appendCostRow(rates, series.name, amount, money, unit, series);
+    appendRate(PRICE_SERIES.spot, spotRate);
+    appendRate(PRICE_SERIES.buy, buyRate);
+    if (erePrice) appendRate(PRICE_SERIES.ere, erePrice.importRate - erePrice.creditRate);
+    appendRate(PRICE_SERIES.sell, sellRate);
+    if (includesBonus) appendRate(PRICE_SERIES.bonus, bonusRate);
     return table;
 }
 
 /** Use the same numeric and unit columns as the energy table. */
-function appendCostRow(group, name, amount, format, symbol, color = null) {
+function appendCostRow(group, name, amount, format, symbol, {color} = {}) {
     const row = group.insertRow();
     const label = document.createElement("th");
     label.scope = "row";
-    if (color) {
-        const swatch = document.createElement("span");
-        swatch.className = "series-swatch";
-        swatch.style.backgroundColor = color;
-        swatch.setAttribute("aria-hidden", "true");
-        label.append(swatch);
-    }
+    if (color) label.append(overviewSeriesSwatch(color));
     label.append(name);
     row.append(label);
     const value = row.insertCell(), unit = row.insertCell();
@@ -424,13 +421,9 @@ function renderLinkedTooltip(chart, tooltip, interval, y, pinned = true) {
     } else {
         const title = document.createElement("p");
         title.className = "chart-tooltip-title";
-        title.textContent = `From ${when(start)} to ${when(end)}`;
+        title.textContent = `From ${when(interval.coveredStart)} to ${when(interval.coveredEnd)}`;
         tooltip.replaceChildren(title, linkedCostTable(interval));
-        const notes = [interval.priceStatus, ...dailyPriceNotes(time, interval)].filter(Boolean);
-        if (interval.coveredStart !== start || interval.coveredEnd !== end) {
-            notes.unshift(`Partial quarter: ${when(interval.coveredStart)} to ${when(interval.coveredEnd)} only.`);
-        }
-        for (const text of notes) {
+        for (const text of dailyPriceNotes(time, interval)) {
             const note = document.createElement("p");
             note.className = "chart-tooltip-explanation";
             note.textContent = text;
@@ -722,11 +715,6 @@ function dailyPriceNotes(time, interval = null) {
     return mark ? [`${DAILY_PRICE_NOTES[mark.extreme]}: ${optionLabel(mark.status)}`] : [];
 }
 
-function priceTooltipNotes(item, step, priceHoverTime) {
-    const time = Number.isFinite(priceHoverTime) ? priceHoverTime : item.parsed.x;
-    return [priceInputPlanId ? step?.priceStatus : null, ...dailyPriceNotes(time)].filter(Boolean);
-}
-
 /** Supply interval evidence and identify any retained whole-day market ranking. */
 function chartTooltipNotes(items, {id, balance, axisTime, priceHoverTime}) {
     if (balance && items.length) {
@@ -735,8 +723,9 @@ function chartTooltipNotes(items, {id, balance, axisTime, priceHoverTime}) {
         return balanceNotes(bar, axisTime);
     }
     if (!items.length || ["forecast-chart", "reference-chart", "self-consumption-chart"].includes(id)) return "";
-    const step = inspectSteps.find((step) => step.start <= items[0].parsed.x && items[0].parsed.x < step.end);
-    if (id === "price-chart") return priceTooltipNotes(items[0], step, priceHoverTime);
+    if (id === "price-chart") return dailyPriceNotes(
+        Number.isFinite(priceHoverTime) ? priceHoverTime : items[0].parsed.x
+    );
     return [];
 }
 
@@ -751,6 +740,15 @@ function eligibleDeviceBars(instance, indexes, minimum, maximum) {
         bars.set(key, (bars.get(key) || 0) + Math.abs(point.y));
     }
     return unknown || [...bars.values()].some(power => DEVICE_ROUNDING_KW - power <= DEVICE_ROUNDING_TOLERANCE_KW);
+}
+
+/** Use the same solid color key in tooltips, legends and series controls. */
+function overviewSeriesSwatch(color) {
+    const swatch = document.createElement("span");
+    swatch.className = "series-swatch";
+    swatch.style.backgroundColor = color;
+    swatch.setAttribute("aria-hidden", "true");
+    return swatch;
 }
 
 /** Show the actual visible datasets and keep checkbox choices in the shared series menu. */
@@ -849,7 +847,7 @@ function createOverviewLegend(id, series, {preserveVisibility, signal, gridSteps
                 setLegendVisibility(result, entry, input.checked);
                 applyRange();
             });
-            const swatch = document.createElement("span"); swatch.className = "series-swatch"; swatch.style.backgroundColor = s.legendColor || datasets[indexes[0]].swatchColor; swatch.setAttribute("aria-hidden", "true");
+            const swatch = overviewSeriesSwatch(s.legendColor || datasets[indexes[0]].swatchColor);
             label.append(input, swatch, document.createTextNode(s.legendName || s.name)); seriesHost.append(label);
             legendEntries.push(entry);
         }
@@ -859,12 +857,10 @@ function createOverviewLegend(id, series, {preserveVisibility, signal, gridSteps
     function appendLegendKeys(datasets) {
         const disclosure = legend.querySelector("details");
         for (const dataset of datasets) {
-            const item = document.createElement("span"), swatch = document.createElement("span");
+            const item = document.createElement("span");
+            const swatch = overviewSeriesSwatch(dataset.swatchColor);
             item.className = "planning-series";
-            swatch.className = "series-swatch";
-            swatch.style.backgroundColor = dataset.swatchColor;
             swatch.classList.toggle("series-swatch-expected", dataset.deviceState === "expected");
-            swatch.setAttribute("aria-hidden", "true");
             item.append(swatch, dataset.label);
             legend.insertBefore(item, disclosure);
             chartKeys.push(item);
@@ -1018,7 +1014,7 @@ function overviewDataset(entry, index, id, unit) {
         calibration: entry.calibration,
         deviceState: entry.deviceState,
         ...overviewDatasetStyle(entry, palette[index % palette.length]),
-        borderDash: entry.reference ? [6, 4] : [],
+        borderDash: entry.borderDash ?? (entry.reference ? [6, 4] : []),
         segment: {borderDash: ({p0}) => p0.raw.priceKind === "forecast" ? FORECAST_PRICE_DASH : undefined},
         pointRadius: 0,
         pointHitRadius: 10,
@@ -1756,28 +1752,36 @@ function originalApplianceValues(plan, index) {
     return applianceValues;
 }
 
-/** Display native market-rate resolution without inferring unknown publication status. */
-function originalTariffProvenance(tariff) {
-    if (!tariff) return "Market provenance unavailable";
-    const provenance = tariff.price_kind === "published" ? "Published market rate"
-        : tariff.price_kind === "forecast" ? "Forecast market rate" : "Market rate provenance unclassified";
-    return `${provenance}: Native ${tariff.native_resolution_minutes}-minute resolution`;
+/** Associate ERE timing and conditional prices with participating charging in the frozen plan. */
+function intervalEreEvidence(plan, flow, {time, end, index, rates, currency}) {
+    const period = plan.ere?.periods?.find(row => Date.parse(row.start) <= time && end <= Date.parse(row.end));
+    const charging = (flow.ev || []).filter(row => row.ac_kwh > 0 && period?.sessions?.includes(row.session_id));
+    if (!charging.length) return {};
+    return {
+        ereNotes: intervalEreNotes(plan.ere, charging),
+        erePrice: currency === "EUR" ? intervalErePrice(plan.ere.interval_credits?.[index], rates.buyRate) : null,
+    };
 }
 
-/** Associate the ERE comparison with the actual charging in this plan fragment. */
-function intervalEreNotes(plan, flow, time, end) {
-    const period = plan.ere?.periods?.find(row => Date.parse(row.start) <= time && end <= Date.parse(row.end));
-    if (!period) return [];
-    const timing = plan.ere.timing;
+/** Express the server's allocated ERE estimate per participating EV kWh. */
+function intervalErePrice(credit, importRate) {
+    if (!credit || !Number.isFinite(importRate)) return null;
+    const {charging_kwh: chargingKwh, estimated_income: income} = credit;
+    if (!(chargingKwh > 0) || !Number.isFinite(income)) return null;
+    return {importRate, creditRate: income / chargingKwh, chargingKwh};
+}
+
+/** Describe the booked period's plan comparison only for participating EV charging. */
+function intervalEreNotes(ere, charging) {
+    const timing = ere.timing || {};
     const descriptions = {
         changed: "ERE changed the charging time compared with the tariff-only plan.",
         same: "The tariff-only comparison used the same charging time.",
-        unconfirmed: plan.ere.expected_income > 0
+        unconfirmed: ere.expected_income > 0
             ? "ERE was included. Its effect on charging time could not be established."
             : "No additional ERE compensation is estimated for this plan.",
     };
-    return (flow.ev || []).filter(row => row.ac_kwh > 0 && period.sessions.includes(row.session_id))
-        .map(row => descriptions[timing[row.session_id] || "unconfirmed"]);
+    return charging.map(row => descriptions[timing[row.session_id] || "unconfirmed"]);
 }
 
 /** Keep every archived interval in the inspector even when its physical evidence is missing. */
@@ -1797,9 +1801,8 @@ function originalIntervalEvidence(plan, step, index, context) {
     appendIntervalSolarEvidence(plan, step, command, inverterGroups, deviceValues);
     return {start: time, end,
         gridImport: imported, gridExport: exported, currency,
-        ereNotes: intervalEreNotes(plan, flow, time, end),
+        ...intervalEreEvidence(plan, flow, {time, end, index, rates, currency}),
         ...rates,
-        priceStatus: originalTariffProvenance(tariff),
         values: [
             intervalCard("Energy in this interval", [["Grid import", imported, "kWh"], ["Grid export", exported, "kWh"], ["Household demand: AC", step.load_kwh, "kWh"], ["Available solar: DC", step.pv_kwh, "kWh"]]),
             intervalCard("Electricity rates", [["Import", prices.buy_price, `${currency}/kWh`], ["Export", prices.sell_price, `${currency}/kWh`]]),
@@ -1848,6 +1851,19 @@ function prepareOriginalPlanEvidence(plan, currency) {
     };
 }
 
+/** Draw conditional prices only over the original fragments that schedule ERE charging. */
+function plannedErePriceSegments(steps) {
+    const segments = [];
+    for (const {start, end, erePrice} of steps) {
+        if (!erePrice || !(end > start)) continue;
+        const price = erePrice.importRate - erePrice.creditRate;
+        const current = segments.at(-1);
+        if (current?.at(-1)?.[0] === start) current.push([start, price], [end, price]);
+        else segments.push([[start, price], [end, price]]);
+    }
+    return segments;
+}
+
 /** Render the selected plan's original charts together on the active range. */
 function renderOriginalPlanCharts(plan, balance, batteryLabels, points, {id, currency, samePlan, bonusRules}) {
     const {spot, buy, sell, bonusSell, demandForecast, solarForecast} = points;
@@ -1867,6 +1883,8 @@ function renderOriginalPlanCharts(plan, balance, batteryLabels, points, {id, cur
     applyIntervalTariffEvidence(plan, {spot, buy, sell});
     const priceSeries = [{...PRICE_SERIES.spot, points: spot}, {...PRICE_SERIES.buy, points: buy}, {...PRICE_SERIES.sell, points: sell}];
     if (bonusRules.length) priceSeries.push({...PRICE_SERIES.bonus, points: bonusSell});
+    const ereSegments = plannedErePriceSegments(inspectSteps);
+    if (ereSegments.length) priceSeries.push({...PRICE_SERIES.ere, segments: ereSegments});
     priceInputPlanId = id;
     currentPriceWindow = null;
     $("price-chart").closest(".chart-wrap").hidden = false;

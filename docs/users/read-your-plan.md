@@ -70,6 +70,19 @@ historical rates of charging and import before the first measurement posts.
 A manual charging session uses the normal EV request and replanning controls.
 OEP keeps the ERE estimate separate from supplier costs and battery **Savings**.
 
+In **Price inputs**, selecting a quarter with planned ERE charging shows
+**Import rate incl. ERE** directly below **Import rate**, mirroring the
+placement of **Export rate incl. bonus**. It subtracts the portion of the
+booking-period estimate allocated to the charging interval per participating
+EV kWh. It can include a partial credit or zero credit.
+If a quarter contains more than one charging fragment, these rates are
+weighted by the planned participating EV energy.
+
+Enable **Import rate incl. ERE** under **Chart series** to show the estimate as
+a dashed line during scheduled charging. The line is off by default. Supplier
+import rates, price rankings and energy costs continue to use the original
+electricity rates.
+
 ### Read the battery plan
 
 Open **Battery plan** under **Optimizer** to compare the batteries in the selected plan. Bars below zero show charging and bars above zero show discharging at the battery terminals. The lines show each battery's planned state of charge on the 0 to 100% scale. Batteries charging and discharging at the same time remain visible on opposite sides of zero.
