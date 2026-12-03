@@ -67,7 +67,7 @@ The solver budget applies to solver work. Total elapsed time can also include wo
 If an EV charging schedule cannot be verified, OEP can retry with a plan that
 includes the expected charging load and issues no new charging commands. The
 primary calculation has its full solver budget. The fallback has a separate
-20-second solver budget. When both attempts ran, the dialog lists the elapsed
+30-second solver budget. When both attempts ran, the dialog lists the elapsed
 duration, solver budget and stop reason for each.
 
 ## Read plan improvement

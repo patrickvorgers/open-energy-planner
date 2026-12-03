@@ -154,12 +154,12 @@ def test_verified_fallback_publishes_and_has_no_ev_permissions(monkeypatch, reje
         if inputs.ev_work:
             assert options.time_limit_s == 120
             return SolveResult(Status.NO_CANDIDATE, None, stop_reason, 0, 0, None)
-        assert options.time_limit_s == 20
+        assert options.time_limit_s == 30
         return original_solve(solver, inputs, options)
 
     def run_child(target, primary, timeout, *options):
         """Run both sides of the worker contract without crossing a process boundary."""
-        assert timeout == (125 if primary.ev_work else 25)
+        assert timeout == (125 if primary.ev_work else 35)
         received = []
 
         class Sender:
@@ -250,15 +250,15 @@ def test_failed_fallback_preserves_primary_stop_and_records_both_attempts(monkey
             assert (timeout, budget) == (125, 120)
             clock[0] += 120
             return primary_result
-        assert inputs is fallback and (timeout, budget) == (25, 20)
-        clock[0] += 25
+        assert inputs is fallback and (timeout, budget) == (35, 30)
+        clock[0] += 35
         return alternative
 
     monkeypatch.setattr(worker, "run_child", run_child)
     monkeypatch.setattr(worker, "monotonic", lambda: clock[0])
     result, attempt = asyncio.run(worker.ProcessSolver().solve_with_ev_fallback(primary, fallback))
     assert result is primary_result
-    assert (attempt.primary_seconds, attempt.fallback_seconds) == (120, 25)
+    assert (attempt.primary_seconds, attempt.fallback_seconds) == (120, 35)
     assert attempt.fallback_reason == "worker_timeout"
     assert not attempt.used
 

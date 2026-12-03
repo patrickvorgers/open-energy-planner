@@ -42,7 +42,7 @@ def test_daily_calculation_chart_dialog_and_day_navigation(app_page):
     expect(dialog.locator("#calculation-facts")).to_contain_text(
         "EV charging schedule could not be verified"
     )
-    expect(dialog.locator("#calculation-facts")).to_contain_text("2 s elapsed · 20 s solver budget")
+    expect(dialog.locator("#calculation-facts")).to_contain_text("2 s elapsed · 30 s solver budget")
     expect(dialog.locator("#calculation-facts")).to_contain_text("Optimal")
     dialog.get_by_text("Calculation details", exact=True).click()
     facts = dialog.locator("#calculation-facts")

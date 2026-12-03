@@ -372,7 +372,7 @@ If HiGHS returns `ev_service_unproven` or reaches the primary solver
 deadline (`ev_service_time_limit`) after the charging forecasts were
 separated successfully, OEP can publish a checked energy plan without EV
 commands. The primary uses the full configured solver budget. When a usable
-alternative exists, a separate worker gets 20 seconds of solver time and five
+alternative exists, a separate worker gets 30 seconds of solver time and five
 seconds for startup and transport. The fallback restores
 each original charge-point forecast exactly once within its original
 intervals. It keeps heating, appliance work and contract rules. The grid

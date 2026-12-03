@@ -42,7 +42,7 @@ def seed(directory):
             ),
             financial_started_seconds=1,
             first_candidate_seconds=first,
-            time_limit_seconds=20 if index == 2 else 120,
+            time_limit_seconds=30 if index == 2 else 120,
         )
         history.record(
             capture(started),
@@ -51,7 +51,7 @@ def seed(directory):
                 "validated",
                 result,
                 ev_fallback_attempt=EVFallbackAttempt(
-                    "ev_service_unproven", 4, 120, "optimal", 2, 20, True
+                    "ev_service_unproven", 4, 120, "optimal", 2, 30, True
                 )
                 if index == 2
                 else None,
