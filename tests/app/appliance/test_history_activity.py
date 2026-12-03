@@ -79,7 +79,7 @@ def _rows_with_quality(start, step, quality):
 
 
 async def _submit_history(client, endpoint, body, events):
-    """Return the single terminal ActivityStore event for an actual HTTP delivery."""
+    """Return the single terminal activity event from the live Events buffer."""
     cursor = events.cursor
     async with client.post("/v1/appliances/" + endpoint, json=body) as response:
         assert response.status == 200

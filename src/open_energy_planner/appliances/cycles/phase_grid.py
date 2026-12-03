@@ -178,7 +178,12 @@ def refine_intervals(intervals, components, uniform_boundaries, task_windows):
 
 
 def compose_problem(problem, grid, works, components):
-    """Integrate active components into the local interval list and retain original tariff rules."""
+    """Refine the household basis and retain the original tariff rules.
+
+    Appliance preparation builds this grid before EV and thermal work are
+    attached. Final publication validates those workloads and their meter
+    ownership against the same household components.
+    """
     from open_energy_planner.appliances.cycles.model import ENERGY_TOLERANCE_KWH
     from open_energy_planner.demand.calculation.composition import integrals, validate_components
 

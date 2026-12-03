@@ -205,11 +205,12 @@ async def _publish_native_frames(client, body, monkeypatch):
             return clock[0].astimezone(tz)
 
     monkeypatch.setattr(api_module, "datetime", CaptureClock)
-    for frame in raw_captures(body):
+    frames = list(raw_captures(body))
+    for frame in frames:
         clock[0] = instant(frame["end"])
         await client.request("POST", "/v1/appliances/raw_history", frame)
     response = await client.request("POST", "/v1/appliances/raw_history", body)
-    return response
+    return response, frames
 
 
 async def _assert_learned_native_detail(client, response):
@@ -295,15 +296,15 @@ def _read_recorder_archive(root, started_at):
     return record, json.loads(decode_payload(payload))
 
 
-async def _assert_native_replay(client, body, read_archive, accepted):
+async def _assert_native_replay(client, body, read_archive, accepted, expected_frame):
     """Require stable original evidence and accepted control inputs after a duplicate upload."""
     projected, task = accepted
     archived, frame = await asyncio.to_thread(read_archive)
     assert archived["power_entity"] == POWER
     assert archived["quality"] == "recorder_state"
-    accepted_at = instant(frame["end"])
+    assert frame["end"] == expected_frame["end"]
     for field in ("power_states", "energy_states"):
-        assert frame[field] == [row for row in body[field] if instant(row["at"]) <= accepted_at]
+        assert frame[field] == expected_frame[field]
     replay = await client.request("POST", "/v1/appliances/raw_history", body)
     [replayed] = replay["appliances"]["devices"]
     assert replayed["profile"] == projected["profile"]
@@ -339,11 +340,17 @@ def test_native_recorder_retains_original_times_unit_changes_and_explicit_limite
             assert cycle["profile"].energy_kwh == pytest.approx(23 / 45)
             assert not body["limited"]
             client = await _configure_raw_energy(hass, entry, app_url)
-            response = await _publish_native_frames(client, body, monkeypatch)
+            response, frames = await _publish_native_frames(client, body, monkeypatch)
             projected = await _assert_learned_native_detail(client, response)
             task = await _freeze_task_after_native_capture(entry, client, app_url)
             read_archive = partial(_read_recorder_archive, root, cycle["started_at"])
-            await _assert_native_replay(client, body, read_archive, (projected, task))
+            quiet_until = instant(cycle["completed_at"]) + timedelta(minutes=30)
+            first_admissible = next(
+                frame for frame in frames if instant(frame["end"]) >= quiet_until
+            )
+            await _assert_native_replay(
+                client, body, read_archive, (projected, task), first_admissible
+            )
             monkeypatch.setattr(appliance_raw_history, "MAX_RAW_STATES", 3)
             limited = await appliance_raw_history.capture(coordinator, ENTITY, POWER, True)
             assert limited["limited"] is True

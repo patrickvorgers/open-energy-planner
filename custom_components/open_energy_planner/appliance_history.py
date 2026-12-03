@@ -371,7 +371,7 @@ def _device_pending_request(response, entity, scan):
 
 
 async def _send_history_batch(coordinator, source, scan, pending, window):
-    """Read the exact app-issued window and return the app's complete checkpoint response."""
+    """Read through Recorder availability and echo the original app-issued bounds."""
     entity, power = source.pair
     rows = await capture_range(
         coordinator.hass, entity, power, window.start, window.end, window.period

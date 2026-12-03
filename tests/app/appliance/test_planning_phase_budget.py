@@ -306,3 +306,121 @@ def test_excluded_meter_replacement_uses_selected_forecast_and_validates_both(
     assert prepared.problem.appliances == ()
     assert service._phase_limited_entities == ({ENTITY} if case == "limited_cycle" else set())
     _check_replacement_evidence(prepared, selected_residual, (left, right), composite=composite)
+
+
+def _joint_services(service):
+    """Attach real EV and Thermal services to the same Energy forecast owner."""
+    from open_energy_planner.appliances.ev.service import EVService
+    from open_energy_planner.appliances.thermal.service import ThermalService
+    from tests.app.ev.support.devices import catalogue as vehicle_catalogue
+    from tests.app.thermal.test_thermal_api import catalogue as thermal_catalogue
+
+    vehicles, heat = vehicle_catalogue(), thermal_catalogue()
+    service.consumers.sync(
+        {
+            "entities": [
+                {"entity_id": ENTITY, "name": "Washer"},
+                *vehicles["entities"],
+                *heat["entities"],
+            ],
+            "suggestions": {
+                "consumers": [
+                    {
+                        "entity_id": ENTITY,
+                        "upstream": None,
+                        "power_entity": "sensor.washer_power",
+                    },
+                    *vehicles["suggestions"]["consumers"],
+                    *heat["suggestions"]["consumers"],
+                ]
+            },
+        }
+    )
+    ev = EVService(service.documents, service.consumers, service)
+    thermal = ThermalService(service.documents, service.consumers, service, ev)
+    return ev, thermal, vehicles, heat
+
+
+def _report_joint_loads(ev, thermal, vehicles, heat):
+    """Configure distinct domains and use their ordinary live observation entry points."""
+    from tests.app.ev.support.devices import (
+        CAR,
+        POINT,
+        SESSION,
+        observations,
+        planned_requests,
+        settings,
+    )
+    from tests.app.thermal.test_thermal_api import STORE, configuration
+
+    ev.configure(settings(), vehicles, NOW)
+    planned_requests(ev, NOW)
+    ev.receive(observations(ev, NOW), NOW, "Europe/Amsterdam")
+    ev.assign(POINT, CAR, SESSION, NOW)
+    thermal.configure(configuration(), heat)
+    thermal.receive(
+        {
+            "configuration_version": thermal.configuration_version,
+            "at": NOW.isoformat(),
+            "readings": [
+                {
+                    "id": STORE,
+                    "temperature_c": 55,
+                    "power_w": 0,
+                    "observed_at": NOW.isoformat(),
+                }
+            ],
+        },
+        NOW,
+    )
+
+
+def test_fresh_household_basis_prepares_all_three_loads_before_publication(service):
+    """Appliance refinement precedes attachment and publication verifies every distinct owner."""
+    from open_energy_planner.app import _prepare_live_appliances
+    from open_energy_planner.installation.commands import _validate_controlled_components
+    from tests.app.ev.support.devices import POINT, SESSION
+    from tests.app.thermal.test_thermal_api import STORE
+
+    ev, thermal, vehicles, heat = _joint_services(service)
+    _report_joint_loads(ev, thermal, vehicles, heat)
+    service.commit(
+        {
+            "devices": {ENTITY: {"shiftable": True, "profile": asdict(CycleProfile((1000,)))}},
+            "tasks": {},
+        }
+    )
+    service.submit(ENTITY, "joint-load", NOW, NOW + timedelta(hours=1), NOW)
+    snapshot = _uniform_window_snapshot(
+        service, (ENTITY, "sensor.charger_energy", "sensor.boiler_energy")
+    )
+
+    prepared = _prepare_live_appliances(snapshot, NOW, thermal, ev, None, (vehicles, None))
+
+    assert service.issue is ev.issue is thermal.issue is None
+    [appliance] = prepared.problem.appliances
+    [charging] = prepared.problem.ev_work
+    [boiler] = prepared.problem.thermal_work
+    assert (appliance.entity_id, charging.point_id, charging.session_id, boiler.device_id) == (
+        ENTITY,
+        POINT,
+        SESSION,
+        STORE,
+    )
+    assert len(boiler.demand_kwh) == len(prepared.problem.intervals)
+    assert len(prepared.problem.intervals) > len(snapshot.problem.intervals)
+    assert {component.entity_id for component in prepared.load_components} == {
+        None,
+        ENTITY,
+        "sensor.charger_energy",
+        "sensor.boiler_energy",
+    }
+    starts = {appliance.task_id: NOW}
+    _validate_controlled_components(prepared, starts)
+    for missing in ("ev_evidence", "thermal_evidence"):
+        with pytest.raises(ValueError, match="Household component ownership unavailable"):
+            _validate_controlled_components(replace(prepared, **{missing: ()}), starts)
+
+    rebuilt = service.prepare(prepared, None, NOW)
+    assert rebuilt == prepared
+    assert service.issue == "Appliance forecast boundary unavailable. Retaining household forecast"
