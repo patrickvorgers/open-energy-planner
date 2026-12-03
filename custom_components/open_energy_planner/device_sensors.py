@@ -210,7 +210,7 @@ async def register_devices(hass, entry, async_add_entities, *, domain="sensor"):
 
     energy = await async_get_manager(hass)
     entities = {}
-    pending = set()
+    pending = {}
 
     async def remove(identity, entity):
         """Remove a withdrawn capability instead of leaving a silent stale command entity behind."""
@@ -234,8 +234,10 @@ async def register_devices(hass, entry, async_add_entities, *, domain="sensor"):
                         notification_id=f"oep_capability_{entry.entry_id}_{identity}",
                     )
         finally:
-            pending.discard(identity)
+            restored_while_pending = pending.pop(identity)
             retire_empty_groups(coordinator)
+        if restored_while_pending:
+            update()
 
     def named_definitions():
         """Use Energy source names and include the grid's separate diagnostic definition."""
@@ -300,7 +302,7 @@ async def register_devices(hass, entry, async_add_entities, *, domain="sensor"):
         for identity, entity in list(entities.items()):
             if identity not in configured or configured[identity]["kind"] != entity.kind:
                 entities.pop(identity)
-                pending.add(identity)
+                pending[identity] = False
                 entry.async_create_task(
                     hass, remove(identity, entity), "Remove withdrawn OEP target"
                 )
@@ -314,7 +316,10 @@ async def register_devices(hass, entry, async_add_entities, *, domain="sensor"):
         remove_withdrawn(configured)
         added = []
         for identity, device in configured.items():
-            if identity in entities or identity in pending:
+            if identity in pending:
+                pending[identity] = True
+                continue
+            if identity in entities:
                 continue
             entity = (
                 SolarProductionPermitted(coordinator, device)

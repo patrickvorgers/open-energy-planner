@@ -1175,6 +1175,55 @@ def test_actual_ha_reconciles_per_device_capabilities_and_expires_targets():
     asyncio.run(scenario())
 
 
+def test_solar_permission_returns_when_capability_is_restored_during_removal(monkeypatch):
+    """Restore curtailment while removal is pending and recover the entity without another refresh."""
+    from custom_components.open_energy_planner.device_sensors import SolarProductionPermitted
+
+    async def scenario():
+        """Pause the real binary entity removal while a fresh catalogue is published."""
+        async with running_chain() as (hass, entry, _url, _root):
+            coordinator = entry.runtime_data
+            _independent_unit_capabilities(coordinator)
+            now = dt_util.utcnow()
+            plan = command_plan(now, powers=(0, 0))
+            for step in plan["steps"]:
+                step["devices"] = {"roof_a": {"kind": "solar", "enabled": True}}
+            coordinator.schedule.accept(plan, now)
+            coordinator.refresh(now)
+            await hass.async_block_till_done()
+            solar_permission_id = er.async_get(hass).async_get_entity_id(
+                "binary_sensor", DOMAIN, f"{entry.entry_id}_unit_roof_a_enabled"
+            )
+            assert hass.states.get(solar_permission_id).state == "on"
+
+            removal_started = asyncio.Event()
+            allow_removal = asyncio.Event()
+            original_remove = SolarProductionPermitted.async_remove
+
+            async def delayed_remove(entity, *args, **kwargs):
+                """Wait at the withdrawal boundary before removing the real HA entity."""
+                removal_started.set()
+                await allow_removal.wait()
+                await original_remove(entity, *args, **kwargs)
+
+            monkeypatch.setattr(SolarProductionPermitted, "async_remove", delayed_remove)
+            try:
+                coordinator.devices[1]["can_curtail"] = False
+                coordinator.refresh(now)
+                await asyncio.wait_for(removal_started.wait(), timeout=5)
+                coordinator.devices[1]["can_curtail"] = True
+                coordinator.refresh(now)
+            finally:
+                allow_removal.set()
+
+            await hass.async_block_till_done()
+            restored_state = hass.states.get(solar_permission_id)
+            assert restored_state is not None
+            assert restored_state.state == "on"
+
+    asyncio.run(scenario())
+
+
 def test_actual_config_flow_loads_virtual_devices_and_entities():
     """Configure the app through real HA flow. Require the expected virtual devices/entities and active command state."""
 
