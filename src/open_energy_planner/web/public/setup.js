@@ -456,7 +456,7 @@ function addBatteryCalibration(node, old) {
     field(calibrationFields, "Calibration hold (hours)", "calibration_hold_hours", calibrationDefaults.calibration_hold_hours, {type: "number", min: "0.25", max: "24", required: true});
     const windowNote = document.createElement("p");
     windowNote.className = "installation-note";
-    windowNote.textContent = "OEP can schedule calibration up to 24 hours before or after its due date. Short cycles can shorten the early window.";
+    windowNote.textContent = "Calibration can finish up to 24 hours before or after its due date. Short cycles can shorten the early window.";
     node.append(calibrationFields, windowNote);
     toggle.closest("label").classList.add("calibration-toggle");
     const showCalibration = () => {

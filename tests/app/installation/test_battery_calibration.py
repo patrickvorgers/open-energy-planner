@@ -817,19 +817,28 @@ def test_frozen_calibration_window_requires_valid_bounds(changes, message):
 
 
 @pytest.mark.planner_scenario
-def test_predicted_hold_release_expires_the_live_command_plan():
-    """Future discharge is visible, but a fresh measured plan is needed to apply it."""
+@pytest.mark.parametrize("scheduled", [False, True])
+def test_predicted_hold_release_expires_the_live_command_plan(scheduled):
+    """Expire the plan before forecast discharge for observed and scheduled holds."""
     from open_energy_planner.installation.commands import plan_document
     from open_energy_planner.synthetic import capture
 
     original = problem(interval_count=4)
     original_unit = original.batteries[0]
     deadline = NOW + timedelta(minutes=15)
+    calibration = (
+        {
+            "calibration_charge": True,
+            "calibration_hold_hours": 0.25,
+            "calibration_due_at": deadline,
+        }
+        if scheduled
+        else {"calibration_hold_hours": 3, "calibration_hold_until": deadline}
+    )
     unit = replace(
         original_unit,
         battery=replace(original_unit.battery, initial_kwh=2),
-        calibration_hold_hours=3,
-        calibration_hold_until=deadline,
+        **calibration,
     )
     snapshot = capture(NOW)
     inputs = replace(
@@ -847,7 +856,11 @@ def test_predicted_hold_release_expires_the_live_command_plan():
     assert document["steps"][0]["devices"]["battery"]["power_w"] == 0
     assert document["steps"][1]["devices"]["battery"]["power_w"] == 4000
     assert document["valid_until"] == deadline.isoformat()
-    assert document["battery_calibration"]["battery"]["hold_until"] == deadline.isoformat()
+    assert document["battery_calibration"]["battery"] == {
+        "hold_hours": 0.25 if scheduled else 3,
+        "hold_until": deadline.isoformat(),
+        "estimated": scheduled,
+    }
 
 
 @pytest.mark.planner_scenario

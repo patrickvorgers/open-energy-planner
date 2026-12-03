@@ -204,8 +204,8 @@ _PLANNING_NOTICES = {
     ),
     "battery_calibration_time_limit": NoticeText(
         "Battery calibration timing was not proved in time",
-        "The planner could not confirm a calibration schedule within its calculation time. "
-        "OEP will try again in the next planning round.",
+        "The calculation reached its time limit before confirming a calibration schedule. "
+        "Calibration scheduling will be retried in the next planning round.",
         "View planning performance",
         "/planning-performance",
     ),
