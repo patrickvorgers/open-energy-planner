@@ -103,9 +103,8 @@ def test_selecting_matching_device_retains_current_soc_source_and_saves(app_page
     assert saved["soc_entity"] == "sensor.synthetic_family_soc"
 
 
-def test_integration_first_selects_unique_devices_and_keeps_template_sources(app_page):
-    """Integration filters expose eligible devices, auto-select unique SoC and retain explicit template sources."""
-    page, url = app_page
+def _publish_vehicle_choice_catalogue(page, url):
+    """Register distinct integration, device and manual SoC sources through app HTTP."""
     body = discover(page, url)
     for entity_id, device_id, device_name, entry_id, unit, kind in (
         ("sensor.synthetic_zeekr_soc", "zeekr", "Zeekr GT", "account", "%", "battery"),
@@ -142,6 +141,13 @@ def test_integration_first_selects_unique_devices_and_keeps_template_sources(app
         }
     )
     assert page.request.post(url + "/v1/ha/catalogue", headers=headers, data=body).ok
+    return headers
+
+
+def test_integration_first_selects_unique_devices_and_keeps_template_sources(app_page):
+    """Integration filters expose eligible devices, auto-select unique SoC and retain explicit template sources."""
+    page, url = app_page
+    headers = _publish_vehicle_choice_catalogue(page, url)
     page.goto(url + "/appliance-settings/ev")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()

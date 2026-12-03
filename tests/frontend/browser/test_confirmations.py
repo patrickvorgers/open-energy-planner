@@ -97,6 +97,7 @@ def test_confirmation_escapes_names_and_rejects_overlapping_requests(app_page):
 def scheduled_appliances(app_page):
     """Provide two independent scheduled tasks and record real cancellation requests."""
     page, url = app_page
+    page.clock.install()
     state = {
         "revision": "retained-fixture",
         "issue": None,
@@ -205,6 +206,47 @@ def test_refreshed_appliance_card_declines_stale_cancel_and_explains_retry(
     expect(page.locator('[data-appliance-entity="sensor.dryer_energy"]')).to_contain_text(
         "Task: scheduled"
     )
+
+
+@pytest.mark.parametrize(
+    "app_page", [{"width": 1280, "height": 1000}, {"width": 390, "height": 844}], indirect=True
+)
+def test_failed_old_poll_does_not_replace_manually_refreshed_task_evidence(scheduled_appliances):
+    """Render two cards without sending writes, and ignore an obsolete failed evidence poll."""
+    page, state, writes = scheduled_appliances
+    held = []
+
+    def hold_poll(route):
+        """Keep exactly one evidence request unresolved while a newer load completes."""
+        held.append(route)
+        page.evaluate("document.documentElement.dataset.evidencePollHeld = 'yes'")
+
+    expect(page.locator("#appliance-list section")).to_have_count(2)
+    assert writes == []
+    page.route("**/v1/appliances", hold_poll, times=1)
+    page.clock.fast_forward(10000)
+    expect(page.locator("html")).to_have_attribute("data-evidence-poll-held", "yes")
+
+    state["issue"] = "New task evidence is available."
+    page.get_by_role("button", name="Refresh task evidence", exact=True).click()
+    expect(page.locator("#status")).to_have_text(state["issue"])
+    assert writes == []
+
+    # The next poll starts only after the preceding poll settles. Hold the
+    # next response so it cannot hide a bad status change from the old poll.
+    page.evaluate("delete document.documentElement.dataset.evidencePollHeld")
+    page.route("**/v1/appliances", hold_poll, times=1)
+    with page.expect_response(lambda response: response.status == 503):
+        held[0].fulfill(status=503, body="synthetic-obsolete-refresh")
+    page.clock.fast_forward(10000)
+    expect(page.locator("html")).to_have_attribute("data-evidence-poll-held", "yes")
+    expect(page.locator("#status")).to_have_text(state["issue"])
+    assert writes == []
+    page.screenshot(
+        path=f"results/ci/appliance-current-evidence-{page.viewport_size['width']}.png",
+        full_page=True,
+    )
+    held[1].fulfill(json=state)
 
 
 def test_failed_cancellation_hides_private_response_and_explains_recovery(scheduled_appliances):

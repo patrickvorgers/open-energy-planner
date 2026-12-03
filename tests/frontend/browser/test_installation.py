@@ -147,17 +147,8 @@ def test_saved_home_assistant_actions_keep_preferences_in_the_area_selector(app_
         assert read_settings(page, url)["installation"] == original["installation"]
 
 
-@pytest.mark.parametrize("battery_count,shared_converter", [(1, False), (2, False), (2, True)])
-@pytest.mark.parametrize(
-    "app_page",
-    [{"width": 1280, "height": 900}, {"width": 768, "height": 1024}, {"width": 390, "height": 844}],
-    indirect=True,
-)
-def test_installation_summary_totals_reserves_power_and_goal_without_saving_drafts(
-    app_page, battery_count, shared_converter
-):
-    """The summary separates battery limits, exact reserve energy and draft goals while save/cancel/reload preserve actual settings."""
-    page, url = app_page
+def _configure_summary_capacities(page, url, battery_count, shared_converter):
+    """Save the detected solar and battery ratings that the Installation summary will display."""
     metadata = _discovered_installation_devices(page, url, "battery", battery_count)
     metadata["suggestions"]["solar"] = True
     metadata["suggestions"]["solar_sources"] = ["sensor.roof"]
@@ -181,27 +172,79 @@ def test_installation_summary_totals_reserves_power_and_goal_without_saving_draf
         solar.get_by_label("Inverter ID", exact=True).fill("summary-converter")
         solar.get_by_label("Hybrid inverter with battery connection", exact=True).check()
     page.get_by_role("button", name="Continue", exact=True).click()
-    for index in range(battery_count):
+    ratings = [("6", "8", "6", "10"), ("4", "2", "4", "25")]
+    for index, (charge, discharge, inverter, reserve) in enumerate(ratings[:battery_count]):
         page.locator("#installation-battery").select_option(str(index))
         editor = page.locator("#battery-rows > fieldset").nth(index)
-        editor.get_by_label("Maximum charge power (kW)", exact=True).fill(
-            "6" if index == 0 else "4"
-        )
-        editor.get_by_label("Maximum discharge power (kW)", exact=True).fill(
-            "8" if index == 0 else "2"
-        )
+        editor.get_by_label("Maximum charge power (kW)", exact=True).fill(charge)
+        editor.get_by_label("Maximum discharge power (kW)", exact=True).fill(discharge)
         if shared_converter:
             editor.get_by_label("Converter connection", exact=True).select_option(
                 "summary-converter"
             )
         else:
-            editor.get_by_label("Own inverter AC rating (kW)", exact=True).fill(
-                "6" if index == 0 else "4"
-            )
-        editor.get_by_label("Minimum state of charge (%)", exact=True).fill(
-            "10" if index == 0 else "25"
-        )
+            editor.get_by_label("Own inverter AC rating (kW)", exact=True).fill(inverter)
+        editor.get_by_label("Minimum state of charge (%)", exact=True).fill(reserve)
     finish(page)
+
+
+def _capture_installation_summary(page, summary, battery_count, state):
+    """Capture the actual capacity card with room for its sticky toolbar."""
+    if battery_count != 1:
+        return
+    screenshots = Path("results/ci/installation-summary")
+    screenshots.mkdir(parents=True, exist_ok=True)
+    viewport = page.viewport_size
+    page.set_viewport_size({"width": viewport["width"], "height": 2000})
+    try:
+        summary.locator("..").screenshot(path=str(screenshots / f"{state}-{viewport['width']}.png"))
+    finally:
+        page.set_viewport_size(viewport)
+
+
+def _assert_unsaved_battery_capacity(page, url, battery_count, reserve, power, saved):
+    """Check precise, empty and invalid draft fields without accepting a settings write."""
+    installation_area(page, 2, edit=True)
+    page.locator("#installation-battery").select_option("0")
+    editor = page.locator("#battery-rows > fieldset").first
+    editor.get_by_label("Minimum state of charge (%)", exact=True).fill("10.03")
+    editor.get_by_label("Maximum charge power (kW)", exact=True).fill("0")
+    expect(power.locator("dd").first).to_have_text("0 kW" if battery_count == 1 else "4 kW")
+    editor.get_by_label("Maximum charge power (kW)", exact=True).fill("")
+    expect(power.locator("dd").first).to_have_text("Not configured")
+    expect(reserve.locator(".capacity-detail")).to_have_text(
+        "3.21 kWh reserved" if battery_count == 1 else "5.21 kWh reserved"
+    )
+    editor.get_by_label("Minimum state of charge (%)", exact=True).fill("0")
+    expect(reserve.locator("strong")).to_have_text("0.0%" if battery_count == 1 else "Per battery")
+    expect(reserve.locator(".capacity-detail")).to_have_text(
+        "0 kWh reserved" if battery_count == 1 else "2 kWh reserved"
+    )
+    expect(page.locator("#installation-capacity-note")).to_contain_text(
+        "Unsaved configuration values"
+    )
+    editor.get_by_label("Minimum state of charge (%)", exact=True).fill("101")
+    expect(reserve.locator("strong")).to_have_text("Not configured")
+    expect(reserve.locator(".capacity-detail")).to_have_text("Reserved energy not configured")
+    assert read_settings(page, url)["installation"] == saved["installation"]
+    page.get_by_role("button", name="Cancel", exact=True).click()
+    expect(power.locator("dd")).to_have_text(
+        ["6 kW", "8 kW"] if battery_count == 1 else ["10 kW", "10 kW"]
+    )
+
+
+@pytest.mark.parametrize("battery_count,shared_converter", [(1, False), (2, False), (2, True)])
+@pytest.mark.parametrize(
+    "app_page",
+    [{"width": 1280, "height": 900}, {"width": 768, "height": 1024}, {"width": 390, "height": 844}],
+    indirect=True,
+)
+def test_installation_summary_totals_reserves_power_and_goal_without_saving_drafts(
+    app_page, battery_count, shared_converter
+):
+    """The summary separates battery limits, exact reserve energy and draft goals while save/cancel/reload preserve actual settings."""
+    page, url = app_page
+    _configure_summary_capacities(page, url, battery_count, shared_converter)
     summary = page.locator("#installation-capacities")
     reserve = summary.get_by_role("group", name="Planning reserve summary", exact=True)
     power = summary.get_by_role("group", name="Battery power summary", exact=True)
@@ -231,57 +274,16 @@ def test_installation_summary_totals_reserves_power_and_goal_without_saving_draf
     assert goal_bounds["y"] >= last_metric["y"] + last_metric["height"]
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
-    def capture_summary(state):
-        """Capture the actual card without the sticky toolbar covering its heading."""
-        if battery_count != 1:
-            return
-        screenshots = Path("results/ci/installation-summary")
-        screenshots.mkdir(parents=True, exist_ok=True)
-        viewport = page.viewport_size
-        page.set_viewport_size({"width": viewport["width"], "height": 2000})
-        try:
-            summary.locator("..").screenshot(
-                path=str(screenshots / f"{state}-{viewport['width']}.png")
-            )
-        finally:
-            page.set_viewport_size(viewport)
-
-    capture_summary("saved")
+    _capture_installation_summary(page, summary, battery_count, "saved")
     saved = read_settings(page, url)
-    installation_area(page, 2, edit=True)
-    page.locator("#installation-battery").select_option("0")
-    editor = page.locator("#battery-rows > fieldset").first
-    editor.get_by_label("Minimum state of charge (%)", exact=True).fill("10.03")
-    editor.get_by_label("Maximum charge power (kW)", exact=True).fill("0")
-    expect(power.locator("dd").first).to_have_text("0 kW" if battery_count == 1 else "4 kW")
-    editor.get_by_label("Maximum charge power (kW)", exact=True).fill("")
-    expect(power.locator("dd").first).to_have_text("Not configured")
-    expect(reserve.locator(".capacity-detail")).to_have_text(
-        "3.21 kWh reserved" if battery_count == 1 else "5.21 kWh reserved"
-    )
-    editor.get_by_label("Minimum state of charge (%)", exact=True).fill("0")
-    expect(reserve.locator("strong")).to_have_text("0.0%" if battery_count == 1 else "Per battery")
-    expect(reserve.locator(".capacity-detail")).to_have_text(
-        "0 kWh reserved" if battery_count == 1 else "2 kWh reserved"
-    )
-    expect(page.locator("#installation-capacity-note")).to_contain_text(
-        "Unsaved configuration values"
-    )
-    editor.get_by_label("Minimum state of charge (%)", exact=True).fill("101")
-    expect(reserve.locator("strong")).to_have_text("Not configured")
-    expect(reserve.locator(".capacity-detail")).to_have_text("Reserved energy not configured")
-    assert read_settings(page, url)["installation"] == saved["installation"]
-    page.get_by_role("button", name="Cancel", exact=True).click()
-    expect(power.locator("dd")).to_have_text(
-        ["6 kW", "8 kW"] if battery_count == 1 else ["10 kW", "10 kW"]
-    )
+    _assert_unsaved_battery_capacity(page, url, battery_count, reserve, power, saved)
     installation_area(page, 4, edit=True)
     page.get_by_label("Optimization goal", exact=True).select_option("minimize consumption")
     expect(goal.locator("strong")).to_have_text("Minimize consumption")
     expect(page.locator("#installation-capacity-note")).to_contain_text(
         "Unsaved configuration values"
     )
-    capture_summary("draft")
+    _capture_installation_summary(page, summary, battery_count, "draft")
     page.get_by_role("button", name="Cancel", exact=True).click()
     expect(goal.locator("strong")).to_have_text("Minimize cost")
     installation_area(page, 4, edit=True)
@@ -506,20 +508,8 @@ def test_explicit_zero_export_explains_effective_no_feed_in(app_page):
     expect(export).to_have_value("0")
 
 
-@pytest.mark.parametrize("outcome", ["success", "rejected", "uncertain", "strategy-failed"])
-def test_saved_zero_export_ends_the_unsaved_limit_cache(app_page, outcome):
-    """Only a confirmed zero Installation write ends draft restoration, even if the later strategy write fails."""
-    page, url = app_page
-    discover(page, url)
-    connect(page)
-    page.get_by_label("Maximum grid import (kW)", exact=True).fill("5")
-    page.get_by_label("Annual whole-home consumption (kWh)", exact=True).fill("3500")
-    export = page.get_by_label("Maximum grid export (kW)", exact=True)
-    permission = page.get_by_label("Allow grid feed-in", exact=True)
-    export.fill("5")
-    permission.uncheck()
-    for _ in range(3):
-        page.get_by_role("button", name="Continue", exact=True).click()
+def _stage_zero_export_write_outcome(page, outcome):
+    """Fail the selected save stage and optionally commit the write before dropping its acknowledgement."""
     if outcome == "strategy-failed":
         page.locator("#strategy").select_option("minimize consumption")
         page.route("**/v1/strategy", lambda route: route.fulfill(status=503))
@@ -534,6 +524,40 @@ def test_saved_zero_export_ends_the_unsaved_limit_cache(app_page, outcome):
             route.fulfill(status=503)
 
         page.route("**/v1/setup", fail_installation_response)
+
+
+def _assert_zero_export_can_be_replaced(page, url, export, saved):
+    """Prove an empty required export limit sends no write before a valid replacement is saved."""
+    writes = []
+    page.on(
+        "request",
+        lambda request: writes.append(request.url) if request.method in ("POST", "PUT") else None,
+    )
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    page.evaluate("() => window.__oepProductReadsIdle()")
+    assert writes == []
+    assert read_settings(page, url)["installation"] == saved["installation"]
+    export.fill("2.5")
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    expect(page.locator("#installation-save-state")).to_contain_text("Installation saved.")
+    assert read_settings(page, url)["installation"]["export_limit_w"] == 2500
+
+
+@pytest.mark.parametrize("outcome", ["success", "rejected", "uncertain", "strategy-failed"])
+def test_saved_zero_export_ends_the_unsaved_limit_cache(app_page, outcome):
+    """Only a confirmed zero Installation write ends draft restoration, even if the later strategy write fails."""
+    page, url = app_page
+    discover(page, url)
+    connect(page)
+    page.get_by_label("Maximum grid import (kW)", exact=True).fill("5")
+    page.get_by_label("Annual whole-home consumption (kWh)", exact=True).fill("3500")
+    export = page.get_by_label("Maximum grid export (kW)", exact=True)
+    permission = page.get_by_label("Allow grid feed-in", exact=True)
+    export.fill("5")
+    permission.uncheck()
+    for _ in range(3):
+        page.get_by_role("button", name="Continue", exact=True).click()
+    _stage_zero_export_write_outcome(page, outcome)
     page.get_by_role("button", name="Save installation", exact=True).click()
     confirmed = outcome in ("success", "strategy-failed")
     if outcome == "success":
@@ -553,21 +577,7 @@ def test_saved_zero_export_ends_the_unsaved_limit_cache(app_page, outcome):
     if confirmed:
         assert export.evaluate("element => element.validity.valueMissing")
         if outcome == "success":
-            writes = []
-            page.on(
-                "request",
-                lambda request: (
-                    writes.append(request.url) if request.method in ("POST", "PUT") else None
-                ),
-            )
-            page.get_by_role("button", name="Save installation", exact=True).click()
-            page.evaluate("() => window.__oepProductReadsIdle()")
-            assert writes == []
-            assert read_settings(page, url)["installation"] == saved["installation"]
-            export.fill("2.5")
-            page.get_by_role("button", name="Save installation", exact=True).click()
-            expect(page.locator("#installation-save-state")).to_contain_text("Installation saved.")
-            assert read_settings(page, url)["installation"]["export_limit_w"] == 2500
+            _assert_zero_export_can_be_replaced(page, url, export, saved)
 
 
 def test_battery_calibration_is_opt_in_and_survives_explicit_save(app_page):
@@ -689,33 +699,62 @@ def test_disabled_calibration_can_save_after_invalid_enabled_draft(
     expect(editor.get_by_label("Calibration hold (hours)", exact=True)).to_have_value("3")
 
 
+def _fill_detected_solar_devices(page):
+    """Populate each of the seventeen detected solar rows and validate source selection."""
+    selector = page.locator("#installation-solar")
+    expect(selector.locator("option")).to_have_count(17)
+    for index in range(17):
+        selector.select_option(str(index))
+        source = page.locator("#solar-rows > fieldset").nth(index)
+        source.get_by_label("Panel capacity (kWp)", exact=True).fill("1")
+        source.get_by_label("Inverter AC rating (kW)", exact=True).fill("3")
+
+
+def _fill_detected_batteries(page):
+    """Populate each of the seventeen detected batteries with valid physical limits."""
+    selector = page.locator("#installation-battery")
+    expect(selector.locator("option")).to_have_count(17)
+    for index in range(17):
+        selector.select_option(str(index))
+        battery = page.locator("#battery-rows > fieldset").nth(index)
+        battery.get_by_label("Maximum charge power (kW)", exact=True).fill("2")
+        battery.get_by_label("Maximum discharge power (kW)", exact=True).fill("2")
+        battery.get_by_label("Own inverter AC rating (kW)", exact=True).fill("3")
+
+
+def _assert_final_device_edit(page, url, saved, kind):
+    """Check the final device write leaves other configurations untouched."""
+    from copy import deepcopy
+
+    page.get_by_role("button", name="Save installation", exact=True).click()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    edited = read_settings(page, url)
+    if kind == "solar":
+        assert edited["solar"]["sources"] == saved["solar"]["sources"]
+        expected = deepcopy(saved["solar"]["inverters"])
+        identity = saved["solar"]["sources"][16]["inverter_id"]
+        next(inverter for inverter in expected if inverter["inverter_id"] == identity)[
+            "ac_limit_w"
+        ] = 3500
+        assert edited["solar"]["inverters"] == expected
+    else:
+        expected = deepcopy(saved["installation"]["batteries"])
+        expected[16]["charge_limit_w"] = 2250
+        assert edited["installation"]["batteries"] == expected
+
+
 @pytest.mark.parametrize("kind", ["solar", "battery"])
 def test_seventeen_installation_devices_can_be_saved_reloaded_and_edited(app_page, kind):
     """Every one of seventeen Energy sources survives setup and a later edit of the final device."""
-    from copy import deepcopy
-
     page, url = app_page
     _discovered_installation_devices(page, url, kind, 17)
     connect(page)
     grid(page)
     if kind == "solar":
-        selector = page.locator("#installation-solar")
-        expect(selector.locator("option")).to_have_count(17)
-        for index in range(17):
-            selector.select_option(str(index))
-            source = page.locator("#solar-rows > fieldset").nth(index)
-            source.get_by_label("Panel capacity (kWp)", exact=True).fill("1")
-            source.get_by_label("Inverter AC rating (kW)", exact=True).fill("3")
+        _fill_detected_solar_devices(page)
     page.get_by_role("button", name="Continue", exact=True).click()
     if kind == "battery":
-        selector = page.locator("#installation-battery")
-        expect(selector.locator("option")).to_have_count(17)
-        for index in range(17):
-            selector.select_option(str(index))
-            battery = page.locator("#battery-rows > fieldset").nth(index)
-            battery.get_by_label("Maximum charge power (kW)", exact=True).fill("2")
-            battery.get_by_label("Maximum discharge power (kW)", exact=True).fill("2")
-            battery.get_by_label("Own inverter AC rating (kW)", exact=True).fill("3")
+        _fill_detected_batteries(page)
     finish(page)
     saved = read_settings(page, url)
     assert (
@@ -736,21 +775,7 @@ def test_seventeen_installation_devices_can_be_saved_reloaded_and_edited(app_pag
         page.locator("#battery-rows > fieldset").nth(16).get_by_label(
             "Maximum charge power (kW)", exact=True
         ).fill("2.25")
-    page.get_by_role("button", name="Save installation", exact=True).click()
-    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
-    edited = read_settings(page, url)
-    if kind == "solar":
-        assert edited["solar"]["sources"] == saved["solar"]["sources"]
-        expected = deepcopy(saved["solar"]["inverters"])
-        identity = saved["solar"]["sources"][16]["inverter_id"]
-        next(inverter for inverter in expected if inverter["inverter_id"] == identity)[
-            "ac_limit_w"
-        ] = 3500
-        assert edited["solar"]["inverters"] == expected
-    else:
-        expected = deepcopy(saved["installation"]["batteries"])
-        expected[16]["charge_limit_w"] = 2250
-        assert edited["installation"]["batteries"] == expected
+    _assert_final_device_edit(page, url, saved, kind)
 
 
 def test_seventeenth_manual_panel_group_can_be_added_saved_and_reloaded(app_page):
@@ -903,6 +928,36 @@ def test_hybrid_converter_name_refresh_keeps_battery_draft(app_page):
         "converter0",
     ]
     expect(battery.get_by_label("Maximum charge power (kW)", exact=True)).to_have_value("2.35")
+
+
+@pytest.mark.parametrize("app_site", ["pairing"], indirect=True)
+def test_rendering_pairing_candidate_only_writes_after_approval(app_page):
+    """Render a pending peer from a GET and require an operator click before any write."""
+    page, url = app_page
+    discover(page, url)
+    writes = []
+
+    def record_pairing_write(request):
+        """Observe outgoing pairing mutations without replacing the real API."""
+        path = urlsplit(request.url).path
+        if request.method == "POST" and path.startswith("/v1/pairing/"):
+            writes.append(path)
+
+    page.on("request", record_pairing_write)
+    connect(page)
+    page.get_by_role("button", name="Home Assistant", exact=True).click()
+    approve = page.get_by_role("button", name="Pair this Home Assistant", exact=True)
+    expect(approve).to_be_visible()
+    expect(
+        page.get_by_text("Browser test Home Assistant. Verification code:", exact=False)
+    ).to_be_visible()
+    assert writes == []
+
+    approve.click()
+    expect(page.get_by_text("Connected to Browser test Home Assistant.", exact=True)).to_be_visible(
+        timeout=10000
+    )
+    assert writes == ["/v1/pairing/approve"]
 
 
 def test_unnamed_solar_model_sources_keep_distinct_fallback_labels(app_page):
@@ -1311,10 +1366,8 @@ def test_workspace_selects_legacy_overview_fragment_before_loading(app_page):
     )
 
 
-@pytest.mark.parametrize("wear_rate", ["0.025", "0.004"])
-def test_app_wizard_preserves_multiple_converters_and_hybrid_battery(app_page, wear_rate):
-    """Converter identities, exact wear rates and SoC edits survive wizard steps. Clearing minimum SoC stays invalid and cannot replace saved 10.04 with zero."""
-    page, url = app_page
+def _finish_hybrid_wizard(page, url, wear_rate):
+    """Save the detected roof, shed and two batteries through the first-run wizard."""
     discover(page, url, devices=True)
     connect(page)
     grid(page)
@@ -1356,6 +1409,10 @@ def test_app_wizard_preserves_multiple_converters_and_hybrid_battery(app_page, w
                 "Restore minimum reserve immediately", exact=True
             ).get_attribute("aria-describedby")
     finish(page)
+
+
+def _reload_legacy_converter_order(page, url):
+    """Persist exact watt values and legacy source order before opening the same settings again."""
     before = read_settings(page, url)
     # Legacy clients can save exact watt values and a different order from discovery.
     reversed_solar = {
@@ -1381,6 +1438,11 @@ def test_app_wizard_preserves_multiple_converters_and_hybrid_battery(app_page, w
     assert before["solar"]["inverters"] == reversed_solar["inverters"]
     page.reload()
     connect(page)
+    return before
+
+
+def _assert_persisted_battery_details(page, before, wear_rate):
+    """Check both saved battery identities, capabilities and exact displayed wear cost."""
     assert len(before["installation"]["batteries"]) == 2
     assert before["installation"]["batteries"][0]["inverter_id"] == "roof"
     assert before["installation"]["batteries"][0]["recover_reserve"] is True
@@ -1408,6 +1470,10 @@ def test_app_wizard_preserves_multiple_converters_and_hybrid_battery(app_page, w
         .locator("..")
         .locator("dd")
     ).to_have_text("0.00")
+
+
+def _save_precise_battery_reserve(page, url, before, wear_rate):
+    """Update minimum charge through the editor and verify the single atomic settings write."""
     page.get_by_role("button", name="Edit installation", exact=True).click()
     page.locator("#installation-battery").select_option("0")
     minimum = page.get_by_label("Minimum state of charge (%)", exact=True).first
@@ -1448,6 +1514,11 @@ def test_app_wizard_preserves_multiple_converters_and_hybrid_battery(app_page, w
     assert after["installation"]["import_limit_w"] == 1001
     before = after
     assert before["installation"]["batteries"][0]["minimum_soc"] == 10.04
+    return before
+
+
+def _assert_battery_cancel_keeps_settings(page, url, before):
+    """Reject an empty reserve and cancel both battery drafts without changing saved settings."""
     installation_area(page, 2, edit=True)
     page.locator("#installation-battery").select_option("0")
     minimum = page.get_by_label("Minimum state of charge (%)", exact=True).first
@@ -1474,6 +1545,10 @@ def test_app_wizard_preserves_multiple_converters_and_hybrid_battery(app_page, w
     expect(page.get_by_role("button", name="Edit installation", exact=True)).to_be_visible()
     expect(page.locator("#installation-battery")).to_have_value("1")
     assert read_settings(page, url)["installation"] == before["installation"]
+
+
+def _change_shared_roof_rating(page, url, before):
+    """Save a roof edit while retaining the shared converter and all battery settings."""
     installation_area(page, 1, edit=True)
     page.locator("#installation-solar").select_option("0")
     item = page.locator("#solar-rows > fieldset").first
@@ -1505,6 +1580,11 @@ def test_app_wizard_preserves_multiple_converters_and_hybrid_battery(app_page, w
             )
             == 3500
         )
+    return roof
+
+
+def _remove_energy_devices(page, url, roof):
+    """Retain the roof's stable identity while Home Assistant removes the other Energy devices."""
     # Energy membership changes are reflected without a second add/remove editor.
     reduced = discover(page, url, devices=True)
     reduced["suggestions"]["solar_sources"] = ["sensor.roof"]
@@ -1544,6 +1624,11 @@ def test_app_wizard_preserves_multiple_converters_and_hybrid_battery(app_page, w
     assert len(retained["solar"]["sources"]) == 1
     assert len(retained["installation"]["batteries"]) == 1
     assert retained["solar"]["sources"][0]["source_id"] == roof["source_id"]
+    return reduced
+
+
+def _assert_strategy_keeps_unconfirmed_converter(page, url, reduced):
+    """Keep a new standalone converter as a draft while saving only Planning strategy."""
     # A removed hybrid creates an unconfirmed converter draft. Saving strategy must not persist it.
     reduced["suggestions"]["solar_sources"] = []
     reduced["suggestions"]["solar_configurations"] = []
@@ -1584,6 +1669,20 @@ def test_app_wizard_preserves_multiple_converters_and_hybrid_battery(app_page, w
     installation_area(page, 2)
     expect(page.get_by_label("Converter connection", exact=True)).to_have_value("standalone")
     expect(page.locator("#installation-save-state")).to_contain_text("Unsaved changes")
+
+
+@pytest.mark.parametrize("wear_rate", ["0.025", "0.004"])
+def test_app_wizard_preserves_multiple_converters_and_hybrid_battery(app_page, wear_rate):
+    """Converter identities, exact wear rates and SoC edits survive wizard steps. Clearing minimum SoC stays invalid and cannot replace saved 10.04 with zero."""
+    page, url = app_page
+    _finish_hybrid_wizard(page, url, wear_rate)
+    before = _reload_legacy_converter_order(page, url)
+    _assert_persisted_battery_details(page, before, wear_rate)
+    before = _save_precise_battery_reserve(page, url, before, wear_rate)
+    _assert_battery_cancel_keeps_settings(page, url, before)
+    roof = _change_shared_roof_rating(page, url, before)
+    reduced = _remove_energy_devices(page, url, roof)
+    _assert_strategy_keeps_unconfirmed_converter(page, url, reduced)
 
 
 @pytest.mark.parametrize("status", ["missing", "incomplete"])
@@ -1843,10 +1942,8 @@ def test_installation_design_reveals_invalid_unselected_source_before_advancing(
     assert read_settings(page, url)["installation"] is None
 
 
-@pytest.mark.parametrize("explicit_settlement", [False, True])
-def test_installation_lists_four_solar_sources_and_all_grid_meters(app_page, explicit_settlement):
-    """HA and connection summaries list every meter. Four independent PV drafts retain their values and IDs."""
-    page, url = app_page
+def _discover_four_solar_sources_and_grid_meters(page, url, explicit_settlement):
+    """Publish multiple PV and grid meters with explicit or inferred settlement membership."""
     body = discover(page, url, devices=True)
     for name, unit, kind in (
         ("terrace", "kWh", "energy"),
@@ -1886,6 +1983,14 @@ def test_installation_lists_four_solar_sources_and_all_grid_meters(app_page, exp
     assert page.request.post(
         url + "/v1/ha/catalogue", headers={"Authorization": f"Bearer {TOKEN}"}, data=body
     ).ok
+    return hints, settlement
+
+
+@pytest.mark.parametrize("explicit_settlement", [False, True])
+def test_installation_lists_four_solar_sources_and_all_grid_meters(app_page, explicit_settlement):
+    """HA and connection summaries list every meter. Four independent PV drafts retain their values and IDs."""
+    page, url = app_page
+    hints, settlement = _discover_four_solar_sources_and_grid_meters(page, url, explicit_settlement)
     connect(page)
     page.get_by_role("button", name="Home Assistant", exact=True).click()
     for title, expected in (
@@ -1987,6 +2092,41 @@ def test_installation_duplicate_solar_names_keep_distinct_hybrid_choices(app_pag
     assert read_settings(page, url)["installation"] is None
 
 
+def _assert_recovered_strategy_baseline(page, url, headers, physical_before):
+    """Recover the confirmed strategy, keep a local draft through polling and verify its next compare-and-set."""
+    page.unroute("**/v1/strategy")
+    with page.expect_response(
+        lambda response: response.url.endswith("/v1/strategy") and response.request.method == "GET"
+    ):
+        page.clock.fast_forward(31000)
+    expect(page.locator("#strategy-status")).to_be_empty()
+    expect(page.locator("#strategy")).to_have_value("minimize consumption")
+    edit_strategy(page)
+    expect(page.locator("#strategy")).to_be_enabled()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    page.locator("#strategy").select_option("minimize cost")
+    with page.expect_response(
+        lambda response: response.url.endswith("/v1/strategy") and response.request.method == "GET"
+    ):
+        page.clock.fast_forward(31000)
+    expect(page.locator("#strategy")).to_have_value("minimize cost")
+    expect(page.locator("#installation-save-state")).to_contain_text("Unsaved changes")
+    with page.expect_request(
+        lambda request: request.url.endswith("/v1/strategy") and request.method == "PUT"
+    ) as saved_request:
+        page.get_by_role("button", name="Save planning strategy", exact=True).click()
+    assert saved_request.value.post_data_json == {
+        "strategy": "minimize cost",
+        "expected_strategy": "minimize consumption",
+    }
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    assert (
+        page.request.get(url + "/v1/strategy", headers=headers).json()["requested"]
+        == "minimize cost"
+    )
+    assert read_settings(page, url)["installation"] == physical_before["installation"]
+
+
 @pytest.mark.parametrize("action", ["cancel", "reload"])
 def test_failed_explicit_strategy_reload_recovers_current_baseline(app_page, action):
     """An explicit read failure invalidates the old goal and polling recovers the real external CAS baseline."""
@@ -2023,37 +2163,7 @@ def test_failed_explicit_strategy_reload_recovers_current_baseline(app_page, act
     expect(page.locator("#installation-strategy-value")).not_to_contain_text("Minimize cost")
     expect(page.locator("#strategy")).to_be_disabled()
     expect(page.get_by_role("button", name="Edit installation", exact=True)).to_be_hidden()
-    page.unroute("**/v1/strategy")
-    with page.expect_response(
-        lambda response: response.url.endswith("/v1/strategy") and response.request.method == "GET"
-    ):
-        page.clock.fast_forward(31000)
-    expect(page.locator("#strategy-status")).to_be_empty()
-    expect(page.locator("#strategy")).to_have_value("minimize consumption")
-    edit_strategy(page)
-    expect(page.locator("#strategy")).to_be_enabled()
-    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
-    page.locator("#strategy").select_option("minimize cost")
-    with page.expect_response(
-        lambda response: response.url.endswith("/v1/strategy") and response.request.method == "GET"
-    ):
-        page.clock.fast_forward(31000)
-    expect(page.locator("#strategy")).to_have_value("minimize cost")
-    expect(page.locator("#installation-save-state")).to_contain_text("Unsaved changes")
-    with page.expect_request(
-        lambda request: request.url.endswith("/v1/strategy") and request.method == "PUT"
-    ) as saved_request:
-        page.get_by_role("button", name="Save planning strategy", exact=True).click()
-    assert saved_request.value.post_data_json == {
-        "strategy": "minimize cost",
-        "expected_strategy": "minimize consumption",
-    }
-    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
-    assert (
-        page.request.get(url + "/v1/strategy", headers=headers).json()["requested"]
-        == "minimize cost"
-    )
-    assert read_settings(page, url)["installation"] == physical_before["installation"]
+    _assert_recovered_strategy_baseline(page, url, headers, physical_before)
 
 
 def test_slow_initial_preference_survives_repeated_discovery(app_page):
@@ -2152,6 +2262,76 @@ def test_explicit_preference_read_supersedes_pending_background_read(app_page, a
     assert read_settings(page, url)["installation"] == physical_before["installation"]
 
 
+def _verify_strategy_reload_overlapping_prices(page, prices, saved_goal, action):
+    """Release the older price poll while explicit strategy reload owns the baseline."""
+    price_pending = []
+
+    def hold_price(route):
+        """Expose completion of the browser route callback without a timing-based sleep."""
+        price_pending.append(route)
+        page.evaluate("window.heldPriceRequest = true")
+
+    page.route("**/v1/prices", hold_price)
+    page.clock.fast_forward(31000)
+    page.wait_for_function("() => window.heldPriceRequest === true")
+    assert len(price_pending) == 1
+    strategy_pending = []
+
+    def preference_response(route):
+        """Hold the explicit read while allowing the older price poll's later read to finish."""
+        if not strategy_pending:
+            strategy_pending.append(route)
+            page.evaluate("window.explicitPreferenceHeld = true")
+        else:
+            route.fulfill(json={"requested": saved_goal, "issue": None})
+
+    page.route("**/v1/strategy", preference_response)
+    with page.expect_request("**/v1/strategy"):
+        page.get_by_role(
+            "button",
+            name="Cancel" if action == "cancel" else "Refresh Home Assistant data",
+            exact=True,
+        ).click()
+    page.wait_for_function("() => window.explicitPreferenceHeld === true")
+    expect(page.locator("#installation-save-state")).to_contain_text(
+        "Discarding changes" if action == "cancel" else "Refreshing settings"
+    )
+    expect(page.locator("#strategy")).to_be_disabled()
+    price_pending[0].fulfill(json=prices)
+    expect(page.locator("#price-market")).to_contain_text("overlap-test")
+    expect(page.locator("#strategy")).to_be_disabled()
+    strategy_pending[0].fulfill(json={"requested": saved_goal, "issue": None})
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    expect(page.locator("#strategy")).to_have_value(saved_goal)
+
+
+def _assert_strategy_remains_saved_after_poll(page, url, headers, saved_goal):
+    """Confirm the subsequent compare-and-set uses the external baseline and survives polling."""
+    page.unroute("**/v1/strategy")
+    page.unroute("**/v1/prices")
+    page.unroute("**/v1/setup?refresh=1")
+    edit_strategy(page)
+    next_goal = "minimize consumption" if saved_goal == "minimize cost" else "minimize cost"
+    page.get_by_label("Optimization goal", exact=True).select_option(next_goal)
+    with page.expect_request(
+        lambda request: request.url.endswith("/v1/strategy") and request.method == "PUT"
+    ) as saved_request:
+        page.get_by_role("button", name="Save planning strategy", exact=True).click()
+    assert saved_request.value.post_data_json == {
+        "strategy": next_goal,
+        "expected_strategy": saved_goal,
+    }
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    assert page.request.get(url + "/v1/strategy", headers=headers).json()["requested"] == next_goal
+    with page.expect_response(
+        lambda response: response.url.endswith("/v1/strategy") and response.request.method == "GET"
+    ):
+        page.clock.fast_forward(31000)
+    expect(page.locator("#strategy")).to_have_value(next_goal)
+    expect(page.locator("#strategy-status")).to_be_empty()
+    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+
+
 @pytest.mark.parametrize("action", ["cancel", "reload"])
 def test_strategy_reload_owns_baseline_during_inflight_price_poll(app_page, action):
     """A delayed price poll cannot supersede explicit reload/discard or confirm a stale strategy baseline."""
@@ -2178,71 +2358,11 @@ def test_strategy_reload_owns_baseline_during_inflight_price_poll(app_page, acti
     ).ok
     prices = page.request.get(url + "/v1/prices", headers=headers).json()
     prices["market_area"] = "overlap-test"
-    price_pending = []
-
-    def hold_price(route):
-        """Expose completion of the browser route callback without a timing-based sleep."""
-        price_pending.append(route)
-        page.evaluate("window.heldPriceRequest = true")
-
-    page.route("**/v1/prices", hold_price)
-    page.clock.fast_forward(31000)
-    page.wait_for_function("() => window.heldPriceRequest === true")
-    assert len(price_pending) == 1
-    strategy_pending = []
-
-    def preference_response(route):
-        """Hold the explicit read while allowing the older price poll's later read to finish."""
-        if not strategy_pending:
-            strategy_pending.append(route)
-            page.evaluate("window.explicitPreferenceHeld = true")
-        else:
-            route.fulfill(json={"requested": saved_goal, "issue": None})
-
-    page.route("**/v1/strategy", preference_response)
     page.route("**/v1/setup?refresh=1", lambda route: route.fulfill(json=physical_before))
-    with page.expect_request("**/v1/strategy"):
-        page.get_by_role(
-            "button",
-            name="Cancel" if action == "cancel" else "Refresh Home Assistant data",
-            exact=True,
-        ).click()
-    page.wait_for_function("() => window.explicitPreferenceHeld === true")
-    expect(page.locator("#installation-save-state")).to_contain_text(
-        "Discarding changes" if action == "cancel" else "Refreshing settings"
-    )
-    expect(page.locator("#strategy")).to_be_disabled()
-    price_pending[0].fulfill(json=prices)
-    expect(page.locator("#price-market")).to_contain_text("overlap-test")
-    expect(page.locator("#strategy")).to_be_disabled()
-    strategy_pending[0].fulfill(json={"requested": saved_goal, "issue": None})
-    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
-    expect(page.locator("#strategy")).to_have_value(saved_goal)
+    _verify_strategy_reload_overlapping_prices(page, prices, saved_goal, action)
     assert read_settings(page, url)["installation"] == physical_before["installation"]
     assert page.request.get(url + "/v1/strategy", headers=headers).json()["requested"] == saved_goal
-    page.unroute("**/v1/strategy")
-    page.unroute("**/v1/prices")
-    page.unroute("**/v1/setup?refresh=1")
-    edit_strategy(page)
-    next_goal = "minimize consumption" if saved_goal == "minimize cost" else "minimize cost"
-    page.get_by_label("Optimization goal", exact=True).select_option(next_goal)
-    with page.expect_request(
-        lambda request: request.url.endswith("/v1/strategy") and request.method == "PUT"
-    ) as saved_request:
-        page.get_by_role("button", name="Save planning strategy", exact=True).click()
-    assert saved_request.value.post_data_json == {
-        "strategy": next_goal,
-        "expected_strategy": saved_goal,
-    }
-    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
-    assert page.request.get(url + "/v1/strategy", headers=headers).json()["requested"] == next_goal
-    with page.expect_response(
-        lambda response: response.url.endswith("/v1/strategy") and response.request.method == "GET"
-    ):
-        page.clock.fast_forward(31000)
-    expect(page.locator("#strategy")).to_have_value(next_goal)
-    expect(page.locator("#strategy-status")).to_be_empty()
-    expect(page.locator("#installation-save-state")).to_contain_text("All changes saved")
+    _assert_strategy_remains_saved_after_poll(page, url, headers, saved_goal)
 
 
 def test_pending_discovery_cannot_supersede_saved_strategy_baseline(app_page):

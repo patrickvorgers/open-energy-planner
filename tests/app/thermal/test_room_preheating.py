@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from open_energy_planner.appliances.thermal.room import fit_room, room_work
+from open_energy_planner.appliances.thermal.room import RoomForecast, fit_room, room_work
 from open_energy_planner.history.importer import CumulativeHistory, EnergyEndpoint
 from open_energy_planner.optimization.domain import Interval
 from tests.app.thermal.test_thermal_solver import START, problem, solve
@@ -68,11 +68,20 @@ def test_calibrated_room_uses_cheaper_heat_under_the_live_temperature_limit():
         for index, price in enumerate((0.05, 0.7, 0.8, 1.1))
     )
     readings = {"temperature_c": 20.28, "target_c": 20}
-    work = room_work(application(), readings, model, {START: 8}, intervals, START, START)
+    work = room_work(
+        application(), readings, model, RoomForecast({START: 8}, intervals, START, START)
+    )
     assert work is not None
     result = solve(problem(work, prices=(0.05, 0.7, 0.8, 1.1)))
     assert [flow.thermal[0].power_w for flow in result.flows] == [1000, 0, 0, 0]
     assert sum(flow.thermal[0].ac_kwh for flow in result.flows) == pytest.approx(0.25)
     assert all(20 <= flow.thermal[0].end_c <= 20.6 for flow in result.flows)
-    assert room_work(application(), readings, model, {START: -4}, intervals, START, START) is None
-    assert room_work(application(), readings, model, {}, intervals, START, START) is None
+    assert (
+        room_work(
+            application(), readings, model, RoomForecast({START: -4}, intervals, START, START)
+        )
+        is None
+    )
+    assert (
+        room_work(application(), readings, model, RoomForecast({}, intervals, START, START)) is None
+    )

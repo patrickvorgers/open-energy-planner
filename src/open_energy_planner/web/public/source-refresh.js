@@ -48,6 +48,18 @@ export function retainInputs(render) {
     }
 }
 
+/** Poll the same explicit refresh until Home Assistant reports its final result. */
+async function requestSourceRefresh(api, path, signal) {
+    let result = await api(path, {}, signal);
+    while (result.pending) {
+        await new Promise(resolve => setTimeout(resolve, SOURCE_STATUS_MS));
+        signal.throwIfAborted();
+        result = await api(path, undefined, signal);
+    }
+    signal.throwIfAborted();
+    return result;
+}
+
 /** Wait for one deliberate HA read, retaining the last accepted choices on failure. */
 export function sourceRefresh(api, scope, button, status, apply) {
     let busy = false;
@@ -58,13 +70,7 @@ export function sourceRefresh(api, scope, button, status, apply) {
         try {
             const signal = AbortSignal.timeout(SOURCE_WAIT_MS);
             const path = scope ? `v1/ha/source-choices/${scope}` : "v1/ha/catalogue/refresh";
-            let result = await api(path, {}, signal);
-            while (result.pending) {
-                await new Promise(resolve => setTimeout(resolve, SOURCE_STATUS_MS));
-                signal.throwIfAborted();
-                result = await api(path, undefined, signal);
-            }
-            signal.throwIfAborted();
+            const result = await requestSourceRefresh(api, path, signal);
             if (result.failed || (scope && !result.catalogue)) throw new Error();
             const catalogue = await apply(result.catalogue, signal) ?? result.catalogue;
             signal.throwIfAborted();

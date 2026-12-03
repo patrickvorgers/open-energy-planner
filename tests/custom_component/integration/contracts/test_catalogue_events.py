@@ -544,3 +544,38 @@ def test_energy_selected_forecast_entry_and_planes_refresh_without_full_capture(
                 discovery.close()
 
     asyncio.run(scenario())
+
+
+def test_invalid_configured_sources_leave_acknowledged_catalogue_authoritative():
+    """Reject the entire source update and continue tracking the last accepted Energy binding."""
+
+    async def scenario():
+        """Use real HA metadata notifications on both sides of the rejected replacement."""
+        async with running_chain(live=True) as (hass, entry, *_):
+            entry.runtime_data.plan_watch_task.cancel()
+            hass.states.async_set("sensor.selected", "1", {"unit_of_measurement": "W"})
+            hass.states.async_set("sensor.replacement", "1", {"unit_of_measurement": "A"})
+            discovery = CatalogueDiscovery(hass)
+            try:
+                discovery.configure(["sensor.selected"])
+                discovered = await discovery.capture()
+                discovery.acknowledge(discovered)
+                generation = discovery.generation
+                with pytest.raises(ValueError, match="Invalid active catalogue sources"):
+                    discovery.configure(["sensor.replacement", "switch.unsupported"])
+                assert discovery.healthy
+                assert discovery.generation == generation
+
+                hass.states.async_set("sensor.selected", "1", {"unit_of_measurement": "kW"})
+                await hass.async_block_till_done()
+                changed = await discovery.capture()
+                selected = next(
+                    row for row in changed["entities"] if row["entity_id"] == "sensor.selected"
+                )
+                assert selected["unit"] == "kW"
+                discovery.acknowledge(changed)
+                assert discovery.healthy
+            finally:
+                discovery.close()
+
+    asyncio.run(scenario())

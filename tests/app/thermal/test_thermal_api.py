@@ -184,157 +184,167 @@ def test_boiler_validation_preserves_error_order_and_saved_bindings(tmp_path):
 def test_shared_heat_source_keeps_one_weather_forecast_and_configured_boiler(tmp_path):
     """Share one meter across room and water without changing the configured boiler or meter total."""
 
-    async def scenario():
-        """Exercise versioned configuration, observed targets and mode reports over authenticated HTTP."""
-        app = create_app(tmp_path, TOKEN, source="home_assistant")
-        metadata = catalogue()
-        metadata["areas"] = [
-            {"id": "living", "name": "Living room"},
-            {"id": "attic", "name": "Attic"},
-            {"id": "hall", "name": "Hall"},
-        ]
-        quatt, airco, attic = "sensor.shared_heat", "sensor.room_airco", "sensor.attic_airco"
-        thermostat = "climate.central"
-        for identity, area in (
-            (quatt, "hall"),
-            (airco, "living"),
-            (attic, "attic"),
-            (thermostat, "hall"),
-        ):
-            climate = identity == thermostat
-            metadata["entities"].append(
-                {
-                    "entity_id": identity,
-                    "name": identity,
-                    "area_id": area,
-                    "device_id": "",
-                    "unit": "" if climate else "kWh",
-                    "device_class": "" if climate else "energy",
-                    "state_class": "" if climate else "total_increasing",
-                }
-            )
-            if not climate:
-                metadata["suggestions"]["consumers"].append(
-                    {"entity_id": identity, "upstream": None}
-                )
-        room_id = "00000000-0000-4000-8000-000000000201"
-        attic_id = "00000000-0000-4000-8000-000000000202"
-        tank_id = "00000000-0000-4000-8000-000000000203"
-        physical = configuration()
-        applications = [
+    metadata = catalogue()
+    metadata["areas"] = [
+        {"id": "living", "name": "Living room"},
+        {"id": "attic", "name": "Attic"},
+        {"id": "hall", "name": "Hall"},
+    ]
+    quatt, airco, attic = "sensor.shared_heat", "sensor.room_airco", "sensor.attic_airco"
+    thermostat = "climate.central"
+    for identity, area in (
+        (quatt, "hall"),
+        (airco, "living"),
+        (attic, "attic"),
+        (thermostat, "hall"),
+    ):
+        climate = identity == thermostat
+        metadata["entities"].append(
             {
-                "id": room_id,
-                "kind": "space_heating",
-                "area_id": "living",
-                "name": "Saved room name",
-                "climate_entity": thermostat,
-                "maximum_preheat_c": 0.5,
-                "sources": [
-                    {"energy_entity": airco, "allow_scheduling": True},
-                    {"energy_entity": quatt, "allow_scheduling": False},
+                "entity_id": identity,
+                "name": identity,
+                "area_id": area,
+                "device_id": "",
+                "unit": "" if climate else "kWh",
+                "device_class": "" if climate else "energy",
+                "state_class": "" if climate else "total_increasing",
+            }
+        )
+        if not climate:
+            metadata["suggestions"]["consumers"].append({"entity_id": identity, "upstream": None})
+    room_id = "00000000-0000-4000-8000-000000000201"
+    attic_id = "00000000-0000-4000-8000-000000000202"
+    tank_id = "00000000-0000-4000-8000-000000000203"
+    physical = configuration()
+    applications = [
+        {
+            "id": room_id,
+            "kind": "space_heating",
+            "area_id": "living",
+            "name": "Saved room name",
+            "climate_entity": thermostat,
+            "maximum_preheat_c": 0.5,
+            "sources": [
+                {"energy_entity": airco, "allow_scheduling": True},
+                {"energy_entity": quatt, "allow_scheduling": False},
+            ],
+        },
+        {
+            "id": attic_id,
+            "kind": "space_heating",
+            "area_id": "attic",
+            "name": "Attic",
+            "climate_entity": None,
+            "maximum_preheat_c": None,
+            "sources": [{"energy_entity": attic, "allow_scheduling": False}],
+        },
+        {
+            "id": tank_id,
+            "kind": "hot_water",
+            "area_id": None,
+            "name": "Hot water",
+            "climate_entity": None,
+            "maximum_preheat_c": None,
+            "sources": [{"energy_entity": quatt, "allow_scheduling": False}],
+        },
+    ]
+
+    async def save_configuration(client, url):
+        """Confirm the one meter membership and preserve the existing boiler settings."""
+        async with client.post(url + "/v1/ha/catalogue", json=metadata) as response:
+            assert response.status == 200, await response.text()
+        async with client.get(url + "/v1/thermal") as response:
+            initial = await response.json()
+        body = {
+            "configuration": {**physical, "applications": applications},
+            "expected_version": initial["configuration_version"],
+        }
+        async with client.post(url + "/v1/thermal/configuration", json=body) as response:
+            assert response.status == 200, await response.text()
+            saved = await response.json()
+        assert saved["configuration"]["stores"] == physical["stores"]
+        assert saved["applications"][0]["name"] == "Living room"
+        assert set(saved["shared_sources"]) == {quatt}
+        async with client.get(url + "/v1/consumers?view=settings") as response:
+            consumers = await response.json()
+            selected = consumers["selected"]
+        assert selected == [
+            {"entity_id": attic, "weather_sensitive": True},
+            {"entity_id": "sensor.boiler_energy", "weather_sensitive": False},
+            {"entity_id": airco, "weather_sensitive": True},
+            {"entity_id": quatt, "weather_sensitive": True},
+        ]
+        assert consumers["thermal_meters"] == [attic, "sensor.boiler_energy", airco, quatt]
+        await assert_invalid_room_settings(client, url, body, saved["configuration_version"])
+        return body, saved
+
+    async def check_observations(client, url, saved):
+        """Keep measured time and captured target independent across both reports."""
+        for target, reporting_age in ((20, timedelta(minutes=30)), (21.5, timedelta())):
+            now = datetime.now(UTC)
+            observed_at = (now - reporting_age).isoformat()
+            observation = {
+                "configuration_version": saved["configuration_version"],
+                "at": now.isoformat(),
+                "readings": [],
+                "climate": [
+                    {
+                        "id": room_id,
+                        "entity_id": thermostat,
+                        "temperature_c": 19.5,
+                        "target_c": target,
+                        "observed_at": observed_at,
+                    }
                 ],
-            },
-            {
-                "id": attic_id,
-                "kind": "space_heating",
-                "area_id": "attic",
-                "name": "Attic",
-                "climate_entity": None,
-                "maximum_preheat_c": None,
-                "sources": [{"energy_entity": attic, "allow_scheduling": False}],
-            },
-            {
-                "id": tank_id,
-                "kind": "hot_water",
-                "area_id": None,
-                "name": "Hot water",
-                "climate_entity": None,
-                "maximum_preheat_c": None,
-                "sources": [{"energy_entity": quatt, "allow_scheduling": False}],
-            },
+            }
+            async with client.post(url + "/v1/thermal/observations", json=observation) as response:
+                assert response.status == 200, await response.text()
+                changed = await response.json()
+            assert changed["applications"][0]["preheat_limit_c"] == target + 0.5
+            assert changed["applications"][0]["actual"]["observed_at"] == observed_at
+            assert changed["applications"][0]["actual"]["captured_at"] == now.isoformat()
+            assert (
+                changed["applications"][0]["planning_status"]
+                == "Forecast only. Active planning requires one independent heat source."
+            )
+            assert changed["applications"][1]["planning_status"] == "Forecast only"
+
+    async def check_mode_and_detachment(client, url, body, saved):
+        """Reject an unrelated mode and remove a meter only after detaching it."""
+        async with client.post(
+            url + "/v1/thermal/mode", json={"meter": quatt, "application_id": tank_id}
+        ) as response:
+            assert response.status == 200, await response.text()
+            assert (await response.json())["source_modes"][quatt]["application_id"] == tank_id
+        async with client.post(
+            url + "/v1/thermal/mode", json={"meter": quatt, "application_id": attic_id}
+        ) as response:
+            assert response.status == 400
+        metadata["suggestions"]["consumers"] = [
+            source
+            for source in metadata["suggestions"]["consumers"]
+            if source["entity_id"] != attic
         ]
+        async with client.post(url + "/v1/ha/catalogue", json=metadata) as response:
+            assert response.status == 200, await response.text()
+        detached = deepcopy(body)
+        detached["expected_version"] = saved["configuration_version"]
+        detached["configuration"]["applications"][1]["sources"] = []
+        async with client.post(url + "/v1/thermal/configuration", json=detached) as response:
+            assert response.status == 200, await response.text()
+        async with client.get(url + "/v1/consumers?view=settings") as response:
+            remaining = await response.json()
+        assert attic not in remaining["thermal_meters"]
+        assert attic not in {source["entity_id"] for source in remaining["selected"]}
+
+    async def scenario():
+        """Exercise configuration, observations and modes in the same authenticated session."""
+        app = create_app(tmp_path, TOKEN, source="home_assistant")
         authorization = {"Authorization": "Bearer " + TOKEN}
         async with server(app) as url, ClientSession(headers=authorization) as client:
-            async with client.post(url + "/v1/ha/catalogue", json=metadata) as response:
-                assert response.status == 200, await response.text()
-            async with client.get(url + "/v1/thermal") as response:
-                initial = await response.json()
-            body = {
-                "configuration": {**physical, "applications": applications},
-                "expected_version": initial["configuration_version"],
-            }
-            async with client.post(url + "/v1/thermal/configuration", json=body) as response:
-                assert response.status == 200, await response.text()
-                saved = await response.json()
-            assert saved["configuration"]["stores"] == physical["stores"]
-            assert saved["applications"][0]["name"] == "Living room"
-            assert set(saved["shared_sources"]) == {quatt}
-            async with client.get(url + "/v1/consumers?view=settings") as response:
-                consumers = await response.json()
-                selected = consumers["selected"]
-            assert selected == [
-                {"entity_id": attic, "weather_sensitive": True},
-                {"entity_id": "sensor.boiler_energy", "weather_sensitive": False},
-                {"entity_id": airco, "weather_sensitive": True},
-                {"entity_id": quatt, "weather_sensitive": True},
-            ]
-            assert consumers["thermal_meters"] == [attic, "sensor.boiler_energy", airco, quatt]
-            await assert_invalid_room_settings(client, url, body, saved["configuration_version"])
-            for target, reporting_age in ((20, timedelta(minutes=30)), (21.5, timedelta())):
-                now = datetime.now(UTC)
-                observed_at = (now - reporting_age).isoformat()
-                observation = {
-                    "configuration_version": saved["configuration_version"],
-                    "at": now.isoformat(),
-                    "readings": [],
-                    "climate": [
-                        {
-                            "id": room_id,
-                            "entity_id": thermostat,
-                            "temperature_c": 19.5,
-                            "target_c": target,
-                            "observed_at": observed_at,
-                        }
-                    ],
-                }
-                async with client.post(
-                    url + "/v1/thermal/observations", json=observation
-                ) as response:
-                    assert response.status == 200, await response.text()
-                    changed = await response.json()
-                assert changed["applications"][0]["preheat_limit_c"] == target + 0.5
-                assert changed["applications"][0]["actual"]["observed_at"] == observed_at
-                assert changed["applications"][0]["actual"]["captured_at"] == now.isoformat()
-                assert (
-                    changed["applications"][0]["planning_status"]
-                    == "Forecast only. Active planning requires one independent heat source."
-                )
-                assert changed["applications"][1]["planning_status"] == "Forecast only"
-            async with client.post(
-                url + "/v1/thermal/mode", json={"meter": quatt, "application_id": tank_id}
-            ) as response:
-                assert response.status == 200, await response.text()
-                assert (await response.json())["source_modes"][quatt]["application_id"] == tank_id
-            async with client.post(
-                url + "/v1/thermal/mode", json={"meter": quatt, "application_id": attic_id}
-            ) as response:
-                assert response.status == 400
-            metadata["suggestions"]["consumers"] = [
-                source
-                for source in metadata["suggestions"]["consumers"]
-                if source["entity_id"] != attic
-            ]
-            async with client.post(url + "/v1/ha/catalogue", json=metadata) as response:
-                assert response.status == 200, await response.text()
-            detached = deepcopy(body)
-            detached["expected_version"] = saved["configuration_version"]
-            detached["configuration"]["applications"][1]["sources"] = []
-            async with client.post(url + "/v1/thermal/configuration", json=detached) as response:
-                assert response.status == 200, await response.text()
-            async with client.get(url + "/v1/consumers?view=settings") as response:
-                remaining = await response.json()
-            assert attic not in remaining["thermal_meters"]
-            assert attic not in {source["entity_id"] for source in remaining["selected"]}
+            body, saved = await save_configuration(client, url)
+            await check_observations(client, url, saved)
+            await check_mode_and_detachment(client, url, body, saved)
 
     asyncio.run(scenario())
 
@@ -394,6 +404,111 @@ def test_shared_source_attribution_uses_only_complete_agreeing_mode_reports():
 def test_thermal_api_versioning_telemetry_and_peer_authority(tmp_path):
     """Only admin edits source bindings. A TLS peer reports measurements and bounded intent, never configuration."""
 
+    async def configure_as_admin(client, url, admin):
+        """Check authentication, persist configuration, and reject a stale revision."""
+        for method, path in (
+            ("GET", "/v1/thermal"),
+            ("POST", "/v1/thermal/configuration"),
+            ("POST", "/v1/thermal/observations"),
+            ("POST", "/v1/thermal/intent"),
+        ):
+            async with client.request(method, url + path, json={}) as response:
+                assert response.status == 401
+        async with client.post(
+            url + "/v1/ha/catalogue", headers=admin, json=catalogue()
+        ) as response:
+            assert response.status == 200, await response.text()
+        async with client.get(url + "/v1/thermal", headers=admin) as response:
+            initial = await response.json()
+            assert response.status == 200
+            assert initial["configuration"] == {"stores": []}
+        body = {
+            "configuration": configuration(),
+            "expected_version": initial["configuration_version"],
+        }
+        async with client.post(
+            url + "/v1/thermal/configuration", headers=admin, json=body
+        ) as response:
+            assert response.status == 200, await response.text()
+            saved = await response.json()
+        assert saved["configuration"] == configuration()
+        assert saved["devices"][0]["name"] == "Utility boiler"
+        assert saved["devices"][0]["actual"] is None
+        stale = deepcopy(body)
+        stale["configuration"]["stores"][0]["heater_w"] = 3000
+        async with client.post(
+            url + "/v1/thermal/configuration", headers=admin, json=stale
+        ) as response:
+            assert response.status == 400
+        async with client.get(url + "/v1/thermal", headers=admin) as response:
+            assert (await response.json())["configuration_version"] == saved[
+                "configuration_version"
+            ]
+        return body, saved
+
+    async def check_observations(client, peer_url, authority, saved):
+        """A pinned HA peer can publish current evidence but cannot backdate its capture."""
+        now = datetime.now(UTC)
+        report = {
+            "configuration_version": saved["configuration_version"],
+            "at": now.isoformat(),
+            "readings": [
+                {
+                    "id": STORE,
+                    "temperature_c": 50,
+                    "power_w": 0,
+                    "observed_at": now.isoformat(),
+                }
+            ],
+        }
+        async with client.post(
+            peer_url + "/v1/thermal/observations", **authority, json=report
+        ) as response:
+            assert response.status == 200, await response.text()
+            measured = await response.json()
+        assert measured["devices"][0]["actual"]["temperature_c"] == 50
+        assert measured["devices"][0]["actual"]["power_w"] == 0
+        assert set(measured["devices"][0]["actual"]) == {
+            "id",
+            "temperature_c",
+            "power_w",
+            "observed_at",
+        }
+        assert measured["configuration_version"] == saved["configuration_version"]
+        unchanged = deepcopy(report)
+        unchanged["readings"][0]["observed_at"] = (now - timedelta(hours=1)).isoformat()
+        async with client.post(
+            peer_url + "/v1/thermal/observations", **authority, json=unchanged
+        ) as response:
+            assert response.status == 200
+            assert (await response.json())["devices"][0]["actual"]["temperature_c"] == 50
+        expired = deepcopy(unchanged)
+        expired["at"] = (now - timedelta(hours=1)).isoformat()
+        async with client.post(
+            peer_url + "/v1/thermal/observations", **authority, json=expired
+        ) as response:
+            assert response.status == 400
+
+    async def check_intents(client, peer_url, authority):
+        """Limit peer intent fields and confirm the exact consuming HA projection."""
+        for field, value, expected in (
+            ("enabled", False, 200),
+            ("minimum_c", 42, 200),
+            ("heater_w", 3000, 400),
+        ):
+            async with client.post(
+                peer_url + "/v1/thermal/intent",
+                **authority,
+                json={"device_id": STORE, "field": field, "value": value},
+            ) as response:
+                assert response.status == expected, await response.text()
+        async with client.get(peer_url + "/v1/ha/requests", **authority) as response:
+            assert response.status == 200
+            metadata = await response.json()
+        assert metadata["thermal"]["configuration"]["stores"][0]["enabled"] is False
+        assert metadata["thermal"]["configuration"]["stores"][0]["minimum_c"] == 42
+        assert metadata["thermal"]["configuration"]["stores"][0]["heater_w"] == 2000
+
     async def scenario():
         """Persist real settings and reject stale writes without changing their confirmed version."""
         application = create_app(tmp_path, TOKEN, source="home_assistant")
@@ -406,44 +521,7 @@ def test_thermal_api_versioning_telemetry_and_peer_authority(tmp_path):
         }
         async with server(application) as url, ClientSession() as client:
             admin = {"Authorization": "Bearer " + TOKEN}
-            for method, path in (
-                ("GET", "/v1/thermal"),
-                ("POST", "/v1/thermal/configuration"),
-                ("POST", "/v1/thermal/observations"),
-                ("POST", "/v1/thermal/intent"),
-            ):
-                async with client.request(method, url + path, json={}) as response:
-                    assert response.status == 401
-            async with client.post(
-                url + "/v1/ha/catalogue", headers=admin, json=catalogue()
-            ) as response:
-                assert response.status == 200, await response.text()
-            async with client.get(url + "/v1/thermal", headers=admin) as response:
-                initial = await response.json()
-                assert response.status == 200
-                assert initial["configuration"] == {"stores": []}
-            body = {
-                "configuration": configuration(),
-                "expected_version": initial["configuration_version"],
-            }
-            async with client.post(
-                url + "/v1/thermal/configuration", headers=admin, json=body
-            ) as response:
-                assert response.status == 200, await response.text()
-                saved = await response.json()
-            assert saved["configuration"] == configuration()
-            assert saved["devices"][0]["name"] == "Utility boiler"
-            assert saved["devices"][0]["actual"] is None
-            stale = deepcopy(body)
-            stale["configuration"]["stores"][0]["heater_w"] = 3000
-            async with client.post(
-                url + "/v1/thermal/configuration", headers=admin, json=stale
-            ) as response:
-                assert response.status == 400
-            async with client.get(url + "/v1/thermal", headers=admin) as response:
-                assert (await response.json())["configuration_version"] == saved[
-                    "configuration_version"
-                ]
+            body, saved = await configure_as_admin(client, url, admin)
             gateway = connection_app(pairing, TOKEN, url, url + "/setup")
             async with server(gateway, context) as peer_url:
                 peer = {"Authorization": "Bearer " + PEER_TOKEN}
@@ -452,66 +530,9 @@ def test_thermal_api_versioning_telemetry_and_peer_authority(tmp_path):
                     peer_url + "/v1/thermal/configuration", headers=peer, ssl=ssl, json=body
                 ) as response:
                     assert response.status == 403
-                now = datetime.now(UTC)
-                report = {
-                    "configuration_version": saved["configuration_version"],
-                    "at": now.isoformat(),
-                    "readings": [
-                        {
-                            "id": STORE,
-                            "temperature_c": 50,
-                            "power_w": 0,
-                            "observed_at": now.isoformat(),
-                        }
-                    ],
-                }
-                async with client.post(
-                    peer_url + "/v1/thermal/observations", headers=peer, ssl=ssl, json=report
-                ) as response:
-                    assert response.status == 200, await response.text()
-                    measured = await response.json()
-                assert measured["devices"][0]["actual"]["temperature_c"] == 50
-                assert measured["devices"][0]["actual"]["power_w"] == 0
-                assert set(measured["devices"][0]["actual"]) == {
-                    "id",
-                    "temperature_c",
-                    "power_w",
-                    "observed_at",
-                }
-                assert measured["configuration_version"] == saved["configuration_version"]
-                unchanged = deepcopy(report)
-                unchanged["readings"][0]["observed_at"] = (now - timedelta(hours=1)).isoformat()
-                async with client.post(
-                    peer_url + "/v1/thermal/observations", headers=peer, ssl=ssl, json=unchanged
-                ) as response:
-                    assert response.status == 200
-                    assert (await response.json())["devices"][0]["actual"]["temperature_c"] == 50
-                expired = deepcopy(unchanged)
-                expired["at"] = (now - timedelta(hours=1)).isoformat()
-                async with client.post(
-                    peer_url + "/v1/thermal/observations", headers=peer, ssl=ssl, json=expired
-                ) as response:
-                    assert response.status == 400
-                for field, value, expected in (
-                    ("enabled", False, 200),
-                    ("minimum_c", 42, 200),
-                    ("heater_w", 3000, 400),
-                ):
-                    async with client.post(
-                        peer_url + "/v1/thermal/intent",
-                        headers=peer,
-                        ssl=ssl,
-                        json={"device_id": STORE, "field": field, "value": value},
-                    ) as response:
-                        assert response.status == expected, await response.text()
-                async with client.get(
-                    peer_url + "/v1/ha/requests", headers=peer, ssl=ssl
-                ) as response:
-                    assert response.status == 200
-                    metadata = await response.json()
-                assert metadata["thermal"]["configuration"]["stores"][0]["enabled"] is False
-                assert metadata["thermal"]["configuration"]["stores"][0]["minimum_c"] == 42
-                assert metadata["thermal"]["configuration"]["stores"][0]["heater_w"] == 2000
+                authority = {"headers": peer, "ssl": ssl}
+                await check_observations(client, peer_url, authority, saved)
+                await check_intents(client, peer_url, authority)
             async with client.get(url + "/v1/thermal", headers=admin) as response:
                 durable = (await response.json())["configuration"]
         restored = create_app(tmp_path, TOKEN, source="home_assistant")

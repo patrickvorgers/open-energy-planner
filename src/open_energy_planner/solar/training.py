@@ -1,6 +1,6 @@
 """Persist one source-bound daily learning result independently of live forecast issuance."""
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime
 from importlib.metadata import version as distribution_version
 from itertools import batched
@@ -30,6 +30,24 @@ RETRYABLE_TRAINING = frozenset(
 )
 MAX_CACHED_TRAINING_RESULTS = 16
 EVIDENCE_REVISIONS_PER_QUERY = 128
+
+
+@dataclass(frozen=True)
+class TrainingEvidence:
+    """Captured history, weather and curtailment inputs for one source."""
+
+    history: object
+    weather: tuple
+    runs: tuple
+    feedback: object
+
+
+@dataclass(frozen=True)
+class EvidenceRevisions:
+    """Optional committed meter and weather run generations from the worker snapshot."""
+
+    meter: int | None
+    weather_runs: int | None
 
 
 def restore_result(store, reference, binding):
@@ -131,14 +149,7 @@ class DailySolarTraining:
         name = "training-runs-" + site + ".json"
         incoming = {run.initialized_at.isoformat(): run.version for run in runs}
         with self.store.transaction():
-            previous = self.store.documents.read(name) if self.store.documents.exists(name) else {}
-            if not isinstance(previous, dict) or any(
-                not isinstance(at, str)
-                or not isinstance(reference, str)
-                or fullmatch("[0-9a-f]{64}", reference) is None
-                for at, reference in previous.items()
-            ):
-                raise ValueError("Invalid solar training forecast-run cohort")
+            previous = self._read_run_cohort(name)
             withdrawn = any(
                 (authoritative or at in incoming) and incoming.get(at) != reference
                 for at, reference in previous.items()
@@ -155,6 +166,19 @@ class DailySolarTraining:
             revisions = self.revisions(entities)
             site_revision = self.site_revision(site)
         return withdrawn, revisions, site_revision
+
+    def _read_run_cohort(self, name):
+        """Accept only a mapping from serialized issue identities to immutable references."""
+        previous = self.store.documents.read(name) if self.store.documents.exists(name) else {}
+        if not self._valid_run_cohort(previous):
+            raise ValueError("Invalid solar training forecast-run cohort")
+        return previous
+
+    def _valid_run_cohort(self, cohort):
+        """Check the persisted collection and each of its exact run identities."""
+        return isinstance(cohort, dict) and all(
+            isinstance(at, str) and self._stored_digest(ref) for at, ref in cohort.items()
+        )
 
     @staticmethod
     def _stored_digest(value):
@@ -180,11 +204,11 @@ class DailySolarTraining:
     @classmethod
     def _validate_pointer_report(cls, pointer):
         """Verify the immutable report references and the serialized cutoff type."""
-        if (
-            not cls._stored_digest(pointer["report"])
-            or not cls._stored_digest(pointer["inputs"])
-            or (pointer["usable"] is not None and not cls._stored_digest(pointer["usable"]))
-            or not isinstance(pointer["validation_end"], str)
+        references = [pointer["report"], pointer["inputs"]]
+        if pointer["usable"] is not None:
+            references.append(pointer["usable"])
+        if not all(map(cls._stored_digest, references)) or not isinstance(
+            pointer["validation_end"], str
         ):
             raise ValueError("Invalid solar training pointer")
 
@@ -228,9 +252,8 @@ class DailySolarTraining:
         """
         local = now.astimezone(ZoneInfo(location.timezone))
         boundary = now.astimezone(UTC).replace(hour=0, minute=0, second=0, microsecond=0)
-        binding = self._training_binding(
-            source, inverter, location, evidence_revision, run_evidence_revision
-        )
+        revisions = EvidenceRevisions(evidence_revision, run_evidence_revision)
+        binding = self._training_binding(source, inverter, location, revisions)
         name = "training-current-" + binding + ".json"
         pointer = self.store.documents.read(name) if self.store.documents.exists(name) else None
         day = local.date().isoformat()
@@ -245,7 +268,8 @@ class DailySolarTraining:
         }
         if pointer and pointer["day"] == day and previous.summary.status not in RETRYABLE_TRAINING:
             return self.usable(pointer, previous), token
-        token["inputs"] = self._completed_input_version(history, weather, runs, feedback, boundary)
+        evidence = TrainingEvidence(history, weather, runs, feedback)
+        token["inputs"] = self._completed_input_version(evidence, boundary)
         if self._same_training_inputs(pointer, previous, token):
             if pointer["day"] != day:
                 self.store.documents.write(name, {**pointer, "day": day})
@@ -262,19 +286,17 @@ class DailySolarTraining:
             or pointer["validation_end"] == token["validation_end"]
         )
 
-    def _training_binding(
-        self, source, inverter, location, evidence_revision, run_evidence_revision
-    ):
+    def _training_binding(self, source, inverter, location, revisions):
         """Bind training to current physical settings and durable evidence epochs."""
         return version(
             {
                 "source": document(source),
                 "evidence_revision": self.revision(source.entity_id)
-                if evidence_revision is None
-                else evidence_revision,
+                if revisions.meter is None
+                else revisions.meter,
                 "run_evidence_revision": self.site_revision(version(document(location)))
-                if run_evidence_revision is None
-                else run_evidence_revision,
+                if revisions.weather_runs is None
+                else revisions.weather_runs,
                 "inverter": document(inverter),
                 "location": document(location),
                 "model": MODEL_ID,
@@ -285,13 +307,14 @@ class DailySolarTraining:
         )
 
     @staticmethod
-    def _completed_input_version(history, weather, runs, feedback, boundary):
+    def _completed_input_version(evidence, boundary):
         """Version the same admissible historical inputs without current-day leakage."""
+        feedback = evidence.feedback
         return version(
             {
-                "hours": [document(row) for row in history.hours if row.start <= boundary],
-                "weather": [document(row) for row in weather if row.start < boundary],
-                "runs": [run.version for run in runs if run.initialized_at < boundary],
+                "hours": [document(row) for row in evidence.history.hours if row.start <= boundary],
+                "weather": [document(row) for row in evidence.weather if row.start < boundary],
+                "runs": [run.version for run in evidence.runs if run.initialized_at < boundary],
                 "feedback": {
                     "checked_until": min(feedback.checked_until, boundary),
                     "readings": [row for row in feedback.readings if row[0] < boundary],
