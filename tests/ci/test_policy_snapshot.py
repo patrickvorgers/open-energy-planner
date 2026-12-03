@@ -67,29 +67,19 @@ def test_reuse_rejects_an_archive_escaping_the_trusted_directory(monkeypatch, tm
     assert not (tmp_path / "escape.py").exists()
 
 
-@pytest.mark.parametrize(
-    "case",
-    [
-        "modular",
-        "legacy",
-        "partial_failure",
-        "missing",
-        "missing_helper",
-        "unsafe",
-        "stale_helper",
-        "stale_output",
-    ],
-)
-def test_actual_workflow_loads_trusted_policy_and_discards_partial_failure(
-    monkeypatch, tmp_path, policy_archive, case
-):
-    """The real selection step uses parent helpers and publishes full fallback instead of partial cheap outputs."""
+def _trusted_checks_selection_command():
+    """Read the actual workflow step used to load policy from the frozen base."""
     root = Path(__file__).resolve().parents[2]
     workflow = (root / ".github/workflows/checks.yaml").read_text(encoding="utf-8")
     step = workflow.split("      - name: Select checks using the PR base policy\n", 1)[1].split(
         "      - name:", 1
     )[0]
     command = dedent(step.split("        run: |\n", 1)[1])
+    return command
+
+
+def _write_trusted_selector_archive(tmp_path, policy_archive, case):
+    """Build exactly the requested trusted ancestor archive or its failure alternative."""
     policy = (
         "import os, sys\nfrom pathlib import Path\n"
         "assert sys.flags.isolated and sys.flags.no_site\n"
@@ -113,6 +103,11 @@ def test_actual_workflow_loads_trusted_policy_and_discards_partial_failure(
         contents = policy_archive({"../../escape.py": "raise RuntimeError('unsafe archive')"})
     archive = tmp_path / "policy.tar"
     archive.write_bytes(contents)
+    return archive
+
+
+def _configure_selector_runner(monkeypatch, tmp_path, archive, case):
+    """Seed the separate runner and stale candidate files before the actual workflow step."""
     executable = tmp_path / "bin/git"
     executable.parent.mkdir()
     executable.write_text(
@@ -142,6 +137,31 @@ def test_actual_workflow_loads_trusted_policy_and_discards_partial_failure(
         "FIXTURE_ARCHIVE": str(archive),
     }.items():
         monkeypatch.setenv(key, value)
+    return output, runner, stale_helper, stale_output
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "modular",
+        "legacy",
+        "partial_failure",
+        "missing",
+        "missing_helper",
+        "unsafe",
+        "stale_helper",
+        "stale_output",
+    ],
+)
+def test_actual_workflow_loads_trusted_policy_and_discards_partial_failure(
+    monkeypatch, tmp_path, policy_archive, case
+):
+    """The real selection step uses parent helpers and publishes full fallback instead of partial cheap outputs."""
+    command = _trusted_checks_selection_command()
+    archive = _write_trusted_selector_archive(tmp_path, policy_archive, case)
+    output, runner, stale_helper, stale_output = _configure_selector_runner(
+        monkeypatch, tmp_path, archive, case
+    )
     result = subprocess.run(
         ["bash", "-e", "-o", "pipefail", "-c", command],
         cwd=tmp_path,
