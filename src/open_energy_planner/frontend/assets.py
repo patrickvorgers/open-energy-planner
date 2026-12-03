@@ -142,9 +142,8 @@ def _keep_embedded_links(html, base, routes):
     return html
 
 
-def register(app, installation, demand, solar):
-    """Register page rendering without owning HA catalogue exchange or configuration writes."""
-
+def _freeze_public_bundle():
+    """Snapshot only owned public files and bind their bytes to the versioned URL."""
     # Freeze bytes with their address so an in-place development edit cannot poison a cached version.
     public_files = {
         path.relative_to(PUBLIC).as_posix(): path.read_bytes()
@@ -157,6 +156,11 @@ def register(app, installation, demand, solar):
     for name, content in public_files.items():
         asset_hash.update(name.encode() + b"\0" + sha256(content).digest())
     asset_prefix = "/setup/static/" + asset_hash.hexdigest() + "/"
+    return public_files, asset_prefix
+
+
+def _register_static_bundle(app, public_files, asset_prefix):
+    """Serve the versioned snapshot and apply the public response policy to every public route."""
 
     async def versioned_asset(request):
         """Serve only frozen public bytes under their exact content-addressed namespace."""
@@ -169,6 +173,27 @@ def register(app, installation, demand, solar):
             or "application/octet-stream",
         )
 
+    cached_resource = app.router.add_get(asset_prefix + "{filename:.*}", versioned_asset).resource
+    app[PUBLIC_RESOURCES].add(cached_resource)
+    resource = app.router.add_static("/setup/", PUBLIC, show_index=False, follow_symlinks=False)
+    app[PUBLIC_RESOURCES].add(resource)
+
+    async def prepare_public_response(request, response):
+        """Apply the same browser policy to streamed static files, HEAD and page responses."""
+        if is_public(request):
+            response.headers.update(SECURITY_HEADERS)
+            if request.match_info.route.resource is cached_resource and response.status == 200:
+                response.headers["Cache-Control"] = (
+                    f"public, max-age={STATIC_ASSET_MAX_AGE_SECONDS}, immutable"
+                )
+
+    app.on_response_prepare.append(prepare_public_response)
+
+
+def register(app, installation, demand, solar):
+    """Register page rendering without owning HA catalogue exchange or configuration writes."""
+
+    public_files, asset_prefix = _freeze_public_bundle()
     pages = {
         "/" + path.relative_to(PAGES).with_suffix("").as_posix(): path
         for path in sorted(PAGES.rglob("*.html"))
@@ -217,30 +242,11 @@ def register(app, installation, demand, solar):
         """Serve the registered page with the same restrictive policy as public assets."""
         page = routes[request.path]
         filename = page.relative_to(PAGES).as_posix()
-        if filename.endswith(".html"):
-            response = web.Response(
-                text=render_html(request, page, filename), content_type="text/html"
-            )
-        else:
-            response = web.FileResponse(page)
+        response = web.Response(text=render_html(request, page, filename), content_type="text/html")
         response.headers.update(SECURITY_HEADERS)
         return response
 
     for path in routes:
         route = app.router.add_get(path, asset)
         app[PUBLIC_RESOURCES].add(route.resource)
-    cached_resource = app.router.add_get(asset_prefix + "{filename:.*}", versioned_asset).resource
-    app[PUBLIC_RESOURCES].add(cached_resource)
-    resource = app.router.add_static("/setup/", PUBLIC, show_index=False, follow_symlinks=False)
-    app[PUBLIC_RESOURCES].add(resource)
-
-    async def prepare_public_response(request, response):
-        """Apply the same browser policy to streamed static files, HEAD and page responses."""
-        if is_public(request):
-            response.headers.update(SECURITY_HEADERS)
-            if request.match_info.route.resource is cached_resource and response.status == 200:
-                response.headers["Cache-Control"] = (
-                    f"public, max-age={STATIC_ASSET_MAX_AGE_SECONDS}, immutable"
-                )
-
-    app.on_response_prepare.append(prepare_public_response)
+    _register_static_bundle(app, public_files, asset_prefix)
