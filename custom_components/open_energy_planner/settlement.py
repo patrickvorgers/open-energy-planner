@@ -138,6 +138,7 @@ class _RecorderSettlement:
     """Selected Recorder channels and their normalized endpoint datasets."""
 
     def __init__(self, hass, entities, window):
+        """Load normalized Recorder endpoints once for the requested channels and window."""
         self.entities = sorted(entities)
         self.usable, self.datasets = _recorder_endpoints(hass, entities, *window)
 

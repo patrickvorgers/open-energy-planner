@@ -110,6 +110,7 @@ class _MeasuredTotals:
     """Collect independently covered energy and cash for one local day."""
 
     def __init__(self):
+        """Initialize independent coverage and cash totals for one local day."""
         self.scenarios = {kind: empty_scenario() for kind in SCENARIOS}
         self.cash = {
             "actual_cost": None,
