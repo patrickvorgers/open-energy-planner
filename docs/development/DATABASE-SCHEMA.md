@@ -486,6 +486,34 @@ transaction. Plan publication handles owner and link batches separately and chan
 only its shared value owners. Expiry removes document bodies in protection-check order
 and batches their link and metadata cleanup by namespace before committing.
 
+### `oep_forecast_blocks`
+
+| Field | Type / key | Meaning and use |
+| --- | --- | --- |
+| `id` | Signed BigInteger, PK | Private block identity allocated above the greatest live identity while holding the archive writer guard. |
+| `digest` | String(64), unique | SHA-256 of the canonical uncompressed interval array. Exact whole arrays reuse one row. |
+| `full_bucket` | Signed BigInteger, indexed, nullable | UTC epoch seconds divided by 21,600 for a contiguous complete six-hour block. A partial block has no bucket in the slice lookup index. |
+| `payload` | Binary | Ordered original interval rows encoded as UTF-8 JSON or one gzip member when smaller. Energy and duration units come from the owning forecast. |
+
+### `oep_forecast_manifests`
+
+| Field | Type / key | Meaning and use |
+| --- | --- | --- |
+| `id` | Signed BigInteger, PK | Private owner pointer for compact block relations. |
+| `namespace` | String(128), part of unique key and FK | Logical document namespace. The pair with `name` points to `oep_documents`. Document deletion cascades to its manifest. |
+| `name` | String(128), part of unique key and FK | Original document identity within the namespace. |
+
+### `oep_forecast_block_links`
+
+| Field | Type / key | Meaning and use |
+| --- | --- | --- |
+| `manifest_id` | Signed BigInteger, PK, FK | Owner in `oep_forecast_manifests`. Manifest deletion cascades to its links. |
+| `block_id` | Signed BigInteger, PK, FK, indexed | Shared block in `oep_forecast_blocks`. The reverse index protects blocks that still have an owner. |
+
+The link table records ownership once per document and block. The document
+payload retains the ordering and slice bounds. Retention and explicit deletion
+reclaim a block only after its last owner is removed.
+
 ### `oep_documents`
 
 | Field | Type / key | Meaning and use |
@@ -494,9 +522,16 @@ and batches their link and metadata cleanup by namespace before committing.
 | `name` | String(128), PK | Flat document key, such as `current.json`, a version or an evaluation pointer. |
 | `payload` | Text | Finite JSON object, array, scalar or null, decoded and validated by its typed owner. |
 
-Solar `forecast-<version>.json` retains the issued values and provenance for a source/model forecast. Live weather-derived issues retain native projected quarters through the available contiguous coverage. Successive plan snapshots can reference the same issue and retain their own planning intervals. Revalidation of unchanged inputs updates only in-memory freshness. The archive document and its content identity continue to use the original issue time. Older retained intervals are read through the same duration-aware representation. No table, index, or conversion is required.
+Solar `forecast-<version>.json` retains the issued values and provenance for a source/model forecast. Live weather-derived issues retain native projected quarters through the available contiguous coverage. Successive plan snapshots can reference the same issue and retain their own planning intervals. Revalidation of unchanged inputs updates only in-memory freshness. The archive document and its content identity continue to use the original issue time. Older retained intervals are read through the same duration-aware representation.
 
 The `weather` namespace owns the shared live IFS manifest and provider caches, including for demand-only installations. This includes `weather-*`, `weather-cache-*` and `forecast-weather-*` documents with their daily blocks. The next refresh populates this namespace on an existing installation. Older irradiance references stored in solar may show as unavailable in Forecast Quality. Stored energy forecast values remain readable. Demand projections that use temperature retain its weather reference. Demand and component forecast issues may contain more native quarters than one planning window. Their immutable issue time and identity are unchanged by live revalidation. Historical readers continue to consume duration-aware forecast steps.
+
+Forecast payloads for solar production, household demand and device demand can use
+the `oep:forecast-blocks:` envelope. It stores a JSON skeleton and ordered series
+paths with references. A whole-block reference is an integer. A slice is
+`[block_id, offset, count]` with zero-based row offsets. Readers reconstruct the
+original JSON before handing it to the typed owner. The document name, issue
+time, metadata and existing historical references keep their original meaning.
 
 Solar `training-current-<binding>.json` selects a durable daily training attempt
 and last usable same-binding report. Its fields are `binding`, HA-local `day`,
