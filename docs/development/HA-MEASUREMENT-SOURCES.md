@@ -39,6 +39,7 @@ The legacy source API retains optional household/PV bindings and configurable ti
 | Boundary | Responsibility |
 |---|---|
 | HA `SourceBinding` / `ObservationBridge` | Read selected sensors in process, normalize units/signs, serialize readings/issues and timestamp provenance |
+| App `runtime/observation_ingress.py` | Own source and observation HTTP requests, active revision checks under the app lock, and the observation receipt |
 | App `home_assistant/observation_wire.py` | Independently validate untrusted JSON, identity, quantities, normalized units, timestamps, duplicates and configuration revision |
 | App `observations.py` | Frozen contracts, per-source readiness/deadlines and snapshot assembly |
 | App `live_inputs.py` | Coordinate latest reports and independent forecast/price provider. Invalidate known-bad inputs and limit recalculation |
