@@ -16,9 +16,9 @@ __all__ = ["archives"]
 
 
 def test_offline_conversion_batches_plan_pointers_and_detached_verification(archives):
-    """Bound plan updates and detached-context verification without hiding row writes."""
+    """Bound updates and verification across a full conversion page and a short final page."""
     engine, repository, original = archives
-    identities = [f"extra-{index:02}" for index in range(8)]
+    identities = [f"extra-{index:02}" for index in range(35)]
     with engine.begin() as connection:
         for identity in identities:
             repository._write_plan(connection, {**original, "plan_id": identity})
@@ -33,7 +33,7 @@ def test_offline_conversion_batches_plan_pointers_and_detached_verification(arch
 
     event.listen(engine, "before_cursor_execute", capture)
     try:
-        assert convert_archive(engine, apply=True) == (10, 11)
+        assert convert_archive(engine, apply=True) == (37, 38)
     finally:
         event.remove(engine, "before_cursor_execute", capture)
 
@@ -49,16 +49,16 @@ def test_offline_conversion_batches_plan_pointers_and_detached_verification(arch
         for statement, executions in statements
         if statement.startswith(f"UPDATE {contexts_table} ")
     ]
-    assert plan_updates == [1]
+    assert plan_updates == [1, 1]
     # PyMySQL can send one UPDATE for each payload in an executemany batch.
-    assert context_updates == [11]
+    assert context_updates == [32, 6]
     assert (
         sum(
             executions
             for statement, executions in statements
             if statement.startswith("SELECT ") and f" FROM {contexts_table} " in statement
         )
-        <= 3
+        <= 5
     )
     assert archive_rows(engine, IDENTITY_TABLES) == original_identity_rows
     for identity, old in originals.items():
