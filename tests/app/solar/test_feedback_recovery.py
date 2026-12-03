@@ -405,6 +405,28 @@ def test_empty_recorder_history_catches_up_in_finite_checked_ranges(tmp_path):
     assert not list(store.documents.iter_prefix("curtailment-segment-"))
 
 
+async def _accept_healthy_feedback(session, url, configuration, configured):
+    """Submit the independent sensor receipt while the other source remains pending."""
+    healthy = next(
+        row
+        for row in configured["solar"]["feedback_requests"]
+        if row["entity_id"] == "binary_sensor.healthy"
+    )
+    async with session.post(
+        url + "/v1/solar/feedback",
+        json={
+            "configuration_version": configuration.version,
+            "start": healthy["start"],
+            "feedback": {
+                "entity_id": healthy["entity_id"],
+                "checked_until": healthy["end"],
+                "readings": [],
+            },
+        },
+    ) as response:
+        assert response.status == 200
+
+
 @pytest.mark.parametrize("failure_kind", [OSError, ValueError, KeyError, TypeError])
 def test_transient_feedback_restore_recovers_in_background_without_save(
     tmp_path, monkeypatch, caplog, failure_kind
@@ -473,24 +495,7 @@ def test_transient_feedback_restore_recovers_in_background_without_save(
             definition.pop("version")
             configured = await configure_forecasts(session, url, solar_definition=definition)
             assert "binary_sensor.broken" in configured["solar"]["feedback_issues"]
-            healthy = next(
-                row
-                for row in configured["solar"]["feedback_requests"]
-                if row["entity_id"] == "binary_sensor.healthy"
-            )
-            async with session.post(
-                url + "/v1/solar/feedback",
-                json={
-                    "configuration_version": configuration.version,
-                    "start": healthy["start"],
-                    "feedback": {
-                        "entity_id": healthy["entity_id"],
-                        "checked_until": healthy["end"],
-                        "readings": [],
-                    },
-                },
-            ) as response:
-                assert response.status == 200
+            await _accept_healthy_feedback(session, url, configuration, configured)
             initial_attempts = len(attempts)
             # HTTP scheduling may exceed the retry interval without advancing its explicit clock.
             await asyncio.sleep(0.25)
@@ -533,12 +538,11 @@ def test_transient_feedback_restore_recovers_in_background_without_save(
     assert "restore traceback" in caplog.text
 
 
-def test_long_feedback_restart_batches_integrity_and_referenced_receipt(tmp_path, monkeypatch):
-    """1,100 appends restore in nine bounded batches, support repeated lookups and retain an older referenced prefix."""
+def _archive_long_feedback_history(store, entity):
+    """Retain the first original prefix before later receipts advance live history."""
     from open_energy_planner.solar.curtailment import archive_feedback
 
-    store = make_store(tmp_path, SolarStore)
-    entity, history, retained_reference = "binary_sensor.retained", None, None
+    history, retained_reference = None, None
     for index in range(1100):
         at = START + timedelta(minutes=index)
         history = save_feedback(
@@ -551,6 +555,14 @@ def test_long_feedback_restart_batches_integrity_and_referenced_receipt(tmp_path
         )
         if index == 99:
             retained_reference = archive_feedback(store, history)
+    return history, retained_reference
+
+
+def test_long_feedback_restart_batches_integrity_and_referenced_receipt(tmp_path, monkeypatch):
+    """1,100 appends restore in nine bounded batches, support repeated lookups and retain an older referenced prefix."""
+    store = make_store(tmp_path, SolarStore)
+    entity = "binary_sensor.retained"
+    history, retained_reference = _archive_long_feedback_history(store, entity)
     restored_store = make_store(tmp_path, SolarStore)
     batches = []
     original_read_many = restored_store.documents.read_many
