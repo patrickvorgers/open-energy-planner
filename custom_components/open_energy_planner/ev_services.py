@@ -10,6 +10,34 @@ from homeassistant.helpers import device_registry as dr
 from .const import DOMAIN, projection_id
 
 
+def _matching_vehicles(entry, identifiers):
+    """Yield virtual vehicles belonging to this live runtime and registry device."""
+    coordinator = getattr(entry, "runtime_data", None)
+    if coordinator is None or coordinator.closed:
+        return
+    prefix = projection_id(entry) + "_ev_"
+    for vehicle in coordinator.ev.get("vehicles", []):
+        if (DOMAIN, prefix + vehicle["id"]) in identifiers:
+            yield coordinator, vehicle
+
+
+def _request_vehicle(hass, device_id):
+    """Require one unambiguous virtual target before forwarding a mutation."""
+    device = dr.async_get(hass).async_get(device_id)
+    matches = (
+        [
+            match
+            for entry in hass.config_entries.async_entries(DOMAIN)
+            for match in _matching_vehicles(entry, device.identifiers)
+        ]
+        if device
+        else []
+    )
+    if len(matches) != 1:
+        raise HomeAssistantError("Choose one virtual OEP vehicle device")
+    return matches[0]
+
+
 def register_services(hass):
     """Register request creation, editing and cancellation without local planning or helpers."""
     if hass.services.has_service(DOMAIN, "ev_schedule"):
@@ -17,22 +45,7 @@ def register_services(hass):
 
     async def handle(call):
         """Resolve only a virtual OEP vehicle and forward the same atomic API used by the app."""
-        device = dr.async_get(hass).async_get(call.data["device_id"])
-        matches = []
-        if device:
-            for entry in hass.config_entries.async_entries(DOMAIN):
-                coordinator = getattr(entry, "runtime_data", None)
-                if coordinator is None or coordinator.closed:
-                    continue
-                for vehicle in coordinator.ev.get("vehicles", []):
-                    if (
-                        DOMAIN,
-                        projection_id(entry) + "_ev_" + vehicle["id"],
-                    ) in device.identifiers:
-                        matches.append((coordinator, vehicle))
-        if len(matches) != 1:
-            raise HomeAssistantError("Choose one virtual OEP vehicle device")
-        coordinator, vehicle = matches[0]
+        coordinator, vehicle = _request_vehicle(hass, call.data["device_id"])
         body = {key: value for key, value in call.data.items() if key != "device_id"}
         operation = "requests" if call.service == "ev_schedule" else "cancel"
         body["vehicle_id"] = vehicle["id"]

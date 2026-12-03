@@ -32,36 +32,42 @@ async def native_command(session, url, command):
                 ws_receive=WEBSOCKET_TIMEOUT_SECONDS, ws_close=WEBSOCKET_CLOSE_TIMEOUT_SECONDS
             ),
         ) as websocket:
-            if (await websocket.receive_json())["type"] != "auth_required":
-                raise CommandNotApplied("Unexpected Home Assistant WebSocket handshake")
-            await websocket.send_json(
-                {
-                    "type": "auth",
-                    "access_token": session.headers["Authorization"].removeprefix("Bearer "),
-                }
-            )
-            if (await websocket.receive_json())["type"] != "auth_ok":
-                raise CommandNotApplied("Home Assistant WebSocket authentication failed")
+            await _authenticate_native(websocket, session.headers)
             dispatch_started = True
             await websocket.send_json({"id": 1, **command})
-            response = await websocket.receive_json()
-            if response.get("id") != 1:
-                raise RuntimeError("Unexpected Home Assistant native response identity")
-            if response.get("success") is not True:
-                if (
-                    response.get("success") is False
-                    and response.get("error", {}).get("code") in PRE_DISPATCH_ERRORS
-                ):
-                    raise CommandNotApplied("Home Assistant rejected the command before dispatch")
-                # Supervisor timeouts also become unknown_error, possibly after an applied write.
-                raise RuntimeError("Home Assistant native command outcome is unconfirmed")
-            return response["result"]
+            return _confirmed_native_result(await websocket.receive_json())
     except CommandNotApplied:
         raise
     except Exception as error:
         if not dispatch_started:
             raise CommandNotApplied("Home Assistant command was not sent") from error
         raise
+
+
+async def _authenticate_native(websocket, headers):
+    """Authenticate before marking any native command as dispatched."""
+    if (await websocket.receive_json())["type"] != "auth_required":
+        raise CommandNotApplied("Unexpected Home Assistant WebSocket handshake")
+    await websocket.send_json(
+        {"type": "auth", "access_token": headers["Authorization"].removeprefix("Bearer ")}
+    )
+    if (await websocket.receive_json())["type"] != "auth_ok":
+        raise CommandNotApplied("Home Assistant WebSocket authentication failed")
+
+
+def _confirmed_native_result(response):
+    """Separate rejected commands from commands whose effects may already exist."""
+    if response.get("id") != 1:
+        raise RuntimeError("Unexpected Home Assistant native response identity")
+    if response.get("success") is True:
+        return response["result"]
+    if (
+        response.get("success") is False
+        and response.get("error", {}).get("code") in PRE_DISPATCH_ERRORS
+    ):
+        raise CommandNotApplied("Home Assistant rejected the command before dispatch")
+    # Supervisor timeouts also become unknown_error, possibly after an applied write.
+    raise RuntimeError("Home Assistant native command outcome is unconfirmed")
 
 
 async def entity_registry(session, url):
@@ -106,22 +112,40 @@ async def _provision_sidebar(session, url, journal):
 
 async def _provision_automation(request, journal, key, body):
     """Create a missing laboratory automation and preserve its one-time receipt."""
+    if not await _automation_exists(request, _automation_path(key)):
+        await _write_new_automation(request, journal, key, body)
+    journal.complete(key)
+
+
+def _automation_path(key):
+    """Use the same canonical native resource for the receipt's read and write."""
     automation_id = "oep_lab_" + key.removeprefix("automation:").replace("-", "_")
-    path = "/api/config/automation/config/" + automation_id
+    return "/api/config/automation/config/" + automation_id
+
+
+async def _automation_exists(request, path):
+    """Only a confirmed 404 is permission to create a missing automation."""
     try:
         await request("GET", path)
     except ClientResponseError as error:
         if error.status != 404:
             raise
-        if "attempted:" + key not in journal.state["completed"]:
-            journal.complete("attempted:" + key)
-            try:
-                await request("POST", path, json=body)
-            except ClientResponseError as rejected:
-                if 400 <= rejected.status < 500:
-                    journal.discard("attempted:" + key)
-                raise
-    journal.complete(key)
+        return False
+    return True
+
+
+async def _write_new_automation(request, journal, key, body):
+    """Leave uncertain attempts durable and allow a safe retry after a confirmed rejection."""
+    receipt = "attempted:" + key
+    if receipt in journal.state["completed"]:
+        return
+    journal.complete(receipt)
+    try:
+        await request("POST", _automation_path(key), json=body)
+    except ClientResponseError as error:
+        if 400 <= error.status < 500:
+            journal.discard(receipt)
+        raise
 
 
 def _appliance_automation_keys(journal):

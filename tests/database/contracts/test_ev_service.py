@@ -408,6 +408,14 @@ def test_ev_power_deviation_waits_for_a_boundary_and_does_not_repeat(service, re
         price_version="prices",
         valid_until=NOW + timedelta(hours=1),
     )
+
+    def assert_round_count(seconds):
+        """Keep expected round counts independent for retained and fresh captures."""
+        if retained_capture:
+            assert len(submitted) == (1 if seconds < 900 else 2)
+        else:
+            assert len(submitted) == (1 if seconds < 300 else 2 if seconds < 900 else 3)
+
     for seconds in sorted({*range(0, 901, 30), 59, 299, 899}):
         clock[0] = NOW + timedelta(seconds=seconds)
         body = observations(service, clock[0])
@@ -416,10 +424,7 @@ def test_ev_power_deviation_waits_for_a_boundary_and_does_not_repeat(service, re
             service.receive(body, clock[0])
         boundary = clock[0] if seconds in (300, 600, 900) else None
         live._install((clock[0], future, snapshot), force=False, boundary=boundary)
-        if retained_capture:
-            assert len(submitted) == (1 if seconds < 900 else 2)
-        else:
-            assert len(submitted) == (1 if seconds < 300 else 2 if seconds < 900 else 3)
+        assert_round_count(seconds)
 
 
 @pytest.mark.parametrize(
