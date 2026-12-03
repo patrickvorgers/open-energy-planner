@@ -55,6 +55,235 @@ def savings_now():
     """Default to None so savings uses the wall clock unless a test overrides this fixture."""
 
 
+def _seed_browser_savings_store(directory, scenario, savings_now):
+    """Persist the requested original or repriced Savings example before app startup."""
+    if scenario in (
+        "savings",
+        "savings_corrected",
+        "activity_plans",
+        "activity_ingress",
+    ):
+        from tests.frontend.browser.savings_fixture import seed
+
+        seed(Path(directory), corrected=scenario == "savings_corrected", now=savings_now)
+
+
+def _synthetic_browser_price_series(area):
+    """Build offline published and forecast intervals for the exact provider windows."""
+    now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
+    return tuple(
+        PriceSeries(
+            source,
+            area,
+            "EUR",
+            now,
+            now,
+            now + timedelta(hours=6),
+            tuple(
+                PricePoint(
+                    now + timedelta(minutes=index * resolution),
+                    now + timedelta(minutes=(index + 1) * resolution),
+                    value,
+                    kind,
+                    resolution,
+                )
+                for index in range(hours * 60 // resolution)
+            ),
+        )
+        for source, hours, kind, resolution, value in (
+            ("nord_pool", 30, PriceKind.PUBLISHED, 60, 0.1),
+            ("energy_price_forecast_eu", 48, PriceKind.FORECAST, 60, 0.1),
+            ("epex_predictor", 72, PriceKind.FORECAST, 60, 0.1),
+            ("jeroen_nl", 72, PriceKind.FORECAST, 15, 0.1),
+        )
+    )
+
+
+@asynccontextmanager
+async def _offline_browser_price_sources(database_engine, *, scenario):
+    """Keep production source composition and writes while replacing network readings."""
+    corrupt = scenario == "prices_corrupt"
+
+    def fail_selection(_connection, _cursor, statement, _parameters, _context, _many):
+        """Expose an unreadable selection table without altering the shared configuration archive."""
+        if "FROM oep_price_decisions" in statement:
+            raise OperationalError("fixture selection outage", None, Exception("fixture"))
+
+    async def read_area():
+        """Keep the fixture's market explicit without creating a supplier configuration."""
+        return "NL", None
+
+    @asynccontextmanager
+    async def opened(area):
+        """Replace network fetching only, preserving real composition, storage, selection and API writes."""
+        async with build_price_sources(area)(database_engine) as service:
+            service.published = service.forecast = service.alternative = None
+            service.extra_forecasts = ()
+            service.series = _synthetic_browser_price_series(area)
+            if scenario == "prices_daily":
+                from tests.frontend.browser.price_daily_fixture import seed
+
+                seed(service, database_engine)
+            await service.refresh(datetime.now(UTC))
+            yield service
+
+    if corrupt:
+        event.listen(database_engine, "before_cursor_execute", fail_selection)
+    runtime = ConfiguredPrices(read_area, opened)
+    try:
+        await runtime.configure()
+        yield runtime
+    finally:
+        await runtime.close()
+        if corrupt:
+            event.remove(database_engine, "before_cursor_execute", fail_selection)
+
+
+def _browser_application_factory(directory, scenario):
+    """Keep measurement and storage recovery scenarios on their existing app owners."""
+    application_factory = create_app
+    if scenario == "measurement_ingress":
+        from types import SimpleNamespace
+
+        application_factory = partial(
+            create_app, basis_source=SimpleNamespace(current=lambda *_args, **_kwargs: None)
+        )
+    if scenario in {"maintenance", "maintenance_interrupted"}:
+        from open_energy_planner.runtime.maintenance import create_managed_app
+
+        application_factory = partial(create_managed_app, factory=create_app)
+        if scenario == "maintenance_interrupted":
+            from open_energy_planner.storage.adapters.lifecycle.maintenance import (
+                write_private,
+            )
+            from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
+                SqlPlanRepository,
+            )
+
+            SqlPlanRepository(directory).close()
+            write_private(
+                directory,
+                "database-migration.json",
+                {
+                    "source_url": None,
+                    "target_url": "postgresql+psycopg://fixture:fixture@unavailable.invalid/oep",
+                    "released": False,
+                    "phase": "copying",
+                    "error": None,
+                },
+            )
+    return application_factory
+
+
+def _seed_browser_appliance_quality(directory, scenario):
+    """Admit the requested learned, observed or legacy evidence before app creation."""
+    if scenario in (
+        "appliance_followed",
+        "appliance_quality_observed",
+        "appliance_quality_statistics",
+        "appliance_quality_legacy",
+    ):
+        from tests.frontend.browser.appliance_quality_fixture import seed
+
+        seed(
+            Path(directory),
+            representative=scenario != "appliance_followed",
+            statistical=scenario == "appliance_quality_statistics",
+            legacy=scenario == "appliance_quality_legacy",
+        )
+
+
+def _register_browser_startup_evidence(application, directory, scenario):
+    """Register runtime Planning and Activity evidence before app startup."""
+    if scenario == "planning_performance":
+        from tests.frontend.browser.performance_fixture import seed
+
+        seed(Path(directory))
+    if scenario in (
+        "activity",
+        "activity_plans",
+        "activity_ingress",
+    ):
+        from tests.frontend.browser.activity_fixture import register as register_activity
+
+        register_activity(application)
+
+
+async def _configure_browser_peer(application, scenario, ingress):
+    """Use the same native pairing requests for ingress and pending pairing scenarios."""
+    if ingress:
+        pairing = application[PAIRING_KEY]
+        pairing.supervisor_secret = "browser-supervisor-private-proof"
+        await pairing.supervisor_pair(
+            {
+                "peer_id": "browser-home-assistant",
+                "name": "Browser Home Assistant",
+                "secret": pairing.supervisor_secret,
+            }
+        )
+    if scenario == "pairing":
+        pairing = application[PAIRING_KEY]
+        pairing.fingerprint = "a" * 64
+        pairing.request(
+            {
+                "peer_id": "browser-test-ha-0123456789",
+                "name": "Browser test Home Assistant",
+                "secret": "browser-claim-only-0123456789",
+            }
+        )
+
+
+async def _start_browser_fixture_http(application, scenario):
+    """Start the application and its live Activity state before choosing an HTTP port."""
+    runner = web.AppRunner(application)
+    await runner.setup()
+    if scenario in (
+        "activity",
+        "activity_plans",
+        "activity_ingress",
+    ):
+        from tests.frontend.browser.activity_fixture import seed as seed_activity
+
+        await seed_activity(application)
+    site = web.TCPSite(runner, "127.0.0.1", 0)
+    await site.start()
+    return runner, f"http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}"
+
+
+async def _start_browser_ingress_proxy(session, upstream):
+    """Mount the ordinary app below a real HTTP ingress path."""
+    prefix = "/api/hassio_ingress/browser_test"
+
+    async def forward(request):
+        """Use a real HTTP proxy to prove HTML, CSS, JS and API calls retain the ingress prefix."""
+        async with session.request(
+            request.method,
+            upstream + str(request.rel_url)[len(prefix) :],
+            data=await request.read(),
+            headers={
+                "X-Ingress-Path": prefix,
+                "Content-Type": request.headers.get("Content-Type", "application/json"),
+                **{
+                    name: request.headers[name]
+                    for name in ("X-OEP-Release", "X-OEP-Build", "X-OEP-View")
+                    if name in request.headers
+                },
+            },
+        ) as response:
+            return web.Response(
+                body=await response.read(),
+                status=response.status,
+                headers={"Content-Type": response.headers.get("Content-Type", "application/json")},
+            )
+
+    proxy = web.Application()
+    proxy.router.add_route("*", prefix + "/{path:.*}", forward)
+    proxy_runner = web.AppRunner(proxy)
+    await proxy_runner.setup()
+    await web.TCPSite(proxy_runner, "127.0.0.1", 0).start()
+    return proxy_runner, f"http://127.0.0.1:{proxy_runner.addresses[0][1]}{prefix}"
+
+
 @pytest.fixture
 def app_site(request, savings_now):
     """Run a fresh real HA-mode app on a background loop. Browser tests configure actual stores, not route mocks."""
@@ -152,228 +381,32 @@ def app_site(request, savings_now):
             )
 
         async def serve():
-            """Own the app lifecycle and close its forecast/solver tasks before deleting the temporary store."""
-            ingress = getattr(request, "param", None) in (
-                "ingress",
-                "activity_ingress",
-                "measurement_ingress",
+            """Own one real app, optional ingress proxy and ordered shutdown."""
+            scenario = getattr(request, "param", None)
+            ingress = scenario in ("ingress", "activity_ingress", "measurement_ingress")
+            _seed_browser_savings_store(directory, scenario, savings_now)
+            application_factory = _browser_application_factory(directory, scenario)
+            _seed_browser_appliance_quality(directory, scenario)
+            price_factory = (
+                partial(_offline_browser_price_sources, scenario=scenario)
+                if str(scenario).startswith("prices")
+                else None
             )
-            if getattr(request, "param", None) in (
-                "savings",
-                "savings_corrected",
-                "activity_plans",
-                "activity_ingress",
-            ):
-                from tests.frontend.browser.savings_fixture import seed
-
-                seed(
-                    Path(directory), corrected=request.param == "savings_corrected", now=savings_now
-                )
-
-            @asynccontextmanager
-            async def price_sources(database_engine):
-                """Reuse production three-source selection and HTTP save ownership with offline normalized inputs."""
-                corrupt = getattr(request, "param", None) == "prices_corrupt"
-
-                def fail_selection(_connection, _cursor, statement, _parameters, _context, _many):
-                    """Expose an unreadable selection table without altering the shared configuration archive."""
-                    if "FROM oep_price_decisions" in statement:
-                        raise OperationalError(
-                            "fixture selection outage", None, Exception("fixture")
-                        )
-
-                async def read_area():
-                    """Keep the fixture's market explicit without creating a supplier configuration."""
-                    return "NL", None
-
-                @asynccontextmanager
-                async def opened(area):
-                    """Replace network fetching only, preserving real composition, storage, selection and API writes."""
-                    async with build_price_sources(area)(database_engine) as service:
-                        service.published = service.forecast = service.alternative = None
-                        service.extra_forecasts = ()
-                        now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
-                        service.series = tuple(
-                            PriceSeries(
-                                source,
-                                area,
-                                "EUR",
-                                now,
-                                now,
-                                now + timedelta(hours=6),
-                                tuple(
-                                    PricePoint(
-                                        now + timedelta(minutes=index * resolution),
-                                        now + timedelta(minutes=(index + 1) * resolution),
-                                        value,
-                                        kind,
-                                        resolution,
-                                    )
-                                    for index in range(hours * 60 // resolution)
-                                ),
-                            )
-                            for source, hours, kind, resolution, value in (
-                                ("nord_pool", 30, PriceKind.PUBLISHED, 60, 0.1),
-                                ("energy_price_forecast_eu", 48, PriceKind.FORECAST, 60, 0.1),
-                                ("epex_predictor", 72, PriceKind.FORECAST, 60, 0.1),
-                                ("jeroen_nl", 72, PriceKind.FORECAST, 15, 0.1),
-                            )
-                        )
-                        if getattr(request, "param", None) == "prices_daily":
-                            from tests.frontend.browser.price_daily_fixture import seed
-
-                            seed(service, database_engine)
-                        await service.refresh(datetime.now(UTC))
-                        yield service
-
-                if corrupt:
-                    event.listen(database_engine, "before_cursor_execute", fail_selection)
-                runtime = ConfiguredPrices(read_area, opened)
-                try:
-                    await runtime.configure()
-                    yield runtime
-                finally:
-                    await runtime.close()
-                    if corrupt:
-                        event.remove(database_engine, "before_cursor_execute", fail_selection)
-
-            application_factory = create_app
-            if getattr(request, "param", None) == "measurement_ingress":
-                from types import SimpleNamespace
-
-                application_factory = partial(
-                    create_app, basis_source=SimpleNamespace(current=lambda *_args, **_kwargs: None)
-                )
-            if getattr(request, "param", None) in {"maintenance", "maintenance_interrupted"}:
-                from open_energy_planner.runtime.maintenance import create_managed_app
-
-                application_factory = partial(create_managed_app, factory=create_app)
-                if request.param == "maintenance_interrupted":
-                    from open_energy_planner.storage.adapters.lifecycle.maintenance import (
-                        write_private,
-                    )
-                    from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
-                        SqlPlanRepository,
-                    )
-
-                    SqlPlanRepository(directory).close()
-                    write_private(
-                        directory,
-                        "database-migration.json",
-                        {
-                            "source_url": None,
-                            "target_url": "postgresql+psycopg://fixture:fixture@unavailable.invalid/oep",
-                            "released": False,
-                            "phase": "copying",
-                            "error": None,
-                        },
-                    )
-            if getattr(request, "param", None) in (
-                "appliance_followed",
-                "appliance_quality_observed",
-                "appliance_quality_statistics",
-                "appliance_quality_legacy",
-            ):
-                from tests.frontend.browser.appliance_quality_fixture import seed
-
-                seed(
-                    Path(directory),
-                    representative=request.param != "appliance_followed",
-                    statistical=request.param == "appliance_quality_statistics",
-                    legacy=request.param == "appliance_quality_legacy",
-                )
             application = application_factory(
                 Path(directory),
                 TOKEN,
                 source="home_assistant",
                 ingress_peer="127.0.0.1" if ingress else None,
-                price_factory=price_sources
-                if str(getattr(request, "param", "")).startswith("prices")
-                else None,
+                price_factory=price_factory,
             )
-            if getattr(request, "param", None) == "planning_performance":
-                from tests.frontend.browser.performance_fixture import seed
-
-                seed(Path(directory))
-            if getattr(request, "param", None) in (
-                "activity",
-                "activity_plans",
-                "activity_ingress",
-            ):
-                from tests.frontend.browser.activity_fixture import register as register_activity
-
-                register_activity(application)
-            if ingress:
-                pairing = application[PAIRING_KEY]
-                pairing.supervisor_secret = "browser-supervisor-private-proof"
-                await pairing.supervisor_pair(
-                    {
-                        "peer_id": "browser-home-assistant",
-                        "name": "Browser Home Assistant",
-                        "secret": pairing.supervisor_secret,
-                    }
-                )
-            if getattr(request, "param", None) == "pairing":
-                pairing = application[PAIRING_KEY]
-                pairing.fingerprint = "a" * 64
-                pairing.request(
-                    {
-                        "peer_id": "browser-test-ha-0123456789",
-                        "name": "Browser test Home Assistant",
-                        "secret": "browser-claim-only-0123456789",
-                    }
-                )
-            runner = web.AppRunner(application)
-            await runner.setup()
-            if getattr(request, "param", None) in (
-                "activity",
-                "activity_plans",
-                "activity_ingress",
-            ):
-                from tests.frontend.browser.activity_fixture import seed as seed_activity
-
-                await seed_activity(application)
-            site = web.TCPSite(runner, "127.0.0.1", 0)
-            await site.start()
-            result["url"] = f"http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}"
+            _register_browser_startup_evidence(application, directory, scenario)
+            await _configure_browser_peer(application, scenario, ingress)
+            runner, url = await _start_browser_fixture_http(application, scenario)
             proxy_runner = None
             session = ClientSession()
             if ingress:
-                upstream = result["url"]
-                prefix = "/api/hassio_ingress/browser_test"
-
-                async def forward(request):
-                    """Use a real HTTP proxy to prove HTML, CSS, JS and API calls retain the ingress prefix."""
-                    async with session.request(
-                        request.method,
-                        upstream + str(request.rel_url)[len(prefix) :],
-                        data=await request.read(),
-                        headers={
-                            "X-Ingress-Path": prefix,
-                            "Content-Type": request.headers.get("Content-Type", "application/json"),
-                            **{
-                                name: request.headers[name]
-                                for name in ("X-OEP-Release", "X-OEP-Build", "X-OEP-View")
-                                if name in request.headers
-                            },
-                        },
-                    ) as response:
-                        return web.Response(
-                            body=await response.read(),
-                            status=response.status,
-                            headers={
-                                "Content-Type": response.headers.get(
-                                    "Content-Type", "application/json"
-                                )
-                            },
-                        )
-
-                proxy = web.Application()
-                proxy.router.add_route("*", prefix + "/{path:.*}", forward)
-                proxy_runner = web.AppRunner(proxy)
-                await proxy_runner.setup()
-                await web.TCPSite(proxy_runner, "127.0.0.1", 0).start()
-                result["url"] = f"http://127.0.0.1:{proxy_runner.addresses[0][1]}{prefix}"
+                proxy_runner, url = await _start_browser_ingress_proxy(session, url)
+            result["url"] = url
             ready.set()
             try:
                 while not shutdown.is_set():
