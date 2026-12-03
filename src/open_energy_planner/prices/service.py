@@ -113,6 +113,52 @@ class PublicationSchedule:
         )
 
 
+def _today_diagnostics(entries, today):
+    """Keep nonpublication activity and today's or future delivery-day statuses."""
+    first = today.isoformat()
+    return {
+        label: entry
+        for label, entry in entries.items()
+        if not label.startswith("published:") or label.split(":", 1)[1] >= first
+    }
+
+
+def _stable_preferences(preferences):
+    """Reuse a digest only for canonical immutable forecast preference values."""
+    return all(
+        type(choice) is tuple and all(source is None or type(source) is str for source in choice)
+        for choice in preferences
+    )
+
+
+def _stable_series(source):
+    """Reuse a digest only for real immutable series and point objects."""
+    return type(source) is PriceSeries and all(type(point) is PricePoint for point in source.points)
+
+
+def _price_digest(series, preferences):
+    """Hash only effective market inputs and native evidence, excluding receipt clocks."""
+    evidence = sorted(
+        {
+            (
+                series_item.source_id,
+                series_item.market_area,
+                series_item.currency,
+                point.start.isoformat(),
+                point.end.isoformat(),
+                point.value,
+                point.kind.value,
+                point.native_resolution_minutes,
+            )
+            for series_item in series
+            for point in series_item.points
+        }
+    )
+    evidence.extend(preferences)
+    digest = hashlib.sha256(json.dumps(evidence).encode()).hexdigest()
+    return digest
+
+
 class PriceService:
     """Own cache, due fetching and semantic change detection, independent of providers.
 
@@ -151,32 +197,7 @@ class PriceService:
         self._version_cache = None
         self.issues = {}
         self.refresh_logs = {}
-        try:
-            loaded = store.load()
-        except (ValueError, OSError, TypeError, KeyError):
-            loaded = ()
-            self.issues["cache"] = "cache_unreadable"
-        self.series = tuple(
-            source_item
-            for source_item in loaded
-            if source_item.market_area == market_area
-            and source_item.currency == "EUR"
-            and (
-                selection is None
-                or source_item.source_id in selection.sources
-                or all(point.kind == PriceKind.PUBLISHED for point in source_item.points)
-            )
-        )
-        if any(
-            source_item.market_area != market_area or source_item.currency != "EUR"
-            for source_item in loaded
-        ):
-            self.issues["cache"] = "cache_identity_mismatch"
-        if "cache" in self.issues:
-            _LOGGER.warning(
-                "Price cache could not be fully restored (%s). Only accepted current-area prices will be used while sources refresh.",
-                self.issues["cache"],
-            )
+        self.series = self._restore_prices(store)
         self.attempts = {}
         self.corrections = set()
         self.forecast_attempts = {}
@@ -187,14 +208,45 @@ class PriceService:
         self.events = None
         self.activity_requests = {}
 
+    def _restore_prices(self, store):
+        """Recover current-market publications and permitted forecasts from saved evidence."""
+        try:
+            loaded = store.load()
+        except (ValueError, OSError, TypeError, KeyError):
+            loaded = ()
+            self.issues["cache"] = "cache_unreadable"
+        accepted = tuple(
+            source_item
+            for source_item in loaded
+            if self._matches_market(source_item) and self._restore_eligible_source(source_item)
+        )
+        if any(not self._matches_market(source_item) for source_item in loaded):
+            self.issues["cache"] = "cache_identity_mismatch"
+        if "cache" in self.issues:
+            _LOGGER.warning(
+                "Price cache could not be fully restored (%s). Only accepted current-area prices will be used while sources refresh.",
+                self.issues["cache"],
+            )
+        return accepted
+
+    def _matches_market(self, series):
+        """Apply the exact market and currency contract shared by restoration and admission."""
+        return series.market_area == self.market_area and series.currency == "EUR"
+
+    def _restore_eligible_source(self, series):
+        """Keep publications regardless of forecast preference and filter inactive predictions."""
+        return (
+            self.selection is None
+            or series.source_id in self.selection.sources
+            or all(point.kind == PriceKind.PUBLISHED for point in series.points)
+        )
+
     async def fetch_activity(self, source, now, day=None):
         """Record actual requests and keep an asynchronous HA delivery request under one ID."""
         from ..activities.events import Health, Outcome
 
         if self.events is None:
-            candidate = await source.fetch_day(day, now) if day else await source.fetch(now)
-            await self._accept(candidate, day)
-            return candidate
+            return await self._fetch_and_accept(source, now, day)
         owner = self.activity_owner(source)
         title = "Fetch published prices" if day else "Fetch price forecast"
         request_key = owner, day
@@ -203,8 +255,7 @@ class PriceService:
             identity = await self.events.start(owner, "prices", title)
             self.activity_requests[request_key] = identity
         try:
-            candidate = await source.fetch_day(day, now) if day else await source.fetch(now)
-            await self._accept(candidate, day)
+            candidate = await self._fetch_and_accept(source, now, day)
         except asyncio.CancelledError:
             await self.events.finish(
                 identity, Outcome.INTERRUPTED, "Stopped before the price request finished."
@@ -212,31 +263,7 @@ class PriceService:
             self.activity_requests.pop(request_key, None)
             raise
         except Exception as error:
-            if (
-                isinstance(error, PricesUnavailable)
-                and str(error) == "home_assistant_prices_pending"
-            ):
-                await self.events.update(
-                    identity,
-                    f"Waiting for the requested Home Assistant price delivery. Market: {self.market_area}. "
-                    + self.activity_coverage(now),
-                )
-                self.events.availability(
-                    owner,
-                    Health.UNKNOWN,
-                    "Waiting for the requested Home Assistant price delivery. "
-                    + self.activity_coverage(now),
-                )
-                raise
-            detail = (
-                f"Adapter: {getattr(source, 'SOURCE_ID', 'unknown')}. Market: {self.market_area}. "
-                + self.activity_coverage(now)
-            )
-            await self.events.finish(identity, Outcome.FAILED, detail)
-            self.activity_requests.pop(request_key, None)
-            self.events.availability(
-                owner, Health.DEGRADED if self.timeline(now).entries else Health.UNAVAILABLE, detail
-            )
+            await self._failed_fetch(source, now, request_key, identity, error)
             raise
         transport = getattr(source, "last_transport", None)
         detail = f"Adapter: {candidate.source_id}. Market: {self.market_area}. "
@@ -249,6 +276,40 @@ class PriceService:
         self.activity_requests.pop(request_key, None)
         self.events.availability(owner, Health.AVAILABLE, detail)
         return candidate
+
+    async def _fetch_and_accept(self, source, now, day):
+        """Finish provider I/O before making the candidate visible to tariff readers."""
+        candidate = await source.fetch_day(day, now) if day else await source.fetch(now)
+        await self._accept(candidate, day)
+        return candidate
+
+    async def _failed_fetch(self, source, now, request_key, identity, error):
+        """Keep a pending HA activity open and close only a terminal fetch failure."""
+        from ..activities.events import Health, Outcome
+
+        owner = request_key[0]
+        if isinstance(error, PricesUnavailable) and str(error) == "home_assistant_prices_pending":
+            await self.events.update(
+                identity,
+                f"Waiting for the requested Home Assistant price delivery. Market: {self.market_area}. "
+                + self.activity_coverage(now),
+            )
+            self.events.availability(
+                owner,
+                Health.UNKNOWN,
+                "Waiting for the requested Home Assistant price delivery. "
+                + self.activity_coverage(now),
+            )
+            return
+        detail = (
+            f"Adapter: {getattr(source, 'SOURCE_ID', 'unknown')}. Market: {self.market_area}. "
+            + self.activity_coverage(now)
+        )
+        await self.events.finish(identity, Outcome.FAILED, detail)
+        self.activity_requests.pop(request_key, None)
+        self.events.availability(
+            owner, Health.DEGRADED if self.timeline(now).entries else Health.UNAVAILABLE, detail
+        )
 
     def activity_coverage(self, now):
         """Describe retained usable coverage rather than guessing validity from a fetch exception."""
@@ -270,28 +331,31 @@ class PriceService:
         tomorrow = today + timedelta(days=1)
         due = [datetime.combine(tomorrow, self.schedule.publication, local.tzinfo)]
         for day in (today, tomorrow):
-            publication = datetime.combine(today, self.schedule.publication, local.tzinfo)
-            correction = datetime.combine(today, self.schedule.correction, local.tzinfo)
-            if day == tomorrow and not self.complete(day) and local < publication:
-                due.append(publication)
-            elif not self.complete(day):
-                due.append(self.attempts.get(day, now) + self.schedule.retry)
-            elif day == tomorrow and day not in self.corrections and local < correction:
-                due.append(correction)
+            deadline = self._delivery_deadline(day, today, local, now)
+            if deadline is not None:
+                due.append(deadline)
         self.events.scheduled(
             self.activity_owner(self.published), "prices", "Fetch published prices", min(due)
         )
+
+    def _delivery_deadline(self, day, today, local, now):
+        """Report the next existing retry or correction for one delivery day."""
+        if not self.complete(day):
+            publication = datetime.combine(today, self.schedule.publication, local.tzinfo)
+            if day > today and local < publication:
+                return publication
+            return self.attempts.get(day, now) + self.schedule.retry
+        correction = datetime.combine(today, self.schedule.correction, local.tzinfo)
+        if day > today and day not in self.corrections and local < correction:
+            return correction
+        return None
 
     @property
     def version(self):
         """Reuse the semantic digest of an unchanged immutable cache and effective preferences."""
         series, selection = self.series, self.selection
         preferences = (selection.preferred,) if selection is not None else ()
-        stable_preferences = all(
-            type(choice) is tuple
-            and all(source is None or type(source) is str for source in choice)
-            for choice in preferences
-        )
+        stable_preferences = _stable_preferences(preferences)
         cached = self._version_cache
         if (
             cached is not None
@@ -300,30 +364,9 @@ class PriceService:
             and preferences == cached[1]
         ):
             return cached[2]
-        evidence = sorted(
-            {
-                (
-                    series_item.source_id,
-                    series_item.market_area,
-                    series_item.currency,
-                    point.start.isoformat(),
-                    point.end.isoformat(),
-                    point.value,
-                    point.kind.value,
-                    point.native_resolution_minutes,
-                )
-                for series_item in series
-                for point in series_item.points
-            }
-        )
-        evidence.extend(preferences)
-        digest = hashlib.sha256(json.dumps(evidence).encode()).hexdigest()
+        digest = _price_digest(series, preferences)
         # Keep only one reusable snapshot. Mutable injected inputs still get a fresh digest.
-        stable_series = type(series) is tuple and all(
-            type(source) is PriceSeries
-            and all(type(point) is PricePoint for point in source.points)
-            for source in series
-        )
+        stable_series = type(series) is tuple and all(_stable_series(source) for source in series)
         self._version_cache = (
             (series, preferences, digest) if stable_series and stable_preferences else None
         )
@@ -375,39 +418,13 @@ class PriceService:
         write may be loaded on restart even when cancellation prevents publishing
         it in memory. No background writer outlives this acceptance operation.
         """
-        if candidate.market_area != self.market_area or candidate.currency != "EUR":
+        if not self._matches_market(candidate):
             raise PricesUnavailable("source_identity_mismatch")
-        if day is not None:
-            left, right = self.schedule.bounds(day)
-            if any(
-                point.kind != PriceKind.PUBLISHED or point.start < left or point.end > right
-                for point in candidate.points
-            ):
-                raise PricesUnavailable("invalid_published_day")
-            coverage = combine(
-                (candidate,),
-                left,
-                market_area=self.market_area,
-                hours=(right - left).total_seconds() / 3600,
-            )
-            if coverage.status != PriceCoverage.READY:
-                raise PricesUnavailable("published_day_incomplete")
-            retained = tuple(
-                series_item
-                for series_item in self.series
-                if not (
-                    series_item.source_id == candidate.source_id
-                    and any(left <= point.start < right for point in series_item.points)
-                )
-            )
-        else:
-            if any(point.kind != PriceKind.FORECAST for point in candidate.points):
-                raise PricesUnavailable("invalid_forecast_kind")
-            retained = tuple(
-                series_item
-                for series_item in self.series
-                if series_item.source_id != candidate.source_id
-            )
+        retained = (
+            self._retain_other_published_series(candidate, day)
+            if day is not None
+            else self._retain_other_forecast_series(candidate)
+        )
         # Old delivery data stays in immutable archive files, not the live working set.
         proposed = (
             *(
@@ -429,6 +446,35 @@ class PriceService:
                 raise
             self.series = proposed
             self.issues.pop("cache", None)
+
+    def _retain_other_published_series(self, candidate, day):
+        """Require complete daylight-aware coverage before replacing one published day."""
+        left, right = self.schedule.bounds(day)
+        if any(
+            point.kind != PriceKind.PUBLISHED or point.start < left or point.end > right
+            for point in candidate.points
+        ):
+            raise PricesUnavailable("invalid_published_day")
+        coverage = combine(
+            (candidate,),
+            left,
+            market_area=self.market_area,
+            hours=(right - left).total_seconds() / 3600,
+        )
+        if coverage.status != PriceCoverage.READY:
+            raise PricesUnavailable("published_day_incomplete")
+        return tuple(
+            series_item
+            for series_item in self.series
+            if series_item.source_id != candidate.source_id
+            or not any(left <= point.start < right for point in series_item.points)
+        )
+
+    def _retain_other_forecast_series(self, candidate):
+        """Keep only other forecasts after validating the submitted series kind."""
+        if any(point.kind != PriceKind.FORECAST for point in candidate.points):
+            raise PricesUnavailable("invalid_forecast_kind")
+        return tuple(item for item in self.series if item.source_id != candidate.source_id)
 
     async def refresh(self, now):
         """Fetch missing expected days at 30-minute retry intervals and one correction check.
@@ -480,16 +526,8 @@ class PriceService:
         """Request expected delivery days and retire their obsolete diagnostics."""
         local = now.astimezone(ZoneInfo(self.schedule.timezone))
         today = local.date()
-        self.issues = {
-            key: value
-            for key, value in self.issues.items()
-            if not key.startswith("published:") or key.split(":", 1)[1] >= today.isoformat()
-        }
-        self.refresh_logs = {
-            key: status
-            for key, status in self.refresh_logs.items()
-            if not key.startswith("published:") or key.split(":", 1)[1] >= today.isoformat()
-        }
+        self.issues = _today_diagnostics(self.issues, today)
+        self.refresh_logs = _today_diagnostics(self.refresh_logs, today)
         days = [today]
         if local.time() >= self.schedule.publication:
             days.append(today + timedelta(days=1))
@@ -501,23 +539,23 @@ class PriceService:
             )
             await self._refresh_published_day(now, day, correction)
 
+    def _publication_retry_due(self, day, now, correction):
+        """Admit a scheduled correction even when an earlier missing-day retry was recent."""
+        previous = self.attempts.get(day)
+        if previous is None or now - previous >= self.schedule.retry:
+            return True
+        if not correction:
+            return False
+        local_previous = previous.astimezone(ZoneInfo(self.schedule.timezone))
+        return local_previous.time() < self.schedule.correction
+
     async def _refresh_published_day(self, now, day, correction):
         """Keep published-day completeness, retry and correction rules together."""
         issue_key = f"published:{day.isoformat()}"
         if self.complete(day) and not correction:
             self.issues.pop(issue_key, None)
             return
-        previous = self.attempts.get(day)
-        # A scheduled correction is allowed even if a missing-day retry was recent.
-        if (
-            previous is not None
-            and now - previous < self.schedule.retry
-            and not (
-                correction
-                and previous.astimezone(ZoneInfo(self.schedule.timezone)).time()
-                < self.schedule.correction
-            )
-        ):
+        if not self._publication_retry_due(day, now, correction):
             return
         self.attempts[day] = now
         status = self.refresh_logs.setdefault(
@@ -565,40 +603,47 @@ class PriceService:
             )
             if previous is not None and now - previous < interval:
                 continue
-            self.forecast_attempts[key] = now
-            status = self.refresh_logs.setdefault(
-                key,
-                BackgroundLog(_LOGGER, f"Price forecast {getattr(source, 'SOURCE_ID', key)}"),
-            )
-            try:
-                candidate = await self.fetch_activity(source, now)
+            candidate = await self._refresh_forecast_source(key, source, now)
+            if candidate is not None:
                 paired.append(candidate)
-                self.issues.pop(key, None)
-                status.success(
-                    f"Received {len(candidate.points)} price intervals. Next refresh in {FORECAST_REFRESH_INTERVAL_HOURS * MINUTES_PER_HOUR:g} minutes."
-                )
-            except (PricesUnavailable, OSError) as error:
-                self.issues[key] = str(error)
-                status.exception(
-                    "Previously accepted prices keep their original expiry. Other available sources remain usable.",
-                    retry_seconds=FORECAST_FAILURE_RETRY_MINUTES * SECONDS_PER_MINUTE,
-                    expected=True,
-                    reason=price_failure_reason(error),
-                )
-            finally:
-                if self.events:
-                    minutes = (
-                        FORECAST_FAILURE_RETRY_MINUTES
-                        if key in self.issues
-                        else FORECAST_REFRESH_INTERVAL_HOURS * MINUTES_PER_HOUR
-                    )
-                    self.events.scheduled(
-                        self.activity_owner(source),
-                        "prices",
-                        "Fetch price forecast",
-                        now + timedelta(minutes=minutes),
-                    )
         return tuple(paired)
+
+    async def _refresh_forecast_source(self, key, source, now):
+        """Capture one due source outcome and schedule its existing retry policy."""
+        self.forecast_attempts[key] = now
+        status = self.refresh_logs.setdefault(
+            key,
+            BackgroundLog(_LOGGER, f"Price forecast {getattr(source, 'SOURCE_ID', key)}"),
+        )
+        try:
+            candidate = await self.fetch_activity(source, now)
+            self.issues.pop(key, None)
+            status.success(
+                f"Received {len(candidate.points)} price intervals. Next refresh in {FORECAST_REFRESH_INTERVAL_HOURS * MINUTES_PER_HOUR:g} minutes."
+            )
+            return candidate
+        except (PricesUnavailable, OSError) as error:
+            self.issues[key] = str(error)
+            status.exception(
+                "Previously accepted prices keep their original expiry. Other available sources remain usable.",
+                retry_seconds=FORECAST_FAILURE_RETRY_MINUTES * SECONDS_PER_MINUTE,
+                expected=True,
+                reason=price_failure_reason(error),
+            )
+            return None
+        finally:
+            if self.events:
+                minutes = (
+                    FORECAST_FAILURE_RETRY_MINUTES
+                    if key in self.issues
+                    else FORECAST_REFRESH_INTERVAL_HOURS * MINUTES_PER_HOUR
+                )
+                self.events.scheduled(
+                    self.activity_owner(source),
+                    "prices",
+                    "Fetch price forecast",
+                    now + timedelta(minutes=minutes),
+                )
 
     async def assess(self, now, paired=()):
         """Own the comparison writer through completion. Failed storage retains the previous preference."""
