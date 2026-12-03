@@ -78,8 +78,45 @@ def test_last_day_retains_every_plan_and_old_days_keep_local_calendar_anchors(se
     assert plans.get_plan("calendar-4") is None
 
 
+@pytest.mark.parametrize(
+    ("days", "duplicate_minute"),
+    [(3, 32), (14, 15)],
+    ids=["quarter-to-hour", "hour-to-local-day"],
+)
+def test_overlapping_age_buckets_keep_first_surviving_original(settlement, days, duplicate_minute):
+    """An earlier removal can change a later bucket's original at the three or fourteen day cutoff."""
+    _runtime, _store, docs, _engine, plans = settlement
+    original = plans.get_plan("original-plan")
+    now = datetime(2026, 12, 2, 10, 37, tzinfo=UTC)
+    cutoff = now - timedelta(days=days)
+    anchor = cutoff.replace(hour=0, minute=0) if days == 14 else cutoff.replace(minute=0)
+    publications = {
+        "older-anchor": anchor,
+        "older-duplicate": cutoff.replace(minute=duplicate_minute),
+        "later-keeper": cutoff.replace(minute=40),
+        "later-duplicate": cutoff.replace(minute=42),
+        "active-current": now,
+    }
+    for identity, generated in publications.items():
+        plans.state["plan"] = {
+            **original,
+            "plan_id": identity,
+            "generated_at": generated.isoformat(),
+        }
+        plans.save()
+
+    assert thin(plans, docs, now, "Europe/Amsterdam") == 2
+    for identity in ("older-anchor", "later-keeper", "active-current"):
+        assert plans.get_plan(identity)["generated_at"] == publications[identity].isoformat()
+    for identity in ("older-duplicate", "later-duplicate"):
+        assert plans.get_plan(identity) is None
+        assert plans.get_context(identity)["input_snapshot"] == original["input_snapshot"]
+    assert plans.state["plan"]["plan_id"] == "active-current"
+    assert thin(plans, docs, now, "Europe/Amsterdam") == 0
+
+
 def test_corrupt_context_aborts_thinning_transaction(settlement):
-    """An unreadable copied context prevents deleting its exact original and leaves the maintenance cursor unchanged."""
+    """A corrupt later context rolls back retirement of every earlier eligible original."""
     _runtime, _store, docs, engine, plans = settlement
     original = plans.get_plan("original-plan")
     for index in range(3):
@@ -89,15 +126,22 @@ def test_corrupt_context_aborts_thinning_transaction(settlement):
             "generated_at": (START + timedelta(minutes=index)).isoformat(),
         }
         plans.save()
+    plans.state["plan"] = {
+        **original,
+        "plan_id": "active-after-corruption-fixture",
+        "generated_at": (START + timedelta(hours=1)).isoformat(),
+    }
+    plans.save()
     with engine.begin() as connection:
         connection.execute(
             PLAN_CONTEXTS.update()
-            .where(PLAN_CONTEXTS.c.plan_id == "corrupt-1")
+            .where(PLAN_CONTEXTS.c.plan_id == "corrupt-2")
             .values(payload="{}")
         )
     with pytest.raises(ValueError, match="Historical calculation context hash mismatch"):
         thin(plans, docs, START + timedelta(days=2), "UTC")
     assert plans.get_plan("corrupt-1") is not None
+    assert plans.get_plan("corrupt-2") is not None
     assert not docs.exists("retention.json")
 
 
