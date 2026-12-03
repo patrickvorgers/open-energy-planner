@@ -24,6 +24,8 @@ def _hold_options(context, unit, variables, group_starts):
     options = []
     for group_index, interval_index in enumerate(group_starts):
         release = starts[group_index] + hold
+        if unit.calibration_earliest_at is not None and release < unit.calibration_earliest_at:
+            continue
         release_index = bisect_left(starts, release)
         if release_index == len(starts):
             break

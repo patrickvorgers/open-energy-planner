@@ -524,13 +524,20 @@ def test_reordered_capture_cannot_erase_progress(tracker):
     assert tracker.state == original
 
 
-def test_policy_starts_before_deadline_and_does_not_complete_from_a_plan(tracker):
-    """The charging lead includes the full 24-hour price window and still needs measurements."""
+def test_policy_opens_the_full_price_window_and_does_not_complete_from_a_plan(tracker):
+    """A two-day price window surrounds the nominal date and completion still needs measurements."""
     _settings, battery = configured(tracker)
     assert tracker.due_at(battery) == NOW + timedelta(days=14)
-    window_start = NOW + timedelta(days=12, hours=19, minutes=45)
+    window_start, window_end, _ = tracker.completion_window(battery, 4000)
+    assert window_start == NOW + timedelta(days=13)
+    assert window_end == NOW + timedelta(days=15)
     assert tracker.directive(battery, window_start - timedelta(seconds=1), 4000) == (False, None)
     assert tracker.directive(battery, window_start, 4000) == (True, None)
+    assert tracker.document(battery, NOW + timedelta(days=14))["status"] == "scheduled"
+    assert (
+        tracker.document(battery, NOW + timedelta(days=14))["window_end_at"]
+        == window_end.isoformat()
+    )
     assert tracker.document(battery, NOW + timedelta(days=15))["status"] == "overdue"
     assert tracker.state["battery"]["completed_at"] is None
 
@@ -541,7 +548,9 @@ def test_start_time_shares_converter_capacity_between_connected_batteries(
     tracker, shared_converter
 ):
     """Two 10 kWh batteries require 5 h through one 4 kW inverter, or 3 rounded hours each on separate inverters."""
-    settings, original_battery = configured(tracker, charge_efficiency=1)
+    settings, original_battery = configured(
+        tracker, charge_efficiency=1, calibration_interval_days=1
+    )
     battery = replace(original_battery, capacity_kwh=10)
     other = replace(
         battery,
@@ -560,8 +569,9 @@ def test_start_time_shares_converter_capacity_between_connected_batteries(
     tracker.write(rows)
     tracker.install(rows)
     expected_hours = 5 if shared_converter else 3
-    deadline = NOW + timedelta(days=14)
-    start = deadline - timedelta(hours=expected_hours + 3.25 + 24)
+    lead = expected_hours + 3.25
+    deadline = NOW + timedelta(days=1)
+    start = deadline - timedelta(hours=lead + (24 - lead) / 2)
     for selected in settings.batteries:
         converter = next(unit for unit in converters if unit.inverter_id == selected.inverter_id)
         power_w = available_charge_w(settings, selected, converter)
@@ -751,6 +761,38 @@ def test_scheduled_calibration_uses_cheap_quarters_then_forecasts_discharge(
         [0] * (release_index - 1)
     )
     assert battery[release_index].discharge_kwh == pytest.approx(1)
+
+
+@pytest.mark.planner_scenario
+def test_scheduled_calibration_can_use_cheaper_hours_after_the_nominal_date():
+    """The cheaper charge starts after the nominal date and the hold ends within the allowed window."""
+    from open_energy_planner.installation.calibration import forecast_hold_end
+
+    original = problem(interval_count=8)
+    nominal = NOW + timedelta(minutes=45)
+    latest = NOW + timedelta(minutes=90)
+    unit = replace(
+        original.batteries[0],
+        calibration_charge=True,
+        calibration_hold_hours=0.25,
+        calibration_earliest_at=NOW + timedelta(minutes=15),
+        calibration_due_at=latest,
+    )
+    inputs = replace(
+        original,
+        batteries=(unit,),
+        intervals=tuple(
+            replace(step, buy_price=0.1 if index in (3, 4) else 10)
+            for index, step in enumerate(original.intervals)
+        ),
+    )
+    result = HighsSolver().solve(inputs)
+    assert result.status == Status.OPTIMAL, result
+    validate(inputs, result.plan)
+    assert inputs.intervals[3].start == nominal
+    charge = [flow.batteries[0].charge_kwh for flow in result.plan.flows]
+    assert charge == pytest.approx([0, 0, 0, 1, 1, 0, 0, 0])
+    assert forecast_hold_end(unit, inputs.intervals, result.plan.flows) == latest
 
 
 @pytest.mark.planner_scenario

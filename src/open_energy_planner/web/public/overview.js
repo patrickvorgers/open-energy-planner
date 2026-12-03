@@ -183,9 +183,8 @@ function tooltipSeriesLabel(item) {
     const end = Date.parse(calibration.hold_until);
     if (Number.isFinite(end) && item.parsed.x >= end) return name;
     const hold = Number.isFinite(calibration.hold_hours)
-        ? `, ${new Intl.NumberFormat(undefined, {style: "unit", unit: "hour", unitDisplay: "short"}).format(calibration.hold_hours)} hold` : "";
-    const until = Number.isFinite(end) ? `, ${calibration.estimated ? "expected until" : "until"} ${when(end)}` : "";
-    return `${name} (Calibration${hold}${until})`;
+        ? `, ${calibration.hold_hours.toLocaleString()}hr hold` : "";
+    return `${name} (Calibration${hold})`;
 }
 
 /** Display one visible dataset with its original swatch and unit. */

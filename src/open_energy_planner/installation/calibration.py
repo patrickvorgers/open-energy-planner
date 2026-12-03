@@ -12,6 +12,7 @@ from open_energy_planner.core.units import (
     SECONDS_PER_HOUR,
     WATTS_PER_KW,
 )
+from open_energy_planner.planning_policy import PLANNING_HORIZON_HOURS
 
 from .calibration_ledger import (
     MAX_CALIBRATION_HOLD_HOURS,
@@ -39,7 +40,7 @@ CALIBRATION_MAX_CAPTURE_GAP_SECONDS = 300
 CALIBRATION_CHECKPOINT_SECONDS = 60
 CALIBRATION_DOCUMENT = "battery-calibration.json"
 CALIBRATION_CHARGE_MARGIN_HOURS = 0.25
-CALIBRATION_PLANNING_WINDOW_HOURS = 24
+CALIBRATION_WINDOW_MARGIN_HOURS = 24
 CALIBRATION_FORECAST_TOLERANCE_KWH = 1e-07
 
 
@@ -53,6 +54,8 @@ def forecast_hold_end(unit, intervals, flows):
         end = step.start + timedelta(hours=step.duration_h)
         if full_since is not None:
             completion = full_since + hold
+            if unit.calibration_earliest_at is not None:
+                completion = max(completion, unit.calibration_earliest_at)
             if step.start >= completion or (
                 end >= completion and battery.discharge_kwh <= CALIBRATION_FORECAST_TOLERANCE_KWH
             ):
@@ -220,6 +223,23 @@ class BatteryCalibration:
             days=battery.calibration_interval_days
         )
 
+    def window_end(self, battery):
+        """Return the last permitted completion time relative to the nominal date."""
+        return self.due_at(battery) + timedelta(hours=CALIBRATION_WINDOW_MARGIN_HOURS)
+
+    def completion_window(self, battery, available_charge_w):
+        """Return both completion bounds and the rated preparation time in hours."""
+        charge_hours = (
+            battery.capacity_kwh
+            / max(available_charge_w, 1)
+            * WATTS_PER_KW
+            / battery.charge_efficiency
+        )
+        lead = ceil(charge_hours) + battery.calibration_hold_hours + CALIBRATION_CHARGE_MARGIN_HOURS
+        free_hours = max(0, battery.calibration_interval_days * HOURS_PER_DAY - lead)
+        early_margin = min(CALIBRATION_WINDOW_MARGIN_HOURS, free_hours / 2)
+        return self.due_at(battery) - timedelta(hours=early_margin), self.window_end(battery), lead
+
     @property
     def command_revision(self):
         """Identify hold/completion transitions, excluding routine capture checkpoints."""
@@ -229,7 +249,7 @@ class BatteryCalibration:
         )
 
     def directive(self, battery, now, available_charge_w):
-        """Admit calibration a day before its rated charge and hold need to start."""
+        """Admit calibration once the window fits the forecast or preparation cannot wait."""
         if not battery.calibration_enabled:
             return False, None
         if self.issue or battery.device_id not in self.state:
@@ -239,19 +259,13 @@ class BatteryCalibration:
             return False, instant(row["hold_started_at"]) + timedelta(
                 hours=battery.calibration_hold_hours
             )
-        # Round up to a whole hour so small fluctuations cannot postpone a started charge.
-        charge_hours = (
-            battery.capacity_kwh
-            / max(available_charge_w, 1)
-            * WATTS_PER_KW
-            / battery.charge_efficiency
+        start, end, lead = self.completion_window(battery, available_charge_w)
+        until_start = (start - now).total_seconds() / SECONDS_PER_HOUR
+        until_end = (end - now).total_seconds() / SECONDS_PER_HOUR
+        return (
+            lead >= until_end or (lead >= until_start and until_end <= PLANNING_HORIZON_HOURS),
+            None,
         )
-        lead = ceil(charge_hours) + battery.calibration_hold_hours + CALIBRATION_CHARGE_MARGIN_HOURS
-        free_hours = max(0, battery.calibration_interval_days * HOURS_PER_DAY - lead)
-        # Preserve half the free time when a short cycle cannot accommodate the full window.
-        margin = min(CALIBRATION_PLANNING_WINDOW_HOURS, free_hours / 2)
-        remaining = (self.due_at(battery) - now).total_seconds() / SECONDS_PER_HOUR
-        return remaining <= lead + margin, None
 
     def observe(self, settings, report):
         """Advance only fresh SoC/power captures. Gaps, discharge and excessive sag restart the hold.
@@ -326,13 +340,11 @@ class BatteryCalibration:
             if row["hold_started_at"]
             else None
         )
+        window_end = self.window_end(battery)
         return {
-            "status": "overdue"
-            if now >= self.due_at(battery)
-            else "holding"
-            if hold_end
-            else "scheduled",
+            "status": "overdue" if now >= window_end else "holding" if hold_end else "scheduled",
             "due_at": self.due_at(battery).isoformat(),
+            "window_end_at": window_end.isoformat(),
             "completed_at": row["completed_at"],
             "hold_until": hold_end.isoformat() if hold_end else None,
         }

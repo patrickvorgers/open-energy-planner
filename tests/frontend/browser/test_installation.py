@@ -592,7 +592,7 @@ def test_battery_calibration_is_opt_in_and_survives_explicit_save(app_page):
     editor.get_by_label("Maximum discharge power (kW)", exact=True).fill("2")
     editor.get_by_label("Own inverter AC rating (kW)", exact=True).fill("3")
     toggle = editor.get_by_label("Periodic battery calibration", exact=True)
-    window_note = editor.get_by_text("OEP can use up to 24 extra hours", exact=False)
+    window_note = editor.get_by_text("up to 24 hours before or after", exact=False)
     expect(toggle).not_to_be_checked()
     expect(window_note).to_be_hidden()
     expect(editor.get_by_label("Calibration interval (days)", exact=True)).not_to_be_visible()
