@@ -7,7 +7,7 @@ import pytest
 from playwright.sync_api import expect
 
 from open_energy_planner.appliances.cycles.model import instant
-from tests.app.appliance.raw_support import raw_trace
+from tests.app.appliance.raw_support import raw_trace, retime_raw_trace
 from tests.app.appliance.support import ENTITY, POWER, readings
 from tests.frontend.browser.appliance_settings_fixture import (
     open_appliance_view,
@@ -54,14 +54,7 @@ def _publish_washer_cycle_sources(page, url):
 
 def _current_raw_capture(conflict, now):
     """Keep every synthetic input timestamp aligned with the current observed period."""
-    body = raw_trace(conflict=conflict)
-    offset = now - instant(body["end"]) - timedelta(seconds=1)
-    for field in ("start", "end", "power_reported_at", "energy_reported_at"):
-        body[field] = (instant(body[field]) + offset).isoformat()
-    for field in ("power_states", "energy_states"):
-        for row in body[field]:
-            row["at"] = (instant(row["at"]) + offset).isoformat()
-    return body
+    return retime_raw_trace(raw_trace(conflict=conflict), now - timedelta(seconds=1))
 
 
 def _publish_retained_fallback(page, url, headers, now):
