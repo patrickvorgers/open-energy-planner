@@ -51,27 +51,8 @@ class EpexPredictor:
         )
         try:
             known = stamp(raw["knownUntil"])
-            points = []
-            previous = None
-            for row in price_rows(raw["prices"]):
-                left = stamp(row["startsAt"])
-                if (
-                    left.minute
-                    or left.second
-                    or left.microsecond
-                    or (previous is not None and left <= previous)
-                ):
-                    raise ValueError("Unordered or unaligned hourly prices")
-                previous = left
-                point = PricePoint(
-                    left,
-                    left + timedelta(hours=1),
-                    row["total"],
-                    PriceKind.FORECAST,
-                    MINUTES_PER_HOUR,
-                )
-                if known < left and start <= left < start + timedelta(hours=self.HORIZON_HOURS):
-                    points.append(point)
+            stop = start + timedelta(hours=self.HORIZON_HOURS)
+            points = _forecast_points(raw["prices"], known, start, stop)
             return PriceSeries(
                 self.SOURCE_ID,
                 self.market_area,
@@ -79,7 +60,36 @@ class EpexPredictor:
                 now,
                 None,
                 now + timedelta(hours=self.RESPONSE_MAX_AGE_HOURS),
-                tuple(points),
+                points,
             )
         except (ValueError, TypeError, KeyError, OverflowError) as error:
             raise PricesUnavailable("invalid_epex_forecast") from error
+
+
+def _ordered_hour(row, previous):
+    """Require each provider row to advance on an exact UTC hour."""
+    start = stamp(row["startsAt"])
+    if start != start.replace(minute=0, second=0, microsecond=0):
+        raise ValueError("Unordered or unaligned hourly prices")
+    if previous is not None and start <= previous:
+        raise ValueError("Unordered or unaligned hourly prices")
+    return start
+
+
+def _forecast_points(raw, known, start, stop):
+    """Validate all wire prices and retain unknown hours only inside requested coverage."""
+    points = []
+    previous = None
+    for row in price_rows(raw):
+        left = _ordered_hour(row, previous)
+        previous = left
+        point = PricePoint(
+            left,
+            left + timedelta(hours=1),
+            row["total"],
+            PriceKind.FORECAST,
+            MINUTES_PER_HOUR,
+        )
+        if known < left and start <= left < stop:
+            points.append(point)
+    return tuple(points)

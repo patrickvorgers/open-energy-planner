@@ -474,9 +474,88 @@ def test_failed_preference_transaction_preserves_previous_memory_and_durable_val
     assert restored.configuration_version == selection.configuration_version == version
 
 
-def test_price_preference_http_requires_authentication_and_current_area_revision(
-    tmp_path, monkeypatch
-):
+async def _assert_price_preference_admission(client, headers, payload):
+    """Require authentication, strict area/revision inputs and the accepted saved preference."""
+    assert (await client.put("/v1/prices/preferences", json=payload)).status == 401
+    for invalid in (
+        {**payload, "market_area": "BE"},
+        {**payload, "preferences": ["third"]},
+        {**payload, "preferences": [None, "unknown", None]},
+        {**payload, "extra": True},
+    ):
+        assert (
+            await client.put("/v1/prices/preferences", headers=headers, json=invalid)
+        ).status == 400
+    response = await client.put("/v1/prices/preferences", headers=headers, json=payload)
+    assert response.status == 200
+    document = await response.json()
+    saved = document["source_preferences"]
+    assert saved["preferences"] == [None, "third", None]
+    assert saved["configuration_version"]
+    assert (await client.put("/v1/prices/preferences", headers=headers, json=payload)).status == 400
+    return saved
+
+
+async def _assert_failed_price_preference_write(client, headers, selection, saved):
+    """Return a redacted failure and preserve the earlier accepted preference."""
+    payload = {"market_area": "NL"}
+    with pytest.MonkeyPatch.context() as monkeypatch:
+
+        def unavailable(*_args):
+            """An unavailable writer must never acknowledge an unsaved revision."""
+            raise OSError("private database details must stay private")
+
+        monkeypatch.setattr(selection, "save_preferences", unavailable)
+        response = await client.put(
+            "/v1/prices/preferences",
+            headers=headers,
+            json={
+                **payload,
+                "configuration_version": saved["configuration_version"],
+                "preferences": [None, None, None],
+            },
+        )
+        assert response.status == 503
+        assert "private database" not in await response.text()
+        retained = await (await client.get("/v1/prices", headers=headers)).json()
+        assert retained["source_preferences"] == saved
+
+
+async def _assert_preference_save_does_not_block_reads(client, headers, runtime, saved):
+    """Keep unrelated reads responsive while a valid preference write waits for refresh."""
+    payload = {"market_area": "NL", "preferences": saved["preferences"]}
+    with pytest.MonkeyPatch.context() as monkeypatch:
+        original_request = runtime.save_preferences
+        waiting = asyncio.Event()
+
+        async def waiting_preferences(preferences, version, area):
+            """Observe handler entry before the real runtime waits for its in-progress source refresh."""
+            waiting.set()
+            await original_request(preferences, version, area)
+
+        monkeypatch.setattr(runtime, "save_preferences", waiting_preferences)
+        pending = None
+        try:
+            async with runtime.lock:
+                pending = asyncio.create_task(
+                    client.put(
+                        "/v1/prices/preferences",
+                        headers=headers,
+                        json={
+                            **payload,
+                            "configuration_version": saved["configuration_version"],
+                        },
+                    )
+                )
+                await asyncio.wait_for(waiting.wait(), 2)
+                response = await asyncio.wait_for(client.get("/v1/strategy", headers=headers), 2)
+                assert response.status == 200
+        finally:
+            if pending is not None:
+                assert (await pending).status == 200
+
+
+def test_price_preference_http_requires_authentication_and_current_area_revision(tmp_path):
     """The API rejects invalid edits, retains failed writes and stays responsive while source refresh blocks a preference save."""
     from contextlib import asynccontextmanager
 
@@ -526,76 +605,10 @@ def test_price_preference_http_requires_authentication_and_current_area_revision
                 "configuration_version": None,
                 "market_area": "NL",
             }
-            assert (await client.put("/v1/prices/preferences", json=payload)).status == 401
-            for invalid in (
-                {**payload, "market_area": "BE"},
-                {**payload, "preferences": ["third"]},
-                {**payload, "preferences": [None, "unknown", None]},
-                {**payload, "extra": True},
-            ):
-                assert (
-                    await client.put("/v1/prices/preferences", headers=headers, json=invalid)
-                ).status == 400
-            response = await client.put("/v1/prices/preferences", headers=headers, json=payload)
-            assert response.status == 200
-            document = await response.json()
-            saved = document["source_preferences"]
-            assert saved["preferences"] == [None, "third", None]
-            assert saved["configuration_version"]
-            assert (
-                await client.put("/v1/prices/preferences", headers=headers, json=payload)
-            ).status == 400
-
-            def unavailable(*_args):
-                """An unavailable writer must never acknowledge an unsaved revision."""
-                raise OSError("private database details must stay private")
-
-            original_save = state["selection"].save_preferences
-            monkeypatch.setattr(state["selection"], "save_preferences", unavailable)
-            response = await client.put(
-                "/v1/prices/preferences",
-                headers=headers,
-                json={
-                    **payload,
-                    "configuration_version": saved["configuration_version"],
-                    "preferences": [None, None, None],
-                },
+            saved = await _assert_price_preference_admission(client, headers, payload)
+            await _assert_failed_price_preference_write(client, headers, state["selection"], saved)
+            await _assert_preference_save_does_not_block_reads(
+                client, headers, state["runtime"], saved
             )
-            assert response.status == 503
-            assert "private database" not in await response.text()
-            retained = await (await client.get("/v1/prices", headers=headers)).json()
-            assert retained["source_preferences"] == saved
-            monkeypatch.setattr(state["selection"], "save_preferences", original_save)
-            runtime = state["runtime"]
-            original_request = runtime.save_preferences
-            waiting = asyncio.Event()
-
-            async def waiting_preferences(preferences, version, area):
-                """Observe handler entry before the real runtime waits for its in-progress source refresh."""
-                waiting.set()
-                await original_request(preferences, version, area)
-
-            monkeypatch.setattr(runtime, "save_preferences", waiting_preferences)
-            pending = None
-            try:
-                async with runtime.lock:
-                    pending = asyncio.create_task(
-                        client.put(
-                            "/v1/prices/preferences",
-                            headers=headers,
-                            json={
-                                **payload,
-                                "configuration_version": saved["configuration_version"],
-                            },
-                        )
-                    )
-                    await asyncio.wait_for(waiting.wait(), 2)
-                    response = await asyncio.wait_for(
-                        client.get("/v1/strategy", headers=headers), 2
-                    )
-                    assert response.status == 200
-            finally:
-                if pending is not None:
-                    assert (await pending).status == 200
 
     asyncio.run(scenario())
