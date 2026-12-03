@@ -104,7 +104,7 @@ const PRICE_SERIES = {
     buy: {name: "Import rate", color: "#d56788"},
     sell: {name: "Export rate", color: "#399bc1"},
     bonus: {name: "Export rate incl. bonus", color: "#9255b7"},
-    ere: {name: "Import rate incl. ERE", color: "#395274", conditional: true},
+    ere: {name: "Import rate incl. ERE", color: "#2452d6", borderDash: [4, 3]},
 };
 const hiddenPriceSeries = new Set([PRICE_SERIES.ere.name]);
 let linkedInterval = null;
@@ -356,11 +356,11 @@ function linkedCostTable({imports, exports, currency, spotRate, buyRate, sellRat
 }
 
 /** Use the same numeric and unit columns as the energy table. */
-function appendCostRow(group, name, amount, format, symbol, {color, conditional} = {}) {
+function appendCostRow(group, name, amount, format, symbol, {color} = {}) {
     const row = group.insertRow();
     const label = document.createElement("th");
     label.scope = "row";
-    if (color) label.append(overviewSeriesSwatch(color, conditional));
+    if (color) label.append(overviewSeriesSwatch(color));
     label.append(name);
     row.append(label);
     const value = row.insertCell(), unit = row.insertCell();
@@ -729,12 +729,11 @@ function eligibleDeviceBars(instance, indexes, minimum, maximum) {
     return unknown || [...bars.values()].some(power => DEVICE_ROUNDING_KW - power <= DEVICE_ROUNDING_TOLERANCE_KW);
 }
 
-/** Use a dashed swatch for a conditional price in both series controls. */
-function overviewSeriesSwatch(color, conditional) {
+/** Use the same solid color key in tooltips, legends and series controls. */
+function overviewSeriesSwatch(color) {
     const swatch = document.createElement("span");
-    swatch.className = conditional ? "series-swatch series-swatch-conditional" : "series-swatch";
-    if (conditional) swatch.style.color = color;
-    else swatch.style.backgroundColor = color;
+    swatch.className = "series-swatch";
+    swatch.style.backgroundColor = color;
     swatch.setAttribute("aria-hidden", "true");
     return swatch;
 }
@@ -835,7 +834,7 @@ function createOverviewLegend(id, series, {preserveVisibility, signal, gridSteps
                 setLegendVisibility(result, entry, input.checked);
                 applyRange();
             });
-            const swatch = overviewSeriesSwatch(s.legendColor || datasets[indexes[0]].swatchColor, s.conditional);
+            const swatch = overviewSeriesSwatch(s.legendColor || datasets[indexes[0]].swatchColor);
             label.append(input, swatch, document.createTextNode(s.legendName || s.name)); seriesHost.append(label);
             legendEntries.push(entry);
         }
@@ -846,7 +845,7 @@ function createOverviewLegend(id, series, {preserveVisibility, signal, gridSteps
         const disclosure = legend.querySelector("details");
         for (const dataset of datasets) {
             const item = document.createElement("span");
-            const swatch = overviewSeriesSwatch(dataset.swatchColor, dataset.conditional);
+            const swatch = overviewSeriesSwatch(dataset.swatchColor);
             item.className = "planning-series";
             swatch.classList.toggle("series-swatch-expected", dataset.deviceState === "expected");
             item.append(swatch, dataset.label);
@@ -1001,8 +1000,7 @@ function overviewDataset(entry, index, id, unit) {
         tooltipGroup: entry.tooltipGroup,
         deviceState: entry.deviceState,
         ...overviewDatasetStyle(entry, palette[index % palette.length]),
-        conditional: entry.conditional,
-        borderDash: entry.conditional ? [5, 4] : entry.reference ? [6, 4] : [],
+        borderDash: entry.borderDash ?? (entry.reference ? [6, 4] : []),
         segment: {borderDash: ({p0}) => p0.raw.priceKind === "forecast" ? FORECAST_PRICE_DASH : undefined},
         pointRadius: 0,
         pointHitRadius: 10,

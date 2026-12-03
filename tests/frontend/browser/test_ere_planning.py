@@ -126,13 +126,20 @@ def test_price_chart_explains_the_optional_ere_price_on_charging_quarters(app_pa
 
     series_menu.click()
     conditional_price.check()
+    color = "rgb(36, 82, 214)"
+    expect(conditional_price.locator("..").locator(".series-swatch")).to_have_css(
+        "background-color", color
+    )
     series_menu.click()
+    swatch = legend.locator(".planning-series").filter(has_text=label).locator(".series-swatch")
+    expect(swatch).to_have_css("background-color", color)
+    expect(swatch).to_have_css("border-top-style", "none")
     assert price_chart.evaluate(
         """(canvas, label) => {
         const chart = Chart.getChart(canvas);
         const index = chart.data.datasets.findIndex(dataset => dataset.label === label);
-        const {borderDash, data} = chart.data.datasets[index];
-        return chart.isDatasetVisible(index) && borderDash.length === 2
+        const {borderColor, borderDash, data} = chart.data.datasets[index];
+        return chart.isDatasetVisible(index) && borderColor === "#2452d6" && borderDash.length === 2
             && data.some(point => Number.isFinite(point.y));
     }""",
         label,
