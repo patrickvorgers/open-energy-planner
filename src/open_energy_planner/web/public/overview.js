@@ -1946,19 +1946,29 @@ function planVersionOption(plan) {
     return option;
 }
 
-/** Refresh or extend the picker while retaining the selected original when appropriate. */
-function installPlanVersions(selector, entries, older) {
-    const selected = selector.selectedOptions[0];
+/** Drop the saved placeholder when its actual page supplies the same plan. */
+function removePagedPlanPlaceholder(selector, entries) {
     const retained = selector.querySelector("option[data-retained-plan]");
-    if (!older) selector.replaceChildren();
-    else if (retained && entries.some(plan => plan.plan_id === retained.value)) retained.remove();
-    for (const plan of entries) selector.append(planVersionOption(plan));
-    if (!(older || pinnedOriginalPlan) || !selected) return;
+    if (retained && entries.some(plan => plan.plan_id === retained.value)) retained.remove();
+}
+
+/** Keep an explicitly selected original even when absent from the returned page. */
+function restorePlanVersion(selector, selected) {
+    if (!selected) return;
     if (![...selector.options].some(option => option.value === selected.value)) {
         selected.dataset.retainedPlan = "";
         selector.append(selected);
     }
     selector.value = selected.value;
+}
+
+/** Refresh or extend the picker while retaining the selected original when appropriate. */
+function installPlanVersions(selector, entries, older) {
+    const selected = selector.selectedOptions[0];
+    if (older) removePagedPlanPlaceholder(selector, entries);
+    else selector.replaceChildren();
+    for (const plan of entries) selector.append(planVersionOption(plan));
+    if (older || pinnedOriginalPlan) restorePlanVersion(selector, selected);
 }
 
 /** Page original plan identities without activating them. */
