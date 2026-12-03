@@ -8,47 +8,73 @@ import {pollApplianceEvidence} from "./appliance-evidence.js";
 bindSettingsActions();
 /** Task UI uses the existing authenticated app boundary. Physical execution remains in HA. */
 const find = (id) => document.getElementById(id);
-let token = "", current, consumers;
+const CONNECTED = "Connected: A schedule never proves physical execution.";
+const EVIDENCE_UNAVAILABLE = "Learning evidence refresh unavailable. Retained evidence is shown.";
+let token = "", current;
 let evidenceRefreshing = false;
 const api = (path, body, method) => applianceApi(token, path, body, method);
 const readEvidence = () => readApplianceEvidence(token);
 function node(tag, text) { const item = document.createElement(tag); if (text !== undefined) item.textContent = text; return item; }
-/** Refresh names and evidence without discarding planning drafts. Retain previous evidence on failure. */
+function rememberEvidence(data, sources, session) {
+    useHomeAssistantTimezone(session.timezone);
+    current = {...data, devices: followedDevices(data, sources)};
+}
+
+/** Update task labels and clear a read failure without replacing any scheduling form. */
+function refreshRetainedEvidence([data, sources, session]) {
+    rememberEvidence(data, sources, session);
+    for (const card of document.querySelectorAll("[data-appliance-entity]")) {
+        const source = sources.options.find(row => row.entity_id === card.dataset.applianceEntity);
+        if (source) card.querySelector("h2").textContent = source.name;
+    }
+    if (find("status").textContent === EVIDENCE_UNAVAILABLE) find("status").textContent = data.issue || CONNECTED;
+}
+
+/** Ignore both outcomes of a poll once a newer evidence snapshot owns the page. */
 async function refreshEvidence() {
     if (!current || evidenceRefreshing || document.hidden) return;
     evidenceRefreshing = true;
     const previous = current;
     try {
-        const [data, sources, session] = await readEvidence();
+        const evidence = await readEvidence().catch(() => null);
         if (current !== previous) return;
-        useHomeAssistantTimezone(session.timezone);
-        consumers = sources;
-        current = {...data, devices: followedDevices(data, consumers)};
-        for (const card of document.querySelectorAll("[data-appliance-entity]")) {
-            const source = consumers.options.find(row => row.entity_id === card.dataset.applianceEntity);
-            if (source) card.querySelector("h2").textContent = source.name;
+        if (evidence === null) {
+            find("status").textContent = EVIDENCE_UNAVAILABLE;
+            return;
         }
-        if (find("status").textContent === "Learning evidence refresh unavailable. Retained evidence is shown.") find("status").textContent = data.issue || "Connected: A schedule never proves physical execution.";
-    } catch { find("status").textContent = "Learning evidence refresh unavailable. Retained evidence is shown."; }
+        refreshRetainedEvidence(evidence);
+    } catch { find("status").textContent = EVIDENCE_UNAVAILABLE; }
     finally { evidenceRefreshing = false; }
 }
 pollApplianceEvidence(refreshEvidence);
 /** Confirm cancellation against the task represented by this card. */
 function cancelPlanningButton(option, task) {
     const cancel = node("button", "Cancel planning"); cancel.type = "button"; cancel.className = "secondary";
-    cancel.onclick = async () => {
-        if (cancel.disabled || !await confirmAction({title: "Cancel appliance planning?", message: `${option.name || option.entity_id} will no longer be scheduled for this request.\n\nThis does not stop the physical appliance or report that its cycle has completed. Home Assistant and the appliance remain responsible for physical control.`, confirmLabel: "Cancel planning"})) return;
-        if (!cancel.isConnected) {
-            find("status").textContent = `${option.name || option.entity_id}: Information was refreshed while confirmation was open. Review the current task, then choose Cancel planning again if needed.`;
-            return;
-        }
-        if (cancel.disabled) return;
-        cancel.disabled = true;
-        try { await api("v1/appliances/cancel", {entity_id: option.entity_id, task_id: task.id}); await load(); }
-        catch { find("status").textContent = `${option.name || option.entity_id}: Cancellation could not be confirmed. Choose Refresh task evidence to check the current task before trying again. Physical control remains with Home Assistant.`; }
-        finally { if (cancel.isConnected) cancel.disabled = false; }
-    };
+    cancel.onclick = () => confirmCancellation(cancel, option, task);
     return cancel;
+}
+
+async function confirmCancellation(cancel, option, task) {
+    if (cancel.disabled) return;
+    const name = option.name || option.entity_id;
+    const confirmed = await confirmAction({title: "Cancel appliance planning?", message: `${name} will no longer be scheduled for this request.\n\nThis does not stop the physical appliance or report that its cycle has completed. Home Assistant and the appliance remain responsible for physical control.`, confirmLabel: "Cancel planning"});
+    if (!confirmed) return;
+    if (!cancel.isConnected) {
+        find("status").textContent = `${name}: Information was refreshed while confirmation was open. Review the current task, then choose Cancel planning again if needed.`;
+        return;
+    }
+    if (!cancel.disabled) await cancelConfirmedTask(cancel, {name, entityId: option.entity_id, taskId: task.id});
+}
+
+/** Keep an uncertain response separate from a confirmed state transition. */
+async function cancelConfirmedTask(cancel, {name, entityId, taskId}) {
+    cancel.disabled = true;
+    try {
+        await api("v1/appliances/cancel", {entity_id: entityId, task_id: taskId});
+        await load();
+    } catch {
+        find("status").textContent = `${name}: Cancellation could not be confirmed. Choose Refresh task evidence to check the current task before trying again. Physical control remains with Home Assistant.`;
+    } finally { if (cancel.isConnected) cancel.disabled = false; }
 }
 
 /** Submit a new task for the appliance represented by this form. */
@@ -145,13 +171,11 @@ function applianceCard(option, device) {
 async function load() {
     try {
         const [data, sources, session] = await readEvidence();
-        useHomeAssistantTimezone(session.timezone);
-        consumers = sources;
-        current = {...data, devices: followedDevices(data, consumers)};
-        find("connect").hidden = true; find("status").textContent = data.issue || "Connected: A schedule never proves physical execution."; find("appliance-list").replaceChildren();
+        rememberEvidence(data, sources, session);
+        find("connect").hidden = true; find("status").textContent = data.issue || CONNECTED; find("appliance-list").replaceChildren();
         const permitted = current.devices.filter(device => device.shiftable);
         find("appliance-empty").hidden = Boolean(permitted.length);
-        for (const option of consumers.options.filter((item) => permitted.some(device => device.entity_id === item.entity_id))) {
+        for (const option of sources.options.filter((item) => permitted.some(device => device.entity_id === item.entity_id))) {
             const device = current.devices.find((item) => item.entity_id === option.entity_id);
             find("appliance-list").append(applianceCard(option, device));
         }

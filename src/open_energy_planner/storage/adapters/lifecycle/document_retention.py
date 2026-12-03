@@ -6,6 +6,13 @@ from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import and_, or_, select
 
+from open_energy_planner.storage.adapters.forecast_blocks import (
+    FORECAST_PAYLOAD_PREFIX,
+    collect_unused_forecast_blocks,
+    forecast_block_ids,
+    unpack_document,
+    unpack_documents,
+)
 from open_energy_planner.storage.adapters.payloads import decode_payload
 
 from .document_references import (
@@ -79,17 +86,35 @@ def _valid_cursor(stage, cursor):
         return False
 
 
+def _index_document_page(connection, cursor, now):
+    """Index the next page, sharing block lookups and decoding ordinary documents one at a time."""
+    query = select(DOCUMENTS).order_by(DOCUMENTS.c.namespace, DOCUMENTS.c.name)
+    if cursor is not None:
+        query = query.where(_after_pair(DOCUMENTS.c.namespace, DOCUMENTS.c.name, cursor))
+    rows = connection.execute(query.limit(REFERENCE_BACKFILL_BATCH_ROWS)).mappings().all()
+    forecasts = unpack_documents(
+        connection,
+        (
+            (position, row["payload"])
+            for position, row in enumerate(rows)
+            if row["payload"].startswith(FORECAST_PAYLOAD_PREFIX)
+        ),
+    )
+    for position, row in enumerate(rows):
+        value = (
+            forecasts[position]
+            if position in forecasts
+            else unpack_document(connection, row["payload"])
+        )
+        index_document(connection, row["namespace"], row["name"], value, now)
+    return rows
+
+
 def _backfill(connection, progress, now):
     """Index one bounded legacy batch, requiring both owner classes before enabling expiry."""
     cursor = progress["after"]
     if progress["stage"] == "documents":
-        query = select(DOCUMENTS).order_by(DOCUMENTS.c.namespace, DOCUMENTS.c.name)
-        if cursor is not None:
-            query = query.where(_after_pair(DOCUMENTS.c.namespace, DOCUMENTS.c.name, cursor))
-        rows = connection.execute(query.limit(REFERENCE_BACKFILL_BATCH_ROWS)).mappings().all()
-        for row in rows:
-            value = json.loads(decode_payload(row["payload"]))
-            index_document(connection, row["namespace"], row["name"], value, now)
+        rows = _index_document_page(connection, cursor, now)
         return (
             {"stage": "documents", "after": [rows[-1]["namespace"], rows[-1]["name"]]}
             if len(rows) == REFERENCE_BACKFILL_BATCH_ROWS
@@ -237,6 +262,7 @@ def _expire(connection, progress, now):
     rows = _expiry_candidates(connection, cursor, cutoff)
     removed = 0
     expired = defaultdict(list)
+    affected_blocks = set()
     for row in rows:
         namespace, identity = row["namespace"], row["identity"]
         family = _old_family(connection, namespace, identity, cutoff)
@@ -247,6 +273,7 @@ def _expire(connection, progress, now):
         if not names or _referenced(connection, namespace, identity, names):
             continue
         # Later protection checks must already see these owners as absent.
+        affected_blocks.update(forecast_block_ids(connection, namespace, names))
         connection.execute(
             DOCUMENTS.delete().where(
                 DOCUMENTS.c.namespace == namespace, DOCUMENTS.c.name.in_(names)
@@ -257,6 +284,7 @@ def _expire(connection, progress, now):
     else:
         if len(rows) < DOCUMENT_RETENTION_BATCH_ROWS:
             cursor = None
+    collect_unused_forecast_blocks(connection, affected_blocks)
     for namespace, names in expired.items():
         forget_documents(connection, namespace, names)
     return removed, {"stage": "complete", "after": cursor}

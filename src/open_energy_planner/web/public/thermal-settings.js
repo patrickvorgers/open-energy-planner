@@ -2,13 +2,13 @@
 import {SaveBar} from "./save-bar.js";
 import {confirmAction} from "./confirmation.js";
 import {bindSettingsActions} from "./settings-actions.js";
-import {useHomeAssistantTimezone, sourceName} from "./display.js";
-import {settingsSummary} from "./appliance-settings-detail.js";
+import {useHomeAssistantTimezone} from "./display.js";
 import {identity} from "./identity.js";
 import {sourceRefresh, retainInputs} from "./source-refresh.js";
 import {assignedEnergySources, pickEnergySource} from "./energy-source-picker.js";
 import {applianceSettingsApi} from "./appliance-settings-api.js";
 import {applicationType, HOT_WATER, renderApplication, SPACE_HEATING, validApplication} from "./thermal-applications.js";
+import {renderBoilerEditor, renderBoilerSummary, validBoiler} from "./thermal-boiler-settings.js";
 
 const base = document.querySelector('meta[name="oep-api-base"]').content;
 const find = id => document.getElementById(id);
@@ -19,10 +19,6 @@ bindSettingsActions();
 const saveState = new SaveBar({form: "thermal-settings", bar: "thermal-save-bar", save: "save-thermal", discard: "cancel-thermal", status: "thermal-save-state", read: () => draft, canSave: () => editing && !conflict && validDraft()});
 find("cancel-thermal").textContent = "Cancel";
 
-/** Treat every provider-supplied name and diagnostic as text, never HTML. */
-function node(tag, text) { const item = document.createElement(tag); if (text !== undefined) item.textContent = text; return item; }
-/** Preserve unavailable evidence and format temperature with one decimal by default. */
-function decimal(value, digits = 1) { return Number.isFinite(value) ? value.toLocaleString(undefined, {minimumFractionDigits: digits, maximumFractionDigits: digits}) : "Unavailable"; }
 /** Locate the selected editor in the full retained configuration draft. */
 function selected() { return [...draft.stores, ...(draft.applications || [])].find(store => store.id === selectedId); }
 /** Derive names from Home Assistant instead of introducing another editable identity. */
@@ -37,24 +33,6 @@ function validDraft() {
     return draft.stores.every(validBoiler);
 }
 
-function validBoiler(store) {
-    const sensors = [store.energy_entity, store.temperature_entity, store.power_entity];
-    return sensors.every(Boolean) && validBoilerPhysics(store) && validBoilerDraw(store);
-}
-
-function validBoilerPhysics(store) {
-    const fields = ["volume_litres", "minimum_c", "maximum_c", "ambient_c", "loss_w_per_c", "heater_w"];
-    if (!fields.every(key => Number.isFinite(store[key]))) return false;
-    const validTemperatures = store.minimum_c >= 0 && store.maximum_c > store.minimum_c && store.maximum_c <= 120;
-    const validPower = store.heater_w > 0 && Number.isInteger(store.heater_w);
-    return validTemperatures && validPower && store.volume_litres > 0 && store.loss_w_per_c >= 0;
-}
-
-function validBoilerDraw({draw_profile_kwh: profile, enabled}) {
-    if (!Array.isArray(profile) || profile.length !== 24) return false;
-    if (!profile.every(value => Number.isFinite(value) && value >= 0)) return false;
-    return !enabled || profile.some(value => value > 0);
-}
 /** Keep edit mode and the shared save state synchronized after rendering or an asynchronous operation. */
 function syncEditor() {
     const store = selected();
@@ -88,32 +66,6 @@ function syncEditorMode(store) {
     for (const id of ["save-thermal", "cancel-thermal"]) find(id).hidden = !editing;
     for (const id of ["edit-thermal", "add-thermal-application", "thermal-more"]) find(id).hidden = editing;
 }
-/** Keep precise draft values while temperatures use one decimal when their editor is idle. */
-function numberInput(parent, store, key, label, help, {min = 0, max, temperature = false, scale = 1, step = "any"} = {}) {
-    const wrapper = node("label", label), input = node("input"); input.type = "number"; input.required = true; input.min = min; input.step = step; if (max !== undefined) input.max = max; input.dataset.field = key;
-    const precise = () => Number.isFinite(store[key]) ? String(store[key] / scale) : "";
-    const show = () => { input.value = temperature && Number.isFinite(store[key]) ? (store[key] / scale).toFixed(1) : precise(); };
-    show(); input.onfocus = () => { input.value = precise(); input.select(); };
-    input.oninput = () => {
-        const scaled = input.value !== "" && input.validity.valid ? Number(input.value) * scale : null;
-        // Native kW step validation rejects fractional watts before removing binary floating-point residue.
-        store[key] = key === "heater_w" && scaled !== null ? Math.round(scaled) : scaled;
-        saveState.update();
-    };
-    input.onblur = show; wrapper.append(input, node("small", help)); parent.append(wrapper); return input;
-}
-/** Retain missing configured sources as disabled choices rather than silently substituting another sensor. */
-function sourceSelect(parent, store, key, label, help, choices) {
-    const wrapper = node("label", label), select = node("select"); select.required = true; select.dataset.field = key;
-    const blank = node("option", "Select a source"); blank.value = ""; select.append(blank);
-    for (const [value, name] of choices) { const option = node("option", name); option.value = value; select.append(option); }
-    if (store[key] && !choices.some(([value]) => value === store[key])) { const unavailable = node("option", `${store[key]}: Source unavailable`); unavailable.value = store[key]; unavailable.disabled = true; select.append(unavailable); }
-    select.value = store[key] || ""; select.onchange = () => { store[key] = select.value; saveState.update(); };
-    wrapper.append(select, node("small", help)); parent.append(wrapper); return select;
-}
-/** Offer eligible catalogue entities with their device context to distinguish similar sensors. */
-function metadata(predicate) { return (current?.catalogue?.entities || []).filter(predicate).map(source => [source.entity_id, `${sourceName(source, "Sensor")}: ${source.name} (${source.entity_id})`]); }
-
 /** Refresh choices without replacing a selection still present in the draft. */
 function refreshStoreSelector() {
     const selector = find("thermal-store-select"); selector.replaceChildren();
@@ -123,52 +75,6 @@ function refreshStoreSelector() {
     }
     if (!selected()) selectedId = entries[0]?.id || null;
     selector.value = selectedId || "";
-}
-
-function isBoilerTemperatureSensor(source) {
-    const sensor = source.entity_id.startsWith("sensor.") || source.entity_id.startsWith("water_heater.");
-    return sensor && source.device_class === "temperature" && ["°C", "°F"].includes(source.unit);
-}
-
-function isBoilerPowerSensor(source) {
-    return source.entity_id.startsWith("sensor.") && source.device_class === "power" && ["W", "kW"].includes(source.unit);
-}
-
-/** Resolve the saved and draft boiler meters against current Home Assistant choices. */
-function renderBoilerSources(editor, store) {
-    const sources = node("div"); sources.className = "settings-fields"; sources.append(node("h3", "Home Assistant sources"));
-    const assignedSources = assignedEnergySources(energySources);
-    const savedMeter = current.configuration.stores.find(saved => saved.id === store.id)?.energy_entity;
-    const meter = sourceSelect(sources, store, "energy_entity", "Boiler consumption meter", "Choose its Home Assistant Energy meter. Individual history is requested automatically. Heating commands wait until the separate consumption baseline is available. Planned heating replaces that baseline.", (current.energy_consumers || []).filter(source => source.entity_id === store.energy_entity || source.entity_id === savedMeter || !assignedSources.has(source.entity_id)).map(source => [source.entity_id, source.name]));
-    meter.onchange = () => { if (meter.value === store.energy_entity) return; store.energy_entity = meter.value; store.power_entity = current.energy_consumers.find(source => source.entity_id === meter.value)?.power_entity || ""; retainInputs(renderEditor); saveState.update(); queueMicrotask(syncEditor); };
-    sourceSelect(sources, store, "temperature_entity", "Measured water temperature", "Use a temperature sensor or water heater reporting °C or °F. Home Assistant report time determines freshness.", metadata(isBoilerTemperatureSensor));
-    sourceSelect(sources, store, "power_entity", "Measured heater power", "Use the boiler's own electrical power sensor in W or kW.", metadata(isBoilerPowerSensor));
-    editor.append(sources);
-}
-
-/** Rebuild hourly inputs while restoring the previous disclosure state. */
-function renderBoilerDemandProfile(editor, store, profileOpen) {
-    const profile = node("details"); profile.id = "thermal-demand-profile"; profile.open = profileOpen; profile.append(node("summary", "Expected hot-water heat demand by hour"), node("p", "Enter expected thermal kWh drawn during each local clock hour. These declared rates are assumptions, not measured hot-water use. At least one hour must be positive before enabling planning."));
-    const hours = node("div"); hours.className = "workspace-grid";
-    store.draw_profile_kwh.forEach((energy, hour) => {
-        const label = node("label", `${String(hour).padStart(2, "0")}:00 to ${String(hour + 1).padStart(2, "0")}:00 (thermal kWh)`), input = node("input"); input.type = "number"; input.min = 0; input.max = 100; input.step = "any"; input.required = true; input.dataset.hour = String(hour); input.value = energy ?? "";
-        input.oninput = () => { store.draw_profile_kwh[hour] = input.value !== "" && input.validity.valid ? Number(input.value) : null; saveState.update(); }; label.append(input); hours.append(label);
-    });
-    profile.append(hours); editor.append(profile);
-}
-
-function renderBoilerEditor(editor, store, profileOpen) {
-    renderBoilerSources(editor, store);
-    const enabledLabel = node("label"), enabled = node("input"); enabled.type = "checkbox"; enabled.dataset.field = "enabled"; enabled.checked = store.enabled; enabled.onchange = () => { store.enabled = enabled.checked; saveState.update(); }; enabledLabel.append(enabled, node("span", "Allow heating schedules")); editor.append(enabledLabel);
-    const physics = node("div"); physics.className = "settings-fields"; physics.append(node("h3", "Boiler and limits"));
-    numberInput(physics, store, "volume_litres", "Water volume (litres)", "Declare the tank volume. The first model treats the water as one uniform temperature.", {min: 0.1});
-    numberInput(physics, store, "heater_w", "Electrical heating power (kW)", "Fixed on/off electrical power. 1 kW equals 1,000 W. This first version is for a resistive electric heater.", {min: 0.001, max: 30, scale: 1000, step: 0.001});
-    numberInput(physics, store, "minimum_c", "Minimum comfort temperature (°C)", "Your required comfort level. Unachievable comfort is reported explicitly.", {max: 120, temperature: true});
-    numberInput(physics, store, "maximum_c", "Maximum planning temperature (°C)", "Choose a bound appropriate to the boiler. Its own thermostat and physical protection remain authoritative.", {max: 120, temperature: true});
-    numberInput(physics, store, "ambient_c", "Tank surroundings temperature (°C)", "The temperature around the insulated tank. This non-freezing water model supports 0 to 60 °C, no higher than the maximum planning temperature.", {min: 0, max: 60, temperature: true});
-    numberInput(physics, store, "loss_w_per_c", "Heat-loss coefficient (W/°C)", "Declare the tank's heat loss per degree of difference from its surroundings. This is a model assumption, not a measured value.", {max: 1000});
-    editor.append(physics);
-    renderBoilerDemandProfile(editor, store, profileOpen);
 }
 
 /** Show a selected store without discarding edits made to any other store. */
@@ -190,21 +96,21 @@ function renderEditor() {
         syncEditor();
         return;
     }
-    renderBoilerEditor(editor, store, profileOpen);
+    renderBoilerEditor(editor, store, profileOpen, {
+        current,
+        energySources,
+        changed: () => saveState.update(),
+        rerender: () => retainInputs(renderEditor),
+        sync: syncEditor,
+    });
     renderSummary(store);
     syncEditor();
 }
 
-/** Keep the approved saved view separate from editable assumptions and current Energy requests. */
+/** Project saved settings and the retained request independently of unsaved inputs. */
 function renderSummary(store) {
-    settingsSummary(find("thermal-summary"), [["Home Assistant sources", [["Consumption meter", store.energy_entity, true], ["Water temperature", store.temperature_entity, true], ["Heater power", store.power_entity, true]]], ["Boiler and limits", [["Water volume", decimal(store.volume_litres) + " litres"], ["Heating power", decimal(store.heater_w / 1000, 3) + " kW"], ["Comfort temperature", decimal(store.minimum_c) + " °C"], ["Maximum temperature", decimal(store.maximum_c) + " °C"], ["Planning", store.enabled ? "Permitted" : "Paused"]]]]);
-    const assumptions = node("details"); assumptions.append(node("summary", "Heat-loss and hot-water assumptions"));
-    const facts = node("div"); settingsSummary(facts, [["Declared assumptions", [["Surroundings temperature", decimal(store.ambient_c) + " °C"], ["Heat loss", decimal(store.loss_w_per_c, 3) + " W/°C"]]]]);
-    const list = node("dl"); list.className = "settings-summary";
-    store.draw_profile_kwh.forEach((energy, hour) => { const row = node("div"); row.append(node("dt", `${String(hour).padStart(2, "0")}:00`), node("dd", decimal(energy, 3) + " thermal kWh")); list.append(row); });
-    assumptions.append(facts, node("p", "Expected heat drawn during each local clock hour. These are planning assumptions, not measured hot-water usage."), list); find("thermal-summary").append(assumptions);
     const saved = current.configuration.stores.find(row => row.id === store.id);
-    settingsSummary(find("thermal-request-summary"), [["Saved request", [["Comfort request", saved ? decimal(saved.minimum_c) + " °C" : "Not saved yet"], ["Planning", saved ? saved.enabled ? "Permitted" : "Paused" : "Not saved yet"]]]]);
+    renderBoilerSummary(store, saved, find("thermal-summary"), find("thermal-request-summary"));
 }
 
 /** Load settings only on explicit transitions. Background evidence never replaces an edited draft. */
@@ -222,20 +128,32 @@ async function load(selection = selectedId) {
     renderEditor(); saveState.loaded(); syncEditor(); return true;
 }
 
-/** Retain server revision conflicts and keep input/focus untouched while refreshing only evidence. */
+/** Admit newer evidence while leaving all configuration inputs and their saved revision intact. */
+function applyRefreshedEvidence(data) {
+    current = data;
+    useHomeAssistantTimezone(data.timezone || data.catalogue?.timezone);
+    conflict = data.configuration_version !== savedVersion;
+    renderRefreshedEvidence(selected());
+    find("status").textContent = data.issue || "";
+    const message = conflict
+        ? "Thermal settings changed elsewhere. Cancel and reload before editing or saving."
+        : undefined;
+    saveState.update(message);
+}
+
+/** Keep current evidence refreshes subordinate to an explicit settings reload or save. */
 async function refreshEvidence() {
     if (!current || saveState.busy) return;
     const generation = requestGeneration;
     try {
         const data = await api("v1/thermal");
         if (generation !== requestGeneration || saveState.busy) return;
-        current = data; useHomeAssistantTimezone(data.timezone || data.catalogue?.timezone);
-        conflict = data.configuration_version !== savedVersion;
-        renderRefreshedEvidence(selected());
-        find("status").textContent = data.issue || "";
-        saveState.update(conflict ? "Thermal settings changed elsewhere. Cancel and reload before editing or saving." : undefined);
-    } catch (error) { find("status").textContent = error.message; }
+        applyRefreshedEvidence(data);
+    } catch (error) {
+        find("status").textContent = error.message;
+    }
 }
+
 function renderRefreshedEvidence(store) {
     if (!store) return;
     if (!store.kind) renderSummary(store);
@@ -278,20 +196,38 @@ find("thermal-application-form").onsubmit = event => {
     find("thermal-editor").querySelector("select, input")?.focus();
     refreshSources();
 };
-/** Recheck the latest Energy snapshot after the modal closes without replacing existing drafts or saved configuration. */
+/** Refresh Energy choices with the editor temporarily busy. */
+async function loadBoilerChoices() {
+    saveState.begin("Loading Home Assistant Energy devices…");
+    syncEditor();
+    try {
+        energySources = await api("v1/consumers");
+        current.energy_consumers = energySources.options;
+        return true;
+    } catch (error) {
+        find("status").textContent = error.message;
+        return false;
+    } finally {
+        saveState.end();
+        syncEditor();
+    }
+}
+
+/** Accept an Energy choice only while its opening configuration still owns the editor. */
+function admitBoilerChoice(choice, opening) {
+    if (!choice) return null;
+    if (current !== opening || editing || saveState.busy) return null;
+    return unassignedBoilerSource(choice.entity_id);
+}
+
+/** Recheck the latest Energy snapshot after the modal closes. */
 async function addElectricBoiler() {
     if (saveState.busy || editing || saveState.dirty) return;
     const opening = current;
-    const openingIsCurrent = () => current === opening && !editing;
-    saveState.begin("Loading Home Assistant Energy devices…"); syncEditor();
-    try { energySources = await api("v1/consumers"); current.energy_consumers = energySources.options; }
-    catch (error) { find("status").textContent = error.message; return; }
-    finally { saveState.end(); syncEditor(); }
-    if (!openingIsCurrent()) return;
+    if (!await loadBoilerChoices() || current !== opening || editing) return;
     find("add-thermal-application").focus();
     const chosen = await pickEnergySource(find("source-dialog"), energySources, "Add electric boiler");
-    if (!chosen || !openingIsCurrent() || saveState.busy) return;
-    const source = unassignedBoilerSource(chosen.entity_id);
+    const source = admitBoilerChoice(chosen, opening);
     if (source) startBoilerDraft(source);
 }
 
@@ -317,18 +253,35 @@ find("thermal-settings").onsubmit = async event => {
 };
 find("cancel-thermal").onclick = () => saveState.refresh(() => load(editOriginId), {discard: true}).finally(syncEditor);
 find("refresh-thermal").onclick = () => { find("thermal-more").open = false; return saveState.refresh(load).finally(syncEditor); };
-find("remove-thermal").onclick = async () => {
-    find("thermal-more").open = false;
-    const store = selected(), openingDraft = draft, openingId = selectedId;
-    if (saveState.busy || editing || !store) return;
-    if (!await confirmThermalRemoval(store)) return;
-    if (saveState.busy || editing || conflict) return;
-    if (draft !== openingDraft || selectedId !== openingId || selected() !== store) return;
+/** Permit a confirmed removal only for the same draft and selected settings row. */
+function ownsThermalRemoval(opening) {
+    if (saveState.busy || editing || conflict) return false;
+    return draft === opening.draft && selectedId === opening.id && selected() === opening.store;
+}
+
+/** Stage removal in the draft. Save or cancel still owns its final effect. */
+function stageThermalRemoval(store) {
     editOriginId = selectedId;
     const collection = store.kind ? "applications" : "stores";
     draft[collection] = draft[collection].filter(row => row.id !== selectedId);
-    selectedId = null; editing = true; renderEditor(); saveState.update();
-};
+    selectedId = null;
+    editing = true;
+    renderEditor();
+    saveState.update();
+}
+
+/** Open the confirmation and recheck ownership once it resolves. */
+async function removeThermal() {
+    find("thermal-more").open = false;
+    const store = selected();
+    const opening = {draft, id: selectedId, store};
+    if (saveState.busy || editing || !store) return;
+    if (!await confirmThermalRemoval(store)) return;
+    if (ownsThermalRemoval(opening)) stageThermalRemoval(store);
+}
+find("remove-thermal").onclick = removeThermal;
+
+/** Explain what removal affects and restore focus to the selected settings menu. */
 function confirmThermalRemoval(store) {
     return confirmAction({
         title: store.kind ? "Remove thermal application?" : "Remove electric boiler?",

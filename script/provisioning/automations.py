@@ -32,31 +32,42 @@ def _appliance_automations(rows, states, journal):
         key = "automation:" + name
         if source not in journal.state["appliances"] or key in journal.state["completed"]:
             continue
-        candidates = {
-            row["entity_id"]: row for row in rows if row["unique_id"].endswith("_task_status")
-        }
-        matches = [
-            candidates[state["entity_id"]]
-            for state in states
-            if state["entity_id"] in candidates
-            and state.get("attributes", {}).get("source_entity") == source
+        device = _virtual_appliance(rows, states, source)
+        yield _blueprint(key, name.replace("_", " "), "appliance", _appliance_inputs(name, device))
+
+
+def _virtual_appliance(rows, states, source):
+    """Require one simulator task entity with a registered appliance device."""
+    candidates = {
+        row["entity_id"]: row for row in rows if row["unique_id"].endswith("_task_status")
+    }
+    matches = [
+        candidates[state["entity_id"]]
+        for state in states
+        if state["entity_id"] in candidates
+        and state.get("attributes", {}).get("source_entity") == source
+    ]
+    if len(matches) != 1 or not matches[0].get("device_id"):
+        raise LookupError("Waiting for a virtual appliance device")
+    return matches[0]["device_id"]
+
+
+def _appliance_inputs(name, device):
+    """Bind the concrete lab actions and state triggers without changing the shipped blueprint."""
+    inputs = {
+        "appliance": device,
+        "start_action": [{"action": "oep_test_fixture." + name + "_start"}],
+        "cancel_action": [{"action": "oep_test_fixture." + name + "_cancel"}],
+    }
+    for field, status in (
+        ("started_trigger", "running"),
+        ("completed_trigger", "completed"),
+        ("cancelled_trigger", "cancelled"),
+    ):
+        inputs[field] = [
+            {"trigger": "state", "entity_id": f"sensor.oep_test_{name}_status", "to": status}
         ]
-        if len(matches) != 1 or not matches[0].get("device_id"):
-            raise LookupError("Waiting for a virtual appliance device")
-        inputs = {
-            "appliance": matches[0]["device_id"],
-            "start_action": [{"action": "oep_test_fixture." + name + "_start"}],
-            "cancel_action": [{"action": "oep_test_fixture." + name + "_cancel"}],
-        }
-        for field, status in (
-            ("started_trigger", "running"),
-            ("completed_trigger", "completed"),
-            ("cancelled_trigger", "cancelled"),
-        ):
-            inputs[field] = [
-                {"trigger": "state", "entity_id": f"sensor.oep_test_{name}_status", "to": status}
-            ]
-        yield _blueprint(key, name.replace("_", " "), "appliance", inputs)
+    return inputs
 
 
 def _ev_automations(rows, completed):
