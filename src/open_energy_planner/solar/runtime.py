@@ -696,23 +696,23 @@ class SolarRuntime:
 
     def _capture_forecast_job(self, key, now, expired):
         """Freeze only in-memory inputs for the background worker."""
-        return (
-            key,
-            self.configuration,
-            self.location,
-            () if expired else self.weather,
-            tuple(
+        return ForecastInputs(
+            key=key,
+            configuration=self.configuration,
+            location=self.location,
+            weather=() if expired else self.weather,
+            history_rows=tuple(
                 (entity, history)
                 for entity, history in self.histories.items()
                 if self.history_issues.get(entity) not in HARD_HISTORY_ISSUES
             ),
-            now,
-            self.ha_predictions,
-            self.forecast_runs,
-            dict(self.weather_service),
-            dict(self.feedback),
-            dict(self.evidence_revisions),
-            self.run_evidence_revision,
+            now=now,
+            ha_predictions=self.ha_predictions,
+            forecast_runs=self.forecast_runs,
+            weather_service=dict(self.weather_service),
+            feedback=dict(self.feedback),
+            evidence_revisions=dict(self.evidence_revisions),
+            run_evidence_revision=self.run_evidence_revision,
         )
 
     def _job_weather(self, now):
@@ -833,19 +833,20 @@ class SolarRuntime:
         )
         return forecast, statuses
 
-    def build(self, job):
+    def build(self, job: ForecastInputs | tuple):
         """Compute forecast output from the captured worker job, without installing it."""
-        inputs = ForecastInputs(*job)
-        if not inputs.weather:
+        if not isinstance(job, ForecastInputs):
+            job = ForecastInputs(*job)
+        if not job.weather:
             forecast, statuses = self._build_ha_only_forecast(
-                inputs.configuration, inputs.location, inputs.now, inputs.ha_predictions
+                job.configuration, job.location, job.now, job.ha_predictions
             )
-            return inputs.key, forecast, (), None, None, statuses, {}, {}
+            return job.key, forecast, (), None, None, statuses, {}, {}
         adapters = ForecastAdapters(_run_learned_prediction, distribution_version)
         builder = SolarForecastBuilder(
             self.store, self.weather_archive, self.learning_log, adapters
         )
-        return builder.build(inputs, self._learned_candidates)
+        return builder.build(job, self._learned_candidates)
 
     def _learned_candidates(
         self,

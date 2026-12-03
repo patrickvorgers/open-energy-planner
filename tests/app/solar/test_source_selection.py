@@ -308,14 +308,16 @@ def test_ha_comparison_is_independent_of_sibling_provider_revision(tmp_path):
 
 
 def _comparison_provider(now, revision):
-    """Use a native quarter-hour start followed by the unchanged hourly provider values."""
+    """Place a distinct provider quarter-hour group in the next scored local day."""
     original = provider(now)
-    origin = original.steps[0]
+    scored_hour = 24
+    origin = original.steps[scored_hour]
     quarters = tuple(
-        ProductionInterval(origin.start + timedelta(minutes=15 * index), 0.25, 0.1)
-        for index in range(4)
+        ProductionInterval(origin.start + timedelta(minutes=15 * index), 0.25, amount)
+        for index, amount in enumerate((0.05, 0.15, 0.25, 0.15))
     )
-    return replace(original, configuration_revision=revision, steps=quarters + original.steps[1:])
+    steps = original.steps[:scored_hour] + quarters + original.steps[scored_hour + 1 :]
+    return replace(original, configuration_revision=revision, steps=steps)
 
 
 def _select_with_stored_ha(runtime, now, histories, *, revision="revision-a", feedback=None):
@@ -365,7 +367,7 @@ def _comparison_history(amount=0.4, *, entity="sensor.pv0"):
 
 @pytest.mark.parametrize("hybrid", [False, True])
 def test_automatic_uses_three_identical_complete_days_and_survives_restart(tmp_path, hybrid):
-    """HA's zero error beats PVWatts' 0.1 kWh and ML's 0.2 kWh on the same 72 realized hours."""
+    """Score each provider's native quarters on the same 72 realized hours as the models."""
     store = make_store(tmp_path, SolarStore)
     configuration = plant()
     store.save(
@@ -381,8 +383,10 @@ def test_automatic_uses_three_identical_complete_days_and_survives_restart(tmp_p
     assert status["pv0"]["comparison_days"] == [
         (START.date() + timedelta(days=offset)).isoformat() for offset in (3, 2, 1)
     ]
+    # Each complete day has one provider hour with 0.60 kWh against 0.40 kWh
+    # measured. Its other 23 hours match exactly.
     assert status["pv0"]["mae_kwh"] == pytest.approx(
-        {"pvwatts": 0.1, "ml": 0.2, "ha": 0}, abs=1e-12
+        {"pvwatts": 0.1, "ml": 0.2, "ha": (0.60 - 0.40) / 24}, abs=1e-12
     )
     changed, changed_status = _select_with_stored_ha(
         restored, now, {"sensor.pv0": history}, revision="revision-b"
@@ -425,7 +429,11 @@ def test_curtailment_excludes_a_complete_day_without_rewriting_original_ha_recei
         receipt for receipt in originals if receipt["prediction"]["observed_at"] == str(START)
     )
     assert first["entity_id"] == "sensor.pv0"
-    assert first["prediction"]["steps"][0] == {"start": str(START), "duration_h": 0.25, "kwh": 0.1}
+    scored = START + timedelta(days=1)
+    assert first["prediction"]["steps"][24:28] == [
+        {"start": str(scored + timedelta(minutes=minutes)), "duration_h": 0.25, "kwh": amount}
+        for minutes, amount in ((0, 0.05), (15, 0.15), (30, 0.25), (45, 0.15))
+    ]
     original = _comparison_provider(START, "revision-a")
     assert any(capture["ha_versions"] == [original.version] for capture in captures)
 

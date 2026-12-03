@@ -3,6 +3,7 @@
 import asyncio
 
 from open_energy_planner.solar import api as solar_api
+from open_energy_planner.solar.forecast_build import ForecastInputs
 from open_energy_planner.solar.runtime import SolarRuntime
 from open_energy_planner.solar.wire import configuration_document
 from tests.app.forecast.support.http import configure_forecasts, running_forecasts
@@ -64,12 +65,15 @@ def test_provider_geometry_replacement_retires_captured_forecast_revision(tmp_pa
 
         async def hold_original_geometry(runtime, job):
             """Pause the first linked configuration and run the actual captured worker afterwards."""
-            configuration = job[1]
+            assert isinstance(job, ForecastInputs)
+            configuration = job.configuration
             source = configuration.sources[0]
             if source.ha_imports and source.panels[0].tilt == 25:
                 captured_versions.append(configuration.version)
                 captured.set()
                 await release.wait()
+                assert job[1] is configuration
+                return await original_worker(runtime, tuple(job))
             return await original_worker(runtime, job)
 
         def observe_install(runtime, result, now):
