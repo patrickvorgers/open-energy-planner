@@ -19,8 +19,8 @@ from custom_components.open_energy_planner.const import DOMAIN
 from tests.custom_component.support.chain import running_chain
 
 
-@pytest.mark.parametrize("device_remains", [False, True])
-def test_appliance_event_and_expiry_notice_follow_admitted_attempt(device_remains):
+@pytest.mark.parametrize("device_state", ["removed", "present", "late"])
+def test_appliance_event_and_expiry_notice_follow_admitted_attempt(device_state):
     """Emit fresh requests, report expiry once and clear the notice on recovery."""
     from homeassistant.components import persistent_notification
     from homeassistant.core import callback
@@ -34,11 +34,16 @@ def test_appliance_event_and_expiry_notice_follow_admitted_attempt(device_remain
             entity = "sensor.synthetic_appliance_attempt"
             identity = consumer_identity(entity)
             registry = dr.async_get(hass)
-            device = registry.async_get_or_create(
-                config_entry_id=entry.entry_id,
-                identifiers={(DOMAIN, projection_id(entry) + "_" + identity)},
-                name="Synthetic appliance attempt",
-            )
+
+            def register_device():
+                """Register the device before or after the first projection."""
+                return registry.async_get_or_create(
+                    config_entry_id=entry.entry_id,
+                    identifiers={(DOMAIN, projection_id(entry) + "_" + identity)},
+                    name="Synthetic appliance attempt",
+                )
+
+            device = register_device() if device_state != "late" else None
             coordinator = SimpleNamespace(
                 hass=hass, entry=entry, consumer_forecasts={"options": [{"entity_id": entity}]}
             )
@@ -88,8 +93,14 @@ def test_appliance_event_and_expiry_notice_follow_admitted_attempt(device_remain
                 publish("requested", active, requested=True)
                 publish("requested", expired, requested=True)
                 publish("start_not_confirmed", expired)
+                if device_state == "late":
+                    await hass.async_block_till_done()
+                    assert create.call_count == 1
+                    assert not events
+                    device = register_device()
                 publish("start_not_confirmed", expired)
-                if not device_remains:
+                publish("start_not_confirmed", expired)
+                if device_state == "removed":
                     registry.async_remove_device(device.id)
                 publish("cancelled", expired)
                 publish("cancelled", expired)
@@ -99,20 +110,18 @@ def test_appliance_event_and_expiry_notice_follow_admitted_attempt(device_remain
                 dismiss.assert_called_once_with(hass, notification_id)
             await hass.async_block_till_done()
             attempt = {"device_id": device.id, "task_id": "task", "attempt_id": "attempt"}
-            assert events[:2] == [
-                (f"{DOMAIN}_appliance_request", {**attempt, "expires_at": active}),
-                (f"{DOMAIN}_appliance_expired", attempt),
-            ]
-            assert events[2:] == (
-                [
+            expected = []
+            if device_state != "late":
+                expected.append((f"{DOMAIN}_appliance_request", {**attempt, "expires_at": active}))
+            expected.append((f"{DOMAIN}_appliance_expired", attempt))
+            if device_state != "removed":
+                expected.append(
                     (
                         f"{DOMAIN}_appliance_cancelled",
                         {**attempt, "previous_status": "start_not_confirmed"},
                     )
-                ]
-                if device_remains
-                else []
-            )
+                )
+            assert events == expected
 
     asyncio.run(scenario())
 

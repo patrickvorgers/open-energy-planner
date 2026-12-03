@@ -379,7 +379,7 @@ def _append_flow(desired, members, energy):
 
 @dataclass(frozen=True)
 class _GridEvidence:
-    """Keep the original Recorder resolutions and their source ownership together."""
+    """Index normalized Recorder data and source ownership for repair, including inferred points."""
 
     hours: dict
     fine: dict

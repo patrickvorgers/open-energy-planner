@@ -138,11 +138,13 @@ def test_seeded_fixture_repairs_native_recorder_origin_once(mode, monkeypatch):
             applied = await _repair(hass, action)
             assert applied["applied"] and applied["journal_status"] == "completed"
 
-            repaired = (await _solar_statistics(hass, recorder, source, start))[5]
+            repaired_hour = await _solar_statistics(hass, recorder, source, start)
+            repaired = repaired_hour[5]
             assert repaired["state"] == pytest.approx(original["state"])
             assert repaired["sum"] == pytest.approx(original["sum"])
             replay = await _repair(hass, action)
             assert not replay["applied"] and replay["repairs"] == []
+            assert await _solar_statistics(hass, recorder, source, start) == repaired_hour
             journal = await Store(
                 hass, 1, "oep_test_balance_repairs." + entry.entry_id
             ).async_load()

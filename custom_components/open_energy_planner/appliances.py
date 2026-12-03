@@ -266,11 +266,16 @@ def receive(coordinator, value):
     known = {item["entity_id"] for item in coordinator.consumer_forecasts.get("options", [])}
     rows = validated_appliances(value.get("devices", []), known)
     # Validate the entire optional document before publishing any event.
+    previously_pending = getattr(coordinator, "pending_appliance_expiry_events", set())
+    still_pending = set()
     for row in rows:
-        identity = consumer_identity(row["entity_id"])
-        ApplianceEvents.for_device(coordinator, identity).publish(
-            row, old.get(row["entity_id"], {})
-        )
+        entity_id = row["entity_id"]
+        identity = consumer_identity(entity_id)
+        if ApplianceEvents.for_device(coordinator, identity).publish(
+            row, old.get(entity_id, {}), expiry_event_pending=entity_id in previously_pending
+        ):
+            still_pending.add(entity_id)
+    coordinator.pending_appliance_expiry_events = still_pending
     coordinator.appliances = {**value, "devices": rows}
 
 
