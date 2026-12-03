@@ -14,6 +14,7 @@ from open_energy_planner.storage.adapters.lifecycle.schema import DOCUMENT_METAD
 from open_energy_planner.storage.adapters.payloads import encode_payload
 from tests.database.support.backends import BACKENDS
 from tests.database.support.document_retention import finish_index
+from tests.database.support.forecast_blocks import forecast
 
 NOW = datetime(2026, 5, 1, 12, tzinfo=UTC)
 
@@ -25,9 +26,12 @@ def test_steady_state_expiry_never_loads_large_forecast_or_unrelated_archive_bod
     _runtime, _store, maintenance, engine, _plans = settlement
     solar, unrelated = SqlDocuments(engine, "solar"), SqlDocuments(engine, "contracts")
     padding = "synthetic archived forecast evidence " * 2048
+    steps = forecast(0, 24)["forecast"]["steps"]
     for index in range(160):
         identity = f"{index:064x}"
-        solar.write(f"forecast-{identity}.json", {"version": identity, "detail": padding})
+        solar.write(
+            f"forecast-{identity}.json", {"version": identity, "detail": padding, "steps": steps}
+        )
     for index in range(400):
         unrelated.write(f"unrelated-{index:04}.json", {"configuration": padding})
     with engine.begin() as connection:
@@ -60,7 +64,7 @@ def test_steady_state_expiry_never_loads_large_forecast_or_unrelated_archive_bod
         event.remove(engine, "before_cursor_execute", capture)
     assert removed == 128
     assert len(decoded) == 1
-    assert len(statements) <= 800
+    assert len(statements) <= 800, len(statements)
     payload_reads = [
         statement
         for statement in statements

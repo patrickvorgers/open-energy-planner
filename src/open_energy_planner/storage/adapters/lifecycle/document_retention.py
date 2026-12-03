@@ -8,7 +8,8 @@ from sqlalchemy import and_, or_, select
 
 from open_energy_planner.storage.adapters.forecast_blocks import (
     FORECAST_PAYLOAD_PREFIX,
-    forget_forecast_links,
+    collect_unused_forecast_blocks,
+    forecast_block_ids,
     unpack_document,
     unpack_documents,
 )
@@ -261,6 +262,7 @@ def _expire(connection, progress, now):
     rows = _expiry_candidates(connection, cursor, cutoff)
     removed = 0
     expired = defaultdict(list)
+    affected_blocks = set()
     for row in rows:
         namespace, identity = row["namespace"], row["identity"]
         family = _old_family(connection, namespace, identity, cutoff)
@@ -271,7 +273,7 @@ def _expire(connection, progress, now):
         if not names or _referenced(connection, namespace, identity, names):
             continue
         # Later protection checks must already see these owners as absent.
-        forget_forecast_links(connection, namespace, names)
+        affected_blocks.update(forecast_block_ids(connection, namespace, names))
         connection.execute(
             DOCUMENTS.delete().where(
                 DOCUMENTS.c.namespace == namespace, DOCUMENTS.c.name.in_(names)
@@ -282,6 +284,7 @@ def _expire(connection, progress, now):
     else:
         if len(rows) < DOCUMENT_RETENTION_BATCH_ROWS:
             cursor = None
+    collect_unused_forecast_blocks(connection, affected_blocks)
     for namespace, names in expired.items():
         forget_documents(connection, namespace, names)
     return removed, {"stage": "complete", "after": cursor}

@@ -263,12 +263,19 @@ FORECAST_MANIFESTS = archive_table(
     Column("namespace", text_key(IDENTITY_LENGTH), nullable=False),
     Column("name", text_key(IDENTITY_LENGTH), nullable=False),
     UniqueConstraint("namespace", "name"),
-    ForeignKeyConstraint(("namespace", "name"), (DOCUMENTS.c.namespace, DOCUMENTS.c.name)),
+    ForeignKeyConstraint(
+        ("namespace", "name"), (DOCUMENTS.c.namespace, DOCUMENTS.c.name), ondelete="CASCADE"
+    ),
 )
 
 FORECAST_BLOCK_LINKS = archive_table(
     "oep_forecast_block_links",
-    Column("manifest_id", DOCUMENT_LINK_ID, ForeignKey(FORECAST_MANIFESTS.c.id), primary_key=True),
+    Column(
+        "manifest_id",
+        DOCUMENT_LINK_ID,
+        ForeignKey(FORECAST_MANIFESTS.c.id, ondelete="CASCADE"),
+        primary_key=True,
+    ),
     Column("block_id", DOCUMENT_LINK_ID, ForeignKey(FORECAST_BLOCKS.c.id), primary_key=True),
 )
 FORECAST_BLOCK_LINKS.dialect_options["sqlite"]["with_rowid"] = False

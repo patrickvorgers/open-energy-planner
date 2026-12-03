@@ -11,7 +11,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from open_energy_planner.storage.adapters.forecast_blocks import (
     FORECAST_PAYLOAD_PREFIX,
     archive_has_blocks,
-    forget_forecast_links,
+    collect_unused_forecast_blocks,
+    forecast_block_ids,
     pack_forecast,
     replace_forecast_links,
     unpack_document,
@@ -274,8 +275,9 @@ class SqlDocuments:
         """Idempotently delete one exact namespace-owned identity in the shared transaction."""
         key = self._key(name)
         with self.transaction():
-            forget_forecast_links(self.pending.connection, self.namespace, (name,))
+            block_ids = forecast_block_ids(self.pending.connection, self.namespace, (name,))
             self.pending.connection.execute(DOCUMENTS.delete().where(key))
+            collect_unused_forecast_blocks(self.pending.connection, block_ids)
             forget_documents(self.pending.connection, self.namespace, (name,))
 
     def _forecast_prefix_pages(self, prefix):

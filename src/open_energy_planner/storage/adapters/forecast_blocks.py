@@ -323,7 +323,7 @@ def unpack_document(connection, payload):
     return unpack_documents(connection, ((None, payload),))[None]
 
 
-def _collect_unused(connection, block_ids):
+def collect_unused_forecast_blocks(connection, block_ids):
     """Reclaim only blocks whose last owner no longer exists."""
     for batch in batched(sorted(block_ids), BATCH_IDS):
         connection.execute(
@@ -376,11 +376,20 @@ def replace_forecast_links(connection, namespace, name, block_ids):
         )
     if not block_ids:
         connection.execute(table.delete().where(table.c.id == owner_id))
-    _collect_unused(connection, removed)
+    collect_unused_forecast_blocks(connection, removed)
 
 
-def forget_forecast_links(connection, namespace, names):
-    """Remove owners and collect unreferenced blocks before deleting forecast documents."""
-    for name in names:
-        if archive_has_blocks(namespace, name):
-            replace_forecast_links(connection, namespace, name, set())
+def forecast_block_ids(connection, namespace, names):
+    """Capture affected block IDs before deleting a bounded family of documents."""
+    eligible = [name for name in names if archive_has_blocks(namespace, name)]
+    if not eligible:
+        return set()
+    manifests = FORECAST_MANIFESTS
+    links = FORECAST_BLOCK_LINKS
+    return set(
+        connection.scalars(
+            select(links.c.block_id)
+            .select_from(manifests.join(links))
+            .where(manifests.c.namespace == namespace, manifests.c.name.in_(eligible))
+        )
+    )

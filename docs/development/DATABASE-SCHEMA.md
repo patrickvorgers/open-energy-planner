@@ -499,14 +499,14 @@ and batches their link and metadata cleanup by namespace before committing.
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
 | `id` | Signed BigInteger, PK | Private owner pointer for compact block relations. |
-| `namespace` | String(128), part of unique key and FK | Logical document namespace. The pair with `name` points to `oep_documents`. |
+| `namespace` | String(128), part of unique key and FK | Logical document namespace. The pair with `name` points to `oep_documents`. Document deletion cascades to its manifest. |
 | `name` | String(128), part of unique key and FK | Original document identity within the namespace. |
 
 ### `oep_forecast_block_links`
 
 | Field | Type / key | Meaning and use |
 | --- | --- | --- |
-| `manifest_id` | Signed BigInteger, PK, FK | Owner in `oep_forecast_manifests`. |
+| `manifest_id` | Signed BigInteger, PK, FK | Owner in `oep_forecast_manifests`. Manifest deletion cascades to its links. |
 | `block_id` | Signed BigInteger, PK, FK, indexed | Shared block in `oep_forecast_blocks`. The reverse index protects blocks that still have an owner. |
 
 The link table records ownership once per document and block. The document
