@@ -1,5 +1,6 @@
 """Evaluate original forecast coverage and accuracy without storage or platform access."""
 
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from math import fsum, sqrt
 
@@ -34,21 +35,44 @@ def integral(steps, start, end):
     return total if cursor == end else None
 
 
-def _hourly_issue(prediction, observation, issued, start, maximum, declared_issue):
-    """Return the first applicable reason an hour cannot be scored.
+@dataclass(frozen=True)
+class ForecastComparison:
+    """One source's measurements and eligibility for all its archived forecasts.
 
-    Original coverage, issue time, observed coverage and AC clipping take
-    precedence over the supplied comparison exclusion.
+    The aware window starts on a UTC hour. Include each complete hour that
+    starts before the end boundary, and withhold recent hours using now.
+    An optional receipt identifies the retained measurements' last update.
+    Source-wide exclusions take precedence over hourly exclusions. The
+    optional clipping threshold excludes observations at or above it.
     """
-    if prediction is None:
-        return "Original forecast does not cover this complete hour"
-    if issued > start:
-        return "Forecast was issued after this hour started"
-    if observation is None:
-        return "Completed-hour measurement unavailable"
-    if maximum is not None and observation >= maximum:
-        return "Clipped AC production cannot establish available PV"
-    return declared_issue
+
+    identity: str
+    title: str
+    actual: dict
+    window: tuple[datetime, datetime]
+    now: datetime
+    receipt: str | None = None
+    issue: str | None = None
+    hourly_issues: dict | None = None
+    maximum_comparable_kwh: float | None = None
+
+    def hourly_issue(self, prediction, observation, issued, start):
+        """Return the first applicable reason an hour cannot be scored.
+
+        Original coverage, issue time, observed coverage and AC clipping take
+        precedence over the supplied comparison exclusion.
+        """
+        declared_issue = self.issue or (self.hourly_issues or {}).get(start)
+        if prediction is None:
+            return "Original forecast does not cover this complete hour"
+        if issued > start:
+            return "Forecast was issued after this hour started"
+        if observation is None:
+            return "Completed-hour measurement unavailable"
+        maximum = self.maximum_comparable_kwh
+        if maximum is not None and observation >= maximum:
+            return "Clipped AC production cannot establish available PV"
+        return declared_issue
 
 
 def _accuracy(errors):
@@ -74,62 +98,25 @@ def _accuracy(errors):
     }
 
 
-def series(
-    identity,
-    title,
-    forecast,
-    steps,
-    actual,
-    start,
-    end,
-    now,
-    *,
-    issue=None,
-    receipt=None,
-    maximum_comparable_kwh=None,
-    hourly_issues=None,
-):
+def series(forecast, steps, comparison: ForecastComparison):
     """Score complete hours forecast before their start using comparable measurements.
 
-    Args:
-        identity: Stable series identifier.
-        title: Display title.
-        forecast: Original model/version document with timezone-aware ISO issued_at.
-        steps: Original steps with aware ISO start, duration_h in hours and kwh in kWh.
-        actual: Mapping from aware UTC hour starts to measured energy in kWh.
-        start: Aware inclusive start aligned to whole UTC hours.
-        end: Aware evaluation boundary. Complete hours whose start precedes end
-            are included, even if their end extends beyond it. Align to a whole
-            UTC hour when an exclusive comparison boundary is required.
-        now: Aware evaluation time. Recently completed hours retain the Recorder delay.
-        issue: Optional reason that excludes every hour from scoring.
-        receipt: Optional measurement receipt time copied to last_received_at.
-        maximum_comparable_kwh: Optional hourly clipping threshold in kWh.
-            Observations at or above it are ineligible.
-        hourly_issues: Optional mapping of UTC hour starts to owned exclusion reasons.
-
-    Returns:
-        A series document with original forecast identity, hourly rows, coverage
-        counts and metrics. Rows expose predicted/measured energy and their
-        difference in kWh. Positive bias means overprediction. MAE, bias and RMSE
-        use kWh. WAPE is a percentage. All metrics are None without eligible hours.
-        WAPE is also None when total eligible measured energy is non-positive.
+    The original model/version document supplies the aware ISO issue time.
+    Steps carry an aware ISO start, duration in hours and energy in kWh.
+    The returned rows expose predicted and measured energy and their
+    difference in kWh. Positive bias means overprediction. MAE, bias and
+    RMSE use kWh. WAPE is a percentage. All metrics are unavailable without
+    eligible hours. WAPE also requires positive total measured energy.
     """
+    start, end = comparison.window
     issued = datetime.fromisoformat(forecast["issued_at"])
-    completed = now - timedelta(minutes=RECORDER_DELAY_MINUTES)
+    completed = comparison.now - timedelta(minutes=RECORDER_DELAY_MINUTES)
     rows, errors = [], []
     cursor = start
     while cursor < end:
         prediction = integral(steps, cursor, cursor + HOUR)
-        observation = actual.get(cursor) if cursor + HOUR <= completed else None
-        reason = _hourly_issue(
-            prediction,
-            observation,
-            issued,
-            cursor,
-            maximum_comparable_kwh,
-            issue or (hourly_issues or {}).get(cursor),
-        )
+        observation = comparison.actual.get(cursor) if cursor + HOUR <= completed else None
+        reason = comparison.hourly_issue(prediction, observation, issued, cursor)
         error = prediction - observation if reason is None else None
         if error is not None:
             errors.append((error, observation))
@@ -145,14 +132,14 @@ def series(
         )
         cursor += HOUR
     return {
-        "id": identity,
-        "title": title,
+        "id": comparison.identity,
+        "title": comparison.title,
         "model": forecast["model"],
         "model_label": FORECAST_MODELS.get(forecast["model"], forecast["model"]),
         "forecast_version": forecast["version"],
         "issued_at": forecast["issued_at"],
-        "last_received_at": receipt,
-        "comparison_issue": issue,
+        "last_received_at": comparison.receipt,
+        "comparison_issue": comparison.issue,
         "rows": rows,
         "coverage": {
             "hours": len(rows),

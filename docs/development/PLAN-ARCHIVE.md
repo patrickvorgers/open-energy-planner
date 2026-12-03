@@ -71,6 +71,11 @@ change stored JSON, hash verification or the cache's validated physical inputs.
 ## Retention and payload representation
 
 `lifecycle/retention.py` preserves all original plans for 24 hours, one first publication per UTC quarter until age three days, one per UTC hour until age fourteen days, and one per HA local calendar day thereafter. Active state is always protected. The worker processes at most 32 plan candidates per round with a durable timestamp/ID cursor.
+It evaluates each page in publication order. A later bucket can overlap an earlier
+one at an age cutoff, so its keeper search excludes earlier rows already selected
+for removal. The page detaches activations and removes eligible originals in two
+bounded writes in the same transaction. Each retained context payload is read and
+verified individually before its original becomes eligible.
 
 Publication also stores an independently hash-checked calculation context in `oep_plan_contexts` and a logical activation link in `oep_activation_contexts`. Existing plans are verified and backfilled in bounded batches before deletion is eligible. Thinning clears the old activation foreign key only after its logical identity is durable. Permanent compact control lists preserve Forecast Quality attribution. Original-plan API reads never return a calculation projection as though it were a complete original.
 

@@ -21,12 +21,16 @@ def test_legacy_context_backfill_reads_each_selected_plan_once(settlement):
         connection.execute(PLAN_CONTEXTS.delete())
 
     selects = 0
+    context_inserts = []
 
-    def count(_connection, _cursor, statement, _parameters, _context, _many):
-        """Count real backend SELECTs, including all immutable record and value verification."""
+    def count(_connection, _cursor, statement, _parameters, _context, many):
+        """Count immutable reads and context writes on the actual backend cursor."""
         nonlocal selects
-        if statement.lstrip().upper().startswith("SELECT "):
+        statement = statement.lstrip().upper()
+        if statement.startswith("SELECT "):
             selects += 1
+        elif statement.startswith("INSERT INTO OEP_PLAN_CONTEXTS "):
+            context_inserts.append(many)
 
     event.listen(engine, "before_cursor_execute", count)
     try:
@@ -35,6 +39,7 @@ def test_legacy_context_backfill_reads_each_selected_plan_once(settlement):
         event.remove(engine, "before_cursor_execute", count)
 
     assert first_batch == {"contexts": 32, "activations": 32}
+    assert context_inserts == [True]
     # Two candidate selectors plus the root, snapshot and problem records per original.
     assert selects <= 2 + 3 * 32
     # The starting plan has a recorded activation and the fixture's historical activation.

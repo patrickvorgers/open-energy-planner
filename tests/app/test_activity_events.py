@@ -575,6 +575,145 @@ def test_history_writer_survives_unexpected_row_failure(tmp_path, monkeypatch, f
     assert failure.__name__ in diagnostics[0].getMessage()
 
 
+def _model_activity_evidence(store, events, operation):
+    """Seed the original immutable plan and optional accepted capture."""
+    from types import SimpleNamespace
+
+    from open_energy_planner.forecast_selection.runtime import ModelSelection
+    from open_energy_planner.solar.calculation.model import version
+
+    capture = {
+        "start": (NOW - timedelta(days=2)).isoformat(),
+        "end": NOW.isoformat(),
+        "original_plan_id": "synthetic-plan",
+        "contract_version": "synthetic-contract",
+    }
+    original = {
+        "valid_until": (NOW + timedelta(hours=1)).isoformat(),
+        "market_area": "NL",
+        "currency": "EUR",
+        "input_snapshot": {
+            "problem": {
+                "intervals": [
+                    {
+                        "start": (NOW + timedelta(hours=48)).isoformat(),
+                        "duration_h": 1,
+                    }
+                ]
+            }
+        },
+    }
+    family = {"windows": [], "pending": None}
+    if operation == "evaluate":
+        family["pending"] = version(capture)
+        store.commit("family", family, capture=capture)
+    runtime = ModelSelection(
+        store,
+        SimpleNamespace(get_plan=lambda _identity: original),
+        SimpleNamespace(frames=lambda *args, **kwargs: [], published=lambda *args: []),
+        SimpleNamespace(load=lambda _identity: None),
+        None,
+    )
+    runtime.events = events
+    return capture, original, family, runtime
+
+
+def _hold_activity_until_evidence_commit(monkeypatch, context, fixture, result_status):
+    """Delay terminal activity until the actual owner has durably accepted the result."""
+    from copy import deepcopy
+
+    runtime, store, events = context
+    capture, operation = fixture
+    status = "ok" if result_status in ("ok", "commit_failed") else result_status
+    result = {
+        "status": status,
+        "value": capture if operation == "capture" else {"score": 1},
+        "issue": "Settlement evidence is pending."
+        if status == "pending"
+        else "Calculation failed.",
+    }
+    monkeypatch.setattr(runtime, "_execute", lambda _payload: result)
+    prior_state = deepcopy(store.state)
+    commit = store.commit
+
+    def accept(*args, **kwargs):
+        """Verify no usable completion is published before the owning store commits."""
+        assert events.running
+        if result_status == "commit_failed":
+            raise OSError("synthetic commit failure")
+        commit(*args, **kwargs)
+
+    monkeypatch.setattr(store, "commit", accept)
+    return prior_state
+
+
+async def _run_model_activity_advance(context, inputs, result_status):
+    """Execute one real thread-backed advance and keep the original commit on failure."""
+    runtime, store, events = context
+    original, family, elapsed, prior_state = inputs
+    if result_status == "pending":
+        # A pending first attempt must not create a failure episode.
+        assert events.failed == set()
+    else:
+        failed = await events.start("models", "training", "Earlier comparison")
+        await events.finish(failed, Outcome.FAILED, "Earlier failure.")
+    cursor = events.cursor
+    if result_status == "commit_failed":
+        with pytest.raises(OSError, match="synthetic commit"):
+            await asyncio.to_thread(
+                runtime._advance, original, {"family_id": "family"}, family, NOW + elapsed
+            )
+        assert store.state == prior_state
+    else:
+        assert await asyncio.to_thread(
+            runtime._advance, original, {"family_id": "family"}, family, NOW + elapsed
+        )
+    await events.flush()
+    return cursor
+
+
+def _assert_model_terminal_activity(events, cursor, result_status, expected_outcome):
+    """Verify one terminal outcome and the corresponding public module health."""
+    terminal = [
+        row["value"]
+        for row in events.changes(cursor)["events"]
+        if row["topic"] == "activity" and row["value"]["state"] != "running"
+    ]
+    assert len(terminal) == 1
+    row = terminal[0]
+    assert row["state"] == expected_outcome
+    assert row["recovered"] is (result_status == "ok")
+    assert row["usable"] is (result_status == "ok")
+    assert (("models", "training") in events.failed) is (expected_outcome == "failed")
+    health = events.health["models"]
+    assert health["state"] == (
+        "available"
+        if result_status == "ok"
+        else "unknown"
+        if expected_outcome == "skipped"
+        else "degraded"
+    )
+    return row
+
+
+def _assert_pending_model_evidence(store, capture, row, expected_outcome):
+    """Preserve delayed and abandoned comparison evidence independently of the notification."""
+    from open_energy_planner.solar.calculation.model import version
+
+    retained = store.state["families"]["family"]
+    if expected_outcome == "skipped":
+        assert retained["pending"] == version(capture)
+        assert retained["retry_after"] is not None
+    else:
+        assert retained["pending"] is None and retained["retry_after"] is None
+        assert (
+            store.read("evaluation", retained["last_failure"])["issue"]
+            == "Settlement evidence is pending."
+        )
+        assert "pending" not in row["detail"].lower()
+    assert store.read("capture", version(capture)) == capture
+
+
 @pytest.mark.parametrize(
     ("operation", "result_status", "elapsed", "expected_outcome"),
     [
@@ -597,12 +736,7 @@ def test_model_activity_waits_for_accepted_evidence(
     tmp_path, monkeypatch, operation, result_status, elapsed, expected_outcome
 ):
     """Only retryable evidence is pending. Abandonment fails and accepted writes alone recover."""
-    from copy import deepcopy
-    from types import SimpleNamespace
-
-    from open_energy_planner.forecast_selection.runtime import ModelSelection
     from open_energy_planner.forecast_selection.storage import SelectionStore
-    from open_energy_planner.solar.calculation.model import version
     from open_energy_planner.storage.adapters.documents import SqlDocuments
 
     async def scenario():
@@ -611,110 +745,17 @@ def test_model_activity_waits_for_accepted_evidence(
         store = SelectionStore(SqlDocuments(repository.engine, "planning"))
         events = Events(ActivityStore(repository.engine), lambda: NOW)
         events.loop = asyncio.get_running_loop()
-        capture = {
-            "start": (NOW - timedelta(days=2)).isoformat(),
-            "end": NOW.isoformat(),
-            "original_plan_id": "synthetic-plan",
-            "contract_version": "synthetic-contract",
-        }
-        original = {
-            "valid_until": (NOW + timedelta(hours=1)).isoformat(),
-            "market_area": "NL",
-            "currency": "EUR",
-            "input_snapshot": {
-                "problem": {
-                    "intervals": [
-                        {
-                            "start": (NOW + timedelta(hours=48)).isoformat(),
-                            "duration_h": 1,
-                        }
-                    ]
-                }
-            },
-        }
-        family = {"windows": [], "pending": None}
-        if operation == "evaluate":
-            family["pending"] = version(capture)
-            store.commit("family", family, capture=capture)
-        runtime = ModelSelection(
-            store,
-            SimpleNamespace(get_plan=lambda _identity: original),
-            SimpleNamespace(frames=lambda *args, **kwargs: [], published=lambda *args: []),
-            SimpleNamespace(load=lambda _identity: None),
-            None,
+        capture, original, family, runtime = _model_activity_evidence(store, events, operation)
+        prior_state = _hold_activity_until_evidence_commit(
+            monkeypatch, (runtime, store, events), (capture, operation), result_status
         )
-        runtime.events = events
-        status = "ok" if result_status in ("ok", "commit_failed") else result_status
-        result = {
-            "status": status,
-            "value": capture if operation == "capture" else {"score": 1},
-            "issue": "Settlement evidence is pending."
-            if status == "pending"
-            else "Calculation failed.",
-        }
-        monkeypatch.setattr(runtime, "_execute", lambda _payload: result)
-        prior_state = deepcopy(store.state)
-        commit = store.commit
-
-        def accept(*args, **kwargs):
-            """Verify no usable completion is published before the owning store commits."""
-            assert events.running
-            if result_status == "commit_failed":
-                raise OSError("synthetic commit failure")
-            commit(*args, **kwargs)
-
-        monkeypatch.setattr(store, "commit", accept)
         try:
-            if result_status == "pending":
-                # A pending first attempt must not create a failure episode.
-                assert events.failed == set()
-            else:
-                failed = await events.start("models", "training", "Earlier comparison")
-                await events.finish(failed, Outcome.FAILED, "Earlier failure.")
-            cursor = events.cursor
-            if result_status == "commit_failed":
-                with pytest.raises(OSError, match="synthetic commit"):
-                    await asyncio.to_thread(
-                        runtime._advance, original, {"family_id": "family"}, family, NOW + elapsed
-                    )
-                assert store.state == prior_state
-            else:
-                assert await asyncio.to_thread(
-                    runtime._advance, original, {"family_id": "family"}, family, NOW + elapsed
-                )
-            await events.flush()
-            terminal = [
-                row["value"]
-                for row in events.changes(cursor)["events"]
-                if row["topic"] == "activity" and row["value"]["state"] != "running"
-            ]
-            assert len(terminal) == 1
-            row = terminal[0]
-            assert row["state"] == expected_outcome
-            assert row["recovered"] is (result_status == "ok")
-            assert row["usable"] is (result_status == "ok")
-            assert (("models", "training") in events.failed) is (expected_outcome == "failed")
-            health = events.health["models"]
-            assert health["state"] == (
-                "available"
-                if result_status == "ok"
-                else "unknown"
-                if expected_outcome == "skipped"
-                else "degraded"
+            cursor = await _run_model_activity_advance(
+                (runtime, store, events), (original, family, elapsed, prior_state), result_status
             )
+            row = _assert_model_terminal_activity(events, cursor, result_status, expected_outcome)
             if result_status == "pending" and operation == "evaluate":
-                retained = store.state["families"]["family"]
-                if expected_outcome == "skipped":
-                    assert retained["pending"] == version(capture)
-                    assert retained["retry_after"] is not None
-                else:
-                    assert retained["pending"] is None and retained["retry_after"] is None
-                    assert (
-                        store.read("evaluation", retained["last_failure"])["issue"]
-                        == "Settlement evidence is pending."
-                    )
-                    assert "pending" not in row["detail"].lower()
-                assert store.read("capture", version(capture)) == capture
+                _assert_pending_model_evidence(store, capture, row, expected_outcome)
         finally:
             await events.close()
             repository.close()

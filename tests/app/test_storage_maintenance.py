@@ -419,12 +419,41 @@ def test_transfer_waits_for_inflight_writes_and_worker_shutdown(tmp_path, monkey
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("boundary", ["intent", "release", "selection", "startup-completion"])
+async def _exercise_replacement_boundary(client, host, monkeypatch, boundary):
+    """Reach the selected publication boundary through the public start or managed transfer."""
+    from open_energy_planner.runtime import maintenance
+
+    if boundary == "intent":
+        host.preflight = ("durability-proof", None, SECRET_URL)
+        response = await client.post(
+            "/v1/storage/migration/start",
+            headers=HEADERS,
+            json={"check_id": "durability-proof", "overwrite": True},
+        )
+        assert response.status == 503
+        assert "restart the app" in await response.text()
+    elif boundary == "startup-completion":
+        await host.restart()
+    else:
+        monkeypatch.setattr(maintenance, "migrate_archive", lambda *args, **kwargs: {})
+        await host.transfer()
+
+
+@pytest.mark.parametrize(
+    ("boundary", "replacement_key", "replacement_value"),
+    [
+        ("intent", "phase", "preparing"),
+        ("release", "released", True),
+        ("selection", "filename", "database-selection.json"),
+        ("startup-completion", "phase", "completed"),
+    ],
+    ids=["intent", "release", "selection", "startup-completion"],
+)
 def test_post_replace_failure_preserves_release_boundary_and_closes_admission(
-    tmp_path, monkeypatch, boundary
+    tmp_path, monkeypatch, boundary, replacement_key, replacement_value
 ):
     """A visible replacement followed by a durability error must not restore stale release state or serve writes."""
-    from open_energy_planner.runtime import maintenance
+    from open_energy_planner.runtime.maintenance import MaintenanceHost
     from open_energy_planner.storage.adapters.lifecycle import maintenance as lifecycle
     from open_energy_planner.storage.adapters.lifecycle.files import BootstrapDurabilityError
 
@@ -440,33 +469,14 @@ def test_post_replace_failure_preserves_release_boundary_and_closes_admission(
             def fail_after_replace(target, document, **options):
                 """Retain the new visible document while reporting a failed directory durability flush."""
                 original_write(target, document, **options)
-                if (
-                    boundary == "intent"
-                    and document.get("phase") == "preparing"
-                    or boundary == "release"
-                    and document.get("released")
-                    or boundary == "selection"
-                    and target.name == "database-selection.json"
-                    or boundary == "startup-completion"
-                    and document.get("phase") == "completed"
-                ):
+                replaced = (
+                    target.name if replacement_key == "filename" else document.get(replacement_key)
+                )
+                if replaced == replacement_value:
                     raise BootstrapDurabilityError("fixture directory flush failed")
 
             monkeypatch.setattr(lifecycle, "atomic_json", fail_after_replace)
-            if boundary == "intent":
-                host.preflight = ("durability-proof", None, SECRET_URL)
-                response = await client.post(
-                    "/v1/storage/migration/start",
-                    headers=HEADERS,
-                    json={"check_id": "durability-proof", "overwrite": True},
-                )
-                assert response.status == 503
-                assert "restart the app" in await response.text()
-            elif boundary == "startup-completion":
-                await host.restart()
-            else:
-                monkeypatch.setattr(maintenance, "migrate_archive", lambda *args, **kwargs: {})
-                await host.transfer()
+            await _exercise_replacement_boundary(client, host, monkeypatch, boundary)
             saved = read_private(tmp_path, JOURNAL_FILE)
             assert saved["released"] is (boundary != "intent")
             assert host.journal["released"] == saved["released"]
@@ -477,9 +487,7 @@ def test_post_replace_failure_preserves_release_boundary_and_closes_admission(
                 assert host.journal == saved
             else:
                 assert host.status()["can_retry"] and not host.status()["can_restore"]
-            reopened = maintenance.MaintenanceHost(
-                tmp_path, TOKEN, create_app, {"source": "home_assistant"}
-            )
+            reopened = MaintenanceHost(tmp_path, TOKEN, create_app, {"source": "home_assistant"})
             assert reopened.journal["released"] == saved["released"]
 
     asyncio.run(scenario())
