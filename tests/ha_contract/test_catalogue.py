@@ -303,19 +303,110 @@ def test_identity_free_battery_requires_current_energy_association(tmp_path, ass
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize("failed_save", [False, True])
-def test_energy_membership_rejects_independent_writes_and_projects_pending_devices(
-    tmp_path, monkeypatch, failed_save
-):
-    """Energy owns membership: removal revokes active state and retains history. A failed save preserves settings while keeping the plan revoked."""
+async def _configure_catalogue_solar_member(client, headers, tmp_path):
+    """Reject independent writes, then install the configuration owned by HA Energy."""
+    from tests.app.installation.test_installation_app import installation
+
+    metadata = setup_metadata()
+    assert (await client.post("/v1/ha/catalogue", headers=headers, json=metadata)).status == 200
+    solar = {
+        "sources": [
+            {
+                "source_id": "roof",
+                "entity_id": "sensor.roof",
+                "inverter_id": "roof",
+                "capacity_w": 3000,
+                "orientation": "south",
+            }
+        ],
+        "inverters": [{"inverter_id": "roof", "ac_limit_w": 3000}],
+    }
+    response = await client.put("/v1/solar", headers=headers, json=solar)
+    assert response.status == 400
+    assert not list_documents(tmp_path, "solar")
+    response = await client.put("/v1/installation", headers=headers, json=installation(1))
+    assert response.status == 400
+    assert not list_documents(tmp_path, "installation")
+    metadata["suggestions"].update(solar=True, solar_sources=["sensor.roof"])
+    metadata["suggestions"]["solar_configurations"] = [
+        {
+            "entity_id": "sensor.roof",
+            "providers": [],
+            "issue": "solar_configuration_not_available",
+        }
+    ]
+    metadata["suggestions"]["terms"].append({"entity_id": "sensor.roof", "sign": 1})
+    assert (await client.post("/v1/ha/catalogue", headers=headers, json=metadata)).status == 200
+    state = await (await client.get("/v1/setup", headers=headers)).json()
+    device = state["devices"][0]
+    assert device["configured"] is False and device["energy_entity"] == "sensor.roof"
+    assert (
+        state["devices"]
+        == (await (await client.get("/v1/setup", headers=headers)).json())["devices"]
+    )
+    assert (
+        await client.put("/v1/solar", headers=headers, json={"sources": [], "inverters": []})
+    ).status == 400
+
+    physical_body = installation()
+    assert (await client.put("/v1/installation", headers=headers, json=physical_body)).status == 200
+    demand_body = {
+        "terms": metadata["suggestions"]["terms"],
+        "annual_kwh": 3500,
+        "timezone": "Europe/Amsterdam",
+    }
+    assert (await client.put("/v1/demand", headers=headers, json=demand_body)).status == 200
+    assert (await client.put("/v1/solar", headers=headers, json=solar)).status == 200
+    return metadata, solar, device
+
+
+def _assert_catalogue_removal_projection(metadata, solar, device):
+    """Check that the remaining Energy membership excludes the previously configured roof."""
     from copy import deepcopy
     from dataclasses import replace
 
     from open_energy_planner.demand.wire import parse_configuration as parse_demand
     from open_energy_planner.installation.storage import parse as parse_installation
+    from open_energy_planner.solar.wire import parse_configuration as parse_solar
+    from tests.app.installation.test_installation_app import installation
+
+    catalogue = HACatalogue()
+    catalogue.receive(metadata, datetime.now(UTC))
+    physical = parse_installation(installation())
+    pv = parse_solar(solar)
+    demand = parse_demand(
+        {
+            "terms": metadata["suggestions"]["terms"],
+            "annual_kwh": 3500,
+            "timezone": "Europe/Amsterdam",
+        }
+    )
+    assert catalogue.configuration_issue(physical, pv, demand, required=True) is None
+    known = [{**device, "configured": True, "configuration": {"capacity_w": 3000}}]
+    changed = deepcopy(metadata)
+    changed["suggestions"].update(solar=False, solar_sources=[])
+    changed["suggestions"]["solar_configurations"] = []
+    changed["suggestions"]["terms"] = changed["suggestions"]["terms"][:1]
+    catalogue.receive(changed, datetime.now(UTC))
+    assert catalogue.devices(known) == []
+    assert (
+        catalogue.configuration_issue(physical, pv, demand, required=True)
+        == "energy_configuration_changed"
+    )
+    assert pv.sources[0].source_id == "roof"
+    assert (
+        catalogue.configuration_issue(replace(physical, batteries=()), pv, demand)
+        == "energy_configuration_changed"
+    )
+
+
+@pytest.mark.parametrize("failed_save", [False, True])
+def test_energy_membership_rejects_independent_writes_and_projects_pending_devices(
+    tmp_path, monkeypatch, failed_save
+):
+    """Energy owns membership: removal revokes active state and retains history. A failed save preserves settings while keeping the plan revoked."""
     from open_energy_planner.live_inputs import LiveInputs
     from open_energy_planner.solar.storage import SolarStore
-    from open_energy_planner.solar.wire import parse_configuration as parse_solar
     from open_energy_planner.synthetic import capture
     from tests.ha_contract.support.commands import command_plan
 
@@ -337,66 +428,9 @@ def test_energy_membership_rejects_independent_writes_and_projects_pending_devic
         async with TestClient(
             TestServer(create_app(tmp_path, "setup-test-token-0123456789", source="home_assistant"))
         ) as client:
-            metadata = setup_metadata()
-            assert (
-                await client.post("/v1/ha/catalogue", headers=headers, json=metadata)
-            ).status == 200
-            solar = {
-                "sources": [
-                    {
-                        "source_id": "roof",
-                        "entity_id": "sensor.roof",
-                        "inverter_id": "roof",
-                        "capacity_w": 3000,
-                        "orientation": "south",
-                    }
-                ],
-                "inverters": [{"inverter_id": "roof", "ac_limit_w": 3000}],
-            }
-            response = await client.put("/v1/solar", headers=headers, json=solar)
-            assert response.status == 400
-            assert not list_documents(tmp_path, "solar")
-            from tests.app.installation.test_installation_app import installation
-
-            response = await client.put("/v1/installation", headers=headers, json=installation(1))
-            assert response.status == 400
-            assert not list_documents(tmp_path, "installation")
-            metadata["suggestions"].update(solar=True, solar_sources=["sensor.roof"])
-            metadata["suggestions"]["solar_configurations"] = [
-                {
-                    "entity_id": "sensor.roof",
-                    "providers": [],
-                    "issue": "solar_configuration_not_available",
-                }
-            ]
-            metadata["suggestions"]["terms"].append({"entity_id": "sensor.roof", "sign": 1})
-            assert (
-                await client.post("/v1/ha/catalogue", headers=headers, json=metadata)
-            ).status == 200
-            state = await (await client.get("/v1/setup", headers=headers)).json()
-            device = state["devices"][0]
-            assert device["configured"] is False and device["energy_entity"] == "sensor.roof"
-            assert (
-                state["devices"]
-                == (await (await client.get("/v1/setup", headers=headers)).json())["devices"]
+            metadata, solar, device = await _configure_catalogue_solar_member(
+                client, headers, tmp_path
             )
-            assert (
-                await client.put(
-                    "/v1/solar", headers=headers, json={"sources": [], "inverters": []}
-                )
-            ).status == 400
-
-            physical_body = installation()
-            assert (
-                await client.put("/v1/installation", headers=headers, json=physical_body)
-            ).status == 200
-            demand_body = {
-                "terms": metadata["suggestions"]["terms"],
-                "annual_kwh": 3500,
-                "timezone": "Europe/Amsterdam",
-            }
-            assert (await client.put("/v1/demand", headers=headers, json=demand_body)).status == 200
-            assert (await client.put("/v1/solar", headers=headers, json=solar)).status == 200
             before = await (await client.get("/v1/setup", headers=headers)).json()
             removed = setup_metadata()
             invalidations.clear()
@@ -442,34 +476,7 @@ def test_energy_membership_rejects_independent_writes_and_projects_pending_devic
                 tmp_path, "solar"
             )
 
-            catalogue = HACatalogue()
-            catalogue.receive(metadata, datetime.now(UTC))
-            physical = parse_installation(installation())
-            pv = parse_solar(solar)
-            demand = parse_demand(
-                {
-                    "terms": metadata["suggestions"]["terms"],
-                    "annual_kwh": 3500,
-                    "timezone": "Europe/Amsterdam",
-                }
-            )
-            assert catalogue.configuration_issue(physical, pv, demand, required=True) is None
-            known = [{**device, "configured": True, "configuration": {"capacity_w": 3000}}]
-            changed = deepcopy(metadata)
-            changed["suggestions"].update(solar=False, solar_sources=[])
-            changed["suggestions"]["solar_configurations"] = []
-            changed["suggestions"]["terms"] = changed["suggestions"]["terms"][:1]
-            catalogue.receive(changed, datetime.now(UTC))
-            assert catalogue.devices(known) == []
-            assert (
-                catalogue.configuration_issue(physical, pv, demand, required=True)
-                == "energy_configuration_changed"
-            )
-            assert pv.sources[0].source_id == "roof"
-            assert (
-                catalogue.configuration_issue(replace(physical, batteries=()), pv, demand)
-                == "energy_configuration_changed"
-            )
+            _assert_catalogue_removal_projection(metadata, solar, device)
 
     asyncio.run(scenario())
 
