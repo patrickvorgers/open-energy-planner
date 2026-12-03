@@ -10,7 +10,7 @@ from .calculation.model import version
 from .curtailment import archive_feedback
 from .wire import document
 
-_LOGGER = logging.getLogger("open_energy_planner.solar.runtime")
+_LOGGER = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)

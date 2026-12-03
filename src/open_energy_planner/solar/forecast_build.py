@@ -15,7 +15,7 @@ from .source_selection import choose_sources, ha_energies
 from .wire import document, forecast_document
 
 EAST_WEST_ARRAY_SHARE = 0.5
-_LOGGER = logging.getLogger("open_energy_planner.solar.runtime")
+_LOGGER = logging.getLogger(__name__)
 
 
 class ForecastInputs(NamedTuple):
