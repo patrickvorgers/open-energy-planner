@@ -129,7 +129,12 @@ def _apply_meter_delta(checkpoint, previous_session, evidence, charger, vehicle)
 
 
 def _validated_meter_interval(checkpoint, previous_session, charger, vehicle):
-    """Advance the counter only across a plausible positive interval."""
+    """Return a creditable interval and maintain the meter baseline.
+
+    Older samples restore the previous baseline. Same-time and newer samples
+    keep the current baseline, including resets and implausible jumps without
+    energy credit.
+    """
     delta = checkpoint["energy_kwh"] - previous_session["energy_kwh"]
     baseline_at = previous_session["energy_at"]
     baseline = instant(baseline_at)
