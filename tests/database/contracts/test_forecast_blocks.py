@@ -123,6 +123,10 @@ def test_block_queries_are_batched_and_restored_documents_are_detached(archive):
         assert restored == {FULL: full, EDGE: edge}
         restored[FULL]["forecast"]["steps"][12]["kwh"] = 42
         assert restored[EDGE] == edge
+        statements.clear()
+        maintenance = SqlDocuments(engine, "savings")
+        assert maintain_documents(maintenance, datetime.now(UTC)) == 0
+        assert statements == ["SELECT"]
 
 
 @contextmanager

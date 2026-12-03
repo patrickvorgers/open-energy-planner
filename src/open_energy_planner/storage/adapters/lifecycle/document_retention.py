@@ -7,8 +7,10 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import and_, or_, select
 
 from open_energy_planner.storage.adapters.forecast_blocks import (
+    FORECAST_PAYLOAD_PREFIX,
     forget_forecast_links,
     unpack_document,
+    unpack_documents,
 )
 from open_energy_planner.storage.adapters.payloads import decode_payload
 
@@ -91,8 +93,20 @@ def _backfill(connection, progress, now):
         if cursor is not None:
             query = query.where(_after_pair(DOCUMENTS.c.namespace, DOCUMENTS.c.name, cursor))
         rows = connection.execute(query.limit(REFERENCE_BACKFILL_BATCH_ROWS)).mappings().all()
-        for row in rows:
-            value = unpack_document(connection, row["payload"])
+        forecasts = unpack_documents(
+            connection,
+            (
+                (position, row["payload"])
+                for position, row in enumerate(rows)
+                if row["payload"].startswith(FORECAST_PAYLOAD_PREFIX)
+            ),
+        )
+        for position, row in enumerate(rows):
+            value = (
+                forecasts[position]
+                if position in forecasts
+                else unpack_document(connection, row["payload"])
+            )
             index_document(connection, row["namespace"], row["name"], value, now)
         return (
             {"stage": "documents", "after": [rows[-1]["namespace"], rows[-1]["name"]]}
