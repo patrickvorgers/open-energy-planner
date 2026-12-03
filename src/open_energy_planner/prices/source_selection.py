@@ -50,35 +50,23 @@ class SourceSelection:
         self.comparisons = tuple(comparisons)
         first = self.comparisons[0] if self.comparisons else None
         self.area = market_area if market_area is not None else first.area
-        self.sources = (
-            tuple(sources)
-            if sources is not None
-            else tuple(
-                dict.fromkeys(
-                    source
-                    for pair in self.comparisons
-                    for source in (pair.primary, pair.alternative)
-                )
-            )
-        )
+        self.sources = self._eligible_sources(sources)
         self.primary = self.sources[0] if self.sources else None
         self.alternative = self.sources[1] if len(self.sources) > 1 else None
         self.known_sources = tuple(known_sources) if known_sources is not None else self.sources
         self.documents = documents
         self.source_horizons = self._validated_source_horizons(source_horizons)
-        self.defaults = (
-            tuple(defaults) if defaults is not None else (self.primary,) * LEAD_BUCKET_COUNT
-        )
-        if len(self.defaults) != LEAD_BUCKET_COUNT or any(
-            source is not None and source not in self.sources for source in self.defaults
-        ):
-            raise ValueError("Invalid initial forecast preferences")
+        self.defaults = self._default_preferences(defaults)
         self.states = self._legacy_recommendations(first)
         self.issue = next((pair.issue for pair in self.comparisons if pair.issue), None)
         self.manual = (None,) * LEAD_BUCKET_COUNT
         self.configuration_version = None
         self.state_name = f"source-selection-{self.area}.json"
         self.settings_name = f"source-preferences-{self.area}.json"
+        self._restore_saved_selection(documents)
+
+    def _restore_saved_selection(self, documents):
+        """Keep initial read failures visible until both saved structures can be restored."""
         self._restoration_issue = self.issue
         try:
             self._restore_recommendations(documents)
@@ -86,6 +74,25 @@ class SourceSelection:
         except (OSError, ValueError, TypeError, KeyError):
             self.issue = "forecast_selection_storage_unavailable"
             self._restoration_issue = self.issue
+
+    def _eligible_sources(self, sources):
+        """Use explicit admitted sources or stable first-seen IDs from compared pairs."""
+        if sources is not None:
+            return tuple(sources)
+        return tuple(
+            dict.fromkeys(
+                source for pair in self.comparisons for source in (pair.primary, pair.alternative)
+            )
+        )
+
+    def _default_preferences(self, defaults):
+        """Require one configured initial preference for every lead bucket."""
+        choices = tuple(defaults) if defaults is not None else (self.primary,) * LEAD_BUCKET_COUNT
+        if len(choices) != LEAD_BUCKET_COUNT or any(
+            source is not None and source not in self.sources for source in choices
+        ):
+            raise ValueError("Invalid initial forecast preferences")
+        return choices
 
     def _validated_source_horizons(self, source_horizons):
         """Require a positive whole-hour horizon for every eligible market source."""
@@ -214,12 +221,12 @@ class SourceSelection:
         if not isinstance(preferences, (list, tuple)) or len(preferences) != LEAD_BUCKET_COUNT:
             return False
         available = self.known_sources if restoring else self.sources
-        for bucket, source in enumerate(preferences):
-            if source is None or source in available:
-                continue
-            if not retain_inactive or source != self.manual[bucket]:
-                return False
-        return True
+        return all(
+            source is None
+            or source in available
+            or (retain_inactive and source == self.manual[bucket])
+            for bucket, source in enumerate(preferences)
+        )
 
     def _supported_preference_horizons(self, preferences):
         """Require complete lead coverage for each active source the user selected."""

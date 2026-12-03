@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from dataclasses import dataclass
 from datetime import date, datetime, time, timedelta
 from http import HTTPStatus
 from zoneinfo import ZoneInfo
@@ -18,21 +19,36 @@ MAX_REQUEST_DAYS = 2
 _LOGGER = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class _PriceRequest:
+    """Keep the validated market identity, local clock and request IDs together."""
+
+    area: str
+    currency: str
+    local: datetime
+    days: dict[date, str]
+
+
+def _market_identity(area, currency):
+    """Require the market and currency supported by this bridge."""
+    if not isinstance(area, str) or not area or currency != "EUR":
+        raise ValueError("Invalid market price identity")
+    return area, currency
+
+
 def _price_request(request, now):
     """Validate requested Nord Pool days in the market's local calendar."""
     if not isinstance(request, dict) or set(request) != {"market_area", "currency", "days"}:
         raise ValueError("Invalid market price request")
-    area, currency = request["market_area"], request["currency"]
+    area, currency = _market_identity(request["market_area"], request["currency"])
     days = request["days"]
-    if not isinstance(area, str) or not area or currency != "EUR":
-        raise ValueError("Invalid market price identity")
     if not isinstance(days, list) or len(days) > MAX_REQUEST_DAYS:
         raise ValueError("Invalid market price days")
     requests = _requested_days(days)
     local = now.astimezone(ZoneInfo("Europe/Oslo"))
     if any(not 0 <= (day - local.date()).days <= 1 for day in requests):
         raise ValueError("Market price days outside the supported window")
-    return area, currency, local, requests
+    return _PriceRequest(area, currency, local, requests)
 
 
 def _requested_days(days):
@@ -84,7 +100,9 @@ class MarketPriceBridge:
 
     def start(self, request, client):
         """Run optional provider work independently of command publication and polling."""
-        if not self.closed and request is not None and (self.task is None or self.task.done()):
+        if self.closed or request is None:
+            return
+        if self.task is None or self.task.done():
             self.task = self.hass.async_create_background_task(
                 self.transfer(request, client), "OEP market prices"
             )
@@ -115,24 +133,24 @@ class MarketPriceBridge:
 
     async def capture(self, request, now):
         """Discover Nord Pool and return an explicit report without unrequested network calls."""
-        area, currency, local, requests = _price_request(request, now)
-        entry, reason = self._price_source(area, currency)
-        identity = (area, currency, entry.entry_id if entry is not None else None)
+        accepted = _price_request(request, now)
+        entry, reason = self._price_source(accepted.area, accepted.currency)
+        identity = (accepted.area, accepted.currency, entry.entry_id if entry is not None else None)
         if identity != self.identity:
             self.attempts, self.replies, self.identity = {}, {}, identity
         self.replies = {
             day: reply
             for day, reply in self.replies.items()
-            if day in requests and reply["request_id"] == requests[day]
+            if day in accepted.days and reply["request_id"] == accepted.days[day]
         }
         self.attempts = {
-            day: attempt for day, attempt in self.attempts.items() if day >= local.date()
+            day: attempt for day, attempt in self.attempts.items() if day >= accepted.local.date()
         }
         if entry is not None:
-            reason = await self._fetch_days(entry, area, currency, requests, now, local)
+            reason = await self._fetch_days(entry, accepted, now)
         return {
-            "market_area": area,
-            "currency": currency,
+            "market_area": accepted.area,
+            "currency": accepted.currency,
             "available": entry is not None,
             "reason": reason,
             "responses": list(self.replies.values()),
@@ -157,38 +175,43 @@ class MarketPriceBridge:
             return None, "ambiguous"
         return None, "not_loaded"
 
-    async def _fetch_days(self, entry, area, currency, requests, now, local):
-        """Fetch only eligible requested days, retaining retry and publication state."""
+    async def _fetch_days(self, entry, request, now):
+        """Fetch eligible days in request order and retain the last outstanding reason."""
         reason = "ready"
         registry = er.async_get(self.hass)
         sensor = registry.async_get_entity_id(
-            "binary_sensor", "nordpool", f"{area}-tomorrow_price_available"
+            "binary_sensor", "nordpool", f"{request.area}-tomorrow_price_available"
         )
         availability = self.hass.states.get(sensor) if sensor else None
-        for day in requests:
+        for day in request.days:
             if day in self.replies:
                 continue
-            if _waiting_for_publication(day, local, availability):
+            if _waiting_for_publication(day, request.local, availability):
                 reason = "waiting_for_publication"
                 continue
-            previous = self.attempts.get(day)
-            if previous is not None and now - previous < PRICE_RETRY:
-                reason = "request_failed"
-                continue
-            self.attempts[day] = now
-            try:
-                response = await self._fetch_day(entry, area, currency, day)
-                if not isinstance(response, dict) or not response.get(area):
-                    reason = "waiting_for_publication"
-                    continue
-                self.replies[day] = {
-                    "date": day.isoformat(),
-                    "request_id": requests[day],
-                    "data": response,
-                }
-            except (HomeAssistantError, TimeoutError):
-                reason = "request_failed"
+            pending_reason = await self._capture_day(entry, request, day, now)
+            if pending_reason is not None:
+                reason = pending_reason
         return reason
+
+    async def _capture_day(self, entry, request, day, now):
+        """Keep a successful day response or return its retry or publication reason."""
+        previous = self.attempts.get(day)
+        if previous is not None and now - previous < PRICE_RETRY:
+            return "request_failed"
+        self.attempts[day] = now
+        try:
+            response = await self._fetch_day(entry, request.area, request.currency, day)
+            if not isinstance(response, dict) or not response.get(request.area):
+                return "waiting_for_publication"
+            self.replies[day] = {
+                "date": day.isoformat(),
+                "request_id": request.days[day],
+                "data": response,
+            }
+        except (HomeAssistantError, TimeoutError):
+            return "request_failed"
+        return None
 
     async def _fetch_day(self, entry, area, currency, day):
         """Use the loaded integration's public day action within its existing deadline."""

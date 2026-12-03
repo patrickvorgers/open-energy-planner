@@ -26,6 +26,18 @@ def _omit_default_bonus_version_fields(bonus):
             bonus.pop(field)
 
 
+def _validate_bonus_family_calendars(families):
+    """Keep the original provider start and annual reset calendar within each rule family."""
+    for versions in families.values():
+        first = versions[0]
+        if any(
+            (rule.timezone, rule.reset_month, rule.reset_day, rule.contract_start)
+            != (first.timezone, first.reset_month, first.reset_day, first.contract_start)
+            for rule in versions
+        ):
+            raise ValueError("Bonus versions must retain a unique date and the same counter period")
+
+
 @dataclass(frozen=True)
 class ContractPeriod:
     """Half-open UTC rule period. Import is cost, export is revenue, both per kWh."""
@@ -114,16 +126,7 @@ class ContractSchedule:
             families.setdefault(rule.rule_id, []).append(rule)
         if len(families) > MAX_BONUS_FAMILIES:
             raise ValueError("At most eight independent bonus rules are supported")
-        for versions in families.values():
-            first = versions[0]
-            if any(
-                (rule.timezone, rule.reset_month, rule.reset_day, rule.contract_start)
-                != (first.timezone, first.reset_month, first.reset_day, first.contract_start)
-                for rule in versions
-            ):
-                raise ValueError(
-                    "Bonus versions must retain a unique date and the same counter period"
-                )
+        _validate_bonus_family_calendars(families)
 
     def bonus_at(self, instant: datetime) -> BonusRule | None:
         """Return the latest effective rule, or None before the first. Historical rules never stack."""

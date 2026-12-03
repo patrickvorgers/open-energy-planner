@@ -19,29 +19,36 @@ def inventory(problem, stored):
 def bonus_payment(contract, start, end, market, exported, counters, seeds, meter_start, location):
     """Pay dated bonuses over exact rule/window edges, advancing all-export counters even at zero rate."""
     amount = 0.0
+    chosen = contract.bonus_at(start)
+    rate_time = start + (end - start) / 2
     for identity, policy in _applicable_bonus_policies(contract, start):
-        chosen = contract.bonus_at(start)
-        if chosen is not None and chosen.rule_id != identity:
-            chosen = None
-        rate = (
-            chosen.extra_rate(market, start + (end - start) / 2, location=location)
-            if chosen
-            else 0.0
-        )
+        payable = chosen is not None and chosen.rule_id == identity
+        rate = chosen.extra_rate(market, rate_time, location=location) if payable else 0.0
+        cap = chosen.cap_kwh if payable else None
         period = policy.period_start(start)
-        counter_key = identity + "|" + period.isoformat()
-        try:
-            key = opening_counter_key(identity, period, start, counters, seeds, meter_start)
-        except ValueError:
-            if exported != 0 and rate != 0:
-                raise
-            # The payment is exact, but missing gross usage must remain unknown.
-            counters.pop(counter_key, None)
-            continue
-        quota = min(exported, max(0, chosen.cap_kwh - counters[key])) if chosen else 0
-        amount += quota * rate
-        counters[key] += exported
+        amount += _consume_export(
+            (identity, period), start, (exported, rate, cap), (counters, seeds, meter_start)
+        )
     return amount
+
+
+def _consume_export(family, start, payment, usage):
+    """Advance established gross usage even when a family earns no payment."""
+    identity, period = family
+    exported, rate, cap = payment
+    counters, _seeds, _meter_start = usage
+    counter_key = identity + "|" + period.isoformat()
+    try:
+        _open_counter(counter_key, family, start, usage)
+    except ValueError:
+        if exported != 0 and rate != 0:
+            raise
+        # The payment is exact, but missing gross usage must remain unknown.
+        counters.pop(counter_key, None)
+        return 0.0
+    quota = min(exported, max(0, cap - counters[counter_key])) if cap is not None else 0.0
+    counters[counter_key] += exported
+    return quota * rate
 
 
 def _applicable_bonus_policies(contract, start):
@@ -63,23 +70,23 @@ def find_counter_seed(seeds, identity, period):
     )
 
 
-def opening_counter_key(identity, period, start, counters, seeds, meter_start):
+def _open_counter(key, family, start, usage):
     """Initialize established usage once. Unknown mid-period usage is never silently zero."""
-    key = identity + "|" + period.isoformat()
+    identity, period = family
+    counters, seeds, meter_start = usage
     if key in counters:
-        return key
+        return
     seed = find_counter_seed(seeds, identity, period)
     if seed is None:
         if period != start:
             raise ValueError("Bonus comparison baseline is missing")
         counters[key] = 0.0
-        return key
+        return
     if seed.observed_at > start:
         raise ValueError("Bonus seed cannot establish initial comparison budget")
     counters[key] = seed.used_kwh + seed_reading(seed, meter_start) - seed.meter_kwh
     if counters[key] < -ENERGY_TOLERANCE_KWH:
         raise ValueError("Export meter reset invalidates bonus seed")
-    return key
 
 
 def _billing_edges(contract, frame, market_rows, location, *, uncapped):
