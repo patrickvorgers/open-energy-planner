@@ -159,7 +159,16 @@ async def _capture_and_publish(server, bridge, capture, runtime):
             assert response.status == 409, await response.text()
         assert runtime.store.frames() == retained
 
-        day = DailySavings(runtime).process(contract(), START + timedelta(days=7), SITE)
+        daily = DailySavings(runtime)
+        selected_contract = contract()
+        # Start recovery on the capture day without relying on the first background round.
+        assert daily.process(selected_contract, END + SETTLEMENT_RECORDER_DELAY, SITE) is None
+        assert runtime.documents.read("daily-upgrade.json") == {
+            "day": START.date().isoformat(),
+            "timezone": SITE.timezone,
+        }
+        day = daily.process(selected_contract, START + timedelta(days=7), SITE)
+        assert day["finalizes_after"] == (START.replace(hour=0) + timedelta(days=4)).isoformat()
         assert day["finalized_at"] is not None
         assert day["cash"]["actual_cost"] == pytest.approx(0.30)
         assert day["cash"]["without_battery_cost"] == pytest.approx(0.90)
