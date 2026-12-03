@@ -27,6 +27,21 @@ class CycleProgram(StrEnum):
     ADDITIONAL = "additional"
 
 
+def _bin_energy(offsets, powers, left, right):
+    """Integrate known AC power in watt-seconds, returning None for an incomplete bin."""
+    index = bisect_right(offsets, left) - 1
+    energy = 0.0
+    while left < right:
+        power = powers[index]
+        if power is None or power < 0:
+            return None
+        end = min(right, offsets[index + 1]) if index + 1 < len(offsets) else right
+        energy += power * (end - left)
+        left = end
+        index += 1
+    return energy
+
+
 def bin_power(offsets, powers, duration):
     """Integrate known constant-power phases into five-minute mean power, including partial ends."""
     if not offsets or offsets[0] > 0:
@@ -34,19 +49,10 @@ def bin_power(offsets, powers, duration):
     bins = []
     for left in range(0, ceil(duration), FINE_PROFILE_SECONDS):
         right = min(left + FINE_PROFILE_SECONDS, duration)
-        if right <= left:
+        energy = _bin_energy(offsets, powers, left, right)
+        if energy is None:
             break
-        index = bisect_right(offsets, left) - 1
-        energy = 0.0
-        while left < right:
-            power = powers[index]
-            if power is None or power < 0:
-                return tuple(bins)
-            end = min(right, offsets[index + 1]) if index + 1 < len(offsets) else right
-            energy += power * (end - left)
-            left = end
-            index += 1
-        bins.append(energy / (right - len(bins) * FINE_PROFILE_SECONDS))
+        bins.append(energy / (right - left))
     return tuple(bins)
 
 

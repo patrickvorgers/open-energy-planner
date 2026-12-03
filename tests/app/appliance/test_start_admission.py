@@ -50,3 +50,37 @@ def test_replacement_plan_cannot_extend_or_reissue_the_current_start(service, st
     service.tick(old_expiry, True, replacement)
     assert service.state["tasks"][ENTITY]["status"] == "start_not_confirmed"
     assert service.state["tasks"][ENTITY]["attempt"] == {**attempt, "status": "unknown"}
+
+
+@pytest.mark.parametrize("fence", ["expired", "superseded", "paused", "issue", "claimed"])
+def test_current_attempt_requires_authority_at_read_and_claim(service, fence):
+    """The dashboard and durable claim consult the same live authority fences."""
+    service.learn_history(ENTITY, POWER, readings(cycles=1), False, NOW)
+    service.configure(ENTITY, True)
+    task = service.submit(ENTITY, "ready", NOW, NOW + timedelta(hours=4), NOW)
+    plan = {
+        "plan_id": "original",
+        "valid_until": (NOW + timedelta(minutes=30)).isoformat(),
+        "appliance_schedule": [{"task_id": task["id"], "start": NOW.isoformat()}],
+    }
+    service.accept_plan(plan)
+    service.tick(NOW, True, plan)
+    request = service.document(NOW, True, plan)["devices"][0]["request"]
+    assert request is not None
+    attempt_id = request["attempt_id"]
+
+    now, enabled = NOW, True
+    if fence == "expired":
+        now = datetime.fromisoformat(request["expires_at"])
+    elif fence == "superseded":
+        plan = {**plan, "plan_id": "replacement"}
+    elif fence == "paused":
+        enabled = False
+    elif fence == "issue":
+        service.issue = "Missing forecast evidence"
+    elif fence == "claimed":
+        assert service.claim(ENTITY, task["id"], attempt_id, now, enabled, plan)["authorized"]
+
+    assert service.document(now, enabled, plan)["devices"][0]["request"] is None
+    with pytest.raises(ValueError, match="expired, superseded, paused or already claimed"):
+        service.claim(ENTITY, task["id"], attempt_id, now, enabled, plan)

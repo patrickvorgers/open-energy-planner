@@ -2,6 +2,7 @@
 
 from collections import Counter
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import timedelta
 from enum import StrEnum
 
@@ -59,6 +60,22 @@ class RecognitionReason(StrEnum):
     CONFLICT = "conflicting_evidence"
 
 
+@dataclass(frozen=True)
+class VehicleEvidence:
+    """Hold the configured vehicles and readings matched to the same observation cohort."""
+
+    cars: dict
+    readings: dict
+
+
+@dataclass(frozen=True)
+class SessionCandidates:
+    """Distinguish compatible vehicles from those positively identified by live signals."""
+
+    compatible: list[str]
+    positive: list[str]
+
+
 def current_status(row, field, now):
     """Use bounded original sample times, never revive an old status through a new capture."""
     status = row.get(field)
@@ -70,23 +87,23 @@ def current_status(row, field, now):
     return status["value"]
 
 
-def _candidate_signals(vehicle_ids, cars, readings, point_reading, now):
+def _candidate_signals(vehicle_ids, evidence, power_w, now):
     """Keep possible cars and the subset supported by current plug or charging evidence."""
     candidates, positive = [], []
     for vehicle_id in vehicle_ids:
-        vehicle = cars[vehicle_id]
-        reading = readings[vehicle_id]
+        vehicle = evidence.cars[vehicle_id]
+        reading = evidence.readings[vehicle_id]
         plugged = current_status(reading, "connected", now)
         charging = current_status(reading, "charging", now)
         home = current_status(reading, "home", now)
         maximum = vehicle["maximum_w"]
         excess = max(POWER_MARGIN_W, maximum * POWER_MARGIN_FRACTION)
-        if plugged is False or home is False or (point_reading["power_w"] or 0) > maximum + excess:
+        if plugged is False or home is False or power_w > maximum + excess:
             continue
         candidates.append(vehicle_id)
         if plugged is True or charging is True:
             positive.append(vehicle_id)
-    return candidates, positive
+    return SessionCandidates(candidates, positive)
 
 
 def _retained_session_owner(previous, reading, candidates):
@@ -106,11 +123,11 @@ def _planned_session_candidates(state, candidates, now):
     ]
 
 
-def _session_owner(state, point, reading, candidates, positive, now):
+def _session_owner(state, point, reading, signals, now):
     """Prefer a positive signal, then compatible session continuity and planned intent."""
+    candidates, positive = signals.compatible, signals.positive
     previous = state["assignments"].get(point["id"], {})
     retained = _retained_session_owner(previous, reading, candidates)
-    planned = _planned_session_candidates(state, candidates, now)
     if len(positive) == 1:
         return positive[0], RecognitionReason.SIGNAL
     if retained and not positive:
@@ -122,8 +139,15 @@ def _session_owner(state, point, reading, candidates, positive, now):
             else RecognitionReason.ELIMINATION
         )
         return candidates[0], reason
-    if not positive and len(planned) == 1:
-        return planned[0], RecognitionReason.PLANNED
+    return _remaining_owner(state, candidates, positive, now)
+
+
+def _remaining_owner(state, candidates, positive, now):
+    """Use a planned departure only when no live evidence prefers another vehicle."""
+    if not positive:
+        planned = _planned_session_candidates(state, candidates, now)
+        if len(planned) == 1:
+            return planned[0], RecognitionReason.PLANNED
     return None, RecognitionReason.AMBIGUOUS if candidates else RecognitionReason.CONFLICT
 
 
@@ -137,19 +161,20 @@ def recognize(state, report, now):
     """
     cars = {row["id"]: row for row in state["vehicles"]}
     readings = {row["id"]: row for row in report["vehicles"]}
+    evidence = VehicleEvidence(cars, readings)
     points = {row["id"]: row for row in report["points"]}
     recognized = {}
     for point in state["points"]:
         actual = points[point["id"]]
         if actual["connected"] is not True:
             continue
-        candidates, positive = _candidate_signals(point["vehicle_ids"], cars, readings, actual, now)
-        vehicle_id, reason = _session_owner(state, point, actual, candidates, positive, now)
+        signals = _candidate_signals(point["vehicle_ids"], evidence, actual["power_w"] or 0, now)
+        vehicle_id, reason = _session_owner(state, point, actual, signals, now)
         recognized[point["id"]] = {
             "session_id": actual["session_id"],
             "vehicle_id": vehicle_id,
             "origin": reason,
-            "candidates": candidates,
+            "candidates": signals.compatible,
         }
     owners = Counter(row["vehicle_id"] for row in recognized.values() if row["vehicle_id"])
     for row in recognized.values():

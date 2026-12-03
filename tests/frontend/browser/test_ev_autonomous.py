@@ -58,3 +58,18 @@ def test_autonomous_arrival_uses_old_soc_and_exposes_estimate_without_prompting(
     page.screenshot(
         path=f"results/ci/ev-autonomous-{page.viewport_size['width']}.png", full_page=True
     )
+
+    disconnected = observations(service, datetime.now(UTC), connected=False, soc=None)
+    disconnected["points"][0]["energy_kwh"] = 100
+    response = page.request.post(url + "/v1/ev/observations", headers=headers, data=disconnected)
+    assert response.ok, response.text()
+    point = response.json()["points"][0]
+    assert point["vehicle_id"] is None
+    assert point["status"] == "disconnected"
+    page.locator("#refresh-evidence").click()
+    expect(session).to_contain_text("Disconnected")
+    expect(session).not_to_contain_text("Only allowed vehicle")
+    expect(session).not_to_contain_text("Estimated SoC")
+    expect(page.locator("#vehicle-controls article").first).to_contain_text(
+        "Planned charging request"
+    )
