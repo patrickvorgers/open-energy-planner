@@ -203,7 +203,8 @@ def _inspect_battery_sources(page, canvas, images, pv_color):
         page.mouse.move(point["x"], point["y"])
     tooltip = page.locator("#battery-plan-chart-tooltip")
     expect(tooltip).to_contain_text("Example home battery: PV DC")
-    expect(tooltip).to_contain_text("Example garage battery: SoC at start")
+    expect(tooltip.get_by_text("Example garage battery", exact=True)).to_be_visible()
+    expect(tooltip).not_to_contain_text("SoC at start")
     source_color = tooltip.get_by_text("Example home battery: PV DC", exact=True).locator(
         ".series-swatch"
     )

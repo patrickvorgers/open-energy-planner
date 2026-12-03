@@ -152,6 +152,8 @@ def _basis_version(settings, load, solar_version, states):
                     unit.calibration_hold_until.isoformat()
                     if unit.calibration_hold_until
                     else None,
+                    unit.calibration_hold_hours,
+                    unit.calibration_due_at.isoformat() if unit.calibration_due_at else None,
                 )
                 for unit in states
             ),
@@ -192,6 +194,10 @@ class InstallationBasisSource:
                     battery.can_follow_grid,
                     calibration_charge=charge,
                     calibration_hold_until=hold_until,
+                    calibration_hold_hours=battery.calibration_hold_hours
+                    if charge or hold_until is not None
+                    else None,
+                    calibration_due_at=self.store.calibration.due_at(battery) if charge else None,
                 )
             )
         return states

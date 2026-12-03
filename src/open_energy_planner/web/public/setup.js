@@ -69,7 +69,7 @@ const priceSettings = new PriceSourceSettings(() => { saveState.update(); layout
 const help = {
     calibration_enabled: "Periodically reach 100.0% and hold without active discharge. Up to 2.0 percentage points of natural absorption drift is allowed. Your Home Assistant automation must execute the battery commands.",
     calibration_interval_days: "Choose an interval from 1 to 180 days. The default is 14 days. Used only when periodic battery calibration is enabled. The first deadline is this many days after enabling, then follows each measured completion. Charging starts ahead of the deadline and takes priority over price optimization. Physical limits and missing measurements can delay completion.",
-    calibration_hold_hours: "Continuous hours after a measured 100.0%. Active discharge, a fall below 98.0% or a measurement gap longer than five minutes restarts the hold. A predicted charge does not count.",
+    calibration_hold_hours: "Continuous hours after a measured 100.0%. Discharge, a fall below 98.0% or a measurement gap longer than five minutes restarts the hold.",
     energy_entity: "The cumulative battery meter configured in the Energy dashboard. It identifies which battery these measurements and ratings belong to.",
     charge_energy_entity: "Cumulative energy entering the battery. Managed read-only in Home Assistant Settings > Dashboards > Energy.",
     entity_id:
@@ -454,7 +454,10 @@ function addBatteryCalibration(node, old) {
     field(calibrationFields, "Calibration interval (days)", "calibration_interval_days", calibrationDefaults.calibration_interval_days, {type: "number", min: "1", max: "180", required: true});
     calibrationFields.querySelector("input").step = "1";
     field(calibrationFields, "Calibration hold (hours)", "calibration_hold_hours", calibrationDefaults.calibration_hold_hours, {type: "number", min: "0.25", max: "24", required: true});
-    node.append(calibrationFields);
+    const windowNote = document.createElement("p");
+    windowNote.className = "installation-note";
+    windowNote.textContent = "OEP can use up to 24 extra hours to choose cheaper charging. Short calibration cycles leave less time.";
+    node.append(calibrationFields, windowNote);
     toggle.closest("label").classList.add("calibration-toggle");
     const showCalibration = () => {
         if (!toggle.checked) {
@@ -463,6 +466,7 @@ function addBatteryCalibration(node, old) {
             }
         }
         calibrationFields.hidden = calibrationFields.disabled = !toggle.checked;
+        windowNote.hidden = !toggle.checked;
     };
     toggle.addEventListener("change", showCalibration);
     showCalibration();

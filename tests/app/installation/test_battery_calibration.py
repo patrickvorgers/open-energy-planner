@@ -525,11 +525,12 @@ def test_reordered_capture_cannot_erase_progress(tracker):
 
 
 def test_policy_starts_before_deadline_and_does_not_complete_from_a_plan(tracker):
-    """A 2 kWh/4 kW battery reserves one rounded charging hour plus 3h hold and a quarter-hour margin."""
+    """The charging lead includes the full 24-hour price window and still needs measurements."""
     _settings, battery = configured(tracker)
     assert tracker.due_at(battery) == NOW + timedelta(days=14)
-    assert tracker.directive(battery, NOW + timedelta(days=13, hours=19), 4000) == (False, None)
-    assert tracker.directive(battery, NOW + timedelta(days=13, hours=20), 4000) == (True, None)
+    window_start = NOW + timedelta(days=12, hours=19, minutes=45)
+    assert tracker.directive(battery, window_start - timedelta(seconds=1), 4000) == (False, None)
+    assert tracker.directive(battery, window_start, 4000) == (True, None)
     assert tracker.document(battery, NOW + timedelta(days=15))["status"] == "overdue"
     assert tracker.state["battery"]["completed_at"] is None
 
@@ -560,7 +561,7 @@ def test_start_time_shares_converter_capacity_between_connected_batteries(
     tracker.install(rows)
     expected_hours = 5 if shared_converter else 3
     deadline = NOW + timedelta(days=14)
-    start = deadline - timedelta(hours=expected_hours + 3.25)
+    start = deadline - timedelta(hours=expected_hours + 3.25 + 24)
     for selected in settings.batteries:
         converter = next(unit for unit in converters if unit.inverter_id == selected.inverter_id)
         power_w = available_charge_w(settings, selected, converter)
@@ -708,6 +709,82 @@ def test_hold_waits_for_measured_completion_before_releasing():
     ) == pytest.approx(1)
     with pytest.raises(ValueError, match="calibration"):
         validate(inputs, normal.plan)
+
+
+@pytest.mark.planner_scenario
+@pytest.mark.parametrize(("hold_quarters", "initial_kwh"), [(1, 0), (12, 0), (12, 2)])
+def test_scheduled_calibration_uses_cheap_quarters_then_forecasts_discharge(
+    hold_quarters, initial_kwh
+):
+    """Use cheap quarters for the hold and use an initially full battery before and after it."""
+    original = problem(interval_count=hold_quarters + 5)
+    release_index = 3 + hold_quarters
+    deadline = NOW + timedelta(minutes=15 * release_index)
+    unit = replace(
+        original.batteries[0],
+        battery=replace(original.batteries[0].battery, initial_kwh=initial_kwh),
+        calibration_charge=True,
+        calibration_hold_hours=hold_quarters / 4,
+        calibration_due_at=deadline,
+    )
+    inputs = replace(
+        original,
+        batteries=(unit,),
+        intervals=tuple(
+            replace(
+                step,
+                buy_price={1: 0.2, 2: 0.1}.get(index, 10),
+                load_kwh=1 if index in (0, release_index) else 0,
+            )
+            for index, step in enumerate(original.intervals)
+        ),
+    )
+    result = HighsSolver().solve(inputs)
+    assert result.status == Status.OPTIMAL, result
+    validate(inputs, result.plan)
+    battery = [flow.batteries[0] for flow in result.plan.flows]
+    assert [row.charge_kwh for row in battery[:3]] == pytest.approx(
+        [0, 0, 1] if initial_kwh else [0, 1, 1]
+    )
+    assert battery[0].discharge_kwh == pytest.approx(1 if initial_kwh else 0)
+    assert [row.discharge_kwh for row in battery[1:release_index]] == pytest.approx(
+        [0] * (release_index - 1)
+    )
+    assert battery[release_index].discharge_kwh == pytest.approx(1)
+
+
+@pytest.mark.planner_scenario
+def test_predicted_hold_release_expires_the_live_command_plan():
+    """Future discharge is visible, but a fresh measured plan is needed to apply it."""
+    from open_energy_planner.installation.commands import plan_document
+    from open_energy_planner.synthetic import capture
+
+    original = problem(interval_count=4)
+    original_unit = original.batteries[0]
+    deadline = NOW + timedelta(minutes=15)
+    unit = replace(
+        original_unit,
+        battery=replace(original_unit.battery, initial_kwh=2),
+        calibration_hold_hours=3,
+        calibration_hold_until=deadline,
+    )
+    snapshot = capture(NOW)
+    inputs = replace(
+        original,
+        batteries=(unit,),
+        intervals=tuple(
+            replace(step, load_kwh=1 if index == 1 else 0, buy_price=1)
+            for index, step in enumerate(original.intervals)
+        ),
+    )
+    result = HighsSolver().solve(inputs)
+    assert result.status == Status.OPTIMAL, result
+    costs = validate(inputs, result.plan)
+    document = plan_document(replace(snapshot, problem=inputs), result, costs, NOW)
+    assert document["steps"][0]["devices"]["battery"]["power_w"] == 0
+    assert document["steps"][1]["devices"]["battery"]["power_w"] == 4000
+    assert document["valid_until"] == deadline.isoformat()
+    assert document["battery_calibration"]["battery"]["hold_until"] == deadline.isoformat()
 
 
 @pytest.mark.planner_scenario

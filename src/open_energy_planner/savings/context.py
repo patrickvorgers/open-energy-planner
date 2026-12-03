@@ -54,11 +54,13 @@ def appliance_schedule(plan, *, immediate=False):
 def _archived_battery(row):
     """Restore a battery's original physical state and optional hold deadline."""
     hold_until = row.get("calibration_hold_until")
+    due_at = row.get("calibration_due_at")
     return BatteryState(
         **{
             **row,
             "battery": Battery(**row["battery"]),
             "calibration_hold_until": datetime.fromisoformat(hold_until) if hold_until else None,
+            "calibration_due_at": datetime.fromisoformat(due_at) if due_at else None,
         }
     )
 

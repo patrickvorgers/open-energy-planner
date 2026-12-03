@@ -282,6 +282,8 @@ class BatteryState:
     can_follow_grid: bool = False
     calibration_charge: bool = False
     calibration_hold_until: datetime | None = None
+    calibration_hold_hours: float | None = None
+    calibration_due_at: datetime | None = None
 
     def __post_init__(self):
         """Keep each battery's measured state typed and independently identified."""
@@ -299,6 +301,19 @@ class BatteryState:
             or self.calibration_hold_until.utcoffset() is None
         ):
             raise ValueError("Calibration hold requires an aware deadline")
+        if self.calibration_hold_hours is not None:
+            number(
+                self.calibration_hold_hours, MIN_CALIBRATION_HOLD_HOURS, MAX_CALIBRATION_HOLD_HOURS
+            )
+        if self.calibration_due_at is not None and (
+            not isinstance(self.calibration_due_at, datetime)
+            or self.calibration_due_at.utcoffset() is None
+            or not self.calibration_charge
+            or self.calibration_hold_hours is None
+        ):
+            raise ValueError(
+                "Scheduled calibration requires an aware deadline and configured duration"
+            )
 
 
 def shared_inverter_ids(batteries, pv_sources):

@@ -174,12 +174,26 @@ function balanceNotes(bar, axisTime) {
     return bar.coveredStart !== bar.start || bar.coveredEnd !== bar.end
         ? [`Partial quarter: Mean power covers ${axisTime(bar.coveredStart)} to ${axisTime(bar.coveredEnd)} only.`] : [];
 }
+/** Name battery and vehicle states without repeating the state axis in each row. */
+function tooltipSeriesLabel(item) {
+    const {label, calibration, tooltipGroup} = item.dataset;
+    if (tooltipGroup !== "Battery state") return label;
+    const name = label.replace(/: SoC$/, "");
+    if (!calibration) return name;
+    const end = Date.parse(calibration.hold_until);
+    if (Number.isFinite(end) && item.parsed.x >= end) return name;
+    const hold = Number.isFinite(calibration.hold_hours)
+        ? `, ${new Intl.NumberFormat(undefined, {style: "unit", unit: "hour", unitDisplay: "short"}).format(calibration.hold_hours)} hold` : "";
+    const until = Number.isFinite(end) ? `, ${calibration.estimated ? "expected until" : "until"} ${when(end)}` : "";
+    return `${name} (Calibration${hold}${until})`;
+}
+
 /** Display one visible dataset with its original swatch and unit. */
 function tooltipItemRow(item) {
     const line = document.createElement("tr"), label = document.createElement("td"), value = document.createElement("td"), unit = document.createElement("td");
     const swatch = document.createElement("span"); swatch.className = "series-swatch"; swatch.style.backgroundColor = item.dataset.swatchColor || item.dataset.backgroundColor;
     swatch.classList.toggle("series-swatch-expected", item.dataset.deviceState === "expected");
-    label.append(swatch, document.createTextNode(item.dataset.label));
+    label.append(swatch, document.createTextNode(tooltipSeriesLabel(item)));
     value.className = "chart-tooltip-value";
     value.textContent = valueText(item.parsed.y, item.dataset.unit);
     unit.className = "chart-tooltip-unit"; unit.textContent = item.dataset.unit;
@@ -249,7 +263,7 @@ function appendTooltipStartStates(instance, interval, items) {
         if (dataset.tooltipGroup !== "Battery state" || !instance.isDatasetVisible(index)) return;
         const point = dataset.data.find(point => point.x === (interval.coveredStart ?? interval.start) && point.y != null);
         if (point && !items.some(item => item.dataset === dataset)) {
-            items.push({dataset: {...dataset, label: `${dataset.label} at start`}, parsed: point});
+            items.push({dataset, parsed: point});
         }
     });
 }
@@ -1002,6 +1016,7 @@ function overviewDataset(entry, index, id, unit) {
         yAxisID: entry.axis || "y",
         unit: entry.unit || unit,
         tooltipGroup: entry.tooltipGroup,
+        calibration: entry.calibration,
         deviceState: entry.deviceState,
         ...overviewDatasetStyle(entry, palette[index % palette.length]),
         borderDash: entry.reference ? [6, 4] : [],

@@ -6,7 +6,12 @@ from datetime import datetime, timedelta
 from math import ceil
 from typing import Protocol
 
-from open_energy_planner.core.units import FULL_SOC_PERCENT, SECONDS_PER_HOUR, WATTS_PER_KW
+from open_energy_planner.core.units import (
+    FULL_SOC_PERCENT,
+    HOURS_PER_DAY,
+    SECONDS_PER_HOUR,
+    WATTS_PER_KW,
+)
 
 from .calibration_ledger import (
     MAX_CALIBRATION_HOLD_HOURS,
@@ -34,6 +39,29 @@ CALIBRATION_MAX_CAPTURE_GAP_SECONDS = 300
 CALIBRATION_CHECKPOINT_SECONDS = 60
 CALIBRATION_DOCUMENT = "battery-calibration.json"
 CALIBRATION_CHARGE_MARGIN_HOURS = 0.25
+CALIBRATION_PLANNING_WINDOW_HOURS = 24
+CALIBRATION_FORECAST_TOLERANCE_KWH = 1e-07
+
+
+def forecast_hold_end(unit, intervals, flows):
+    """Find a continuous forecasted full-charge hold using only detached energy evidence."""
+    hold = timedelta(hours=unit.calibration_hold_hours)
+    capacity = unit.battery.capacity_kwh - CALIBRATION_FORECAST_TOLERANCE_KWH
+    full_since = intervals[0].start if unit.battery.initial_kwh >= capacity else None
+    for step, flow in zip(intervals, flows, strict=True):
+        battery = next(row for row in flow.batteries if row.device_id == unit.device_id)
+        end = step.start + timedelta(hours=step.duration_h)
+        if full_since is not None:
+            completion = full_since + hold
+            if step.start >= completion or (
+                end >= completion and battery.discharge_kwh <= CALIBRATION_FORECAST_TOLERANCE_KWH
+            ):
+                return completion
+        if battery.end_kwh < capacity:
+            full_since = None
+        elif full_since is None:
+            full_since = end
+    return None
 
 
 def definition(battery):
@@ -201,7 +229,7 @@ class BatteryCalibration:
         )
 
     def directive(self, battery, now, available_charge_w):
-        """Start early enough for rated charging and the hold, retaining overdue work until measured completion."""
+        """Admit calibration a day before its rated charge and hold need to start."""
         if not battery.calibration_enabled:
             return False, None
         if self.issue or battery.device_id not in self.state:
@@ -218,14 +246,12 @@ class BatteryCalibration:
             * WATTS_PER_KW
             / battery.charge_efficiency
         )
-        remaining_charge_hours = (
-            (self.due_at(battery) - now).total_seconds() / SECONDS_PER_HOUR
-            - battery.calibration_hold_hours
-            - CALIBRATION_CHARGE_MARGIN_HOURS
-        )
-        if charge_hours >= remaining_charge_hours:
-            return True, None
-        return ceil(charge_hours) >= remaining_charge_hours, None
+        lead = ceil(charge_hours) + battery.calibration_hold_hours + CALIBRATION_CHARGE_MARGIN_HOURS
+        free_hours = max(0, battery.calibration_interval_days * HOURS_PER_DAY - lead)
+        # Preserve half the free time when a short cycle cannot accommodate the full window.
+        margin = min(CALIBRATION_PLANNING_WINDOW_HOURS, free_hours / 2)
+        remaining = (self.due_at(battery) - now).total_seconds() / SECONDS_PER_HOUR
+        return remaining <= lead + margin, None
 
     def observe(self, settings, report):
         """Advance only fresh SoC/power captures. Gaps, discharge and excessive sag restart the hold.

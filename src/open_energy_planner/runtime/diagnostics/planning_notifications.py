@@ -202,6 +202,13 @@ _PLANNING_NOTICES = {
         "/overview",
         "info",
     ),
+    "battery_calibration_time_limit": NoticeText(
+        "Battery calibration timing was not proved in time",
+        "The planner could not confirm a calibration schedule within its calculation time. "
+        "OEP will try again in the next planning round.",
+        "View planning performance",
+        "/planning-performance",
+    ),
     "battery_calibration_unreadable": NoticeText(
         "Battery calibration progress is unavailable",
         "The retained calibration progress for the configured batteries is missing or unreadable. "

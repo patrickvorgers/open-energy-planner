@@ -113,11 +113,11 @@ def _reserve_targets(problem):
         (
             "bat:" + battery_item.device_id,
             battery_item.battery.capacity_kwh
-            if battery_item.calibration_charge
+            if battery_item.calibration_charge and battery_item.calibration_due_at is None
             else battery_item.battery.minimum_kwh,
         )
         for battery_item in problem.batteries
-        if battery_item.calibration_charge
+        if (battery_item.calibration_charge and battery_item.calibration_due_at is None)
         or (
             battery_item.battery.recover_reserve
             and battery_item.battery.initial_kwh < battery_item.battery.minimum_kwh
