@@ -147,7 +147,7 @@ class DemandBuild:
                 comparison = self._decision_evidence(samples)
                 selected, status = _verified_preference(baseline, ridge, comparison)
         except ValueError:
-            status = "shadow_feature_or_evaluation_coverage_missing"
+            selected, status = baseline, "shadow_feature_or_evaluation_coverage_missing"
         family = "temperature" if ridge.temperature_enabled else "time"
         return _RidgeSelection(selected, candidate, status, comparison, family)
 
