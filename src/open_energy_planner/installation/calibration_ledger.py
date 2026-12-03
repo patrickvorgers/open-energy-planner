@@ -6,6 +6,9 @@ from math import isfinite
 MIN_CALIBRATION_HOLD_HOURS = 0.25
 MAX_CALIBRATION_INTERVAL_DAYS = 180
 MAX_CALIBRATION_HOLD_HOURS = 24
+CALIBRATION_DOCUMENT = "battery-calibration.json"
+NATURAL_CALIBRATION_DOCUMENT = "battery-calibration-natural.json"
+NATURAL_HOLD_STARTED_AT = "natural_hold_started_at"
 
 
 def instant(value):
@@ -29,6 +32,62 @@ def restore_ledger(body):
     for row in rows.values():
         _validate_row(row)
     return rows
+
+
+def read_progress(documents):
+    """Read both snapshots together. A stale passive snapshot cannot qualify a hold."""
+    snapshots = documents.read_many((CALIBRATION_DOCUMENT, NATURAL_CALIBRATION_DOCUMENT))
+    if CALIBRATION_DOCUMENT not in snapshots:
+        return {}
+    rows = restore_ledger(snapshots[CALIBRATION_DOCUMENT])
+    passive = snapshots.get(NATURAL_CALIBRATION_DOCUMENT)
+    if not isinstance(passive, dict) or type(passive.get("schema")) is not int:
+        return rows
+    if passive["schema"] != 1 or not isinstance(passive.get("batteries"), dict):
+        return rows
+    for identity, row in rows.items():
+        evidence = passive["batteries"].get(identity)
+        if _matching_natural_evidence(row, evidence):
+            row[NATURAL_HOLD_STARTED_AT] = evidence[NATURAL_HOLD_STARTED_AT]
+    return rows
+
+
+def _matching_natural_evidence(row, evidence):
+    """Only restore progress bound to the exact legacy checkpoint and policy lifetime."""
+    if not row["completed_at"] or row["hold_started_at"] or not isinstance(evidence, dict):
+        return False
+    keys = ("enabled_at", "completed_at", "observed_at")
+    if set(evidence) != {*keys, NATURAL_HOLD_STARTED_AT} or any(
+        evidence[key] != row[key] for key in keys
+    ):
+        return False
+    started = evidence[NATURAL_HOLD_STARTED_AT]
+    if started is None:
+        return True
+    try:
+        return instant(row["completed_at"]) < instant(started) <= instant(row["observed_at"])
+    except (ValueError, TypeError, OverflowError):
+        return False
+
+
+def write_progress(documents, rows):
+    """Commit old-format completion and optional passive evidence in one transaction."""
+    active = {
+        identity: {field: value for field, value in row.items() if field != NATURAL_HOLD_STARTED_AT}
+        for identity, row in rows.items()
+    }
+    passive = {
+        identity: {
+            field: row[field]
+            for field in ("enabled_at", "completed_at", "observed_at", NATURAL_HOLD_STARTED_AT)
+        }
+        for identity, row in rows.items()
+        if NATURAL_HOLD_STARTED_AT in row
+    }
+    with documents.transaction():
+        documents.write(CALIBRATION_DOCUMENT, {"schema": 1, "batteries": active})
+        if passive or documents.exists(NATURAL_CALIBRATION_DOCUMENT):
+            documents.write(NATURAL_CALIBRATION_DOCUMENT, {"schema": 1, "batteries": passive})
 
 
 def _validate_row(row):
