@@ -16,7 +16,7 @@ __all__ = ["archives"]
 
 
 def test_offline_conversion_batches_plan_pointers_and_detached_verification(archives):
-    """Rewrite one page of old plans and linked contexts with one update per table."""
+    """Bound plan updates and detached-context verification without hiding row writes."""
     engine, repository, original = archives
     identities = [f"extra-{index:02}" for index in range(8)]
     with engine.begin() as connection:
@@ -26,9 +26,10 @@ def test_offline_conversion_batches_plan_pointers_and_detached_verification(arch
     originals = {identity: repository.get_plan(identity) for identity in identities}
     statements = []
 
-    def capture(_connection, _cursor, statement, _parameters, _context, _many):
-        """Count actual plan writes and detached context verification on this backend."""
-        statements.append(" ".join(statement.upper().split()))
+    def capture(_connection, _cursor, statement, parameters, _context, executemany):
+        """Record driver submissions and the number of statements each bind batch represents."""
+        executions = len(parameters) if executemany else 1
+        statements.append((" ".join(statement.upper().split()), executions))
 
     event.listen(engine, "before_cursor_execute", capture)
     try:
@@ -38,12 +39,24 @@ def test_offline_conversion_batches_plan_pointers_and_detached_verification(arch
 
     plans_table = PLANS.name.upper()
     contexts_table = PLAN_CONTEXTS.name.upper()
-    assert sum(statement.startswith(f"UPDATE {plans_table} ") for statement in statements) == 1
-    assert sum(statement.startswith(f"UPDATE {contexts_table} ") for statement in statements) == 1
+    plan_updates = [
+        executions
+        for statement, executions in statements
+        if statement.startswith(f"UPDATE {plans_table} ")
+    ]
+    context_updates = [
+        executions
+        for statement, executions in statements
+        if statement.startswith(f"UPDATE {contexts_table} ")
+    ]
+    assert plan_updates == [1]
+    # PyMySQL can send one UPDATE for each payload in an executemany batch.
+    assert context_updates == [11]
     assert (
         sum(
-            statement.startswith("SELECT ") and f" FROM {contexts_table} " in statement
-            for statement in statements
+            executions
+            for statement, executions in statements
+            if statement.startswith("SELECT ") and f" FROM {contexts_table} " in statement
         )
         <= 3
     )

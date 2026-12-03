@@ -183,7 +183,12 @@ def _bucket_keeper(connection, bounds, deleted):
 
 
 def _historical_plan_preserved(connection, identity):
-    """Read only one context payload at a time and verify it before retiring its original."""
+    """Check whether an original plan can retire without losing historical context.
+
+    Return False if the context is missing or any activation lacks a logical link.
+    An expired context has no payload to rehash. A payload hash mismatch raises ValueError,
+    rolling back the retention page and leaving its cursor unchanged.
+    """
     unmapped = (
         select(ACTIVATIONS.c.activated_at)
         .where(
