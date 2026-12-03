@@ -16,6 +16,13 @@ MAX_CATALOGUE_TEXT_LENGTH = 160
 
 MAX_ENTITY_ID_LENGTH = 127
 MAX_BATTERY_CAPACITY_KWH = 1000000.0
+ENERGY_NAME_FIELDS = (
+    "stat_energy_from",
+    "stat_energy_to",
+    "stat_consumption",
+    "stat_rate",
+    "stat_soc",
+)
 
 
 def _sensor_id(entity):
@@ -242,26 +249,27 @@ async def energy_suggestions(hass):
 def energy_display_names(preferences):
     """Project explicit Energy names without forwarding unrelated preference fields."""
     energy_names = {}
+    preferences = preferences or {}
     for source in (
-        *(preferences or {}).get("energy_sources", ()),
-        *(preferences or {}).get("device_consumption", ()),
-        *(preferences or {}).get("device_consumption_water", ()),
+        *preferences.get("energy_sources", ()),
+        *preferences.get("device_consumption", ()),
+        *preferences.get("device_consumption_water", ()),
     ):
         name = source.get("name")
         if not isinstance(name, str) or not name.strip():
             continue
-        for key in (
-            "stat_energy_from",
-            "stat_energy_to",
-            "stat_consumption",
-            "stat_rate",
-            "stat_soc",
-        ):
-            entity = source.get(key)
-            if isinstance(entity, str):
-                label = name.strip()[:MAX_CATALOGUE_TEXT_LENGTH]
-                energy_names[entity] = label if energy_names.get(entity, label) == label else ""
+        label = name.strip()[:MAX_CATALOGUE_TEXT_LENGTH]
+        for entity in _energy_stat_fields(source, ENERGY_NAME_FIELDS):
+            energy_names[entity] = label if energy_names.get(entity, label) == label else ""
     return energy_names
+
+
+def _energy_stat_fields(source, fields):
+    """Yield declared string references in the order of their Energy roles."""
+    for field in fields:
+        entity = source.get(field)
+        if isinstance(entity, str):
+            yield entity
 
 
 def preferred_entities(suggestions):
@@ -287,29 +295,24 @@ def energy_entities(preferences):
         *(preferences or {}).get("energy_sources", ()),
         *(preferences or {}).get("device_consumption", ()),
     ):
-        for route in (
-            source,
-            source.get("power_config", {}),
-            *source.get("power", ()),
-            *source.get("flow_from", ()),
-            *source.get("flow_to", ()),
-        ):
-            for field in (
-                "stat_energy_from",
-                "stat_energy_to",
-                "stat_consumption",
-                "stat_rate",
-                "stat_soc",
-                "included_in_stat",
-            ):
-                identity = route.get(field)
-                if (
-                    isinstance(identity, str)
-                    and identity.startswith("sensor.")
-                    and len(identity) <= MAX_ENTITY_ID_LENGTH
-                ):
-                    identities.add(identity)
+        identities.update(_energy_sensor_bindings(source))
     return identities
+
+
+def _energy_sensor_bindings(source):
+    """Keep accepted flat and legacy nested Energy sensor aliases."""
+    routes = (
+        source,
+        source.get("power_config", {}),
+        *source.get("power", ()),
+        *source.get("flow_from", ()),
+        *source.get("flow_to", ()),
+    )
+    fields = (*ENERGY_NAME_FIELDS, "included_in_stat")
+    for route in routes:
+        for identity in _energy_stat_fields(route, fields):
+            if _sensor_id(identity) is not None:
+                yield identity
 
 
 def ordered_entities(hass, entities, suggestions):
@@ -385,10 +388,8 @@ def catalogue_entity(hass, state, energy_names):
 def _source_registry_projection(hass, entry, fallback_name):
     """Describe the linked registry device, area and integration without changing them."""
     physical, integration, area_id = _source_registry_details(hass, entry)
-    device_name = (
-        (physical.name_by_user or physical.name or fallback_name) if physical else fallback_name
-    )
-    return str(device_name)[:MAX_CATALOGUE_TEXT_LENGTH], {
+    device_name = _registry_device_name(physical, fallback_name)
+    return device_name, {
         "device_id": entry.device_id if entry and entry.device_id else "",
         **({"area_id": area_id} if area_id else {}),
         **(
@@ -396,16 +397,27 @@ def _source_registry_projection(hass, entry, fallback_name):
             if physical and physical.entry_type is not None
             else {}
         ),
-        **integration_metadata(hass, entry, integration),
-        **(
-            {
-                "integration_id": integration.entry_id,
-                "integration_name": integration.title[:MAX_CATALOGUE_TEXT_LENGTH],
-            }
-            if integration
-            else {}
-        ),
+        **_source_integration_metadata(hass, entry, integration),
     }
+
+
+def _registry_device_name(physical, fallback_name):
+    """Prefer the user's configured device name before its integration or entity names."""
+    name = fallback_name
+    if physical:
+        name = physical.name_by_user or physical.name or fallback_name
+    return str(name)[:MAX_CATALOGUE_TEXT_LENGTH]
+
+
+def _source_integration_metadata(hass, entry, integration):
+    """Add the configured account identity only when its registry entry exists."""
+    metadata = integration_metadata(hass, entry, integration)
+    if integration:
+        metadata.update(
+            integration_id=integration.entry_id,
+            integration_name=integration.title[:MAX_CATALOGUE_TEXT_LENGTH],
+        )
+    return metadata
 
 
 def _source_registry_details(hass, entry):

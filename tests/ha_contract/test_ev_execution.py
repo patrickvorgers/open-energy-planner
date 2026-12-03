@@ -146,6 +146,35 @@ def test_four_evs_over_192_quarters_produce_bounded_native_execution():
     Financial optimization may stop with a feasible candidate after service is
     proved. The default process deadline also bounds construction and transport.
     """
+    inputs = _four_ev_horizon()
+    result = asyncio.run(ProcessSolver().solve(inputs))
+    assert result.status in (Status.OPTIMAL, Status.FEASIBLE), result.stop_reason
+    assert result.plan is not None
+    costs = validate(inputs, result.plan)
+    _assert_four_ev_service(result.plan.flows)
+
+    original = plan_document(
+        ev_snapshot(inputs, "four-ev-quarter-hour-horizon"),
+        result,
+        costs,
+        START,
+    )
+    packet = execution_document(original)
+    assert 1 <= len(packet["steps"]) <= 1024
+    assert len(json.dumps(packet, allow_nan=False).encode("utf-8")) < 4 * 1024 * 1024
+    parsed = Plan.parse(packet, original["config_revision"])
+    expected_identities = {
+        (f"point-{index}", f"car-{index}", f"session-{index}") for index in range(4)
+    }
+    for step in parsed.steps:
+        assert {
+            (command.device_id, command.vehicle_id, command.session_id)
+            for command in step.command.devices
+        } == expected_identities
+
+
+def _four_ev_horizon():
+    """Set independent charging limits and overlapping times across 192 quarters."""
     from open_energy_planner.appliances.ev.model import EVWork, refine
     from open_energy_planner.installation.model import InstallationProblem
     from open_energy_planner.optimization.domain import Interval
@@ -176,39 +205,21 @@ def test_four_evs_over_192_quarters_produce_bounded_native_execution():
         )
         for index in range(4)
     )
-    inputs = refine(InstallationProblem(intervals, (), (), (), 11000, 11000), works)
-    result = asyncio.run(ProcessSolver().solve(inputs))
-    assert result.status in (Status.OPTIMAL, Status.FEASIBLE), result.stop_reason
-    assert result.plan is not None
-    costs = validate(inputs, result.plan)
+    return refine(InstallationProblem(intervals, (), (), (), 11000, 11000), works)
+
+
+def _assert_four_ev_service(flows):
+    """Require the independent service totals for all four received session identities."""
     expected_energy = (27, 26.84, 26.66, 26.46)
-    for flow in result.plan.flows:
+    for flow in flows:
         assert {row.session_id for row in flow.ev} == {f"session-{index}" for index in range(4)}
     for index, expected in enumerate(expected_energy):
         assert sum(
             row.stored_kwh
-            for flow in result.plan.flows
+            for flow in flows
             for row in flow.ev
             if row.session_id == f"session-{index}"
         ) == pytest.approx(expected, abs=1e-6)
-    original = plan_document(
-        ev_snapshot(inputs, "four-ev-quarter-hour-horizon"),
-        result,
-        costs,
-        START,
-    )
-    packet = execution_document(original)
-    assert 1 <= len(packet["steps"]) <= 1024
-    assert len(json.dumps(packet, allow_nan=False).encode("utf-8")) < 4 * 1024 * 1024
-    parsed = Plan.parse(packet, original["config_revision"])
-    expected_identities = {
-        (f"point-{index}", f"car-{index}", f"session-{index}") for index in range(4)
-    }
-    for step in parsed.steps:
-        assert {
-            (command.device_id, command.vehicle_id, command.session_id)
-            for command in step.command.devices
-        } == expected_identities
 
 
 @pytest.mark.parametrize(

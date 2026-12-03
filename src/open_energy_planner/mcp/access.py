@@ -59,7 +59,7 @@ class MCPAccess:
         atomic_json(self.path, None, mode=0o600)
 
 
-def register_settings(app, access, installation_id, host_port):
+def register_settings(app, access, installation_id, host_port, oauth):
     """Expose credential management through the existing authenticated installation routes."""
 
     def settings():
@@ -71,7 +71,12 @@ def register_settings(app, access, installation_id, host_port):
         ingress = prefix(request) is not None
         port = await host_port() if ingress and host_port is not None else None
         return web.json_response(
-            {**settings(), "url": None if ingress else MCP_PATH, "host_port": port},
+            {
+                **settings(),
+                "url": None if ingress else MCP_PATH,
+                "host_port": port,
+                **({"https_proof": oauth.proof} if ingress else {}),
+            },
             headers=NO_STORE,
         )
 

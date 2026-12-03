@@ -68,12 +68,8 @@ def prepare_acceptance_sources():
         shutil.move(str(app), destination)
 
 
-def main():
-    """Build/provision the development stack or stop it without removing its persistent volumes."""
-    if os.environ.get("OEP_DEVELOPER_ENVIRONMENT") == "1":
-        raise RuntimeError(
-            "Run python -m script.supervisor.dev from a host terminal, outside the Dev Container"
-        )
+def _parse_arguments():
+    """Validate package inputs before contacting the Docker engine."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "action",
@@ -92,6 +88,50 @@ def main():
         parser.error("Updating requires --bundle and --run-id")
     if arguments.action in {"stop", "status"} and arguments.bundle:
         parser.error("Package options apply only to prepare, start or update")
+    return arguments
+
+
+def _start_stack(host_engine):
+    """Start the accepted package and copy its private local login record."""
+    subprocess.run([*COMPOSE, "up", "--detach", "--build", "dev"], cwd=ROOT, check=True)
+    subprocess.run(
+        [
+            *COMPOSE,
+            "exec",
+            "-T",
+            "--env",
+            f"OEP_HOST_DOCKER_ID={host_engine}",
+            "dev",
+            "python",
+            "-m",
+            "script.supervisor.provision_supervisor",
+        ],
+        cwd=ROOT,
+        check=True,
+    )
+    directory = ROOT / ".local" / "dev"
+    directory.mkdir(parents=True, exist_ok=True)
+    container = subprocess.check_output(
+        [*COMPOSE, "ps", "--quiet", "dev"], cwd=ROOT, text=True, timeout=QUERY_TIMEOUT_SECONDS
+    ).strip()
+    target = directory / "developer.json"
+    subprocess.run(
+        ["docker", "cp", f"{container}:/mnt/supervisor/oep-dev/developer.json", str(target)],
+        check=True,
+        timeout=QUERY_TIMEOUT_SECONDS,
+    )
+    os.chmod(target, 0o600)
+    print("Home Assistant: http://localhost:7123/app/local_open_energy_planner")
+    print(f"Generated local Home Assistant login: {target}. No OEP API token is required.")
+
+
+def main():
+    """Build/provision the development stack or stop it without removing its persistent volumes."""
+    if os.environ.get("OEP_DEVELOPER_ENVIRONMENT") == "1":
+        raise RuntimeError(
+            "Run python -m script.supervisor.dev from a host terminal, outside the Dev Container"
+        )
+    arguments = _parse_arguments()
     host_engine = require_local_engine()
     if arguments.action in {"stop", "status"}:
         subprocess.run(
@@ -103,40 +143,9 @@ def main():
             dev_bundle.prepare(
                 ROOT, arguments.bundle, arguments.run_id, dev_bundle.github_client(ROOT)
             )
-        if arguments.action == "prepare":
-            prepare()
-            return
         prepare()
-        subprocess.run([*COMPOSE, "up", "--detach", "--build", "dev"], cwd=ROOT, check=True)
-        subprocess.run(
-            [
-                *COMPOSE,
-                "exec",
-                "-T",
-                "--env",
-                f"OEP_HOST_DOCKER_ID={host_engine}",
-                "dev",
-                "python",
-                "-m",
-                "script.supervisor.provision_supervisor",
-            ],
-            cwd=ROOT,
-            check=True,
-        )
-        directory = ROOT / ".local" / "dev"
-        directory.mkdir(parents=True, exist_ok=True)
-        container = subprocess.check_output(
-            [*COMPOSE, "ps", "--quiet", "dev"], cwd=ROOT, text=True, timeout=QUERY_TIMEOUT_SECONDS
-        ).strip()
-        target = directory / "developer.json"
-        subprocess.run(
-            ["docker", "cp", f"{container}:/mnt/supervisor/oep-dev/developer.json", str(target)],
-            check=True,
-            timeout=QUERY_TIMEOUT_SECONDS,
-        )
-        os.chmod(target, 0o600)
-        print("Home Assistant: http://localhost:7123/app/local_open_energy_planner")
-        print(f"Generated local Home Assistant login: {target}. No OEP API token is required.")
+        if arguments.action != "prepare":
+            _start_stack(host_engine)
 
 
 if __name__ == "__main__":

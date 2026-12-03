@@ -10,9 +10,8 @@ from zoneinfo import ZoneInfo
 
 from open_energy_planner.core.calendar import calendar_day, day_window
 from open_energy_planner.demand.calculation.model import digest
-from open_energy_planner.forecast_quality.bindings import bindings
+from open_energy_planner.forecast_quality.bindings import bindings_and_names
 from open_energy_planner.forecast_quality.policy import RECORDER_DELAY_MINUTES
-from open_energy_planner.home_assistant.names import source_names
 
 DAILY_CAPTURE_POLL_SECONDS = 5
 MAX_CAPTURE_GAP_SECONDS = DAILY_CAPTURE_POLL_SECONDS * 2
@@ -21,58 +20,65 @@ INDEX_NAME = "quality-days.json"
 _LOGGER = logging.getLogger(__name__)
 
 
-def forecast_context(demand, solar, catalogue, original):
-    """Capture only original forecast references and source identities, independently of solver success."""
-    sources = bindings(
-        demand.configuration, solar.configuration, demand.consumers.selected, catalogue
-    )
-    entities = {row["entity_id"] for row in sources}
-    context = {
-        "forecast_quality_sources": sources,
-        "forecast_quality_names": {
-            entity: name for entity, name in source_names(catalogue).items() if entity in entities
-        },
-        "display_sources": {
-            source.source_id: source.entity_id
-            for source in (solar.configuration.sources if solar.configuration else ())
-        },
-        "forecast_quality_controlled": (original or {}).get("forecast_quality_controlled", []),
-        "comparison_names": dict((original or {}).get("comparison_names", {})),
-        "input_snapshot": {"demand_evidence": [], "solar_evidence": []},
-    }
-    context["expected_sources"] = (
-        [{"id": "household", "title": "Household consumption"}]
-        if demand.configuration is not None
-        else []
-    )
-    context["expected_sources"].extend(
-        {
-            "id": row["entity_id"],
-            "title": context["forecast_quality_names"].get(row["entity_id"], row["entity_id"]),
-        }
+def _expected_sources(demand, solar_sources, names, comparison_names):
+    """Describe configured sources, including those without an accepted forecast."""
+    expected = []
+    if demand.configuration is not None:
+        expected.append({"id": "household", "title": "Household consumption"})
+    expected.extend(
+        {"id": row["entity_id"], "title": names.get(row["entity_id"], row["entity_id"])}
         for row in demand.consumers.selected
     )
-    for source in solar.configuration.sources if solar.configuration else ():
-        title = context["forecast_quality_names"].get(source.entity_id, source.source_id)
-        context["comparison_names"][source.source_id] = title
-        context["expected_sources"].append({"id": source.source_id, "title": title})
-    for family, forecast, configuration in (
-        ("demand", demand.forecast, demand.configuration),
-        ("solar", solar.forecast, solar.configuration),
-    ):
-        if forecast is None or configuration is None:
-            continue
-        if forecast.configuration_version != configuration.version:
-            continue
-        entry = {
-            "forecast_version": forecast.version,
-            "configuration_version": forecast.configuration_version,
-            "model": forecast.model,
-            "issued_at": forecast.issued_at.isoformat(),
-        }
-        if family == "solar":
-            entry["source_ids"] = [source.source_id for source in configuration.sources]
-        context["input_snapshot"][family + "_evidence"].append(entry)
+    for source in solar_sources:
+        title = names.get(source.entity_id, source.source_id)
+        comparison_names[source.source_id] = title
+        expected.append({"id": source.source_id, "title": title})
+    return expected
+
+
+def _matching_forecast(forecast, configuration):
+    """Only freeze a reference that belongs to the accepted configuration."""
+    if forecast is None or configuration is None:
+        return None
+    if forecast.configuration_version != configuration.version:
+        return None
+    return {
+        "forecast_version": forecast.version,
+        "configuration_version": forecast.configuration_version,
+        "model": forecast.model,
+        "issued_at": forecast.issued_at.isoformat(),
+    }
+
+
+def _original_input_snapshot(demand, solar, solar_sources):
+    """Preserve the accepted version for each family and the PV source identities."""
+    household = _matching_forecast(demand.forecast, demand.configuration)
+    production = _matching_forecast(solar.forecast, solar.configuration)
+    if production is not None:
+        production["source_ids"] = [source.source_id for source in solar_sources]
+    return {
+        "demand_evidence": [household] if household is not None else [],
+        "solar_evidence": [production] if production is not None else [],
+    }
+
+
+def forecast_context(demand, solar, catalogue, original):
+    """Capture only original forecast references and source identities, independently of solver success."""
+    sources, names = bindings_and_names(
+        demand.configuration, solar.configuration, demand.consumers.selected, catalogue
+    )
+    solar_sources = solar.configuration.sources if solar.configuration else ()
+    comparison_names = dict((original or {}).get("comparison_names", {}))
+    expected = _expected_sources(demand, solar_sources, names, comparison_names)
+    context = {
+        "forecast_quality_sources": sources,
+        "forecast_quality_names": names,
+        "display_sources": {source.source_id: source.entity_id for source in solar_sources},
+        "forecast_quality_controlled": (original or {}).get("forecast_quality_controlled", []),
+        "comparison_names": comparison_names,
+        "input_snapshot": _original_input_snapshot(demand, solar, solar_sources),
+        "expected_sources": expected,
+    }
     return deepcopy(context)
 
 
@@ -104,6 +110,34 @@ def _capture_day(previous, now, day, timezone):
     return {**record, "version": digest(record)}
 
 
+def _usable_daily_capture(record):
+    """Require a completed midnight watch and at least one original forecast reference."""
+    if record.get("capture_issue"):
+        return False
+    context = record.get("context") or {}
+    evidence = context.get("input_snapshot", {})
+    return any(evidence.get(family + "_evidence") for family in ("demand", "solar"))
+
+
+def _report_daily_capture(events, identity, usable):
+    """Report the same archived result to Activity and availability."""
+    from ..activities.events import Health, Outcome
+
+    events.finish_thread(
+        identity,
+        Outcome.COMPLETED if usable else Outcome.FAILED,
+        "The daily forecast baseline was archived."
+        if usable
+        else "No usable original daily forecast evidence was recorded. Check Forecast quality coverage.",
+        usable=usable,
+    )
+    events.availability_thread(
+        "forecast-quality",
+        Health.AVAILABLE if usable else Health.UNAVAILABLE,
+        "Daily baseline archived." if usable else "No complete daily baseline was recorded.",
+    )
+
+
 class DailyForecastArchive:
     """Own immutable midnight baselines independently of plan publication.
 
@@ -124,13 +158,7 @@ class DailyForecastArchive:
         """Publish actual daily archive work, never the midnight watcher's idle polls."""
         if self.pending is None or self.events is None:
             return self._write_pending()
-        from ..activities.events import Health, Outcome
-
-        context = self.pending.get("context") or {}
-        evidence = context.get("input_snapshot", {})
-        usable = not self.pending.get("capture_issue") and any(
-            evidence.get(family + "_evidence") for family in ("demand", "solar")
-        )
+        usable = _usable_daily_capture(self.pending)
         with self.events.thread_attempt(
             "forecast-quality",
             "quality",
@@ -139,21 +167,7 @@ class DailyForecastArchive:
             context={"start": self.pending.get("start"), "end": self.pending.get("end")},
         ) as identity:
             self._write_pending()
-            self.events.finish_thread(
-                identity,
-                Outcome.COMPLETED if usable else Outcome.FAILED,
-                "The daily forecast baseline was archived."
-                if usable
-                else "No usable original daily forecast evidence was recorded. Check Forecast quality coverage.",
-                usable=usable,
-            )
-            self.events.availability_thread(
-                "forecast-quality",
-                Health.AVAILABLE if usable else Health.UNAVAILABLE,
-                "Daily baseline archived."
-                if usable
-                else "No complete daily baseline was recorded.",
-            )
+            _report_daily_capture(self.events, identity, usable)
 
     def _write_pending(self):
         """Retry the same captured baseline after a transient failure, without replacing its original context."""
