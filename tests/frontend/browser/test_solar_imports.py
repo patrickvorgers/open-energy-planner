@@ -28,19 +28,8 @@ def connect_solar_setup(page, url):
         page.get_by_role("button", name="Continue", exact=True).click()
 
 
-@pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
-@pytest.mark.parametrize("failure", ["unavailable", "disconnected"])
-def test_new_prefilled_solar_source_can_retry_a_failed_setup_save(app_page, failure):
-    """Confirm a prefilled Energy source in one save and keep the draft after a failed request."""
-    page, url = app_page
-    body = discover(page, url)
-    page.reload()
-    connect_solar_setup(page, url)
-    grid(page)
-    page.get_by_role("button", name="Continue", exact=True).click()
-    finish(page)
-    original = read_settings(page, url)
-    assert original["solar"]["sources"] == []
+def _discover_prefilled_roof(page, url, body):
+    """Register a Home Assistant roof with imported geometry and an explicit export meter."""
     incoming = next(
         entity for entity in body["entities"] if entity["entity_id"] == "sensor.incoming"
     )
@@ -78,19 +67,13 @@ def test_new_prefilled_solar_source_can_retry_a_failed_setup_save(app_page, fail
     assert page.request.post(
         url + "/v1/ha/catalogue", headers={"Authorization": f"Bearer {TOKEN}"}, data=body
     ).ok
-    page.reload()
-    connect_solar_setup(page, url)
-    state = page.locator("#installation-save-state")
-    expect(state).to_contain_text("Unsaved changes")
-    expect(state).to_contain_text("Review and save new Home Assistant solar sources")
-    installation_area(page, 1, edit=True)
-    expect(state).to_contain_text("Unsaved changes")
+
+
+def _assert_unconfirmed_solar_save(page, url, failure):
+    """Verify a failed write preserves the ratings and every prior saved revision."""
     source = page.locator("#solar-rows > fieldset").first
-    expect(source.get_by_label("Inverter AC rating (kW)", exact=True)).to_have_value("")
-    source.get_by_label("Inverter AC rating (kW)", exact=True).fill("3")
-    expect(source.get_by_label("Panel capacity (kWp)", exact=True)).to_have_value("1")
     save = page.get_by_role("button", name="Save installation", exact=True)
-    expect(save).to_be_enabled()
+    state = page.locator("#installation-save-state")
     if failure == "unavailable":
         mode = "ingress" if "/api/hassio_ingress/" in url else "standalone"
         page.screenshot(
@@ -119,6 +102,36 @@ def test_new_prefilled_solar_source_can_retry_a_failed_setup_save(app_page, fail
     for section in ("installation", "solar", "demand"):
         assert unchanged[section] == before_attempt[section]
     page.unroute(pattern, fail_write)
+
+
+@pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
+@pytest.mark.parametrize("failure", ["unavailable", "disconnected"])
+def test_new_prefilled_solar_source_can_retry_a_failed_setup_save(app_page, failure):
+    """Confirm a prefilled Energy source in one save and keep the draft after a failed request."""
+    page, url = app_page
+    body = discover(page, url)
+    page.reload()
+    connect_solar_setup(page, url)
+    grid(page)
+    page.get_by_role("button", name="Continue", exact=True).click()
+    finish(page)
+    original = read_settings(page, url)
+    assert original["solar"]["sources"] == []
+    _discover_prefilled_roof(page, url, body)
+    page.reload()
+    connect_solar_setup(page, url)
+    state = page.locator("#installation-save-state")
+    expect(state).to_contain_text("Unsaved changes")
+    expect(state).to_contain_text("Review and save new Home Assistant solar sources")
+    installation_area(page, 1, edit=True)
+    expect(state).to_contain_text("Unsaved changes")
+    source = page.locator("#solar-rows > fieldset").first
+    expect(source.get_by_label("Inverter AC rating (kW)", exact=True)).to_have_value("")
+    source.get_by_label("Inverter AC rating (kW)", exact=True).fill("3")
+    expect(source.get_by_label("Panel capacity (kWp)", exact=True)).to_have_value("1")
+    save = page.get_by_role("button", name="Save installation", exact=True)
+    expect(save).to_be_enabled()
+    _assert_unconfirmed_solar_save(page, url, failure)
     save.click()
     expect(state).to_contain_text("All changes saved")
     saved = read_settings(page, url)
@@ -131,20 +144,8 @@ def test_new_prefilled_solar_source_can_retry_a_failed_setup_save(app_page, fail
     expect(state).to_contain_text("All changes saved")
 
 
-@pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
-@pytest.mark.parametrize(
-    "app_page",
-    [
-        {"width": 1440, "height": 1000},
-        {"width": 768, "height": 1024},
-        {"width": 390, "height": 844},
-    ],
-    indirect=True,
-)
-def test_solar_panels_follow_ha_without_losing_physical_drafts(app_page):
-    """Retain HA panel drafts and expose temporary badges with touch, hover, focus and Escape."""
-    page, url = app_page
-    page.clock.install()
+def _publish_linked_roof(page, url):
+    """Provide Home Assistant panels and return the shared mutable source and its refresh operation."""
     body = discover(page, url, devices=True)
     body["suggestions"]["batteries"] = []
     body["suggestions"]["soc"] = []
@@ -193,6 +194,11 @@ def test_solar_panels_follow_ha_without_losing_physical_drafts(app_page):
         wait_for_product_reads(page)
 
     refresh()
+    return providers, linked, refresh
+
+
+def _save_linked_and_manual_roofs(page, url, providers):
+    """Save Home Assistant and manual roofs together without replacing either source's ownership."""
     connect_solar_setup(page, url)
     grid(page)
     page.locator("#installation-solar").select_option("0")
@@ -227,11 +233,11 @@ def test_solar_panels_follow_ha_without_losing_physical_drafts(app_page):
     assert saved["sources"][0]["capacity_w"] == 3700
     assert saved["sources"][0]["ha_imports"] == providers
     assert saved["sources"][1]["panels"][0]["azimuth"] == 22.7
-    installation_area(page, 1)
-    page.locator("#installation-solar").select_option("0")
-    providers[0]["panels"][0]["azimuth"] = 115
-    refresh()
-    expect(page.locator("#installation-summary")).to_contain_text("115")
+    return saved
+
+
+def _assert_temporary_solar_notification(page, url):
+    """Exercise the refresh notification's expiry and keyboard and pointer affordances."""
     wait_for_product_reads(page)
     with page.expect_response("**/v1/notifications"):
         page.clock.fast_forward(16000)
@@ -271,6 +277,35 @@ def test_solar_panels_follow_ha_without_losing_physical_drafts(app_page):
     expect(badge).to_be_focused()
     expect(popup).to_be_visible()
     popup.get_by_role("button", name="Close notifications", exact=True).click()
+
+
+@pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
+@pytest.mark.parametrize(
+    "app_page",
+    [
+        {"width": 1440, "height": 1000},
+        {"width": 768, "height": 1024},
+        {"width": 390, "height": 844},
+    ],
+    indirect=True,
+)
+def test_solar_panels_follow_ha_without_losing_physical_drafts(app_page):
+    """Retain HA panel drafts and expose temporary badges with touch, hover, focus and Escape."""
+    page, url = app_page
+    page.clock.install()
+    providers, linked, refresh = _publish_linked_roof(page, url)
+    saved = _save_linked_and_manual_roofs(page, url, providers)
+    source = page.locator("#solar-rows > fieldset").first
+    angle = source.locator(".solar-panel").first.get_by_label(
+        "Azimuth (° clockwise from north)", exact=True
+    )
+    rating = source.get_by_label("Inverter AC rating (kW)", exact=True)
+    installation_area(page, 1)
+    page.locator("#installation-solar").select_option("0")
+    providers[0]["panels"][0]["azimuth"] = 115
+    refresh()
+    expect(page.locator("#installation-summary")).to_contain_text("115")
+    _assert_temporary_solar_notification(page, url)
     installation_area(page, 1, edit=True)
     expect(angle).to_have_value("115")
     expect(angle).to_be_disabled()
@@ -325,100 +360,28 @@ def test_solar_panels_follow_ha_without_losing_physical_drafts(app_page):
     )
 
 
-@pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
-@pytest.mark.parametrize("recovered_link", ["linked", "removed"])
-def test_first_unreadable_link_has_no_assumed_panel_geometry(app_page, recovered_link):
-    """Refresh geometry and annual evidence together without overwriting the physical draft."""
-    page, url = app_page
-    page.clock.install()
-    body = discover(page, url)
-    body["suggestions"].update(
-        solar=True,
-        solar_sources=["sensor.roof"],
-        terms=[
-            {"entity_id": "sensor.incoming", "sign": 1},
-            {"entity_id": "sensor.roof", "sign": 1},
-        ],
-        solar_configurations=[
-            {"entity_id": "sensor.roof", "providers": [], "issue": "solar_configuration_incomplete"}
-        ],
-    )
+def _refresh_catalogue_with_history(page, url, body, days, imported_kwh, produced_kwh):
+    """Submit the accepted household history with the latest linked roof metadata."""
+    end = int(datetime.now(UTC).timestamp()) // 86_400 * 86_400
+    body["history"] = [
+        {"entity_id": meter, "points": [[end - days * 86_400, 0], [end, total_kwh]]}
+        for meter, total_kwh in (
+            ("sensor.incoming", imported_kwh),
+            ("sensor.roof", produced_kwh),
+        )
+    ]
     assert page.request.post(
         url + "/v1/ha/catalogue", headers={"Authorization": f"Bearer {TOKEN}"}, data=body
     ).ok
-    page.reload()
-    connect_solar_setup(page, url)
-    grid(page)
-    source = page.locator("#solar-rows > fieldset").first
-    for label in ("Panel capacity (kWp)", "Azimuth (° clockwise from north)", "Tilt (°)"):
-        expect(source.get_by_label(label, exact=True)).to_have_value("")
-        expect(source.get_by_label(label, exact=True)).to_be_disabled()
-    expect(source).to_contain_text("No panel geometry has been assumed")
-    expect(source.get_by_label("Inverter AC rating (kW)", exact=True)).to_be_enabled()
-    mode = "ingress" if "/api/hassio_ingress/" in url else "standalone"
-    page.screenshot(
-        path=f"results/ci/solar-follow-incomplete-{page.viewport_size['width']}-{mode}.png",
-        full_page=True,
-    )
-    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-    rating = source.get_by_label("Inverter AC rating (kW)", exact=True)
-    rating.fill("2.4")
-    efficiency = source.get_by_label("Inverter efficiency (0–1)", exact=True)
-    efficiency.fill("0.91")
-    facts = page.locator("#ha-installation-facts")
-    expect(facts).not_to_contain_text("Annual household consumption")
+    wait_for_product_reads(page)
+    page.clock.fast_forward(31_000)
+    wait_for_product_reads(page)
 
-    def refresh_with_history(days, imported_kwh, produced_kwh):
-        """Let the scheduled setup read collect the provider update and real annual evidence."""
-        end = int(datetime.now(UTC).timestamp()) // 86_400 * 86_400
-        body["history"] = [
-            {"entity_id": meter, "points": [[end - days * 86_400, 0], [end, total_kwh]]}
-            for meter, total_kwh in (
-                ("sensor.incoming", imported_kwh),
-                ("sensor.roof", produced_kwh),
-            )
-        ]
-        assert page.request.post(
-            url + "/v1/ha/catalogue", headers={"Authorization": f"Bearer {TOKEN}"}, data=body
-        ).ok
-        wait_for_product_reads(page)
-        page.clock.fast_forward(31_000)
-        wait_for_product_reads(page)
 
-    proposal = body["suggestions"]["solar_configurations"][0]
-    proposal.update(
-        issue=None,
-        providers=[
-            {
-                "adapter": "forecast_solar",
-                "entry_id": "synthetic-recovery",
-                "panels": [
-                    {"panel_id": "morning", "capacity_w": 1850, "azimuth": 82, "tilt": 22},
-                    {"panel_id": "evening", "capacity_w": 950, "azimuth": 277, "tilt": 37},
-                ],
-            }
-        ],
-    )
-    refresh_with_history(365, 2500, 1150)
-    panels = source.locator(".solar-panel")
-    expect(panels).to_have_count(2)
-    angle = panels.first.get_by_label("Azimuth (° clockwise from north)", exact=True)
-    expect(angle).to_have_value("82")
-    expect(angle).to_be_disabled()
-    expect(rating).to_have_value("2.4")
-    expect(efficiency).to_have_value("0.91")
-    expect(facts).to_contain_text("3650 kWh/year. Measured over 365 complete days.")
-    ownership = source.locator("[data-panel-ownership]")
-    expect(ownership).to_contain_text("Managed by Home Assistant")
-    expect(ownership).not_to_contain_text("Your draft is retained")
-    assert read_settings(page, url)["solar"] is None
-    proposal["providers"][0]["panels"][0]["azimuth"] = 91
-    refresh_with_history(180, 1700, 460)
-    expect(angle).to_have_value("91")
-    expect(rating).to_have_value("2.4")
-    expect(efficiency).to_have_value("0.91")
-    expect(facts).to_contain_text("4380 kWh/year. Extrapolated from 180 complete days")
-    expect(facts).not_to_contain_text("Measured over 365 complete days")
+def _assert_recovered_roof_can_save(
+    page, url, recovered_link, body, proposal, angle, ownership, rating
+):
+    """Verify that unlinking or recovering Home Assistant ownership can be saved with the physical draft."""
     if recovered_link == "removed":
         proposal.update(issue="solar_configuration_not_available", providers=[])
         assert page.request.post(
@@ -451,22 +414,96 @@ def test_first_unreadable_link_has_no_assumed_panel_geometry(app_page, recovered
     assert saved["inverters"][0]["efficiency"] == 0.91
 
 
-@pytest.mark.parametrize(
-    "orientation,capacity_w,azimuth_degrees,explicit_panels,panel_name",
-    [
-        ("south", 1005, [180], False, ""),
-        ("east-west", 2010, [90, 270], False, ""),
-        ("south", 1005, [180], True, "  Forecast roof  "),
-        ("south", 1005, [180], True, "Forecast\r\nroof"),
-        ("south", 1005, [180], True, "Forecast\nroof"),
-        ("south", 1005, [180], True, "Forecast\rroof"),
-    ],
-)
-def test_unrelated_save_preserves_panel_watts_and_configuration_version(
-    app_page, orientation, capacity_w, azimuth_degrees, explicit_panels, panel_name
-):
-    """Unchanged watt ratings and raw names survive the editor without drift or implicit legacy conversion."""
+def _discover_unreadable_link(page, url):
+    """Publish a linked source before Home Assistant can read any panel geometry."""
+    body = discover(page, url)
+    body["suggestions"].update(
+        solar=True,
+        solar_sources=["sensor.roof"],
+        terms=[
+            {"entity_id": "sensor.incoming", "sign": 1},
+            {"entity_id": "sensor.roof", "sign": 1},
+        ],
+        solar_configurations=[
+            {"entity_id": "sensor.roof", "providers": [], "issue": "solar_configuration_incomplete"}
+        ],
+    )
+    assert page.request.post(
+        url + "/v1/ha/catalogue", headers={"Authorization": f"Bearer {TOKEN}"}, data=body
+    ).ok
+    return body
+
+
+@pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
+@pytest.mark.parametrize("recovered_link", ["linked", "removed"])
+def test_first_unreadable_link_has_no_assumed_panel_geometry(app_page, recovered_link):
+    """Refresh geometry and annual evidence together without overwriting the physical draft."""
     page, url = app_page
+    page.clock.install()
+    body = _discover_unreadable_link(page, url)
+    page.reload()
+    connect_solar_setup(page, url)
+    grid(page)
+    source = page.locator("#solar-rows > fieldset").first
+    for label in ("Panel capacity (kWp)", "Azimuth (° clockwise from north)", "Tilt (°)"):
+        expect(source.get_by_label(label, exact=True)).to_have_value("")
+        expect(source.get_by_label(label, exact=True)).to_be_disabled()
+    expect(source).to_contain_text("No panel geometry has been assumed")
+    expect(source.get_by_label("Inverter AC rating (kW)", exact=True)).to_be_enabled()
+    mode = "ingress" if "/api/hassio_ingress/" in url else "standalone"
+    page.screenshot(
+        path=f"results/ci/solar-follow-incomplete-{page.viewport_size['width']}-{mode}.png",
+        full_page=True,
+    )
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    rating = source.get_by_label("Inverter AC rating (kW)", exact=True)
+    rating.fill("2.4")
+    efficiency = source.get_by_label("Inverter efficiency (0–1)", exact=True)
+    efficiency.fill("0.91")
+    facts = page.locator("#ha-installation-facts")
+    expect(facts).not_to_contain_text("Annual household consumption")
+
+    proposal = body["suggestions"]["solar_configurations"][0]
+    proposal.update(
+        issue=None,
+        providers=[
+            {
+                "adapter": "forecast_solar",
+                "entry_id": "synthetic-recovery",
+                "panels": [
+                    {"panel_id": "morning", "capacity_w": 1850, "azimuth": 82, "tilt": 22},
+                    {"panel_id": "evening", "capacity_w": 950, "azimuth": 277, "tilt": 37},
+                ],
+            }
+        ],
+    )
+    _refresh_catalogue_with_history(page, url, body, 365, 2500, 1150)
+    panels = source.locator(".solar-panel")
+    expect(panels).to_have_count(2)
+    angle = panels.first.get_by_label("Azimuth (° clockwise from north)", exact=True)
+    expect(angle).to_have_value("82")
+    expect(angle).to_be_disabled()
+    expect(rating).to_have_value("2.4")
+    expect(efficiency).to_have_value("0.91")
+    expect(facts).to_contain_text("3650 kWh/year. Measured over 365 complete days.")
+    ownership = source.locator("[data-panel-ownership]")
+    expect(ownership).to_contain_text("Managed by Home Assistant")
+    expect(ownership).not_to_contain_text("Your draft is retained")
+    assert read_settings(page, url)["solar"] is None
+    proposal["providers"][0]["panels"][0]["azimuth"] = 91
+    _refresh_catalogue_with_history(page, url, body, 180, 1700, 460)
+    expect(angle).to_have_value("91")
+    expect(rating).to_have_value("2.4")
+    expect(efficiency).to_have_value("0.91")
+    expect(facts).to_contain_text("4380 kWh/year. Extrapolated from 180 complete days")
+    expect(facts).not_to_contain_text("Measured over 365 complete days")
+    _assert_recovered_roof_can_save(
+        page, url, recovered_link, body, proposal, angle, ownership, rating
+    )
+
+
+def _persist_legacy_roof_configuration(page, url, geometry):
+    """Store the fixture's exact roof geometry through the versioned solar endpoint."""
     body = discover(page, url)
     body["suggestions"].update(
         solar=True,
@@ -495,20 +532,8 @@ def test_unrelated_save_preserves_panel_watts_and_configuration_version(
                     "source_id": "roof",
                     "entity_id": "sensor.roof",
                     "inverter_id": "roof",
-                    "capacity_w": capacity_w,
-                    "orientation": orientation,
                     "tilt": 35,
-                    "panels": [
-                        {
-                            "panel_id": "exact",
-                            "name": panel_name,
-                            "capacity_w": 1005,
-                            "azimuth": 180,
-                            "tilt": 35,
-                        }
-                    ]
-                    if explicit_panels
-                    else [],
+                    **geometry,
                 }
             ],
             "inverters": [{"inverter_id": "roof", "ac_limit_w": 3000}],
@@ -517,6 +542,37 @@ def test_unrelated_save_preserves_panel_watts_and_configuration_version(
     )
     assert response.ok, response.text()
     original = read_settings(page, url)["solar"]
+    return original
+
+
+@pytest.mark.parametrize(
+    "orientation,capacity_w,azimuth_degrees,explicit_panels,panel_name",
+    [
+        ("south", 1005, [180], False, ""),
+        ("east-west", 2010, [90, 270], False, ""),
+        ("south", 1005, [180], True, "  Forecast roof  "),
+        ("south", 1005, [180], True, "Forecast\r\nroof"),
+        ("south", 1005, [180], True, "Forecast\nroof"),
+        ("south", 1005, [180], True, "Forecast\rroof"),
+    ],
+)
+def test_unrelated_save_preserves_panel_watts_and_configuration_version(
+    app_page, orientation, capacity_w, azimuth_degrees, explicit_panels, panel_name
+):
+    """Unchanged watt ratings and raw names survive the editor without drift or implicit legacy conversion."""
+    page, url = app_page
+    geometry = {"capacity_w": capacity_w, "orientation": orientation, "panels": []}
+    if explicit_panels:
+        geometry["panels"] = [
+            {
+                "panel_id": "exact",
+                "name": panel_name,
+                "capacity_w": 1005,
+                "azimuth": 180,
+                "tilt": 35,
+            }
+        ]
+    original = _persist_legacy_roof_configuration(page, url, geometry)
     connect_solar_setup(page, url)
     grid(page)
     groups = page.locator("#solar-rows .solar-panel")

@@ -99,23 +99,66 @@ function shiftCalendarUnit(start, direction, yearly) {
 function monday(day) {
     return shiftDay(day, -((new Date(day + "T00:00:00Z").getUTCDay() + 6) % 7));
 }
+/** Keep range positions ordered after applying the published calendar limits. */
+function orderedStart(first, last) {
+    return first && last && first > last ? last : first;
+}
+
+/** Clamp real calendar dates to retained history and choose an available fallback day. */
+function normalizeDates(first, last, {dayOnly, minimum, maximum, available}) {
+    const firstDate = validDate(first) ? first : null;
+    const lastDate = dayOnly || !validDate(last) ? firstDate : last;
+    const start = clampDate(firstDate, minimum, maximum);
+    const end = clampDate(lastDate, minimum, maximum);
+    if (available && !available.has(start)) {
+        const latest = [...available].sort().at(-1) || null;
+        return {start: latest, end: latest};
+    }
+    return {start: orderedStart(start, end), end};
+}
+
+/** Week steps use seven days. Custom ranges derive their length from selected dates. */
+function periodLength(dayOnly, preset, start, end) {
+    if (dayOnly) return 1;
+    if (["week", "seven"].includes(preset)) return 7;
+    return Math.round((Date.parse(end) - Date.parse(start)) / DAY_MILLISECONDS) + 1;
+}
+
+/** Assemble the date navigation and trigger before the selection state is published. */
+function buildPeriodControl(host, {unit, label, describedBy}, {navigate, open}) {
+    const choose = "Choose " + unit;
+    const control = make("div", "period-control");
+    control.setAttribute("role", "group");
+    control.setAttribute("aria-label", label);
+    const previous = button("‹", "Previous " + unit, () => navigate(-1));
+    const next = button("›", "Next " + unit, () => navigate(1));
+    const trigger = button(choose, choose, open);
+    trigger.classList.add("period-trigger");
+    trigger.setAttribute("aria-haspopup", "dialog");
+    if (describedBy) trigger.setAttribute("aria-describedby", describedBy);
+    for (const element of [previous, trigger, next]) element.disabled = true;
+    control.append(previous, trigger, next);
+    host.replaceChildren(control);
+    return {choose, previous, next, trigger};
+}
+
+/** Offer range shortcuts only when the page accepts a multi-day selection. */
+function periodPresets(dayOnly) {
+    if (dayOnly) return [["today", "Today"], ["yesterday", "Yesterday"], ["custom", "Choose day"]];
+    return [["today", "Today"], ["yesterday", "Yesterday"], ["week", "This week"], ["seven", "Last 7 days"],
+        ["month", "This month"], ["year", "This year"], ["all", "All history"], ["custom", "Custom period"]];
+}
+
 /** Own the compact trigger, presets and native modal. Single-day pages never emit a range. */
 export function createPeriodSelector(host, {dayOnly = false, onChange, label = "Period", describedBy} = {}) {
     let start = null, end = null, minimum = null, maximum = null, available = null, preset = "custom";
     let month = null, anchor = null, disabled = true, openingPreset = "custom", committed = false;
     let draftEdited = false;
-    const unit = dayOnly ? "day" : "period", choose = "Choose " + unit;
-    const control = make("div", "period-control"); control.setAttribute("role", "group"); control.setAttribute("aria-label", label);
-    const previous = button("‹", "Previous " + unit, () => navigate(-1));
-    const next = button("›", "Next " + unit, () => navigate(1));
-    const trigger = button(choose, choose, open);
-    trigger.classList.add("period-trigger"); trigger.setAttribute("aria-haspopup", "dialog");
-    if (describedBy) trigger.setAttribute("aria-describedby", describedBy);
-    for (const element of [previous, trigger, next]) element.disabled = true;
-    control.append(previous, trigger, next); host.replaceChildren(control);
+    const unit = dayOnly ? "day" : "period";
+    const {choose, previous, next, trigger} = buildPeriodControl(host, {unit, label, describedBy}, {navigate, open});
     const {dialog, shortcuts, monthTitle, previousMonth, nextMonth, days, instruction, form, from, to, error}
         = buildDialog(dayOnly, describedBy, moveMonth, editDate);
-    const definitions = dayOnly ? [["today", "Today"], ["yesterday", "Yesterday"], ["custom", "Choose day"]] : [["today", "Today"], ["yesterday", "Yesterday"], ["week", "This week"], ["seven", "Last 7 days"], ["month", "This month"], ["year", "This year"], ["all", "All history"], ["custom", "Custom period"]];
+    const definitions = periodPresets(dayOnly);
     const presets = new Map(definitions.map(([key, title]) => {
         const element = button(title, title, () => {
             if (key === "custom") {preset = key; from.focus(); draw(); return;}
@@ -151,7 +194,7 @@ export function createPeriodSelector(host, {dayOnly = false, onChange, label = "
             const values = [...available].sort(), index = values.indexOf(start) + direction;
             return {start: values[index], end: values[index]};
         }
-        const length = dayOnly ? 1 : ["week", "seven"].includes(preset) ? 7 : Math.round((Date.parse(end) - Date.parse(start)) / DAY_MILLISECONDS) + 1;
+        const length = periodLength(dayOnly, preset, start, end);
         const origin = preset === "week" ? monday(start) : start;
         const first = shiftDay(origin, direction * length);
         return preset === "week" ? boundPeriod(first, shiftDay(first, 6)) : {start: first, end: shiftDay(first, length - 1)};
@@ -257,21 +300,12 @@ export function createPeriodSelector(host, {dayOnly = false, onChange, label = "
     };
     dialog.addEventListener("click", event => {if (event.target !== dialog) return; const bounds = dialog.getBoundingClientRect(); if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) dialog.close();});
     dialog.addEventListener("close", () => {if (!committed) preset = openingPreset;});
-    /** Normalize retained dates without emitting callbacks, preferring the last available day if needed. */
-    function updateDates(first, last) {
-        const firstDate = validDate(first) ? first : null;
-        const lastDate = dayOnly || !validDate(last) ? firstDate : last;
-        start = clampDate(firstDate, minimum, maximum);
-        end = dayOnly ? start : clampDate(lastDate, minimum, maximum);
-        if (available && !available.has(start)) start = end = [...available].sort().at(-1) || null;
-        if (start && end && start > end) start = end;
-    }
     return {
         get value() {return {start, end};},
         /** Update server-owned bounds and dates without causing a second network request. */
         set({start: first = start, end: last = end, min = minimum, max = maximum, availableDays, enabled = true, selection = preset} = {}) {
             minimum = min; maximum = max; available = availableDays ? new Set(availableDays) : available; disabled = !enabled; preset = selection;
-            updateDates(first, last);
+            ({start, end} = normalizeDates(first, last, {dayOnly, minimum, maximum, available}));
             refresh();
             if (dialog.open) {
                 if (!draftEdited) {

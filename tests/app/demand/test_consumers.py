@@ -154,14 +154,12 @@ def test_component_failure_details_never_publish_private_exception_values(
     def fail_selected_component(configuration, *arguments, **keywords):
         """Inject private failures at each responsible component boundary."""
         residual = keywords.get("boundary") is not None
-        if (
-            failure_stage == "residual"
-            and residual
-            or failure_stage == "all_devices"
-            and not residual
-            or failure_stage == "partial_device"
-            and configuration.entities == (private_entity,)
-        ):
+        failing_stages = {
+            "residual": residual,
+            "all_devices": not residual,
+            "partial_device": configuration.entities == (private_entity,),
+        }
+        if failing_stages.get(failure_stage, False):
             raise ValueError(sentinel)
         return original_component(configuration, *arguments, **keywords)
 
@@ -366,11 +364,8 @@ def test_missing_device_history_keeps_existing_household_forecast(tmp_path):
     assert runtime.consumers.result["status"] == "history_or_weather_not_ready"
 
 
-@pytest.mark.parametrize("ready_first", [True, False])
-def test_short_device_history_retains_independent_forecasts_and_unmodelled_load(
-    tmp_path, ready_first
-):
-    """A device with 59 hours stays in residual demand while a device with 35 days remains forecastable."""
+def _consumers_with_short_history(tmp_path, *, ready_first):
+    """Provide one complete appliance history and one that must stay in the remainder."""
     store = make_store(tmp_path, DemandStore)
     store.save(config())
     runtime = DemandRuntime(store)
@@ -399,6 +394,17 @@ def test_short_device_history_retains_independent_forecasts_and_unmodelled_load(
     short = channel(short_id, [0.1] * hours)
     runtime.consumers.histories[short_id] = replace(short, hours=short.hours[-60:])
     now = START + timedelta(hours=hours)
+    return store, runtime, now, household, ready_id, hours
+
+
+@pytest.mark.parametrize("ready_first", [True, False])
+def test_short_device_history_retains_independent_forecasts_and_unmodelled_load(
+    tmp_path, ready_first
+):
+    """Keep the short history in residual demand without losing the complete device forecast."""
+    store, runtime, now, household, ready_id, hours = _consumers_with_short_history(
+        tmp_path, ready_first=ready_first
+    )
     candidate, result = build_components(
         config(), (household,), (), now, runtime.consumers.inputs()
     )

@@ -301,6 +301,18 @@ def test_concurrent_source_or_readiness_change_invalidates_preflight(field):
         run(client)
 
 
+@pytest.mark.parametrize("field", ["changed_files", "commits"])
+def test_final_counts_cannot_replace_one_with_true(field):
+    """Even a numerically equal boolean cannot attest the second frozen revision read."""
+    client = Evidence(count=1)
+    client.current["commits"] = 1
+    client.commits = [{"sha": HEAD}]
+    client.changed = {**client.current, field: True}
+    with pytest.raises(VerificationError, match="PR changed during review preflight"):
+        run(client)
+    assert client.pr_reads == client.main_reads == 2
+
+
 @pytest.mark.parametrize(
     "fault", ["wrong_base_repo", "dependabot", "not_draft", "different_base", "malformed"]
 )

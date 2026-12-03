@@ -27,6 +27,17 @@ GITHUB_ACTIONS_BOT_ID = 41898282
 GITHUB_ACTIONS_BOT_LOGIN = "github-actions[bot]"
 
 
+def _record_commit_page(rows, commits):
+    """Retain the unique commits from one complete bounded GitHub page."""
+    if not isinstance(rows, list) or not rows or len(rows) > 100:
+        raise VerificationError("Incomplete PR commit evidence")
+    for row in rows:
+        commit = sha(row.get("sha") if isinstance(row, dict) else None)
+        if commit in commits:
+            raise VerificationError("Duplicate PR commit evidence")
+        commits.add(commit)
+
+
 def require_pr_history(repository, number, current, client):
     """Require complete bounded PR history containing the frozen head."""
     expected = current.get("commits")
@@ -37,13 +48,7 @@ def require_pr_history(repository, number, current, client):
         rows = client.get_list(
             f"repos/{repository}/pulls/{number}/commits?per_page=100&page={page}"
         )
-        if not isinstance(rows, list) or not rows or len(rows) > 100:
-            raise VerificationError("Incomplete PR commit evidence")
-        for row in rows:
-            commit = sha(row.get("sha") if isinstance(row, dict) else None)
-            if commit in commits:
-                raise VerificationError("Duplicate PR commit evidence")
-            commits.add(commit)
+        _record_commit_page(rows, commits)
         if len(commits) == expected:
             if current["head"]["sha"] not in commits:
                 raise VerificationError("Frozen head is not in this PR history")
@@ -80,6 +85,15 @@ def _same_head_review_request(row, head):
     )
 
 
+def _record_request_row(row, seen):
+    """Reject duplicate or incomplete metadata before using a request marker."""
+    if not isinstance(row, dict) or type(row.get("id")) is not int:
+        raise VerificationError("Incomplete or duplicate review-request history")
+    if row["id"] in seen or not isinstance(row.get("body"), str):
+        raise VerificationError("Incomplete or duplicate review-request history")
+    seen.add(row["id"])
+
+
 def require_no_request(repository, number, head, client):
     """Reject an existing same-head reviewer command from a participant or the trusted controller."""
     seen = set()
@@ -90,14 +104,7 @@ def require_no_request(repository, number, head, client):
         if not isinstance(rows, list) or len(rows) > 100:
             raise VerificationError("Invalid review-request history")
         for row in rows:
-            if (
-                not isinstance(row, dict)
-                or type(row.get("id")) is not int
-                or row["id"] in seen
-                or not isinstance(row.get("body"), str)
-            ):
-                raise VerificationError("Incomplete or duplicate review-request history")
-            seen.add(row["id"])
+            _record_request_row(row, seen)
             if _same_head_review_request(row, head):
                 raise VerificationError("A reviewer request already exists for this head")
         if len(rows) < 100:
@@ -128,14 +135,43 @@ def _matches_selected_revision(current, repository, head, base):
     )
 
 
-def _require_no_provider_review(repository, number, head, checks, client):
+class _FrozenDraft:
+    """Bind all preflight reads to one selected GitHub repository and revision pair."""
+
+    def __init__(self, repository, number, head, base):
+        """Store the exact target selected before any evidence reads."""
+        self.repository = repository
+        self.number = number
+        self.head = head
+        self.base = base
+
+    def current(self, client):
+        """Read the selected Draft and recheck the actual main tip."""
+        current = client.get(f"repos/{self.repository}/pulls/{self.number}")
+        if not _is_open_draft(current) or not _matches_selected_revision(
+            current, self.repository, self.head, self.base
+        ):
+            raise VerificationError(
+                "Review preflight requires the selected open Draft against main"
+            )
+        main_object = client.get(f"repos/{self.repository}/git/ref/heads/main").get("object")
+        if not isinstance(main_object, dict) or main_object.get("sha") != self.base:
+            raise VerificationError(
+                "Selected base is not the live main tip. Update the PR and retest"
+            )
+        return current
+
+
+def _require_no_provider_review(target, checks, client):
     """Require existing checks and comments to show no active or completed provider review."""
     if any(row.get("app", {}).get("id") in {GREPTILE_APP_ID, CODEX_APP_ID} for row in checks):
         raise VerificationError(
             "Another reviewer already has evidence for this head. Inspect it first"
         )
-    comments = review_comments(repository, number, client)
-    if codex_review_state(comments, head) or greptile_review_summary(comments, repository, head):
+    comments = review_comments(target.repository, target.number, client)
+    if codex_review_state(comments, target.head) or greptile_review_summary(
+        comments, target.repository, target.head
+    ):
         raise VerificationError(
             "Another reviewer already has publication evidence for this head. Inspect it first"
         )
@@ -152,50 +188,38 @@ def _require_no_provider_review(repository, number, head, checks, client):
     raise VerificationError("CodeRabbit already completed an actual review of this head")
 
 
+def _valid_repository(repository):
+    """Check repository path syntax without allowing a URL or extra path component."""
+    return isinstance(repository, str) and re.fullmatch(
+        r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+", repository
+    )
+
+
+def _require_unchanged_counts(final, current, file_count):
+    """Refuse an inventory change during reads of the frozen Draft."""
+    counts = final.get("changed_files"), final.get("commits")
+    if any(type(value) is not int for value in counts):
+        raise VerificationError("PR changed during review preflight")
+    if counts != (file_count, current.get("commits")):
+        raise VerificationError("PR changed during review preflight")
+
+
 def preflight(repository, number, head, base, client):
     """Require current prerequisites and identity before emitting a manual command, without API writes."""
-    if (
-        not isinstance(repository, str)
-        or not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+", repository)
-        or type(number) is not int
-        or number <= 0
-    ):
+    if not _valid_repository(repository) or type(number) is not int or number <= 0:
         raise VerificationError("Invalid review request identity")
     head, base = sha(head), sha(base)
-
-    def current_pr():
-        """Re-read the same frozen Draft and live main using only GitHub metadata."""
-        current = client.get(f"repos/{repository}/pulls/{number}")
-        if not _is_open_draft(current) or not _matches_selected_revision(
-            current, repository, head, base
-        ):
-            raise VerificationError(
-                "Review preflight requires the selected open Draft against main"
-            )
-        main_object = client.get(f"repos/{repository}/git/ref/heads/main").get("object")
-        if not isinstance(main_object, dict) or main_object.get("sha") != base:
-            raise VerificationError(
-                "Selected base is not the live main tip. Update the PR and retest"
-            )
-        return current
-
-    current = current_pr()
+    target = _FrozenDraft(repository, number, head, base)
+    current = target.current(client)
     require_included_base(repository, head, base, client)
     file_count = changed_files(repository, number, current, client)
     require_pr_history(repository, number, current, client)
     checks = current_checks(repository, head, client)
     require_prerequisites(checks)
-    _require_no_provider_review(repository, number, head, checks, client)
+    _require_no_provider_review(target, checks, client)
     require_resolved_threads(repository, number, client)
     require_no_request(repository, number, head, client)
-    final = current_pr()
-    if (
-        type(final.get("changed_files")) is not int
-        or final["changed_files"] != file_count
-        or type(final.get("commits")) is not int
-        or final["commits"] != current.get("commits")
-    ):
-        raise VerificationError("PR changed during review preflight")
+    _require_unchanged_counts(target.current(client), current, file_count)
     return (
         f"## Manual CodeRabbit review preflight\n\nPR: {number}\n\n"
         f"Head: `{head}`\n\nBase: `{base}`\n\n"
@@ -215,13 +239,15 @@ def _require_trusted_dispatch(event, repository):
     """Require a trusted main workflow identity before reading dispatch inputs."""
     if not isinstance(event, dict) or not isinstance(event.get("repository"), dict):
         raise VerificationError("Invalid workflow event")
-    if (
-        environ.get("GITHUB_EVENT_NAME") != "workflow_dispatch"
-        or environ.get("GITHUB_REF") != "refs/heads/main"
-        or event.get("repository", {}).get("default_branch") != "main"
-        or event.get("repository", {}).get("full_name") != repository
-        or not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+", repository)
-    ):
+    context = (
+        environ.get("GITHUB_EVENT_NAME"),
+        environ.get("GITHUB_REF"),
+        event["repository"].get("default_branch"),
+        event["repository"].get("full_name"),
+    )
+    if context != ("workflow_dispatch", "refs/heads/main", "main", repository):
+        raise VerificationError("Review preflight requires a trusted main workflow dispatch")
+    if not _valid_repository(repository):
         raise VerificationError("Review preflight requires a trusted main workflow dispatch")
     sha(environ["GITHUB_SHA"])
     inputs = event["inputs"]

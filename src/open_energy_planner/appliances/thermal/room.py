@@ -1,7 +1,7 @@
 """Identify room heat loss and effective electrical heating response from aligned evidence."""
 
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from itertools import pairwise
 from math import exp, expm1, isfinite
 from statistics import mean
@@ -51,32 +51,47 @@ def decay_response(loss, duration):
     return exp(-exponent), -expm1(-exponent) / exponent
 
 
-def _complete_metered_hour(previous, start, earliest, now, indoor, weather):
+@dataclass(frozen=True)
+class RoomSamples:
+    """Hold the indoor and outdoor temperature observations for complete meter hours."""
+
+    indoor: dict
+    weather: dict
+    earliest: datetime
+    now: datetime
+
+
+def _complete_metered_hour(previous, start, samples):
     """Require a full adjacent meter hour and the temperatures needed to learn from it."""
     return (
-        start >= earliest
+        start >= samples.earliest
         and previous + HOUR == start
-        and start + HOUR <= now
-        and start in weather
-        and all(stamp in indoor for stamp in (start, start + HOUR))
+        and start + HOUR <= samples.now
+        and start in samples.weather
+        and all(stamp in samples.indoor for stamp in (start, start + HOUR))
     )
 
 
-def aligned_room_samples(indoor, outdoor, energy_history, now, maximum_hourly_kwh):
-    """Join complete metered hours with indoor and outdoor readings and check the power bound."""
-    weather = {row.start: row.celsius for row in outdoor}
-    earliest = now - INDOOR_HISTORY_HOURS * HOUR
+def aligned_room_samples(temperatures, energy_history, maximum_hourly_kwh):
+    """Join complete metered hours with temperature readings and check the power bound."""
     samples = []
     for before, after in pairwise(energy_history.hours):
         start = after.start
-        if not _complete_metered_hour(before.start, start, earliest, now, indoor, weather):
+        if not _complete_metered_hour(before.start, start, temperatures):
             continue
         energy = after.total_kwh - before.total_kwh
         # Even an hour of continuous operation cannot exceed the configured input.
         if energy > maximum_hourly_kwh:
             return []
         if 0 <= energy:
-            samples.append((indoor[start], weather[start], energy, indoor[start + HOUR]))
+            samples.append(
+                (
+                    temperatures.indoor[start],
+                    temperatures.weather[start],
+                    energy,
+                    temperatures.indoor[start + HOUR],
+                )
+            )
     return samples
 
 
@@ -85,7 +100,10 @@ def fit_room(indoor, outdoor, energy_history, now, *, full_load_power_w):
     if not energy_history or full_load_power_w is None:
         return None
     maximum_hourly_kwh = full_load_power_w / WATTS_PER_KW + HOURLY_METER_TOLERANCE_KWH
-    samples = aligned_room_samples(indoor, outdoor, energy_history, now, maximum_hourly_kwh)
+    temperatures = RoomSamples(
+        indoor, {row.start: row.celsius for row in outdoor}, now - INDOOR_HISTORY_HOURS * HOUR, now
+    )
+    samples = aligned_room_samples(temperatures, energy_history, maximum_hourly_kwh)
     if len(samples) < MINIMUM_TRAINING_HOURS + HOLDOUT_HOURS:
         return None
     training, held_out = samples[:-HOLDOUT_HOURS], samples[-HOLDOUT_HOURS:]
@@ -173,7 +191,17 @@ def _validated_holdout_error(held_out, retention, heating_gain):
     return worst_error
 
 
-def room_work(application, reading, model, weather, intervals, now, ready):
+@dataclass(frozen=True)
+class RoomForecast:
+    """Bind the weather evidence to the exact observed and refined planning window."""
+
+    weather: dict
+    intervals: tuple
+    now: datetime
+    ready: datetime
+
+
+def room_work(application, reading, model, forecast):
     """Construct calibrated work only inside the observed weather and temperature envelope."""
     target = reading["target_c"]
     maximum = target + application["maximum_preheat_c"]
@@ -181,20 +209,20 @@ def room_work(application, reading, model, weather, intervals, now, ready):
     initial = reading["temperature_c"]
     capacity = 1 / model.gain_c_per_kwh
     loss = model.loss_per_hour * capacity * WATTS_PER_KW
-    final = intervals[-1]
-    if final.start + timedelta(hours=final.duration_h) <= ready:
+    final = forecast.intervals[-1]
+    if final.start + timedelta(hours=final.duration_h) <= forecast.ready:
         return None
     if maximum > MAXIMUM_SPACE_TEMPERATURE_C or model_maximum <= target or initial > model_maximum:
         return None
     min_capacity, max_capacity = THERMAL_HEAT_CAPACITY_BOUNDS_KWH_PER_C
     if not min_capacity <= capacity <= max_capacity or loss > 1000:
         return None
-    ambient = _validated_ambient_profile(model, intervals, weather, initial, target)
+    ambient = _validated_ambient_profile(model, forecast, initial, target)
     if ambient is None:
         return None
     return ThermalWork(
         application["id"],
-        ready,
+        forecast.ready,
         initial,
         target,
         model_maximum,
@@ -203,17 +231,18 @@ def room_work(application, reading, model, weather, intervals, now, ready):
         loss,
         model.heater_w,
         1,
-        (0.0,) * len(intervals),
+        (0.0,) * len(forecast.intervals),
         target,
-        state_at=now,
+        state_at=forecast.now,
         ambient_profile_c=ambient,
     )
 
 
-def _validated_ambient_profile(model, intervals, weather, initial, target):
+def _validated_ambient_profile(model, forecast, initial, target):
     """Reject extrapolated weather and a passive trajectory below the physical bound."""
     ambient = tuple(
-        weather.get(step.start.replace(minute=0, second=0, microsecond=0)) for step in intervals
+        forecast.weather.get(step.start.replace(minute=0, second=0, microsecond=0))
+        for step in forecast.intervals
     )
     if any(
         value is None or not model.coldest_c <= value <= min(model.warmest_c, target)
@@ -221,7 +250,7 @@ def _validated_ambient_profile(model, intervals, weather, initial, target):
     ):
         return None
     passive = initial
-    for step, outside in zip(intervals, ambient, strict=True):
+    for step, outside in zip(forecast.intervals, ambient, strict=True):
         passive = outside + (passive - outside) * exp(-model.loss_per_hour * step.duration_h)
         if passive < 0:
             return None

@@ -1,6 +1,7 @@
 """Bind forecast measurements to frozen explicit source identities."""
 
 from open_energy_planner.demand.calculation.model import digest
+from open_energy_planner.home_assistant.names import source_names
 
 
 def bindings(demand, solar, consumers, catalogue):
@@ -17,3 +18,11 @@ def bindings(demand, solar, consumers, catalogue):
         identity = {"entity_id": entity, "device_id": row.get("device_id", ""), "unit": row["unit"]}
         result.append({**identity, "version": digest(identity)})
     return result
+
+
+def bindings_and_names(demand, solar, consumers, catalogue):
+    """Freeze meter identities and their matching labels from one catalogue view."""
+    sources = bindings(demand, solar, consumers, catalogue)
+    entities = {source["entity_id"] for source in sources}
+    names = {entity: name for entity, name in source_names(catalogue).items() if entity in entities}
+    return sources, names

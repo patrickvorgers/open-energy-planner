@@ -126,48 +126,7 @@ def test_plan_and_simulation_reads_skip_evidence_and_preserve_originals(tmp_path
                     if view == "simulations"
                     else ["archive", "json"]
                 )
-                if view == "plan":
-                    expected = {
-                        key: value
-                        for key, value in complete["plan"].items()
-                        if key
-                        not in ("reference_forecast", "solar_evidence", "forecast_quality_names")
-                    }
-                    expected["input_snapshot"] = {
-                        **expected["input_snapshot"],
-                        "tariff_evidence": [
-                            {
-                                key: value
-                                for key, value in before["input_snapshot"]["tariff_evidence"][
-                                    0
-                                ].items()
-                                if key != "source_version"
-                            }
-                        ],
-                    }
-                    expected["input_snapshot"]["problem"] = {
-                        key: value
-                        for key, value in expected["input_snapshot"]["problem"].items()
-                        if key != "terminal_valuations"
-                    }
-                    # The archived interval has no charge or inverter evidence to attribute.
-                    expected["battery_flow_attribution"] = [{}]
-                    assert projected == {"plan": expected}
-                    assert len(json.dumps(projected)) < len(json.dumps(complete["plan"]))
-                elif view == "simulations":
-                    assert projected == {
-                        "plan_id": "projection-original",
-                        **{
-                            key: value
-                            for key, value in complete.items()
-                            if key not in ("plan", "evidence", "comparison")
-                        },
-                    }
-                else:
-                    assert projected == {
-                        "plan_id": "projection-original",
-                        "evidence": complete["evidence"],
-                    }
+                _assert_projection(view, projected, complete, before)
             calls.clear()
             async with session.get(path, params={"view": "simulations"}) as response:
                 assert response.status == 200
@@ -180,23 +139,7 @@ def test_plan_and_simulation_reads_skip_evidence_and_preserve_originals(tmp_path
                     assert response.status == 400
             assert calls == timings == []
 
-            def unavailable_period(*_arguments):
-                """Represent a read-side failure that carries an internal archive detail."""
-                raise ValueError("private-recorded-plan-evidence")
-
-            with monkeypatch.context() as patch:
-                patch.setattr(api, "window_summary", unavailable_period)
-                async with session.get(
-                    path,
-                    params={
-                        "start": START.isoformat(),
-                        "end": (START + timedelta(minutes=15)).isoformat(),
-                    },
-                ) as response:
-                    assert response.status == 503
-                    explanation = await response.text()
-                assert "Expected costs for this period are unavailable" in explanation
-                assert "private-recorded-plan-evidence" not in explanation
+            await _assert_period_error(session, path, monkeypatch)
             assert calls == ["scenarios"]
             assert timings == ["archive", "scenarios"]
             async with session.get(url + "/v1/plans/projection-original") as response:
@@ -207,6 +150,76 @@ def test_plan_and_simulation_reads_skip_evidence_and_preserve_originals(tmp_path
                 assert response.status == 404
 
     asyncio.run(check())
+
+
+def _assert_projection(view, projected, complete, before):
+    """Match each compact response against its independent archived fields."""
+    if view == "plan":
+        _assert_plan_projection(projected, complete["plan"], before)
+    elif view == "simulations":
+        assert projected == {
+            "plan_id": "projection-original",
+            **{
+                key: value
+                for key, value in complete.items()
+                if key not in ("plan", "evidence", "comparison")
+            },
+        }
+    else:
+        assert projected == {
+            "plan_id": "projection-original",
+            "evidence": complete["evidence"],
+        }
+
+
+def _assert_plan_projection(projected, complete, before):
+    """Compare the plan view while retaining all unrelated archived fields."""
+    expected = {
+        key: value
+        for key, value in complete.items()
+        if key not in ("reference_forecast", "solar_evidence", "forecast_quality_names")
+    }
+    expected["input_snapshot"] = {
+        **expected["input_snapshot"],
+        "tariff_evidence": [
+            {
+                key: value
+                for key, value in before["input_snapshot"]["tariff_evidence"][0].items()
+                if key != "source_version"
+            }
+        ],
+    }
+    expected["input_snapshot"]["problem"] = {
+        key: value
+        for key, value in expected["input_snapshot"]["problem"].items()
+        if key != "terminal_valuations"
+    }
+    # The archived interval has no charge or inverter evidence to attribute.
+    expected["battery_flow_attribution"] = [{}]
+    assert projected == {"plan": expected}
+    assert len(json.dumps(projected)) < len(json.dumps(complete))
+
+
+async def _assert_period_error(session, path, monkeypatch):
+    """Return a public explanation without leaking the archived failure detail."""
+
+    def unavailable_period(*_arguments):
+        """Represent a read-side failure that carries an internal archive detail."""
+        raise ValueError("private-recorded-plan-evidence")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(api, "window_summary", unavailable_period)
+        async with session.get(
+            path,
+            params={
+                "start": START.isoformat(),
+                "end": (START + timedelta(minutes=15)).isoformat(),
+            },
+        ) as response:
+            assert response.status == 503
+            explanation = await response.text()
+        assert "Expected costs for this period are unavailable" in explanation
+        assert "private-recorded-plan-evidence" not in explanation
 
 
 def test_simulation_projection_preserves_costs_physical_bars_and_complete_originals(tmp_path):

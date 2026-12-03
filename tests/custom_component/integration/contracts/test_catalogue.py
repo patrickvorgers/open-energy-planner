@@ -31,6 +31,137 @@ def test_large_discovery_transfers_tail_vehicle_in_bounded_complete_snapshot(mon
     from homeassistant.auth import auth_manager_from_config
     from homeassistant.components.energy.data import async_get_manager
 
+    async def configure_capture(hass, coordinator):
+        """Create the preferred meter and vehicle fixture through real Energy setup."""
+        for index in range(2000):
+            hass.states.async_set(
+                f"sensor.synthetic_meter_{index:04}",
+                "1",
+                {
+                    "friendly_name": f"Independent synthetic meter {index}",
+                    "unit_of_measurement": "kWh",
+                    "device_class": "energy",
+                    "state_class": "total_increasing",
+                },
+            )
+        hass.states.async_set(
+            "sensor.zzz_family_vehicle_soc",
+            "65",
+            {
+                "friendly_name": "Family vehicle battery",
+                "unit_of_measurement": "%",
+                "device_class": "battery",
+            },
+        )
+        coordinator.plan_watch_task.cancel()
+        hass.auth = await auth_manager_from_config(hass, [], [])
+        assert await setup_energy(hass)
+        manager = await async_get_manager(hass)
+        await manager.async_update(
+            {
+                "energy_sources": [],
+                "device_consumption": [
+                    {"stat_consumption": f"sensor.synthetic_meter_{index:04}"}
+                    for index in range(2000)
+                ],
+            }
+        )
+
+    async def select_tail_vehicle(coordinator, url):
+        """Use scoped EV discovery without changing setup membership."""
+        async with ClientSession(headers={"Authorization": f"Bearer {TOKEN}"}) as session:
+            async with session.post(url + "/v1/ha/source-choices/ev", json={}) as response:
+                assert response.status == 200
+            await coordinator.sync()
+            async with session.get(url + "/v1/ha/source-choices/ev") as response:
+                choices = await response.json()
+            assert not choices["pending"] and not choices["failed"]
+            assert any(
+                entity["entity_id"] == "sensor.zzz_family_vehicle_soc"
+                for entity in choices["catalogue"]["entities"]
+            )
+            expected_meters = {f"sensor.synthetic_meter_{index:04}" for index in range(2000)}
+            assert {entity["entity_id"] for entity in choices["catalogue"]["entities"]} == (
+                expected_meters | {"sensor.zzz_family_vehicle_soc"}
+            )
+            async with session.get(url + "/v1/setup") as response:
+                before = (await response.json())["catalogue"]["data"]
+            assert {entity["entity_id"] for entity in before["entities"]} == expected_meters
+            async with session.get(url + "/v1/ev") as response:
+                current = await response.json()
+            assert current["catalogue"] == choices["catalogue"]
+            async with session.post(
+                url + "/v1/ev/configuration",
+                json={
+                    "configuration": {
+                        "vehicles": [
+                            {
+                                "id": str(uuid4()),
+                                "soc_entity": "sensor.zzz_family_vehicle_soc",
+                                "soc_timestamp_attribute": None,
+                                "capacity_kwh": 60,
+                                "maximum_w": 11000,
+                                "target_soc": 80,
+                                "departure_time": "07:00",
+                            }
+                        ],
+                        "points": [],
+                    },
+                    "expected_version": current["configuration_version"],
+                },
+            ) as response:
+                assert response.status == 200
+            async with session.get(url + "/v1/setup") as response:
+                assert (await response.json())["catalogue"]["data"] == before
+        return expected_meters
+
+    async def assert_complete_exchange(coordinator, url, expected_meters):
+        """Verify bounded fragments expose the full Energy catalogue only on completion."""
+        request = coordinator.client.request
+        exchanges = []
+
+        async def record_request(method, path, body=None):
+            """Record only independently generated discovery messages and actual acknowledgements."""
+            result = await request(method, path, body)
+            if path == "/v1/ha/catalogue":
+                exchanges.append((len(json.dumps(body).encode()), result["accepted"]))
+            return result
+
+        monkeypatch.setattr(coordinator.client, "request", record_request)
+        coordinator.catalogue_sent = None
+        await coordinator.sync()
+        async with (
+            ClientSession() as session,
+            session.get(url + "/v1/ev", headers={"Authorization": f"Bearer {TOKEN}"}) as response,
+        ):
+            assert response.status == 200
+            state = await response.json()
+        entities = state["catalogue"]["entities"]
+        assert (
+            sum(entity["entity_id"].startswith("sensor.synthetic_meter_") for entity in entities)
+            == 2000
+        )
+        assert (
+            next(
+                entity
+                for entity in entities
+                if entity["entity_id"] == "sensor.zzz_family_vehicle_soc"
+            )["unit"]
+            == "%"
+        )
+        assert len(exchanges) > 2
+        assert all(size <= 196608 for size, _accepted in exchanges)
+        assert all(not accepted for _size, accepted in exchanges[:-1])
+        assert exchanges[-1][1] is True
+        async with (
+            ClientSession(headers={"Authorization": f"Bearer {TOKEN}"}) as session,
+            session.get(url + "/v1/setup") as response,
+        ):
+            active = (await response.json())["catalogue"]["data"]
+        assert {entity["entity_id"] for entity in active["entities"]} == (
+            expected_meters | {"sensor.zzz_family_vehicle_soc"}
+        )
+
     async def scenario():
         """Capture real bounded requests while the app assembles and validates the full snapshot."""
         async with running_chain(live=True, recorder=True, peer_gateway=True) as (
@@ -39,132 +170,10 @@ def test_large_discovery_transfers_tail_vehicle_in_bounded_complete_snapshot(mon
             url,
             _root,
         ):
-            for index in range(2000):
-                hass.states.async_set(
-                    f"sensor.synthetic_meter_{index:04}",
-                    "1",
-                    {
-                        "friendly_name": f"Independent synthetic meter {index}",
-                        "unit_of_measurement": "kWh",
-                        "device_class": "energy",
-                        "state_class": "total_increasing",
-                    },
-                )
-            hass.states.async_set(
-                "sensor.zzz_family_vehicle_soc",
-                "65",
-                {
-                    "friendly_name": "Family vehicle battery",
-                    "unit_of_measurement": "%",
-                    "device_class": "battery",
-                },
-            )
             coordinator = entry.runtime_data
-            coordinator.plan_watch_task.cancel()
-            hass.auth = await auth_manager_from_config(hass, [], [])
-            assert await setup_energy(hass)
-            manager = await async_get_manager(hass)
-            await manager.async_update(
-                {
-                    "energy_sources": [],
-                    "device_consumption": [
-                        {"stat_consumption": f"sensor.synthetic_meter_{index:04}"}
-                        for index in range(2000)
-                    ],
-                }
-            )
-            async with ClientSession(headers={"Authorization": f"Bearer {TOKEN}"}) as session:
-                async with session.post(url + "/v1/ha/source-choices/ev", json={}) as response:
-                    assert response.status == 200
-                await coordinator.sync()
-                async with session.get(url + "/v1/ha/source-choices/ev") as response:
-                    choices = await response.json()
-                assert not choices["pending"] and not choices["failed"]
-                assert any(
-                    entity["entity_id"] == "sensor.zzz_family_vehicle_soc"
-                    for entity in choices["catalogue"]["entities"]
-                )
-                expected_meters = {f"sensor.synthetic_meter_{index:04}" for index in range(2000)}
-                assert {entity["entity_id"] for entity in choices["catalogue"]["entities"]} == (
-                    expected_meters | {"sensor.zzz_family_vehicle_soc"}
-                )
-                async with session.get(url + "/v1/setup") as response:
-                    before = (await response.json())["catalogue"]["data"]
-                assert {entity["entity_id"] for entity in before["entities"]} == expected_meters
-                async with session.get(url + "/v1/ev") as response:
-                    current = await response.json()
-                assert current["catalogue"] == choices["catalogue"]
-                async with session.post(
-                    url + "/v1/ev/configuration",
-                    json={
-                        "configuration": {
-                            "vehicles": [
-                                {
-                                    "id": str(uuid4()),
-                                    "soc_entity": "sensor.zzz_family_vehicle_soc",
-                                    "soc_timestamp_attribute": None,
-                                    "capacity_kwh": 60,
-                                    "maximum_w": 11000,
-                                    "target_soc": 80,
-                                    "departure_time": "07:00",
-                                }
-                            ],
-                            "points": [],
-                        },
-                        "expected_version": current["configuration_version"],
-                    },
-                ) as response:
-                    assert response.status == 200
-                async with session.get(url + "/v1/setup") as response:
-                    assert (await response.json())["catalogue"]["data"] == before
-            request = coordinator.client.request
-            exchanges = []
-
-            async def record_request(method, path, body=None):
-                """Record only independently generated discovery messages and actual acknowledgements."""
-                result = await request(method, path, body)
-                if path == "/v1/ha/catalogue":
-                    exchanges.append((len(json.dumps(body).encode()), result["accepted"]))
-                return result
-
-            monkeypatch.setattr(coordinator.client, "request", record_request)
-            coordinator.catalogue_sent = None
-            await coordinator.sync()
-            async with (
-                ClientSession() as session,
-                session.get(
-                    url + "/v1/ev", headers={"Authorization": f"Bearer {TOKEN}"}
-                ) as response,
-            ):
-                assert response.status == 200
-                state = await response.json()
-            entities = state["catalogue"]["entities"]
-            assert (
-                sum(
-                    entity["entity_id"].startswith("sensor.synthetic_meter_") for entity in entities
-                )
-                == 2000
-            )
-            assert (
-                next(
-                    entity
-                    for entity in entities
-                    if entity["entity_id"] == "sensor.zzz_family_vehicle_soc"
-                )["unit"]
-                == "%"
-            )
-            assert len(exchanges) > 2
-            assert all(size <= 196608 for size, _accepted in exchanges)
-            assert all(not accepted for _size, accepted in exchanges[:-1])
-            assert exchanges[-1][1] is True
-            async with (
-                ClientSession(headers={"Authorization": f"Bearer {TOKEN}"}) as session,
-                session.get(url + "/v1/setup") as response,
-            ):
-                active = (await response.json())["catalogue"]["data"]
-            assert {entity["entity_id"] for entity in active["entities"]} == (
-                expected_meters | {"sensor.zzz_family_vehicle_soc"}
-            )
+            await configure_capture(hass, coordinator)
+            expected_meters = await select_tail_vehicle(coordinator, url)
+            await assert_complete_exchange(coordinator, url, expected_meters)
 
     asyncio.run(scenario())
 
@@ -434,6 +443,32 @@ def test_energy_two_power_sensors_require_both_and_recover(source_kind, missing_
     )
     from custom_components.open_energy_planner.measurements import Quantity, SourceBinding
 
+    async def assert_power_recovery(hass, binding, reader, attributes):
+        """Exercise actual unavailable/removed states and check the recovered signed power."""
+        failed_id = "sensor." + missing_side + "_power"
+        if failure != "absent":
+            assert reader.read([binding], dt_util.utcnow()).readings[0].value == 1500
+            if failure == "removed":
+                hass.states.async_remove(failed_id)
+            else:
+                hass.states.async_set(failed_id, failure, attributes)
+            await hass.async_block_till_done()
+        batch = reader.read([binding], dt_util.utcnow())
+        assert not batch.ready
+        assert not batch.readings
+        assert [(issue.key, issue.reason, issue.required) for issue in batch.issues] == [
+            (source_kind + ".power", "unavailable", True)
+        ]
+        assert (await energy_suggestions(hass))[
+            "batteries" if source_kind == "battery" else "grid_power_entities"
+        ]
+        hass.states.async_set(failed_id, 2000 if missing_side == "from" else 500, attributes)
+        await hass.async_block_till_done()
+        batch = reader.read([binding], dt_util.utcnow())
+        assert batch.ready, batch.issues
+        assert batch.readings[0].value == 1500
+        assert batch.readings[0].unit == "W"
+
     async def scenario():
         """Exercise actual HA sensor creation, state-change listeners, disappearance and recovery through OEP's reader."""
         async with running_chain(recorder=True) as (hass, _entry, _url, _root):
@@ -474,29 +509,7 @@ def test_energy_two_power_sensors_require_both_and_recover(source_kind, missing_
             assert entity_id
             binding = SourceBinding(source_kind + ".power", entity_id, Quantity.POWER)
             reader = HomeAssistantMeasurementSource(hass.states)
-            failed_id = "sensor." + missing_side + "_power"
-            if failure != "absent":
-                assert reader.read([binding], dt_util.utcnow()).readings[0].value == 1500
-                if failure == "removed":
-                    hass.states.async_remove(failed_id)
-                else:
-                    hass.states.async_set(failed_id, failure, attributes)
-                await hass.async_block_till_done()
-            batch = reader.read([binding], dt_util.utcnow())
-            assert not batch.ready
-            assert not batch.readings
-            assert [(issue.key, issue.reason, issue.required) for issue in batch.issues] == [
-                (source_kind + ".power", "unavailable", True)
-            ]
-            assert (await energy_suggestions(hass))[
-                "batteries" if source_kind == "battery" else "grid_power_entities"
-            ]
-            hass.states.async_set(failed_id, 2000 if missing_side == "from" else 500, attributes)
-            await hass.async_block_till_done()
-            batch = reader.read([binding], dt_util.utcnow())
-            assert batch.ready, batch.issues
-            assert batch.readings[0].value == 1500
-            assert batch.readings[0].unit == "W"
+            await assert_power_recovery(hass, binding, reader, attributes)
 
     asyncio.run(scenario())
 
@@ -1081,96 +1094,109 @@ def test_setup_catalogue_budgets_year_history_and_preserves_preferred_entities(
     from custom_components.open_energy_planner.catalogue import setup_catalogue
     from custom_components.open_energy_planner.catalogue_transfer import catalogue_pages
 
+    async def configure_year_sources(hass):
+        """Install the actual Energy dashboard meters and large registry fixture."""
+        hass.auth = await auth_manager_from_config(hass, [], [])
+        assert await setup_energy(hass)
+        end_day = int(dt_util.utcnow().timestamp()) // 86400
+        meters = ["sensor.zz_energy_" + "x" * 90 + str(index) for index in range(16)]
+        consumers = [
+            "sensor.zz_consumer_" + "x" * 90 + f"_{index:03}" for index in range(consumer_count)
+        ]
+        powers = ["sensor.zz_power_" + "x" * 90 + f"_{index:03}" for index in range(consumer_count)]
+        preferred = {*meters, *consumers, *powers, "sensor.zz_grid_power"}
+        for entity in [
+            *sorted(preferred),
+            *(f"sensor.extra_{index:04}" for index in range(400)),
+        ]:
+            is_power = entity == "sensor.zz_grid_power" or entity in powers
+            hass.states.async_set(
+                entity,
+                "100",
+                {
+                    "unit_of_measurement": "W" if is_power else "kWh",
+                    "device_class": "power" if is_power else "energy",
+                    "state_class": "measurement" if is_power else "total_increasing",
+                    "friendly_name": "Energy meter" if entity in preferred else "Ω" * 160,
+                },
+            )
+        manager = await async_get_manager(hass)
+        await manager.async_update(
+            {
+                "energy_sources": [
+                    {
+                        "type": "grid",
+                        "stat_energy_from": entity,
+                        "stat_rate": "sensor.zz_grid_power",
+                    }
+                    for entity in meters
+                ],
+                "device_consumption": [
+                    {
+                        "stat_consumption": entity,
+                        "included_in_stat": consumers[0] if index else None,
+                        "power_config": {"stat_rate": powers[index]},
+                    }
+                    for index, entity in enumerate(consumers)
+                ],
+            }
+        )
+        return meters, preferred, end_day
+
+    def install_year_fixture(meters, end_day):
+        """Provide independent annual endpoints for the actual catalogue import."""
+        history = [
+            {
+                "entity_id": entity,
+                "points": [
+                    [
+                        float((end_day - 365 + day_offset) * 86400),
+                        1234567890123.125 + day_offset * 10,
+                    ]
+                    for day_offset in (0, 365)
+                ],
+            }
+            for entity in meters
+        ]
+
+        async def year_history(_hass, terms):
+            """Supply compact independent Recorder outputs without mocking catalogue serialization or HTTP."""
+            assert {term["entity_id"] for term in terms} == set(meters)
+            return history
+
+        monkeypatch.setattr(
+            "custom_components.open_energy_planner.setup_history.setup_history", year_history
+        )
+        return history
+
+    async def publish_catalogue(hass, url):
+        """Submit bounded pages and read the complete accepted setup response."""
+        body = await setup_catalogue(hass)
+        encoded = json.dumps(body).encode("utf-8")
+        if consumer_count:
+            assert len(encoded) > 1024 * 1024
+        async with ClientSession(headers={"Authorization": f"Bearer {TOKEN}"}) as session:
+            if not consumer_count:
+                async with session.post(
+                    url + "/v1/ha/catalogue",
+                    data=encoded + b" " * (1024 * 1024 + 1 - len(encoded)),
+                    headers={"Content-Type": "application/json"},
+                ) as response:
+                    assert response.status == 413
+            for page in catalogue_pages(body):
+                assert len(json.dumps(page).encode()) <= 192 * 1024
+                async with session.post(url + "/v1/ha/catalogue", json=page) as response:
+                    assert response.status == 200
+            async with session.get(url + "/v1/setup") as response:
+                setup = await response.json()
+        return body, setup
+
     async def scenario():
         """Exercise real HA discovery and HTTP admission with independently supplied year endpoints."""
         async with running_chain(live=True, recorder=True) as (hass, _entry, url, _root):
-            hass.auth = await auth_manager_from_config(hass, [], [])
-            assert await setup_energy(hass)
-            end_day = int(dt_util.utcnow().timestamp()) // 86400
-            meters = ["sensor.zz_energy_" + "x" * 90 + str(index) for index in range(16)]
-            consumers = [
-                "sensor.zz_consumer_" + "x" * 90 + f"_{index:03}" for index in range(consumer_count)
-            ]
-            powers = [
-                "sensor.zz_power_" + "x" * 90 + f"_{index:03}" for index in range(consumer_count)
-            ]
-            preferred = {*meters, *consumers, *powers, "sensor.zz_grid_power"}
-            for entity in [
-                *sorted(preferred),
-                *(f"sensor.extra_{index:04}" for index in range(400)),
-            ]:
-                is_power = entity == "sensor.zz_grid_power" or entity in powers
-                hass.states.async_set(
-                    entity,
-                    "100",
-                    {
-                        "unit_of_measurement": "W" if is_power else "kWh",
-                        "device_class": "power" if is_power else "energy",
-                        "state_class": "measurement" if is_power else "total_increasing",
-                        "friendly_name": "Energy meter" if entity in preferred else "Ω" * 160,
-                    },
-                )
-            manager = await async_get_manager(hass)
-            await manager.async_update(
-                {
-                    "energy_sources": [
-                        {
-                            "type": "grid",
-                            "stat_energy_from": entity,
-                            "stat_rate": "sensor.zz_grid_power",
-                        }
-                        for entity in meters
-                    ],
-                    "device_consumption": [
-                        {
-                            "stat_consumption": entity,
-                            "included_in_stat": consumers[0] if index else None,
-                            "power_config": {"stat_rate": powers[index]},
-                        }
-                        for index, entity in enumerate(consumers)
-                    ],
-                }
-            )
-            history = [
-                {
-                    "entity_id": entity,
-                    "points": [
-                        [
-                            float((end_day - 365 + day_offset) * 86400),
-                            1234567890123.125 + day_offset * 10,
-                        ]
-                        for day_offset in (0, 365)
-                    ],
-                }
-                for entity in meters
-            ]
-
-            async def year_history(_hass, terms):
-                """Supply compact independent Recorder outputs without mocking catalogue serialization or HTTP."""
-                assert {term["entity_id"] for term in terms} == set(meters)
-                return history
-
-            monkeypatch.setattr(
-                "custom_components.open_energy_planner.setup_history.setup_history", year_history
-            )
-            body = await setup_catalogue(hass)
-            encoded = json.dumps(body).encode("utf-8")
-            if consumer_count:
-                assert len(encoded) > 1024 * 1024
-            async with ClientSession(headers={"Authorization": f"Bearer {TOKEN}"}) as session:
-                if not consumer_count:
-                    async with session.post(
-                        url + "/v1/ha/catalogue",
-                        data=encoded + b" " * (1024 * 1024 + 1 - len(encoded)),
-                        headers={"Content-Type": "application/json"},
-                    ) as response:
-                        assert response.status == 413
-                for page in catalogue_pages(body):
-                    assert len(json.dumps(page).encode()) <= 192 * 1024
-                    async with session.post(url + "/v1/ha/catalogue", json=page) as response:
-                        assert response.status == 200
-                async with session.get(url + "/v1/setup") as response:
-                    setup = await response.json()
+            meters, preferred, end_day = await configure_year_sources(hass)
+            history = install_year_fixture(meters, end_day)
+            body, setup = await publish_catalogue(hass, url)
             entity_ids = [entity["entity_id"] for entity in body["entities"]]
             assert preferred <= set(entity_ids)
             assert set(entity_ids[: len(preferred)]) == preferred

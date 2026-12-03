@@ -130,37 +130,8 @@ def test_supervisor_cli_failure_response_is_bounded(monkeypatch):
     assert len(str(caught.value).split(": ", 1)[1]) == 4096
 
 
-@pytest.mark.parametrize("setup_days", [27, 28])
-@pytest.mark.parametrize(
-    "invalid",
-    [
-        None,
-        "promoted",
-        "validated_replay",
-        "validated_without_replay",
-        "weather_missing",
-        "fabricated_laundry",
-        "short_setup",
-        "gapped_setup",
-        "wrong_baseline",
-        "missing_training",
-        "pending_weather",
-        "ridge_missing",
-        "short_ridge_archive",
-        "missing_composite",
-        "private_detail",
-        "additional_ready",
-        "missing_required",
-        "separation_missing",
-        "stale_archive",
-    ],
-)
-def test_example_model_acceptance_retains_baseline_and_fitted_candidates(
-    monkeypatch, invalid, setup_days
-):
-    """Require archived alternatives and comparable evidence for a validated choice."""
-    from copy import deepcopy
-
+def _model_history_payloads(days, *, gapped_setup):
+    """Build matching live and archived training evidence for the independent scenario mutations."""
     baseline = {
         "model": "weekday-hour-v2",
         "configuration_version": "device-boundary",
@@ -196,7 +167,6 @@ def test_example_model_acceptance_retains_baseline_and_fitted_candidates(
         }
         for record in records
     ]
-    complete_archives = deepcopy(archives)
     detail = (
         "Some appliance forecasts are unavailable. Check the energy sensors and usable history."
     )
@@ -206,13 +176,12 @@ def test_example_model_acceptance_retains_baseline_and_fitted_candidates(
         "detail": detail,
         "separated_entities": [record["entity_id"] for record in records],
     }
-    days = 26 if invalid == "short_setup" else setup_days
     responses = {
         "setup": {
             "annual_estimate": {
                 "days": days,
                 "start": 20000 * 86400,
-                "end": (20000 + days + (invalid == "gapped_setup")) * 86400,
+                "end": (20000 + days + gapped_setup) * 86400,
             }
         },
         "consumers": {"result": result},
@@ -222,6 +191,45 @@ def test_example_model_acceptance_retains_baseline_and_fitted_candidates(
             "ridge_status": "partial_history",
         },
     }
+    return responses, archives
+
+
+@pytest.mark.parametrize("setup_days", [27, 28])
+@pytest.mark.parametrize(
+    "invalid",
+    [
+        None,
+        "promoted",
+        "validated_replay",
+        "validated_without_replay",
+        "weather_missing",
+        "fabricated_laundry",
+        "short_setup",
+        "gapped_setup",
+        "wrong_baseline",
+        "missing_training",
+        "pending_weather",
+        "ridge_missing",
+        "short_ridge_archive",
+        "missing_composite",
+        "private_detail",
+        "additional_ready",
+        "missing_required",
+        "separation_missing",
+        "stale_archive",
+    ],
+)
+def test_example_model_acceptance_retains_baseline_and_fitted_candidates(
+    monkeypatch, invalid, setup_days
+):
+    """Require archived alternatives and comparable evidence for a validated choice."""
+    from copy import deepcopy
+
+    days = 26 if invalid == "short_setup" else setup_days
+    responses, archives = _model_history_payloads(days, gapped_setup=invalid == "gapped_setup")
+    complete_archives = deepcopy(archives)
+    result = responses["consumers"]["result"]
+    records = result["devices"]
     if invalid == "additional_ready":
         for name in ("wallbox_a", "wallbox_b", "boiler"):
             records.append(
@@ -311,6 +319,7 @@ def test_model_readiness_timeout_identifies_untrained_weather_component(monkeypa
     with pytest.raises(RuntimeError, match="Actual model readiness") as caught:
         supervisor_smoke.model_history()
     assert "sensor.oep_test_heat_pump_energy" in str(caught.value)
+    assert "sensor.oep_test_dishwasher_energy" in str(caught.value)
     assert "weekday-hour-v2" in str(caught.value)
     assert '"weather": false' in str(caught.value)
     assert str(caught.value.__cause__) == "fixture readiness deadline"
