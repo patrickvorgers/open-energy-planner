@@ -126,6 +126,73 @@ def forecast_window(rows, now):
     )
 
 
+def _forecast_weather(weather, now, first, end):
+    """Retain the known weather identity and form quarters only from overlapping hours."""
+    usable = tuple(row for row in weather if row.received_at <= now)
+    future = tuple(
+        row for row in usable if row.start < end and row.start + timedelta(hours=1) > first
+    )
+    quarters = tuple(
+        row.start + timedelta(minutes=index * FINE_INTERVAL_MINUTES)
+        for row in future
+        for index in range(QUARTERS_PER_HOUR)
+    )
+    return usable, future, quarters
+
+
+def _native_predictions(models, future, location, now):
+    """Ask each admitted model independently for native quarter-hour boundary energy."""
+    return {
+        source_id: {
+            instant: energy
+            for index in range(QUARTERS_PER_HOUR)
+            for instant, energy in model.predict(
+                future,
+                location,
+                known_at=now,
+                duration_h=QUARTER_HOURS,
+                offset_minutes=index * FINE_INTERVAL_MINUTES,
+            ).items()
+        }
+        for source_id, model in models.items()
+    }
+
+
+def _source_quarter_dc(sources, values, quarter, efficiency):
+    """Use the declared source boundary and standalone efficiency to reconstruct DC."""
+    return {
+        source.source_id: values[source.source_id][quarter]
+        / (efficiency if source.measurement_boundary == "ac" else 1)
+        for source in sources
+    }
+
+
+def _inverter_quarters(configuration, quarters, values):
+    """Convert each native quarter at its declared boundary and share one AC cap."""
+    for inverter in configuration.inverters:
+        sources = [
+            source
+            for source in configuration.sources
+            if source.inverter_id == inverter.inverter_id and source.source_id in values
+        ]
+        for quarter in quarters:
+            dc = _source_quarter_dc(sources, values, quarter, inverter.efficiency)
+            converted = fsum(dc.values()) * inverter.efficiency
+            ratio = (
+                min(1, inverter.ac_limit_w / 1000 * QUARTER_HOURS / converted) if converted else 1
+            )
+            yield from (
+                SolarEnergy(
+                    source_id,
+                    quarter,
+                    QUARTER_HOURS,
+                    energy,
+                    energy * inverter.efficiency * ratio,
+                )
+                for source_id, energy in dc.items()
+            )
+
+
 def learned_forecast(
     configuration, location, weather, now, models, *, planning_origin=None, grid=None
 ):
@@ -143,56 +210,9 @@ def learned_forecast(
     origin = planning_origin if planning_origin is not None else now
     grid = horizon(origin) if grid is None else grid
     first, end = grid[0][0], grid[-1][0] + timedelta(hours=grid[-1][1])
-    usable = tuple(row for row in weather if row.received_at <= now)
-    future = tuple(
-        row for row in usable if row.start < end and row.start + timedelta(hours=1) > first
-    )
-    quarters = tuple(
-        row.start + timedelta(minutes=index * FINE_INTERVAL_MINUTES)
-        for row in future
-        for index in range(QUARTERS_PER_HOUR)
-    )
-    values = {
-        source_id: {
-            instant: energy
-            for index in range(QUARTERS_PER_HOUR)
-            for instant, energy in model.predict(
-                future,
-                location,
-                known_at=now,
-                duration_h=QUARTER_HOURS,
-                offset_minutes=index * FINE_INTERVAL_MINUTES,
-            ).items()
-        }
-        for source_id, model in models.items()
-    }
-    rows = []
-    for inverter in configuration.inverters:
-        sources = [
-            source
-            for source in configuration.sources
-            if source.inverter_id == inverter.inverter_id and source.source_id in models
-        ]
-        for quarter in quarters:
-            dc = {
-                source.source_id: values[source.source_id][quarter]
-                / (inverter.efficiency if source.measurement_boundary == "ac" else 1)
-                for source in sources
-            }
-            converted = fsum(dc.values()) * inverter.efficiency
-            ratio = (
-                min(1, inverter.ac_limit_w / 1000 * QUARTER_HOURS / converted) if converted else 1
-            )
-            rows.extend(
-                SolarEnergy(
-                    source_id,
-                    quarter,
-                    QUARTER_HOURS,
-                    energy,
-                    energy * inverter.efficiency * ratio,
-                )
-                for source_id, energy in dc.items()
-            )
+    usable, future, quarters = _forecast_weather(weather, now, first, end)
+    values = _native_predictions(models, future, location, now)
+    rows = tuple(_inverter_quarters(configuration, quarters, values))
     return SolarForecast(
         configuration.version,
         location,

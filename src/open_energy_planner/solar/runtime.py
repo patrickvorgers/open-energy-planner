@@ -22,37 +22,47 @@ from open_energy_planner.weather.run import (
 )
 
 from ..planning_policy import FINE_INTERVAL_MINUTES, PLANNING_HORIZON_HOURS
-from .boosting import TrainingResult, TrainingStatus, TrainingSummary, fit_boosted_model
+from .boosting import TrainingStatus, fit_boosted_model
 from .calculation.projection import (
     forecast_window,
     learned_forecast,
     limit_ac_production,
-    live_forecast_grid,
 )
 from .curtailment import (
     FEEDBACK_EPOCH,
     FEEDBACK_REFRESH_MINUTES,
     MAX_FEEDBACK_RANGE_DAYS,
     FeedbackRequestError,
-    archive_feedback,
     load_feedback,
     parse_feedback,
     save_feedback,
 )
+from .fit_worker import LearningInputs, SolarCandidateLearning
+from .forecast_build import ForecastAdapters, ForecastInputs, SolarForecastBuilder
 from .ha_forecasts import HA_REFRESH_MAX_AGE
-from .model_policy import DEFAULT_GROUND_ALBEDO, DEFAULT_TEMPERATURE_COEFFICIENT_MAGNITUDE
-from .source_selection import MIN_ACCURACY_DAYS, SOURCE_POLICY, choose_sources, ha_energies
+from .source_selection import MIN_ACCURACY_DAYS, SOURCE_POLICY, ha_energies
 from .storage.history import HistoryContinuityError, SolarHistoryImport
 from .training import RETRYABLE_TRAINING, DailySolarTraining
 from .wire import configuration_document, document, forecast_document
 
+__all__ = ["SolarRuntime", "TrainingStatus", "learning_document"]
+
 HISTORY_RETRY_MINUTES = 15
 HARD_HISTORY_ISSUES = frozenset({"history_continuity_unavailable", "history_cache_unreadable"})
-EAST_WEST_ARRAY_SHARE = 0.5
 MODEL_RETRY_MINUTES = 5
 MIN_HISTORY_MODEL_UPDATE_SECONDS = 60
 FEEDBACK_RESTORE_RETRY_SECONDS = 300
 _LOGGER = logging.getLogger(__name__)
+
+
+def _run_learning_fit(*args, **kwargs):
+    """Keep the runtime's model fitting boundary visible in sanitized diagnostic traces."""
+    return fit_boosted_model(*args, **kwargs)
+
+
+def _run_learned_prediction(*args, **kwargs):
+    """Keep the runtime's learned projection boundary visible in diagnostic traces."""
+    return learned_forecast(*args, **kwargs)
 
 
 class SolarRuntime:
@@ -124,26 +134,11 @@ class SolarRuntime:
         an accepted importer state may reuse their already validated aggregate.
         New bindings and selected learning cohorts use the full restore path.
         """
-        previous = (
-            {source.source_id: source for source in self.configuration.sources}
-            if self.configuration
-            else {}
-        )
-        unchanged = {
-            source.entity_id: source.learning_start
-            for source in configuration.sources
-            if source.source_id in previous
-            and (previous[source.source_id].entity_id, previous[source.source_id].learning_start)
-            == (source.entity_id, source.learning_start)
-        }
+        unchanged = self._unchanged_history_bindings(configuration)
         retained = {
             entity: history
             for entity, history in self.histories.items()
-            if entity in unchanged
-            and (state := self.history_import.states.get(entity))
-            and state["entity_id"] == entity
-            and state.get("learning_start") == unchanged[entity]
-            and self.history_import.learning_starts.get(entity) == unchanged[entity]
+            if entity in unchanged and self._accepted_history_binding(entity, unchanged[entity])
         }
         issues = {
             entity: issue for entity, issue in self.history_issues.items() if entity in unchanged
@@ -153,6 +148,39 @@ class SolarRuntime:
             for entity, retry in self.history_retry_after.items()
             if entity in unchanged
         }
+        self._restore_configured_history(configuration, retained, issues, retries)
+        self.forecast, self.candidate, self.calibrations, self.last_key = None, None, (), None
+        self.baseline = None
+        self.failed_key, self.retry_after = None, None
+        self.source_selection = {}
+        self.learning = {}
+
+    def _unchanged_history_bindings(self, configuration):
+        """Find physical sources still using the same measurement and learning cutoff."""
+        previous = (
+            {source.source_id: source for source in self.configuration.sources}
+            if self.configuration
+            else {}
+        )
+        return {
+            source.entity_id: source.learning_start
+            for source in configuration.sources
+            if source.source_id in previous
+            and (previous[source.source_id].entity_id, previous[source.source_id].learning_start)
+            == (source.entity_id, source.learning_start)
+        }
+
+    def _accepted_history_binding(self, entity, learning_start):
+        """Reuse only a cohort previously validated for the same importer binding."""
+        state = self.history_import.states.get(entity)
+        if not state or state["entity_id"] != entity:
+            return False
+        return state.get("learning_start") == learning_start and (
+            self.history_import.learning_starts.get(entity) == learning_start
+        )
+
+    def _restore_configured_history(self, configuration, retained, issues, retries):
+        """Install the accepted inputs and restore only sources that need fresh evidence."""
         self.configuration, self.issue = configuration, None
         self.restore_training_revisions()
         self.restore_feedback()
@@ -169,11 +197,6 @@ class SolarRuntime:
         }
         self.history_issues.update(self.history_import.issues)
         self.history_retry_after = retries
-        self.forecast, self.candidate, self.calibrations, self.last_key = None, None, (), None
-        self.baseline = None
-        self.failed_key, self.retry_after = None, None
-        self.source_selection = {}
-        self.learning = {}
 
     def restore_training_revisions(self):
         """Restore compact generations during worker-owned state changes, keeping job snapshots memory-only."""
@@ -465,14 +488,20 @@ class SolarRuntime:
     @staticmethod
     def _original_runs(site, selected):
         """Validate original run identities before accepting or persisting the cohort."""
-        if any(
-            not isinstance(run, ForecastWeatherRun)
-            or run.location_version != site
-            or len(run.hours) != FORECAST_RUN_RESPONSE_HOURS - 1
-            for run in selected
-        ) or len({run.initialized_at for run in selected}) != len(selected):
+        if any(not SolarRuntime._complete_original_run(site, run) for run in selected):
+            raise ValueError("Invalid original solar forecast run cohort")
+        if len({run.initialized_at for run in selected}) != len(selected):
             raise ValueError("Invalid original solar forecast run cohort")
         return tuple(run.as_original() for run in selected)
+
+    @staticmethod
+    def _complete_original_run(site, run):
+        """Identify a complete original run for the configured location."""
+        return (
+            isinstance(run, ForecastWeatherRun)
+            and run.location_version == site
+            and len(run.hours) == FORECAST_RUN_RESPONSE_HOURS - 1
+        )
 
     def _install_run_cohort(self, selected, destructive, revisions, run_revision):
         """Apply committed evidence to memory and revoke only superseded output."""
@@ -636,7 +665,7 @@ class SolarRuntime:
 
     def job(self, now):
         """Capture an immutable worker job. Unchanged failures back off for five minutes."""
-        if self.configuration is None or self.store.issue or not self.configuration.sources:
+        if not self._configured_for_prediction():
             return None
         issue, expired = self._job_weather(now)
         if issue:
@@ -650,28 +679,40 @@ class SolarRuntime:
             return None
         if self._recent_run_evidence_fit(key, now):
             return None
-        if key == self.last_key or (
-            key == self.failed_key and self.retry_after and now < self.retry_after
-        ):
+        if key == self.last_key or self._waiting_to_retry(key, now):
             return None
         self.issue = "solar_forecast_updating"
+        return self._capture_forecast_job(key, now, expired)
+
+    def _configured_for_prediction(self):
+        """Require an accepted configuration with at least one source."""
         return (
-            key,
-            self.configuration,
-            self.location,
-            () if expired else self.weather,
-            tuple(
+            self.configuration is not None and not self.store.issue and self.configuration.sources
+        )
+
+    def _waiting_to_retry(self, key, now):
+        """Back off a repeated failure for the exact same input revision."""
+        return key == self.failed_key and self.retry_after and now < self.retry_after
+
+    def _capture_forecast_job(self, key, now, expired):
+        """Freeze only in-memory inputs for the background worker."""
+        return ForecastInputs(
+            key=key,
+            configuration=self.configuration,
+            location=self.location,
+            weather=() if expired else self.weather,
+            history_rows=tuple(
                 (entity, history)
                 for entity, history in self.histories.items()
                 if self.history_issues.get(entity) not in HARD_HISTORY_ISSUES
             ),
-            now,
-            self.ha_predictions,
-            self.forecast_runs,
-            dict(self.weather_service),
-            dict(self.feedback),
-            dict(self.evidence_revisions),
-            self.run_evidence_revision,
+            now=now,
+            ha_predictions=self.ha_predictions,
+            forecast_runs=self.forecast_runs,
+            weather_service=dict(self.weather_service),
+            feedback=dict(self.feedback),
+            evidence_revisions=dict(self.evidence_revisions),
+            run_evidence_revision=self.run_evidence_revision,
         )
 
     def _job_weather(self, now):
@@ -697,19 +738,25 @@ class SolarRuntime:
     def _reuse_forecast(self, key, now, weather_expired):
         """Reuse one immutable issue when only the planning quarter advanced."""
         forecast = self.forecast
-        if (
-            self.last_key is None
-            or forecast is None
-            or key[:1] != self.last_key[:1]
-            or key[2:] != self.last_key[2:]
-            or (weather_expired and forecast.weather_version != "none")
-            or (forecast.valid_until is not None and now >= forecast.valid_until)
-            or self._training_retry_due(forecast, now)
-        ):
+        if forecast is None or not self._same_forecast_evidence(key):
             return False
+        if weather_expired and forecast.weather_version != "none":
+            return False
+        if forecast.valid_until is not None and now >= forecast.valid_until:
+            return False
+        if self._training_retry_due(forecast, now):
+            return False
+        return self._covers_planning_window(forecast, now)
+
+    def _same_forecast_evidence(self, key):
+        """Allow the planning quarter to advance while requiring the same substantive evidence."""
+        last_key = self.last_key
+        return last_key is not None and key[:1] == last_key[:1] and key[2:] == last_key[2:]
+
+    def _covers_planning_window(self, forecast, now):
+        """Require full coverage from every selected source before reusing an issue."""
         grid = horizon(now)
         end = grid[-1][0] + timedelta(hours=grid[-1][1])
-        # A short HA provider horizon cannot satisfy a full planning-window reuse.
         ends = {
             row.source_id: row.start + timedelta(hours=row.duration_h) for row in forecast.energies
         }
@@ -786,355 +833,20 @@ class SolarRuntime:
         )
         return forecast, statuses
 
-    def build(self, job):
-        """Compute and archive exact physical output plus shadow corrections outside the event loop."""
-        from open_energy_planner.solar.calculation.predictor import PVWattsPredictor
-
-        (
-            key,
-            configuration,
-            location,
-            weather,
-            histories,
-            now,
-            ha_predictions,
-            forecast_runs,
-            weather_service,
-            feedback,
-            evidence_revisions,
-            run_evidence_revision,
-        ) = job
-        if not weather:
+    def build(self, job: ForecastInputs | tuple):
+        """Compute forecast output from the captured worker job, without installing it."""
+        if not isinstance(job, ForecastInputs):
+            job = ForecastInputs(*job)
+        if not job.weather:
             forecast, statuses = self._build_ha_only_forecast(
-                configuration, location, now, ha_predictions
+                job.configuration, job.location, job.now, job.ha_predictions
             )
-            return key, forecast, (), None, None, statuses, {}, {}
-        predictor = PVWattsPredictor()
-        grid = live_forecast_grid(now, weather)
-        forecast = predictor.forecast(configuration, location, weather, now, grid=grid)
-        weather_provenance = self._captured_weather_provenance(
-            location, weather_service, forecast.weather_version
+            return job.key, forecast, (), None, None, statuses, {}, {}
+        adapters = ForecastAdapters(_run_learned_prediction, distribution_version)
+        builder = SolarForecastBuilder(
+            self.store, self.weather_archive, self.learning_log, adapters
         )
-        hourly = predictor.hourly(
-            configuration,
-            location,
-            tuple(weather_item for weather_item in weather if weather_item.received_at <= now),
-        )
-        histories = dict(histories)
-        self._archive_forecast_inputs(forecast.weather_version, weather, histories)
-        learning = self._learned_candidates(
-            configuration,
-            location,
-            histories,
-            hourly,
-            weather,
-            now,
-            forecast_runs,
-            feedback=feedback,
-            evidence_revisions=evidence_revisions,
-            run_evidence_revision=run_evidence_revision,
-        )
-        candidate, models_by_source, learning = self._predict_learned_candidate(
-            configuration, location, weather, now, grid, learning
-        )
-        calibrations = tuple(models_by_source.values())
-        learned_names = {source_id: model.schema for source_id, model in models_by_source.items()}
-        learned_references = {
-            source_id: learning[source_id].archive_reference for source_id in models_by_source
-        }
-        self._archive_physical_forecasts(forecast, candidate, weather_provenance)
-        baseline = forecast
-        choices, selection_status, ha, ha_issues, ha_references = self._live_source_choices(
-            configuration,
-            baseline,
-            candidate,
-            calibrations,
-            ha_predictions,
-            histories,
-            now,
-            learning,
-            feedback,
-        )
-        selected = tuple(
-            row for row in calibrations if choices[row.source_id][0] == ForecastSource.ML
-        )
-        names = {
-            ForecastSource.PVWATTS: baseline.model,
-            ForecastSource.HOME_ASSISTANT: "ha-production-v1",
-        }
-        models = {
-            source_id: learned_names[source_id]
-            if choice[0] == ForecastSource.ML
-            else names[choice[0]]
-            for source_id, choice in choices.items()
-        }
-        for source_id, status in selection_status.items():
-            status["model"] = models[source_id]
-        forecast = self._compose_live_forecast(
-            configuration,
-            baseline,
-            choices,
-            ha_predictions,
-            tuple(learned_references[row.source_id] for row in selected),
-        )
-        if forecast is not baseline:
-            self.store.archive(
-                "forecast",
-                forecast.version,
-                {
-                    "forecast": forecast_document(forecast),
-                    **weather_provenance,
-                    "source_selection": selection_status,
-                    "ha_references": ha_references,
-                },
-            )
-        self.store.archive(
-            "source-choice",
-            forecast.version,
-            {
-                "sources": selection_status,
-                "ha_references": ha_references,
-            },
-        )
-        self._archive_source_models(
-            configuration,
-            ((baseline, ()), (candidate, calibrations), (forecast, selected)),
-            forecast,
-            models,
-            learned_names,
-            baseline.model,
-        )
-        self._archive_quality_candidates(
-            forecast, baseline, candidate, ha, ha_predictions, weather_provenance
-        )
-        return (
-            key,
-            forecast,
-            calibrations,
-            candidate,
-            baseline,
-            selection_status,
-            ha_issues,
-            learning,
-        )
-
-    @staticmethod
-    def _captured_weather_provenance(location, weather_service, weather_version):
-        """Describe the captured physical input and original run once for all resulting issues."""
-        return {
-            "weather_service": weather_service,
-            "forecast_weather_source": {
-                "model": weather_service["model"],
-                "initialized_at": weather_service["initialized_at"],
-                "location_version": version(asdict(location)),
-                "weather_version": weather_version,
-                "policy": weather_service["policy"],
-            }
-            if weather_service
-            else None,
-        }
-
-    def _predict_learned_candidate(self, configuration, location, weather, now, grid, learning):
-        """Project admitted models independently, preserving the physical forecast on inference failure."""
-        models_by_source = {
-            source_id: result.model
-            for source_id, result in learning.items()
-            if result.model is not None
-        }
-        try:
-            candidate = learned_forecast(
-                configuration, location, weather, now, models_by_source, grid=grid
-            )
-        except (ImportError, ValueError, RuntimeError, OSError) as error:
-            self.learning_log.exception(
-                "Independent solar prediction is unavailable. PVWatts remains available. Retrying with the next usable solar forecast update.",
-                expected=True,
-                reason=type(error).__name__,
-            )
-            _LOGGER.debug(
-                "Independent solar prediction failure (%s).\n%s",
-                type(error).__name__,
-                failure_trace(error),
-            )
-            learning = {
-                source_id: replace(
-                    result,
-                    model=None,
-                    attempt_status=TrainingStatus.FAILED,
-                    summary=replace(
-                        result.summary,
-                        status=TrainingStatus.FAILED,
-                        issue="The independent prediction could not be updated. PVWatts remains usable.",
-                    ),
-                )
-                if result.model is not None
-                else result
-                for source_id, result in learning.items()
-            }
-            models_by_source, candidate = {}, None
-        return candidate, models_by_source, learning
-
-    def _live_source_choices(
-        self,
-        configuration,
-        baseline,
-        candidate,
-        calibrations,
-        ha_predictions,
-        histories,
-        now,
-        learning,
-        feedback,
-    ):
-        """Evaluate available source outputs and keep their captured provider references."""
-        ha, ha_issues = ha_energies(configuration, baseline, ha_predictions, now)
-        ha_references = {
-            entity: [row.version for row in providers]
-            for entity, providers in ha_predictions.items()
-        }
-        choices, selection_status = choose_sources(
-            self.store,
-            configuration,
-            baseline,
-            candidate,
-            calibrations,
-            ha,
-            histories,
-            now,
-            feedback=feedback,
-            ha_references=ha_references,
-            ha_configuration_versions={
-                entity: [row.configuration_revision for row in providers]
-                for entity, providers in ha_predictions.items()
-            },
-            ml_policies={
-                source_id: row.model.policy_version
-                for source_id, row in learning.items()
-                if row.model is not None
-            },
-            historical_assessments={
-                source_id: row.summary.historical_assessment for source_id, row in learning.items()
-            },
-        )
-        return choices, selection_status, ha, ha_issues, ha_references
-
-    @staticmethod
-    def _compose_live_forecast(
-        configuration, baseline, choices, ha_predictions, calibration_versions
-    ):
-        """Project admitted sources onto the physical output and its original coverage."""
-        if all(choice[0] == ForecastSource.PVWATTS for choice in choices.values()):
-            return baseline
-        return replace(
-            baseline,
-            energies=limit_ac_production(
-                configuration, tuple(row for choice in choices.values() for row in choice[1])
-            ),
-            model="solar-selected-v1",
-            quality="selected",
-            calibration_versions=calibration_versions,
-            valid_until=min(
-                (
-                    row.provider_refreshed_at + HA_REFRESH_MAX_AGE
-                    for source in configuration.sources
-                    if choices[source.source_id][0] == ForecastSource.HOME_ASSISTANT
-                    for row in ha_predictions[source.entity_id]
-                ),
-                default=None,
-            ),
-        )
-
-    def _archive_forecast_inputs(self, weather_version, weather, histories):
-        """Retain the exact weather and measurement inputs used by this worker."""
-        self.weather_archive.archive_series(
-            "weather", weather_version, [document(row) for row in weather]
-        )
-        for history in histories.values():
-            body = document(history)
-            self.store.archive_series(
-                "history", version(body), body["hours"], entity=history.entity_id
-            )
-
-    def _archive_physical_forecasts(self, baseline, candidate, weather_provenance):
-        """Archive the baseline and optional learned forecast against the captured weather issue."""
-        if candidate:
-            self.store.archive(
-                "forecast",
-                candidate.version,
-                {"forecast": forecast_document(candidate), **weather_provenance},
-            )
-        self.store.archive(
-            "forecast",
-            baseline.version,
-            {
-                "forecast": forecast_document(baseline),
-                **weather_provenance,
-                "assumptions": {
-                    "pvlib": distribution_version("pvlib"),
-                    "gamma_pdc": -DEFAULT_TEMPERATURE_COEFFICIENT_MAGNITUDE,
-                    "temperature": "faiman",
-                    "sky": "isotropic",
-                    "albedo": DEFAULT_GROUND_ALBEDO,
-                    "east_west_split": [EAST_WEST_ARRAY_SHARE, EAST_WEST_ARRAY_SHARE],
-                },
-            },
-        )
-
-    def _archive_source_models(
-        self, configuration, projections, forecast, models, learned_names, baseline_model
-    ):
-        """Retain source model labels for every available comparison projection."""
-        for archived, applied in projections:
-            if archived is not None:
-                calibrated = {row.source_id for row in applied}
-                available_sources = {row.source_id for row in archived.energies}
-                self.store.archive(
-                    "quality-source-models",
-                    archived.version,
-                    {
-                        source.source_id: (
-                            models[source.source_id]
-                            if archived is forecast
-                            else learned_names[source.source_id]
-                            if source.source_id in calibrated
-                            else baseline_model
-                        )
-                        for source in configuration.sources
-                        if source.source_id in available_sources
-                    },
-                )
-
-    def _archive_quality_candidates(
-        self, forecast, baseline, candidate, ha, ha_predictions, weather_provenance
-    ):
-        """Archive available alternatives and their immutable comparison provenance."""
-        alternatives = [baseline]
-        if candidate is not None:
-            alternatives.append(candidate)
-        if ha:
-            ha_forecast = replace(
-                baseline,
-                energies=tuple(row for rows in ha.values() for row in rows),
-                model="ha-production-v1",
-                quality="provider_estimate",
-            )
-            self.store.archive(
-                "forecast",
-                ha_forecast.version,
-                {
-                    "forecast": forecast_document(ha_forecast),
-                    "ha_references": {
-                        entity: [row.version for row in providers]
-                        for entity, providers in ha_predictions.items()
-                    },
-                },
-            )
-            alternatives.append(ha_forecast)
-        self.store.archive(
-            "quality-candidates",
-            forecast.version,
-            {"forecasts": [row.version for row in alternatives], **weather_provenance},
-        )
+        return builder.build(job, self._learned_candidates)
 
     def _learned_candidates(
         self,
@@ -1150,128 +862,23 @@ class SolarRuntime:
         evidence_revisions=None,
         run_evidence_revision=None,
     ):
-        """Persist bounded tree weights once and retain separate source/cleaning provenance per fit."""
-        from .backtest import validation_baselines
-
-        inverters = {row.inverter_id: row for row in configuration.inverters}
-        forecast_physical = validation_baselines(configuration, location, forecast_runs, now)
-        learning, failed = {}, False
-        for source in configuration.sources:
-            if source.entity_id not in histories:
-                continue
-            token = {}
-            try:
-                cached, token = self.training.prepare(
-                    source,
-                    inverters[source.inverter_id],
-                    location,
-                    histories[source.entity_id],
-                    weather,
-                    forecast_runs,
-                    (feedback or {}).get(source.curtailment_entity_id),
-                    now,
-                    evidence_revision=(evidence_revisions or {}).get(source.entity_id),
-                    run_evidence_revision=run_evidence_revision,
-                )
-                if cached is not None:
-                    learning[source.source_id] = cached
-                    continue
-                result = fit_boosted_model(
-                    source,
-                    inverters[source.inverter_id],
-                    location,
-                    histories[source.entity_id],
-                    hourly,
-                    weather,
-                    now,
-                    forecast_runs=forecast_runs,
-                    forecast_physical=forecast_physical,
-                    feedback=(feedback or {}).get(source.curtailment_entity_id),
-                )
-                result = self._attach_historical_assessment(
-                    result,
-                    configuration,
-                    source,
-                    location,
-                    histories,
-                    forecast_runs,
-                    now,
-                    feedback=feedback,
-                )
-                metadata = None
-                if result.model:
-                    metadata = self.store.archive_model(result.model)
-                record = {
-                    "source_id": source.source_id,
-                    "configuration_version": configuration.version,
-                    "location": document(location),
-                    "history_version": version(document(histories[source.entity_id])),
-                    "weather_version": version([document(row) for row in weather]),
-                    "forecast_run_references": [run.version for run in forecast_runs],
-                    "model": metadata,
-                    "summary": document(result.summary),
-                    "curtailment_feedback_reference": archive_feedback(
-                        self.store, (feedback or {})[source.curtailment_entity_id]
-                    )
-                    if (feedback or {}).get(source.curtailment_entity_id) is not None
-                    else None,
-                }
-                learning[source.source_id] = self.training.save(token, result, record)
-            except (ImportError, ValueError, RuntimeError, OSError) as error:
-                failed = True
-                learning[source.source_id] = self._learning_failure(token, histories, source, error)
-        if learning and not failed:
-            self.learning_log.success(
-                "Training checks completed. Candidate activation still requires matched forecast evidence."
-            )
-        return learning
-
-    def _attach_historical_assessment(
-        self, result, configuration, source, location, histories, forecast_runs, now, *, feedback
-    ):
-        """Bind replay admission evidence to the fitted model before it is archived."""
-        from .backtest import assess_forecasts
-
-        if not result.model:
-            return result
-        assessment = assess_forecasts(
+        """Build learned candidates using the same immutable snapshots captured by the worker."""
+        inputs = LearningInputs(
             configuration,
-            source,
             location,
-            histories[source.entity_id],
-            forecast_runs,
+            histories,
+            hourly,
+            weather,
             now,
-            result.model.policy_version,
-            self.store,
-            histories=histories,
-            feedback=feedback,
+            forecast_runs,
+            feedback,
+            evidence_revisions,
+            run_evidence_revision,
         )
-        return replace(result, summary=replace(result.summary, historical_assessment=assessment))
-
-    def _learning_failure(self, token, histories, source, error):
-        """Report a failed fit and keep a retained model when its evidence is usable."""
-        self.learning_log.exception(
-            "PVWatts remains available. Retrying with the next usable solar forecast update.",
-            expected=True,
-            reason=type(error).__name__,
+        worker = SolarCandidateLearning(
+            self.store, self.training, self.learning_log, _run_learning_fit
         )
-        _LOGGER.debug(
-            "Solar ML candidate learning failure (%s).\n%s",
-            type(error).__name__,
-            failure_trace(error),
-        )
-        return self.training.fallback(token) or TrainingResult(
-            None,
-            TrainingSummary(
-                TrainingStatus.FAILED,
-                len(histories[source.entity_id].hours) - 1,
-                0,
-                0,
-                {},
-                (),
-                issue="The ML candidate could not be updated. Simpler forecasts remain usable.",
-            ),
-        )
+        return worker.candidates(inputs)
 
     def install(self, result, now):
         """Preserve every captured input guard except additive immutable forecast-history imports."""
@@ -1323,72 +930,63 @@ class SolarRuntime:
 
     def document(self, now, *, series=False, include_learning=True):
         """Expose active prediction, per-source candidates and actionable status without recomputation."""
-        forecast = forecast_document(self.forecast, series=False)
-        candidate = forecast_document(self.candidate, series=False)
-        if series:
-            for issue, view in ((self.forecast, forecast), (self.candidate, candidate)):
-                if issue is not None:
-                    view["energies"] = [
-                        document(row) for row in forecast_window(issue.energies, now)
-                    ]
-        statuses = {}
-        if self.configuration:
-            fitted = {candidate_item.source_id for candidate_item in self.calibrations}
-            for source in self.configuration.sources:
-                if source.entity_id not in self.histories:
-                    status = "history_required"
-                else:
-                    status = (
-                        "active"
-                        if source.source_id in fitted
-                        and self.source_selection.get(source.source_id, {}).get("active")
-                        == ForecastSource.ML
-                        else "waiting_for_accuracy_evidence"
-                        if source.source_id in fitted
-                        else "insufficient_usable_history"
-                    )
-                statuses[source.source_id] = status
+        sources = self.configuration.sources if self.configuration else ()
+        models = {source.source_id: self.active_model(source.source_id) for source in sources}
         return {
             "configuration": configuration_document(self.configuration),
             **self.ha_history(now),
             "feedback_issues": dict(self.feedback_issues),
-            "forecast": forecast,
-            "candidate": candidate,
-            "calibrations": [
-                {
-                    "source_id": model.source_id,
-                    "trained_until": model.trained_until.isoformat(),
-                    "training_version": model.training_version,
-                    "status": "nonlinear_shadow",
-                }
-                for model in self.calibrations
-            ],
-            "calibration_status": statuses,
+            "forecast": self._forecast_view(self.forecast, now, series),
+            "candidate": self._forecast_view(self.candidate, now, series),
+            "calibrations": self._calibration_view(),
+            "calibration_status": self._calibration_statuses(sources),
             "learning": learning_document(self.learning) if include_learning else {},
             "source_selection": self.source_selection,
             "ha_issues": self.ha_issues,
-            "source_models": {
-                source.source_id: self.active_model(source.source_id)
-                for source in self.configuration.sources
-            }
-            if self.configuration
-            else {},
+            "source_models": models,
             "source_model_labels": {
-                source.source_id: FORECAST_MODELS.get(
-                    self.active_model(source.source_id), self.active_model(source.source_id)
-                )
-                for source in self.configuration.sources
-            }
-            if self.configuration
-            else {},
+                source_id: FORECAST_MODELS.get(model, model) for source_id, model in models.items()
+            },
             "weather_service": dict(self.weather_service),
             "history_import": self.history_import.status(
-                (source.entity_id for source in self.configuration.sources)
-                if self.configuration
-                else (),
-                self.histories,
+                (source.entity_id for source in sources), self.histories
             ),
         }
+
+    @staticmethod
+    def _forecast_view(issue, now, series):
+        """Include only the requested forecast window in the diagnostic view."""
+        view = forecast_document(issue, series=False)
+        if series and issue is not None:
+            view["energies"] = [document(row) for row in forecast_window(issue.energies, now)]
+        return view
+
+    def _calibration_view(self):
+        """Report retained shadow-model identities without reading their archives."""
+        return [
+            {
+                "source_id": model.source_id,
+                "trained_until": model.trained_until.isoformat(),
+                "training_version": model.training_version,
+                "status": "nonlinear_shadow",
+            }
+            for model in self.calibrations
+        ]
+
+    def _calibration_statuses(self, sources):
+        """Report measured history and activation readiness independently for each source."""
+        fitted = {candidate.source_id for candidate in self.calibrations}
+        return {source.source_id: self._calibration_status(source, fitted) for source in sources}
+
+    def _calibration_status(self, source, fitted):
+        """Classify the next condition needed to activate a learned model."""
+        if source.entity_id not in self.histories:
+            return "history_required"
+        if source.source_id not in fitted:
+            return "insufficient_usable_history"
+        if self.source_selection.get(source.source_id, {}).get("active") == ForecastSource.ML:
+            return "active"
+        return "waiting_for_accuracy_evidence"
 
 
 def learning_document(learning):
