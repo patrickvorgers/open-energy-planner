@@ -4,7 +4,7 @@ import argparse
 import json
 from pathlib import Path
 
-from sqlalchemy import inspect, select
+from sqlalchemy import bindparam, case, inspect, select
 from sqlalchemy.exc import SQLAlchemyError
 
 from open_energy_planner.storage.adapters.lifecycle.schema import (
@@ -27,7 +27,7 @@ from open_energy_planner.storage.adapters.payloads import decode_payload, encode
 BATCH_SIZE = 32
 
 
-def _rows(connection, table, *columns):
+def _pages(connection, table, *columns):
     """Read bounded pages without an open result cursor during writes to the same table."""
     previous = None
     while True:
@@ -37,8 +37,24 @@ def _rows(connection, table, *columns):
         rows = connection.execute(query).mappings().all()
         if not rows:
             return
-        yield from rows
+        yield rows
         previous = rows[-1]["plan_id"]
+
+
+def _convert_grid_step(step, schema):
+    """Apply one legacy command or verify the stored current command."""
+    if "grid_active" in step:
+        active = step.pop("grid_active")
+        if type(active) is not bool or "grid_control_mode" in step:
+            raise ValueError("Invalid or conflicting archived grid modes")
+        step["grid_control_mode"] = "zero_grid" if active else "inactive"
+        return True
+    if ("grid_control_mode" in step or schema in (2, 3)) and step.get("grid_control_mode") not in (
+        "zero_grid",
+        "inactive",
+    ):
+        raise ValueError("Invalid or missing archived grid mode")
+    return False
 
 
 def _convert(document):
@@ -46,18 +62,10 @@ def _convert(document):
     changed = False
     schema = document.get("schema")
     for step in document.get("steps", []):
-        if "grid_active" in step:
-            active = step.pop("grid_active")
-            if type(active) is not bool or "grid_control_mode" in step:
-                raise ValueError("Invalid or conflicting archived grid modes")
-            step["grid_control_mode"] = "zero_grid" if active else "inactive"
-            changed = True
-        elif "grid_control_mode" in step or schema in (2, 3):
-            if step.get("grid_control_mode") not in ("zero_grid", "inactive"):
-                raise ValueError("Invalid or missing archived grid mode")
+        changed |= _convert_grid_step(step, schema)
     if schema == 2:
         document["schema"] = 3
-        changed = True
+        return True
     return changed
 
 
@@ -81,56 +89,89 @@ def convert_archive(engine, *, apply=False):
 
 
 def _convert_plan_records(connection, *, apply):
-    """Verify each original plan and replace only the content reference for its stable ID."""
+    """Verify each original then replace the content references in bounded pages."""
     count = 0
-    for row in _rows(connection, PLANS, PLANS.c.record_ref):
-        plan = SqlPlanRepository._read_record(connection, row["record_ref"], {})
-        if plan.get("plan_id") != row["plan_id"]:
-            raise ValueError("Archived plan identity mismatch")
-        if not _convert(plan):
-            continue
-        count += 1
-        if apply:
-            reference = SqlPlanRepository._store_plan_record(connection, plan)
+    for page in _pages(connection, PLANS, PLANS.c.record_ref):
+        replacements = {}
+        for row in page:
+            plan = SqlPlanRepository._read_record(connection, row["record_ref"], {})
+            identity = row["plan_id"]
+            if plan.get("plan_id") != identity:
+                raise ValueError("Archived plan identity mismatch")
+            if not _convert(plan):
+                continue
+            count += 1
+            if apply:
+                reference = SqlPlanRepository._store_plan_record(connection, plan)
+                if SqlPlanRepository._read_record(connection, reference, {}) != plan:
+                    raise ValueError("Converted plan verification failed")
+                replacements[identity] = reference
+        if replacements:
             connection.execute(
-                PLANS.update().where(PLANS.c.plan_id == row["plan_id"]).values(record_ref=reference)
+                PLANS.update()
+                .where(PLANS.c.plan_id.in_(replacements))
+                .values(record_ref=case(replacements, value=PLANS.c.plan_id))
             )
-            if SqlPlanRepository._read_record(connection, reference, {}) != plan:
-                raise ValueError("Converted plan verification failed")
     return count
 
 
-def _convert_plan_contexts(connection, *, apply):
-    """Verify each detached context and re-encode changed payloads with their new hash."""
-    count = 0
-    for row in _rows(
-        connection, PLAN_CONTEXTS, PLAN_CONTEXTS.c.payload, PLAN_CONTEXTS.c.payload_hash
-    ):
-        if row["payload"] is None:
-            continue
-        context = json.loads(decode_payload(row["payload"]))
-        if digest(context) != row["payload_hash"] or context.get("plan_id") != row["plan_id"]:
-            raise ValueError("Archived plan context integrity check failed")
-        if not _convert(context):
-            continue
-        count += 1
-        if apply:
-            payload_hash = digest(context)
-            connection.execute(
-                PLAN_CONTEXTS.update()
-                .where(PLAN_CONTEXTS.c.plan_id == row["plan_id"])
-                .values(payload=encode_payload(canonical(context)), payload_hash=payload_hash)
-            )
-            updated = connection.execute(
-                select(PLAN_CONTEXTS.c.payload, PLAN_CONTEXTS.c.payload_hash).where(
-                    PLAN_CONTEXTS.c.plan_id == row["plan_id"]
-                )
-            ).one()
+def _converted_context(row):
+    """Validate a detached original and return its complete converted content."""
+    if row["payload"] is None:
+        return None
+    context = json.loads(decode_payload(row["payload"]))
+    if digest(context) != row["payload_hash"] or context.get("plan_id") != row["plan_id"]:
+        raise ValueError("Archived plan context integrity check failed")
+    return context if _convert(context) else None
+
+
+def _replace_contexts(connection, replacements):
+    """Write changed detached contexts and verify every committed candidate by hash."""
+    connection.execute(
+        PLAN_CONTEXTS.update()
+        .where(PLAN_CONTEXTS.c.plan_id == bindparam("context_identity"))
+        .values(payload=bindparam("context_payload"), payload_hash=bindparam("context_hash")),
+        replacements,
+    )
+    expected = {row["context_identity"]: row["context_hash"] for row in replacements}
+    query = select(
+        PLAN_CONTEXTS.c.plan_id, PLAN_CONTEXTS.c.payload, PLAN_CONTEXTS.c.payload_hash
+    ).where(PLAN_CONTEXTS.c.plan_id.in_(expected))
+    with connection.execute(query, execution_options={"stream_results": True}) as rows:
+        for row in rows:
+            expected_hash = expected.pop(row.plan_id, None)
             if (
-                json.loads(decode_payload(updated.payload)) != context
-                or updated.payload_hash != payload_hash
+                expected_hash is None
+                or row.payload_hash != expected_hash
+                or digest(json.loads(decode_payload(row.payload))) != expected_hash
             ):
                 raise ValueError("Converted plan context verification failed")
+    if expected:
+        raise ValueError("Converted plan context verification failed")
+
+
+def _convert_plan_contexts(connection, *, apply):
+    """Verify and re-encode detached historical contexts without changing their identities."""
+    count = 0
+    for page in _pages(
+        connection, PLAN_CONTEXTS, PLAN_CONTEXTS.c.payload, PLAN_CONTEXTS.c.payload_hash
+    ):
+        replacements = []
+        for row in page:
+            context = _converted_context(row)
+            if context is None:
+                continue
+            count += 1
+            if apply:
+                replacements.append(
+                    {
+                        "context_identity": row["plan_id"],
+                        "context_payload": encode_payload(canonical(context)),
+                        "context_hash": digest(context),
+                    }
+                )
+        if replacements:
+            _replace_contexts(connection, replacements)
     return count
 
 

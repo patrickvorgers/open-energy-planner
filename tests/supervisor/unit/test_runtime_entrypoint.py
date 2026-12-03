@@ -74,3 +74,57 @@ def test_public_demo_entrypoint_preserves_startup_and_ingress(monkeypatch, tmp_p
         application,
         {"host": "127.0.0.1", "port": 18099, "shutdown_timeout": 60, "print": None},
     )
+
+
+@pytest.mark.parametrize(
+    ("explicit", "released", "restored"),
+    [(False, False, True), (True, False, True), (False, True, False), (True, True, False)],
+    ids=["pending", "explicit", "released", "explicit-takes-precedence"],
+)
+def test_cli_storage_recovery_keeps_archive_release_boundary(
+    monkeypatch, tmp_path, explicit, released, restored
+):
+    """Restore a pending source before composition and reject explicit rollback after release."""
+    from open_energy_planner.storage.adapters.lifecycle.maintenance import (
+        JOURNAL_FILE,
+        SELECTION_FILE,
+        read_private,
+        write_private,
+    )
+
+    target = "postgresql+psycopg://fixture.invalid/synthetic_archive"
+    write_private(tmp_path, SELECTION_FILE, {"url": target})
+    write_private(
+        tmp_path,
+        JOURNAL_FILE,
+        {"source_url": None, "target_url": target, "phase": "copying", "released": released},
+    )
+    observed_selection = []
+
+    def compose(directory, _token, **_options):
+        """Capture the real durable selection visible when normal app setup begins."""
+        observed_selection.append(read_private(directory, SELECTION_FILE))
+        return object()
+
+    argv = ["open_energy_planner.app", "--demo", "--data", str(tmp_path)]
+    if explicit:
+        argv.append("--recover-storage")
+    monkeypatch.setattr(sys, "argv", argv)
+    monkeypatch.setenv("OEP_API_TOKEN", "explicit-local-test-token")
+    monkeypatch.setenv("OEP_RECOVER_STORAGE", "1")
+    monkeypatch.setattr(entrypoint, "configure_logging", lambda: None)
+    monkeypatch.setattr(entrypoint, "create_managed_app", compose)
+    monkeypatch.setattr(entrypoint.web, "run_app", lambda _result, **_options: None)
+
+    if explicit and released:
+        with pytest.raises(ValueError, match="No unreleased migration"):
+            app.main()
+        assert observed_selection == []
+    else:
+        app.main()
+        assert observed_selection == [{"url": None if restored else target}]
+
+    assert read_private(tmp_path, SELECTION_FILE) == {"url": None if restored else target}
+    saved = read_private(tmp_path, JOURNAL_FILE)
+    assert saved["released"] is released
+    assert saved["phase"] == ("restored" if restored else "copying")
