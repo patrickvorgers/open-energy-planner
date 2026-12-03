@@ -100,6 +100,51 @@ def test_invalid_entity_metadata_retains_the_previous_accepted_catalogue():
     assert catalogue.revision == revision
 
 
+class _AuthenticatedCatalogueRequest:
+    """Supply valid already-authenticated catalogue JSON to isolate state installation ordering."""
+
+    def clone(self, *, client_max_size):
+        """Retain the handler's explicit bounded catalogue transport contract."""
+        assert client_max_size == 1024 * 1024
+        return self
+
+    async def json(self):
+        """Return ordinary HA discovery metadata, changing the formerly unknown membership."""
+        return setup_metadata()
+
+
+async def _assert_catalogue_invalidation(app, monkeypatch, write_fails):
+    """Check admission and model invalidation even if the request loses its write response."""
+    from open_energy_planner.demand.runtime import DemandRuntime
+    from open_energy_planner.home_assistant import setup_catalogue as setup_discovery
+
+    changes = []
+    select_learned = DemandRuntime.select_learned
+
+    def select(runtime, enabled):
+        """Observe and retain the real model-selection transition."""
+        changes.append(enabled)
+        return select_learned(runtime, enabled)
+
+    async def cancel_after_write(write):
+        """Model a successfully drained writer whose request was cancelled while waiting."""
+        if write_fails:
+            raise OSError("Simulated source persistence failure")
+        write()
+        return asyncio.CancelledError()
+
+    monkeypatch.setattr(DemandRuntime, "select_learned", select)
+    monkeypatch.setattr(setup_discovery, "complete_write", cancel_after_write)
+    handler = next(
+        route.handler
+        for route in app.router.routes()
+        if route.method == "POST" and route.resource.canonical == "/v1/ha/catalogue"
+    )
+    with pytest.raises(OSError if write_fails else asyncio.CancelledError):
+        await handler(_AuthenticatedCatalogueRequest())
+    assert False in changes
+
+
 @pytest.mark.parametrize("write_fails", [False, True])
 def test_catalogue_cancelled_source_write_still_invalidates_consumer_model(
     tmp_path, monkeypatch, write_fails
@@ -107,52 +152,13 @@ def test_catalogue_cancelled_source_write_still_invalidates_consumer_model(
     """Delayed cancellation cannot leave the demand model selected against an old Energy membership."""
     from aiohttp import web
 
-    from open_energy_planner.demand.runtime import DemandRuntime
-    from open_energy_planner.home_assistant import setup_catalogue as setup_discovery
-
     async def scenario():
         """Call the actual registered authenticated-handler body with cancellation after its source write."""
         app = create_app(tmp_path, "cancel-catalogue-test-0123456789", source="home_assistant")
         runner = web.AppRunner(app)
         await runner.setup()
-        changes = []
-        select_learned = DemandRuntime.select_learned
-
-        def select(runtime, enabled):
-            """Observe and retain the real model-selection transition."""
-            changes.append(enabled)
-            return select_learned(runtime, enabled)
-
-        async def cancel_after_write(write):
-            """Model a successfully drained writer whose request was cancelled while waiting."""
-            if write_fails:
-                raise OSError("Simulated source persistence failure")
-            write()
-            return asyncio.CancelledError()
-
-        class Request:
-            """Supply valid already-authenticated catalogue JSON to isolate state installation ordering."""
-
-            def clone(self, *, client_max_size):
-                """Retain the handler's explicit bounded catalogue transport contract."""
-                assert client_max_size == 1024 * 1024
-                return self
-
-            async def json(self):
-                """Return ordinary HA discovery metadata, changing the formerly unknown membership."""
-                return setup_metadata()
-
-        monkeypatch.setattr(DemandRuntime, "select_learned", select)
-        monkeypatch.setattr(setup_discovery, "complete_write", cancel_after_write)
-        handler = next(
-            route.handler
-            for route in app.router.routes()
-            if route.method == "POST" and route.resource.canonical == "/v1/ha/catalogue"
-        )
         try:
-            with pytest.raises(OSError if write_fails else asyncio.CancelledError):
-                await handler(Request())
-            assert False in changes
+            await _assert_catalogue_invalidation(app, monkeypatch, write_fails)
         finally:
             await runner.cleanup()
 
