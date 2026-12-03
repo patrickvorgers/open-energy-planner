@@ -1,0 +1,100 @@
+/** Keep actual boiler measurements separate from requests and predicted comfort. */
+import {when} from "./display.js";
+
+/** Preserve unavailable evidence and format temperature with one decimal by default. */
+export function thermalDecimal(value, digits = 1) {
+    return Number.isFinite(value)
+        ? value.toLocaleString(undefined, {minimumFractionDigits: digits, maximumFractionDigits: digits})
+        : "Unavailable";
+}
+
+/** Retain each observed quantity and the Home Assistant report time independently. */
+function measuredBoilerFacts(actual) {
+    const power = Number.isFinite(actual?.power_w) ? actual.power_w / 1000 : null;
+    return [
+        `Measured temperature: ${thermalDecimal(actual?.temperature_c)} °C`,
+        `Measured heater power: ${thermalDecimal(power, 2)} kW`,
+        actual?.observed_at ? `HA report: ${when(actual.observed_at)}` : "No fresh measurement available.",
+    ];
+}
+
+/** Present the current original interval and maximum predicted comfort deficit. */
+function plannedBoilerFacts(rows, now) {
+    const active = rows.find(row => Date.parse(row.start) <= now && now < Date.parse(row.end));
+    const request = active ? `Planned heating request: ${active.power_w > 0 ? "On" : "Off"}` : "No current heating request.";
+    const deficits = rows.map(row => row.shortfall_kwh).filter(Number.isFinite);
+    const comfort = deficits.length
+        ? `Largest predicted comfort deficit: ${thermalDecimal(Math.max(...deficits), 3)} thermal kWh`
+        : "No current predicted comfort evidence.";
+    return [request, comfort];
+}
+
+/** Present the measured, planned and independent heat demand and ending-stock evidence. */
+export function boilerMonitorFacts(device, now) {
+    return [
+        ...measuredBoilerFacts(device.actual),
+        ...plannedBoilerFacts(device.planned || [], now),
+        `Unserved hot-water heat demand: ${thermalDecimal(device.unmet_draw_kwh, 3)} thermal kWh`,
+        `Ending stock target: ${thermalDecimal(device.ending_target_c)} °C`,
+        `Predicted ending stock deficit: ${thermalDecimal(device.ending_stock_shortfall_kwh, 3)} thermal kWh`,
+    ];
+}
+
+/** Combine saved permission with observed attribution and the selected scheduling model. */
+export function heatSourceFacts(source, space, context) {
+    const {editing, draft} = context;
+    const meter = source.energy_entity;
+    const facts = editing ? [] : savedSourceFacts(source, space);
+    if (!space) {
+        const isBoiler = draft.stores.some(store => store.energy_entity === meter);
+        facts.push(["Scheduling model", isBoiler ? "Electric boiler" : "Forecast only"]);
+    }
+    facts.push(...sharedSourceFacts(meter, context));
+    return facts;
+}
+
+/** Report mode and attribution only when applications share this meter. */
+function sharedSourceFacts(meter, {app, current, draft}) {
+    const uses = draft.applications.filter(application => application.sources.some(link => link.energy_entity === meter));
+    if (uses.length < 2) return [];
+    const mode = current.source_modes?.[meter]?.application_id;
+    const savedMode = current.applications?.find(row => row.id === mode);
+    const draftMode = uses.find(application => application.id === mode);
+    const facts = [["Reported operating mode", savedMode?.name || draftMode?.name || "Not reported"]];
+    const attribution = current.mode_attribution?.[meter];
+    if (!attribution) return facts;
+    const energy = value => value.toLocaleString(undefined, {maximumFractionDigits: 2}) + " kWh";
+    const period = attribution.retained_from ? `Since ${when(attribution.retained_from)}` : "Last 30 days";
+    return [...facts, ["Attribution period", period],
+        ["Attributed electricity", energy(attribution.applications_kwh[app.id] ?? 0)],
+        ["Unattributed electricity at source", energy(attribution.unknown_kwh)]];
+}
+
+/** Describe the persisted permission and declared full-load electrical input. */
+function savedSourceFacts(source, space) {
+    const facts = [["Planning permission", source.allow_scheduling ? "Allowed" : "Forecast only"]];
+    if (space && source.allow_scheduling && source.full_load_power_w !== undefined) {
+        facts.push(["Electrical input at full load", `${source.full_load_power_w.toLocaleString()} W`]);
+    }
+    return facts;
+}
+
+/** Show saved room inputs and the app's independently projected measurements. */
+export function applicationFacts(app, projected, metadata, {space, hasScheduling}) {
+    if (!space) return [];
+    const facts = [["Heating area", projected?.name || app.name],
+        ["Temperature and target", metadata.get(app.climate_entity)?.name || app.climate_entity || "No thermostat linked"],
+        ["Outdoor temperature", "Automatic from weather data"]];
+    if (hasScheduling) facts.push(["Maximum preheating", `+${app.maximum_preheat_c} °C`]);
+    return [["Home Assistant sources", [...facts, ...projectedRoomFacts(projected)]]];
+}
+
+/** Preserve missing room evidence instead of supplying inferred temperatures. */
+function projectedRoomFacts(projected) {
+    if (!projected) return [];
+    const facts = [];
+    if (projected.actual) facts.push(["Current thermostat target", `${projected.actual.target_c} °C`]);
+    if (projected.preheat_limit_c != null) facts.push(["Current preheating limit", `${projected.preheat_limit_c} °C`]);
+    if (projected.planning_status) facts.push(["Planning status", projected.planning_status]);
+    return facts;
+}

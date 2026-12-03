@@ -386,11 +386,8 @@ def test_cached_partial_catalogue_requires_explicit_refresh(tmp_path, monkeypatc
         response = await boundary.request(method, path, body)
         if path == "/v1/setup?refresh=1":
             refreshes += 1
-        if (
-            method == "GET"
-            and path == "/v1/consumers"
-            and (refreshes < refresh_cycles or len(delays) < refresh_cycles)
-        ):
+        lab_catalogue_ready = min(refreshes, len(delays)) >= refresh_cycles
+        if (method, path) == ("GET", "/v1/consumers") and not lab_catalogue_ready:
             response["options"] = []
         return response
 
@@ -438,7 +435,7 @@ def test_energy_membership_does_not_admit_missing_device_metadata(tmp_path, monk
         if method == "POST" and path == choice_path:
             refreshed = True
         result = await boundary.request(method, path, body)
-        if method == "GET" and path == choice_path and refreshed and not ready:
+        if (method, path) == ("GET", choice_path) and refreshed and not ready:
             return {"pending": True, "failed": False, "catalogue": None}
         return result
 

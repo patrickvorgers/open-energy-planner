@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import hashlib
+import json
 from urllib.parse import parse_qs, urlsplit
 
 import pytest
@@ -10,7 +11,8 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from open_energy_planner.app import create_app
 from open_energy_planner.build_info import BUILD_INFO, HEADER_FIELDS
-from open_energy_planner.mcp import oauth
+from open_energy_planner.mcp import network_access, oauth
+from open_energy_planner.mcp.network_settings import NETWORK_PATH
 from open_energy_planner.mcp.oauth import (
     BRIDGE_PATH,
     CONSENT_PATH,
@@ -123,13 +125,14 @@ async def _exchange_code(client, registered, code):
     return exchanged["body"]
 
 
-async def _tools(client, token):
+async def _tools(client, token, *, source=None):
     """Read the actual MCP tool catalogue via the paired transport."""
     return await _bridge(
         client,
         "rpc",
         method="POST",
         authorization="Bearer " + token,
+        source=source,
         protocol="2025-11-25",
         message={"jsonrpc": "2.0", "id": 5, "method": "tools/list"},
     )
@@ -150,6 +153,17 @@ async def _discovery(client):
     assert "/.well-known/oauth-protected-resource" + RESOURCE_PATH in rejected["challenge"]
 
 
+async def _authorized_clients(client):
+    """Expose the current client names only through authenticated ingress."""
+    async with client.get(CONSENT_PATH, headers=_ADMIN) as response:
+        assert response.status == 403
+    async with client.get(CONSENT_PATH, headers=_INGRESS) as response:
+        assert response.status == 200
+        body = await response.json()
+        assert body == {"has_grants": bool(body["clients"]), "clients": body["clients"]}
+        return body["clients"]
+
+
 def test_oauth_grants_read_only_refreshes_and_revokes(tmp_path):
     """Drive discovery, consent, real MCP, restart, rotation and revocation without exchanging HA tokens."""
 
@@ -167,8 +181,10 @@ def test_oauth_grants_read_only_refreshes_and_revokes(tmp_path):
         async with TestClient(TestServer(app())) as client:
             await _discovery(client)
             registered, handle = await _start(client)
+            assert await _authorized_clients(client) == []
             code = (await _decision(client, handle, allow=True))["code"][0]
             tokens = await _exchange_code(client, registered, code)
+            assert await _authorized_clients(client) == ["Test client"]
             public = await _tools(client, tokens["access_token"])
             authorization = "bearER   " + tokens["access_token"]
             for version, expected in (("bad-version", 400), ("2025-11-25", 405)):
@@ -205,9 +221,17 @@ def test_oauth_grants_read_only_refreshes_and_revokes(tmp_path):
                 "error": "invalid_grant"
             }
             assert (await _tools(client, rotated["access_token"]))["status"] == 200
+            assert await _authorized_clients(client) == ["Test client"]
+            storage = tmp_path / "mcp-oauth.json"
+            saved = json.loads(storage.read_text(encoding="utf-8"))
+            grant = next(iter(saved["grants"].values()))
+            atomic_json(storage, {**saved, "grants": {"expired": {**grant, "refresh_until": 0}}})
+            assert await _authorized_clients(client) == []
+            atomic_json(storage, saved)
             async with client.delete(CONSENT_PATH, headers=_INGRESS, json={}) as response:
                 assert await response.json() == {"has_grants": False}
             assert (await _tools(client, rotated["access_token"]))["status"] == 401
+            assert await _authorized_clients(client) == []
 
     asyncio.run(scenario())
 
@@ -359,3 +383,137 @@ def test_oauth_errors_return_canonical_codes_without_exception_contents(caplog):
     private = "private-oauth-test-sentinel"
     assert oauth.public_oauth_error(oauth.OAuthError(private)) == "server_error"
     assert private not in caplog.text
+
+
+async def _save_local_networks(client, networks, *, status=200):
+    """Update the actual ingress-only policy endpoint."""
+    policy = {"local_only": True, "networks": networks}
+    async with client.put(NETWORK_PATH, headers=_INGRESS, json=policy) as response:
+        assert response.status == status
+        if status == 200:
+            assert await response.json() == policy
+
+
+def test_local_network_policy_stops_existing_tokens_and_persists(tmp_path):
+    """Apply the saved restriction to discovery and to an already authorized client."""
+
+    def app():
+        """Reload from the same access settings and OAuth credential files."""
+        return create_app(
+            tmp_path,
+            _ADMIN["Authorization"].split()[-1],
+            solver=ImmediateSolver(),
+            ingress_peer="127.0.0.1",
+        )
+
+    async def scenario():
+        """Switch scope without issuing another token."""
+        async with TestClient(TestServer(app())) as client:
+            registered, handle = await _start(client)
+            code = (await _decision(client, handle, allow=True))["code"][0]
+            tokens = await _exchange_code(client, registered, code)
+            token = tokens["access_token"]
+            assert (await _tools(client, token, source="198.51.100.8"))["status"] == 200
+            async with client.put(
+                NETWORK_PATH, headers=_ADMIN, json={"local_only": False, "networks": []}
+            ) as response:
+                assert response.status == 403
+            await _save_local_networks(client, ["192.168.10.0/24", "fd12:3456::/64"])
+            for invalid in ([], ["0.0.0.0/0"], ["192.168.10.5/24"], ["2001:db8::/32"]):
+                await _save_local_networks(client, invalid, status=400)
+            await _assert_local_oauth_policy(client, token)
+        async with TestClient(TestServer(app())) as client:
+            await _assert_local_oauth_policy(client, token)
+            corrupt = tmp_path / "mcp-https-network.json"
+            corrupt.write_text('{"local_only":true,"networks":[]}', encoding="utf-8")
+            assert (await _tools(client, token, source="192.168.10.12"))["status"] == 503
+            policy = {"local_only": False, "networks": ["192.168.10.0/24", "fd12:3456::/64"]}
+            async with client.put(NETWORK_PATH, headers=_INGRESS, json=policy) as response:
+                assert response.status == 200
+                assert await response.json() == policy
+            assert (await _tools(client, token, source="198.51.100.8"))["status"] == 200
+
+    asyncio.run(scenario())
+
+
+async def _assert_local_oauth_policy(client, token):
+    """Check all public operations and both allowed address families."""
+    for remote in (None, "198.51.100.8", "192.168.11.3", "invalid"):
+        denied = await _tools(client, token, source=remote)
+        assert denied["status"] == 403
+        assert denied["body"] == {"error": "local_network_required"}
+    for operation in ("resource", "server", "register", "authorize", "token"):
+        assert (await _bridge(client, operation, source="198.51.100.8"))["status"] == 403
+    for local in ("192.168.10.12", "::ffff:192.168.10.12", "fd12:3456::8"):
+        assert (await _tools(client, token, source=local))["status"] == 200
+
+
+@pytest.mark.parametrize("after_replacement", [False, True])
+def test_network_save_reports_the_active_policy_on_storage_failure(
+    tmp_path, monkeypatch, after_replacement
+):
+    """Distinguish a visible replacement from an operation that never replaced the settings."""
+    policy = {"local_only": True, "networks": ["192.168.10.0/24"]}
+
+    def unavailable(path, document, **options):
+        """Inject either failure boundary without changing production filesystem behavior."""
+        if after_replacement:
+            atomic_json(path, document, **options)
+            raise BootstrapDurabilityError("synthetic post-replacement failure")
+        raise OSError("synthetic pre-replacement failure")
+
+    async def scenario():
+        """Compare the returned state with real subsequent bridge admission."""
+        app = create_app(
+            tmp_path,
+            _ADMIN["Authorization"].split()[-1],
+            solver=ImmediateSolver(),
+            ingress_peer="127.0.0.1",
+        )
+        async with TestClient(TestServer(app)) as client:
+            monkeypatch.setattr(network_access, "atomic_json", unavailable)
+            async with client.put(NETWORK_PATH, headers=_INGRESS, json=policy) as response:
+                if after_replacement:
+                    assert response.status == 200
+                    assert await response.json() == {**policy, "durability_uncertain": True}
+                else:
+                    assert response.status == 503
+            assert (await _bridge(client, "resource", source="198.51.100.8"))["status"] == (
+                403 if after_replacement else 200
+            )
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("lookalike", [False, True])
+def test_network_save_hides_private_error_values(tmp_path, monkeypatch, caplog, lookalike):
+    """Report unknown failure identity without exposing exception arguments or private values."""
+    private = "synthetic-private-network-error"
+    public = "Enter up to 16 private networks with their prefix lengths."
+
+    def invalid(*_args, **_kwargs):
+        """Inject either an unknown error or one resembling an approved literal."""
+        raise ValueError(*(public, private) if lookalike else (private,))
+
+    async def scenario():
+        """Use the authenticated HTTP route and inspect the response and server log."""
+        app = create_app(
+            tmp_path,
+            _ADMIN["Authorization"].split()[-1],
+            solver=ImmediateSolver(),
+            ingress_peer="127.0.0.1",
+        )
+        async with TestClient(TestServer(app)) as client:
+            monkeypatch.setattr(network_access, "atomic_json", invalid)
+            async with client.put(
+                NETWORK_PATH,
+                headers=_INGRESS,
+                json={"local_only": True, "networks": ["192.168.10.0/24"]},
+            ) as response:
+                assert response.status == 400
+                assert await response.json() == {"error": public}
+        assert private not in caplog.text
+        assert "Save HTTPS network access failed (ValueError)" in caplog.text
+        assert ": invalid" in caplog.text
+
+    asyncio.run(scenario())

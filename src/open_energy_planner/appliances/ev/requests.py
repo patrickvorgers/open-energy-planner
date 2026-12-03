@@ -221,10 +221,10 @@ def _assigned_at_capture(state, points, vehicle_id):
     )
 
 
-def _next_repeat_request(request, request_id, deadline, now, timezone):
+def _next_repeat_request(request, request_id, now, timezone):
     """Build the first future occurrence with a stable ID and its independent readiness boundary."""
     zone = timezone or request["timezone"]
-    ready_at = max(now, deadline)
+    ready_at = max(now, instant(request["departure"]))
     following = departure(
         {"departure_time": request["repeat_time"]},
         ready_at,
@@ -271,9 +271,7 @@ def _install_repeat_occurrence(state, identity, now, timezone):
     request = state["requests"][request_id]
     if not request["repeat_weekdays"]:
         return
-    next_request = _next_repeat_request(
-        request, request_id, instant(request["departure"]), now, timezone
-    )
+    next_request = _next_repeat_request(request, request_id, now, timezone)
     next_id = next_request["id"]
     request["continued_by"] = next_id
     state["requests"][next_id] = next_request

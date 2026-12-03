@@ -23,6 +23,107 @@ SOLAR_INTERVAL_HOURS = FINE_INTERVAL_MINUTES / MINUTES_PER_HOUR
 SOLAR_STEPS_PER_HOUR = MINUTES_PER_HOUR // FINE_INTERVAL_MINUTES
 
 
+def _quarter_sampling(weather, location):
+    """Align the sampled solar position to the midpoint of each native quarter."""
+    samples = tuple(
+        (weather_item, quarter_index)
+        for weather_item in weather
+        for quarter_index in range(SOLAR_STEPS_PER_HOUR)
+    )
+    times = pd.DatetimeIndex(
+        [
+            row.start + timedelta(minutes=(quarter_index + 0.5) * FINE_INTERVAL_MINUTES)
+            for row, quarter_index in samples
+        ]
+    )
+    sun = solarposition.get_solarposition(times, location.latitude, location.longitude)
+    return samples, sun
+
+
+def _quarter_irradiance(samples, by_hour, key):
+    """Estimate quarter irradiance from adjacent hourly means without creating cloud observations."""
+    values = []
+    for row, quarter_index in samples:
+        previous = by_hour.get(row.start - timedelta(hours=1), row)
+        following = by_hour.get(row.start + timedelta(hours=1), row)
+        value = getattr(row, key)
+        slope = limited_slope(getattr(previous, key), value, getattr(following, key))
+        values.append(value + slope * ((quarter_index + 0.5) / SOLAR_STEPS_PER_HOUR - 0.5))
+    return np.array(values)
+
+
+def _panel_dc_watts(panel, sun, radiation, ambient):
+    """Project one physical panel to available DC watts using the same quarter atmosphere."""
+    ghi, dni, dhi = radiation
+    air, wind = ambient
+    poa = irradiance.get_total_irradiance(
+        panel.tilt,
+        panel.azimuth,
+        sun.apparent_zenith,
+        sun.azimuth,
+        dni,
+        ghi,
+        dhi,
+        model="isotropic",
+        albedo=DEFAULT_GROUND_ALBEDO,
+    )["poa_global"]
+    poa = np.where(sun.apparent_zenith < HORIZON_ZENITH_DEGREES, np.maximum(0, poa), 0)
+    cell = temperature.faiman(poa, air, wind)
+    return np.maximum(
+        0,
+        pvsystem.pvwatts_dc(
+            poa,
+            cell,
+            panel.capacity_w,
+            -DEFAULT_TEMPERATURE_COEFFICIENT_MAGNITUDE,
+        ),
+    )
+
+
+def _sum_dc_watts(panels, sample_count):
+    """Sum physical panels in source order and reject nonfinite source power."""
+    powers = np.zeros(sample_count)
+    for panel_power in panels:
+        powers += panel_power
+    if not np.isfinite(powers).all():
+        raise ValueError("Nonfinite solar model output")
+    return powers
+
+
+def _source_factors(source_id, samples, hourly_factors, nominal_factor):
+    """Use each admitted hourly correction where it exists and the nominal factor elsewhere."""
+    if not hourly_factors:
+        return nominal_factor
+    return np.array(
+        [hourly_factors.get((source_id, row.start), nominal_factor) for row, _quarter in samples]
+    )
+
+
+def _ac_power_kw(configuration, dc_power_kw, sample_count):
+    """Apply one converter limit to each shared inverter and preserve separate DC output."""
+    ac_power_kw = {}
+    for inverter in configuration.inverters:
+        sources = [
+            source_item
+            for source_item in configuration.sources
+            if source_item.inverter_id == inverter.inverter_id
+        ]
+        total = sum(
+            (dc_power_kw[source_item.source_id] for source_item in sources),
+            np.zeros(sample_count),
+        )
+        converted = total * inverter.efficiency
+        ratio = np.minimum(
+            1,
+            inverter.ac_limit_w / WATTS_PER_KW / np.maximum(converted, MIN_CONVERSION_DENOMINATOR),
+        )
+        for source in sources:
+            ac_power_kw[source.source_id] = (
+                dc_power_kw[source.source_id] * inverter.efficiency * ratio
+            )
+    return ac_power_kw
+
+
 class PVWattsPredictor:
     """Compute available DC independently of dispatched battery/curtailment commands.
 
@@ -87,95 +188,23 @@ class PVWattsPredictor:
         """Keep quarter kW arrays inside pvlib's adapter. Hourly history avoids temporary energy objects."""
         if not weather:
             return {}, {}
-        samples = tuple(
-            (weather_item, quarter_index)
-            for weather_item in weather
-            for quarter_index in range(SOLAR_STEPS_PER_HOUR)
-        )
-        times = pd.DatetimeIndex(
-            [
-                row.start + timedelta(minutes=(quarter_index + 0.5) * FINE_INTERVAL_MINUTES)
-                for row, quarter_index in samples
-            ]
-        )
-        sun = solarposition.get_solarposition(times, location.latitude, location.longitude)
+        samples, sun = _quarter_sampling(weather, location)
         by_hour = {row.start: row for row in weather}
 
-        def irradiance_values(key):
-            """Estimate quarter irradiance from adjacent hourly means without creating cloud observations."""
-            values = []
-            for row, quarter_index in samples:
-                previous = by_hour.get(row.start - timedelta(hours=1), row)
-                following = by_hour.get(row.start + timedelta(hours=1), row)
-                value = getattr(row, key)
-                slope = limited_slope(getattr(previous, key), value, getattr(following, key))
-                values.append(value + slope * ((quarter_index + 0.5) / SOLAR_STEPS_PER_HOUR - 0.5))
-            return np.array(values)
-
-        ghi, dni, dhi = (irradiance_values(key) for key in ("ghi", "dni", "dhi"))
-        air, wind = (
+        radiation = tuple(
+            _quarter_irradiance(samples, by_hour, key) for key in ("ghi", "dni", "dhi")
+        )
+        ambient = tuple(
             np.array([getattr(row, key) for row, _ in samples]) for key in ("celsius", "wind_ms")
         )
         dc_power_kw = {}
         for source in configuration.sources:
-            powers = np.zeros(len(samples))
-            for panel in source.geometry:
-                poa = irradiance.get_total_irradiance(
-                    panel.tilt,
-                    panel.azimuth,
-                    sun.apparent_zenith,
-                    sun.azimuth,
-                    dni,
-                    ghi,
-                    dhi,
-                    model="isotropic",
-                    albedo=DEFAULT_GROUND_ALBEDO,
-                )["poa_global"]
-                poa = np.where(sun.apparent_zenith < HORIZON_ZENITH_DEGREES, np.maximum(0, poa), 0)
-                cell = temperature.faiman(poa, air, wind)
-                powers += np.maximum(
-                    0,
-                    pvsystem.pvwatts_dc(
-                        poa,
-                        cell,
-                        panel.capacity_w,
-                        -DEFAULT_TEMPERATURE_COEFFICIENT_MAGNITUDE,
-                    ),
-                )
-            if not np.isfinite(powers).all():
-                raise ValueError("Nonfinite solar model output")
-            correction = (factors or {}).get(source.source_id, 1)
-            if hourly_factors:
-                correction = np.array(
-                    [
-                        hourly_factors.get((source.source_id, row.start), correction)
-                        for row, _quarter in samples
-                    ]
-                )
+            panels = (_panel_dc_watts(panel, sun, radiation, ambient) for panel in source.geometry)
+            powers = _sum_dc_watts(panels, len(samples))
+            nominal_factor = (factors or {}).get(source.source_id, 1)
+            correction = _source_factors(source.source_id, samples, hourly_factors, nominal_factor)
             dc_power_kw[source.source_id] = powers / WATTS_PER_KW * correction
-        ac_power_kw = {}
-        for inverter in configuration.inverters:
-            sources = [
-                source_item
-                for source_item in configuration.sources
-                if source_item.inverter_id == inverter.inverter_id
-            ]
-            total = sum(
-                (dc_power_kw[source_item.source_id] for source_item in sources),
-                np.zeros(len(samples)),
-            )
-            converted = total * inverter.efficiency
-            ratio = np.minimum(
-                1,
-                inverter.ac_limit_w
-                / WATTS_PER_KW
-                / np.maximum(converted, MIN_CONVERSION_DENOMINATOR),
-            )
-            for source in sources:
-                ac_power_kw[source.source_id] = (
-                    dc_power_kw[source.source_id] * inverter.efficiency * ratio
-                )
-        return dc_power_kw, ac_power_kw
+        return dc_power_kw, _ac_power_kw(configuration, dc_power_kw, len(samples))
 
     def forecast(
         self,

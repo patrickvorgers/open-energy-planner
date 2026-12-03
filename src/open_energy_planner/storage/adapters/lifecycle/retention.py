@@ -4,10 +4,11 @@ import json
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select
+from sqlalchemy import Text, func, select
 
 from open_energy_planner.core.calendar import day_window
 from open_energy_planner.planning_policy import FINE_INTERVAL_MINUTES
+from open_energy_planner.storage.adapters.forecast_blocks import FORECAST_PAYLOAD_PREFIX
 from open_energy_planner.storage.adapters.payloads import (
     COMPRESSED_PREFIX,
     COMPRESSION_MIN_BYTES,
@@ -21,6 +22,7 @@ from .evidence import activation_history
 from .schema import (
     ACTIVATION_CONTEXTS,
     ACTIVATIONS,
+    DOCUMENTS,
     PARTS,
     PLAN_CONTEXTS,
     PLANS,
@@ -312,7 +314,7 @@ def _compression_table(completed, current):
     """Resume the recorded incomplete table before starting the next payload table."""
     first = None
     for table in SCHEMA.sorted_tables:
-        if "payload" not in table.c or table.name in completed:
+        if "payload" not in table.c or not isinstance(table.c.payload.type, Text) or table.name in completed:
             continue
         if table.name == current:
             return table
@@ -331,6 +333,8 @@ def _compression_rows(connection, table, keys, cursor):
         func.length(table.c.payload) >= COMPRESSION_MIN_BYTES,
         func.length(table.c.payload) <= MAX_COMPRESSED_JSON_BYTES,
     )
+    if table is DOCUMENTS:
+        query = query.where(~table.c.payload.startswith(FORECAST_PAYLOAD_PREFIX, autoescape=True))
     if cursor:
         query = query.where(
             or_(
