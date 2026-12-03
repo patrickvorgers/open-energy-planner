@@ -142,9 +142,8 @@ def test_optimizer_grid_strip_matches_selected_plan_and_chart_window(app_page):
     assert not previous_tooltip.evaluate("element => element.isConnected")
 
 
-def test_documentation_installation_shows_saved_limits_and_real_source_relationships(app_page):
-    """Save two physical source/battery definitions and show the same persisted 5-kW and reserve values."""
-    page, url = app_page
+def _publish_named_installation_example(page, url):
+    """Publish the actual Energy catalogue with the four independent teaching labels."""
     catalogue = discover(page, url, devices=True)
     names = {
         "sensor.roof": "South roof",
@@ -158,11 +157,10 @@ def test_documentation_installation_shows_saved_limits_and_real_source_relations
     assert page.request.post(
         url + "/v1/ha/catalogue", headers={"Authorization": f"Bearer {TOKEN}"}, data=catalogue
     ).ok
-    connect(page)
-    page.get_by_label("Maximum grid import (kW)", exact=True).fill("5")
-    page.get_by_label("Maximum grid export (kW)", exact=True).fill("8")
-    page.get_by_label("Annual whole-home consumption (kWh)", exact=True).fill("3500")
-    page.get_by_role("button", name="Continue", exact=True).click()
+
+
+def _fill_documented_solar_relationships(page):
+    """Enter the two physical sources and mark only the battery's shared inverter."""
     for index in range(2):
         page.locator("#installation-solar").select_option(str(index))
         source = page.locator("#solar-rows > fieldset").nth(index)
@@ -172,7 +170,10 @@ def test_documentation_installation_shows_saved_limits_and_real_source_relations
         source.get_by_label("Inverter AC rating (kW)", exact=True).fill("3")
         if index == 0:
             source.get_by_label("Hybrid inverter with battery connection", exact=True).check()
-    page.get_by_role("button", name="Continue", exact=True).click()
+
+
+def _fill_documented_battery_relationships(page):
+    """Keep shared and separately rated batteries on their real wizard rows."""
     for index in range(2):
         page.locator("#installation-battery").select_option(str(index))
         battery = page.locator("#battery-rows > fieldset").nth(index)
@@ -186,6 +187,20 @@ def test_documentation_installation_shows_saved_limits_and_real_source_relations
             )
         else:
             battery.get_by_label("Own inverter AC rating (kW)", exact=True).fill("2")
+
+
+def test_documentation_installation_shows_saved_limits_and_real_source_relationships(app_page):
+    """Save two physical source/battery definitions and show the same persisted 5-kW and reserve values."""
+    page, url = app_page
+    _publish_named_installation_example(page, url)
+    connect(page)
+    page.get_by_label("Maximum grid import (kW)", exact=True).fill("5")
+    page.get_by_label("Maximum grid export (kW)", exact=True).fill("8")
+    page.get_by_label("Annual whole-home consumption (kWh)", exact=True).fill("3500")
+    page.get_by_role("button", name="Continue", exact=True).click()
+    _fill_documented_solar_relationships(page)
+    page.get_by_role("button", name="Continue", exact=True).click()
+    _fill_documented_battery_relationships(page)
     finish(page)
     settings = read_settings(page, url)
     assert len(settings["installation"]["batteries"]) == 2
@@ -200,9 +215,8 @@ def test_documentation_installation_shows_saved_limits_and_real_source_relations
     capture(page, "optimization-goal", "#installation-shell")
 
 
-def test_documentation_contract_explains_actual_formula_preview(app_page):
-    """Save the Budget bonus example with separate rates, monthly hours and battery protection."""
-    page, url = app_page
+def _save_documented_supplier_base_tariff(page, url):
+    """Save the documented base formula before editing the separate export bonus."""
     discover(page, url)
     authenticate(page, url, "/contract")
     edit_price_rule(page)
@@ -212,6 +226,10 @@ def test_documentation_contract_explains_actual_formula_preview(app_page):
     page.get_by_label("Export formula", exact=True).fill("market")
     page.get_by_role("button", name="Save contract", exact=True).click()
     expect(page.locator("#contract-status")).to_contain_text("Contract saved")
+
+
+def _fill_documented_export_bonus(page):
+    """Enter the independent monthly paid hours and battery protection."""
     add_price_rule(page)
     rule = page.locator("#contract-periods > details:not([hidden])")
     rule.get_by_label("Price rule starts", exact=True).fill("2027-01-01")
@@ -241,11 +259,11 @@ def test_documentation_contract_explains_actual_formula_preview(app_page):
     rule.get_by_role(
         "checkbox", name="Prevent battery export during paid window", exact=True
     ).check()
-    page.get_by_role("button", name="Preview rates", exact=True).click()
-    expect(page.locator("#contract-preview")).to_contain_text("0.24")
-    expect(page.locator("#contract-preview")).to_contain_text("0.03")
-    page.get_by_role("button", name="Save contract", exact=True).click()
-    expect(page.locator("#contract-status")).to_contain_text("Contract saved")
+    return monthly_hours
+
+
+def _assert_saved_budget_example_matches_documentation(page, url, monthly_hours):
+    """Read the real saved export bonus and compare its fields to the maintained example."""
     saved = page.request.get(
         url + "/v1/contracts", headers={"Authorization": "Bearer " + TOKEN}
     ).json()
@@ -269,10 +287,29 @@ def test_documentation_contract_explains_actual_formula_preview(app_page):
     for field, value in fragment["bonuses"][0].items():
         if field not in {"rule_id", "effective_from"}:
             assert bonus[field] == value, field
+    return saved, bonus
+
+
+def _assert_documented_budget_example_rate_preview(saved, bonus):
+    """Verify all returned preview samples against the independent published formula."""
     preview = next(item for item in saved["bonus_preview"] if item["rule_id"] == bonus["rule_id"])
     for sample in preview["samples"]:
         market = sample["market"]
         assert sample["extra_rate"] == pytest.approx(0 if market <= 0 else min(market * 0.30, 0.06))
+
+
+def test_documentation_contract_explains_actual_formula_preview(app_page):
+    """Save the Budget bonus example with separate rates, monthly hours and battery protection."""
+    page, url = app_page
+    _save_documented_supplier_base_tariff(page, url)
+    monthly_hours = _fill_documented_export_bonus(page)
+    page.get_by_role("button", name="Preview rates", exact=True).click()
+    expect(page.locator("#contract-preview")).to_contain_text("0.24")
+    expect(page.locator("#contract-preview")).to_contain_text("0.03")
+    page.get_by_role("button", name="Save contract", exact=True).click()
+    expect(page.locator("#contract-status")).to_contain_text("Contract saved")
+    saved, bonus = _assert_saved_budget_example_matches_documentation(page, url, monthly_hours)
+    _assert_documented_budget_example_rate_preview(saved, bonus)
     summary = page.locator("#contract-summary")
     for expected in (
         "0.30 * min(max(market, 0), 0.20)",
