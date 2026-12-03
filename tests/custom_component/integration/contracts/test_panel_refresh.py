@@ -4,6 +4,7 @@ import asyncio
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import timedelta
+from types import SimpleNamespace
 
 import pytest
 from aiohttp import (
@@ -180,6 +181,274 @@ def test_healthy_catalogue_confirmation_renews_at_the_interval_boundary(monkeypa
     asyncio.run(scenario())
 
 
+def _hold_catalogue_rejection(monkeypatch, evaluate_replacement):
+    """Pause the actual discovery before or after evaluating the measurement revision."""
+    import json
+
+    from open_energy_planner.home_assistant.setup_catalogue import SetupDiscovery
+
+    gate = SimpleNamespace(
+        entered=asyncio.Event(), release=asyncio.Event(), hass=None, responses=[]
+    )
+    original = SetupDiscovery.discovery
+
+    async def discovery(owner, request):
+        """Collect the real app rejection and coordinate honest HA changes before it returns."""
+        if gate.hass is not None and evaluate_replacement:
+            gate.entered.set()
+            await gate.release.wait()
+        response = await original(owner, request)
+        if gate.hass is not None:
+            data = json.loads(response.body)
+            if "configuration_issue" in data:
+                gate.responses.append(data)
+            if evaluate_replacement:
+                return response
+            if not gate.entered.is_set():
+                gate.entered.set()
+                await gate.release.wait()
+            else:
+                gate.hass.states.async_set(
+                    "sensor.diagnostic_grid", "0", {"unit_of_measurement": "MW"}
+                )
+                await gate.hass.async_block_till_done()
+        return response
+
+    monkeypatch.setattr(SetupDiscovery, "discovery", discovery)
+    return gate
+
+
+async def _seed_panel_catalogue(hass, coordinator):
+    """Publish the prior valid Energy devices through the normal live catalogue."""
+    from homeassistant.components.energy.data import async_get_manager
+
+    for identity in ("sensor.import_energy", "sensor.export_energy", "sensor.roof_energy"):
+        hass.states.async_set(
+            identity,
+            "0",
+            {
+                "unit_of_measurement": "kWh",
+                "device_class": "energy",
+                "state_class": "total_increasing",
+                "friendly_name": "Original roof" if identity == "sensor.roof_energy" else identity,
+            },
+        )
+    manager = await async_get_manager(hass)
+    await manager.async_update(
+        {
+            "energy_sources": [
+                {
+                    "type": "grid",
+                    "stat_energy_from": "sensor.import_energy",
+                    "stat_energy_to": "sensor.export_energy",
+                },
+                {"type": "solar", "stat_energy_from": "sensor.roof_energy"},
+            ],
+            "device_consumption": [],
+        }
+    )
+    await hass.async_block_till_done()
+    await coordinator.sync()
+    assert coordinator.catalogue_discovery.healthy
+
+
+def _plan_for_measurement_revision(now, revision):
+    """Build the command fixture for exactly the requested measurement revision."""
+    from tests.ha_contract.support.commands import command_plan
+
+    plan = command_plan(now, powers=(0,))
+    plan["config_revision"] = revision
+    plan["steps"][0]["devices"] = {}
+    return plan
+
+
+def _install_initial_panel_plan(coordinator, caller, now):
+    """Keep the original accepted command, an older one, or an empty command view."""
+    plan = _plan_for_measurement_revision(now, coordinator.schedule.config_revision)
+    installed = None
+    if caller == "confirmation_newer":
+        installed = _plan_for_measurement_revision(
+            now - timedelta(seconds=1), coordinator.schedule.config_revision
+        )
+        assert coordinator.schedule.accept(installed, now)
+    elif caller != "confirmation_empty":
+        installed = plan
+        assert coordinator.schedule.accept(plan, now)
+    coordinator.refresh(now)
+    assert coordinator.projection.status == (
+        "not_ready" if caller == "confirmation_empty" else "active"
+    )
+    return plan, installed
+
+
+async def _retain_command_replies(coordinator, caller, monkeypatch):
+    """Keep the original plan and service receipt while preserving real catalogue requests."""
+    from copy import deepcopy
+
+    original_request = coordinator.client.request
+    cached = await coordinator.client.service_requests()
+    command_status = await coordinator.client.plan_status()
+    now = dt_util.utcnow()
+    plan, installed = _install_initial_panel_plan(coordinator, caller, now)
+    command_status.update(
+        plan_id=plan["plan_id"],
+        acknowledged_plan=plan["plan_id"],
+        planning={"status": "ready"},
+    )
+    old_devices = deepcopy(cached["installation"]["devices"])
+    assert old_devices and old_devices[0]["energy_entity"] == "sensor.roof_energy"
+    confirmation = caller.startswith("confirmation_")
+    replacement = caller.startswith("replacement_")
+    install = coordinator.schedule.install_candidate
+    fetched_plan_attempts = []
+
+    def install_reply(candidate, document, current):
+        """Record attempts to accept the fetched plan after the genuine app rejection."""
+        fetched_plan_attempts.append(document["plan_id"])
+        return install(candidate, document, current)
+
+    if confirmation:
+        monkeypatch.setattr(coordinator.schedule, "install_candidate", install_reply)
+
+    async def request(method, path, body=None):
+        """Model an old valid command reply or outage, preserving actual app catalogue traffic."""
+        if path == "/v1/ha/requests":
+            return deepcopy(cached)
+        if path == "/v1/ha/plan-status":
+            if caller == "recovery" or confirmation:
+                raise TimeoutError("Synthetic command transport failure")
+            return deepcopy(command_status)
+        return await original_request(method, path, body)
+
+    monkeypatch.setattr(coordinator.client, "request", request)
+    coordinator.catalogue_confirmed_at = now - timedelta(minutes=2)
+    if caller == "normal" or replacement:
+        coordinator.catalogue_discovery.repair()
+    return SimpleNamespace(
+        caller=caller,
+        request=original_request,
+        plan=plan,
+        installed=installed,
+        old_devices=old_devices,
+        confirmation=confirmation,
+        replacement=replacement,
+        fetched_plan_attempts=fetched_plan_attempts,
+    )
+
+
+async def _replace_panel_measurement_revision(
+    hass, coordinator, original_request, command_revision
+):
+    """Accept an independent new binding through the real app before installing its plan."""
+    hass.states.async_set("sensor.replacement_grid", "0", {"unit_of_measurement": "W"})
+    await original_request(
+        "PUT",
+        "/v1/sources",
+        {
+            "bindings": [
+                {
+                    "key": "grid.power",
+                    "entity_id": "sensor.replacement_grid",
+                    "quantity": "power",
+                }
+            ],
+            "expected_revision": command_revision,
+        },
+    )
+    await hass.async_block_till_done()
+    status_reply = await original_request("GET", "/v1/ha/plan-status")
+    assert status_reply["config_revision"] != command_revision
+    await coordinator._apply_plan_status(status_reply)
+    command_revision = status_reply["config_revision"]
+    configuration = await coordinator.client.measurement_config(command_revision)
+    coordinator._configure_measurements(configuration["measurement_config"])
+    return command_revision
+
+
+async def _deliver_catalogue_change(hass, coordinator, evidence):
+    """Change real HA evidence and optionally replace the retained command plan."""
+    caller, original_request, plan = evidence.caller, evidence.request, evidence.plan
+    confirmation, replacement = evidence.confirmation, evidence.replacement
+    unit = "kW" if caller == "recovery" or confirmation else "MW"
+    hass.states.async_set("sensor.diagnostic_grid", "0", {"unit_of_measurement": unit})
+    if confirmation:
+        roof = hass.states.get("sensor.roof_energy")
+        hass.states.async_set(
+            roof.entity_id,
+            roof.state,
+            {**roof.attributes, "friendly_name": "Updated roof"},
+        )
+    await hass.async_block_till_done()
+    if replacement:
+        command_revision = plan["config_revision"]
+        if caller != "replacement_same_revision":
+            command_revision = await _replace_panel_measurement_revision(
+                hass, coordinator, original_request, command_revision
+            )
+        current = dt_util.utcnow()
+        installed = _plan_for_measurement_revision(current, command_revision)
+        assert coordinator.schedule.accept(installed, current)
+        coordinator.planning_status = {"status": "ready", "reason": None}
+        coordinator.refresh(current)
+        assert coordinator.projection.command is not None
+        evidence.installed = installed
+
+
+async def _assert_evaluated_catalogue_rejection(coordinator, status, evidence, responses):
+    """Preserve unrelated newer commands while rejecting the actually evaluated configuration."""
+    caller, plan, installed = evidence.caller, evidence.plan, evidence.installed
+    confirmation = evidence.confirmation
+    evaluate_replacement = caller == "replacement_evaluated_revision"
+    fetched_plan_attempts = evidence.fetched_plan_attempts
+    assert len(responses) == 1
+    membership = responses[0]
+    assert membership["accepted"] is True
+    assert membership["configuration_issue"] == "energy_configuration_changed"
+    expected_revision = (
+        installed["config_revision"] if evaluate_replacement else plan["config_revision"]
+    )
+    assert membership["config_revision"] == expected_revision
+    assert (
+        membership["devices"] and membership["devices"][0]["energy_entity"] == "sensor.roof_energy"
+    )
+    assert not coordinator.catalogue_discovery.healthy
+    assert coordinator.catalogue_confirmed_at is None
+    if confirmation:
+        assert fetched_plan_attempts == []
+    if caller == "replacement_new_revision":
+        assert coordinator.schedule.plan is not None
+        assert coordinator.schedule.plan.plan_id == installed["plan_id"]
+        assert coordinator.projection.command is not None
+        assert coordinator.planning_status == {"status": "ready", "reason": None}
+        return
+    await _assert_evaluated_panel_commands_withdrawn(coordinator, status, evidence, membership)
+
+
+async def _assert_evaluated_panel_commands_withdrawn(coordinator, status, evidence, membership):
+    """Reject the evaluated command without losing the accepted Energy metadata."""
+    from custom_components.open_energy_planner.protocol import RevokedPlan
+
+    caller, installed = evidence.caller, evidence.installed
+    confirmation, old_devices = evidence.confirmation, evidence.old_devices
+    assert coordinator.schedule.plan is None
+    assert coordinator.schedule.invalidated_generation == (
+        dt_util.parse_datetime(installed["generated_at"]) if installed else None
+    )
+    if not confirmation:
+        with pytest.raises(RevokedPlan):
+            coordinator.schedule.accept(installed, dt_util.utcnow())
+    if caller != "recovery":
+        assert coordinator.devices == membership["devices"]
+        assert coordinator.planning_status["reason"] == "energy_configuration_changed"
+        if confirmation:
+            assert membership["devices"] != old_devices
+            assert membership["devices"][0]["name"] == "Updated roof"
+    else:
+        assert coordinator.issue == "synchronization_failed"
+    accepted = await status(metadata=True)
+    assert accepted["data"]["suggestions"]["solar_sources"] == ["sensor.roof_energy"]
+
+
 @pytest.mark.parametrize(
     "caller",
     [
@@ -194,234 +463,32 @@ def test_healthy_catalogue_confirmation_renews_at_the_interval_boundary(monkeypa
 )
 def test_changed_publication_preserves_real_configuration_rejection(monkeypatch, caller):
     """A late rejection withdraws only commands for the measurement configuration it evaluated."""
-    import json
-    from copy import deepcopy
-
-    from homeassistant.components.energy.data import async_get_manager
-
-    from custom_components.open_energy_planner.protocol import RevokedPlan
-    from open_energy_planner.home_assistant.setup_catalogue import SetupDiscovery
-    from tests.ha_contract.support.commands import command_plan
 
     async def scenario():
-        """Retain a deliberately stale command reply while the real app rejects incomplete Energy setup."""
-        entered, release = asyncio.Event(), asyncio.Event()
-        original_discovery = SetupDiscovery.discovery
-        active = False
-        responses = []
-        evaluate_replacement = caller == "replacement_evaluated_revision"
-
-        async def discovery(owner, request):
-            """Retain the actual accepted response and deliver a real HA event before returning it."""
-            if active and evaluate_replacement:
-                entered.set()
-                await release.wait()
-            response = await original_discovery(owner, request)
-            if active:
-                data = json.loads(response.body)
-                if "configuration_issue" in data:
-                    responses.append(data)
-                if evaluate_replacement:
-                    return response
-                if not entered.is_set():
-                    entered.set()
-                    await release.wait()
-                else:
-                    hass.states.async_set(
-                        "sensor.diagnostic_grid", "0", {"unit_of_measurement": "MW"}
-                    )
-                    await hass.async_block_till_done()
-            return response
-
-        monkeypatch.setattr(SetupDiscovery, "discovery", discovery)
+        """Hold one real catalogue receipt while the app and its consumers advance."""
+        gate = _hold_catalogue_rejection(monkeypatch, caller == "replacement_evaluated_revision")
         async with _accepted_metadata(measurement=True, fixture_devices=False) as (
             hass,
             coordinator,
             status,
         ):
-            for identity in ("sensor.import_energy", "sensor.export_energy", "sensor.roof_energy"):
-                hass.states.async_set(
-                    identity,
-                    "0",
-                    {
-                        "unit_of_measurement": "kWh",
-                        "device_class": "energy",
-                        "state_class": "total_increasing",
-                        "friendly_name": "Original roof"
-                        if identity == "sensor.roof_energy"
-                        else identity,
-                    },
-                )
-            manager = await async_get_manager(hass)
-            await manager.async_update(
-                {
-                    "energy_sources": [
-                        {
-                            "type": "grid",
-                            "stat_energy_from": "sensor.import_energy",
-                            "stat_energy_to": "sensor.export_energy",
-                        },
-                        {"type": "solar", "stat_energy_from": "sensor.roof_energy"},
-                    ],
-                    "device_consumption": [],
-                }
-            )
-            await hass.async_block_till_done()
-            await coordinator.sync()
-            assert coordinator.catalogue_discovery.healthy
-            original_request = coordinator.client.request
-            cached = await coordinator.client.service_requests()
-            command_status = await coordinator.client.plan_status()
-            now = dt_util.utcnow()
-            plan = command_plan(now, powers=(0,))
-            plan["config_revision"] = coordinator.schedule.config_revision
-            plan["steps"][0]["devices"] = {}
-            installed = None
-            if caller == "confirmation_newer":
-                installed = command_plan(now - timedelta(seconds=1), powers=(0,))
-                installed["config_revision"] = coordinator.schedule.config_revision
-                installed["steps"][0]["devices"] = {}
-                assert coordinator.schedule.accept(installed, now)
-            elif caller != "confirmation_empty":
-                installed = plan
-                assert coordinator.schedule.accept(plan, now)
-            coordinator.refresh(now)
-            assert coordinator.projection.status == (
-                "not_ready" if caller == "confirmation_empty" else "active"
-            )
-            command_status.update(
-                plan_id=plan["plan_id"],
-                acknowledged_plan=plan["plan_id"],
-                planning={"status": "ready"},
-            )
-            old_devices = deepcopy(cached["installation"]["devices"])
-            assert old_devices and old_devices[0]["energy_entity"] == "sensor.roof_energy"
-            confirmation = caller.startswith("confirmation_")
-            replacement = caller.startswith("replacement_")
-            install = coordinator.schedule.install_candidate
-            fetched_plan_attempts = []
-
-            def install_reply(candidate, document, current):
-                """Record attempts to accept the fetched plan after the genuine app rejection."""
-                fetched_plan_attempts.append(document["plan_id"])
-                return install(candidate, document, current)
-
-            if confirmation:
-                monkeypatch.setattr(coordinator.schedule, "install_candidate", install_reply)
-
-            async def request(method, path, body=None):
-                """Model an old valid command reply or outage, preserving actual app catalogue traffic."""
-                if path == "/v1/ha/requests":
-                    return deepcopy(cached)
-                if path == "/v1/ha/plan-status":
-                    if caller == "recovery" or confirmation:
-                        raise TimeoutError("Synthetic command transport failure")
-                    return deepcopy(command_status)
-                return await original_request(method, path, body)
-
-            monkeypatch.setattr(coordinator.client, "request", request)
-            coordinator.catalogue_confirmed_at = now - timedelta(minutes=2)
-            if caller == "normal" or replacement:
-                coordinator.catalogue_discovery.repair()
-            active = True
+            await _seed_panel_catalogue(hass, coordinator)
+            evidence = await _retain_command_replies(coordinator, caller, monkeypatch)
+            gate.hass = hass
             task = asyncio.create_task(
-                coordinator.sync_services() if replacement else coordinator.sync()
+                coordinator.sync_services() if evidence.replacement else coordinator.sync()
             )
             try:
                 async with asyncio.timeout(HTTP_GATE_TIMEOUT_SECONDS):
-                    await entered.wait()
-                unit = "kW" if caller == "recovery" or confirmation else "MW"
-                hass.states.async_set("sensor.diagnostic_grid", "0", {"unit_of_measurement": unit})
-                if confirmation:
-                    roof = hass.states.get("sensor.roof_energy")
-                    hass.states.async_set(
-                        roof.entity_id,
-                        roof.state,
-                        {**roof.attributes, "friendly_name": "Updated roof"},
-                    )
-                await hass.async_block_till_done()
-                if replacement:
-                    command_revision = plan["config_revision"]
-                    if caller != "replacement_same_revision":
-                        hass.states.async_set(
-                            "sensor.replacement_grid", "0", {"unit_of_measurement": "W"}
-                        )
-                        await original_request(
-                            "PUT",
-                            "/v1/sources",
-                            {
-                                "bindings": [
-                                    {
-                                        "key": "grid.power",
-                                        "entity_id": "sensor.replacement_grid",
-                                        "quantity": "power",
-                                    }
-                                ],
-                                "expected_revision": command_revision,
-                            },
-                        )
-                        await hass.async_block_till_done()
-                        status_reply = await original_request("GET", "/v1/ha/plan-status")
-                        assert status_reply["config_revision"] != command_revision
-                        await coordinator._apply_plan_status(status_reply)
-                        command_revision = status_reply["config_revision"]
-                        configuration = await coordinator.client.measurement_config(
-                            command_revision
-                        )
-                        coordinator._configure_measurements(configuration["measurement_config"])
-                    current = dt_util.utcnow()
-                    installed = command_plan(current, powers=(0,))
-                    installed["config_revision"] = command_revision
-                    installed["steps"][0]["devices"] = {}
-                    assert coordinator.schedule.accept(installed, current)
-                    coordinator.planning_status = {"status": "ready", "reason": None}
-                    coordinator.refresh(current)
-                    assert coordinator.projection.command is not None
-                release.set()
+                    await gate.entered.wait()
+                await _deliver_catalogue_change(hass, coordinator, evidence)
+                gate.release.set()
                 await task
-                assert len(responses) == 1
-                membership = responses[0]
-                assert membership["accepted"] is True
-                assert membership["configuration_issue"] == "energy_configuration_changed"
-                expected_revision = (
-                    installed["config_revision"]
-                    if evaluate_replacement
-                    else plan["config_revision"]
+                await _assert_evaluated_catalogue_rejection(
+                    coordinator, status, evidence, gate.responses
                 )
-                assert membership["config_revision"] == expected_revision
-                assert (
-                    membership["devices"]
-                    and membership["devices"][0]["energy_entity"] == "sensor.roof_energy"
-                )
-                assert not coordinator.catalogue_discovery.healthy
-                assert coordinator.catalogue_confirmed_at is None
-                if confirmation:
-                    assert fetched_plan_attempts == []
-                if caller == "replacement_new_revision":
-                    assert coordinator.schedule.plan is not None
-                    assert coordinator.schedule.plan.plan_id == installed["plan_id"]
-                    assert coordinator.projection.command is not None
-                    assert coordinator.planning_status == {"status": "ready", "reason": None}
-                    return
-                assert coordinator.schedule.plan is None
-                assert coordinator.schedule.invalidated_generation == (
-                    dt_util.parse_datetime(installed["generated_at"]) if installed else None
-                )
-                if not confirmation:
-                    with pytest.raises(RevokedPlan):
-                        coordinator.schedule.accept(installed, dt_util.utcnow())
-                if caller != "recovery":
-                    assert coordinator.devices == membership["devices"]
-                    assert coordinator.planning_status["reason"] == "energy_configuration_changed"
-                    if confirmation:
-                        assert membership["devices"] != old_devices
-                        assert membership["devices"][0]["name"] == "Updated roof"
-                else:
-                    assert coordinator.issue == "synchronization_failed"
-                accepted = await status(metadata=True)
-                assert accepted["data"]["suggestions"]["solar_sources"] == ["sensor.roof_energy"]
             finally:
-                release.set()
+                gate.release.set()
                 if not task.done():
                     task.cancel()
                 await asyncio.gather(task, return_exceptions=True)

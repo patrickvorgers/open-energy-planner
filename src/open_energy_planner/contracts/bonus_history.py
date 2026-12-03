@@ -93,6 +93,13 @@ def _validate_history_source(request, history):
         raise ValueError("History components changed")
 
 
+def _needs_history(book, entity_id, periods, end):
+    """Require a complete hour and skip periods with matching compiled statistics."""
+    if book and _validated_periods(book, entity_id, end).issuperset(periods):
+        return False
+    return not any(start > end or start.minute or start.second for _, start in periods)
+
+
 class BonusHistory:
     """Request missing references and refresh annual statistics checkpoints outside HA."""
 
@@ -112,9 +119,7 @@ class BonusHistory:
         if not periods:
             return None
         end = now.replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)
-        if book and _validated_periods(book, entity_id, end).issuperset(periods):
-            return None
-        if any(start > end or start.minute or start.second for _, start in periods):
+        if not _needs_history(book, entity_id, periods, end):
             return None
         return BaselineRequest(
             contract.version,

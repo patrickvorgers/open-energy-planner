@@ -17,6 +17,11 @@ attempt. Reports preserve original creation time, checked shared weights and
 challenger metadata. Unreferenced forecast/report families can expire after
 30 elapsed days under the [reference-safe archive policy](DATABASE-SCHEMA.md#oep_document_metadata).
 Daily quality and retained original plans protect their evidence dependencies.
+Maintenance checks one bounded page of companion families and their extant
+owners. An earlier expired owner can release a later family in the same page.
+Maintenance then removes the admitted documents and unused shared blocks in the
+same archive transaction.
+
 Withdrawal or correction of accepted training evidence advances a durable
 source revision and invalidates the old model and its fallback. Original weather
 run replacement is distinguished from additive forecast refreshes. Captured jobs
@@ -717,7 +722,8 @@ history/weather versions. Compact manifests retain receipt-time runs, so weather
 values can be reused without losing knowledge-time evidence. No routine cleanup
 is introduced. Lifetime disk usage is deliberately unbounded: quarter-hourly
 physical/candidate forecasts and new receipt manifests remain archived, even
-when daily values are reused. There is no guaranteed MB/day budget. It depends
+when daily values are reused. Issued forecast intervals reuse
+[fixed UTC blocks](PLAN-ARCHIVE.md#forecast-block-storage). There is no guaranteed MB/day budget. It depends
 on source count, available history and changing weather. Final storage must add
 capacity monitoring, deployment sizing and lossless compaction before SD-card
 deployment. Automatic retention/pruning would contradict the agreed permanent

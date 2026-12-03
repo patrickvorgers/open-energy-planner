@@ -180,12 +180,7 @@ def _lock_ev_priority(native, expression, maximum_service, deadline):
     if native.run() == highspy.HighsStatus.kError:
         return "ev_service_error"
     solution = native.getSolution()
-    complete = (
-        solution.value_valid
-        and native.getInfo().primal_solution_status
-        == highspy.SolutionStatus.kSolutionStatusFeasible
-        and -native.getObjectiveValue() >= maximum_service - EV_ENERGY_TOLERANCE_KWH
-    )
+    complete = _useful_charge_maximum_proven(native, solution, maximum_service)
     if native.getModelStatus() != highspy.HighsModelStatus.kOptimal and not complete:
         return "ev_service_unproven"
     native.addConstr(expression >= -native.getObjectiveValue() - EV_ENERGY_TOLERANCE_KWH)
@@ -194,6 +189,16 @@ def _lock_ev_priority(native, expression, maximum_service, deadline):
     if native.setSolution(seed) != highspy.HighsStatus.kOk:
         raise ValueError("EV priority incumbent was rejected")
     return None
+
+
+def _useful_charge_maximum_proven(native, solution, maximum_service):
+    """Recognize a feasible incumbent that reaches the independent departure target."""
+    return (
+        solution.value_valid
+        and native.getInfo().primal_solution_status
+        == highspy.SolutionStatus.kSolutionStatusFeasible
+        and -native.getObjectiveValue() >= maximum_service - EV_ENERGY_TOLERANCE_KWH
+    )
 
 
 def prioritize_service(model, problem, deadline):

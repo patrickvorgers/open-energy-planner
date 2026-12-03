@@ -24,17 +24,15 @@ from open_energy_planner.storage.adapters.lifecycle.schema import ACTIVATIONS
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 
 
-def seed(directory, *, corrected=False, now=None):
-    """Store honest simulated expectations and different realized meters, without mocks or real hardware."""
-    now = datetime.now(UTC) if now is None else now
-    start = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
+def _problem(start):
+    """Keep the original forecast, dispatch limits and battery valuation together."""
     steps = tuple(
         Interval(
             start + timedelta(minutes=index * 15), 0.25, 0.3, 0, 1, 0, pv_sources=(("roof", 0),)
         )
         for index in range(2)
     )
-    problem = InstallationProblem(
+    return InstallationProblem(
         steps,
         (SolarInverter("inverter", 4000, 1, True),),
         (BatteryState("battery", "inverter", Battery(4, 2, 0, 4000, 4000)),),
@@ -47,7 +45,11 @@ def seed(directory, *, corrected=False, now=None):
             ),
         ),
     )
-    schedule = ContractSchedule(
+
+
+def _contract(start, corrected):
+    """Persist the original contract or the independently corrected purchase rate."""
+    return ContractSchedule(
         "browser",
         "NL",
         "EUR",
@@ -61,7 +63,62 @@ def seed(directory, *, corrected=False, now=None):
             ),
         ),
     )
-    plan = {
+
+
+def _tariff_evidence(steps):
+    """Freeze the original market and tariff provenance of both expected quarters."""
+    return json.loads(
+        json.dumps(
+            [
+                asdict(
+                    TariffEvidence(
+                        step.start,
+                        step.start + timedelta(minutes=15),
+                        0.1,
+                        0.3,
+                        0,
+                        "published",
+                        15,
+                        "test-market",
+                        "original-price",
+                        "original-browser-contract",
+                        0,
+                    )
+                )
+                for step in steps
+            ],
+            default=lambda value_item: value_item.isoformat(),
+        )
+    )
+
+
+def _expected_flows():
+    """Describe the original battery discharge separately from realized meter readings."""
+    return [
+        {
+            "grid_import": 0,
+            "grid_export": 0,
+            "inverters": [
+                {"inverter_id": "inverter", "import_kwh": 0, "export_kwh": 1, "clipping": False}
+            ],
+            "solar": [{"source_id": "roof", "used_kwh": 0, "enabled": True}],
+            "batteries": [
+                {
+                    "device_id": "battery",
+                    "charge_kwh": 0,
+                    "discharge_kwh": 1,
+                    "end_kwh": 1 - index,
+                }
+            ],
+        }
+        for index in range(2)
+    ]
+
+
+def _plan(problem, start, contract_version):
+    """Assemble the original archive record with frozen device names and calculations."""
+    steps = problem.intervals
+    return {
         "schema": 3,
         "release": RELEASE,
         "plan_id": "browser-original-plan",
@@ -78,53 +135,13 @@ def seed(directory, *, corrected=False, now=None):
             "solar": [{"source_id": "roof", "entity_id": "sensor.pv"}],
         },
         "input_snapshot": {
-            "contract_version": schedule.version if not corrected else "original-browser-contract",
-            "tariff_evidence": json.loads(
-                json.dumps(
-                    [
-                        asdict(
-                            TariffEvidence(
-                                step.start,
-                                step.start + timedelta(minutes=15),
-                                0.1,
-                                0.3,
-                                0,
-                                "published",
-                                15,
-                                "test-market",
-                                "original-price",
-                                "original-browser-contract",
-                                0,
-                            )
-                        )
-                        for step in steps
-                    ],
-                    default=lambda value_item: value_item.isoformat(),
-                )
-            ),
+            "contract_version": contract_version,
+            "tariff_evidence": _tariff_evidence(steps),
             "problem": json.loads(
                 json.dumps(asdict(problem), default=lambda value: value.isoformat())
             ),
         },
-        "expected_flows": [
-            {
-                "grid_import": 0,
-                "grid_export": 0,
-                "inverters": [
-                    {"inverter_id": "inverter", "import_kwh": 0, "export_kwh": 1, "clipping": False}
-                ],
-                "solar": [{"source_id": "roof", "used_kwh": 0, "enabled": True}],
-                "batteries": [
-                    {
-                        "device_id": "battery",
-                        "charge_kwh": 0,
-                        "discharge_kwh": 1,
-                        "end_kwh": 1 - index,
-                    }
-                ],
-            }
-            for index in range(2)
-        ],
+        "expected_flows": _expected_flows(),
         "independent_costs": {
             "import_cost": 0,
             "export_income": 0,
@@ -147,6 +164,76 @@ def seed(directory, *, corrected=False, now=None):
             for step in steps
         ],
     }
+
+
+def _retain_prices(engine, start, steps):
+    """Persist the official price facts used by the measured comparison."""
+    PriceStore(SqlDocuments(engine, "prices")).save(
+        (
+            PriceSeries(
+                "test-published",
+                "NL",
+                "EUR",
+                start,
+                None,
+                None,
+                tuple(
+                    PricePoint(
+                        step.start,
+                        step.start + timedelta(minutes=15),
+                        0.1,
+                        PriceKind.PUBLISHED,
+                        15,
+                    )
+                    for step in steps
+                ),
+            ),
+        )
+    )
+
+
+def _retain_measurements(store, steps):
+    """Record real simulated imports which differ from the original expected battery flows."""
+    context = {
+        "bindings": {
+            "terms": [
+                {"entity_id": "sensor.import", "sign": 1},
+                {"entity_id": "sensor.pv", "sign": 1},
+                {"entity_id": "sensor.discharge", "sign": 1},
+            ],
+            "imports": ["sensor.import"],
+            "exports": [],
+            "solar": [{"source_id": "roof", "entity_id": "sensor.pv"}],
+            "batteries": [{"device_id": "battery", "energy_entity": "sensor.discharge"}],
+        },
+        "seeds": [],
+        "location": None,
+    }
+    store.put_frames(
+        tuple(
+            Frame(
+                step.start,
+                step.start + timedelta(minutes=15),
+                {"sensor.import": 1, "sensor.pv": 0, "sensor.discharge": 0},
+                {"battery": 2},
+                {"battery": 2},
+                {},
+                "recorded",
+            )
+            for step in steps
+        ),
+        context,
+    )
+
+
+def seed(directory, *, corrected=False, now=None):
+    """Store the original plan, its measured comparison and any corrected valuation."""
+    now = datetime.now(UTC) if now is None else now
+    start = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
+    problem = _problem(start)
+    schedule = _contract(start, corrected)
+    contract_version = "original-browser-contract" if corrected else schedule.version
+    plan = _plan(problem, start, contract_version)
     plans = SqlPlanRepository(directory)
     try:
         plans.state["plan"] = plan
@@ -156,59 +243,9 @@ def seed(directory, *, corrected=False, now=None):
                 ACTIVATIONS.insert().values(activated_at=stamp(start), plan_id=plan["plan_id"])
             )
         ContractStore(SqlDocuments(plans.engine, "contracts")).save(schedule)
-        PriceStore(SqlDocuments(plans.engine, "prices")).save(
-            (
-                PriceSeries(
-                    "test-published",
-                    "NL",
-                    "EUR",
-                    start,
-                    None,
-                    None,
-                    tuple(
-                        PricePoint(
-                            step.start,
-                            step.start + timedelta(minutes=15),
-                            0.1,
-                            PriceKind.PUBLISHED,
-                            15,
-                        )
-                        for step in steps
-                    ),
-                ),
-            )
-        )
-        context = {
-            "bindings": {
-                "terms": [
-                    {"entity_id": "sensor.import", "sign": 1},
-                    {"entity_id": "sensor.pv", "sign": 1},
-                    {"entity_id": "sensor.discharge", "sign": 1},
-                ],
-                "imports": ["sensor.import"],
-                "exports": [],
-                "solar": [{"source_id": "roof", "entity_id": "sensor.pv"}],
-                "batteries": [{"device_id": "battery", "energy_entity": "sensor.discharge"}],
-            },
-            "seeds": [],
-            "location": None,
-        }
+        _retain_prices(plans.engine, start, problem.intervals)
         store = SettlementStore(plans.engine)
-        store.put_frames(
-            tuple(
-                Frame(
-                    step.start,
-                    step.start + timedelta(minutes=15),
-                    {"sensor.import": 1, "sensor.pv": 0, "sensor.discharge": 0},
-                    {"battery": 2},
-                    {"battery": 2},
-                    {},
-                    "recorded",
-                )
-                for step in steps
-            ),
-            context,
-        )
+        _retain_measurements(store, problem.intervals)
         DailySavings(SavingsRuntime(store, SqlDocuments(plans.engine, "savings"), plans)).process(
             schedule, now, SiteLocation(52, 5, "UTC")
         )

@@ -1,28 +1,29 @@
 """Expire only old, unreferenced forecast families after bounded reference-index backfill."""
 
-import json
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import and_, or_, select
 
+from open_energy_planner.storage.adapters.forecast_blocks import (
+    FORECAST_PAYLOAD_PREFIX,
+    collect_unused_forecast_blocks,
+    forecast_block_ids,
+    unpack_document,
+    unpack_documents,
+)
 from open_energy_planner.storage.adapters.payloads import decode_payload
 
+from .document_expiry import expired_document_page
 from .document_references import (
-    DOCUMENT_OWNER,
     EXPIRING_KINDS,
     REFERENCE_PATTERN,
-    VALUE_OWNER,
-    archive_family,
     forget_documents,
-    index_document,
-    index_value,
+    index_document_page,
+    index_plan_values,
     utc_stamp,
 )
 from .schema import (
-    DOCUMENT_LINK_OWNERS,
-    DOCUMENT_LINK_TARGETS,
-    DOCUMENT_LINKS,
     DOCUMENT_METADATA,
     DOCUMENTS,
     VALUES,
@@ -79,17 +80,55 @@ def _valid_cursor(stage, cursor):
         return False
 
 
+def _index_document_page(connection, cursor, now):
+    """Index one page with shared block reads and first-storage metadata evidence."""
+    query = (
+        select(DOCUMENTS, DOCUMENT_METADATA.c.name.label("indexed_name"))
+        .select_from(
+            DOCUMENTS.outerjoin(
+                DOCUMENT_METADATA,
+                and_(
+                    DOCUMENTS.c.namespace == DOCUMENT_METADATA.c.namespace,
+                    DOCUMENTS.c.name == DOCUMENT_METADATA.c.name,
+                ),
+            )
+        )
+        .order_by(DOCUMENTS.c.namespace, DOCUMENTS.c.name)
+    )
+    if cursor is not None:
+        query = query.where(_after_pair(DOCUMENTS.c.namespace, DOCUMENTS.c.name, cursor))
+    rows = connection.execute(query.limit(REFERENCE_BACKFILL_BATCH_ROWS)).mappings().all()
+    forecasts = unpack_documents(
+        connection,
+        (
+            (position, row["payload"])
+            for position, row in enumerate(rows)
+            if row["payload"].startswith(FORECAST_PAYLOAD_PREFIX)
+        ),
+    )
+    index_document_page(
+        connection,
+        (
+            (
+                row["namespace"],
+                row["name"],
+                forecasts[position]
+                if position in forecasts
+                else unpack_document(connection, row["payload"]),
+                row["indexed_name"] is not None,
+            )
+            for position, row in enumerate(rows)
+        ),
+        now,
+    )
+    return rows
+
+
 def _backfill(connection, progress, now):
     """Index one bounded legacy batch, requiring both owner classes before enabling expiry."""
     cursor = progress["after"]
     if progress["stage"] == "documents":
-        query = select(DOCUMENTS).order_by(DOCUMENTS.c.namespace, DOCUMENTS.c.name)
-        if cursor is not None:
-            query = query.where(_after_pair(DOCUMENTS.c.namespace, DOCUMENTS.c.name, cursor))
-        rows = connection.execute(query.limit(REFERENCE_BACKFILL_BATCH_ROWS)).mappings().all()
-        for row in rows:
-            value = json.loads(decode_payload(row["payload"]))
-            index_document(connection, row["namespace"], row["name"], value, now)
+        rows = _index_document_page(connection, cursor, now)
         return (
             {"stage": "documents", "after": [rows[-1]["namespace"], rows[-1]["name"]]}
             if len(rows) == REFERENCE_BACKFILL_BATCH_ROWS
@@ -99,89 +138,12 @@ def _backfill(connection, progress, now):
     if cursor is not None:
         query = query.where(VALUES.c.digest > cursor)
     rows = connection.execute(query.limit(REFERENCE_BACKFILL_BATCH_ROWS)).mappings().all()
-    for row in rows:
-        index_value(connection, row["digest"], json.loads(decode_payload(row["payload"])))
+    index_plan_values(connection, ((row["digest"], decode_payload(row["payload"])) for row in rows))
     return (
         {"stage": "values", "after": rows[-1]["digest"]}
         if len(rows) == REFERENCE_BACKFILL_BATCH_ROWS
         else {"stage": "complete", "after": None}
     )
-
-
-def _referenced(connection, namespace, identity, names):
-    """Protect every extant outside owner, conservatively retaining cross-family cycles."""
-    owners = DOCUMENT_LINK_OWNERS.c
-    targets = DOCUMENT_LINK_TARGETS.c
-    links = DOCUMENT_LINKS.c
-    owner_documents = DOCUMENTS.alias("reference_owner_documents")
-    owner_values = VALUES.alias("reference_owner_values")
-    document_owner_exists = (
-        select(owner_documents.c.name)
-        .where(
-            owner_documents.c.namespace == owners.owner_namespace,
-            owner_documents.c.name == owners.owner_name,
-        )
-        .exists()
-    )
-    value_owner_exists = (
-        select(owner_values.c.digest).where(owner_values.c.digest == owners.owner_name).exists()
-    )
-    outside_family = or_(
-        owners.owner_namespace != namespace,
-        owners.owner_name.not_in(names),
-    )
-    return (
-        connection.scalar(
-            select(links.owner_id)
-            .select_from(DOCUMENT_LINK_TARGETS.join(DOCUMENT_LINKS).join(DOCUMENT_LINK_OWNERS))
-            .where(
-                targets.target_hash == identity,
-                or_(
-                    and_(
-                        owners.owner_kind == DOCUMENT_OWNER,
-                        outside_family,
-                        document_owner_exists,
-                    ),
-                    and_(owners.owner_kind == VALUE_OWNER, value_owner_exists),
-                ),
-            )
-            .limit(1)
-        )
-        is not None
-    )
-
-
-def _old_family(connection, namespace, identity, cutoff):
-    """Verify complete companion metadata and first-storage ages before deleting any family member."""
-    rows = (
-        connection.execute(
-            select(DOCUMENT_METADATA)
-            .where(
-                DOCUMENT_METADATA.c.namespace == namespace,
-                DOCUMENT_METADATA.c.identity == identity,
-                select(DOCUMENTS.c.name)
-                .where(
-                    DOCUMENTS.c.namespace == DOCUMENT_METADATA.c.namespace,
-                    DOCUMENTS.c.name == DOCUMENT_METADATA.c.name,
-                )
-                .exists(),
-            )
-            .limit(len(EXPIRING_KINDS) + 1)
-        )
-        .mappings()
-        .all()
-    )
-    if len(rows) > len(EXPIRING_KINDS):
-        raise ValueError("Invalid document retention family size")
-    for row in rows:
-        if row["kind"] not in EXPIRING_KINDS or archive_family(namespace, row["name"]) != (
-            row["kind"],
-            identity,
-        ):
-            raise ValueError("Invalid document retention family")
-        if utc_stamp(datetime.fromisoformat(row["created_at"])) != row["created_at"]:
-            raise ValueError("Invalid document retention age")
-    return rows if all(row["created_at"] < cutoff for row in rows) else []
 
 
 def _expiry_seek_ranges(kind, cursor):
@@ -230,36 +192,33 @@ def _expiry_candidates(connection, cursor, cutoff):
     return rows
 
 
-def _expire(connection, progress, now):
-    """Delete whole, old, unreferenced families and publish only the completed cursor."""
-    cutoff = utc_stamp(now.astimezone(UTC) - timedelta(days=DOCUMENT_RETENTION_DAYS))
-    cursor = progress["after"]
-    rows = _expiry_candidates(connection, cursor, cutoff)
-    removed = 0
+def _delete_families(connection, members):
+    """Remove admitted bodies, then reclaim orphaned blocks and index edges atomically."""
     expired = defaultdict(list)
-    for row in rows:
-        namespace, identity = row["namespace"], row["identity"]
-        family = _old_family(connection, namespace, identity, cutoff)
-        if removed + len(family) > DOCUMENT_RETENTION_BATCH_ROWS:
-            break
-        cursor = [row["kind"], row["created_at"], namespace, row["name"]]
-        names = [member["name"] for member in family]
-        if not names or _referenced(connection, namespace, identity, names):
-            continue
-        # Later protection checks must already see these owners as absent.
+    for namespace, name in sorted(members):
+        expired[namespace].append(name)
+    affected_blocks = set()
+    for namespace, names in expired.items():
+        affected_blocks.update(forecast_block_ids(connection, namespace, names))
         connection.execute(
             DOCUMENTS.delete().where(
                 DOCUMENTS.c.namespace == namespace, DOCUMENTS.c.name.in_(names)
             )
         )
-        expired[namespace].extend(names)
-        removed += len(names)
-    else:
-        if len(rows) < DOCUMENT_RETENTION_BATCH_ROWS:
-            cursor = None
-    for namespace, names in expired.items():
         forget_documents(connection, namespace, names)
-    return removed, {"stage": "complete", "after": cursor}
+    collect_unused_forecast_blocks(connection, affected_blocks)
+
+
+def _expire(connection, progress, now):
+    """Reclaim one complete page and publish only its verified continuation."""
+    cutoff = utc_stamp(now.astimezone(UTC) - timedelta(days=DOCUMENT_RETENTION_DAYS))
+    cursor = progress["after"]
+    rows = _expiry_candidates(connection, cursor, cutoff)
+    members, cursor = expired_document_page(
+        connection, rows, cutoff, DOCUMENT_RETENTION_BATCH_ROWS, cursor
+    )
+    _delete_families(connection, members)
+    return len(members), {"stage": "complete", "after": cursor}
 
 
 def maintain_documents(documents, now):

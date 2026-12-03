@@ -14,6 +14,7 @@ from open_energy_planner.savings.storage.adapters.sqlalchemy import stamp
 from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle.schema import ACTIVATIONS
 from tests.app.savings.support.scenarios import bindings, contract, frame
+from tests.database.support.query_evidence import executed_sql, query_count
 
 
 @pytest.mark.parametrize(
@@ -56,33 +57,20 @@ def test_full_day_replay_query_budget_preserves_independent_amounts(
         tuple(frame(start=start + timedelta(minutes=15 * index)) for index in range(quarters)),
         {"bindings": bindings(), "seeds": [], "location": None},
     )
-    statements = []
-
-    def count(_connection, _cursor, statement, _parameters, _context, _many):
-        """Measure real SQL round trips instead of assuming a helper call performs one query."""
-        if statement.lstrip().upper().startswith("SELECT"):
-            statements.append(statement)
-
-    event.listen(engine, "before_cursor_execute", count)
     reports = []
     counts = []
-    try:
-        for _ in range(2):
-            statements.clear()
+    for _ in range(2):
+        with executed_sql(engine) as statements:
             report = DailySavings(runtime).calculate(
                 day, zone, contract(buy="market + 0.2"), end + timedelta(hours=1), start
             )
-            reports.append(report)
-            assert report["scenarios"]["actual"]["totals"]["purchase"] == pytest.approx(
-                quarters * 0.3
-            )
-            assert report["cash"]["without_battery_cost"] == pytest.approx(quarters * 0.3)
-            assert report["cash"]["actual_cost"] == pytest.approx(quarters * 0.3)
-            assert report["cash"]["coverage_seconds"] == quarters * 900
-            assert report["cash"]["savings"] == 0
-            counts.append(len(statements))
-    finally:
-        event.remove(engine, "before_cursor_execute", count)
+        reports.append(report)
+        assert report["scenarios"]["actual"]["totals"]["purchase"] == pytest.approx(quarters * 0.3)
+        assert report["cash"]["without_battery_cost"] == pytest.approx(quarters * 0.3)
+        assert report["cash"]["actual_cost"] == pytest.approx(quarters * 0.3)
+        assert report["cash"]["coverage_seconds"] == quarters * 900
+        assert report["cash"]["savings"] == 0
+        counts.append(query_count(statements))
     assert reports[0] == reports[1]
     record_testsuite_property(f"{engine.dialect.name}:{day}:replay-selects", str(counts))
     assert max(counts) <= 12, f"Day replays issued {counts} SELECT statements"

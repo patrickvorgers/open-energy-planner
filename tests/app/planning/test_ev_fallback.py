@@ -15,14 +15,21 @@ from open_energy_planner.demand.calculation.composition import (
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.adapters.highs import HighsSolver
 from open_energy_planner.optimization.adapters.process import worker
-from open_energy_planner.optimization.domain import Battery, Interval, SolveResult, Status, Strategy
+from open_energy_planner.optimization.domain import (
+    Battery,
+    Interval,
+    SolveOptions,
+    SolveResult,
+    Status,
+    Strategy,
+)
 from open_energy_planner.planning import PlanningCoordinator, PlanningService
 from open_energy_planner.runtime.diagnostics.planning_notifications import (
     PlanningStatus,
     planning_notifications,
 )
 from open_energy_planner.synthetic import capture
-from tests.app.ev.support.solver import START, work
+from tests.app.ev.support.solver import START, problem, work
 from tests.app.installation.support.problems import installation_problem
 
 
@@ -218,6 +225,7 @@ def test_unrelated_solver_failure_does_not_remove_charging(monkeypatch):
     """Restrict the fallback to the EV priority proof failure."""
     inputs = snapshot().problem
     result = SolveResult(Status.NO_CANDIDATE, None, "reserve_recovery_time_limit", 0, 0, None)
+    sent = []
 
     def solve(_solver, problem, _options):
         """Reject every second attempt for this unrelated stop."""
@@ -229,13 +237,30 @@ def test_unrelated_solver_failure_does_not_remove_charging(monkeypatch):
 
         def send(self, value):
             """Require the original failure rather than a candidate."""
-            assert value == (result, False)
+            sent.append(value)
 
         def close(self):
             """Complete the in-memory worker channel."""
 
     monkeypatch.setattr(HighsSolver, "solve", solve)
-    worker.solve_with_ev_fallback_in_child(inputs, Sender(), 120, Strategy.COST, inputs)
+    worker.solve_with_ev_fallback_in_child(
+        inputs, Sender(), SolveOptions(120, Strategy.COST), replace(inputs)
+    )
+    assert sent == [(result, False)]
+
+
+def test_ev_worker_preserves_strategy_through_spawn():
+    """Pass the solver options through the real child process and retain the controlled result."""
+    solver = worker.ProcessSolver(timeout_s=30, solver_time_limit_s=20)
+    result, deferred = asyncio.run(
+        solver.solve_with_ev_fallback(
+            problem((work(),)), problem(()), strategy=Strategy.CONSUMPTION
+        )
+    )
+    assert result.plan is not None
+    assert result.consumption_optimum_kwh is not None
+    assert result.time_limit_seconds == 20
+    assert deferred is False
 
 
 def test_wait_notice_distinguishes_an_active_plan_from_a_blocker():

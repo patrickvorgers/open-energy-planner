@@ -15,7 +15,7 @@ def _require(condition, reason):
         raise ValueError(reason)
 
 
-def _validate_interval_charge(work, step, end, row, tolerance):
+def _validate_interval_charge(work, step, row, tolerance):
     """Check the per-segment energy and attainable physical charging command."""
     _require(
         all(
@@ -29,6 +29,7 @@ def _validate_interval_charge(work, step, end, row, tolerance):
         "EV power limit",
     )
     if row.power_w > EV_COMMAND_WATT_TOLERANCE:
+        end = step.start + timedelta(hours=step.duration_h)
         _require(step.start >= work.ready_at and end <= work.deadline, "EV time window")
         _require(row.power_w + EV_COMMAND_WATT_TOLERANCE >= work.minimum_w, "EV minimum power")
         if work.control == "on_off":
@@ -101,10 +102,9 @@ def validate(problem, plan, tolerance):
     for step, flow in zip(problem.intervals, plan.flows, strict=True):
         rows = {row.session_id: row for row in flow.ev}
         _require(len(rows) == len(flow.ev) and set(rows) == set(work_by_id), "EV identities")
-        end = step.start + timedelta(hours=step.duration_h)
         for identity, row in rows.items():
             work = work_by_id[identity]
-            _validate_interval_charge(work, step, end, row, tolerance)
+            _validate_interval_charge(work, step, row, tolerance)
             energy[identity] += row.stored_kwh
             _require(energy[identity] <= work.required_kwh + tolerance, "EV target overcharge")
             commands[identity].append((step, row.power_w))

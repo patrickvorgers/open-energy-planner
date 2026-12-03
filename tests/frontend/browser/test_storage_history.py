@@ -80,6 +80,17 @@ def test_daily_storage_chart_periods_keyboard_gaps_and_recovery(daily_storage_hi
     expect(page.locator("#storage-history-summary")).to_contain_text("Average:")
     canvas = page.locator("#storage-history-chart")
     expect(canvas).to_be_visible()
+    assert_default_storage_history(page)
+    assert_keyboard_storage_history(page, canvas)
+    assert_live_storage_refresh(page)
+    quarter_rows = assert_storage_history_periods(page, canvas)
+    assert_newer_storage_period_survives_late_response(page, canvas, quarter_rows)
+    assert_storage_history_recovers(page, canvas, daily_storage_history)
+    assert not errors
+
+
+def assert_default_storage_history(page):
+    """Preserve the measured gap and use the latest retained value at first load."""
     state = page.evaluate(
         """() => {const chart=Chart.getChart(document.getElementById('storage-history-chart'));return {points:chart.data.datasets[0].data,spanGaps:chart.data.datasets[0].spanGaps};}"""
     )
@@ -92,6 +103,10 @@ def test_daily_storage_chart_periods_keyboard_gaps_and_recovery(daily_storage_hi
     expect(page.locator("#capacity-note")).to_contain_text("Low space means less than 1 GiB")
     assert "Historical evidence is retained" not in page.locator("main").inner_text()
     assert "Late starts record" not in page.locator("main").inner_text()
+
+
+def assert_keyboard_storage_history(page, canvas):
+    """Inspect retained points and keep the latest timestamp visible to keyboard users."""
     canvas.focus()
     canvas.press("Home")
     first = page.locator("#storage-history-selected").inner_text()
@@ -116,10 +131,18 @@ def test_daily_storage_chart_periods_keyboard_gaps_and_recovery(daily_storage_hi
         path=f"results/ci/storage-history-{page.viewport_size['width']}.png", full_page=True
     )
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+
+
+def assert_live_storage_refresh(page):
+    """Keep the live capacity distinct when refreshing retained chart evidence."""
     page.get_by_role("button", name="Refresh", exact=True).click()
     expect(page.locator("#database-size")).to_have_text("710 MiB")
     expect(page.locator("#storage-history-selected")).to_contain_text("Current:")
     expect(page.locator("#storage-history-selected")).to_contain_text("710 MiB")
+
+
+def assert_storage_history_periods(page, canvas):
+    """Read each requested archived period and retain the actual quarter response."""
     ranges = {
         "week": ("2026-11-12", "2026-11-18"),
         "quarter": ("2026-08-21", "2026-11-18"),
@@ -142,6 +165,11 @@ def test_daily_storage_chart_periods_keyboard_gaps_and_recovery(daily_storage_hi
             assert len(rows["samples"]) == 7
         if period == "all":
             assert len(rows["samples"]) == 364
+    return quarter_rows
+
+
+def assert_newer_storage_period_survives_late_response(page, canvas, quarter_rows):
+    """Ignore both an older success and an older failure after moving to the week."""
     delayed = []
     page.route("**/v1/storage/history?start=2026-08-21*", lambda route: delayed.append(route))
     for status in (200, 503):
@@ -160,6 +188,10 @@ def test_daily_storage_chart_periods_keyboard_gaps_and_recovery(daily_storage_hi
             == 7
         )
     page.unroute("**/v1/storage/history?start=2026-08-21*")
+
+
+def assert_storage_history_recovers(page, canvas, daily_storage_history):
+    """Recover the selected period and keep refreshed capacity out of the stored samples."""
     page.route(
         "**/v1/storage/history?*", lambda route: route.fulfill(status=503, body="private-password")
     )
@@ -186,7 +218,6 @@ def test_daily_storage_chart_periods_keyboard_gaps_and_recovery(daily_storage_hi
     expect(page.locator("#database-size")).to_have_text("680 MiB")
     expect(page.locator("#storage-history-selected")).not_to_contain_text("Current:")
     expect(page.locator("#storage-history-selected")).to_contain_text("680 MiB")
-    assert not errors
 
 
 def test_storage_history_empty_unknown_and_backend_changes(app_page):
@@ -228,6 +259,13 @@ def test_storage_history_empty_unknown_and_backend_changes(app_page):
     expect(page.locator("#storage-history-summary")).to_contain_text(
         "No database size measurements"
     )
+    assert_unknown_storage_observations(page, body)
+    assert_comparable_storage_history(page, body)
+    assert_backend_change_and_missing_storage_point(page, body)
+
+
+def assert_unknown_storage_observations(page, body):
+    """Show dated unknown observations without manufacturing capacity points."""
     body["samples"] = [
         {
             "day": "2026-11-14",
@@ -263,6 +301,11 @@ def test_storage_history_empty_unknown_and_backend_changes(app_page):
     page.screenshot(
         path=f"results/ci/storage-history-unknown-{page.viewport_size['width']}.png", full_page=True
     )
+
+
+def assert_comparable_storage_history(page, body):
+    """Compare only complete recorded days from the same size scope."""
+    observation = page.get_by_label("Observation", exact=True)
     body["samples"] = [body["samples"][-1]]
     body["samples"][0].update(
         database_bytes=512 * 1024**2, backend="sqlite", database_estimated=False
@@ -286,6 +329,10 @@ def test_storage_history_empty_unknown_and_backend_changes(app_page):
     expect(page.locator("#storage-history-summary")).to_have_text(
         "10/17/2026 – 11/17/2026: Measurements: 2: Decrease: 112 MiB: Average: −112 MiB per day"
     )
+
+
+def assert_backend_change_and_missing_storage_point(page, body):
+    """Mark the backend gap and keep its null observation reachable by keyboard."""
     body["samples"][-1].update(backend="mysql", database_estimated=True)
     page.get_by_role("button", name="Refresh", exact=True).click()
     expect(page.locator("#storage-history-summary")).to_contain_text(

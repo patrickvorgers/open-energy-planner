@@ -8,6 +8,7 @@ from time import perf_counter
 import highspy
 
 from open_energy_planner.installation.model import InstallationProblem
+from open_energy_planner.optimization.adapters.highs.calibration import prioritize_calibration
 from open_energy_planner.optimization.adapters.highs.consumption import prioritize_consumption
 from open_energy_planner.optimization.adapters.highs.ere import compare_timing
 from open_energy_planner.optimization.adapters.highs.installation import InstallationModelFactory
@@ -85,6 +86,8 @@ def _prioritize_service(model, problem, deadline, options):
             "reserve_recovery_invalid_objective": Status.ERROR,
         }.get(recovery_issue, Status.NO_CANDIDATE)
         return status, recovery_issue
+    if calibration_issue := prioritize_calibration(model, deadline):
+        return Status.NO_CANDIDATE, calibration_issue
 
     from .thermal import prioritize_service as prioritize_thermal
 
@@ -104,6 +107,29 @@ def _prioritize_service(model, problem, deadline, options):
     if ev_issue:
         return Status.NO_CANDIDATE, ev_issue
     return None
+
+
+def _configure_native(native, time_limit):
+    """Apply the shared solver defaults and the complete round's time limit."""
+    for key, value in dict(NATIVE_OPTIONS, time_limit=time_limit).items():
+        if native.setOptionValue(key, value) != highspy.HighsStatus.kOk:
+            raise ValueError(f"Rejected native option: {key}")
+
+
+def _prove_priorities(model, problem, options, deadline):
+    """Prove device service and any requested consumption optimum before financial search."""
+    stopped = _prioritize_service(model, problem, deadline, options)
+    if stopped is not None or options.strategy != Strategy.CONSUMPTION:
+        return None, stopped
+    optimum, issue = prioritize_consumption(model, problem, deadline)
+    if not issue:
+        return optimum, None
+    status = {
+        "consumption_infeasible": Status.INFEASIBLE,
+        "consumption_native_error": Status.ERROR,
+        "consumption_invalid_objective": Status.ERROR,
+    }.get(issue, Status.NO_CANDIDATE)
+    return None, (status, issue)
 
 
 def _prepare_financial_search(native, started, deadline):
@@ -215,34 +241,16 @@ class HighsSolver:
         try:
             model = self.factory.build(problem)
             native = model.context.native
-            for key, value in dict(NATIVE_OPTIONS, time_limit=options.time_limit_s).items():
-                if native.setOptionValue(key, value) != highspy.HighsStatus.kOk:
-                    raise ValueError(f"Rejected native option: {key}")
+            _configure_native(native, options.time_limit_s)
             build_seconds = perf_counter() - started
             solving = perf_counter()
             deadline = started + options.time_limit_s
-            stopped = _prioritize_service(model, problem, deadline, options)
+            consumption_optimum, stopped = _prove_priorities(model, problem, options, deadline)
             if stopped is not None:
                 status, reason = stopped
                 return SolveResult(
                     status, None, reason, build_seconds, perf_counter() - solving, None
                 )
-            consumption_optimum = None
-            if options.strategy == Strategy.CONSUMPTION:
-                consumption_optimum, issue = prioritize_consumption(model, problem, deadline)
-                if issue:
-                    return SolveResult(
-                        Status.INFEASIBLE
-                        if issue == "consumption_infeasible"
-                        else Status.ERROR
-                        if issue in ("consumption_native_error", "consumption_invalid_objective")
-                        else Status.NO_CANDIDATE,
-                        None,
-                        issue,
-                        build_seconds,
-                        perf_counter() - solving,
-                        None,
-                    )
             financial = _prepare_financial_search(native, started, deadline)
             if financial is None:
                 return SolveResult(

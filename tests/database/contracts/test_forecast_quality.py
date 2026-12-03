@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import create_engine, event
 
-from open_energy_planner.forecast_quality.calculation.metrics import series
+from open_energy_planner.forecast_quality.calculation.metrics import ForecastComparison, series
 from open_energy_planner.forecast_quality.daily import (
     DailyForecastArchive,
     controlled_consumers,
@@ -486,17 +486,15 @@ def test_original_quarter_predictions_hourly_actuals_gaps_and_independent_error_
         ]
     )
     original = deepcopy(forecast)
-    view = series(
+    comparison = ForecastComparison(
         "house",
         "House",
-        forecast,
-        forecast["steps"],
         actual,
-        START,
-        START + timedelta(hours=4),
+        (START, START + timedelta(hours=4)),
         START + timedelta(hours=5),
         receipt=last_received,
     )
+    view = series(forecast, forecast["steps"], comparison)
     assert [row["measured_kwh"] for row in view["rows"]] == [0.5, None, None, 2]
     assert view["coverage"] == {"hours": 4, "measured_hours": 2, "paired_hours": 2}
     assert view["metrics"]["mae_kwh"] == 0.75
@@ -1653,7 +1651,7 @@ def test_original_radiation_uses_frozen_manifest_not_newer_weather(archive):
 
 def test_daily_candidates_keep_cutoff_configuration_and_complete_day_eligibility(archive):
     """An original 24-kWh day and 12-kWh candidate share 30 measured kWh. Later/configuration-mismatched models stay excluded."""
-    from open_energy_planner.forecast_quality.evidence import AlternativeComparison, alternatives
+    from open_energy_planner.forecast_quality.evidence import alternatives
 
     _daily, record, now, _context = daily_fixture(archive)
     documents = archive.documents
@@ -1703,7 +1701,7 @@ def test_daily_candidates_keep_cutoff_configuration_and_complete_day_eligibility
         alternatives(
             documents,
             {**original, "version": "missing"},
-            AlternativeComparison("household", "Home", {}, (START, now), now),
+            ForecastComparison("household", "Home", {}, (START, now), now),
         )
         == []
     )

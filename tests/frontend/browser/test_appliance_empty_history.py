@@ -6,35 +6,14 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from playwright.sync_api import expect
 
-from open_energy_planner.appliances.cycles.model import instant
-from tests.app.appliance.raw_support import raw_trace
+from tests.app.appliance.raw_support import raw_trace, retime_raw_trace
 from tests.app.appliance.support import ENTITY, POWER
 from tests.frontend.browser.helpers import TOKEN
 from tests.ha_contract.support.metadata import setup_metadata
 
 
-@pytest.mark.parametrize(
-    "app_page", [{"width": 1280, "height": 1000}, {"width": 390, "height": 844}], indirect=True
-)
-@pytest.mark.parametrize("app_site", ["appliance_followed"], indirect=True)
-@pytest.mark.parametrize(
-    "missing,claimed_complete",
-    [
-        ("both", False),
-        ("power", False),
-        ("energy", False),
-        ("unknown", False),
-        pytest.param("power", True, id="claimed-complete-power"),
-        pytest.param("energy", True, id="claimed-complete-energy"),
-    ],
-)
-def test_empty_state_sources_keep_learned_profile_without_requesting_raw_curves(
-    app_page, missing, claimed_complete, app_site
-):
-    """Missing source curves and contradictory metadata cannot erase retained profiles or trigger raw UI reads."""
-    page, url = app_page
-    headers = {"Authorization": "Bearer " + TOKEN}
-    other = ENTITY + "_available"
+def _publish_selected_washers(page, url, headers, other):
+    """Publish two source identities and save the exact Energy selection through the real app."""
     catalogue = setup_metadata()
     catalogue["entities"].extend(
         {
@@ -66,17 +45,10 @@ def test_empty_state_sources_keep_learned_profile_without_requesting_raw_curves(
             ],
         },
     ).ok
-    body = raw_trace()
-    offset = datetime.now(UTC) - instant(body["end"]) - timedelta(seconds=1)
-    for field in ("start", "end", "power_reported_at", "energy_reported_at"):
-        body[field] = (instant(body[field]) + offset).isoformat()
-    for field in ("power_states", "energy_states"):
-        for row in body[field]:
-            row["at"] = (instant(row["at"]) + offset).isoformat()
-    for entity in (ENTITY, other):
-        assert page.request.post(
-            url + "/v1/appliances/raw_history", headers=headers, data={**body, "entity_id": entity}
-        ).ok
+
+
+def _degraded_trace(body, missing):
+    """Remove only the requested curve or make only its named readings unavailable."""
     degraded = deepcopy(body)
     if missing in ("both", "power"):
         degraded["power_states"] = []
@@ -85,21 +57,68 @@ def test_empty_state_sources_keep_learned_profile_without_requesting_raw_curves(
     if missing == "unknown":
         degraded["power_states"][2]["state"] = "unavailable"
         degraded["energy_states"][2]["state"] = "unknown"
-    assert page.request.post(url + "/v1/appliances/raw_history", headers=headers, data=degraded).ok
+    return degraded
+
+
+def _claim_complete_profile_read(page):
+    """Inject conflicting metadata without replacing the real learned profile."""
+
+    def claim_complete(route):
+        response = route.fetch()
+        data = response.json()
+        for device in data["devices"]:
+            if device.get("raw_history"):
+                device["raw_history"]["status"] = "complete"
+        route.fulfill(response=response, json=data)
+
+    page.route("**/v1/appliances", claim_complete)
+
+
+@pytest.mark.parametrize(
+    "app_page", [{"width": 1280, "height": 1000}, {"width": 390, "height": 844}], indirect=True
+)
+@pytest.mark.parametrize("app_site", ["appliance_followed"], indirect=True)
+@pytest.mark.parametrize(
+    "missing,claimed_complete",
+    [
+        ("both", False),
+        ("power", False),
+        ("energy", False),
+        ("unknown", False),
+        pytest.param("power", True, id="claimed-complete-power"),
+        pytest.param("energy", True, id="claimed-complete-energy"),
+    ],
+)
+def test_empty_state_sources_keep_learned_profile_without_requesting_raw_curves(
+    app_page, missing, claimed_complete, app_site
+):
+    """Missing source curves and contradictory metadata cannot erase retained profiles or trigger raw UI reads."""
+    page, url = app_page
+    headers = {"Authorization": "Bearer " + TOKEN}
+    other = ENTITY + "_available"
+    _publish_selected_washers(page, url, headers, other)
+    body = retime_raw_trace(raw_trace(), datetime.now(UTC) - timedelta(seconds=1))
+    path = url + "/v1/appliances"
+    for entity in (ENTITY, other):
+        assert page.request.post(
+            path + "/raw_history", headers=headers, data={**body, "entity_id": entity}
+        ).ok
+    profiles = {
+        device["entity_id"]: (device["profile"], device["profile_basis"])
+        for device in page.request.get(path, headers=headers).json()["devices"]
+    }
+    assert set(profiles) == {ENTITY, other}
+    assert profiles[ENTITY][0] and profiles[ENTITY][1] == "observed"
+    degraded = _degraded_trace(body, missing)
+    assert page.request.post(path + "/raw_history", headers=headers, data=degraded).ok
+    assert {
+        device["entity_id"]: (device["profile"], device["profile_basis"])
+        for device in page.request.get(path, headers=headers).json()["devices"]
+    } == profiles
     requests = []
     page.on("request", lambda request: requests.append(request.url))
     if claimed_complete:
-
-        def claim_complete(route):
-            """Inject inconsistent raw-status metadata while retaining the real learned profile."""
-            response = route.fetch()
-            data = response.json()
-            for device in data["devices"]:
-                if device.get("raw_history"):
-                    device["raw_history"]["status"] = "complete"
-            route.fulfill(response=response, json=data)
-
-        page.route("**/v1/appliances", claim_complete)
+        _claim_complete_profile_read(page)
     page.goto(url + "/appliance-cycles")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()

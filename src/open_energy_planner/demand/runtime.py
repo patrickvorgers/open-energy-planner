@@ -1,21 +1,19 @@
 """Cached demand orchestration. Expensive training runs only in an app-owned background executor."""
 
 import logging
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from functools import partial
 from zoneinfo import ZoneInfo
 
-from open_energy_planner.demand.calculation.forecasting import live_forecast_grid, predict
-from open_energy_planner.demand.calculation.model import digest, horizon
+from open_energy_planner.demand.calculation.model import DemandForecast, digest, horizon
 from open_energy_planner.history.importer import HistoryImport
 from open_energy_planner.history.storage import HistoryArchive
 
 from ..planning_policy import FINE_INTERVAL_MINUTES
 from .basis import forecast_usable
-from .evaluation import compare, evaluation_cutoffs
-from .reconstruction import DemandReconstructor
-from .training import daily_models
+from .build import DemandBuild, DemandWork
+from .evaluation import DecisionComparison
 from .wire import configuration_document, forecast_document
 
 HISTORY_RETRY_MINUTES = 15
@@ -103,33 +101,16 @@ class DemandRuntime:
         self.model_status = "waiting_for_refresh"
 
     def _restore_cohort(self):
-        """Restore accepted evidence or activate fully current source checkpoints for this definition."""
+        """Restore the accepted household cohort for this measurement definition."""
         if self.configuration is None:
             return {}
-        pointer = "household-history-cohort-" + self.configuration.version + ".json"
         try:
-            entities = self.configuration.entities
-            if self.store.documents.exists(pointer):
-                references = self.store.documents.read(pointer)
-                if set(references) != set(entities):
-                    raise ValueError("Invalid household history cohort")
-                histories = self.history_import.restore_checkpoint(references)
-                if set(histories) != set(entities):
-                    raise ValueError("Incomplete household history cohort")
-                return histories
-            if not entities or not all(entity in self.pending_histories for entity in entities):
-                return {}
-            now = datetime.now(UTC)
-            with self.history_import.transaction():
-                if any(
-                    entity in self.history_import.issues
-                    or self.history_import.request(entity, self.configuration.version, now)
-                    is not None
-                    for entity in entities
-                ):
-                    return {}
-                self.store.documents.write(pointer, self.history_import.checkpoint(entities))
-            return {entity: self.pending_histories[entity] for entity in entities}
+            return _restore_history(
+                self.store.documents,
+                self.history_import,
+                self.configuration,
+                self.pending_histories,
+            )
         except (OSError, ValueError, TypeError, KeyError):
             self.history_issues["household"] = "history_cache_unreadable"
             return {}
@@ -275,20 +256,31 @@ class DemandRuntime:
         if key is None or key == self.last_key:
             return None
         if self.reuse_forecast(key, now):
-            self.last_key = key
-            self.forecast = replace(
-                self.forecast,
-                checked_at=now,
-                weather_valid_until=(
-                    self.live_weather_until
-                    if self.forecast.weather_version == self.live_weather_ref(now)
-                    else self.forecast.weather_valid_until
-                ),
-            )
-            self.consumers.mark_checked(now, self.live_weather_ref(now), self.live_weather_until)
+            self._check_cached_forecast(key, now)
             return None
         if key == self.failed_key and self.retry_after and now < self.retry_after:
             return None
+        return self._capture_work(key, now)
+
+    def _check_cached_forecast(self, key, now):
+        """Advance the check time without changing the original forecast issue."""
+        weather_reference = self.live_weather_ref(now)
+        self.last_key = key
+        self.forecast = replace(
+            self.forecast,
+            checked_at=now,
+            weather_valid_until=(
+                self.live_weather_until
+                if self.forecast.weather_version == weather_reference
+                else self.forecast.weather_valid_until
+            ),
+        )
+        self.consumers.mark_checked(now, weather_reference, self.live_weather_until)
+
+    def _capture_work(self, key, now):
+        """Bind all model inputs to the quarter, weather and replay versions being built."""
+        binding = self.replay_binding()
+        replay = self._replay_evidence
         return (
             key,
             self.configuration,
@@ -301,10 +293,8 @@ class DemandRuntime:
             self.live_weather_ref(now),
             self.live_weather_until,
             self.original_weather_runs,
-            self._replay_evidence[1]
-            if self._replay_evidence and self._replay_evidence[0] == self.replay_binding()
-            else {},
-            self.replay_binding(),
+            replay[1] if replay and replay[0] == binding else {},
+            binding,
         )
 
     def replay_binding(self):
@@ -352,20 +342,13 @@ class DemandRuntime:
 
     def reuse_forecast(self, key, now):
         """Advance the live quarter only when the installed issue still covers the full horizon."""
-        previous, forecast = self.last_key, self.forecast
-        if (
-            previous is None
-            or self.scorer is not None
-            or key[0] != previous[0]
-            or key[2:] != previous[2:]
-            or not forecast_usable(self.configuration, forecast, now)
-            or not forecast.steps
-        ):
-            return False
-        grid = horizon(now)
-        end = grid[-1][0] + timedelta(hours=grid[-1][1])
-        return forecast.steps[0].start <= grid[0][0] and (
-            forecast.steps[-1].start + timedelta(hours=forecast.steps[-1].duration_h) >= end
+        previous = self.last_key
+        return (
+            self.scorer is None
+            and previous is not None
+            and (key[0], key[2:]) == (previous[0], previous[2:])
+            and forecast_usable(self.configuration, self.forecast, now)
+            and _covers_horizon(self.forecast, now)
         )
 
     def temperatures_for(self, now):
@@ -431,285 +414,10 @@ class DemandRuntime:
             }
 
     def build(self, job, replay_jobs=None):
-        """Train and archive forecasts off-loop using independently retained daily accuracy.
-
-        Measurement separation is active independently of learned-model admission.
-        Each component retains its baseline until daily accuracy admits another
-        model. Unavailable components remain inside the household remainder.
-        Preserve original whole-house and component forecasts and parameters.
-
-        Returns:
-            Eleven values: key, forecast, candidate, status, issue, comparison,
-            baseline forecast, feature family, consumer result, history quality
-            and daily selection. The injected scorer remains a research seam.
-        """
-        (
-            key,
-            configuration,
-            histories,
-            temperatures,
-            now,
-            learned_preferred,
-            consumers,
-            _previous_features,
-            weather_reference,
-            weather_until,
-            original_weather_runs,
-            replay_evidence,
-            _replay_binding,
-        ) = job
-        grid = live_forecast_grid(now, temperatures) if weather_reference else None
-        projection = {"grid": grid, "weather_version": weather_reference}
-        reconstruction, known_weather, fitted = self._fit_household(
-            configuration, histories, temperatures, now
+        """Fit, project and retain forecasts for the captured work off the application loop."""
+        return DemandBuild(DemandWork(*job), self.store, self.scorer).run(
+            self.control_days, replay_jobs
         )
-        samples, baseline = reconstruction.samples, fitted["baseline"]
-        project = partial(
-            predict, configuration, samples, now, temperatures=known_weather, **projection
-        )
-        issue = "demand_boundary_inconsistent" if reconstruction.notification_required else None
-        daily_selection = None
-        selected, ridge, candidate, status, comparison = self._compare_ridge_candidate(
-            fitted, configuration, samples, temperatures, project, learned_preferred
-        )
-        baseline_forecast = project(baseline)
-        composite, consumer_result, controlled_days = self._consumer_forecasts(
-            configuration,
-            histories,
-            known_weather,
-            now,
-            consumers,
-            original_weather_runs,
-            replay_jobs,
-            replay_evidence,
-            projection,
-        )
-        consumer_features = _consumer_feature_family(consumers[0], consumer_result)
-        if consumers[1]:
-            candidate = composite
-            # Selection validates the complete composition against the incumbent,
-            # not each component's in-sample error in isolation.
-            status = consumer_result["status"]
-            # Separation is an accounting boundary, not a reward for ML. Each
-            # component independently retains its baseline until daily proof.
-            forecast = composite or baseline_forecast
-        else:
-            forecast, status, daily_selection = self._household_forecast(
-                configuration,
-                samples,
-                now,
-                known_weather,
-                baseline,
-                selected,
-                status,
-                controlled_days,
-                projection,
-            )
-        if weather_reference and forecast.weather_version == weather_reference:
-            forecast = replace(forecast, weather_valid_until=weather_until)
-        self._archive_forecasts(
-            forecast,
-            baseline_forecast,
-            candidate,
-            composite,
-            consumer_result,
-            separated=bool(consumers[1]),
-        )
-        return (
-            key,
-            forecast,
-            candidate,
-            status,
-            issue,
-            comparison,
-            baseline_forecast,
-            consumer_features
-            if consumers[1]
-            else "temperature"
-            if ridge and ridge.temperature_enabled
-            else "time",
-            consumer_result,
-            reconstruction.document(),
-            daily_selection,
-        )
-
-    def _fit_household(self, configuration, histories, temperatures, now):
-        """Reconstruct eligible samples and fit against the weather known at issue time."""
-        reconstruction = DemandReconstructor().analyze(configuration, histories, before=now)
-        known_weather = tuple(
-            temperature for temperature in temperatures if temperature.known_at <= now
-        )
-        fitted = daily_models(
-            self.store.documents,
-            configuration,
-            reconstruction.samples,
-            now,
-            temperatures=known_weather,
-            weather_sensitive=True,
-            include_weather=False,
-        )
-        return reconstruction, known_weather, fitted
-
-    def _compare_ridge_candidate(
-        self, fitted, configuration, samples, temperatures, project, learned_preferred
-    ):
-        """Project the ridge candidate and choose a model using available decision evidence.
-
-        Return the selected model, original ridge model, candidate forecast,
-        status and optional research comparison. The injected scorer can change
-        the selection when its comparison uses the same temperature features.
-        """
-        baseline = fitted["baseline"]
-        selected, ridge, candidate, comparison = baseline, None, None, None
-        status = "insufficient_training_history"
-        try:
-            ridge = fitted.get("ridge")
-            if ridge is None:
-                raise ValueError("Demand model needs more completed training history")
-            candidate = project(ridge)
-            status = "shadow_waiting_for_decision_evidence"
-            if learned_preferred:
-                selected, status = ridge, "active"
-            if self.scorer is not None and samples:
-                last = samples[-1].start + timedelta(hours=1)
-                cutoffs = evaluation_cutoffs(last)
-                comparison = compare(
-                    configuration, samples, cutoffs, self.scorer, temperatures=temperatures
-                )
-                if (
-                    comparison.improved
-                    and comparison.temperature_enabled == ridge.temperature_enabled
-                ):
-                    selected, status = ridge, "active"
-                else:
-                    selected, status = baseline, "shadow_no_consistent_decision_benefit"
-        except ValueError:
-            if ridge is not None:
-                status = "shadow_feature_or_evaluation_coverage_missing"
-        return selected, ridge, candidate, status, comparison
-
-    def _household_forecast(
-        self,
-        configuration,
-        samples,
-        now,
-        known_weather,
-        baseline,
-        selected,
-        status,
-        controlled_days,
-        projection,
-    ):
-        """Build the unseparated household forecast after local-day model selection."""
-        from open_energy_planner.appliances.forecasting import component_history_ready
-
-        daily_selection = None
-        if (
-            self.scorer is None
-            and baseline.residual_profile
-            and component_history_ready(configuration, samples)
-        ):
-            from open_energy_planner.appliances.forecasting import component
-
-            excluded_dates = sorted({day for days in controlled_days.values() for day in days})
-            selected, _forecast, daily_selection, _ = component(
-                configuration,
-                samples,
-                known_weather,
-                now,
-                True,
-                documents=self.store.documents,
-                include_weather=False,
-                learner="household",
-                excluded_dates=excluded_dates,
-                **projection,
-            )
-            status = daily_selection["status"]
-        elif self.scorer is None:
-            selected, status = baseline, "insufficient_training_history"
-        forecast = predict(
-            configuration, samples, now, selected, temperatures=known_weather, **projection
-        )
-        return forecast, status, daily_selection
-
-    def _consumer_forecasts(
-        self,
-        configuration,
-        histories,
-        known_weather,
-        now,
-        consumers,
-        original_weather_runs,
-        replay_jobs,
-        replay_evidence,
-        projection,
-    ):
-        """Build the measured component split with its original replay and control-day evidence."""
-        from open_energy_planner.appliances.forecasting import build_components
-        from open_energy_planner.forecast_selection.device_history import (
-            calendar_replay_days,
-            replay_days,
-        )
-
-        device_replays = (
-            replay_days(now, configuration.timezone, original_weather_runs) if consumers[1] else ()
-        )
-        calendar_replays = (
-            calendar_replay_days(now, configuration.timezone)
-            if any(not row["weather_sensitive"] for row in consumers[1])
-            else ()
-        )
-        controlled_days = self.control_days(now)
-        composite, consumer_result = build_components(
-            configuration,
-            histories,
-            known_weather,
-            now,
-            consumers,
-            documents=self.store.documents,
-            controlled_days=controlled_days,
-            replay_windows=device_replays,
-            calendar_windows=calendar_replays,
-            replay_jobs=replay_jobs,
-            replay_evidence=replay_evidence,
-            **projection,
-        )
-        return composite, consumer_result, controlled_days
-
-    def _archive_forecasts(
-        self, forecast, baseline_forecast, candidate, composite, consumer_result, *, separated
-    ):
-        """Retain original forecasts and quality candidates in their respective evidence archives."""
-        self.store.archive(baseline_forecast)
-        if not separated:
-            self.store.archive(forecast)
-        if candidate is not None and not separated:
-            self.store.archive(candidate)
-        self._archive_quality_candidates(forecast, baseline_forecast, candidate, separated)
-        if composite is not None:
-            self.store.archive_composite(composite, consumer_result)
-        if composite is not None or consumer_result and consumer_result.get("devices"):
-            self.store.archive_components(forecast, composite, consumer_result)
-            self.store.archive_components(baseline_forecast, composite, consumer_result)
-
-    def _archive_quality_candidates(self, forecast, baseline_forecast, candidate, separated):
-        """Write a create-once manifest of alternative forecast versions and models.
-
-        Use the original forecast version as the key. Keep the baseline
-        reference and omit the ridge candidate when demand is separated.
-        """
-        candidates_path = "quality-candidates-" + forecast.version + ".json"
-        if not self.store.documents.exists(candidates_path):
-            self.store.documents.write(
-                candidates_path,
-                {
-                    "forecasts": [
-                        {"version": alternative.version, "model": alternative.model}
-                        for alternative in (baseline_forecast, candidate)
-                        if alternative is not None and not (alternative is candidate and separated)
-                    ]
-                },
-            )
 
     def install(self, result, now):
         """Reject a worker result superseded by configuration, history, weather or a quarter boundary."""
@@ -790,10 +498,7 @@ class DemandRuntime:
         if include_consumer_request and pending is None:
             pending = self.consumers.request(self.configuration, now)
         return partial(
-            demand_document,
-            self.forecast,
-            self.candidate,
-            self.comparison,
+            _DemandIssue(self.forecast, self.candidate, self.comparison).document,
             now,
             {
                 "configuration": configuration_document(self.configuration),
@@ -811,30 +516,73 @@ class DemandRuntime:
         return self.capture_document(now)()
 
 
-def _consumer_feature_family(consumer_version, consumer_result):
-    """Identify the retained algorithm family without combining unrelated shadow evidence."""
-    consumer_features = "consumers:" + consumer_version
-    weather_models = tuple(
-        (record["entity_id"], record["forecast"]["model"])
-        for record in (consumer_result or {}).get("devices", ())
-        if record.get("weather_sensitive")
+def _restore_history(documents, history_import, configuration, pending):
+    """Use a persisted cohort or atomically activate a complete current checkpoint."""
+    entities = configuration.entities
+    pointer = "household-history-cohort-" + configuration.version + ".json"
+    if documents.exists(pointer):
+        return _read_history_cohort(history_import, documents.read(pointer), entities)
+    if not entities or not all(entity in pending for entity in entities):
+        return {}
+    now = datetime.now(UTC)
+    with history_import.transaction():
+        if not _all_checkpoints_current(history_import, configuration, now):
+            return {}
+        documents.write(pointer, history_import.checkpoint(entities))
+    return {entity: pending[entity] for entity in entities}
+
+
+def _read_history_cohort(history_import, references, entities):
+    """Verify cohort membership before and after restoring its source slices."""
+    if set(references) != set(entities):
+        raise ValueError("Invalid household history cohort")
+    histories = history_import.restore_checkpoint(references)
+    if set(histories) != set(entities):
+        raise ValueError("Incomplete household history cohort")
+    return histories
+
+
+def _all_checkpoints_current(history_import, configuration, now):
+    """Verify each member has completed its current bounded history request."""
+    return all(
+        entity not in history_import.issues
+        and history_import.request(entity, configuration.version, now) is None
+        for entity in configuration.entities
     )
-    if any(model_id == "xgboost-weather-v1" for _, model_id in weather_models):
-        consumer_features += ":weather:" + digest(weather_models)
-    return consumer_features
 
 
-def demand_document(forecast, candidate, comparison, now, status):
-    """Project immutable demand issues into the visible planning window."""
-    return {
-        **status,
-        "forecast": forecast_document(forecast, now=now),
-        "candidate": forecast_document(candidate, now=now),
-        "decision_comparison": {
-            **asdict(comparison),
-            "windows": [stamp.isoformat() for stamp in comparison.windows],
-            "improved": comparison.improved,
+def _covers_horizon(forecast, now):
+    """Check that the original issue reaches both ends of the refreshed forecast grid."""
+    if not forecast.steps:
+        return False
+    grid = horizon(now)
+    end = grid[-1][0] + timedelta(hours=grid[-1][1])
+    last = forecast.steps[-1]
+    return forecast.steps[0].start <= grid[0][0] and (
+        last.start + timedelta(hours=last.duration_h) >= end
+    )
+
+
+@dataclass(frozen=True)
+class _DemandIssue:
+    """Capture immutable model results for the deferred status response."""
+
+    forecast: DemandForecast | None
+    candidate: DemandForecast | None
+    comparison: DecisionComparison | None
+
+    def document(self, now, status):
+        """Project the captured demand issues into the visible planning window."""
+        comparison = self.comparison
+        return {
+            **status,
+            "forecast": forecast_document(self.forecast, now=now),
+            "candidate": forecast_document(self.candidate, now=now),
+            "decision_comparison": {
+                **asdict(comparison),
+                "windows": [stamp.isoformat() for stamp in comparison.windows],
+                "improved": comparison.improved,
+            }
+            if comparison
+            else None,
         }
-        if comparison
-        else None,
-    }

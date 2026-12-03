@@ -63,12 +63,35 @@ def capture_pair(original, variant, now):
         scenario: _shadow_problem(physical, variant, variant[scenario], now)
         for scenario in COMPARISON_SCENARIOS
     }
+
+    def scenario_evidence(forecast, inputs, solved):
+        """Retain a scenario only after its optimal solution passes physical validation."""
+        if solved.status != Status.OPTIMAL or solved.plan is None:
+            raise ValueError("Both shadow plans require proved optimal solutions")
+        costs = validate(inputs, solved.plan)
+        snapshot = InputSnapshot(
+            "shadow",
+            original["config_revision"],
+            now,
+            "shadow",
+            forecast.version,
+            "frozen",
+            inputs,
+            strategy=original["strategy"],
+        )
+        document = plan_document(snapshot, solved, costs, now)
+        return {
+            "forecast_version": forecast.version,
+            "model": forecast.model,
+            "steps": document["steps"],
+        }
+
     for scenario, inputs in scenario_problems.items():
         forecast = variant[scenario]
         solved = HighsSolver().solve(
             inputs, SolveOptions(SHADOW_SOLVE_TIME_LIMIT_SECONDS, original["strategy"])
         )
-        result[scenario] = _scenario_evidence(original, forecast, inputs, solved, now)
+        result[scenario] = scenario_evidence(forecast, inputs, solved)
     return result
 
 
@@ -133,29 +156,6 @@ def _opening_export_bonuses(definitions, flows, first):
         )
         opening[rule.rule_id + "|" + rule.periods[first]] = initial
     return bonuses, opening
-
-
-def _scenario_evidence(original, forecast, inputs, solved, now):
-    """Retain a scenario only after its optimal solution passes physical validation."""
-    if solved.status != Status.OPTIMAL or solved.plan is None:
-        raise ValueError("Both shadow plans require proved optimal solutions")
-    costs = validate(inputs, solved.plan)
-    snapshot = InputSnapshot(
-        "shadow",
-        original["config_revision"],
-        now,
-        "shadow",
-        forecast.version,
-        "frozen",
-        inputs,
-        strategy=original["strategy"],
-    )
-    document = plan_document(snapshot, solved, costs, now)
-    return {
-        "forecast_version": forecast.version,
-        "model": forecast.model,
-        "steps": document["steps"],
-    }
 
 
 def _shadow_problem(physical, variant, forecast, now):

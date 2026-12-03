@@ -78,7 +78,6 @@ const syncChartLegends = new WeakMap();
 const DEVICE_ROUNDING_KW = 0.1;
 // Absorb only machine-precision addition error at the display threshold.
 const DEVICE_ROUNDING_TOLERANCE_KW = DEVICE_ROUNDING_KW * Number.EPSILON;
-const hiddenPriceSeries = new Set();
 const palette = ["#078b80", "#e49b38", "#5d70bc", "#d56788", "#399bc1", "#8a65ad"];
 const INTERVAL_BAR_FILL = 0.9;
 const BATTERY_FLOW_DISPLAY_MIN = 0.0005;
@@ -97,12 +96,17 @@ const LINKED_CHART_IDS = ["plan-chart", "price-chart"];
 const INTERVAL_POINTER_EVENTS = new Set(["mousemove", "touchstart", "touchmove"]);
 const LINKED_LEFT_AXIS_PX = 64;
 const LINKED_RIGHT_AXIS_PX = 58;
+const FULL_SOC_PERCENT = 100;
+const SOC_AXIS_MARGIN_PERCENTAGE_POINTS = 5;
+const SOC_TICK_STEP_PERCENTAGE_POINTS = 10;
 const PRICE_SERIES = {
     spot: {name: "Spot market rate", color: "#d9a300"},
     buy: {name: "Import rate", color: "#d56788"},
     sell: {name: "Export rate", color: "#399bc1"},
     bonus: {name: "Export rate incl. bonus", color: "#9255b7"},
+    ere: {name: "Import rate incl. ERE", color: "#2452d6", borderDash: [4, 3]},
 };
+const hiddenPriceSeries = new Set([PRICE_SERIES.ere.name]);
 let linkedInterval = null;
 let planningQuarters = new Map();
 const isLinkedChart = id => LINKED_CHART_IDS.includes(id);
@@ -171,12 +175,25 @@ function balanceNotes(bar, axisTime) {
     return bar.coveredStart !== bar.start || bar.coveredEnd !== bar.end
         ? [`Partial quarter: Mean power covers ${axisTime(bar.coveredStart)} to ${axisTime(bar.coveredEnd)} only.`] : [];
 }
+/** Name battery and vehicle states without repeating the state axis in each row. */
+function tooltipSeriesLabel(item) {
+    const {label, calibration, tooltipGroup} = item.dataset;
+    if (tooltipGroup !== "Battery state") return label;
+    const name = label.replace(/: SoC$/, "");
+    if (!calibration) return name;
+    const end = Date.parse(calibration.hold_until);
+    if (Number.isFinite(end) && item.parsed.x >= end) return name;
+    const hold = Number.isFinite(calibration.hold_hours)
+        ? `, ${calibration.hold_hours.toLocaleString()}hr hold` : "";
+    return `${name} (Calibration${hold})`;
+}
+
 /** Display one visible dataset with its original swatch and unit. */
 function tooltipItemRow(item) {
     const line = document.createElement("tr"), label = document.createElement("td"), value = document.createElement("td"), unit = document.createElement("td");
     const swatch = document.createElement("span"); swatch.className = "series-swatch"; swatch.style.backgroundColor = item.dataset.swatchColor || item.dataset.backgroundColor;
     swatch.classList.toggle("series-swatch-expected", item.dataset.deviceState === "expected");
-    label.append(swatch, document.createTextNode(item.dataset.label));
+    label.append(swatch, document.createTextNode(tooltipSeriesLabel(item)));
     value.className = "chart-tooltip-value";
     value.textContent = valueText(item.parsed.y, item.dataset.unit);
     unit.className = "chart-tooltip-unit"; unit.textContent = item.dataset.unit;
@@ -246,7 +263,7 @@ function appendTooltipStartStates(instance, interval, items) {
         if (dataset.tooltipGroup !== "Battery state" || !instance.isDatasetVisible(index)) return;
         const point = dataset.data.find(point => point.x === (interval.coveredStart ?? interval.start) && point.y != null);
         if (point && !items.some(item => item.dataset === dataset)) {
-            items.push({dataset: {...dataset, label: `${dataset.label} at start`}, parsed: point});
+            items.push({dataset, parsed: point});
         }
     });
 }
@@ -322,7 +339,7 @@ function balanceTooltipData(chart, {dataPoints, interval: pinnedInterval}, time)
     return interval ? {items: bars, interval} : pointReadout;
 }
 /** Show quarter cash estimates using the original plan rates before the bonus volume cap. Missing evidence remains unknown. */
-function linkedCostTable({imports, exports, currency, spotRate, buyRate, sellRate, bonusRate, includesBonus}) {
+function linkedCostTable({imports, exports, currency, spotRate, buyRate, sellRate, bonusRate, includesBonus, erePrice}) {
     const table = document.createElement("table");
     table.className = "chart-linked-cost";
     for (const [label, {energy, rate, cost, varies}, amountLabel] of [
@@ -342,25 +359,21 @@ function linkedCostTable({imports, exports, currency, spotRate, buyRate, sellRat
     const rates = table.createTBody();
     rates.className = "chart-linked-rates";
     const unit = `${currency}/kWh`;
-    appendCostRow(rates, PRICE_SERIES.spot.name, spotRate, money, unit, PRICE_SERIES.spot.color);
-    appendCostRow(rates, PRICE_SERIES.buy.name, buyRate, money, unit, PRICE_SERIES.buy.color);
-    appendCostRow(rates, PRICE_SERIES.sell.name, sellRate, money, unit, PRICE_SERIES.sell.color);
-    if (includesBonus) appendCostRow(rates, PRICE_SERIES.bonus.name, bonusRate, money, unit, PRICE_SERIES.bonus.color);
+    const appendRate = (series, amount) => appendCostRow(rates, series.name, amount, money, unit, series);
+    appendRate(PRICE_SERIES.spot, spotRate);
+    appendRate(PRICE_SERIES.buy, buyRate);
+    if (erePrice) appendRate(PRICE_SERIES.ere, erePrice.importRate - erePrice.creditRate);
+    appendRate(PRICE_SERIES.sell, sellRate);
+    if (includesBonus) appendRate(PRICE_SERIES.bonus, bonusRate);
     return table;
 }
 
 /** Use the same numeric and unit columns as the energy table. */
-function appendCostRow(group, name, amount, format, symbol, color = null) {
+function appendCostRow(group, name, amount, format, symbol, {color} = {}) {
     const row = group.insertRow();
     const label = document.createElement("th");
     label.scope = "row";
-    if (color) {
-        const swatch = document.createElement("span");
-        swatch.className = "series-swatch";
-        swatch.style.backgroundColor = color;
-        swatch.setAttribute("aria-hidden", "true");
-        label.append(swatch);
-    }
+    if (color) label.append(overviewSeriesSwatch(color));
     label.append(name);
     row.append(label);
     const value = row.insertCell(), unit = row.insertCell();
@@ -408,13 +421,9 @@ function renderLinkedTooltip(chart, tooltip, interval, y, pinned = true) {
     } else {
         const title = document.createElement("p");
         title.className = "chart-tooltip-title";
-        title.textContent = `From ${when(start)} to ${when(end)}`;
+        title.textContent = `From ${when(interval.coveredStart)} to ${when(interval.coveredEnd)}`;
         tooltip.replaceChildren(title, linkedCostTable(interval));
-        const notes = [interval.priceStatus, ...dailyPriceNotes(time, interval)].filter(Boolean);
-        if (interval.coveredStart !== start || interval.coveredEnd !== end) {
-            notes.unshift(`Partial quarter: ${when(interval.coveredStart)} to ${when(interval.coveredEnd)} only.`);
-        }
-        for (const text of notes) {
+        for (const text of dailyPriceNotes(time, interval)) {
             const note = document.createElement("p");
             note.className = "chart-tooltip-explanation";
             note.textContent = text;
@@ -548,22 +557,11 @@ function planningDayCoverage(date, from, to, balanceItems) {
     return {notes, periodLabel};
 }
 
-/**
- * Attach inspection of signed daily kWh without changing archived plan inputs.
- * @param {Chart} instance Chart supplying current series visibility and canvas geometry.
- * @param {Array} series Balance series with covered mean-power intervals in kW.
- * @param {HTMLElement} tooltip Shared content, visibility, classes, sizing and leave handler are mutable.
- * @param {{owner: HTMLButtonElement|null, pinned: boolean}} summary Exclusive per-chart owner.
- * Pinned means explicit click/tap activation rather than a hover/focus preview.
- * @param {HTMLElement} heading Calendar list item whose children are replaced and listeners installed.
- * @param {{date: string, start: number, end: number, full: string}} day Local date and accessible label,
- * with visible start/end in epoch milliseconds. Missing energy stays unavailable. No positive
- * covered duration means no summary opens. Opening and dismissal mutate summary ownership.
- */
-function planningDayHeading(instance, series, tooltip, summary, heading, {date, start, end, full}) {
+/** Install the same exclusive date-tooltip interaction on both linked charts. */
+function chartDayHeading({tooltip, summary, heading, label, render}) {
     const button = document.createElement("button");
     button.type = "button"; button.className = "chart-day-summary";
-    button.setAttribute("aria-label", `Expected energy totals for ${full}`);
+    button.setAttribute("aria-label", label);
     button.append(...heading.childNodes); heading.append(button); heading.removeAttribute("title");
     let hovered = false, focused = false, dismissed = false;
     /** A late blur from the previous date must not dismiss its successor's content. */
@@ -577,20 +575,13 @@ function planningDayHeading(instance, series, tooltip, summary, heading, {date, 
     /** Read current visible flows and transfer the accessible description to this date only. */
     const show = () => {
         if (dismissed) return;
-        const totals = planningDayTotals(instance, series, {date, start, end});
-        if (!totals) return;
-        const {from, to, items, balanceItems, notes, periodLabel} = totals;
+        if (!render(button)) return;
         if (summary.owner !== button) {
             summary.owner?.removeAttribute("aria-describedby");
             summary.owner = button; summary.pinned = false;
         }
-        const bounds = button.getBoundingClientRect(), canvas = instance.canvas.getBoundingClientRect();
-        renderTooltip({chart: instance, tooltip: {opacity: 1, dataPoints: items, balanceItems, title: [`Expected energy totals: ${dateLabel(date)}`],
-            periodLabel, afterBody: notes, caretX: bounds.left + bounds.width / 2 - canvas.left, caretY: bounds.bottom - canvas.top}}, tooltip, true);
         tooltip.classList.add("chart-tooltip-day");
         button.setAttribute("aria-describedby", tooltip.id);
-        const scenario = {"plan-chart": "optimizer", "self-consumption-chart": "self_consumption"}[instance.canvas.id];
-        if (scenario) periodCosts.showDay(tooltip, button, scenario, from, to);
         positionDayTooltip(tooltip, button);
         tooltip.onmouseleave = event => { if (!focused && !button.contains(event.relatedTarget)) hide(); };
     };
@@ -608,6 +599,34 @@ function planningDayHeading(instance, series, tooltip, summary, heading, {date, 
     });
     button.addEventListener("keydown", event => { if (event.key === "Escape") { dismissed = true; hide(); } });
 }
+/** Render energy flows and the original scenario benefit for this date. */
+function renderPlanningDay(instance, series, tooltip, button, day) {
+    const totals = planningDayTotals(instance, series, day);
+    if (!totals) return false;
+    const {from, to, items, balanceItems, notes, periodLabel} = totals;
+    const bounds = button.getBoundingClientRect(), canvas = instance.canvas.getBoundingClientRect();
+    renderTooltip({chart: instance, tooltip: {opacity: 1, dataPoints: items, balanceItems,
+        title: [`Expected energy totals: ${dateLabel(day.date)}`], periodLabel, afterBody: notes,
+        caretX: bounds.left + bounds.width / 2 - canvas.left, caretY: bounds.bottom - canvas.top}}, tooltip, true);
+    const scenario = {"plan-chart": "optimizer", "self-consumption-chart": "self_consumption"}[instance.canvas.id];
+    if (scenario) periodCosts.showDay(tooltip, button, scenario, from, to);
+    return true;
+}
+
+/** Render the visible coverage and request archived money for those same bounds. */
+function renderPriceDay(tooltip, button, owner, {date, start, end}) {
+    const from = Math.max(start, owner.start), to = Math.min(end, owner.end);
+    if (!(to > from)) return false;
+    const {periodLabel, notes} = planningDayCoverage(date, from, to, []);
+    tooltip.hidden = false;
+    tooltip.classList.remove("chart-tooltip-balance", "chart-tooltip-linked");
+    tooltip.replaceChildren();
+    tooltipHeading(tooltip, {title: [`Expected electricity costs: ${dateLabel(date)}`], periodLabel});
+    appendTooltipNotes(tooltip, {tooltip: {afterBody: notes}, interval: null, totalItems: [], chartId: "price-chart"});
+    periodCosts.showPriceDay(tooltip, button, owner, from, to);
+    return true;
+}
+
 /** Linear time spacing needs interval-specific widths: an hour must occupy four quarter-hour widths. */
 const intervalWidths = {id: "intervalWidths", afterDatasetsUpdate(instance) {
     instance.data.datasets.forEach((dataset, datasetIndex) => {
@@ -696,11 +715,6 @@ function dailyPriceNotes(time, interval = null) {
     return mark ? [`${DAILY_PRICE_NOTES[mark.extreme]}: ${optionLabel(mark.status)}`] : [];
 }
 
-function priceTooltipNotes(item, step, priceHoverTime) {
-    const time = Number.isFinite(priceHoverTime) ? priceHoverTime : item.parsed.x;
-    return [priceInputPlanId ? step?.priceStatus : null, ...dailyPriceNotes(time)].filter(Boolean);
-}
-
 /** Supply interval evidence and identify any retained whole-day market ranking. */
 function chartTooltipNotes(items, {id, balance, axisTime, priceHoverTime}) {
     if (balance && items.length) {
@@ -709,8 +723,9 @@ function chartTooltipNotes(items, {id, balance, axisTime, priceHoverTime}) {
         return balanceNotes(bar, axisTime);
     }
     if (!items.length || ["forecast-chart", "reference-chart", "self-consumption-chart"].includes(id)) return "";
-    const step = inspectSteps.find((step) => step.start <= items[0].parsed.x && items[0].parsed.x < step.end);
-    if (id === "price-chart") return priceTooltipNotes(items[0], step, priceHoverTime);
+    if (id === "price-chart") return dailyPriceNotes(
+        Number.isFinite(priceHoverTime) ? priceHoverTime : items[0].parsed.x
+    );
     return [];
 }
 
@@ -725,6 +740,15 @@ function eligibleDeviceBars(instance, indexes, minimum, maximum) {
         bars.set(key, (bars.get(key) || 0) + Math.abs(point.y));
     }
     return unknown || [...bars.values()].some(power => DEVICE_ROUNDING_KW - power <= DEVICE_ROUNDING_TOLERANCE_KW);
+}
+
+/** Use the same solid color key in tooltips, legends and series controls. */
+function overviewSeriesSwatch(color) {
+    const swatch = document.createElement("span");
+    swatch.className = "series-swatch";
+    swatch.style.backgroundColor = color;
+    swatch.setAttribute("aria-hidden", "true");
+    return swatch;
 }
 
 /** Show the actual visible datasets and keep checkbox choices in the shared series menu. */
@@ -823,7 +847,7 @@ function createOverviewLegend(id, series, {preserveVisibility, signal, gridSteps
                 setLegendVisibility(result, entry, input.checked);
                 applyRange();
             });
-            const swatch = document.createElement("span"); swatch.className = "series-swatch"; swatch.style.backgroundColor = s.legendColor || datasets[indexes[0]].swatchColor; swatch.setAttribute("aria-hidden", "true");
+            const swatch = overviewSeriesSwatch(s.legendColor || datasets[indexes[0]].swatchColor);
             label.append(input, swatch, document.createTextNode(s.legendName || s.name)); seriesHost.append(label);
             legendEntries.push(entry);
         }
@@ -833,12 +857,10 @@ function createOverviewLegend(id, series, {preserveVisibility, signal, gridSteps
     function appendLegendKeys(datasets) {
         const disclosure = legend.querySelector("details");
         for (const dataset of datasets) {
-            const item = document.createElement("span"), swatch = document.createElement("span");
+            const item = document.createElement("span");
+            const swatch = overviewSeriesSwatch(dataset.swatchColor);
             item.className = "planning-series";
-            swatch.className = "series-swatch";
-            swatch.style.backgroundColor = dataset.swatchColor;
             swatch.classList.toggle("series-swatch-expected", dataset.deviceState === "expected");
-            swatch.setAttribute("aria-hidden", "true");
             item.append(swatch, dataset.label);
             legend.insertBefore(item, disclosure);
             chartKeys.push(item);
@@ -903,7 +925,11 @@ function buildOverviewTimeTicks(scale, canvas, datasets, calendarDates) {
 function overviewValueAxes({id, unit, minimum, balance, hasSoc, linked}) {
     return {
         y: {min: minimum ?? undefined, suggestedMin: balance ? 0 : undefined, stacked: balance, beginAtZero: id === "price-chart", title: {display: Boolean(unit), text: unit}, afterFit: linked ? scale => { scale.width = LINKED_LEFT_AXIS_PX; } : undefined, grid: {color: (context) => context.tick.value === 0 ? "#455d70" : "#edf1f5", lineWidth: (context) => context.tick.value === 0 ? 2 : 1}, ticks: {maxTicksLimit: 6, callback: (value) => unit === "W" ? number(value) : valueText(value, unit)}},
-        ...(hasSoc ? {soc: {position: "right", min: 0, max: 100, stacked: false, afterFit: linked ? scale => { scale.width = LINKED_RIGHT_AXIS_PX; } : undefined, title: {display: true, text: "SoC (%)"}, ticks: {callback: (value) => percentage(value, false)}, grid: {drawOnChartArea: false}}} : {})
+        ...(hasSoc ? {soc: {position: "right", min: -SOC_AXIS_MARGIN_PERCENTAGE_POINTS, max: FULL_SOC_PERCENT + SOC_AXIS_MARGIN_PERCENTAGE_POINTS,
+            stacked: false, afterFit: linked ? scale => { scale.width = LINKED_RIGHT_AXIS_PX; } : undefined, title: {display: true, text: "SoC (%)"}, afterBuildTicks(scale) {
+            const count = FULL_SOC_PERCENT / SOC_TICK_STEP_PERCENTAGE_POINTS + 1;
+            scale.ticks = Array.from({length: count}, (_, index) => ({value: index * SOC_TICK_STEP_PERCENTAGE_POINTS}));
+        }, ticks: {callback: (value) => percentage(value, false)}, grid: {drawOnChartArea: false}}} : {})
     };
 }
 
@@ -985,9 +1011,10 @@ function overviewDataset(entry, index, id, unit) {
         yAxisID: entry.axis || "y",
         unit: entry.unit || unit,
         tooltipGroup: entry.tooltipGroup,
+        calibration: entry.calibration,
         deviceState: entry.deviceState,
         ...overviewDatasetStyle(entry, palette[index % palette.length]),
-        borderDash: entry.reference ? [6, 4] : [],
+        borderDash: entry.borderDash ?? (entry.reference ? [6, 4] : []),
         segment: {borderDash: ({p0}) => p0.raw.priceKind === "forecast" ? FORECAST_PRICE_DASH : undefined},
         pointRadius: 0,
         pointHitRadius: 10,
@@ -1078,16 +1105,24 @@ function overviewChartOptions({
     utcDays, calendarDates, axisTime, planningLegend, onHover, readout,
     tooltip, daySummary, hideTooltip
 }) {
-    const onHeading = planningLegend ? (instance, heading, day) => {
+    const priceOwner = id === "price-chart" && priceInputPlanId ? {
+        id: priceInputPlanId, currency: unit.split("/")[0], windows: new Map(),
+        start: inspectSteps[0]?.start, end: inspectSteps.at(-1)?.end
+    } : null;
+    const onHeading = planningLegend || priceOwner ? (instance, heading, day) => {
         hideTooltip();
-        planningDayHeading(instance, series, tooltip, daySummary, heading, day);
+        chartDayHeading({tooltip, summary: daySummary, heading,
+            label: `Expected ${priceOwner ? "electricity costs" : "energy totals"} for ${day.full}`,
+            render: priceOwner ? button => renderPriceDay(tooltip, button, priceOwner, day)
+                : button => renderPlanningDay(instance, series, tooltip, button, day)
+        });
     } : null;
     return {
         responsive: true, maintainAspectRatio: false, animation: false, parsing: false,
         layout: {padding: {right: linked && !hasSoc ? LINKED_RIGHT_AXIS_PX : 0, bottom: gridSteps ? GRID_MODE_STRIP_HEIGHT_PX : 0}},
         interaction: {mode: "nearest", axis: "x", intersect: false},
         onHover,
-        plugins: {calendarDays: {utc: utcDays, showHeadings: showPlanningDayHeadings(id), onHeading}, valueAxisHeadroom: {group: null}, legend: {display: false}, tooltip: readout},
+        plugins: {calendarDays: {utc: utcDays, onHeading}, valueAxisHeadroom: {group: null}, legend: {display: false}, tooltip: readout},
         scales: {x: overviewTimeAxis({id, canvas, datasets, utcDays, calendarDates, axisTime}),
             ...overviewValueAxes({id, unit, minimum, balance, hasSoc, linked})},
         onClick: id === "energy-chart" ? (_event, elements) => inspectGridExchange(datasets, elements[0]) : undefined
@@ -1101,7 +1136,7 @@ function overviewChartOptions({
  * Points/segments are timed lines with null
  * gaps. Price points retain their published/forecast kind for interval-specific strokes.
  * Balance intervals are projected onto quarter-hour bars with explicit coverage.
- * axis: "soc" uses the right-hand 0–100% axis. utcDays selects UTC date labels.
+ * axis: "soc" uses the right-hand percentage axis with clearance at both limits. utcDays selects UTC date labels.
  * Calendar headings, alternating bands and midnight separators follow installation
  * time unless utcDays selects UTC. Timestamped charts reserve heading space and
  * remove their headings on destruction. Clock ticks show installation time
@@ -1141,10 +1176,6 @@ function chart(id, series, {utcDays = false, calendarDates = false, unit = "", m
     if (id === "price-chart") loadDailyPrices(result);
 }
 
-/** Keep day labels in the stand-alone price preview and above the Optimizer. */
-function showPlanningDayHeadings(id) {
-    return id !== "price-chart" || !priceInputPlanId;
-}
 /** Give the standalone price preview its own coverage when no plan is linked. */
 function pricePreviewBounds(currentQuarter) {
     const start = currentPriceWindow ? Math.max(currentPriceWindow.start, currentQuarter) : undefined;
@@ -1721,28 +1752,36 @@ function originalApplianceValues(plan, index) {
     return applianceValues;
 }
 
-/** Display native market-rate resolution without inferring unknown publication status. */
-function originalTariffProvenance(tariff) {
-    if (!tariff) return "Market provenance unavailable";
-    const provenance = tariff.price_kind === "published" ? "Published market rate"
-        : tariff.price_kind === "forecast" ? "Forecast market rate" : "Market rate provenance unclassified";
-    return `${provenance}: Native ${tariff.native_resolution_minutes}-minute resolution`;
+/** Associate ERE timing and conditional prices with participating charging in the frozen plan. */
+function intervalEreEvidence(plan, flow, {time, end, index, rates, currency}) {
+    const period = plan.ere?.periods?.find(row => Date.parse(row.start) <= time && end <= Date.parse(row.end));
+    const charging = (flow.ev || []).filter(row => row.ac_kwh > 0 && period?.sessions?.includes(row.session_id));
+    if (!charging.length) return {};
+    return {
+        ereNotes: intervalEreNotes(plan.ere, charging),
+        erePrice: currency === "EUR" ? intervalErePrice(plan.ere.interval_credits?.[index], rates.buyRate) : null,
+    };
 }
 
-/** Associate the ERE comparison with the actual charging in this plan fragment. */
-function intervalEreNotes(plan, flow, time, end) {
-    const period = plan.ere?.periods?.find(row => Date.parse(row.start) <= time && end <= Date.parse(row.end));
-    if (!period) return [];
-    const timing = plan.ere.timing;
+/** Express the server's allocated ERE estimate per participating EV kWh. */
+function intervalErePrice(credit, importRate) {
+    if (!credit || !Number.isFinite(importRate)) return null;
+    const {charging_kwh: chargingKwh, estimated_income: income} = credit;
+    if (!(chargingKwh > 0) || !Number.isFinite(income)) return null;
+    return {importRate, creditRate: income / chargingKwh, chargingKwh};
+}
+
+/** Describe the booked period's plan comparison only for participating EV charging. */
+function intervalEreNotes(ere, charging) {
+    const timing = ere.timing || {};
     const descriptions = {
         changed: "ERE changed the charging time compared with the tariff-only plan.",
         same: "The tariff-only comparison used the same charging time.",
-        unconfirmed: plan.ere.expected_income > 0
+        unconfirmed: ere.expected_income > 0
             ? "ERE was included. Its effect on charging time could not be established."
             : "No additional ERE compensation is estimated for this plan.",
     };
-    return (flow.ev || []).filter(row => row.ac_kwh > 0 && period.sessions.includes(row.session_id))
-        .map(row => descriptions[timing[row.session_id] || "unconfirmed"]);
+    return charging.map(row => descriptions[timing[row.session_id] || "unconfirmed"]);
 }
 
 /** Keep every archived interval in the inspector even when its physical evidence is missing. */
@@ -1762,9 +1801,8 @@ function originalIntervalEvidence(plan, step, index, context) {
     appendIntervalSolarEvidence(plan, step, command, inverterGroups, deviceValues);
     return {start: time, end,
         gridImport: imported, gridExport: exported, currency,
-        ereNotes: intervalEreNotes(plan, flow, time, end),
+        ...intervalEreEvidence(plan, flow, {time, end, index, rates, currency}),
         ...rates,
-        priceStatus: originalTariffProvenance(tariff),
         values: [
             intervalCard("Energy in this interval", [["Grid import", imported, "kWh"], ["Grid export", exported, "kWh"], ["Household demand: AC", step.load_kwh, "kWh"], ["Available solar: DC", step.pv_kwh, "kWh"]]),
             intervalCard("Electricity rates", [["Import", prices.buy_price, `${currency}/kWh`], ["Export", prices.sell_price, `${currency}/kWh`]]),
@@ -1813,6 +1851,19 @@ function prepareOriginalPlanEvidence(plan, currency) {
     };
 }
 
+/** Draw conditional prices only over the original fragments that schedule ERE charging. */
+function plannedErePriceSegments(steps) {
+    const segments = [];
+    for (const {start, end, erePrice} of steps) {
+        if (!erePrice || !(end > start)) continue;
+        const price = erePrice.importRate - erePrice.creditRate;
+        const current = segments.at(-1);
+        if (current?.at(-1)?.[0] === start) current.push([start, price], [end, price]);
+        else segments.push([[start, price], [end, price]]);
+    }
+    return segments;
+}
+
 /** Render the selected plan's original charts together on the active range. */
 function renderOriginalPlanCharts(plan, balance, batteryLabels, points, {id, currency, samePlan, bonusRules}) {
     const {spot, buy, sell, bonusSell, demandForecast, solarForecast} = points;
@@ -1832,6 +1883,8 @@ function renderOriginalPlanCharts(plan, balance, batteryLabels, points, {id, cur
     applyIntervalTariffEvidence(plan, {spot, buy, sell});
     const priceSeries = [{...PRICE_SERIES.spot, points: spot}, {...PRICE_SERIES.buy, points: buy}, {...PRICE_SERIES.sell, points: sell}];
     if (bonusRules.length) priceSeries.push({...PRICE_SERIES.bonus, points: bonusSell});
+    const ereSegments = plannedErePriceSegments(inspectSteps);
+    if (ereSegments.length) priceSeries.push({...PRICE_SERIES.ere, segments: ereSegments});
     priceInputPlanId = id;
     currentPriceWindow = null;
     $("price-chart").closest(".chart-wrap").hidden = false;
@@ -1930,19 +1983,29 @@ function planVersionOption(plan) {
     return option;
 }
 
-/** Refresh or extend the picker while retaining the selected original when appropriate. */
-function installPlanVersions(selector, entries, older) {
-    const selected = selector.selectedOptions[0];
+/** Drop the saved placeholder when its actual page supplies the same plan. */
+function removePagedPlanPlaceholder(selector, entries) {
     const retained = selector.querySelector("option[data-retained-plan]");
-    if (!older) selector.replaceChildren();
-    else if (retained && entries.some(plan => plan.plan_id === retained.value)) retained.remove();
-    for (const plan of entries) selector.append(planVersionOption(plan));
-    if (!(older || pinnedOriginalPlan) || !selected) return;
+    if (retained && entries.some(plan => plan.plan_id === retained.value)) retained.remove();
+}
+
+/** Keep an explicitly selected original even when absent from the returned page. */
+function restorePlanVersion(selector, selected) {
+    if (!selected) return;
     if (![...selector.options].some(option => option.value === selected.value)) {
         selected.dataset.retainedPlan = "";
         selector.append(selected);
     }
     selector.value = selected.value;
+}
+
+/** Refresh or extend the picker while retaining the selected original when appropriate. */
+function installPlanVersions(selector, entries, older) {
+    const selected = selector.selectedOptions[0];
+    if (older) removePagedPlanPlaceholder(selector, entries);
+    else selector.replaceChildren();
+    for (const plan of entries) selector.append(planVersionOption(plan));
+    if (older || pinnedOriginalPlan) restorePlanVersion(selector, selected);
 }
 
 /** Page original plan identities without activating them. */

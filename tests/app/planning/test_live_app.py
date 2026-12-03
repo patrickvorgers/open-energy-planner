@@ -13,6 +13,7 @@ from aiohttp.test_utils import TestServer
 
 from open_energy_planner import synthetic
 from open_energy_planner.app import create_app
+from open_energy_planner.build_info import BUILD_INFO, HEADER_FIELDS
 from open_energy_planner.optimization.adapters.highs import HighsSolver
 from open_energy_planner.optimization.domain import SolveOptions, Strategy
 from open_energy_planner.planning import CommandMapper
@@ -694,7 +695,36 @@ def test_changed_sources_revoke_commands_and_stale_config_writes_are_rejected(tm
             async with session.post(url + "/v1/observations", json=bad) as response:
                 assert response.status == 400
 
+            await _verify_current_peer_observations(session, url, bad, state["measurement_config"])
+
     asyncio.run(scenario())
+
+
+async def _verify_current_peer_observations(session, url, stale, current):
+    """Reject the old native revision and trace the new receipt into a published plan."""
+    peer = {
+        "X-OEP-View": "commands",
+        **{header: BUILD_INFO[field] or "" for field, header in HEADER_FIELDS.items()},
+    }
+    async with session.post(url + "/v1/observations", json=stale, headers=peer) as response:
+        assert response.status == 409
+        assert await response.text() == "The measurement configuration changed"
+    selected = replace(configuration(), revision=current["revision"])
+    report = report_body(selected, now=datetime.now(UTC), soc=35)
+    async with session.post(url + "/v1/observations", json=report, headers=peer) as response:
+        assert response.status == 200
+        receipt = await response.json()
+    assert receipt["accepted"] is True
+    assert receipt["config_revision"] == current["revision"]
+    assert "plan" not in receipt
+
+    async with session.post(url + "/v1/replan") as response:
+        assert response.status == 200
+    published = await wait_ready(session, url)
+    snapshot = published["plan"]["input_snapshot"]
+    assert snapshot["config_revision"] == current["revision"]
+    assert snapshot["measurement_version"] == receipt["observations"]["measurement_version"]
+    assert snapshot["problem"]["batteries"][0]["battery"]["initial_kwh"] == 0.35
 
 
 @pytest.mark.parametrize(

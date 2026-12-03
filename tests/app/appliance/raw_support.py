@@ -43,6 +43,19 @@ def raw_trace(*, completed=True, conflict=False):
     }
 
 
+def retime_raw_trace(body, end):
+    """Move a fixture to a new end instant while preserving interval durations and sensor alignment."""
+    from open_energy_planner.appliances.cycles.model import instant
+
+    offset = end - instant(body["end"])
+    for field in ("start", "end", "power_reported_at", "energy_reported_at"):
+        body[field] = (instant(body[field]) + offset).isoformat()
+    for field in ("power_states", "energy_states"):
+        for row in body[field]:
+            row["at"] = (instant(row["at"]) + offset).isoformat()
+    return body
+
+
 def dense_raw_trace():
     """Retain frequent genuine quiet-state reports without changing the 3-kW pulse or 23/45-kWh cycle."""
     body = raw_trace()

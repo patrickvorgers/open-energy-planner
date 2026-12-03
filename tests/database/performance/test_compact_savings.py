@@ -1,6 +1,7 @@
 """Long-lived compact results and shared graph collection must stay bounded on every backend."""
 
 from datetime import UTC, datetime, timedelta
+from itertools import batched
 from time import perf_counter
 
 import pytest
@@ -19,12 +20,11 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
     VALUES,
 )
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import canonical, digest
+from tests.database.support.query_evidence import executed_sql, query_count
 
 
-def test_eight_year_daily_query_aggregates_without_loading_all_reports(settlement):
-    """A year costs 219 with storage and 292 without, saving 73. Eight years retain 366 details and 96 monthly bins."""
-    runtime, _store, _docs, engine, _plans = settlement
-    first, end = datetime(2018, 1, 1, tzinfo=UTC), datetime(2026, 1, 1, tzinfo=UTC)
+def _daily_reports(first, end):
+    """Generate the same retained cash evidence for every archived calendar day."""
     totals = {}
     for kind, cost, imported, exported in (
         ("actual", 0.6, 2, 0),
@@ -46,12 +46,10 @@ def test_eight_year_daily_query_aggregates_without_loading_all_reports(settlemen
         "coverage_seconds": 86400,
         "estimated_seconds": 0,
     }
-    batch = []
-    cash_batch = []
     for index in range((end - first).days):
         start = first + timedelta(days=index)
         following = start + timedelta(days=1)
-        report = {
+        yield {
             "day": start.date().isoformat(),
             "timezone": "UTC",
             "start": start.isoformat(),
@@ -74,53 +72,57 @@ def test_eight_year_daily_query_aggregates_without_loading_all_reports(settlemen
             "cash": cash,
             "checkpoint": {},
         }
-        batch.append(
-            {
-                "start": stamp(start),
-                "end": stamp(following),
-                "day": report["day"],
-                "timezone": "UTC",
-                "currency": "EUR",
-                "market_area": "NL",
-                "finalized_at": report["finalized_at"],
-                "payload": canonical(report),
-                "payload_hash": digest(report),
-                **{
-                    f"{kind}_{key}": value
-                    for kind, values in totals.items()
-                    for key, value in values.items()
-                },
-                **{f"{kind}_coverage_seconds": 86400 for kind in totals},
-                "comparison_seconds": 0,
-                "battery_comparison_seconds": 0,
-                "self_consumption_comparison_seconds": 0,
-            }
-        )
-        cash_batch.append(
-            {
-                "start": stamp(start),
-                "end": stamp(following),
-                "day": report["day"],
-                "currency": "EUR",
-                **cash,
-                **{
-                    f"{kind}_{component}": values[component]
-                    for kind, values in totals.items()
-                    for component in CASH_COMPONENTS
-                },
-            }
-        )
-        if len(batch) == 128 or following == end:
-            with engine.begin() as connection:
-                connection.execute(SAVINGS_DAYS.insert(), batch)
-                connection.execute(SAVINGS_UNCAPPED_DAYS.insert(), cash_batch)
-            batch.clear()
-            cash_batch.clear()
-    began = perf_counter()
-    daily = DailySavings(runtime)
-    year = daily.overview(datetime(2023, 1, 1, tzinfo=UTC), datetime(2024, 1, 1, tzinfo=UTC))
-    full = daily.overview(first, end)
-    elapsed = perf_counter() - began
+
+
+def _seed_daily_reports(engine, first, end):
+    """Batch independent original report and compact cash rows outside the measured query."""
+    for reports in batched(_daily_reports(first, end), 128):
+        details, summaries = zip(*(_daily_rows(report) for report in reports), strict=True)
+        with engine.begin() as connection:
+            connection.execute(SAVINGS_DAYS.insert(), list(details))
+            connection.execute(SAVINGS_UNCAPPED_DAYS.insert(), list(summaries))
+
+
+def _daily_rows(report):
+    """Build matching archival and compact cash rows without the production write path."""
+    totals = {kind: scenario["totals"] for kind, scenario in report["scenarios"].items()}
+    common = {
+        "start": stamp(datetime.fromisoformat(report["start"])),
+        "end": stamp(datetime.fromisoformat(report["end"])),
+        "day": report["day"],
+        "currency": "EUR",
+    }
+    details = {
+        **common,
+        "timezone": "UTC",
+        "market_area": "NL",
+        "finalized_at": report["finalized_at"],
+        "payload": canonical(report),
+        "payload_hash": digest(report),
+        **{
+            f"{kind}_{key}": value
+            for kind, values in totals.items()
+            for key, value in values.items()
+        },
+        **{f"{kind}_coverage_seconds": 86400 for kind in totals},
+        "comparison_seconds": 0,
+        "battery_comparison_seconds": 0,
+        "self_consumption_comparison_seconds": 0,
+    }
+    compact = {
+        **common,
+        **report["cash"],
+        **{
+            f"{kind}_{component}": values[component]
+            for kind, values in totals.items()
+            for component in CASH_COMPONENTS
+        },
+    }
+    return details, compact
+
+
+def _assert_year_reports(year):
+    """Verify exact daily evidence and independent measured amounts for 2023."""
     assert year["day_count"] == 365
     assert year["cash"]["actual_cost"] == pytest.approx(219)
     assert year["cash"]["without_battery_cost"] == pytest.approx(292)
@@ -128,6 +130,10 @@ def test_eight_year_daily_query_aggregates_without_loading_all_reports(settlemen
     assert year["cash"]["coverage_seconds"] == 365 * 86400
     assert year["cash"]["aggregation"] == "day"
     assert len(year["days"]) == 365
+
+
+def _assert_full_reports(full):
+    """Verify eight years of calendar bins without returning additional report details."""
     assert len(full["days"]) == 366
     assert len(full["cash"]["chart"]) == 96
     assert full["cash"]["aggregation"] == "month"
@@ -136,6 +142,26 @@ def test_eight_year_daily_query_aggregates_without_loading_all_reports(settlemen
     assert full["cash"]["savings"] == pytest.approx(584.4)
     assert full["day_count"] == 2922
     assert full["details_truncated"] is True
+
+
+def test_eight_year_daily_query_aggregates_without_loading_all_reports(settlement):
+    """A year costs 219 with storage and 292 without, saving 73. Eight years retain 366 details and 96 monthly bins."""
+    runtime, _store, _docs, engine, _plans = settlement
+    first, end = datetime(2018, 1, 1, tzinfo=UTC), datetime(2026, 1, 1, tzinfo=UTC)
+    _seed_daily_reports(engine, first, end)
+
+    began = perf_counter()
+    daily = DailySavings(runtime)
+    with executed_sql(engine) as annual_sql:
+        year = daily.overview(datetime(2023, 1, 1, tzinfo=UTC), datetime(2024, 1, 1, tzinfo=UTC))
+    with executed_sql(engine) as full_sql:
+        full = daily.overview(first, end)
+    elapsed = perf_counter() - began
+
+    _assert_year_reports(year)
+    _assert_full_reports(full)
+    # Totals, calendar bins and bounded daily details each need one SELECT.
+    assert query_count(annual_sql) == query_count(full_sql) == 3
     assert elapsed < 30  # Detect an unbounded read regression, not a hardware benchmark.
 
 

@@ -53,6 +53,17 @@ async def capture(coordinator, entity, power_entity, synthetic):
     """
     if coordinator.closed or "recorder" not in coordinator.hass.config.components:
         return None
+    future = _admit_raw_query(coordinator, entity, power_entity)
+    if future is None:
+        return None
+    result = await _await_raw_query(future)
+    if result is None or coordinator.closed:
+        return None
+    return _bounded_history(coordinator, (entity, power_entity), synthetic, result)
+
+
+def _admit_raw_query(coordinator, entity, power_entity):
+    """Retain one physical Recorder query until it has actually settled."""
     previous = getattr(coordinator, "appliance_raw_history_future", None)
     if previous is not None and not previous.done():
         return None
@@ -64,6 +75,11 @@ async def capture(coordinator, entity, power_entity, synthetic):
     )
     coordinator.appliance_raw_history_future = future
     future.add_done_callback(consume)
+    return future
+
+
+async def _await_raw_query(future):
+    """A cancelled observer or elapsed timeout leaves the retained native query admitted."""
     try:
         result = await asyncio.wait_for(asyncio.shield(future), RAW_QUERY_TIMEOUT_SECONDS)
     except TimeoutError:
@@ -73,9 +89,7 @@ async def capture(coordinator, entity, power_entity, synthetic):
             "Raw appliance Recorder query unavailable. Retaining statistics and continuing historical scan. Retrying on the next history refresh"
         )
         return None
-    if coordinator.closed:
-        return None
-    return _bounded_history(coordinator, entity, power_entity, synthetic, result)
+    return result
 
 
 def _window_states(rows, start, end):
@@ -94,18 +108,18 @@ def _window_states(rows, start, end):
 def _reported_at(hass, identity, rows):
     """Report freshness only from a current HA state with the last recorded value and unit."""
     current = hass.states.get(identity)
-    if (
-        not rows
-        or current is None
-        or current.state != rows[-1]["state"]
-        or current.attributes.get("unit_of_measurement") != rows[-1]["unit"]
-    ):
+    if not rows or current is None:
+        return None
+    last = rows[-1]
+    measured = (current.state, current.attributes.get("unit_of_measurement"))
+    if measured != (last["state"], last["unit"]):
         return None
     return current.last_reported.isoformat()
 
 
-def _bounded_history(coordinator, entity, power_entity, synthetic, result):
+def _bounded_history(coordinator, pair, synthetic, result):
     """Build the raw history report using native timestamps and a hard wire-size limit."""
+    entity, power_entity = pair
     end = dt_util.utcnow()
     start = end - timedelta(hours=RAW_WINDOW_HOURS)
     energy, power = result[entity], result[power_entity]

@@ -1,6 +1,7 @@
 """Capability-driven virtual sensors. Every value remains a proposed command for user automations."""
 
 from homeassistant.components import persistent_notification
+from homeassistant.components.binary_sensor import BinarySensorEntity
 from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
 from homeassistant.const import UnitOfPower
 from homeassistant.core import callback
@@ -14,30 +15,15 @@ from .entity import PlannerEntity, source_device_name
 from .subentries import add_grouped_entities, retire_empty_groups
 
 
-class DeviceTarget(PlannerEntity, SensorEntity):
-    """Expose one battery target or controllable PV on/off proposal under a stable virtual device."""
+class DeviceCommand(PlannerEntity):
+    """Share current-command availability and virtual-device identity across entity platforms."""
 
-    def __init__(self, coordinator, device, key):
-        """Bind stable capability identity, preserving per-device history across target changes."""
-        super().__init__(
-            coordinator,
-            "unit_" + device["id"],
-            key,
-            {"power": "Power target", "mode": "Control mode", "enabled": "Enabled target"}[key],
-        )
+    def __init__(self, coordinator, device, key, name):
+        """Bind the command entity to the source device and its stable key."""
+        super().__init__(coordinator, "unit_" + device["id"], key, name)
         self.device_id, self.kind, self.key = device["id"], device["kind"], key
         self.planning_group = self.kind
         self._attr_device_info["name"] = device.get("name", device["id"])
-        if key == "power":
-            self._attr_device_class = SensorDeviceClass.POWER
-            self._attr_native_unit_of_measurement = UnitOfPower.WATT
-            self._attr_suggested_display_precision = 0
-        else:
-            self._attr_device_class = SensorDeviceClass.ENUM
-            self._attr_translation_key = "battery_mode" if key == "mode" else "solar_enabled"
-            self._attr_options = (
-                ["fixed_power", "follow_grid_target"] if key == "mode" else ["on", "off"]
-            )
 
     def command(self):
         """Read only the currently active complete plan. Disconnection does not invent a fallback target."""
@@ -62,6 +48,39 @@ class DeviceTarget(PlannerEntity, SensorEntity):
             device_item["id"] == self.device_id and device_item["kind"] == self.kind
             for device_item in self.coordinator.devices or []
         )
+
+
+class SolarProductionPermitted(DeviceCommand, BinarySensorEntity):
+    """Expose the current controllable solar production recommendation as a binary state."""
+
+    def __init__(self, coordinator, device):
+        """Use the same virtual device as the existing solar command sensor."""
+        super().__init__(coordinator, device, "enabled", "Production permitted")
+
+    @property
+    def is_on(self):
+        """Return the requested permission, with no state if a current command is absent."""
+        command = self.command()
+        return command.enabled if command is not None else None
+
+
+class DeviceTarget(DeviceCommand, SensorEntity):
+    """Expose the existing battery targets and solar enum to Home Assistant automations."""
+
+    def __init__(self, coordinator, device, key):
+        """Preserve the existing target names, units and enum states."""
+        name = {"power": "Power target", "mode": "Control mode", "enabled": "Enabled target"}[key]
+        super().__init__(coordinator, device, key, name)
+        if key == "power":
+            self._attr_device_class = SensorDeviceClass.POWER
+            self._attr_native_unit_of_measurement = UnitOfPower.WATT
+            self._attr_suggested_display_precision = 0
+        else:
+            self._attr_device_class = SensorDeviceClass.ENUM
+            self._attr_translation_key = "battery_mode" if key == "mode" else "solar_enabled"
+            self._attr_options = (
+                ["fixed_power", "follow_grid_target"] if key == "mode" else ["on", "off"]
+            )
 
     @property
     def native_value(self):
@@ -152,6 +171,11 @@ class DeviceConfiguration(PlannerEntity, SensorEntity):
         return {"energy_entity": device.get("energy_entity")}
 
 
+def _solar_command_allowed(device: dict) -> bool:
+    """Only configured solar sources with on/off curtailment can expose a command."""
+    return device.get("configured", True) and device.get("can_curtail", True)
+
+
 def _capability_keys(device: dict) -> list[str]:
     """List available diagnostics and the confirmed device's command capabilities."""
     keys = ["config_" + key for key in property_values(device)]
@@ -165,7 +189,7 @@ def _capability_keys(device: dict) -> list[str]:
         keys.append("reserve_status")
         if configured:
             keys.extend(("power", "mode"))
-    elif configured and device.get("can_curtail", True):
+    elif _solar_command_allowed(device):
         keys.append("enabled")
     return keys
 
@@ -179,14 +203,14 @@ def _device_sensor(coordinator, device: dict, key: str) -> PlannerEntity:
     return DeviceTarget(coordinator, device, key)
 
 
-async def register_devices(hass, entry, async_add_entities):
+async def register_devices(hass, entry, async_add_entities, *, domain="sensor"):
     """Add/remove entity capabilities as the app-owned catalogue changes, using stable IDs and subscriptions."""
     coordinator = entry.runtime_data
     from homeassistant.components.energy.data import async_get_manager
 
     energy = await async_get_manager(hass)
     entities = {}
-    pending = set()
+    pending = {}
 
     async def remove(identity, entity):
         """Remove a withdrawn capability instead of leaving a silent stale command entity behind."""
@@ -195,7 +219,7 @@ async def register_devices(hass, entry, async_add_entities):
                 await entity.async_remove()
             registry = er.async_get(hass)
             entity_id = registry.async_get_entity_id(
-                "sensor", "open_energy_planner", entity.unique_id
+                domain, "open_energy_planner", entity.unique_id
             )
             if entity_id:
                 device_id = registry.async_get(entity_id).device_id
@@ -210,8 +234,10 @@ async def register_devices(hass, entry, async_add_entities):
                         notification_id=f"oep_capability_{entry.entry_id}_{identity}",
                     )
         finally:
-            pending.discard(identity)
+            restored_while_pending = pending.pop(identity)
             retire_empty_groups(coordinator)
+        if restored_while_pending:
+            update()
 
     def named_definitions():
         """Use Energy source names and include the grid's separate diagnostic definition."""
@@ -239,6 +265,10 @@ async def register_devices(hass, entry, async_add_entities):
         """Resolve current capability identities and refresh existing virtual device names."""
         configured = {}
         for device in named_definitions():
+            if domain == "binary_sensor":
+                if device["kind"] == "solar" and _solar_command_allowed(device):
+                    configured[("unit_" + device["id"], "enabled")] = device
+                continue
             identity = "grid" if device["kind"] == "grid" else "unit_" + device["id"]
             devices = dr.async_get(hass)
             registered = devices.async_get_device_by_identifier(
@@ -267,23 +297,35 @@ async def register_devices(hass, entry, async_add_entities):
         if legacy_device and not er.async_entries_for_device(registry, legacy_device.id):
             devices.async_remove_device(legacy_device.id)
 
+    def remove_withdrawn(configured):
+        """Schedule removal when a device no longer offers the same command capability."""
+        for identity, entity in list(entities.items()):
+            if identity not in configured or configured[identity]["kind"] != entity.kind:
+                entities.pop(identity)
+                pending[identity] = False
+                entry.async_create_task(
+                    hass, remove(identity, entity), "Remove withdrawn OEP target"
+                )
+
     @callback
     def update():
         """Reconcile only capability identities. Unchanged targets do not recreate entities."""
         configured = configured_capabilities()
-        remove_legacy_battery()
-        for identity, entity in list(entities.items()):
-            if identity not in configured or configured[identity]["kind"] != entity.kind:
-                entities.pop(identity)
-                pending.add(identity)
-                entry.async_create_task(
-                    hass, remove(identity, entity), "Remove withdrawn OEP target"
-                )
+        if domain == "sensor":
+            remove_legacy_battery()
+        remove_withdrawn(configured)
         added = []
         for identity, device in configured.items():
-            if identity in entities or identity in pending:
+            if identity in pending:
+                pending[identity] = True
                 continue
-            entity = _device_sensor(coordinator, device, identity[1])
+            if identity in entities:
+                continue
+            entity = (
+                SolarProductionPermitted(coordinator, device)
+                if domain == "binary_sensor"
+                else _device_sensor(coordinator, device, identity[1])
+            )
             entities[identity] = entity
             added.append(entity)
         if added:

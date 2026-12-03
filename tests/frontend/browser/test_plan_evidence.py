@@ -1211,7 +1211,7 @@ def test_forecast_price_intervals_are_dotted_in_current_and_original_charts(app_
         open_chart_series(page, chart_id).get_by_label("Import rate", exact=True).uncheck()
         open_chart_series(page, chart_id).get_by_label("Import rate", exact=True).check()
         assert _rendered_plan_price_intervals(page, chart_id) == expected
-    _assert_price_rate_provenance(page, kinds)
+    _assert_price_tooltip_excludes_provenance(page, kinds)
     if kinds == ("published", "forecast"):
         page.locator("#price-chart").scroll_into_view_if_needed()
         page.screenshot(path=f"results/ci/current-price-lines-{page.viewport_size['width']}.png")
@@ -1291,9 +1291,9 @@ def _rendered_plan_price_intervals(page, chart_id):
     )
 
 
-def _assert_price_rate_provenance(page, kinds):
-    """Match each original interval's tooltip to the independently set rate provenance."""
-    for interval_index, kind in enumerate(kinds):
+def _assert_price_tooltip_excludes_provenance(page, kinds):
+    """Keep the price tooltip compact while the chart retains the original rate strokes."""
+    for interval_index in range(len(kinds)):
         page.evaluate(
             """index => {
                 const chart = Chart.getChart(document.getElementById('price-chart'));
@@ -1302,11 +1302,11 @@ def _assert_price_rate_provenance(page, kinds):
             }""",
             interval_index,
         )
-        label = {
-            "published": "Published market rate",
-            "forecast": "Forecast market rate",
-        }.get(kind, "Market rate provenance unclassified")
-        expect(page.locator("#price-chart-tooltip")).to_contain_text(label)
+        tooltip = page.locator("#price-chart-tooltip")
+        expect(tooltip).to_be_visible()
+        expect(tooltip).not_to_contain_text("market rate provenance")
+        expect(tooltip).not_to_contain_text("Published market rate")
+        expect(tooltip).not_to_contain_text("Forecast market rate")
 
 
 @pytest.mark.parametrize("app_site", ["savings"], indirect=True)

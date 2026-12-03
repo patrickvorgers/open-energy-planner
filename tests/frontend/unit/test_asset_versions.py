@@ -36,6 +36,14 @@ def test_asset_versions_freeze_bytes_and_leave_private_responses_uncached(tmp_pa
             assert "script-src 'self'" in response.headers["Content-Security-Policy"]
             head = await first.head(prefix + "sample.js")
             assert head.status == 200 and await head.read() == b""
+            assert head.headers["Cache-Control"] == response.headers["Cache-Control"]
+            assert (
+                head.headers["Content-Security-Policy"]
+                == response.headers["Content-Security-Policy"]
+            )
+            assert (
+                head.headers["X-Content-Type-Options"] == response.headers["X-Content-Type-Options"]
+            )
             for path in (
                 prefix + "escape.txt",
                 prefix + "%2e%2e/private.txt",

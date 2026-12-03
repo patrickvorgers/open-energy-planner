@@ -38,6 +38,33 @@ def test_forecast_quality_daily_baseline_missing_data_and_model_decision_separat
     supplies isolated desktop and touch-sized mobile browser contexts.
     """
     page, url = app_page
+    body, rows, start = _serve_incomplete_household_day(page)
+    page.goto(url + "/quality")
+    if not urlsplit(url).path:
+        page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+        page.get_by_role("button", name="Connect", exact=True).click()
+    expect(page.locator("#quality-status")).to_contain_text("Day 10/26/2026")
+    expect(page.locator("#quality-charts")).to_contain_text("Original weekday model")
+    _assert_incomplete_household_day(page, url)
+    _complete_household_measurements(page, body, rows)
+    _assert_scored_household_day(page, start)
+    _assert_older_household_days(page)
+    _assert_repeated_hour_evidence(page, body, rows)
+    choose_day(page, "2026-10-26")
+    expect(page.locator("#quality-status")).to_contain_text("Day 10/26/2026")
+    page.route(
+        "**/v1/forecast-quality/days/2026-10-26",
+        lambda route: route.fulfill(status=503, body="Unavailable"),
+    )
+    page.get_by_role("button", name="Refresh evidence", exact=True).click()
+    expect(page.locator("#quality-status")).to_contain_text("Cannot read forecast quality (503)")
+    expect(page.locator("#quality-charts canvas")).to_have_count(0)
+    expect(page.locator(".quality-current-model")).to_have_count(0)
+    expect(page.locator("#quality-models article")).to_have_count(0)
+
+
+def _serve_incomplete_household_day(page):
+    """Serve one retained day with a missing measurement and a separate model decision."""
     start = datetime(2026, 10, 25, 23, tzinfo=UTC)
     rows = [
         {
@@ -127,12 +154,11 @@ def test_forecast_quality_daily_baseline_missing_data_and_model_decision_separat
     )
     page.route("**/v1/forecast-quality/days/2026-10-26", lambda route: route.fulfill(json=body))
     page.route("**/v1/models", lambda route: route.fulfill(json=selection))
-    page.goto(url + "/quality")
-    if not urlsplit(url).path:
-        page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-        page.get_by_role("button", name="Connect", exact=True).click()
-    expect(page.locator("#quality-status")).to_contain_text("Day 10/26/2026")
-    expect(page.locator("#quality-charts")).to_contain_text("Original weekday model")
+    return body, rows, start
+
+
+def _assert_incomplete_household_day(page, url):
+    """Preserve the missing measurement and visible original forecast despite current model state."""
     evidence = show_hour(page)
     expect(evidence).to_contain_text("Measured hours: 23 of 24: Comparable pairs: 23")
     expect(evidence).to_contain_text("MAE: Unavailable kWh/hour")
@@ -168,6 +194,25 @@ def test_forecast_quality_daily_baseline_missing_data_and_model_decision_separat
         "hiddenCanvasLegend": True,
     }
     expect(page.locator(".quality-evidence-controls input")).to_have_count(2)
+    _capture_responsive_household_chart(page, url)
+    tooltip = page.locator("#quality-chart-0").evaluate(
+        """canvas => {
+            const chart = Chart.getChart(canvas);
+            chart.tooltip.setActiveElements(chart.data.datasets.map((_, datasetIndex) => ({datasetIndex, index: 1})), {x: 0, y: 0});
+            chart.update();
+            return chart.tooltip.body.map(row => row.lines.join(' '));
+        }"""
+    )
+    assert tooltip == [
+        "Measured: Unavailable kWh",
+        "Original weekday model: Original choice: 1.000 kWh",
+    ]
+    expect(show_hour(page, 1)).to_contain_text("Measured: Unavailable kWh")
+    page.get_by_role("button", name="Close hourly evidence", exact=True).click()
+
+
+def _capture_responsive_household_chart(page, url):
+    """Check the actual day and refresh controls as the chart resizes."""
     original_size = page.viewport_size
     alternate_size = {"width": 1000 if original_size["width"] <= 640 else 375, "height": 900}
     for viewport in (original_size, alternate_size, original_size):
@@ -193,20 +238,10 @@ def test_forecast_quality_daily_baseline_missing_data_and_model_decision_separat
         path=f"results/ci/quality-refresh-alignment-{original_size['width']}-{'ingress' in url}.png",
         full_page=True,
     )
-    tooltip = page.locator("#quality-chart-0").evaluate(
-        """canvas => {
-            const chart = Chart.getChart(canvas);
-            chart.tooltip.setActiveElements(chart.data.datasets.map((_, datasetIndex) => ({datasetIndex, index: 1})), {x: 0, y: 0});
-            chart.update();
-            return chart.tooltip.body.map(row => row.lines.join(' '));
-        }"""
-    )
-    assert tooltip == [
-        "Measured: Unavailable kWh",
-        "Original weekday model: Original choice: 1.000 kWh",
-    ]
-    expect(show_hour(page, 1)).to_contain_text("Measured: Unavailable kWh")
-    page.get_by_role("button", name="Close hourly evidence", exact=True).click()
+
+
+def _complete_household_measurements(page, body, rows):
+    """Complete the missing hour and offer a newer day without selecting it."""
     body["series"][0]["rows"] = [
         {
             **row,
@@ -245,6 +280,10 @@ def test_forecast_quality_daily_baseline_missing_data_and_model_decision_separat
         ),
     )
     page.get_by_role("button", name="Refresh evidence", exact=True).click()
+
+
+def _assert_scored_household_day(page, start):
+    """Keep exactly the selected day, complete score and original keyboard chart controls."""
     expect(page.locator("#quality-status")).to_contain_text("Day 10/26/2026")
     expect_day(page, "2026-10-26")
     expect(page.locator("#quality-charts")).to_contain_text("24 of 24 hours measured.")
@@ -292,6 +331,10 @@ def test_forecast_quality_daily_baseline_missing_data_and_model_decision_separat
     expect(evidence).to_contain_text(expected_hour)
     page.locator("#quality-chart-0").press("Escape")
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+
+
+def _assert_older_household_days(page):
+    """Load the previous archive index without displacing the selected day."""
     page.route(
         "**/v1/forecast-quality/days?before=2026-10-27",
         lambda route: route.fulfill(
@@ -311,6 +354,10 @@ def test_forecast_quality_daily_baseline_missing_data_and_model_decision_separat
     expect_day(page, "2026-10-26")
     expect(show_hour(page)).to_be_visible()
     page.locator("#quality-chart-0").press("Escape")
+
+
+def _assert_repeated_hour_evidence(page, body, rows):
+    """Keep two same-looking fall-back hours distinct in their original chart interval."""
     # Repeated local hours keep independent rows without exposing timezone names.
     fold_body = deepcopy(body)
     fold_body.update(day="2026-10-25", start="2026-10-24T22:00:00Z", end="2026-10-25T23:00:00Z")
@@ -345,17 +392,6 @@ def test_forecast_quality_daily_baseline_missing_data_and_model_decision_separat
         arg=expected_title,
     )
     assert canvas.evaluate("canvas => Chart.getChart(canvas).tooltip.title") == expected_title
-    choose_day(page, "2026-10-26")
-    expect(page.locator("#quality-status")).to_contain_text("Day 10/26/2026")
-    page.route(
-        "**/v1/forecast-quality/days/2026-10-26",
-        lambda route: route.fulfill(status=503, body="Unavailable"),
-    )
-    page.get_by_role("button", name="Refresh evidence", exact=True).click()
-    expect(page.locator("#quality-status")).to_contain_text("Cannot read forecast quality (503)")
-    expect(page.locator("#quality-charts canvas")).to_have_count(0)
-    expect(page.locator(".quality-current-model")).to_have_count(0)
-    expect(page.locator("#quality-models article")).to_have_count(0)
 
 
 def test_model_status_distinguishes_actual_forecast_preference_and_decision_evidence(app_page):
@@ -499,6 +535,17 @@ def test_quality_current_models_filter_without_midnight_history_and_clear_failur
     """Current model rows remain available without midnight history and follow the device filter."""
     page, url = app_page
     page.clock.install()
+    _serve_current_models_without_history(page)
+    page.goto(url + "/quality")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    _assert_current_model_filters(page)
+    _assert_current_model_recovery(page)
+    _assert_installation_omits_forecast_models(page, url)
+
+
+def _serve_current_models_without_history(page):
+    """Provide current model state independently of the missing archived day list."""
     requirement = "Available PV needs uncurtailed, independent production evidence"
     models = [
         {
@@ -540,9 +587,10 @@ def test_quality_current_models_filter_without_midnight_history_and_clear_failur
             }
         ),
     )
-    page.goto(url + "/quality")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+
+
+def _assert_current_model_filters(page):
+    """Check source filtering, retained disclosure and responsive layout for current models."""
     rows = page.locator("#quality-models article")
     expect(rows).to_have_count(1)
     expect(rows.first.locator("dd")).to_have_text(["Active", "Baseline", "0 of 3 required"])
@@ -562,6 +610,11 @@ def test_quality_current_models_filter_without_midnight_history_and_clear_failur
         page.set_viewport_size({"width": width, "height": 1000})
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
         page.screenshot(path=f"results/ci/model-insights-{width}.png", full_page=True)
+
+
+def _assert_current_model_recovery(page):
+    """Keep current model failure, fallback, missing archive and empty availability distinct."""
+    rows = page.locator("#quality-models article")
     page.route("**/v1/models", lambda route: route.fulfill(status=503, body="Unavailable"))
     page.get_by_role("button", name="Refresh evidence", exact=True).click()
     expect(page.locator("#quality-status")).to_contain_text("Cannot read forecast quality")
@@ -598,6 +651,10 @@ def test_quality_current_models_filter_without_midnight_history_and_clear_failur
     expect(page.locator("#quality-status")).to_contain_text(
         "No daily forecasts or current model status available yet"
     )
+
+
+def _assert_installation_omits_forecast_models(page, url):
+    """Keep model reads with Forecast Quality while the Installation refresh remains active."""
     page.route("**/v1/models", lambda route: route.abort())
     page.goto(url + "/setup")
     model_requests = []
@@ -821,6 +878,34 @@ def test_device_forecasts_share_daily_quality_without_replacing_midnight_evidenc
 ):
     """Keep midnight evidence and separate complete measurements from comparison eligibility on desktop/mobile and ingress."""
     page, url = app_page
+    source = _serve_retained_device_quality(page, score_eligible)
+    page.goto(url + "/consumers")
+    if not urlsplit(url).path:
+        page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+        page.get_by_role("button", name="Connect", exact=True).click()
+    expect(page.get_by_role("heading", level=1)).to_have_text("Forecast quality")
+    expect(
+        page.get_by_role("navigation").get_by_role("link", name="Device forecasts", exact=True)
+    ).to_have_count(0)
+    expect_day(page, "2026-10-25")
+    choose_day(page, "2026-10-26")
+    _assert_heat_device_selected(page)
+    _assert_live_device_measurements(page, source)
+    capture = Path("results/ci")
+    capture.mkdir(parents=True, exist_ok=True)
+    suffix = f"{page.viewport_size['width']}-{'ingress' if urlsplit(url).path else 'standalone'}"
+    page.screenshot(path=str(capture / f"unified-forecasts-{suffix}-today.png"), full_page=True)
+    evidence = show_hour(page)
+    expect(evidence).to_contain_text("Midnight heat model")
+    expect(evidence).to_contain_text("Temperature features: Used")
+    page.locator("#quality-chart-0").press("Escape")
+    choose_day(page, "2026-10-25")
+    _assert_original_device_day(page, score_eligible)
+    page.screenshot(path=str(capture / f"unified-forecasts-{suffix}-yesterday.png"), full_page=True)
+
+
+def _serve_retained_device_quality(page, score_eligible):
+    """Expose today's retained measurement and the original longer local day."""
     start = datetime(2026, 10, 25, 23, tzinfo=UTC)
     page.clock.set_fixed_time(start + timedelta(minutes=30))
     rows = [
@@ -882,6 +967,32 @@ def test_device_forecasts_share_daily_quality_without_replacing_midnight_evidenc
             },
         },
     }
+    yesterday = _previous_device_quality_day(body, start, score_eligible)
+    page.route(
+        "**/v1/forecast-quality/days",
+        lambda route: route.fulfill(
+            json={
+                "days": ["2026-10-26", "2026-10-25"],
+                "next_before": None,
+                "timezone": "Europe/Amsterdam",
+            }
+        ),
+    )
+    page.route("**/v1/forecast-quality/days/2026-10-26", lambda route: route.fulfill(json=body))
+    page.route(
+        "**/v1/forecast-quality/days/2026-10-25", lambda route: route.fulfill(json=yesterday)
+    )
+    page.route(
+        "**/v1/models",
+        lambda route: route.fulfill(
+            json={"explanation": "Independent model selection", "issue": None, "models": []}
+        ),
+    )
+    return source
+
+
+def _previous_device_quality_day(body, start, score_eligible):
+    """Generate the 25-hour archived day and its independently controlled comparison eligibility."""
     yesterday = deepcopy(body)
     prior_day_start = start - timedelta(hours=25)
     yesterday.update(
@@ -913,36 +1024,11 @@ def test_device_forecasts_share_daily_quality_without_replacing_midnight_evidenc
             }
             for interval_index in range(25)
         ]
-    page.route(
-        "**/v1/forecast-quality/days",
-        lambda route: route.fulfill(
-            json={
-                "days": ["2026-10-26", "2026-10-25"],
-                "next_before": None,
-                "timezone": "Europe/Amsterdam",
-            }
-        ),
-    )
-    page.route("**/v1/forecast-quality/days/2026-10-26", lambda route: route.fulfill(json=body))
-    page.route(
-        "**/v1/forecast-quality/days/2026-10-25", lambda route: route.fulfill(json=yesterday)
-    )
-    page.route(
-        "**/v1/models",
-        lambda route: route.fulfill(
-            json={"explanation": "Independent model selection", "issue": None, "models": []}
-        ),
-    )
-    page.goto(url + "/consumers")
-    if not urlsplit(url).path:
-        page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-        page.get_by_role("button", name="Connect", exact=True).click()
-    expect(page.get_by_role("heading", level=1)).to_have_text("Forecast quality")
-    expect(
-        page.get_by_role("navigation").get_by_role("link", name="Device forecasts", exact=True)
-    ).to_have_count(0)
-    expect_day(page, "2026-10-25")
-    choose_day(page, "2026-10-26")
+    return yesterday
+
+
+def _assert_heat_device_selected(page):
+    """Keep the prior device filter independent of available original group evidence."""
     page.get_by_role("button", name="Devices", exact=True).click()
     expect(page.locator("#quality-charts canvas")).to_have_count(1)
     page.get_by_label("Device", exact=True).select_option("heat")
@@ -956,6 +1042,10 @@ def test_device_forecasts_share_daily_quality_without_replacing_midnight_evidenc
     expect(page.locator("#quality-charts canvas")).to_have_count(1)
     expect(page.locator("#quality-charts .quality-current-model")).to_have_count(0)
     page.get_by_label("Device", exact=True).select_option("heat")
+
+
+def _assert_live_device_measurements(page, source):
+    """Refresh current measurements without inventing a score or dropping the original overlay."""
     expect(page.locator(".quality-coverage")).to_contain_text("Day in progress")
     expect(page.locator(".quality-daily")).to_contain_text("Not scored yet")
     assert (
@@ -977,15 +1067,10 @@ def test_device_forecasts_share_daily_quality_without_replacing_midnight_evidenc
                 && !chart.getDatasetMeta(0).data[0].skip;
         }"""
     )
-    capture = Path("results/ci")
-    capture.mkdir(parents=True, exist_ok=True)
-    suffix = f"{page.viewport_size['width']}-{'ingress' if urlsplit(url).path else 'standalone'}"
-    page.screenshot(path=str(capture / f"unified-forecasts-{suffix}-today.png"), full_page=True)
-    evidence = show_hour(page)
-    expect(evidence).to_contain_text("Midnight heat model")
-    expect(evidence).to_contain_text("Temperature features: Used")
-    page.locator("#quality-chart-0").press("Escape")
-    choose_day(page, "2026-10-25")
+
+
+def _assert_original_device_day(page, score_eligible):
+    """Keep complete measurements and comparison eligibility separate on the 25-hour day."""
     expect(page.get_by_label("Device", exact=True)).to_have_value("heat")
     expect(page.locator(".quality-daily")).to_contain_text(
         re.compile(r"Difference1[.,]25 kWh") if score_eligible else "DifferenceNot scored yet"
@@ -1009,8 +1094,6 @@ def test_device_forecasts_share_daily_quality_without_replacing_midnight_evidenc
     expect(page.get_by_text("How forecasts and accuracy work", exact=True)).to_have_count(0)
     assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
 
-    page.screenshot(path=str(capture / f"unified-forecasts-{suffix}-yesterday.png"), full_page=True)
-
 
 @pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
 @pytest.mark.parametrize(
@@ -1029,6 +1112,26 @@ def test_solar_satellite_reference_units_coverage_and_shared_subject_selection(a
     page.on("pageerror", lambda error: errors.append(str(error)))
     start = datetime(2026, 10, 25, 23, tzinfo=UTC)
     page.clock.set_fixed_time(start + timedelta(hours=28))
+    body, original = _serve_retained_solar_quality(page, start)
+    page.goto(url + "/quality")
+    if not urlsplit(url).path:
+        page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+        page.get_by_role("button", name="Connect", exact=True).click()
+    _assert_solar_subject(page)
+    capture = Path("results/ci/solar-forecast-diagnostics")
+    capture.mkdir(parents=True, exist_ok=True)
+    _assert_current_solar_model(page, capture)
+    _assert_original_solar_hour(page, url)
+    _assert_satellite_overlay_keeps_scores(page, capture, url, original)
+    _assert_retained_solar_selection(page)
+    _assert_solar_recovery_keeps_archive(page, body, original)
+    page.get_by_role("button", name="Household", exact=True).click()
+    expect(page.get_by_role("link", name="Appliances settings", exact=True)).to_be_visible()
+    assert not errors
+
+
+def _solar_quality_samples(start):
+    """Keep synthetic per-hour power and radiation inputs paired with original time bounds."""
     predicted = (
         0,
         0,
@@ -1144,6 +1247,21 @@ def test_solar_satellite_reference_units_coverage_and_shared_subject_selection(a
         }
         for index in range(24)
     ]
+    radiation = [
+        {
+            "start": row["start"],
+            "end": row["end"],
+            "forecast_w_m2": forecast_ghi[index],
+            "satellite_w_m2": satellite_ghi[index],
+        }
+        for index, row in enumerate(rows)
+    ]
+    return predicted, rows, radiation
+
+
+def _serve_retained_solar_quality(page, start):
+    """Serve the original Solar archive, its alternative, and independent current model state."""
+    predicted, rows, radiation = _solar_quality_samples(start)
     metrics = dict.fromkeys(("mae_kwh", "bias_kwh", "rmse_kwh", "wape_percent"))
     original = {
         "id": "roof",
@@ -1184,16 +1302,25 @@ def test_solar_satellite_reference_units_coverage_and_shared_subject_selection(a
         "observed_hours": 23,
         "hours": 24,
         "issue": None,
-        "rows": [
-            {
-                "start": row["start"],
-                "end": row["end"],
-                "forecast_w_m2": forecast_ghi[index],
-                "satellite_w_m2": satellite_ghi[index],
-            }
-            for index, row in enumerate(rows)
-        ],
+        "rows": radiation,
     }
+    body = _solar_quality_document(start, original)
+    page.route(
+        "**/v1/forecast-quality/days",
+        lambda route: route.fulfill(json={"days": ["2026-10-26"], "next_before": None}),
+    )
+    page.route("**/v1/forecast-quality/days/2026-10-26", lambda route: route.fulfill(json=body))
+    page.route(
+        "**/v1/models",
+        lambda route: route.fulfill(
+            json={"models": [], "issue": None, "explanation": "Independent energy evaluation"}
+        ),
+    )
+    return body, original
+
+
+def _solar_quality_document(start, original):
+    """Keep the archive and current complete-comparison evidence in the same response."""
     household = {
         **original,
         "id": "household",
@@ -1202,7 +1329,7 @@ def test_solar_satellite_reference_units_coverage_and_shared_subject_selection(a
         "radiation": None,
         "alternatives": [],
     }
-    body = {
+    return {
         "day": "2026-10-26",
         "start": start.isoformat(),
         "end": (start + timedelta(days=1)).isoformat(),
@@ -1254,21 +1381,10 @@ def test_solar_satellite_reference_units_coverage_and_shared_subject_selection(a
             }
         },
     }
-    page.route(
-        "**/v1/forecast-quality/days",
-        lambda route: route.fulfill(json={"days": ["2026-10-26"], "next_before": None}),
-    )
-    page.route("**/v1/forecast-quality/days/2026-10-26", lambda route: route.fulfill(json=body))
-    page.route(
-        "**/v1/models",
-        lambda route: route.fulfill(
-            json={"models": [], "issue": None, "explanation": "Independent energy evaluation"}
-        ),
-    )
-    page.goto(url + "/quality")
-    if not urlsplit(url).path:
-        page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-        page.get_by_role("button", name="Connect", exact=True).click()
+
+
+def _assert_solar_subject(page):
+    """Select one Solar source without replacing the selected day or showing unrelated controls."""
     expect(page.locator("#quality-charts h2")).to_have_text("Household consumption")
     solar = page.get_by_role("button", name="Solar", exact=True)
     solar.focus()
@@ -1284,7 +1400,10 @@ def test_solar_satellite_reference_units_coverage_and_shared_subject_selection(a
     expect(
         page.get_by_role("table", name="Model comparison for this day", exact=True)
     ).to_be_visible()
-    # The current choice is deliberately different from the frozen day's ML forecast.
+
+
+def _assert_current_solar_model(page, capture):
+    """Compare the current selection with the retained original and its training evidence."""
     current = page.locator(".quality-current-summary")
     expect(page.locator(".quality-original-model")).to_have_text(
         "Forecast used on 10/26/2026: ML forecast"
@@ -1302,12 +1421,14 @@ def test_solar_satellite_reference_units_coverage_and_shared_subject_selection(a
     expect(
         comparison.get_by_text("10/25/2026: Production measurements are incomplete.")
     ).to_be_visible()
-    capture = Path("results/ci/solar-forecast-diagnostics")
-    capture.mkdir(parents=True, exist_ok=True)
     page.evaluate("window.scrollTo(0, 0)")
     page.screenshot(
         path=str(capture / f"forecast-quality-{page.viewport_size['width']}.png"), full_page=True
     )
+
+
+def _assert_original_solar_hour(page, url):
+    """Verify original energy, alternative output and separate radiation for the same selected hour."""
     page.get_by_text("Current model and learning", exact=True).click()
     evidence = show_hour(page, 12)
     expect(evidence).to_contain_text("Measured: Unavailable kWh")
@@ -1342,6 +1463,12 @@ def test_solar_satellite_reference_units_coverage_and_shared_subject_selection(a
     )
     evidence.get_by_role("button", name="Close hourly evidence", exact=True).click()
     expect(evidence).to_be_hidden()
+
+
+def _assert_satellite_overlay_keeps_scores(page, capture, url, original):
+    """Keep radiation visibility and score eligibility independent of the original forecast."""
+    canvas = page.locator("#quality-chart-0")
+    solar = page.get_by_role("button", name="Solar", exact=True)
     marker = page.evaluate(
         "value => new Date(value).toLocaleString(undefined, {year:'numeric', month:'numeric', day:'numeric', hour:'numeric', minute:'2-digit', timeZone:'Europe/Amsterdam'})",
         original["radiation"]["complete_until"],
@@ -1388,11 +1515,20 @@ def test_solar_satellite_reference_units_coverage_and_shared_subject_selection(a
         solar.evaluate("button => getComputedStyle(button).backgroundColor") == "rgba(0, 0, 0, 0)"
     )
     assert solar.evaluate("button => getComputedStyle(button).borderBottomWidth") == "3px"
+
+
+def _assert_retained_solar_selection(page):
+    """Return to the same source and day after inspecting the devices without evidence."""
     page.get_by_role("button", name="Devices", exact=True).click()
     expect(page.locator("#quality-charts canvas")).to_have_count(0)
     expect_day(page, "2026-10-26")
     page.get_by_role("button", name="Solar", exact=True).click()
     expect(page.get_by_label("Solar source", exact=True)).to_have_value("roof")
+
+
+def _assert_solar_recovery_keeps_archive(page, body, original):
+    """Handle a satellite failure and changing current model without replacing captured provenance."""
+    current = page.locator(".quality-current-summary")
     original["radiation"]["issue"] = (
         "Satellite refresh failed. Retained observations are shown. Retry after ten minutes."
     )
@@ -1423,6 +1559,3 @@ def test_solar_satellite_reference_units_coverage_and_shared_subject_selection(a
         )
         == 0.90
     )
-    page.get_by_role("button", name="Household", exact=True).click()
-    expect(page.get_by_role("link", name="Appliances settings", exact=True)).to_be_visible()
-    assert not errors

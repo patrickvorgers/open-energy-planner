@@ -159,6 +159,22 @@ class OriginScore:
     service_mae_kwh: float
 
 
+def _validate_window_bounds(window, created):
+    """Require the exact simulated window and prohibit using measurements acquired later."""
+    if (
+        window.origin != window.initialized_at + timedelta(hours=window.origin_delay_hours)
+        or window.end != window.origin + timedelta(hours=PLANNING_HORIZON_HOURS)
+        or window.matched_hours != PLANNING_HORIZON_HOURS
+    ):
+        raise ValueError("Invalid historical solar forecast window")
+    if (
+        not aware(window.training_end) <= aware(window.origin)
+        or not aware(window.training_end) <= aware(window.model_created_at) <= created
+        or aware(window.end) > created
+    ):
+        raise ValueError("Invalid historical solar forecast window")
+
+
 @dataclass(frozen=True)
 class HistoricalForecastAssessment:
     """Derive admission from complete matched windows rather than trusting a persisted eligibility flag."""
@@ -192,8 +208,8 @@ class HistoricalForecastAssessment:
         )
         object.__setattr__(self, "unique_hours", len(actual_hours))
 
-    def _expected_origins(self):
-        """Validate the evidence identity and enumerate supported run and delay pairs."""
+    def _validate_replay_identity(self):
+        """Require the supported forecast policy and exact hexadecimal evidence references."""
         if (
             self.policy != BACKTEST_POLICY
             or self.weather_policy != FORECAST_WEATHER_POLICY
@@ -207,6 +223,10 @@ class HistoricalForecastAssessment:
                 or any(character not in "0123456789abcdef" for character in digest)
             ):
                 raise ValueError("Invalid historical solar forecast reference")
+
+    def _expected_origins(self):
+        """Enumerate the complete predetermined run and simulation-delay pairs."""
+        self._validate_replay_identity()
         if (
             len(self.run_initializations) != BACKTEST_RUN_COUNT
             or tuple(sorted(set(self.run_initializations))) != self.run_initializations
@@ -223,21 +243,9 @@ class HistoricalForecastAssessment:
         found, actual_hours = set(), set()
         for window in self.windows:
             key = window.initialized_at, window.origin_delay_hours
-            if (
-                key not in expected
-                or key in found
-                or window.origin
-                != window.initialized_at + timedelta(hours=window.origin_delay_hours)
-                or window.end != window.origin + timedelta(hours=PLANNING_HORIZON_HOURS)
-                or window.matched_hours != PLANNING_HORIZON_HOURS
-            ):
+            if key not in expected or key in found:
                 raise ValueError("Invalid historical solar forecast window")
-            if (
-                not aware(window.training_end) <= aware(window.origin)
-                or not aware(window.training_end) <= aware(window.model_created_at) <= created
-                or aware(window.end) > created
-            ):
-                raise ValueError("Invalid historical solar forecast window")
+            _validate_window_bounds(window, created)
             for value in (window.baseline_mae_kwh, window.model_mae_kwh, window.service_mae_kwh):
                 if type(value) not in (int, float) or not isfinite(value) or value < 0:
                     raise ValueError("Invalid historical solar forecast score")
@@ -426,29 +434,7 @@ def _measured_production(source, inverter, bounded_history, now):
     return actual
 
 
-def _archive_historical_fit(store, result, origin, runs, site):
-    """Archive a fit and the original inputs needed to explain its evaluation."""
-    from open_energy_planner.solar.wire import document
-
-    metadata = store.archive_model(result.challenger)
-    training_record = {
-        "model": metadata,
-        "summary": document(result.summary),
-        "cutoff": origin.isoformat(),
-        "run_references": [row.version for row in runs],
-        "curtailment_feedback_references": {
-            entity: archive_feedback(store, value)
-            for entity, value in site.feedback.items()
-            if value is not None
-            and any(other.curtailment_entity_id == entity for other in site.siblings)
-        },
-    }
-    reference = version(training_record)
-    store.archive("historical-fit", reference, training_record)
-    return reference
-
-
-def _restore_assessment(store, pointer, family, model_policy, initializations):
+def _restore_assessment(store, pointer, expected):
     """Admit only an immutable report with the exact replay context requested."""
     if not store.documents.exists(pointer):
         return None
@@ -457,11 +443,7 @@ def _restore_assessment(store, pointer, family, model_policy, initializations):
     if version(record) != reference:
         raise ValueError("Historical solar forecast checksum changed")
     report = HistoricalForecastAssessment.restore(record)
-    if (report.source_family, report.model_policy, report.run_initializations) != (
-        family,
-        model_policy,
-        initializations,
-    ):
+    if (report.source_family, report.model_policy, report.run_initializations) != expected:
         raise ValueError("Historical solar forecast context changed")
     return report
 
@@ -542,12 +524,35 @@ class _WindowReplay:
                 models[other.source_id] = result.model
         return models
 
-    def errors(self, run, origin, instants, result, physical) -> tuple[float, ...]:
+    def archive_fit(self, store, result, origin):
+        """Archive a fit and the original inputs needed to explain its evaluation."""
+        from open_energy_planner.solar.wire import document
+
+        site = self.site
+        metadata = store.archive_model(result.challenger)
+        training_record = {
+            "model": metadata,
+            "summary": document(result.summary),
+            "cutoff": origin.isoformat(),
+            "run_references": [row.version for row in self.evidence.runs],
+            "curtailment_feedback_references": {
+                entity: archive_feedback(store, value)
+                for entity, value in site.feedback.items()
+                if value is not None
+                and any(other.curtailment_entity_id == entity for other in site.siblings)
+            },
+        }
+        reference = version(training_record)
+        store.archive("historical-fit", reference, training_record)
+        return reference
+
+    def errors(self, run, instants, result, physical) -> tuple[float, ...]:
         """Score physics, the raw challenger and the served forecast on the same metered hours."""
         from open_energy_planner.solar.calculation.projection import learned_forecast
 
         site = self.site
         source_id = site.source.source_id
+        origin = instants[0]
         sibling_models = self.fitted_siblings(origin, physical)
         raw_models = {source_id: result.challenger, **sibling_models}
         raw = learned_forecast(
@@ -609,8 +614,8 @@ class _WindowReplay:
             )
         if result.challenger.policy_version != model_policy:
             raise ValueError("Historical solar learning policy changed")
-        errors = self.errors(run, origin, instants, result, physical)
-        reference = _archive_historical_fit(store, result, origin, self.evidence.runs, site)
+        errors = self.errors(run, instants, result, physical)
+        reference = self.archive_fit(store, result, origin)
         return BacktestWindow(
             initialized,
             origin,
@@ -687,7 +692,7 @@ def assess_forecasts(
     )
     evidence = _assessment_inputs(site, family, initializations, history, runs)
     pointer = "historical-assessment-current-" + evidence.identity + ".json"
-    report = _restore_assessment(store, pointer, family, model_policy, initializations)
+    report = _restore_assessment(store, pointer, (family, model_policy, initializations))
     if report is not None:
         return report
     windows, issue = _window_replay(site, evidence, now).assess_windows(model_policy, store)

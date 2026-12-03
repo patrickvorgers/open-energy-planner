@@ -18,29 +18,50 @@ function summaryFact(list, title, value) {
     row.append(term, detail); list.append(row);
 }
 
+const summaryFormatters = {minimum_soc: percentage, wear_cost_per_kwh: configuredRate};
+const excludedSummaryIds = new Set(["grid-invert", "grid", "export-energy"]);
+const excludedSummaryKeys = new Set(["panel_name", "inverter_id"]);
+const physicalAreas = [0, 1, 2];
+const saveLabels = {4: "Save planning strategy", 5: "Save price sources"};
+const deviceSelectors = [[1, "installation-solar", "solar-rows"], [2, "installation-battery", "battery-rows"]];
+
 /** Format a configured field for the read-only installation summary. */
 function summaryInputValue(input, feedInDisabled) {
     const {key} = input.dataset;
     if (key === "panel_azimuth") return azimuthLabel(input.value === "" ? null : Number(input.value));
-    if (input.type === "checkbox") {
-        const checked = input.checked && (input.id !== "allow-feed-in" || !feedInDisabled);
-        return checked ? "Enabled" : "Off";
-    }
+    if (input.type === "checkbox") return checkboxSummary(input, feedInDisabled);
     if (!input.value) return "Not configured";
-    if (key === "minimum_soc") return percentage(Number(input.value));
-    if (key === "wear_cost_per_kwh") return configuredRate(Number(input.value));
+    if (Object.hasOwn(summaryFormatters, key)) return summaryFormatters[key](Number(input.value));
     return input.selectedOptions?.[0]?.textContent || input.value;
+}
+
+/** Show effective grid feed-in permission and the configured state of other switches. */
+function checkboxSummary(input, feedInDisabled) {
+    if (input.id === "allow-feed-in" && feedInDisabled) return "Off";
+    return input.checked ? "Enabled" : "Off";
+}
+
+/** Admit visible settings that contribute a fact to the saved summary. */
+function isSummaryInput(input) {
+    if (input.closest(".calibration-fields")?.hidden) return false;
+    if (excludedSummaryIds.has(input.id) || excludedSummaryKeys.has(input.dataset.key)) return false;
+    return input.type !== "hidden" && !input.hasAttribute("data-view-control");
+}
+
+/** Prefer the accessible name and fall back to the field's label text. */
+function summaryInputTitle(input) {
+    const ariaLabel = input.getAttribute("aria-label");
+    if (ariaLabel) return ariaLabel;
+    const labelParts = input.labels?.[0]?.childNodes || [];
+    return [...labelParts].filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.textContent).join("").trim();
 }
 
 /** Append visible field values to their owning panel or the main summary. */
 function appendInputSummary(root, list, panelLists, feedInDisabled) {
     for (const input of root?.querySelectorAll("input,select") || []) {
-        if (input.closest(".calibration-fields")?.hidden) continue;
-        if (input.type === "hidden" || input.id === "grid-invert" || input.dataset.key === "panel_name" || input.hasAttribute("data-view-control")) continue;
-        if (["grid", "export-energy"].includes(input.id) || input.dataset.key === "inverter_id") continue;
-        const title = input.getAttribute("aria-label") || [...(input.labels?.[0]?.childNodes || [])].filter(node => node.nodeType === Node.TEXT_NODE).map(node => node.textContent).join("").trim();
+        if (!isSummaryInput(input)) continue;
         const facts = panelLists.get(input.closest(".solar-panel")) || list;
-        summaryFact(facts, title, summaryInputValue(input, feedInDisabled));
+        summaryFact(facts, summaryInputTitle(input), summaryInputValue(input, feedInDisabled));
     }
 }
 
@@ -323,12 +344,12 @@ export class InstallationLayout {
         if (this.wizard && this.area < 4) this.editing = this.ready;
         if (!locked) this.#syncOwnedControls();
         this.#syncStrategy();
-        const priceControls = [...document.querySelectorAll("[data-price-preference]")];
-        for (const control of priceControls) control.disabled = !this.editing || locked;
-        const canEdit = this.area === 5 ? priceControls.length > 0 : this.area === 4 ? this.controls.get(find("strategy")) === false : this.ready && [0, 1, 2].includes(this.area);
+        const priceControls = document.querySelectorAll("[data-price-preference]");
+        const priceLocked = !this.editing || locked;
+        for (const control of priceControls) control.disabled = priceLocked;
         const wizardArea = this.wizard && this.area < 4;
         this.#syncNavigation(wizardArea, locked);
-        this.#syncActions(wizardArea, locked, canEdit, priceControls.length);
+        this.#syncActions(wizardArea, locked, priceControls.length > 0);
         this.#syncPanels(locked);
         this.summary();
         this.capacities();
@@ -357,32 +378,61 @@ export class InstallationLayout {
         find("installation-area").disabled = locked || this.editing;
     }
 
-    #syncActions(wizardArea, locked, canEdit, priceControlCount) {
-        find("edit-installation").hidden = wizardArea || this.editing || !canEdit;
-        find("edit-installation").disabled = locked;
-        find("save").hidden = !this.editing || (wizardArea && this.area !== 3);
-        find("save").textContent = this.area === 5 ? "Save price sources" : this.area === 4 ? "Save planning strategy" : "Save installation";
-        find("discard-installation").hidden = !this.editing || wizardArea;
-        find("discard-installation").textContent = "Cancel";
-        if (this.editing && !locked) find("discard-installation").disabled = false;
-        find("installation-save-bar").hidden = !this.ready && this.area !== 4 && !(this.area === 5 && priceControlCount);
-        // The same SaveBar moves with the wizard actions. There is still one saved/unsaved status.
-        const actions = wizardArea ? find("installation-wizard-actions") : find("installation-toolbar").querySelector(".settings-actions");
-        if (find("installation-save-bar").parentElement !== actions) actions.append(find("installation-save-bar"));
+    /** Use source ownership and readiness to decide whether the selected section can be edited. */
+    #canEditArea(hasPriceControls) {
+        if (this.area === 5) return hasPriceControls;
+        if (this.area === 4) return this.controls.get(find("strategy")) === false;
+        return this.ready && physicalAreas.includes(this.area);
     }
 
+    /** Apply the editor lock and wizard stage to the Save, Edit and Cancel controls. */
+    #syncActions(wizardArea, locked, hasPriceControls) {
+        const edit = find("edit-installation"), save = find("save"), discard = find("discard-installation");
+        edit.hidden = wizardArea || this.editing || !this.#canEditArea(hasPriceControls);
+        edit.disabled = locked;
+        const wizardCanSave = !wizardArea || this.area === 3;
+        save.hidden = !this.editing || !wizardCanSave;
+        save.textContent = saveLabels[this.area] || "Save installation";
+        this.#syncDiscard(discard, wizardArea, locked);
+        this.#placeSaveBar(wizardArea, hasPriceControls);
+    }
+
+    /** Expose Cancel for open settings drafts and respect the active save lock. */
+    #syncDiscard(discard, wizardArea, locked) {
+        discard.hidden = !this.editing || wizardArea;
+        discard.textContent = "Cancel";
+        if (this.editing && !locked) discard.disabled = false;
+    }
+
+    /** Move the existing SaveBar with its draft state between the wizard and settings actions. */
+    #placeSaveBar(wizardArea, hasPriceControls) {
+        const saveBar = find("installation-save-bar");
+        const preferenceArea = this.area === 4 || (this.area === 5 && hasPriceControls);
+        saveBar.hidden = !this.ready && !preferenceArea;
+        // Move the existing SaveBar so it keeps the same saved/unsaved status.
+        const actions = wizardArea ? find("installation-wizard-actions") : find("installation-toolbar").querySelector(".settings-actions");
+        if (saveBar.parentElement !== actions) actions.append(saveBar);
+    }
+
+    /** Match editor panel visibility and device-selector placement to the current view. */
     #syncPanels(locked) {
+        const readOnly = !this.editing && physicalAreas.includes(this.area);
         for (const panel of document.querySelectorAll("#wizard > [data-step]")) {
-            panel.hidden = Number(panel.dataset.step) !== this.area || (!this.editing && [0, 1, 2].includes(this.area));
+            panel.hidden = readOnly || Number(panel.dataset.step) !== this.area;
         }
         find("grid-field").hidden = false;
         find("annual-field").hidden = false;
         this.#syncWizardSteps(locked);
-        for (const [area, selector, container] of [[1, "installation-solar", "solar-rows"], [2, "installation-battery", "battery-rows"]]) {
-            const label = find(selector).closest("label");
-            const parent = !this.editing && this.area === area ? find("installation-device-toolbar") : find(container).parentElement;
-            if (label.parentElement !== parent) parent.insertBefore(label, parent === find("installation-device-toolbar") ? null : find(container));
+        for (const [area, selector, container] of deviceSelectors) {
+            this.#placeDeviceSelector(area, find(selector).closest("label"), find(container));
         }
+    }
+
+    /** Move a device selector between its editor and the toolbar for the saved view. */
+    #placeDeviceSelector(area, label, rows) {
+        const useToolbar = !this.editing && this.area === area;
+        const parent = useToolbar ? find("installation-device-toolbar") : rows.parentElement;
+        if (label.parentElement !== parent) parent.insertBefore(label, useToolbar ? null : rows);
     }
 
     /** Keep the strategy panel in its active area and summarize the current saved goal. */
@@ -424,11 +474,12 @@ export class InstallationLayout {
     /** Render a text-only summary of the selected saved editor. Unknown numeric values stay unknown. */
     summary() {
         const exportLimit = find("export").value;
-        const feedInDisabled = !find("allow-feed-in").checked || (exportLimit !== "" && Number(exportLimit) === 0);
+        const explicitZeroExport = exportLimit !== "" && Number(exportLimit) === 0;
+        const feedInDisabled = !find("allow-feed-in").checked || explicitZeroExport;
         find("feed-in-warning").hidden = !feedInDisabled;
         const panel = find("installation-summary");
         const summary = find("installation-summary-content");
-        const visible = this.ready && !this.editing && [0, 1, 2].includes(this.area);
+        const visible = this.ready && !this.editing && physicalAreas.includes(this.area);
         panel.hidden = !visible;
         if (!visible) return;
         summary.replaceChildren();
@@ -437,15 +488,29 @@ export class InstallationLayout {
         heading.textContent = areas.find(([key]) => key === this.area)[1];
         const root = this.#summaryRoot(heading);
         list.className = "settings-summary";
-        const ownership = root?.querySelector("[data-panel-ownership]");
-        if (ownership) summaryFact(list, "Panel settings", ownership.textContent);
-        const groups = this.area === 1 ? root?.querySelectorAll(".solar-panel") || [] : [];
-        const {panelLists, panelSections} = panelSummaries(groups);
-        appendInputSummary(root, list, panelLists, feedInDisabled);
-        if (this.area === 0) for (const [title, value] of this.gridSources || []) summaryFact(list, title, value);
-        if (this.area === 2 && root) summaryFact(list, "Usable capacity source", "Home Assistant Energy: Read-only");
+        const panelSections = this.#appendSummaryFacts(root, list, feedInDisabled);
         summary.append(tag, heading, list, ...panelSections);
         this.#appendSummaryStatus(summary, root, feedInDisabled);
+    }
+
+    /** Collect the selected source's field, panel and ownership facts for the saved view. */
+    #appendSummaryFacts(root, list, feedInDisabled) {
+        const ownership = root?.querySelector("[data-panel-ownership]");
+        if (ownership) summaryFact(list, "Panel settings", ownership.textContent);
+        const groups = this.area === 1 && root ? root.querySelectorAll(".solar-panel") : [];
+        const {panelLists, panelSections} = panelSummaries(groups);
+        appendInputSummary(root, list, panelLists, feedInDisabled);
+        this.#appendCapacitySourceFacts(list, root);
+        return panelSections;
+    }
+
+    /** Record the provenance of grid inputs and read-only battery capacity. */
+    #appendCapacitySourceFacts(list, root) {
+        if (this.area === 0) {
+            for (const [title, value] of this.gridSources || []) summaryFact(list, title, value);
+        } else if (this.area === 2 && root) {
+            summaryFact(list, "Usable capacity source", "Home Assistant Energy: Read-only");
+        }
     }
 
     #summaryRoot(heading) {

@@ -180,12 +180,9 @@ class MaintenanceHost:
 
     def _begin_migration(self, body):
         """Persist explicit checked overwrite consent before closing normal runtime admission."""
-        if (
-            not self.accepting
-            or body.get("overwrite") is not True
-            or self.preflight is None
-            or body.get("check_id") != self.preflight[0]
-        ):
+        if not self.accepting or body.get("overwrite") is not True:
+            raise ValueError
+        if self.preflight is None or body.get("check_id") != self.preflight[0]:
             raise ValueError
         _, source_url, target_url = self.preflight
         self.record(
@@ -596,6 +593,44 @@ def create_managed_app(directory, token, *, factory, mcp_port=None, **options):
         """Allow reconnecting browsers to read redacted durable status during runtime downtime."""
         return web.json_response(host.status(), headers={"Cache-Control": "no-store"})
 
+    async def perform_action(request):
+        """Dispatch a locked migration request and publish its redacted outcome."""
+        try:
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise TypeError
+            operation = request.match_info["action"]
+            if operation == "check":
+                result = await host._check_migration_destination(body)
+                return web.json_response(result, headers={"Cache-Control": "no-store"})
+            host._apply_migration_action(operation, body)
+        except DestinationCheckError as error:
+            raise web.HTTPBadRequest(
+                text=request_error_message(
+                    error,
+                    logger=logging.getLogger(__name__),
+                    operation="Database destination check",
+                    safe_messages=(
+                        "Source and destination are the same database. Choose a different destination.",
+                        "Connection check failed. Check the destination, credentials and database permissions. Source and destination must differ.",
+                    ),
+                    fallback="Connection check failed. Check the destination, credentials and database permissions. Source and destination must differ.",
+                )
+            ) from None
+        except OSError:
+            if host.bootstrap_error:
+                await host.stop_runtime()
+            raise web.HTTPServiceUnavailable(
+                text=host.status()["error"]
+                if host.bootstrap_error
+                else "Cannot save database maintenance state. Check free space and write permissions on the application data volume."
+            ) from None
+        except (ValueError, TypeError, KeyError):
+            raise web.HTTPBadRequest(
+                text="Check the database settings and confirmation. The requested operation is unavailable."
+            ) from None
+        return web.json_response(host.status(), status=202, headers={"Cache-Control": "no-store"})
+
     async def action(request):
         """Serialize explicit preflight, overwrite consent and recovery operations."""
         if host.lock.locked():
@@ -605,43 +640,7 @@ def create_managed_app(directory, token, *, factory, mcp_port=None, **options):
                 raise web.HTTPServiceUnavailable(text=host.status()["error"])
             if host.task is not None and not host.task.done():
                 raise web.HTTPConflict(text="A maintenance operation is already running")
-            try:
-                body = await request.json()
-                if not isinstance(body, dict):
-                    raise TypeError
-                operation = request.match_info["action"]
-                if operation == "check":
-                    result = await host._check_migration_destination(body)
-                    return web.json_response(result, headers={"Cache-Control": "no-store"})
-                host._apply_migration_action(operation, body)
-            except DestinationCheckError as error:
-                raise web.HTTPBadRequest(
-                    text=request_error_message(
-                        error,
-                        logger=logging.getLogger(__name__),
-                        operation="Database destination check",
-                        safe_messages=(
-                            "Source and destination are the same database. Choose a different destination.",
-                            "Connection check failed. Check the destination, credentials and database permissions. Source and destination must differ.",
-                        ),
-                        fallback="Connection check failed. Check the destination, credentials and database permissions. Source and destination must differ.",
-                    )
-                ) from None
-            except OSError:
-                if host.bootstrap_error:
-                    await host.stop_runtime()
-                raise web.HTTPServiceUnavailable(
-                    text=host.status()["error"]
-                    if host.bootstrap_error
-                    else "Cannot save database maintenance state. Check free space and write permissions on the application data volume."
-                ) from None
-            except (ValueError, TypeError, KeyError):
-                raise web.HTTPBadRequest(
-                    text="Check the database settings and confirmation. The requested operation is unavailable."
-                ) from None
-            return web.json_response(
-                host.status(), status=202, headers={"Cache-Control": "no-store"}
-            )
+            return await perform_action(request)
 
     app.router.add_get("/v1/storage/migration", status)
     app.router.add_post("/v1/storage/migration/{action}", action)

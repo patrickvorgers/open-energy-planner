@@ -150,7 +150,7 @@ def test_new_supplier_does_not_use_exports_before_its_start_or_require_a_future_
     assert retained_by_rule[future.rule_id]["quota_kwh"] == pytest.approx((0, 3))
     assert (
         BonusCompiler().current_evidence(
-            replace(contract, bonuses=(contract.bonuses[-1],)), now, None, None, None
+            replace(contract, bonuses=(contract.bonuses[-1],)), now, None, None
         )
         == ()
     )
@@ -191,10 +191,10 @@ def test_new_actual_supplier_requires_evidence_instead_of_assuming_zero_from_a_l
     """One minute after a supplier starts, the fresh meter cannot prove the opening volume, so it must not invent a zero baseline."""
     now = datetime(2027, 3, 1, 0, 1, tzinfo=UTC)
     contract = parse_contract(supplier_terms(), now)
-    config, report, _book = measured_inputs(now=now)
+    config, _report, _book = measured_inputs(now=now)
     with pytest.raises(ValueError, match="bonus_counter_baseline_required"):
         BonusCompiler().current_evidence(
-            replace(contract, bonuses=(contract.bonuses[-1],)), now, None, config, report
+            replace(contract, bonuses=(contract.bonuses[-1],)), now, None, config
         )
     assert BonusHistory().request(contract, config, None, now) is None
     later = now.replace(hour=2)

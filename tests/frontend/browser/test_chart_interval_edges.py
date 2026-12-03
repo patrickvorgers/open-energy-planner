@@ -68,6 +68,22 @@ def test_forecast_strokes_cover_intervals_and_preserve_real_gaps(app_page, day, 
     page.get_by_role("button", name="Connect", exact=True).click()
     canvas = page.locator("#quality-chart-0")
     expect(canvas).to_be_visible()
+    assert_initial_forecast_strokes(page, canvas, start, hours, rows)
+    capture = Path("results/ci/chart-edges")
+    capture.mkdir(parents=True, exist_ok=True)
+    page.screenshot(
+        path=str(capture / f"quality-{day}-{page.viewport_size['width']}.png"), full_page=True
+    )
+    plot = page.locator("#quality-charts .chart-plot")
+    plot.evaluate("element => element.scrollIntoView({block: 'center'})")
+    plot.screenshot(path=str(capture / f"quality-plot-{day}-{page.viewport_size['width']}.png"))
+    assert_missing_and_single_forecast_strokes(page, canvas, start, end, source, rows)
+    assert_forecast_references_keep_independent_bounds(page, canvas, start, end, source)
+    assert_clipped_native_forecast_stroke(page, canvas, start, source, rows)
+
+
+def assert_initial_forecast_strokes(page, canvas, start, hours, rows):
+    """Fill the covered date edges, leave known gaps and honor the series checkbox."""
     samples = [
         (0.03, rows[0]["predicted_kwh"], True),
         (hours - 0.03, rows[-1]["predicted_kwh"], True),
@@ -95,14 +111,10 @@ def test_forecast_strokes_cover_intervals_and_preserve_real_gaps(app_page, day, 
     assert not forecast_ink(canvas, start + timedelta(minutes=2), rows[0]["predicted_kwh"])
     forecast.check()
     assert forecast_ink(canvas, start + timedelta(minutes=2), rows[0]["predicted_kwh"])
-    capture = Path("results/ci/chart-edges")
-    capture.mkdir(parents=True, exist_ok=True)
-    page.screenshot(
-        path=str(capture / f"quality-{day}-{page.viewport_size['width']}.png"), full_page=True
-    )
-    plot = page.locator("#quality-charts .chart-plot")
-    plot.evaluate("element => element.scrollIntoView({block: 'center'})")
-    plot.screenshot(path=str(capture / f"quality-plot-{day}-{page.viewport_size['width']}.png"))
+
+
+def assert_missing_and_single_forecast_strokes(page, canvas, start, end, source, rows):
+    """Do not extend a forecast through null bookends or beyond an isolated native interval."""
     source["rows"] = [
         {**row, "predicted_kwh": None if index in (0, len(rows) - 1) else row["predicted_kwh"]}
         for index, row in enumerate(rows)
@@ -122,6 +134,10 @@ def test_forecast_strokes_cover_intervals_and_preserve_real_gaps(app_page, day, 
     assert forecast_ink(canvas, start + timedelta(hours=2, minutes=58), rows[2]["predicted_kwh"])
     assert not forecast_ink(canvas, start + timedelta(hours=1, minutes=30), None)
     assert not forecast_ink(canvas, start + timedelta(hours=3, minutes=30), None)
+
+
+def assert_forecast_references_keep_independent_bounds(page, canvas, start, end, source):
+    """Clip the forecast alternative and irradiance reference against their different day edges."""
     source["alternatives"] = [
         {
             "model": "pvwatts",
@@ -165,6 +181,10 @@ def test_forecast_strokes_cover_intervals_and_preserve_real_gaps(app_page, day, 
         for minutes in (2, 8, 15, 22)
     )
     assert not forecast_ink(canvas, end - timedelta(hours=1), None, color=(183, 92, 0))
+
+
+def assert_clipped_native_forecast_stroke(page, canvas, start, source, rows):
+    """Retain the native interval value while drawing only its visible quarter."""
     source.pop("alternatives")
     source.pop("radiation")
     source["rows"] = [

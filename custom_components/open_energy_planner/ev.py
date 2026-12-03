@@ -498,15 +498,11 @@ def _request_is_current(coordinator, request, now):
 
 def _connected_target(coordinator, point, projection):
     """Match the published target to a currently connected local session without a pending write."""
+    if not projection.command or getattr(coordinator, "ev_writes_pending", 0):
+        return None
     local = coordinator.ev_sessions.get(point["id"], {})
     state = coordinator.hass.states.get(point["connected_entity"])
-    if (
-        not projection.command
-        or getattr(coordinator, "ev_writes_pending", 0)
-        or state is None
-        or state.state != "on"
-        or local.get("connected") is not True
-    ):
+    if local.get("connected") is not True or state is None or state.state != "on":
         return None
     return _session_target(projection.command.devices, point, local.get("session_id"))
 
@@ -521,18 +517,31 @@ def command(coordinator, point):
     )
     if not vehicle:
         return None
+    if not _charge_allowed(coordinator, point, vehicle, target):
+        return None
+    return target
+
+
+def _charge_allowed(coordinator, point, vehicle, target):
+    """Check current charging intent, state of charge and equipment limits."""
     request = vehicle.get("charging_request")
     now = dt_util.utcnow()
     if not _request_is_current(coordinator, request, now):
-        return None
+        return False
     soc = soc_evidence(coordinator.hass, vehicle, now).get("soc")
     if soc is None or soc >= request["target_soc"]:
-        return None
-    if point["control"] == "read_only" or target.power_w > min(
-        point["maximum_w"], vehicle["maximum_w"]
-    ):
-        return None
-    return target
+        return False
+    maximum = min(point["maximum_w"], vehicle["maximum_w"])
+    return point["control"] != "read_only" and target.power_w <= maximum
+
+
+def _sync_device_name(hass, entry, row):
+    """Keep the virtual device name aligned with the canonical app configuration."""
+    registry = dr.async_get(hass)
+    identifier = (DOMAIN, projection_id(entry) + "_ev_" + row["id"])
+    device = registry.async_get_device(identifiers={identifier})
+    if device and device.name != row["name"]:
+        registry.async_update_device(device.id, name=row["name"])
 
 
 def register_entities(hass, entry, add, definitions):
@@ -567,11 +576,7 @@ def register_entities(hass, entry, add, definitions):
         }
         additions = []
         for key, (row, factory) in desired.items():
-            device = dr.async_get(hass).async_get_device(
-                identifiers={(DOMAIN, projection_id(coordinator.entry) + "_ev_" + row["id"])}
-            )
-            if device and device.name != row["name"]:
-                dr.async_get(hass).async_update_device(device.id, name=row["name"])
+            _sync_device_name(hass, coordinator.entry, row)
             if key not in entities and key not in removing:
                 entities[key] = factory(coordinator, key[0], row, key[2])
                 additions.append(entities[key])

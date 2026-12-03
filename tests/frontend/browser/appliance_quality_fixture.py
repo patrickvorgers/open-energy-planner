@@ -35,63 +35,85 @@ def seed(directory, *, representative=False, statistical=False, legacy=False):
         )
         service = ApplianceService(SqlDocuments(repository.engine, "planning"), consumers)
         if legacy:
-            start = datetime.now(UTC) - timedelta(hours=3)
-            service.documents.write(
-                "appliance-detected-counter-only.json",
-                {
-                    "id": "counter-only",
-                    "entity_id": ENTITY,
-                    "power_entity": POWER,
-                    "started_at": start.isoformat(),
-                    "completed_at": (start + timedelta(hours=1)).isoformat(),
-                    "synthetic": False,
-                    "points": [
-                        {"at": (start + timedelta(minutes=15 * index)).isoformat(), "kwh": kwh}
-                        for index, kwh in enumerate([10, 10.2, 10.2, 10.4, 10.5])
-                    ],
-                },
-            )
-            service.learn_history(ENTITY, POWER, [], False, datetime.now(UTC))
+            _seed_counter_only_history(service)
             return
-        body = representative_trace() if representative else raw_trace()
-        anchor = datetime.now(UTC)
-        if representative:
-            anchor = anchor.replace(
-                minute=anchor.minute // 5 * 5, second=0, microsecond=0
-            ) - timedelta(minutes=5)
-        else:
-            anchor -= timedelta(seconds=1)
-        offset = anchor - instant(body["end"])
-        for field in ("start", "end", "power_reported_at", "energy_reported_at"):
-            body[field] = (instant(body[field]) + offset).isoformat()
-        for field in ("power_states", "energy_states"):
-            for row in body[field]:
-                row["at"] = (instant(row["at"]) + offset).isoformat()
+        body = _recent_trace(representative)
         for index, entity in enumerate(entities):
-            trace = deepcopy(body)
-            trace["entity_id"] = entity
-            for row in trace["power_states"]:
-                row["state"] = str(float(row["state"]) * (index + 1))
-            for row in trace["energy_states"]:
-                row["state"] = str(10 + (float(row["state"]) - 10) * (index + 1))
+            trace = _scaled_trace(body, entity, index + 1)
             if statistical:
-                first, total, rows = instant(trace["start"]) - timedelta(minutes=5), 10, []
-                for index in range(31):
-                    at = first + timedelta(minutes=5 * index)
-                    watts = next(
-                        (
-                            float(row["state"])
-                            for row in reversed(trace["power_states"])
-                            if instant(row["at"]) <= at
-                        ),
-                        0,
-                    )
-                    total += watts / 12000
-                    rows.append({"at": at.isoformat(), "power_w": watts, "kwh": round(total, 1)})
-                service.learn_history(entity, POWER, rows, True, instant(trace["end"]))
-                service.learn_raw_history(trace, instant(trace["end"]))
+                _follow_sampled_history(service, trace)
             else:
                 follow_raw_trace(service, trace)
+
+
+def _seed_counter_only_history(service):
+    """Seed the independent legacy counter-only case before learning it."""
+    start = datetime.now(UTC) - timedelta(hours=3)
+    service.documents.write(
+        "appliance-detected-counter-only.json",
+        {
+            "id": "counter-only",
+            "entity_id": ENTITY,
+            "power_entity": POWER,
+            "started_at": start.isoformat(),
+            "completed_at": (start + timedelta(hours=1)).isoformat(),
+            "synthetic": False,
+            "points": [
+                {"at": (start + timedelta(minutes=15 * index)).isoformat(), "kwh": kwh}
+                for index, kwh in enumerate([10, 10.2, 10.2, 10.4, 10.5])
+            ],
+        },
+    )
+    service.learn_history(ENTITY, POWER, [], False, datetime.now(UTC))
+
+
+def _recent_trace(representative):
+    """Move every original power and meter timestamp to the same recent clock."""
+    body = representative_trace() if representative else raw_trace()
+    anchor = datetime.now(UTC)
+    if representative:
+        anchor = anchor.replace(minute=anchor.minute // 5 * 5, second=0, microsecond=0) - timedelta(
+            minutes=5
+        )
+    else:
+        anchor -= timedelta(seconds=1)
+    offset = anchor - instant(body["end"])
+    for field in ("start", "end", "power_reported_at", "energy_reported_at"):
+        body[field] = (instant(body[field]) + offset).isoformat()
+    for field in ("power_states", "energy_states"):
+        for row in body[field]:
+            row["at"] = (instant(row["at"]) + offset).isoformat()
+    return body
+
+
+def _scaled_trace(body, entity, scale):
+    """Preserve the raw trace while scaling a specific real device's power and meter use."""
+    trace = deepcopy(body)
+    trace["entity_id"] = entity
+    for row in trace["power_states"]:
+        row["state"] = str(float(row["state"]) * scale)
+    for row in trace["energy_states"]:
+        row["state"] = str(10 + (float(row["state"]) - 10) * scale)
+    return trace
+
+
+def _follow_sampled_history(service, trace):
+    """Recreate independent five-minute observations before following the raw trace."""
+    first, total, rows = instant(trace["start"]) - timedelta(minutes=5), 10, []
+    for index in range(31):
+        at = first + timedelta(minutes=5 * index)
+        watts = next(
+            (
+                float(row["state"])
+                for row in reversed(trace["power_states"])
+                if instant(row["at"]) <= at
+            ),
+            0,
+        )
+        total += watts / 12000
+        rows.append({"at": at.isoformat(), "power_w": watts, "kwh": round(total, 1)})
+    service.learn_history(trace["entity_id"], POWER, rows, True, instant(trace["end"]))
+    service.learn_raw_history(trace, instant(trace["end"]))
 
 
 def representative_trace():

@@ -3,10 +3,11 @@ export function bindCopy(button, value, input, status, label) {
     button.onclick = async () => {
         const text = value();
         if (!text) return;
+        status.textContent = "";
         try {
             await navigator.clipboard.writeText(text);
             if (value() !== text) return;
-            status.textContent = label + " copied.";
+            status.textContent = label + " copied to clipboard.";
         } catch {
             if (value() !== text) return;
             input.value = text;
@@ -15,6 +16,5 @@ export function bindCopy(button, value, input, status, label) {
             input.select();
             status.textContent = "Copy the selected " + label + ".";
         }
-        status.hidden = false;
     };
 }

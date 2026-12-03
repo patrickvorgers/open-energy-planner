@@ -145,8 +145,15 @@ def test_fixed_run_query_and_normalization_keep_init_origin_retrieval_and_unknow
     """A public original IFS request yields 95 normalized hours and a simulated origin without fictitious availability."""
     session = FrozenRunSession()
     run = asyncio.run(OpenMeteoWeatherSource(session).read_run(SITE, INITIALIZED, None, RECEIVED))
-    assert len(session.calls) == 1
-    url, options = session.calls[0]
+    _assert_fixed_request(session.calls)
+    _assert_fixed_run_identity(run)
+    _assert_fixed_run_hours(run)
+
+
+def _assert_fixed_request(calls):
+    """Check that the requested model, wire clock and options stay pinned."""
+    assert len(calls) == 1
+    url, options = calls[0]
     assert url == "https://single-runs-api.open-meteo.com/v1/forecast"
     assert options["allow_redirects"] is False
     assert options["params"] == {
@@ -161,11 +168,19 @@ def test_fixed_run_query_and_normalization_keep_init_origin_retrieval_and_unknow
         "forecast_hours": 96,
     }
     assert "apikey" not in options["params"]
+
+
+def _assert_fixed_run_identity(run):
+    """Keep simulated forecast origin distinct from publication and receipt clocks."""
     assert run.model == "ecmwf_ifs"
     assert run.initialized_at == INITIALIZED
     assert run.forecast_origin == INITIALIZED + timedelta(days=1)
     assert run.received_at == RECEIVED
     assert run.available_at is None
+
+
+def _assert_fixed_run_hours(run):
+    """Require the full end-labelled response range and shared receipt."""
     assert len(run.hours) == 95
     assert run.hours[0].start == INITIALIZED
     assert run.hours[-1].start == INITIALIZED + timedelta(hours=94)

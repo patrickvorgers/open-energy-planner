@@ -1,6 +1,6 @@
 """Durable complete monthly weather prefixes with immutable values and actual receipt times."""
 
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, timedelta
 
 from open_energy_planner.core.units import HOURS_PER_DAY
@@ -21,6 +21,35 @@ NORMALIZED_WEATHER_UNITS = {
 }
 
 
+@dataclass(frozen=True)
+class _MonthQuery:
+    """Bind the normalized request and its retained month prefix."""
+
+    url: str
+    params: dict
+    first: date
+
+    def request(self, last, *, first=None):
+        """Build the exact normalized receipt for one requested range."""
+        first = self.first if first is None else first
+        return {
+            "url": self.url,
+            "params": {
+                **self.params,
+                "start_date": first.isoformat(),
+                "end_date": last.isoformat(),
+            },
+            "normalization": WEATHER_NORMALIZATION_REVISION,
+            "units": NORMALIZED_WEATHER_UNITS,
+        }
+
+    def index(self):
+        """Keep the original month pointer independent of its growing coverage end."""
+        if self.first.day != 1 or "start_date" in self.params or "end_date" in self.params:
+            raise ValueError("Invalid historical weather cache request")
+        return "weather-cache-index-" + version(self.request(self.first)) + ".json"
+
+
 class HistoricalWeatherCache:
     """Own active-database cache pointers while preserving original normalized evidence.
 
@@ -33,22 +62,6 @@ class HistoricalWeatherCache:
     def __init__(self, store):
         """Borrow the active SolarStore without opening another engine or local file store."""
         self.store = store
-
-    @staticmethod
-    def _query(url, params, first, last):
-        """Bind normalized values to their full provider request and normalization contract."""
-        return {
-            "url": url,
-            "params": {**params, "start_date": first.isoformat(), "end_date": last.isoformat()},
-            "normalization": WEATHER_NORMALIZATION_REVISION,
-            "units": NORMALIZED_WEATHER_UNITS,
-        }
-
-    def _index(self, url, params, first):
-        """Keep one coverage pointer per provider/parameter/month family, excluding its growing end."""
-        if first.day != 1 or "start_date" in params or "end_date" in params:
-            raise ValueError("Invalid historical weather cache request")
-        return "weather-cache-index-" + version(self._query(url, params, first, first)) + ".json"
 
     @staticmethod
     def _complete(rows, first, last):
@@ -70,15 +83,14 @@ class HistoricalWeatherCache:
         evidence raises ValueError and remains unchanged. A caller can retain its
         independently usable current forecast when optional history is unavailable.
         """
-        pointer = self._index(url, params, first)
+        month = _MonthQuery(url, params, first)
+        pointer = month.index()
         if not self.store.documents.exists(pointer):
             return (), first - timedelta(days=1)
         try:
-            receipt, query, last = self._read_binding(pointer, url, params, first)
+            receipt, query, last = self._read_binding(pointer, month)
             values = self._read_values(query, receipt["data_reference"])
-            stamps = self._read_receipt_times(
-                receipt["requests"], url, params, first, last, len(values)
-            )
+            stamps = self._read_receipt_times(receipt["requests"], month, last, len(values))
             rows = tuple(
                 WeatherHour(
                     **{**value, "start": datetime.fromisoformat(value["start"])},
@@ -91,14 +103,14 @@ class HistoricalWeatherCache:
         except (KeyError, TypeError, IndexError, OverflowError) as error:
             raise ValueError("Invalid retained historical weather cache") from error
 
-    def _read_binding(self, pointer, url, params, first):
+    def _read_binding(self, pointer, month):
         """Verify the stored receipt belongs to this provider, query and normalization contract."""
         reference = self.store.documents.read(pointer)
         receipt = self.store.documents.read(f"weather-cache-receipt-{reference}.json")
         if not isinstance(receipt, dict) or version(receipt) != reference:
             raise ValueError("Invalid historical weather cache receipt")
         last = date.fromisoformat(receipt["query"]["params"]["end_date"])
-        query = self._query(url, params, first, last)
+        query = month.request(last)
         if receipt["query"] != query:
             raise ValueError("Historical weather cache request mismatch")
         return receipt, query, last
@@ -116,26 +128,22 @@ class HistoricalWeatherCache:
         blocks = manifest["blocks"]
         bodies = self.store.read_block_batch(block["block"] for block in blocks)
         for block, body in zip(blocks, bodies, strict=True):
-            if version(body) != block["block"] or body["entity_id"] is not None:
-                raise ValueError("Invalid historical weather cache block")
-            if block["receipts"]:
-                raise ValueError("Weather cache values contain receipt times")
-            values.extend(body["hours"])
+            values.extend(_verified_block_hours(block, body))
             if len(values) > MAX_MONTH_HOURS:
                 raise ValueError("Historical weather cache range too large")
         if version({"query": query, "hours": values}) != data_ref:
             raise ValueError("Historical weather cache values mismatch")
         return values
 
-    def _read_receipt_times(self, requests, url, params, first, last, value_count):
+    def _read_receipt_times(self, requests, month, last, value_count):
         """Recover actual knowledge times by verifying contiguous provider receipt ranges."""
         if not isinstance(requests, list) or not 1 <= len(requests) <= MAX_MONTH_DAYS:
             raise ValueError("Invalid historical weather cache requests")
-        stamps, cursor = [], first
+        stamps, cursor = [], month.first
         for request in requests:
             fetched_end = date.fromisoformat(request["query"]["params"]["end_date"])
             if (
-                request["query"] != self._query(url, params, cursor, fetched_end)
+                request["query"] != month.request(fetched_end, first=cursor)
                 or not cursor <= fetched_end <= last
             ):
                 raise ValueError("Historical weather cache fetch coverage mismatch")
@@ -161,8 +169,9 @@ class HistoricalWeatherCache:
             OSError: The active archive cannot complete its transaction.
         """
         self._complete(rows, first, last)
-        pointer = self._index(url, params, first)
-        query = self._query(url, params, first, last)
+        month = _MonthQuery(url, params, first)
+        pointer = month.index()
+        query = month.request(last)
         values = []
         for row in rows:
             body = asdict(row)
@@ -188,7 +197,7 @@ class HistoricalWeatherCache:
                 raise ValueError("Historical weather fetch receipt differs")
             requests.append(
                 {
-                    "query": self._query(url, params, covered + timedelta(days=1), last),
+                    "query": month.request(last, first=covered + timedelta(days=1)),
                     "received_at": received.isoformat(),
                 }
             )
@@ -197,3 +206,12 @@ class HistoricalWeatherCache:
             self.store.archive_series("weather-cache-data", data_ref, values)
             self.store.archive("weather-cache-receipt", receipt_ref, receipt)
             self.store.documents.write(pointer, receipt_ref)
+
+
+def _verified_block_hours(block, body):
+    """Require the original block identity and keep receipt clocks separate."""
+    if version(body) != block["block"] or body["entity_id"] is not None:
+        raise ValueError("Invalid historical weather cache block")
+    if block["receipts"]:
+        raise ValueError("Weather cache values contain receipt times")
+    return body["hours"]

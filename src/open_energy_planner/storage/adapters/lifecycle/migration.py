@@ -1,5 +1,6 @@
 """Offline, explicitly destructive target rebuild using portable SQLAlchemy operations."""
 
+import json
 from uuid import uuid4
 
 from sqlalchemy import func, inspect, select, tuple_
@@ -14,6 +15,7 @@ from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
     STATE_KEY,
     SqlPlanRepository,
 )
+from open_energy_planner.storage.adapters.payloads import decode_payload
 
 MIGRATION_BATCH_ROWS = 250
 PROBE_ID_LIMIT = 2**31 - 1
@@ -52,30 +54,27 @@ def _batches(connection, table):
         result.close()
 
 
-def _copy_tables(original, destination, tables, total, progress):
+def _copy_tables(original, destination, tables, report):
     """Copy each table in source batches and report the real inserted row count."""
     counts = {}
     copied = 0
-    if progress:
-        progress("copying", 0, total)
+    report("copying", 0)
     for table in tables:
         count = 0
         for batch in _batches(original, table):
             destination.execute(table.insert(), batch)
             count += len(batch)
             copied += len(batch)
-            if progress:
-                progress("copying", copied, total)
-        counts[table.name] = count
+            report("copying", copied)
+        counts[table] = count
     return counts
 
 
-def _verify_copied_tables(original, destination, tables, counts, total, progress):
+def _verify_copied_tables(original, destination, counts, report):
     """Check each copied primary key and count independently of database sort order."""
     checked = 0
-    if progress:
-        progress("verifying", 0, total)
-    for table in tables:
+    report("verifying", 0)
+    for table, copied in counts.items():
         keys = tuple(table.primary_key.columns)
         verified = 0
         batches = _batches(original, table)
@@ -90,12 +89,11 @@ def _verify_copied_tables(original, destination, tables, counts, total, progress
                     raise ValueError("Migrated archive content verification failed")
                 verified += len(batch)
                 checked += len(batch)
-                if progress:
-                    progress("verifying", checked, total)
+                report("verifying", checked)
         finally:
             batches.close()
         if (
-            verified != counts[table.name]
+            verified != copied
             or destination.scalar(select(func.count()).select_from(table)) != verified
         ):
             raise ValueError("Migrated archive row count verification failed")
@@ -103,10 +101,34 @@ def _verify_copied_tables(original, destination, tables, counts, total, progress
 
 def _copy_and_verify(original, destination, tables, progress=None):
     """Copy and verify the same table set inside the existing destination transaction."""
-    total = sum(original.scalar(select(func.count()).select_from(table)) for table in tables)
-    counts = _copy_tables(original, destination, tables, total, progress)
-    _verify_copied_tables(original, destination, tables, counts, total, progress)
-    return counts
+    total = (
+        sum(original.scalar(select(func.count()).select_from(table)) for table in tables)
+        if progress
+        else 0
+    )
+
+    def report(phase, done):
+        """Publish the tracked row count only when a caller wants progress."""
+        if progress:
+            progress(phase, done, total)
+
+    counts = _copy_tables(original, destination, tables, report)
+    _verify_copied_tables(original, destination, counts, report)
+    return {table.name: count for table, count in counts.items()}
+
+
+def _verify_original_plans(source):
+    """Verify each original record from its catalogue reference without initializing the source."""
+    # The MySQL and MariaDB streaming catalogue cursor owns its connection until exhausted.
+    with source.connect() as catalogue, source.connect() as records:
+        for batch in _batches(catalogue, PLANS):
+            for row in batch:
+                try:
+                    SqlPlanRepository._read_referenced_plan(
+                        records, row["plan_id"], row["record_ref"]
+                    )
+                except SQLAlchemyError:
+                    raise OSError("Archive read failed") from None
 
 
 def migrate_archive(source, target, *, overwrite_target=False, progress=None):
@@ -122,6 +144,7 @@ def migrate_archive(source, target, *, overwrite_target=False, progress=None):
 
     Raises:
         ValueError: Permission, source schema/content, alias or verification is invalid.
+        TypeError: The source application state is not an object.
         OSError: A database operation fails. The source remains available for recovery.
     """
     if overwrite_target is not True:
@@ -135,15 +158,16 @@ def migrate_archive(source, target, *, overwrite_target=False, progress=None):
                 != SCHEMA_VERSION
             ):
                 raise ValueError("Unsupported source archive schema")
-            if connection.scalar(select(STATE.c.id).where(STATE.c.id == STATE_KEY)) is None:
+            state_payload = connection.scalar(
+                select(STATE.c.payload).where(STATE.c.id == STATE_KEY)
+            )
+            if state_payload is None:
                 raise ValueError("Source archive has no application state")
+            if not isinstance(json.loads(decode_payload(state_payload)), dict):
+                raise TypeError("Source archive application state must be an object")
         _distinct_databases(source, target)
         # Check original content before destructive target DDL. Never optimize or repair it.
-        reader = SqlPlanRepository(".", engine=source)
-        with source.connect() as connection:
-            for batch in _batches(connection, PLANS):
-                for row in batch:
-                    reader.get_plan(row["plan_id"])
+        _verify_original_plans(source)
         SCHEMA.drop_all(target)
         SCHEMA.create_all(target)
         with source.connect() as original, target.begin() as destination:

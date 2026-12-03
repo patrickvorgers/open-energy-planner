@@ -23,6 +23,94 @@ from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRep
 START = datetime(2026, 11, 4, tzinfo=UTC)
 
 
+def _teaching_interval(start, hours, two_batteries):
+    """Use the original independent physical curve and market price for one interval."""
+    hour = start.hour + start.minute / 60
+    solar_kw = 4 * max(0, sin(pi * (hour - 7) / 10)) if 7 < hour < 17 else 0
+    load_kw = 2.2 if 7 <= hour < 9 else 2.7 if 17 <= hour < 21 else 0.45
+    market = 0.32 if 17 <= hour < 21 else 0.02 if hour < 6 else 0.08
+    sources = (("roof", solar_kw * hours),)
+    if two_batteries:
+        sources = (("roof", solar_kw * hours * 0.6), ("shed", solar_kw * hours * 0.4))
+        if 17 <= hour < 21:
+            load_kw = 1.35
+    return Interval(
+        start,
+        hours,
+        market + 0.10,
+        market,
+        load_kw * hours,
+        solar_kw * hours,
+        pv_sources=sources,
+    ), market
+
+
+def _teaching_household_timeline(schedule, two_batteries):
+    """Keep every synthetic physical interval paired with its frozen original tariff."""
+    intervals, tariffs = [], []
+    for start, hours in planning_grid(START, align=False):
+        interval, market = _teaching_interval(start, hours, two_batteries)
+        intervals.append(interval)
+        tariffs.append(
+            TariffEvidence(
+                start,
+                start + timedelta(hours=hours),
+                market,
+                market + 0.10,
+                market,
+                "published" if start < START + timedelta(hours=24) else "forecast",
+                15,
+                "synthetic-teaching-prices",
+                "documentation-prices",
+                schedule.version,
+                0,
+            )
+        )
+    return tuple(intervals), tuple(tariffs)
+
+
+def _teaching_installation_problem(intervals, two_batteries, grid_follow):
+    """Build the same installation topology, reserve and terminal value for the example."""
+    batteries = (
+        BatteryState(
+            "battery",
+            "hybrid",
+            Battery(10, 4, 1, 3000, 3000, 0.95, 0.95),
+            can_follow_grid=grid_follow,
+        ),
+    )
+    inverters = (SolarInverter("hybrid", 5000, 0.96, True),)
+    pv_units = (PVUnit("roof", "hybrid", False),)
+    if two_batteries:
+        batteries = (
+            BatteryState("battery", "hybrid", Battery(10, 4, 1, 1500, 1500, 0.95, 0.95)),
+            BatteryState("battery-2", "hybrid", Battery(8, 5, 1, 1500, 1500, 0.95, 0.95)),
+        )
+        inverters += (SolarInverter("solar", 2000, 0.96, False),)
+        pv_units += (PVUnit("shed", "solar", False),)
+    problem = InstallationProblem(
+        intervals,
+        inverters,
+        batteries,
+        pv_units,
+        6000,
+        6000,
+        terminal_valuations=tuple(
+            TerminalValuation(
+                unit.device_id,
+                1,
+                unit.battery.capacity_kwh - 1,
+                0.20,
+                START + timedelta(hours=48),
+                START + timedelta(hours=72),
+                "post_horizon_prices",
+            )
+            for unit in batteries
+        ),
+    )
+    return problem
+
+
 @lru_cache(maxsize=3)
 def _validated_example(two_batteries=False, *, grid_follow=True):
     """Solve and independently validate the fixed teaching example once per process.
@@ -44,80 +132,8 @@ def _validated_example(two_batteries=False, *, grid_follow=True):
             ),
         ),
     )
-    intervals, tariffs = [], []
-    for start, hours in planning_grid(START, align=False):
-        hour = start.hour + start.minute / 60
-        solar_kw = 4 * max(0, sin(pi * (hour - 7) / 10)) if 7 < hour < 17 else 0
-        load_kw = 2.2 if 7 <= hour < 9 else 2.7 if 17 <= hour < 21 else 0.45
-        market = 0.32 if 17 <= hour < 21 else 0.02 if hour < 6 else 0.08
-        sources = (("roof", solar_kw * hours),)
-        if two_batteries:
-            sources = (("roof", solar_kw * hours * 0.6), ("shed", solar_kw * hours * 0.4))
-            if 17 <= hour < 21:
-                load_kw = 1.35
-        intervals.append(
-            Interval(
-                start,
-                hours,
-                market + 0.10,
-                market,
-                load_kw * hours,
-                solar_kw * hours,
-                pv_sources=sources,
-            )
-        )
-        tariffs.append(
-            TariffEvidence(
-                start,
-                start + timedelta(hours=hours),
-                market,
-                market + 0.10,
-                market,
-                "published" if start < START + timedelta(hours=24) else "forecast",
-                15,
-                "synthetic-teaching-prices",
-                "documentation-prices",
-                schedule.version,
-                0,
-            )
-        )
-    batteries = (
-        BatteryState(
-            "battery",
-            "hybrid",
-            Battery(10, 4, 1, 3000, 3000, 0.95, 0.95),
-            can_follow_grid=grid_follow,
-        ),
-    )
-    inverters = (SolarInverter("hybrid", 5000, 0.96, True),)
-    pv_units = (PVUnit("roof", "hybrid", False),)
-    if two_batteries:
-        batteries = (
-            BatteryState("battery", "hybrid", Battery(10, 4, 1, 1500, 1500, 0.95, 0.95)),
-            BatteryState("battery-2", "hybrid", Battery(8, 5, 1, 1500, 1500, 0.95, 0.95)),
-        )
-        inverters += (SolarInverter("solar", 2000, 0.96, False),)
-        pv_units += (PVUnit("shed", "solar", False),)
-    problem = InstallationProblem(
-        tuple(intervals),
-        inverters,
-        batteries,
-        pv_units,
-        6000,
-        6000,
-        terminal_valuations=tuple(
-            TerminalValuation(
-                unit.device_id,
-                1,
-                unit.battery.capacity_kwh - 1,
-                0.20,
-                START + timedelta(hours=48),
-                START + timedelta(hours=72),
-                "post_horizon_prices",
-            )
-            for unit in batteries
-        ),
-    )
+    intervals, tariffs = _teaching_household_timeline(schedule, two_batteries)
+    problem = _teaching_installation_problem(intervals, two_batteries, grid_follow)
     snapshot = InputSnapshot(
         "documentation-example",
         "documentation-installation",
@@ -127,7 +143,7 @@ def _validated_example(two_batteries=False, *, grid_follow=True):
         "documentation-prices",
         problem,
         contract_version=schedule.version,
-        tariff_evidence=tuple(tariffs),
+        tariff_evidence=tariffs,
     )
     result = HighsSolver().solve(problem, SolveOptions(30))
     assert result.plan is not None, result.status

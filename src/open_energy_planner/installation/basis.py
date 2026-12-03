@@ -152,6 +152,11 @@ def _basis_version(settings, load, solar_version, states):
                     unit.calibration_hold_until.isoformat()
                     if unit.calibration_hold_until
                     else None,
+                    unit.calibration_hold_hours,
+                    unit.calibration_due_at.isoformat() if unit.calibration_due_at else None,
+                    unit.calibration_earliest_at.isoformat()
+                    if unit.calibration_earliest_at
+                    else None,
                 )
                 for unit in states
             ),
@@ -174,14 +179,24 @@ class InstallationBasisSource:
             if battery.calibration_enabled and self.store.calibration.issue:
                 raise InputsUnavailable("battery_calibration_unreadable")
             converter = converters[battery.inverter_id]
+            charge_w = (
+                available_charge_w(settings, battery, converter)
+                if battery.calibration_enabled
+                else 0
+            )
             charge, hold_until = (
                 self.store.calibration.directive(
                     battery,
                     now,
-                    available_charge_w(settings, battery, converter),
+                    charge_w,
                 )
                 if battery.calibration_enabled
                 else (False, None)
+            )
+            window_start, window_end, _ = (
+                self.store.calibration.completion_window(battery, charge_w)
+                if charge
+                else (None, None, None)
             )
             states.append(
                 BatteryState(
@@ -192,6 +207,11 @@ class InstallationBasisSource:
                     battery.can_follow_grid,
                     calibration_charge=charge,
                     calibration_hold_until=hold_until,
+                    calibration_hold_hours=battery.calibration_hold_hours
+                    if charge or hold_until is not None
+                    else None,
+                    calibration_due_at=window_end,
+                    calibration_earliest_at=window_start,
                 )
             )
         return states

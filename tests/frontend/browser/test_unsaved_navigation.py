@@ -28,15 +28,8 @@ def add_vehicle_draft(content):
     return capacity
 
 
-@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
-@pytest.mark.parametrize("workspace", [False, True, "home_assistant"])
-@pytest.mark.parametrize("destination_kind", ["menu", "category"])
-def test_ev_draft_navigation_uses_custom_confirmation_and_preserves_cancelled_edits(
-    app_page, workspace, destination_kind
-):
-    """A new unsaved vehicle survives Cancel and leaves once after explicit discard consent."""
-    page, url = app_page
-    discover(page, url)
+def _open_ev_settings(page, url, workspace):
+    """Open the same editor directly, in the workspace or inside the HA fixture."""
     destination_url = url + (
         "/workspace?page=%2Fappliance-settings%2Fev" if workspace else "/appliance-settings/ev"
     )
@@ -54,6 +47,31 @@ def test_ev_draft_navigation_uses_custom_confirmation_and_preserves_cancelled_ed
         page.goto(destination_url)
         shell = page
     content = shell.frame_locator("#workspace-content") if workspace else page
+    return shell, content
+
+
+def _ev_navigation_destination(shell, content, destination_kind):
+    """Pick a Settings menu link or an in-view device settings category."""
+    if destination_kind == "menu":
+        open_primary_navigation(shell)
+        return shell.get_by_role("region", name="Settings", exact=True).get_by_role(
+            "link", name="Contract", exact=True
+        )
+    return content.get_by_role("navigation", name="Appliance settings", exact=True).get_by_role(
+        "link", name="Thermal", exact=True
+    )
+
+
+@pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
+@pytest.mark.parametrize("workspace", [False, True, "home_assistant"])
+@pytest.mark.parametrize("destination_kind", ["menu", "category"])
+def test_ev_draft_navigation_uses_custom_confirmation_and_preserves_cancelled_edits(
+    app_page, workspace, destination_kind
+):
+    """A new unsaved vehicle survives Cancel and leaves once after explicit discard consent."""
+    page, url = app_page
+    discover(page, url)
+    shell, content = _open_ev_settings(page, url, workspace)
     expect(content.locator("#settings")).to_be_visible()
     capacity = add_vehicle_draft(content)
     native_dialogs = []
@@ -64,18 +82,7 @@ def test_ev_draft_navigation_uses_custom_confirmation_and_preserves_cancelled_ed
         dialog.dismiss()
 
     page.on("dialog", dismiss_native)
-    if destination_kind == "menu":
-        open_primary_navigation(shell)
-    destination = (
-        shell.get_by_role("region", name="Settings", exact=True).get_by_role(
-            "link", name="Contract", exact=True
-        )
-        if destination_kind == "menu"
-        else content.get_by_role("navigation", name="Appliance settings", exact=True).get_by_role(
-            "link", name="Thermal", exact=True
-        )
-    )
-    destination.click()
+    _ev_navigation_destination(shell, content, destination_kind).click()
     confirmation = content.get_by_role("alertdialog", name="Leave without saving?", exact=True)
     expect(confirmation).to_be_visible()
     expect(confirmation.get_by_role("button", name="Cancel", exact=True)).to_be_focused()
@@ -91,9 +98,7 @@ def test_ev_draft_navigation_uses_custom_confirmation_and_preserves_cancelled_ed
         ]
         == []
     )
-    if destination_kind == "menu":
-        open_primary_navigation(shell)
-    destination.click()
+    _ev_navigation_destination(shell, content, destination_kind).click()
     confirmation.get_by_role("button", name="Discard and leave", exact=True).click()
     if destination_kind == "menu":
         expect(content.get_by_role("heading", name="Contract settings", exact=True)).to_be_visible()

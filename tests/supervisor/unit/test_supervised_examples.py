@@ -12,6 +12,46 @@ from script.home_assistant.bootstrap import provision_ha_examples as ha_examples
 from script.provisioning import device_examples as examples
 from tests.supervisor.support.examples import HomeAssistantBoundary, run
 
+_REJECTED_COMMAND_CODES = {"unauthorized", "invalid_format", "unknown_command"}
+
+
+def _native_reply(failure):
+    """Provide an independent reply for each protocol failure injected by the test."""
+    response = {
+        "id": 2 if failure == "unexpected_id" else 1,
+        "success": failure not in _REJECTED_COMMAND_CODES | {"command"},
+        "error": {"code": failure if failure in _REJECTED_COMMAND_CODES else "unknown_error"},
+        "result": {"ingress_panel": True},
+    }
+    if failure == "malformed":
+        del response["success"]
+        response["error"] = {"code": "unauthorized"}
+    return response
+
+
+def _assert_native_failure(error, failure):
+    """Distinguish a known safe retry from a command that might have applied."""
+    safe_retry = failure in {
+        "authentication",
+        "connection",
+        "handshake",
+        "unauthorized",
+        "invalid_format",
+        "unknown_command",
+    }
+    assert isinstance(error, ha_examples.CommandNotApplied) is safe_retry
+    if failure == "authentication":
+        assert str(error) == "Home Assistant WebSocket authentication failed"
+    if failure in {"connection", "handshake"}:
+        expected_error = ConnectionError if failure == "connection" else WSServerHandshakeError
+        assert isinstance(error.__cause__, expected_error)
+        diagnostics = "".join(traceback.format_exception(error))
+        expected_detail = (
+            "No WebSocket was opened" if failure == "connection" else "Invalid response status"
+        )
+        assert expected_detail in diagnostics
+        assert "private-test-token" not in diagnostics
+
 
 @pytest.mark.parametrize(
     "failure",
@@ -31,24 +71,11 @@ from tests.supervisor.support.examples import HomeAssistantBoundary, run
 )
 def test_native_supervisor_command_uses_authenticated_bounded_websocket(failure):
     """Native panel reads use HA authentication and bounded receive/close without accepting API errors."""
-    response = {
-        "id": 2 if failure == "unexpected_id" else 1,
-        "success": failure not in {"command", "unauthorized", "invalid_format", "unknown_command"},
-        "error": {
-            "code": failure
-            if failure in {"unauthorized", "invalid_format", "unknown_command"}
-            else "unknown_error"
-        },
-        "result": {"ingress_panel": True},
-    }
-    if failure == "malformed":
-        del response["success"]
-        response["error"] = {"code": "unauthorized"}
     messages = iter(
         [
             {"type": "auth_required"},
             {"type": "auth_invalid" if failure == "authentication" else "auth_ok"},
-            response,
+            _native_reply(failure),
         ]
     )
     sent = []
@@ -103,26 +130,7 @@ def test_native_supervisor_command_uses_authenticated_bounded_websocket(failure)
     if failure:
         with pytest.raises(RuntimeError if failure != "send" else ConnectionError) as captured:
             asyncio.run(ha_examples.native_command(Session(), "http://homeassistant", command))
-        safe_retry = failure in {
-            "authentication",
-            "connection",
-            "handshake",
-            "unauthorized",
-            "invalid_format",
-            "unknown_command",
-        }
-        assert isinstance(captured.value, ha_examples.CommandNotApplied) is safe_retry
-        if failure == "authentication":
-            assert str(captured.value) == "Home Assistant WebSocket authentication failed"
-        if failure in {"connection", "handshake"}:
-            expected_error = ConnectionError if failure == "connection" else WSServerHandshakeError
-            assert isinstance(captured.value.__cause__, expected_error)
-            diagnostics = "".join(traceback.format_exception(captured.value))
-            expected_detail = (
-                "No WebSocket was opened" if failure == "connection" else "Invalid response status"
-            )
-            assert expected_detail in diagnostics
-            assert "private-test-token" not in diagnostics
+        _assert_native_failure(captured.value, failure)
     else:
         assert asyncio.run(
             ha_examples.native_command(Session(), "http://homeassistant", command)

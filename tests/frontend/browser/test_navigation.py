@@ -192,6 +192,9 @@ def test_sidebar_shows_loaded_version_build_and_integration_mismatch(app_page, m
     page.screenshot(path=f"results/ci/software-version-{width}.png")
     response = page.request.get(url + "/v1/version", headers={**headers, "X-OEP-Build": "141.1"})
     assert response.status == 409
+    assert response.json()["error"] == "release_mismatch"
+    if not urlsplit(url).path:
+        assert response.headers["x-oep-mismatch"] == "true"
     show_navigation()
     expect(footer).to_contain_text("Integration: Version mismatch")
     expect(page.locator("#integration-version-status")).to_be_visible()
@@ -292,51 +295,60 @@ def test_workspace_keeps_sidebar_and_document_lifecycles_separate(app_page, insi
         page.goto(destination)
         shell = page
     content = shell.frame_locator("#workspace-content")
-    expect(content.get_by_role("heading", name="Data storage", exact=True)).to_be_visible()
-    assert shell.locator("#workspace-content").evaluate(
-        "element => Math.abs(element.getBoundingClientRect().right - innerWidth) <= 1"
-    )
-    expect(content.locator(".sidebar")).to_be_hidden()
-    if page.viewport_size["width"] < 640:
-        open_primary_navigation(shell)
-        content.locator("body").click(position={"x": page.viewport_size["width"] - 5, "y": 10})
-        expect(shell.get_by_role("navigation", name="Primary navigation")).to_be_hidden()
-        open_primary_navigation(shell)
-        content.locator("body").press("Escape")
-        expect(shell.get_by_role("navigation", name="Primary navigation")).to_be_hidden()
-        expect(shell.get_by_role("button", name="Menu", exact=True)).to_be_focused()
-    shell.evaluate(
-        "window.originalSidebar = document.querySelector('.sidebar'); window.shellMarker = 'retained'"
-    )
-    shell.locator("#workspace-content").evaluate(
-        "element => element.contentWindow.oldPageMarker = 'old storage document'"
-    )
-    open_primary_navigation(shell)
-    shell.get_by_role("region", name="Settings", exact=True).get_by_role(
-        "link", name="Contract", exact=True
-    ).press("Enter")
-    expect(content.get_by_role("heading", name="Contract settings", exact=True)).to_be_visible()
-    expect(shell.locator('.sidebar [aria-current="page"]')).to_have_text("Contract")
-    assert shell.evaluate(
-        "window.shellMarker === 'retained' && originalSidebar === document.querySelector('.sidebar')"
-    )
-    assert shell.locator("#workspace-content").evaluate(
-        "element => element.contentWindow.oldPageMarker === undefined"
-    )
-    assert shell.evaluate("new URL(location.href).searchParams.get('page')") == "/contract"
-    assert (
-        shell.locator("#workspace-content").evaluate(
-            "element => element.contentDocument.activeElement.tagName"
+
+    def assert_initial_shell():
+        """Check layout and content-owned mobile dismissal before opening another document."""
+        expect(content.get_by_role("heading", name="Data storage", exact=True)).to_be_visible()
+        assert shell.locator("#workspace-content").evaluate(
+            "element => Math.abs(element.getBoundingClientRect().right - innerWidth) <= 1"
         )
-        == "H1"
-    )
-    assert shell.locator("#workspace-content").evaluate(
-        "element => element.contentDocument.documentElement.scrollWidth <= element.contentWindow.innerWidth"
-    )
-    page.screenshot(
-        path=f"results/ci/workspace-{page.viewport_size['width']}-{inside_home_assistant}-{'ingress' in url}.png",
-        full_page=True,
-    )
+        expect(content.locator(".sidebar")).to_be_hidden()
+        if page.viewport_size["width"] < 640:
+            open_primary_navigation(shell)
+            content.locator("body").click(position={"x": page.viewport_size["width"] - 5, "y": 10})
+            expect(shell.get_by_role("navigation", name="Primary navigation")).to_be_hidden()
+            open_primary_navigation(shell)
+            content.locator("body").press("Escape")
+            expect(shell.get_by_role("navigation", name="Primary navigation")).to_be_hidden()
+            expect(shell.get_by_role("button", name="Menu", exact=True)).to_be_focused()
+
+    def open_contract_and_check_focus():
+        """Open Contract through the shell without replacing the sidebar."""
+        shell.evaluate(
+            "window.originalSidebar = document.querySelector('.sidebar'); window.shellMarker = 'retained'"
+        )
+        shell.locator("#workspace-content").evaluate(
+            "element => element.contentWindow.oldPageMarker = 'old storage document'"
+        )
+        open_primary_navigation(shell)
+        shell.get_by_role("region", name="Settings", exact=True).get_by_role(
+            "link", name="Contract", exact=True
+        ).press("Enter")
+        expect(content.get_by_role("heading", name="Contract settings", exact=True)).to_be_visible()
+        expect(shell.locator('.sidebar [aria-current="page"]')).to_have_text("Contract")
+        assert shell.evaluate(
+            "window.shellMarker === 'retained' && originalSidebar === document.querySelector('.sidebar')"
+        )
+        assert shell.locator("#workspace-content").evaluate(
+            "element => element.contentWindow.oldPageMarker === undefined"
+        )
+        assert shell.evaluate("new URL(location.href).searchParams.get('page')") == "/contract"
+        assert (
+            shell.locator("#workspace-content").evaluate(
+                "element => element.contentDocument.activeElement.tagName"
+            )
+            == "H1"
+        )
+        assert shell.locator("#workspace-content").evaluate(
+            "element => element.contentDocument.documentElement.scrollWidth <= element.contentWindow.innerWidth"
+        )
+        page.screenshot(
+            path=f"results/ci/workspace-{page.viewport_size['width']}-{inside_home_assistant}-{'ingress' in url}.png",
+            full_page=True,
+        )
+
+    assert_initial_shell()
+    open_contract_and_check_focus()
     page.evaluate("history.back()")
     expect(content.get_by_role("heading", name="Data storage", exact=True)).to_be_visible()
     expect(shell.locator('.sidebar [aria-current="page"]')).to_have_text("Data storage")
@@ -539,10 +551,9 @@ def test_grouped_navigation_is_consistent_accessible_with_courtyard_theme(app_pa
         "/contract": "Contract settings",
         "/setup": "Installation settings",
     }
-    for route, active in destinations:
-        page.goto(url + route)
-        open_primary_navigation(page)
-        navigation = page.get_by_role("navigation", name="Primary navigation")
+
+    def assert_group_links(navigation):
+        """Check each group label, canonical URL and decorative icon contract."""
         for heading, labels in groups.items():
             group = navigation.get_by_role("region", name=heading, exact=True)
             expect(group.get_by_role("heading", name=heading, exact=True)).to_be_visible()
@@ -558,6 +569,9 @@ def test_grouped_navigation_is_consistent_accessible_with_courtyard_theme(app_pa
                 expect(link).to_be_visible()
                 expect(link.locator("svg")).to_have_attribute("aria-hidden", "true")
                 expect(link.locator("svg")).to_have_attribute("focusable", "false")
+
+    def assert_current_page(navigation, route, active):
+        """Check page identity, typography, focus geometry and accessible navigation."""
         expected_title = (
             "Set up Open Energy Planner"
             if route == "/setup" and urlsplit(url).path
@@ -600,31 +614,43 @@ def test_grouped_navigation_is_consistent_accessible_with_courtyard_theme(app_pa
         hover_link.focus()
         expect(hover_link).to_have_css("outline-width", "3px")
         assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+        return hover_link
+
+    def assert_mobile_controls(navigation, hover_link, route, active):
+        """Keep Escape, resize, link dismissal and Menu focus in one mobile transition."""
+        hover_link.press("Escape")
+        expect(navigation).to_be_hidden()
+        expect(page.get_by_role("button", name="Menu", exact=True)).to_be_focused()
+        mobile_size = page.viewport_size
+        menu = page.get_by_role("button", name="Menu", exact=True, include_hidden=True)
+        menu.click()
+        expect(menu).to_have_attribute("aria-expanded", "true")
+        page.set_viewport_size({"width": 641, "height": mobile_size["height"]})
+        expect(menu).to_be_hidden()
+        expect(menu).to_have_attribute("aria-expanded", "false")
+        page.keyboard.press("Escape")
+        expect(menu).not_to_be_focused()
+        page.set_viewport_size({"width": 640, "height": mobile_size["height"]})
+        expect(menu).to_be_visible()
+        expect(navigation).to_be_hidden()
+        expect(menu).to_have_attribute("aria-expanded", "false")
+        page.set_viewport_size(mobile_size)
+        if route.startswith("/overview#"):
+            open_primary_navigation(page)
+            destination = "Savings" if active == "Planning" else "Planning"
+            navigation.get_by_role("link", name=destination, exact=True).click()
+            expect(navigation).to_be_hidden()
+            expect(menu).to_have_attribute("aria-expanded", "false")
+            expect(menu).to_be_focused()
+
+    for route, active in destinations:
+        page.goto(url + route)
+        open_primary_navigation(page)
+        navigation = page.get_by_role("navigation", name="Primary navigation")
+        assert_group_links(navigation)
+        hover_link = assert_current_page(navigation, route, active)
         if page.viewport_size["width"] <= 640:
-            hover_link.press("Escape")
-            expect(navigation).to_be_hidden()
-            expect(page.get_by_role("button", name="Menu", exact=True)).to_be_focused()
-            mobile_size = page.viewport_size
-            menu = page.get_by_role("button", name="Menu", exact=True, include_hidden=True)
-            menu.click()
-            expect(menu).to_have_attribute("aria-expanded", "true")
-            page.set_viewport_size({"width": 641, "height": mobile_size["height"]})
-            expect(menu).to_be_hidden()
-            expect(menu).to_have_attribute("aria-expanded", "false")
-            page.keyboard.press("Escape")
-            expect(menu).not_to_be_focused()
-            page.set_viewport_size({"width": 640, "height": mobile_size["height"]})
-            expect(menu).to_be_visible()
-            expect(navigation).to_be_hidden()
-            expect(menu).to_have_attribute("aria-expanded", "false")
-            page.set_viewport_size(mobile_size)
-            if route.startswith("/overview#"):
-                open_primary_navigation(page)
-                destination = "Savings" if active == "Planning" else "Planning"
-                navigation.get_by_role("link", name=destination, exact=True).click()
-                expect(navigation).to_be_hidden()
-                expect(menu).to_have_attribute("aria-expanded", "false")
-                expect(menu).to_be_focused()
+            assert_mobile_controls(navigation, hover_link, route, active)
 
 
 @pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
@@ -832,12 +858,9 @@ def test_appliance_settings_categories_share_navigation_and_operational_links(ap
     assert inactive_reference["fontWeight"] == "400"
     assert reference["fontSize"] == "14px"
     assert reference["lineHeight"] == "21px"
-    page.goto(url + "/appliance-settings")
-    for label, suffix, monitor in (
-        ("Thermal", "/thermal", "/thermal"),
-        ("EV charging", "/ev", "/ev"),
-        ("Consumption and cycles", "", "/appliances"),
-    ):
+
+    def assert_active_category(label, suffix):
+        """Check the active style, link focus and keyboard evidence at the current route."""
         categories = page.get_by_role("navigation", name="Appliance settings", exact=True)
         categories.get_by_role("link", name=label, exact=True).click()
         expect(page).to_have_url(url + "/appliance-settings" + suffix)
@@ -864,6 +887,10 @@ def test_appliance_settings_categories_share_navigation_and_operational_links(ap
                 ),
                 full_page=True,
             )
+        return active
+
+    def assert_operational_link(active, suffix, monitor):
+        """Check settings membership and the monitor's return route."""
         open_primary_navigation(page)
         settings = page.get_by_role("region", name="Settings", exact=True)
         expect(settings.get_by_role("link", name="Appliances", exact=True)).to_have_attribute(
@@ -889,6 +916,15 @@ def test_appliance_settings_categories_share_navigation_and_operational_links(ap
                 )
             ).to_have_count(1)
         page.goto(url + "/appliance-settings" + suffix)
+
+    page.goto(url + "/appliance-settings")
+    for label, suffix, monitor in (
+        ("Thermal", "/thermal", "/thermal"),
+        ("EV charging", "/ev", "/ev"),
+        ("Consumption and cycles", "", "/appliances"),
+    ):
+        active = assert_active_category(label, suffix)
+        assert_operational_link(active, suffix, monitor)
 
 
 @pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)

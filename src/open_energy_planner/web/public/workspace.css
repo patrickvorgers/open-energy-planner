@@ -191,6 +191,9 @@
 .chart-tooltip td { padding:3px 4px; border:0; color:inherit; font-size:12px; vertical-align:top; }
 .chart-tooltip .chart-linked-cost { margin:0 0 8px; }
 .chart-tooltip .chart-linked-cost th { position:static; padding:3px 4px; border:0; background:none; color:inherit; text-align:start; font-size:inherit; font-weight:400; }
+.chart-tooltip .price-day-costs th[scope="col"] { text-align:end; }
+.chart-tooltip .price-day-costs tfoot th { vertical-align:top; }
+.chart-tooltip .price-day-costs .chart-tooltip-total th { border-top:1px solid #ffffff40; font-weight:600; padding-top:6px; }
 .chart-linked-cost th[scope="rowgroup"] { font-weight:700; }
 .chart-linked-cost tbody + tbody th[scope="rowgroup"] { padding-top:7px; border-top:1px solid #ffffff40; }
 .chart-tooltip .chart-linked-rates tr:first-child > * { padding-top:7px; border-top:1px solid #ffffff40; }
@@ -286,6 +289,20 @@
 .workspace button[aria-pressed="true"] { background:var(--oep-navy); color:white; border-color:var(--oep-navy); }
 .workspace select,.workspace input:not([type="checkbox"]):not([type="range"]) { color:var(--oep-ink); border-color:var(--oep-line); font-family:inherit; }
 .workspace .mcp-url-field { box-sizing:border-box; width:100%; min-height:44px; margin-top:6px; padding:11px; border:1px solid var(--oep-line); border-radius:8px; background:white; color:var(--oep-ink); font:inherit; font-size:13px; field-sizing:content; resize:none; overflow-wrap:anywhere; }
+.workspace .mcp-connection { margin-block-start:24px; padding-block-start:20px; border-block-start:1px solid var(--oep-line); }
+.workspace .mcp-connection h3 { margin-block:0 10px; }
+.workspace .mcp-network-controls { display:grid; gap:8px; max-inline-size:34rem; padding:0; border:0; margin:0 0 12px; }
+.workspace .mcp-network-controls :is(select,textarea) { box-sizing:border-box; width:100%; min-height:44px; margin:0; }
+.workspace .mcp-network-controls label { display:block; margin:0; }
+.workspace .mcp-network-controls label[for="mcp-networks"] { margin-block:4px 6px; }
+.workspace .mcp-network-controls p { margin-block:6px 0; }
+.workspace .mcp-network-controls .settings-actions { margin-block:4px 0; }
+.workspace .mcp-connection .settings-summary dd { margin-inline-start:0; overflow-wrap:anywhere; }
+.workspace .mcp-feedback { margin-block:8px 0; }
+.workspace .mcp-feedback:empty { margin:0; }
+.workspace .mcp-authorized-clients { margin-block-start:20px; }
+.workspace .mcp-authorized-clients h4 { margin:0 0 8px; }
+.workspace .mcp-authorized-clients ul { margin:0 0 12px; padding-inline-start:20px; overflow-wrap:anywhere; }
 .workspace input[type="checkbox"],.workspace input[type="range"] { accent-color:var(--oep-blue); }
 .workspace .page-header p,.workspace label,.workspace .muted,.workspace #plan-description { color:var(--oep-muted); }
 .workspace .eyebrow,.workspace header p:first-child { color:var(--oep-blue); }
