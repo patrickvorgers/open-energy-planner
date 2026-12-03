@@ -181,11 +181,12 @@ async def _assert_charge_request_controls(native):
     await hass.services.async_call(
         "number", "set_value", {"entity_id": target, "value": 85}, blocking=True
     )
+    # Move the 07:00 default later so the saved date still has a future deadline.
     await hass.services.async_call(
-        "time", "set_value", {"entity_id": daily, "time": "06:30:00"}, blocking=True
+        "time", "set_value", {"entity_id": daily, "time": "07:30:00"}, blocking=True
     )
     assert hass.states.get(target).state == "85.0"
-    assert hass.states.get(daily).state == "06:30:00"
+    assert hass.states.get(daily).state == "07:30:00"
     vehicle = next(car for car in coordinator.ev["vehicles"] if car["id"] == OTHER_CAR)
     assert vehicle["target_soc"] == 80
     assert vehicle["departure_time"] == "07:00"
@@ -926,6 +927,7 @@ class _CapabilityEntities:
 
     battery: str
     solar: str
+    solar_permission: str
     details: str
     fixed: str
     reserve: str
@@ -1040,6 +1042,18 @@ def _assert_capability_entities(hass, entry):
     solar_id = registry.async_get_entity_id(
         "sensor", DOMAIN, f"{entry.entry_id}_unit_roof_a_enabled"
     )
+    solar_permission_id = registry.async_get_entity_id(
+        "binary_sensor", DOMAIN, f"{entry.entry_id}_unit_roof_a_enabled"
+    )
+    assert (
+        registry.async_get(solar_permission_id).device_id == registry.async_get(solar_id).device_id
+    )
+    assert (
+        registry.async_get_entity_id(
+            "binary_sensor", DOMAIN, f"{entry.entry_id}_unit_fixed_enabled"
+        )
+        is None
+    )
     details_id = registry.async_get_entity_id(
         "sensor", DOMAIN, f"{entry.entry_id}_unit_store_a_setup_status"
     )
@@ -1061,11 +1075,19 @@ def _assert_capability_entities(hass, entry):
     )
     reserve_id = _assert_battery_reserve_and_calibration(hass, entry)
     return _CapabilityEntities(
-        battery_id, solar_id, details_id, fixed_id, reserve_id, capacity_id, permission_id, wear_id
+        battery_id,
+        solar_id,
+        solar_permission_id,
+        details_id,
+        fixed_id,
+        reserve_id,
+        capacity_id,
+        permission_id,
+        wear_id,
     )
 
 
-def _assert_available_device_targets(hass, entities):
+def _assert_available_device_targets(hass, coordinator, now, entities):
     """Show independent battery and solar commands at the same admitted instant."""
     battery_id, solar_id = entities.battery, entities.solar
     assert hass.states.get(battery_id).state == "-500"
@@ -1075,6 +1097,10 @@ def _assert_available_device_targets(hass, entities):
     assert solar.attributes["applicable"] is True
     assert solar.attributes["grid_device"] is None
     assert solar.attributes["measurement_side"] == "solar_production"
+    assert hass.states.get(entities.solar_permission).state == "off"
+    coordinator.refresh(now + timedelta(seconds=31))
+    assert hass.states.get(entities.solar_permission).state == "on"
+    assert hass.states.get(solar_id).state == "on"
 
 
 async def _assert_expired_device_targets(hass, coordinator, now, entities):
@@ -1094,6 +1120,7 @@ async def _assert_expired_device_targets(hass, coordinator, now, entities):
     registry = er.async_get(hass)
     coordinator.refresh(now + timedelta(hours=2))
     assert hass.states.get(battery_id).state == "unavailable"
+    assert hass.states.get(entities.solar_permission).state == "unavailable"
     assert hass.states.get(details_id).state == "configured"
     assert hass.states.get(reserve_id).state == "recovery_required"
     coordinator.devices[0]["reserve_status"] = "reserve_satisfied"
@@ -1105,12 +1132,23 @@ async def _assert_expired_device_targets(hass, coordinator, now, entities):
     assert hass.states.get(permission_id).state == "no"
     assert hass.states.get(wear_id).state == "0.025"
     assert hass.states.get(capacity_id).attributes["unit_of_measurement"] == "kWh"
+    coordinator.devices[1]["can_curtail"] = False
+    coordinator.refresh(now + timedelta(hours=2))
+    await hass.async_block_till_done()
+    assert registry.async_get(entities.solar_permission) is None
+    assert hass.states.get(entities.solar_permission) is None
+    assert registry.async_get(solar_id) is None
+    assert hass.states.get(solar_id) is None
+    coordinator.devices[1]["can_curtail"] = True
+    coordinator.refresh(now + timedelta(hours=2))
+    await hass.async_block_till_done()
+    assert registry.async_get(entities.solar_permission) is not None
+    assert hass.states.get(entities.solar_permission).state == "unavailable"
     coordinator.devices = [coordinator.devices[0]]
     coordinator.refresh(now + timedelta(hours=2))
     await hass.async_block_till_done()
     assert registry.async_get(fixed_id) is None
-    assert registry.async_get(solar_id) is None
-    assert hass.states.get(solar_id) is None
+    assert registry.async_get(entities.solar_permission) is None
 
 
 def test_actual_ha_reconciles_per_device_capabilities_and_expires_targets():
@@ -1123,17 +1161,66 @@ def test_actual_ha_reconciles_per_device_capabilities_and_expires_targets():
             _independent_unit_capabilities(coordinator)
             now = dt_util.utcnow()
             plan = command_plan(now, powers=(0, 0))
-            for step in plan["steps"]:
+            for step_index, step in enumerate(plan["steps"]):
                 step["devices"] = {
                     "store_a": {"kind": "battery", "power_w": -500},
-                    "roof_a": {"kind": "solar", "enabled": False},
+                    "roof_a": {"kind": "solar", "enabled": step_index == 1},
                 }
             coordinator.schedule.accept(plan, now)
             coordinator.refresh(now)
             await hass.async_block_till_done()
             entities = _assert_capability_entities(hass, entry)
-            _assert_available_device_targets(hass, entities)
+            _assert_available_device_targets(hass, coordinator, now, entities)
             await _assert_expired_device_targets(hass, coordinator, now, entities)
+
+    asyncio.run(scenario())
+
+
+def test_solar_permission_returns_when_capability_is_restored_during_removal(monkeypatch):
+    """Restore curtailment while removal is pending and recover the entity without another refresh."""
+    from custom_components.open_energy_planner.device_sensors import SolarProductionPermitted
+
+    async def scenario():
+        """Pause the real binary entity removal while a fresh catalogue is published."""
+        async with running_chain() as (hass, entry, _url, _root):
+            coordinator = entry.runtime_data
+            _independent_unit_capabilities(coordinator)
+            now = dt_util.utcnow()
+            plan = command_plan(now, powers=(0, 0))
+            for step in plan["steps"]:
+                step["devices"] = {"roof_a": {"kind": "solar", "enabled": True}}
+            coordinator.schedule.accept(plan, now)
+            coordinator.refresh(now)
+            await hass.async_block_till_done()
+            solar_permission_id = er.async_get(hass).async_get_entity_id(
+                "binary_sensor", DOMAIN, f"{entry.entry_id}_unit_roof_a_enabled"
+            )
+            assert hass.states.get(solar_permission_id).state == "on"
+
+            removal_started = asyncio.Event()
+            allow_removal = asyncio.Event()
+            original_remove = SolarProductionPermitted.async_remove
+
+            async def delayed_remove(entity, *args, **kwargs):
+                """Wait at the withdrawal boundary before removing the real HA entity."""
+                removal_started.set()
+                await allow_removal.wait()
+                await original_remove(entity, *args, **kwargs)
+
+            monkeypatch.setattr(SolarProductionPermitted, "async_remove", delayed_remove)
+            try:
+                coordinator.devices[1]["can_curtail"] = False
+                coordinator.refresh(now)
+                await asyncio.wait_for(removal_started.wait(), timeout=5)
+                coordinator.devices[1]["can_curtail"] = True
+                coordinator.refresh(now)
+            finally:
+                allow_removal.set()
+
+            await hass.async_block_till_done()
+            restored_state = hass.states.get(solar_permission_id)
+            assert restored_state is not None
+            assert restored_state.state == "on"
 
     asyncio.run(scenario())
 
@@ -1554,9 +1641,11 @@ def _assert_zero_grid_transition(hass, entry, coordinator, now, ids):
     assert hass.states.get(ids["power"]).attributes["measurement_side"] == "battery_terminal_dc"
     assert hass.states.get(ids["mode"]).state == "fixed_power"
     assert hass.states.get(ids["mode"]).attributes["device_class"] == "enum"
+    assert hass.states.get(ids["zero_grid"]).state == "off"
     assert find(hass, "grid_control_mode").state == "inactive"
     assert find(hass, "grid_power_target").state == "unknown"
     coordinator.refresh(now + timedelta(seconds=31))
+    assert hass.states.get(ids["zero_grid"]).state == "on"
     assert find(hass, "grid_control_mode").state == "zero_grid"
     assert find(hass, "grid_power_target").state == "0"
     assert hass.states.get(ids["power"]).state == "unknown"
@@ -1580,6 +1669,7 @@ def _assert_zero_grid_terminal_states(hass, coordinator, now, ids):
     coordinator.refresh(stale_at)
     assert find(hass, "open_energy_planner_status").state == "stale"
     assert find(hass, "grid_power_target").state == "unavailable"
+    assert hass.states.get(ids["zero_grid"]).state == "unavailable"
     assert hass.states.get(ids["power"]).state == "unavailable"
     assert hass.states.get(ids["mode"]).state == "unavailable"
 
@@ -1626,6 +1716,9 @@ def test_multi_device_zero_grid_modes_keep_power_enabled_but_inapplicable():
                 )
                 for key in ("power", "mode")
             }
+            ids["zero_grid"] = registry.async_get_entity_id(
+                "binary_sensor", DOMAIN, f"{entry.entry_id}_grid_zero_grid_requested"
+            )
             _assert_zero_grid_transition(hass, entry, coordinator, now, ids)
             _assert_zero_grid_terminal_states(hass, coordinator, now, ids)
 

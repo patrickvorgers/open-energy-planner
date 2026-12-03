@@ -589,9 +589,9 @@ Exact component releases must match for new plan acceptance. Only loaded valid p
 | Virtual device | Public interface |
 |---|---|
 | EMS | Enable intent, actual status/reasons, calculation status, key comparison results |
-| Grid | Active/inactive zero-grid target. Only active numeric target is 0 W |
+| Grid | Binary zero-grid request, existing active/inactive enum and applicable 0 W target |
 | Battery | Derived Fixed power/Follow grid target mode and applicable signed fixed W |
-| PV | Only configured on/off or power-limit command capability |
+| PV | Binary production permission and existing on/off enum for configured on/off curtailment |
 
 Grid owns the authoritative zero-grid command. A configured follower's mode is derived, not a second independent command. Otherwise `fixed_power` publishes a usable signed numeric target. The app plans consistency. HA projects it. Users translate grid control physically and process fixed power only in the appropriate numeric mode.
 

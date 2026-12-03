@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from math import isfinite
 
@@ -24,6 +25,27 @@ ENERGY_DISCOVERY_BASES = ("solar_history_range", "energy_history_range")
 ENERGY_CHUNK_BASES = ("solar_history_chunk", "energy_history_chunk")
 
 _LOGGER = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class _HistoryQuery:
+    """One validated native Recorder query with its original meter order and request basis."""
+
+    entity: str
+    entities: tuple[str, ...]
+    start: datetime
+    end: datetime
+    basis: str | None
+
+    @property
+    def discovery(self):
+        """Use monthly availability queries only for the two explicit discovery bases."""
+        return self.basis in ENERGY_DISCOVERY_BASES
+
+    @property
+    def chunk(self):
+        """Use hourly chunk edges only for explicit Solar or general energy transfers."""
+        return self.basis in ENERGY_CHUNK_BASES
 
 
 def _history_meters(request, entity):
@@ -55,12 +77,11 @@ def _admit_history_request(request):
     entity = request["entity_id"]
     entities = _history_meters(request, entity)
     start, end = (datetime.fromisoformat(request[key]) for key in ("start", "end"))
-    basis = request.get("basis")
-    discovery = basis in ENERGY_DISCOVERY_BASES
-    if (discovery or basis in ENERGY_CHUNK_BASES) and entities != [entity]:
+    query = _HistoryQuery(entity, tuple(entities), start, end, request.get("basis"))
+    if (query.discovery or query.chunk) and query.entities != (query.entity,):
         raise ValueError("Energy history requires one meter")
-    _validate_range(start, end, discovery)
-    return entity, entities, start, end, basis
+    _validate_range(query.start, query.end, query.discovery)
+    return query
 
 
 def usable_recorder_energy_sum(record):
@@ -113,8 +134,9 @@ def _first_available_hour(monthly, start, end):
     return max(HISTORY_EPOCH, first).isoformat()
 
 
-def _discover_history(hass, entity, start, end, record, basis):
+def _discover_history(hass, query, record):
     """Read a bounded monthly projection of availability without returning raw rows."""
+    entity, start, end = query.entity, query.start, query.end
     monthly = statistics_during_period(
         hass, start, end, {entity}, "month", {"energy": "kWh"}, {"sum"}
     ).get(entity, [])
@@ -123,19 +145,20 @@ def _discover_history(hass, entity, start, end, record, basis):
         return {"error": "history_unavailable"}
     available_start = _first_available_hour(monthly, start, end)
     return {
-        "basis": basis,
+        "basis": query.basis,
         "entity_id": entity,
         "statistics_identity": _statistics_identity(record),
         "available_start": available_start,
     }
 
 
-def _hourly_channels(hass, entities, start, end, chunk):
+def _hourly_channels(hass, query):
     """Read kWh sums and states, retaining one boundary hour on either side of a chunk."""
-    query_start = max(HISTORY_EPOCH, start - timedelta(hours=1)) if chunk else start
-    query_end = end + timedelta(hours=1) if chunk else end
+    start, end = query.start, query.end
+    query_start = max(HISTORY_EPOCH, start - timedelta(hours=1)) if query.chunk else start
+    query_end = end + timedelta(hours=1) if query.chunk else end
     channels = {}
-    for batch in channel_batches(entities):
+    for batch in channel_batches(query.entities):
         channels.update(
             statistics_during_period(
                 hass,
@@ -210,38 +233,39 @@ def _combined_meter_rows(channels, entities, rows):
     ]
 
 
-def _meter_history(channels, metadata, entities, entity, chunk_basis):
+def _meter_history(channels, metadata, query):
     """Format the ordinary meter reply or a normalized single-meter energy chunk."""
+    entity, entities = query.entity, query.entities
+    chunk = query.chunk
     rows = channels.get(entities[0], [])
-    if (not rows and not chunk_basis) or len(rows) > MAX_HISTORY_HOURS:
+    if (not rows and not chunk) or len(rows) > MAX_HISTORY_HOURS:
         return {"error": "history_unavailable"}
     evidence = {}
-    if chunk_basis:
+    if chunk:
         rows = _finite_chunk_rows(rows)
     if len(entities) > 1:
         rows = _combined_meter_rows(channels, entities, rows)
         if rows is None:
             return {"error": "history_unavailable"}
         evidence["component_meters"] = [[item, channels[item][-1]["state"]] for item in entities]
-    if chunk_basis:
+    if chunk:
         evidence.update(
-            basis=chunk_basis, statistics_identity=_statistics_identity(metadata[entity])
+            basis=query.basis, statistics_identity=_statistics_identity(metadata[entity])
         )
     return {**evidence, "entity_id": entity, "unit": "kWh", "hours": _hour_values(rows)}
 
 
-def _read_history(hass, entity, entities, start, end, basis):
+def _read_history(hass, query):
     """Preserve the admission and response form for the requested Recorder history."""
-    metadata = _energy_metadata(hass, entities)
+    metadata = _energy_metadata(hass, query.entities)
     if metadata is None:
         return {"error": "unsupported_statistics"}
-    if basis in ENERGY_DISCOVERY_BASES:
-        return _discover_history(hass, entity, start, end, metadata[entity], basis)
-    chunk = basis in ENERGY_CHUNK_BASES
-    channels = _hourly_channels(hass, entities, start, end, chunk)
-    if basis == "statistics_sum":
-        return _statistics_history(channels, metadata, entities)
-    return _meter_history(channels, metadata, entities, entity, basis if chunk else None)
+    if query.discovery:
+        return _discover_history(hass, query, metadata[query.entity])
+    channels = _hourly_channels(hass, query)
+    if query.basis == "statistics_sum":
+        return _statistics_history(channels, metadata, query.entities)
+    return _meter_history(channels, metadata, query)
 
 
 class HistoryBridge:
@@ -273,20 +297,17 @@ class HistoryBridge:
         result = {"request_version": request["version"]}
         if "recorder" not in self.hass.config.components:
             return {**result, "error": "recorder_unavailable"}
-        entity, entities, start, end, basis = _admit_history_request(request)
-        discovery = basis in ENERGY_DISCOVERY_BASES
+        query = _admit_history_request(request)
         try:
             evidence = await asyncio.wait_for(
-                get_instance(self.hass).async_add_executor_job(
-                    _read_history, self.hass, entity, entities, start, end, basis
-                ),
-                HISTORY_DISCOVERY_TIMEOUT_SECONDS if discovery else HISTORY_TIMEOUT_SECONDS,
+                get_instance(self.hass).async_add_executor_job(_read_history, self.hass, query),
+                HISTORY_DISCOVERY_TIMEOUT_SECONDS if query.discovery else HISTORY_TIMEOUT_SECONDS,
             )
             return {**result, **evidence}
         except Exception:
             _LOGGER.warning(
                 "Recorder energy history read failed. No history was returned for this request."
-                if discovery or basis in ENERGY_CHUNK_BASES
+                if query.discovery or query.chunk
                 else "Recorder history read failed. Manual bonus baseline remains available",
                 exc_info=True,
             )

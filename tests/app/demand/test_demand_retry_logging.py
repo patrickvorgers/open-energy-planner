@@ -71,6 +71,33 @@ def test_empty_temperature_evidence_waits_for_usable_recovery(
         """Borrow the deterministic provider for the real temperature lifecycle."""
         yield Weather()
 
+    async def assert_weather_recovery(sleeps, resume):
+        """Check each refresh delay and the observations admitted on that attempt."""
+        final_attempt = len(attempts) - 1
+        for attempt, (delay, _result) in enumerate(attempts):
+            assert await asyncio.wait_for(sleeps.get(), 3) == delay
+            assert len(calls) == attempt + 1
+            assert runtimes[0].temperatures == (
+                () if attempt < final_attempt or location_changed else temperatures
+            )
+            if attempt < final_attempt:
+                resume.put_nowait(None)
+
+    async def assert_recovery_events(events):
+        """Verify the terminal recovery, schedule and household activity context."""
+        await events.flush()
+        terminal = [
+            row["value"]
+            for row in events.replay
+            if row["topic"] == "activity" and row["value"]["state"] != "running"
+        ]
+        assert terminal[-1]["state"] == ("skipped" if location_changed else "completed")
+        assert terminal[-1]["recovered"] is not location_changed
+        assert all(row["context"] == {"label": "Household consumption"} for row in terminal)
+        assert events.schedules["temperature-weather:weather"]["context"] == {
+            "label": "Household consumption"
+        }
+
     async def scenario():
         """Release each actual scheduled wait and inspect evidence before cleanup."""
         sleeps, resume = asyncio.Queue(), asyncio.Queue()
@@ -107,28 +134,9 @@ def test_empty_temperature_evidence_waits_for_usable_recovery(
         )(application)
         await anext(lifecycle)
         try:
-            final_attempt = len(attempts) - 1
-            for attempt, (delay, _result) in enumerate(attempts):
-                assert await asyncio.wait_for(sleeps.get(), 3) == delay
-                assert len(calls) == attempt + 1
-                assert runtimes[0].temperatures == (
-                    () if attempt < final_attempt or location_changed else temperatures
-                )
-                if attempt < final_attempt:
-                    resume.put_nowait(None)
+            await assert_weather_recovery(sleeps, resume)
             events = application[EVENTS]
-            await events.flush()
-            terminal = [
-                row["value"]
-                for row in events.replay
-                if row["topic"] == "activity" and row["value"]["state"] != "running"
-            ]
-            assert terminal[-1]["state"] == ("skipped" if location_changed else "completed")
-            assert terminal[-1]["recovered"] is not location_changed
-            assert all(row["context"] == {"label": "Household consumption"} for row in terminal)
-            assert events.schedules["temperature-weather:weather"]["context"] == {
-                "label": "Household consumption"
-            }
+            await assert_recovery_events(events)
             configuration = runtimes[0].configuration
             runtimes[0].configuration = None
             resume.put_nowait(None)
