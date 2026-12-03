@@ -303,19 +303,14 @@ class PlanCoordinator:
         The caller owns the synchronization lock and failure recovery. Changes during
         preparation or HTTP transfer leave discovery dirty and locally unconfirmed.
         """
-        from .catalogue_transfer import prepare_catalogue
-
         if not self._catalogue_writable():
             return
         catalogue = await self.catalogue_discovery.capture(force=force, now=now)
         if not self._catalogue_writable() or catalogue is None:
             return
         generation = self.catalogue_discovery.captured_generation
-        prepared = await self.hass.async_add_executor_job(prepare_catalogue, catalogue)
-        if not self._catalogue_writable():
-            return
-        if generation != self.catalogue_discovery.generation:
-            self.catalogue_confirmed_at = None
+        prepared = await self._prepare_current_catalogue(catalogue, generation)
+        if prepared is None:
             return
         command_revision = self.schedule.config_revision
         membership = await self._send_catalogue_pages(prepared.pages)
@@ -331,6 +326,18 @@ class PlanCoordinator:
         self.solar_forecast_sent = None
         self.solar_forecast_attempted_at = None
         return membership
+
+    async def _prepare_current_catalogue(self, catalogue, generation):
+        """Return prepared pages only while the captured source generation is writable."""
+        from .catalogue_transfer import prepare_catalogue
+
+        prepared = await self.hass.async_add_executor_job(prepare_catalogue, catalogue)
+        if not self._catalogue_writable():
+            return None
+        if generation != self.catalogue_discovery.generation:
+            self.catalogue_confirmed_at = None
+            return None
+        return prepared
 
     def _current_catalogue_membership(self, membership, requested_revision):
         """Keep a binding rejection if the current authority was requested or evaluated."""
@@ -756,29 +763,33 @@ class PlanCoordinator:
             )
             if not ready:
                 self.revoke_observation_authority()
-            try:
-                receipt = await self.client.observations(report)
-                return self._accept_observation_receipt(bridge, receipt)
-            except SupersededInstallationExchangeError:
-                return False
-            except InstallationMismatchError as error:
-                self._connection_failure(error)
-                return False
-            except ClientResponseError as error:
-                if (
-                    not self.closed
-                    and error.status == HTTPStatus.CONFLICT
-                    and bridge is self.observation_bridge
-                ):
-                    self.revoke_observation_authority()
-                return False
-            except (ClientError, TimeoutError, ValueError, TypeError, KeyError):
-                _LOGGER.debug("Current observations transfer did not complete", exc_info=True)
-                return False
+            return await self._send_current_observations(bridge, report)
+
+    async def _send_current_observations(self, bridge, report):
+        """Apply transport and receipt failures only to the appropriate authority."""
+        try:
+            receipt = await self.client.observations(report)
+            return self._accept_observation_receipt(bridge, receipt)
+        except SupersededInstallationExchangeError:
+            return False
+        except InstallationMismatchError as error:
+            self._connection_failure(error)
+            return False
+        except ClientResponseError as error:
+            if error.status == HTTPStatus.CONFLICT and self._owns_observations(bridge):
+                self.revoke_observation_authority()
+            return False
+        except (ClientError, TimeoutError, ValueError, TypeError, KeyError):
+            _LOGGER.debug("Current observations transfer did not complete", exc_info=True)
+            return False
+
+    def _owns_observations(self, bridge):
+        """Admit an observation result only for the open and current bridge."""
+        return not self.closed and bridge is self.observation_bridge
 
     def _accept_observation_receipt(self, bridge, receipt):
         """Only accept diagnostics belonging to the current local observation bridge."""
-        if self.closed or bridge is not self.observation_bridge:
+        if not self._owns_observations(bridge):
             return False
         if receipt.get("accepted") is not True or receipt.get("config_revision") != bridge.revision:
             self.revoke_observation_authority()
@@ -818,14 +829,16 @@ class PlanCoordinator:
         )
         if data.get("source") != "home_assistant" or self.catalogue_bindings_rejected:
             return True
-        if (
-            not forced_catalogue
-            and self.catalogue_failed_at is not None
-            and now - self.catalogue_failed_at < timedelta(minutes=CATALOGUE_RETRY_MINUTES)
-        ):
+        if not forced_catalogue and self._catalogue_retry_pending(now):
             return True
         return await self._refresh_service_catalogue(
             data, now, catalogue_request, bool(forced_catalogue)
+        )
+
+    def _catalogue_retry_pending(self, now):
+        """Keep ordinary refreshes on their existing failure backoff."""
+        return self.catalogue_failed_at is not None and (
+            now - self.catalogue_failed_at < timedelta(minutes=CATALOGUE_RETRY_MINUTES)
         )
 
     async def _refresh_service_catalogue(self, data, now, catalogue_request, force):
@@ -892,31 +905,31 @@ class PlanCoordinator:
             pending_history = data.get(request_key)
             if not pending_history:
                 continue
-            # Publish received control decisions before optional Recorder/network work.
             self.refresh()
-            try:
-                historical = await bridge.capture(pending_history)
-                if self.closed:
-                    return False
-                if historical is not None:
-                    await self.client.request("POST", endpoint, historical)
-            except AuthenticationError:
-                raise
-            except (InstallationMismatchError, ReleaseMismatchError):
-                raise
-            except (ClientError, TimeoutError, ValueError, TypeError, KeyError):
-                _LOGGER.warning(
-                    "%s transfer failed. Retained commands remain independent",
-                    label,
-                    exc_info=True,
-                )
-            if (
-                self.closed
-                or self.schedule.resume_after != intent_at_request
-                or self.ev_intent_generation != ev_intent_at_request
-            ):
+            await self._transfer_service_history(bridge, endpoint, pending_history, label)
+            if not self._same_service_intent(intent_at_request, ev_intent_at_request):
                 return False
         return True
+
+    async def _transfer_service_history(self, bridge, endpoint, pending, label):
+        """Transfer one optional history without allowing a failed read to withdraw controls."""
+        try:
+            historical = await bridge.capture(pending)
+            if not self.closed and historical is not None:
+                await self.client.request("POST", endpoint, historical)
+        except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
+            raise
+        except (ClientError, TimeoutError, ValueError, TypeError, KeyError):
+            _LOGGER.warning(
+                "%s transfer failed. Retained commands remain independent", label, exc_info=True
+            )
+
+    def _same_service_intent(self, resume_after, ev_generation):
+        """Detect withdrawal or a local intent change while independent service work awaited."""
+        return not self.closed and (
+            self.schedule.resume_after == resume_after
+            and self.ev_intent_generation == ev_generation
+        )
 
     async def _sync_diagnostic_history(self, domain, bridge, endpoint, pending):
         """Transfer one history and apply only the admitted diagnostic result."""
@@ -925,16 +938,20 @@ class PlanCoordinator:
             if self.closed or historical is None:
                 return
             receipt = await self.client.request("POST", endpoint, historical)
-            diagnostics = receipt.get("diagnostics")
-            if domain == "bonus_history" and "issue" in receipt:
-                diagnostics = {"issue": receipt["issue"]}
-            if not self.closed and isinstance(diagnostics, dict):
-                self.service_diagnostics[domain] = diagnostics
-                self._update_snapshot_notification(self.service_diagnostics)
+            self._accept_history_diagnostics(domain, receipt)
         except (InstallationMismatchError, ReleaseMismatchError, AuthenticationError):
             raise
         except (ClientError, TimeoutError, ValueError, TypeError, KeyError):
             _LOGGER.debug("Optional history transfer did not complete", exc_info=True)
+
+    def _accept_history_diagnostics(self, domain, receipt):
+        """Apply an admitted diagnostic receipt with the bonus issue taking precedence."""
+        diagnostics = receipt.get("diagnostics")
+        if domain == "bonus_history" and "issue" in receipt:
+            diagnostics = {"issue": receipt["issue"]}
+        if not self.closed and isinstance(diagnostics, dict):
+            self.service_diagnostics[domain] = diagnostics
+            self._update_snapshot_notification(self.service_diagnostics)
 
     async def _sync_service_histories(self, data, intent_at_request, ev_intent_at_request):
         """Transfer optional Recorder histories without taking command authority."""
@@ -1095,62 +1112,7 @@ class PlanCoordinator:
             return
         async with self.services_lock:
             try:
-                intent_at_request = self.schedule.resume_after
-                ev_intent_at_request = self.ev_intent_generation
-                data = await self.client.service_requests()
-                if self.closed:
-                    return
-                if data.get("release") != RELEASE:
-                    raise ReleaseMismatchError("HA data requests release mismatch")
-                if data.get("source") == "home_assistant":
-                    from .source_choices import refresh_choices
-
-                    await refresh_choices(
-                        self, data.get("installation", {}).get("source_choices_requested", [])
-                    )
-                    if self.closed:
-                        return
-                self.market_prices.start(data.get("market_price_request"), self.client)
-                now = dt_util.utcnow()
-                if not await self._sync_service_catalogue(data, now):
-                    return
-                if not await self._sync_service_solar_forecasts(now):
-                    return
-                if not await self._sync_service_ev(data, ev_intent_at_request):
-                    return
-                installation = data.get("installation", {})
-                self.devices = service_devices(installation.get("devices"))
-                self._accept_optional_service_projections(data)
-                if not await self._sync_thermal_projection(
-                    data.get("thermal"), intent_at_request, ev_intent_at_request
-                ):
-                    return
-                self.grid_configuration = service_grid_configuration(
-                    installation.get("configuration")
-                )
-                self.service_diagnostics = {
-                    key: data[key]
-                    for key in (
-                        "installation",
-                        "bonus_history",
-                        "demand",
-                        "solar",
-                        "savings_status",
-                    )
-                    if key in data
-                }
-                self._update_snapshot_notification(self.service_diagnostics)
-                self.refresh()
-                from .solar_feedback import synchronize as synchronize_solar_feedback
-
-                await synchronize_solar_feedback(self, data)
-                if (
-                    self.closed
-                    or self.schedule.resume_after != intent_at_request
-                    or self.ev_intent_generation != ev_intent_at_request
-                ):
-                    return
-                await self._sync_service_histories(data, intent_at_request, ev_intent_at_request)
+                await self._exchange_services()
             except (
                 InstallationMismatchError,
                 ReleaseMismatchError,
@@ -1162,6 +1124,63 @@ class PlanCoordinator:
                 _LOGGER.debug("Non-command synchronization did not complete", exc_info=True)
             finally:
                 self.refresh()
+
+    async def _exchange_services(self):
+        """Apply one admitted service response and retain the original local intent boundaries."""
+        intent_at_request = self.schedule.resume_after
+        ev_intent_at_request = self.ev_intent_generation
+        data = await self.client.service_requests()
+        if self.closed:
+            return
+        if data.get("release") != RELEASE:
+            raise ReleaseMismatchError("HA data requests release mismatch")
+        if not await self._refresh_requested_source_choices(data):
+            return
+        self.market_prices.start(data.get("market_price_request"), self.client)
+        if not await self._sync_service_projections(data, intent_at_request, ev_intent_at_request):
+            return
+        self._publish_service_diagnostics(data)
+        self.refresh()
+        from .solar_feedback import synchronize as synchronize_solar_feedback
+
+        await synchronize_solar_feedback(self, data)
+        if self._same_service_intent(intent_at_request, ev_intent_at_request):
+            await self._sync_service_histories(data, intent_at_request, ev_intent_at_request)
+
+    async def _refresh_requested_source_choices(self, data):
+        """Refresh only configured HA choices before sending the service projections."""
+        if data.get("source") == "home_assistant":
+            from .source_choices import refresh_choices
+
+            await refresh_choices(
+                self, data.get("installation", {}).get("source_choices_requested", [])
+            )
+        return not self.closed
+
+    async def _sync_service_projections(self, data, intent_at_request, ev_intent_at_request):
+        """Apply metadata and virtual projections in their existing dependency order."""
+        now = dt_util.utcnow()
+        if not await self._sync_service_catalogue(data, now):
+            return False
+        if not await self._sync_service_solar_forecasts(now):
+            return False
+        if not await self._sync_service_ev(data, ev_intent_at_request):
+            return False
+        installation = data.get("installation", {})
+        self.devices = service_devices(installation.get("devices"))
+        self._accept_optional_service_projections(data)
+        if not await self._sync_thermal_projection(
+            data.get("thermal"), intent_at_request, ev_intent_at_request
+        ):
+            return False
+        self.grid_configuration = service_grid_configuration(installation.get("configuration"))
+        return True
+
+    def _publish_service_diagnostics(self, data):
+        """Publish only the service data owned by Home Assistant diagnostics."""
+        keys = ("installation", "bonus_history", "demand", "solar", "savings_status")
+        self.service_diagnostics = {key: data[key] for key in keys if key in data}
+        self._update_snapshot_notification(self.service_diagnostics)
 
     def _update_snapshot_notification(self, data):
         """Apply the selected recovery advice or clear it after recovery."""
@@ -1287,8 +1306,7 @@ class PlanCoordinator:
         try:
             await self._cancel_optional_transfer(self.appliance_history_task)
         except ValueError:
-            # The optional read can finish with a malformed response before unload.
-            pass
+            _LOGGER.debug("Malformed optional appliance history result discarded during unload")
         self._cancel_subscriptions()
         async with self.services_lock, self.observations_lock, self.lock:
             self.solar_forecast_bridge.close()

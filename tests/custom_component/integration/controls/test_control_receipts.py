@@ -679,3 +679,47 @@ def test_delayed_receipt_cannot_clear_newer_or_closed_intent(monkeypatch, change
                 assert find(hass, "battery_power_target").state != "unavailable"
 
     asyncio.run(scenario())
+
+
+def test_new_local_intent_stops_optional_history_after_awaited_service_feedback(monkeypatch):
+    """Late optional feedback cannot give an older synchronization authority over history."""
+    from custom_components.open_energy_planner import solar_feedback
+
+    async def scenario():
+        """Pause via the running app while a real HA service refresh holds its independent lock."""
+        async with running_chain() as (hass, entry, _url, _root):
+            coordinator = entry.runtime_data
+            coordinator.plan_watch_task.cancel()
+            entered, release = asyncio.Event(), asyncio.Event()
+            traversed = []
+            synchronize = solar_feedback.synchronize
+            transfer_histories = coordinator._sync_service_histories
+
+            async def delay_feedback(owner, data):
+                """Wait after completing the normal feedback stage for the captured service intent."""
+                await synchronize(owner, data)
+                if not entered.is_set():
+                    entered.set()
+                    await release.wait()
+
+            async def record_histories(*args):
+                """Observe the history stage while still executing its normal behavior."""
+                traversed.append(True)
+                await transfer_histories(*args)
+
+            monkeypatch.setattr(solar_feedback, "synchronize", delay_feedback)
+            monkeypatch.setattr(coordinator, "_sync_service_histories", record_histories)
+            refreshing = asyncio.create_task(coordinator.sync_services())
+            try:
+                await asyncio.wait_for(entered.wait(), 2)
+                assert coordinator.services_lock.locked()
+                await asyncio.wait_for(coordinator.set_enabled(False), 2)
+                assert find(hass, "battery_power_target").state == "unavailable"
+            finally:
+                release.set()
+                await refreshing
+            assert not traversed
+            await coordinator.sync_services()
+            assert traversed == [True]
+
+    asyncio.run(scenario())

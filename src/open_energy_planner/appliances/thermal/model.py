@@ -89,18 +89,22 @@ class ThermalWork:
         """Check chronological state and whether proven running heat can continue."""
         if not isinstance(self.ready_at, datetime) or self.ready_at.utcoffset() is None:
             raise ValueError("Thermal dispatch needs an aware timestamp")
-        if self.state_at is not None and (
-            not isinstance(self.state_at, datetime)
-            or self.state_at.utcoffset() is None
-            or self.state_at > self.ready_at
-        ):
-            raise ValueError("Thermal state needs an aware initialization no later than dispatch")
+        self._validate_state_admission()
         if type(self.initially_heating) is not bool:
             raise TypeError("Thermal heating evidence must be boolean")
         if self.initially_heating and (self.state_at is None or self.ready_at != self.state_at):
             raise ValueError(
                 "Continuing heat requires a current state and immediate dispatch boundary"
             )
+
+    def _validate_state_admission(self):
+        """Admit an optional aware state at or before the dispatch boundary."""
+        if self.state_at is None:
+            return
+        if not isinstance(self.state_at, datetime) or self.state_at.utcoffset() is None:
+            raise ValueError("Thermal state needs an aware initialization no later than dispatch")
+        if self.state_at > self.ready_at:
+            raise ValueError("Thermal state needs an aware initialization no later than dispatch")
 
     def _validate_forecast_profiles(self):
         """Require immutable, physically bounded per-interval demand and ambient data."""

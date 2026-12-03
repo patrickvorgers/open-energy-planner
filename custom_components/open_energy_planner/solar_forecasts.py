@@ -104,32 +104,32 @@ def _daylight_steps(periods, zone):
     return steps
 
 
+def _provider_day_total(day, daily_totals, zone):
+    """Match date-only and timestamped totals in the provider's local calendar."""
+    for timestamp, total in daily_totals.items():
+        local = timestamp.astimezone(zone) if timestamp.tzinfo is not None else timestamp
+        if local.date() == day:
+            return total
+    return None
+
+
+def _complete_night_day(points, day_total):
+    """Require complete daylight before the two zero endpoints can prove night."""
+    return (
+        len(points) >= 3
+        and points[0][1:] == (0, 0)
+        and points[-1][2] == 0
+        and day_total is not None
+        and sum(energy for _, energy, _ in points) == day_total
+    )
+
+
 def _night_coverage(days, daily_totals, zone):
     """Confirm explicit night coverage from a complete local provider day."""
-    # Zero endpoints and the complete provider daily total establish night coverage.
-    # A partial cache ending at zero watts must not hide later daylight.
     steps = []
     for day, points in days.items():
         points.sort()
-        # Date-only totals are provider-local calendar dates, not host-local instants.
-        day_total = next(
-            (
-                total
-                for timestamp, total in daily_totals.items()
-                if (
-                    timestamp.astimezone(zone) if timestamp.tzinfo is not None else timestamp
-                ).date()
-                == day
-            ),
-            None,
-        )
-        if (
-            len(points) < 3
-            or points[0][1:] != (0, 0)
-            or points[-1][2] != 0
-            or day_total is None
-            or sum(energy for _, energy, _ in points) != day_total
-        ):
+        if not _complete_night_day(points, _provider_day_total(day, daily_totals, zone)):
             continue
         midnight = datetime.combine(day, time(), zone)
         finish = datetime.combine(day + timedelta(days=1), time(), zone)
@@ -172,6 +172,22 @@ class SolarForecastBridge:
                 watch.cancel()
         self.watches.clear()
 
+    def _reuse_watch(self, identity, coordinator, revision):
+        """Keep same-generation freshness only until the provider configuration changes."""
+        previous = self.watches.get(identity)
+        if previous is None:
+            return None
+        same_coordinator = previous.coordinator is coordinator
+        if same_coordinator and previous.configuration_revision == revision:
+            return previous
+        if previous.cancel:
+            previous.cancel()
+        if same_coordinator:
+            previous.cancel = None
+            previous.refreshed_at = None
+            raise ValueError("Solar provider configuration awaits coordinator reload")
+        return None
+
     def watch(self, entry):
         """Only an observed successful provider refresh establishes provider freshness."""
         coordinator = getattr(entry, "runtime_data", None)
@@ -179,17 +195,9 @@ class SolarForecastBridge:
             raise ValueError("Solar provider unavailable")
         identity = entry.entry_id
         revision = _configuration_revision(entry)
-        previous = self.watches.get(identity)
-        if previous and previous.coordinator is coordinator:
-            if previous.configuration_revision == revision:
-                return previous
-            if previous.cancel:
-                previous.cancel()
-                previous.cancel = None
-            previous.refreshed_at = None
-            raise ValueError("Solar provider configuration awaits coordinator reload")
-        if previous and previous.cancel:
-            previous.cancel()
+        previous = self._reuse_watch(identity, coordinator, revision)
+        if previous is not None:
+            return previous
         watch = _ProviderWatch(coordinator, revision)
         self.watches[identity] = watch
 

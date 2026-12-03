@@ -97,100 +97,135 @@ class ProductBoundary:
     async def request(self, method, path, body=None):
         """Run domain validation at writes and optionally lose the successful HTTP response."""
         self.calls.append((method, path, deepcopy(body)))
-        result = None
         if path.startswith("/v1/ha/source-choices/"):
-            scope = path.rsplit("/", 1)[1]
-            assert scope in ("ev", "thermal")
-            if method == "POST":
-                assert body == {}
-                self.choice_results[scope] = {
-                    **deepcopy(self.catalogue),
-                    "entities": [
-                        deepcopy(entity)
-                        for entity in self.candidates["entities"]
-                        if ("boiler" in entity["entity_id"]) == (scope == "thermal")
-                    ],
-                }
-                return {"pending": True, "failed": False, "catalogue": None}
-            assert method == "GET"
-            return {
-                "pending": False,
-                "failed": False,
-                "catalogue": deepcopy(self.choice_results.get(scope, self.catalogue)),
-            }
+            return self._source_choices(method, path, body)
         if method == "GET":
-            result = {
-                "/v1/setup": self.setup,
-                "/v1/setup?refresh=1": self.setup,
-                "/v1/consumers": {
-                    "selected": self.selected,
-                    "version": "consumer-version",
-                    "options": self.options,
-                },
-                "/v1/appliances": {
-                    "devices": list(self.devices.values()),
-                    "revision": "appliance-version",
-                },
-                "/v1/ev": {**self.ev, "configuration_version": "ev-version"},
-                "/v1/thermal": {
-                    "configuration": self.thermal,
-                    "configuration_version": "thermal-version",
-                },
-                "/v1/contracts": self.contract,
-            }[path]
-        elif path == "/v1/consumers":
-            assert body["expected_version"] == "consumer-version"
-            self.selected = deepcopy(body["selected"])
-            result = {
-                "selected": self.selected,
-                "version": "consumer-version",
-                "options": self.options,
-            }
-        elif path == "/v1/appliances/device":
-            assert body["entity_id"] in {row["entity_id"] for row in self.selected}
-            self.devices[body["entity_id"]] = {**body, "task": None}
-        elif path == "/v1/appliances/history":
-            cycles = detect_cycles(body["rows"], NOW)
-            assert len(cycles) == (1 if "dryer" in body["entity_id"] else 2)
-            start, end, points = cycles[0]
-            learned = learn_cycle(points, start, end, synthetic=body["synthetic"])
-            row = self.devices[body["entity_id"]]
-            row["profile"] = {
-                "power_w": learned.power_w,
-                "samples": len(cycles),
-                "phase_seconds": learned.phase_seconds,
-                "evidence": learned.evidence,
-            }
-        elif path == "/v1/appliances/manual_profile":
-            assert body["expected_version"] == "appliance-version"
-            estimate = manual_profile(body["duration_minutes"], body["energy_kwh"])
-            self.devices[body["entity_id"]]["profile"] = {
-                "power_w": estimate.power_w,
-                "samples": 1,
-                "evidence": "manual",
-            }
-        elif path == "/v1/ev/configuration":
-            assert body["expected_version"] == "ev-version"
-            self.ev, selected = configuration(
-                body["configuration"],
-                self.choice_results.get("ev", self.catalogue),
-                SimpleNamespace(selected=self.selected, options=self.options),
-                SimpleNamespace(state={"devices": self.devices}),
-                previous_points=self.ev["points"],
-            )
-            self.selected = list(selected)
-        elif path == "/v1/thermal/configuration":
-            assert body["expected_version"] == "thermal-version"
-            ThermalService._shape(body["configuration"])
-            self.thermal = deepcopy(body["configuration"])
-        elif path == "/v1/contracts":
-            assert body["expected_version"] == self.contract["version"]
-            self.contract = contract_document(
-                parse_contract(body, NOW, installation_timezone="Europe/Amsterdam")
-            )
-        else:
-            pytest.fail("Unexpected product operation " + method + " " + path)
-        if method != "GET" and self.fail_after == path:
+            return deepcopy(self._read(path))
+        result = self._write(method, path, body)
+        if self.fail_after == path:
             self.fail_after = None
             raise ConnectionError("Successful write response lost")
         return deepcopy(result or {})
+
+    def _source_choices(self, method, path, body):
+        """Isolate temporary EV and thermal source-choice catalogues from saved Energy sources."""
+        scope = path.rsplit("/", 1)[1]
+        assert scope in ("ev", "thermal")
+        if method == "POST":
+            assert body == {}
+            self.choice_results[scope] = {
+                **deepcopy(self.catalogue),
+                "entities": [
+                    deepcopy(entity)
+                    for entity in self.candidates["entities"]
+                    if ("boiler" in entity["entity_id"]) == (scope == "thermal")
+                ],
+            }
+            return {"pending": True, "failed": False, "catalogue": None}
+        assert method == "GET"
+        return {
+            "pending": False,
+            "failed": False,
+            "catalogue": deepcopy(self.choice_results.get(scope, self.catalogue)),
+        }
+
+    def _read(self, path):
+        """Expose current product state with independent version fixtures."""
+        return {
+            "/v1/setup": self.setup,
+            "/v1/setup?refresh=1": self.setup,
+            "/v1/consumers": {
+                "selected": self.selected,
+                "version": "consumer-version",
+                "options": self.options,
+            },
+            "/v1/appliances": {
+                "devices": list(self.devices.values()),
+                "revision": "appliance-version",
+            },
+            "/v1/ev": {**self.ev, "configuration_version": "ev-version"},
+            "/v1/thermal": {
+                "configuration": self.thermal,
+                "configuration_version": "thermal-version",
+            },
+            "/v1/contracts": self.contract,
+        }[path]
+
+    def _write(self, method, path, body):
+        """Dispatch to the corresponding product-domain validator."""
+        handlers = {
+            "/v1/consumers": self._save_consumers,
+            "/v1/appliances/device": self._set_appliance,
+            "/v1/appliances/history": self._learn_appliance,
+            "/v1/appliances/manual_profile": self._set_manual_profile,
+            "/v1/ev/configuration": self._save_ev,
+            "/v1/thermal/configuration": self._save_thermal,
+            "/v1/contracts": self._save_contract,
+        }
+        if path not in handlers:
+            pytest.fail("Unexpected product operation " + method + " " + path)
+        return handlers[path](body)
+
+    def _save_consumers(self, body):
+        """Persist only the current consumer revision."""
+        assert body["expected_version"] == "consumer-version"
+        self.selected = deepcopy(body["selected"])
+        return {
+            "selected": self.selected,
+            "version": "consumer-version",
+            "options": self.options,
+        }
+
+    def _set_appliance(self, body):
+        """Connect the synthetic device to its admitted source."""
+        assert body["entity_id"] in {row["entity_id"] for row in self.selected}
+        self.devices[body["entity_id"]] = {**body, "task": None}
+
+    def _learn_appliance(self, body):
+        """Use the real cycle detector and profile learner for the saved synthetic data."""
+        cycles = detect_cycles(body["rows"], NOW)
+        assert len(cycles) == (1 if "dryer" in body["entity_id"] else 2)
+        start, end, points = cycles[0]
+        learned = learn_cycle(points, start, end, synthetic=body["synthetic"])
+        row = self.devices[body["entity_id"]]
+        row["profile"] = {
+            "power_w": learned.power_w,
+            "samples": len(cycles),
+            "phase_seconds": learned.phase_seconds,
+            "evidence": learned.evidence,
+        }
+
+    def _set_manual_profile(self, body):
+        """Accept a manual estimate only on the current fixture revision."""
+        assert body["expected_version"] == "appliance-version"
+        estimate = manual_profile(body["duration_minutes"], body["energy_kwh"])
+        self.devices[body["entity_id"]]["profile"] = {
+            "power_w": estimate.power_w,
+            "samples": 1,
+            "evidence": "manual",
+        }
+
+    def _save_ev(self, body):
+        """Run real EV validation before accepting saved devices."""
+        assert body["expected_version"] == "ev-version"
+        self.ev, selected = configuration(
+            body["configuration"],
+            self.choice_results.get("ev", self.catalogue),
+            SimpleNamespace(selected=self.selected, options=self.options),
+            SimpleNamespace(state={"devices": self.devices}),
+            previous_points=self.ev["points"],
+        )
+        self.selected = list(selected)
+
+    def _save_thermal(self, body):
+        """Check the actual thermal configuration before storing it."""
+        assert body["expected_version"] == "thermal-version"
+        ThermalService._shape(body["configuration"])
+        self.thermal = deepcopy(body["configuration"])
+
+    def _save_contract(self, body):
+        """Retain the normal parsed contract and its revision rule."""
+        assert body["expected_version"] == self.contract["version"]
+        self.contract = contract_document(
+            parse_contract(body, NOW, installation_timezone="Europe/Amsterdam")
+        )

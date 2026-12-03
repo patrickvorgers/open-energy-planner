@@ -1,5 +1,7 @@
 /** Present MCP connection options through the authenticated Access page. */
 import {bindSettingsActions} from "./settings-actions.js";
+import {bindCopy} from "./mcp-copy.js";
+import {bindOAuth} from "./mcp-oauth.js";
 
 const base = new URL(document.querySelector('meta[name="oep-api-base"]').content, location.href);
 const connect = document.getElementById("connect");
@@ -15,7 +17,11 @@ async function api(path, method = "GET", body) {
         method, headers, body: JSON.stringify(body), cache: "no-store",
         redirect: "error", signal: AbortSignal.timeout(READ_TIMEOUT_MS)
     });
-    if (!response.ok) throw new Error("Access request failed.");
+    if (!response.ok) {
+        const error = new Error("Access request failed.");
+        error.status = response.status;
+        throw error;
+    }
     return response.json();
 }
 
@@ -24,78 +30,60 @@ function bindMcpSettings() {
     const field = (name) => document.getElementById("mcp-" + name);
     const issue = field("issue"), revoke = field("revoke"), status = field("status");
     let busy = false;
-    let endpointUrl = "";
-
-    /** Select a token-free prompt even when the browser restricts clipboard access over HTTP. */
-    field("copy-prompt").onclick = async () => {
-        if (!endpointUrl) return;
-        const copiedEndpoint = endpointUrl;
-        const prompt = field("setup-prompt");
-        const message = field("copy-status");
-        prompt.value = "Help me add Open Energy Planner as a read-only MCP server in this client. Server URL: " +
-            copiedEndpoint + ". Use Streamable HTTP. Show me where to enter the Open Energy Planner read token privately in the client's settings. Do not ask me to paste it into this chat.";
-        try {
-            await navigator.clipboard.writeText(prompt.value);
-            if (copiedEndpoint !== endpointUrl) return;
-            message.textContent = "Setup prompt copied.";
-        } catch {
-            if (copiedEndpoint !== endpointUrl) return;
-            prompt.hidden = false;
-            prompt.select();
-            message.textContent = "Copy the selected setup prompt.";
-        }
-        message.hidden = false;
-    };
+    let mappedPort = null;
+    const url = field("url"), copyStatus = field("copy-status");
+    const prompt = field("setup-prompt"), localHost = field("local-host");
+    const discoverOAuth = bindOAuth(api, field);
+    const promptText = () => url.value && (
+        "Help me add Open Energy Planner as a read-only MCP server in this client. Server URL: " +
+        url.value + ". Use Streamable HTTP. Show me where to enter the Open Energy Planner read token privately in the client's settings. Do not ask me to paste it into this chat."
+    );
+    bindCopy(field("copy-url"), () => url.value, url, copyStatus, "URL");
+    bindCopy(field("copy-prompt"), promptText, prompt, copyStatus, "Setup prompt");
 
     /** Update the URL and clear any prompt copied from the preceding address. */
     function showEndpoint(endpoint) {
-        endpointUrl = endpoint?.href ?? "";
-        field("url").textContent = endpointUrl;
-        field("address").hidden = !endpointUrl;
-        field("prompt-row").hidden = !endpointUrl;
-        field("setup-prompt").hidden = true;
-        field("copy-status").hidden = true;
+        url.value = endpoint?.href ?? "";
+        field("address").hidden = !url.value;
+        field("prompt-row").hidden = !url.value;
+        prompt.hidden = true;
+        copyStatus.textContent = "";
     }
 
-    /** Assemble a URL from a manually provided hostname and port, without credentials or paths. */
+    /** Assemble a URL from a hostname and the port confirmed by Supervisor. */
     function manualEndpoint() {
-        const input = field("local-host").value.trim();
-        const port = field("local-port").valueAsNumber;
-        if (!/^(?:[a-z0-9.-]+|\[[0-9a-f:.]+\])$/i.test(input) || !field("local-port").validity.valid || !port) {
+        const input = localHost.value.trim();
+        if (!mappedPort || !/^(?:[a-z0-9.-]+|\[[0-9a-f:.]+\])$/i.test(input)) {
             showEndpoint(null);
             return;
         }
         try {
-            showEndpoint(new URL("http://" + input + ":" + port + "/mcp"));
+            showEndpoint(new URL("http://" + input + ":" + mappedPort + "/mcp"));
         } catch {
             showEndpoint(null);
         }
     }
 
-    /** Use the standalone address or the Supervisor port only when the local host is known. */
-    function renderAddress({url, host_port: hostPort}) {
-        const endpoint = url ? new URL(url, location.origin) : null;
-        if (!endpoint && hostPort && location.protocol === "http:") {
-            const localEndpoint = new URL("/mcp", location.origin);
-            localEndpoint.port = hostPort;
-            showEndpoint(localEndpoint);
-        } else {
-            showEndpoint(endpoint);
-        }
-        field("local-port").value = hostPort ?? "";
+    /** Prefill the browser host without implying it reaches the mapped LAN port. */
+    function renderAddress({url: address, host_port: hostPort, https_proof: proof}) {
+        mappedPort = hostPort;
         field("port").textContent = hostPort ?? "";
-        field("port-row").hidden = Boolean(endpointUrl) || !hostPort;
-        field("url-help").hidden = Boolean(endpointUrl);
+        field("port-row").hidden = !hostPort;
+        field("url-help").hidden = Boolean(address) || !hostPort;
+        field("port-unavailable").hidden = Boolean(address || hostPort);
+        localHost.value = location.hostname;
+        if (address) showEndpoint(new URL(address, location.origin));
+        else manualEndpoint();
+        void discoverOAuth(proof);
     }
 
-    field("local-host").oninput = manualEndpoint;
-    field("local-port").oninput = manualEndpoint;
+    localHost.oninput = manualEndpoint;
 
     function render(state) {
         field("installation-id").textContent = state.installation_id;
         issue.textContent = state.enabled ? "Replace token" : "Enable and create token";
         revoke.hidden = !state.enabled;
-        status.textContent = state.enabled ? "Read-only access is enabled." : "MCP access is disabled.";
+        status.textContent = state.enabled ? "Manual MCP access is enabled." : "Manual MCP access is disabled.";
         field("new-token").value = state.token ?? "";
         field("token-result").hidden = !state.token;
     }

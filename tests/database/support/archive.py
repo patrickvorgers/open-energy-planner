@@ -83,9 +83,14 @@ def corrupt_document(directory, namespace, name, raw_payload):
 
 
 def read_document(directory, namespace, name):
-    """Read exact decoded JSON text so immutable evidence assertions remain independent of lossless storage encoding."""
+    """Read exact archive text and reconstruct compact forecast manifests for assertions."""
     from sqlalchemy import select
 
+    from open_energy_planner.storage.adapters.documents import _serialize
+    from open_energy_planner.storage.adapters.forecast_blocks import (
+        FORECAST_PAYLOAD_PREFIX,
+        unpack_document,
+    )
     from open_energy_planner.storage.adapters.lifecycle.schema import DOCUMENTS
     from open_energy_planner.storage.adapters.payloads import decode_payload
 
@@ -98,6 +103,8 @@ def read_document(directory, namespace, name):
                 DOCUMENTS.c.namespace == namespace, DOCUMENTS.c.name == name
             )
         )
+        if payload is not None and payload.startswith(FORECAST_PAYLOAD_PREFIX):
+            return _serialize(unpack_document(connection, payload))
         return decode_payload(payload) if payload is not None else None
 
 

@@ -1,7 +1,11 @@
 """Compare exact archived forecasts with independently retained completed-hour measurements."""
 
+from __future__ import annotations
+
+from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from math import fsum
+from typing import TYPE_CHECKING
 
 from open_energy_planner.demand.calculation.model import digest
 from open_energy_planner.forecast_quality.calculation.metrics import series
@@ -11,8 +15,50 @@ from ..solar.curtailment import load_feedback
 from ..solar.learning import ac_comparison_issue, unrestricted_interval
 from ..solar.wire import parse_source
 
+if TYPE_CHECKING:
+    from ..storage.adapters.documents import SqlDocuments
+    from .history import HistoryArchive
+
 ENERGY_TOLERANCE_KWH = 1e-7
 MAX_VIEW_HOURS = 168
+
+
+@dataclass(frozen=True)
+class _ComparisonRead:
+    """One view's frozen meter bindings, effective window and display names."""
+
+    plan: dict
+    archive: HistoryArchive
+    sources: list
+    window: tuple[datetime, datetime]
+    now: datetime
+    names: dict | None
+
+    def measured(self, terms):
+        """Read the selected terms within these original evidence bounds."""
+        return measured(self.archive, self.sources, terms, self.window)
+
+
+@dataclass(frozen=True)
+class _SolarEvidenceSources:
+    """The retained and live evidence owners available for the solar view."""
+
+    documents: SqlDocuments
+    weather_documents: SqlDocuments | None
+    feedback_by_source: dict
+    unavailable_sensors: set
+
+
+@dataclass
+class _SolarForecastView:
+    """One retained forecast's configuration and lazily shared source caches."""
+
+    forecast: dict
+    configuration: dict
+    source_models: dict
+    inverters: dict
+    meter_readings: dict = field(default_factory=dict)
+    retained_candidates: tuple | None = None
 
 
 def _read_candidate_records(documents, original_version, *, with_source_models):
@@ -65,28 +111,29 @@ def _candidate_steps(candidate, original, identity, field):
     ]
 
 
+@dataclass(frozen=True)
+class AlternativeComparison:
+    """Measurements and eligibility shared by every forecast admitted to one comparison."""
+
+    identity: str
+    title: str
+    actual: dict
+    window: tuple[datetime, datetime]
+    now: datetime
+    receipt: str | None = None
+    issue: str | None = None
+    hourly_issues: dict | None = None
+
+
 def alternatives(
-    documents,
-    original,
-    identity,
-    title,
-    actual,
-    start,
-    end,
-    now,
-    *,
-    receipt=None,
-    issue=None,
-    field=None,
-    maximum=None,
-    hourly_issues=None,
-    retained_candidates=None,
+    documents, original, comparison: AlternativeComparison, *, field=None, retained_candidates=None
 ):
     """Project same-issue retained candidates on one source's original measurement boundary."""
     if retained_candidates is None:
         retained_candidates = _read_candidate_records(
             documents, original["version"], with_source_models=bool(field)
         )
+    identity = comparison.identity
     result = []
     for candidate, models in retained_candidates:
         if models:
@@ -97,17 +144,15 @@ def alternatives(
         result.append(
             series(
                 identity,
-                title,
+                comparison.title,
                 candidate,
                 steps,
-                actual,
-                start,
-                end,
-                now,
-                receipt=receipt,
-                issue=issue,
-                maximum_comparable_kwh=maximum,
-                hourly_issues=hourly_issues,
+                comparison.actual,
+                *comparison.window,
+                comparison.now,
+                receipt=comparison.receipt,
+                issue=comparison.issue,
+                hourly_issues=comparison.hourly_issues,
             )
         )
     return result
@@ -121,8 +166,9 @@ def _available_alternatives(*args, **kwargs):
         return []
 
 
-def measured(archive, sources, terms, start, end):
+def measured(archive, sources, terms, window):
     """Require every frozen source identity and signed channel. Missing channels never become zero."""
+    start, end = window
     by_entity = {row["entity_id"]: row for row in sources}
     channels, receipts = [], []
     for term in terms:
@@ -144,8 +190,9 @@ def measured(archive, sources, terms, start, end):
     return result, max(receipts) if receipts else None
 
 
-def _solar_hourly_issues(source, inverter, siblings, meter_readings, feedback, start, end):
+def _solar_hourly_issues(source, inverter, siblings, meter_readings, feedback, window):
     """Keep hours with clipping or unproven unrestricted production out of accuracy scores."""
+    start, end = window
     boundary = source.get("measurement_boundary", "ac")
     actual, _ = meter_readings[source["entity_id"]]
     source_definition = parse_source(source) if source.get("curtailment_entity_id") else None
@@ -175,15 +222,15 @@ def _solar_hourly_issues(source, inverter, siblings, meter_readings, feedback, s
     return hourly_issues
 
 
-def _append_device_evidence(
-    rows, version, plan, archive, demand_documents, sources, start, end, now, names
-):
+def _append_device_evidence(rows, version, demand_documents, read):
     """Append original device comparisons to rows in archived component order.
 
     A missing component reference adds no rows. Malformed or missing retained
     component documents propagate to the household evidence handler. Controlled
     devices retain their display series but are excluded from accuracy scoring.
     """
+    plan = read.plan
+    start, end = read.window
     component_path = "quality-components-" + version + ".json"
     if not demand_documents.exists(component_path):
         return
@@ -197,7 +244,7 @@ def _append_device_evidence(
     )
     for device in components["devices"]:
         entity = device["entity_id"]
-        actual, receipt = measured(archive, sources, [{"entity_id": entity, "sign": 1}], start, end)
+        actual, receipt = read.measured([{"entity_id": entity, "sign": 1}])
         controlled = entity in plan.get("forecast_quality_controlled", [])
         issue = (
             "Controlled operation changes consumption timing. This comparison does not score model accuracy"
@@ -206,13 +253,15 @@ def _append_device_evidence(
         )
         row = series(
             entity,
-            (names or {}).get(entity, plan.get("forecast_quality_names", {}).get(entity, entity)),
+            (read.names or {}).get(
+                entity, plan.get("forecast_quality_names", {}).get(entity, entity)
+            ),
             device["forecast"],
             device["forecast"]["steps"],
             actual,
             start,
             end,
-            now,
+            read.now,
             receipt=receipt,
             issue=issue,
         )
@@ -250,17 +299,17 @@ def _read_original_household_forecast(entry, version, documents):
     return forecast, terms, title
 
 
-def _append_demand_evidence(
-    result, entries, plan, archive, demand_documents, sources, start, end, now, names
-):
+def _append_demand_evidence(result, entries, demand_documents, read):
     """Resolve retained household and device comparisons in original source order."""
+    start, end = read.window
+    plan = read.plan
     for entry in entries:
         version = entry["forecast_version"]
         try:
             forecast, terms, title = _read_original_household_forecast(
                 entry, version, demand_documents
             )
-            actual, receipt = measured(archive, sources, terms, start, end)
+            actual, receipt = read.measured(terms)
             controlled = bool(plan.get("forecast_quality_controlled"))
             issue = (
                 "Controlled EV/appliance schedules alter household timing. This comparison does not score model accuracy"
@@ -275,112 +324,75 @@ def _append_demand_evidence(
                 actual,
                 start,
                 end,
-                now,
+                read.now,
                 receipt=receipt,
                 issue=issue,
             )
             household["scope"] = "household"
+            comparison = AlternativeComparison(
+                "household", title, actual, read.window, read.now, receipt=receipt, issue=issue
+            )
             household["alternatives"] = _available_alternatives(
-                demand_documents,
-                forecast,
-                "household",
-                title,
-                actual,
-                start,
-                end,
-                now,
-                receipt=receipt,
-                issue=issue,
+                demand_documents, forecast, comparison
             )
             result["series"].append(household)
-            _append_device_evidence(
-                result["series"],
-                version,
-                plan,
-                archive,
-                demand_documents,
-                sources,
-                start,
-                end,
-                now,
-                names,
-            )
+            _append_device_evidence(result["series"], version, demand_documents, read)
         except (FileNotFoundError, KeyError, TypeError, ValueError):
             result["issues"].append("Original household or component forecast evidence unavailable")
 
 
-def _solar_feedback_for(source, feedback_by_source, unavailable_sensors, solar_documents, now):
+def _solar_feedback_for(source, evidence_sources, now):
     """Prefer current feedback and use the archive only for bindings without a live result."""
     sensor = source.get("curtailment_entity_id")
-    if not sensor or sensor in unavailable_sensors:
+    if not sensor or sensor in evidence_sources.unavailable_sensors:
         return None
     key = source["source_id"], source["entity_id"], sensor
-    if key in feedback_by_source:
-        return feedback_by_source[key]
+    if key in evidence_sources.feedback_by_source:
+        return evidence_sources.feedback_by_source[key]
     try:
-        return load_feedback(solar_documents, sensor, now)
+        return load_feedback(evidence_sources.documents, sensor, now)
     except (OSError, KeyError, ValueError, TypeError):
         return None
 
 
-def _read_inverter_meters(source, configured_sources, meter_readings, archive, sources, start, end):
-    """Return configured inverter siblings and populate missing meter readings.
-
-    The mutable cache is shared across sources for one comparison window.
-    Each cache entry stores the measurements with their receipt timestamp.
-    """
+def _read_inverter_meters(source, forecast_view, read):
+    """Populate missing inverter sibling meter receipts for the same forecast and window."""
     siblings = [
-        other for other in configured_sources if other["inverter_id"] == source["inverter_id"]
+        other
+        for other in forecast_view.configuration["sources"]
+        if other["inverter_id"] == source["inverter_id"]
     ]
     for other in siblings:
         entity = other["entity_id"]
-        if entity not in meter_readings:
-            meter_readings[entity] = measured(
-                archive, sources, [{"entity_id": entity, "sign": 1}], start, end
-            )
+        if entity not in forecast_view.meter_readings:
+            forecast_view.meter_readings[entity] = read.measured([{"entity_id": entity, "sign": 1}])
     return siblings
 
 
-def _original_radiation_view(weather_documents, forecast, start, end, now):
+def _original_radiation_view(weather_documents, forecast, read):
     """Project irradiance from the forecast's original weather evidence.
 
     Unavailable or invalid retained evidence yields an empty view with an
     owned reason.
     """
+    start, end = read.window
     try:
         radiation = original_radiation(weather_documents, forecast, start, end)
         radiation_issue = None
     except (OSError, KeyError, TypeError, ValueError):
         radiation, radiation_issue = {}, "Original irradiance forecast unavailable"
-    return radiation_view(radiation, {}, start, end, now, issue=radiation_issue)
+    return radiation_view(radiation, {}, read.window, read.now, issue=radiation_issue)
 
 
-def _solar_source_evidence(
-    source,
-    plan,
-    archive,
-    solar_documents,
-    sources,
-    window,
-    now,
-    names,
-    forecast,
-    configuration,
-    source_models,
-    retained_candidates,
-    inverters,
-    meter_readings,
-    feedback_by_source,
-    unavailable_sensors,
-    weather_documents,
-):
+def _solar_source_evidence(source, read, evidence_sources, forecast_view):
     """Build an original comparison for one configured solar source.
 
     Use forecast energy at the source's AC or DC meter boundary, populate the
     shared inverter meter cache and flag ineligible hours. Attach alternatives
     and original irradiance. The caller handles invalid retained source evidence.
     """
-    start, end = window
+    start, end = read.window
+    forecast = forecast_view.forecast
     identity = source["source_id"]
     boundary = source.get("measurement_boundary", "ac")
     field = "ac_kwh" if boundary == "ac" else "dc_kwh"
@@ -389,117 +401,84 @@ def _solar_source_evidence(
         for row in forecast["energies"]
         if row["source_id"] == identity
     ]
-    siblings = _read_inverter_meters(
-        source, configuration["sources"], meter_readings, archive, sources, start, end
-    )
-    actual, receipt = meter_readings[source["entity_id"]]
-    inverter = inverters[source["inverter_id"]]
-    feedback = _solar_feedback_for(
-        source, feedback_by_source, unavailable_sensors, solar_documents, now
-    )
+    siblings = _read_inverter_meters(source, forecast_view, read)
+    actual, receipt = forecast_view.meter_readings[source["entity_id"]]
+    inverter = forecast_view.inverters[source["inverter_id"]]
+    feedback = _solar_feedback_for(source, evidence_sources, read.now)
     hourly_issues = _solar_hourly_issues(
-        source, inverter, siblings, meter_readings, feedback, start, end
+        source, inverter, siblings, forecast_view.meter_readings, feedback, read.window
     )
     row = series(
         identity,
-        (names or {}).get(
+        (read.names or {}).get(
             source["entity_id"],
-            plan.get("comparison_names", {}).get(identity, identity),
+            read.plan.get("comparison_names", {}).get(identity, identity),
         ),
         {
             **forecast,
-            "model": source_models.get(identity, forecast["model"]),
+            "model": forecast_view.source_models.get(identity, forecast["model"]),
         },
         steps,
         actual,
         start,
         end,
-        now,
+        read.now,
         receipt=receipt,
         hourly_issues=hourly_issues,
     )
     row["measurement_boundary"] = boundary.upper()
 
-    row["alternatives"] = _available_alternatives(
-        solar_documents,
-        {**forecast, "model": row["model"]},
+    comparison = AlternativeComparison(
         identity,
         row["title"],
         actual,
-        start,
-        end,
-        now,
+        read.window,
+        read.now,
         receipt=receipt,
-        field=field,
         hourly_issues=hourly_issues,
-        retained_candidates=retained_candidates,
+    )
+    row["alternatives"] = _available_alternatives(
+        evidence_sources.documents,
+        {**forecast, "model": row["model"]},
+        comparison,
+        field=field,
+        retained_candidates=forecast_view.retained_candidates,
     )
     row["scope"] = "solar"
     row["weather_location"] = forecast.get("location")
-    row["radiation"] = _original_radiation_view(weather_documents, forecast, start, end, now)
+    row["radiation"] = _original_radiation_view(evidence_sources.weather_documents, forecast, read)
     return row
 
 
-def _append_solar_evidence(
-    result,
-    entries,
-    plan,
-    archive,
-    solar_documents,
-    sources,
-    window,
-    now,
-    names,
-    feedback_by_source,
-    unavailable_sensors,
-    weather_documents,
-):
+def _read_solar_forecast_view(documents, entry):
+    """Resolve the accepted forecast, configuration and source model labels once."""
+    version = entry["forecast_version"]
+    forecast = documents.read("forecast-" + version + ".json")["forecast"]
+    if forecast["version"] != version:
+        raise ValueError("Original solar forecast reference mismatch")
+    configuration = documents.read("configuration-" + entry["configuration_version"] + ".json")
+    models_path = "quality-source-models-" + version + ".json"
+    source_models = documents.read(models_path) if documents.exists(models_path) else {}
+    inverters = {row["inverter_id"]: row for row in configuration["inverters"]}
+    return _SolarForecastView(forecast, configuration, source_models, inverters)
+
+
+def _append_solar_evidence(result, entries, read, evidence_sources):
     """Read original solar series, comparable meter hours and their irradiance evidence."""
+    documents = evidence_sources.documents
     for entry in entries:
         try:
-            forecast = solar_documents.read("forecast-" + entry["forecast_version"] + ".json")[
-                "forecast"
-            ]
-            if forecast["version"] != entry["forecast_version"]:
-                raise ValueError("Original solar forecast reference mismatch")
-            configuration = solar_documents.read(
-                "configuration-" + entry["configuration_version"] + ".json"
-            )
-            models_path = "quality-source-models-" + entry["forecast_version"] + ".json"
-            source_models = (
-                solar_documents.read(models_path) if solar_documents.exists(models_path) else {}
-            )
-            inverters = {row["inverter_id"]: row for row in configuration["inverters"]}
-            meter_readings = {}
-            retained_candidates = None
-            for source in configuration["sources"]:
-                identity = source["source_id"]
-                if identity not in entry["source_ids"]:
+            view = _read_solar_forecast_view(documents, entry)
+            for source in view.configuration["sources"]:
+                if source["source_id"] not in entry["source_ids"]:
                     continue
-                if retained_candidates is None:
-                    retained_candidates = _available_solar_candidates(
-                        solar_documents, forecast["version"]
+                if view.retained_candidates is None:
+                    view.retained_candidates = _available_solar_candidates(
+                        documents, view.forecast["version"]
                     )
-                row = _solar_source_evidence(
-                    source,
-                    plan,
-                    archive,
-                    solar_documents,
-                    sources,
-                    window,
-                    now,
-                    names,
-                    forecast,
-                    configuration,
-                    source_models,
-                    retained_candidates,
-                    inverters,
-                    meter_readings,
-                    feedback_by_source,
-                    unavailable_sensors,
-                    weather_documents,
+                result["series"].append(
+                    _solar_source_evidence(source, read, evidence_sources, view)
                 )
-                result["series"].append(row)
         except (FileNotFoundError, KeyError, TypeError, ValueError):
             result["issues"].append("Original solar forecast evidence unavailable")
 
@@ -581,32 +560,11 @@ def evidence(
             **result,
             "issues": ["This original plan predates retained forecast-quality source bindings"],
         }
-    start, end = _evidence_window(intervals, window)
-    _append_demand_evidence(
-        result,
-        snapshot.get("demand_evidence", []),
-        plan,
-        archive,
-        demand_documents,
-        sources,
-        start,
-        end,
-        now,
-        names,
+    read = _ComparisonRead(plan, archive, sources, _evidence_window(intervals, window), now, names)
+    _append_demand_evidence(result, snapshot.get("demand_evidence", []), demand_documents, read)
+    solar = _SolarEvidenceSources(
+        solar_documents, weather_documents, feedback_by_source, unavailable_sensors
     )
-    _append_solar_evidence(
-        result,
-        snapshot.get("solar_evidence", []),
-        plan,
-        archive,
-        solar_documents,
-        sources,
-        (start, end),
-        now,
-        names,
-        feedback_by_source,
-        unavailable_sensors,
-        weather_documents,
-    )
+    _append_solar_evidence(result, snapshot.get("solar_evidence", []), read, solar)
     result["evidence_version"] = digest(result["series"])
     return result

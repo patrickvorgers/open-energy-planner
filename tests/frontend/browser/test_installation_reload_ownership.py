@@ -89,33 +89,8 @@ def test_export_permission_preserves_captured_field_ownership(app_page, ownershi
     assert read_settings(page, url)["installation"] == before
 
 
-@pytest.mark.parametrize("action", ["edit", "edit-only", "save"])
-@pytest.mark.parametrize("outcome", ["success", "failure"])
-def test_delayed_background_reload_preserves_newer_installation_ownership(
-    app_page, action, outcome
-):
-    """Release the actual source-name reload's held configuration response after Edit or Save and retain its draft/revisions."""
-    page, url = app_page
-
-    def expose_probe(route):
-        """Expose existing reload and read-only config without changing their implementation."""
-        response = route.fetch()
-        route.fulfill(
-            response=response,
-            body=response.text()
-            + "\nwindow.__installationProbe={refresh:refreshSourceNames,config:()=>structuredClone(config)};",
-        )
-
-    page.route("**/setup.js", expose_probe)
-    page.goto(url + "/setup")
-    discover(page, url)
-    connect(page)
-    grid(page)
-    page.get_by_role("button", name="Continue", exact=True).click()
-    finish(page)
-    installation_area(page, 0)
-    wait_for_product_reads(page)
-    before = page.evaluate("window.__installationProbe.config()")
+def _hold_latest_metadata_reload(page, url, outcome):
+    """Hold the real metadata-triggered reload after capturing a stale configuration response."""
     changed = deepcopy(read_settings(page, url))
     changed["solar"]["version"] = "b" * 64
 
@@ -144,6 +119,60 @@ def test_delayed_background_reload_preserves_newer_installation_ownership(
         {"outcome": outcome, "changed": changed},
     )
     page.wait_for_function("() => window.reloadHeld")
+
+
+def _assert_followup_uses_committed_revision(page, url, maximum, owned):
+    """Require a subsequent real settings write to use current revisions after the delayed read."""
+    expect(maximum).to_be_disabled()
+    # The next real write must use the new revision, never the delayed snapshot's guards.
+    writes = []
+    page.on(
+        "request",
+        lambda request: (
+            writes.append(request.post_data_json)
+            if request.method == "PUT" and request.url.endswith("/v1/setup")
+            else None
+        ),
+    )
+    page.get_by_role("button", name="Edit installation", exact=True).click()
+    maximum.fill("8")
+    page.locator("#save").click()
+    expect(page.locator("#installation-save-state")).to_contain_text("Installation saved.")
+    assert len(writes) == 1
+    assert {
+        area: writes[0][area]["expected_version"] for area in ("installation", "solar", "demand")
+    } == {area: owned[area]["version"] for area in ("installation", "solar", "demand")}
+    assert read_settings(page, url)["installation"]["version"] != owned["installation"]["version"]
+
+
+@pytest.mark.parametrize("action", ["edit", "edit-only", "save"])
+@pytest.mark.parametrize("outcome", ["success", "failure"])
+def test_delayed_background_reload_preserves_newer_installation_ownership(
+    app_page, action, outcome
+):
+    """Release the actual source-name reload's held configuration response after Edit or Save and retain its draft/revisions."""
+    page, url = app_page
+
+    def expose_probe(route):
+        """Expose existing reload and read-only config without changing their implementation."""
+        response = route.fetch()
+        route.fulfill(
+            response=response,
+            body=response.text()
+            + "\nwindow.__installationProbe={refresh:refreshSourceNames,config:()=>structuredClone(config)};",
+        )
+
+    page.route("**/setup.js", expose_probe)
+    page.goto(url + "/setup")
+    discover(page, url)
+    connect(page)
+    grid(page)
+    page.get_by_role("button", name="Continue", exact=True).click()
+    finish(page)
+    installation_area(page, 0)
+    wait_for_product_reads(page)
+    before = page.evaluate("window.__installationProbe.config()")
+    _hold_latest_metadata_reload(page, url, outcome)
     page.get_by_role("button", name="Edit installation", exact=True).click()
     maximum = page.get_by_label("Maximum grid import (kW)", exact=True)
     if action != "edit-only":
@@ -167,29 +196,7 @@ def test_delayed_background_reload_preserves_newer_installation_ownership(
         if action == "edit":
             expect(page.locator("#installation-save-state")).to_contain_text("Unsaved changes")
     else:
-        expect(maximum).to_be_disabled()
-        # The next real write must use the new revision, never the delayed snapshot's guards.
-        writes = []
-        page.on(
-            "request",
-            lambda request: (
-                writes.append(request.post_data_json)
-                if request.method == "PUT" and request.url.endswith("/v1/setup")
-                else None
-            ),
-        )
-        page.get_by_role("button", name="Edit installation", exact=True).click()
-        maximum.fill("8")
-        page.locator("#save").click()
-        expect(page.locator("#installation-save-state")).to_contain_text("Installation saved.")
-        assert len(writes) == 1
-        assert {
-            area: writes[0][area]["expected_version"]
-            for area in ("installation", "solar", "demand")
-        } == {area: owned[area]["version"] for area in ("installation", "solar", "demand")}
-        assert (
-            read_settings(page, url)["installation"]["version"] != owned["installation"]["version"]
-        )
+        _assert_followup_uses_committed_revision(page, url, maximum, owned)
 
 
 @pytest.mark.parametrize("missing", ["null", "absent"])

@@ -147,20 +147,18 @@ class BusBattery:
             for discharge in variables["discharge"]:
                 context.native.addConstr(discharge == 0)
         requested_powers = {}
-        for interval_index, (step, first) in enumerate(
-            zip(context.intervals, controls(context.intervals), strict=True)
-        ):
+        for interval_index, first in enumerate(controls(context.intervals)):
             self._add_storage_constraints(
-                context, variables, clipping[interval_index], interval_index, step.duration_h
+                context, variables, clipping[interval_index], interval_index
             )
+            prior_group = None if first == interval_index else (first, requested_powers[first])
             requested_powers[interval_index] = self._add_command_constraints(
-                context, variables, interval_index, first, requested_powers
+                context, variables, interval_index, prior_group
             )
 
-    def _add_storage_constraints(
-        self, context, variables, clipping, interval_index, duration_hours
-    ):
+    def _add_storage_constraints(self, context, variables, clipping, interval_index):
         """Enforce power, storage energy, reserve and clipping limits for one segment."""
+        duration_hours = context.intervals[interval_index].duration_h
         battery = self.unit.battery
         add_constraint = context.native.addConstr
         previous = (
@@ -209,7 +207,7 @@ class BusBattery:
             * (clipping - variables["full"][interval_index])
         )
 
-    def _add_command_constraints(self, context, variables, interval_index, first, requested_powers):
+    def _add_command_constraints(self, context, variables, interval_index, prior_group):
         """Bind segment energy to a whole-watt command and keep that command across billing splits."""
         battery = self.unit.battery
         add_constraint = context.native.addConstr
@@ -233,9 +231,10 @@ class BusBattery:
             )
         else:
             add_constraint(power == average)
-        if first != interval_index:
+        if prior_group is not None:
+            first, first_power = prior_group
             if self.unit.calibration_charge:
-                add_constraint(power == requested_powers[first])
+                add_constraint(power == first_power)
             else:
                 for name in ("charge", "discharge"):
                     add_constraint(

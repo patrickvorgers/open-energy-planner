@@ -5,7 +5,7 @@ import json
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from math import isfinite
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from open_energy_planner.demand.calculation.model import EnergyTerm
 from open_energy_planner.home_assistant.catalogue_transfer import (
@@ -74,19 +74,23 @@ def _validate_catalogue_header(body):
         "history",
     }:
         raise ValueError("Invalid HA catalogue")
-    areas = body.get("areas", [])
+    _validate_areas(body.get("areas", []))
+    country = body.get("country")
+    if country is not None and not _valid_country(country):
+        raise ValueError("Invalid Home Assistant country")
+
+
+def _validate_areas(areas):
+    """Check each bounded area's shape before requiring distinct identities."""
     if not isinstance(areas, list) or not all(_valid_area(area) for area in areas):
         raise ValueError("Invalid Home Assistant areas")
     if len({area["id"] for area in areas}) != len(areas):
         raise ValueError("Invalid Home Assistant areas")
-    country = body.get("country")
-    if country is not None and (
-        not isinstance(country, str)
-        or len(country) != 2
-        or not country.isascii()
-        or not country.isalpha()
-    ):
-        raise ValueError("Invalid Home Assistant country")
+
+
+def _valid_country(value):
+    """Recognize the two-letter country code accepted by the wire contract."""
+    return isinstance(value, str) and len(value) == 2 and value.isascii() and value.isalpha()
 
 
 def _validate_entities(entities):
@@ -128,19 +132,29 @@ def _validate_entities(entities):
 
 def _validate_entity_registration(entity):
     """Keep the integration type, configured account and device type coherent."""
-    if ("integration_domain" in entity) != ("integration_display_name" in entity) or (
-        "integration_domain" in entity
-        and (
-            not entity["integration_domain"].strip()
-            or not entity["integration_display_name"].strip()
-        )
-    ):
-        raise ValueError("Invalid setup entity metadata")
+    _validate_integration_type(entity)
     if "device_entry_type" in entity and entity["device_entry_type"] != "service":
         raise ValueError("Invalid setup entity metadata")
-    if ("integration_id" in entity) != ("integration_name" in entity) or (
-        "integration_id" in entity and not entity["integration_id"].strip()
+    _validate_integration_account(entity)
+
+
+def _validate_integration_type(entity):
+    """Keep the integration domain and display name available together."""
+    has_domain = "integration_domain" in entity
+    if has_domain != ("integration_display_name" in entity):
+        raise ValueError("Invalid setup entity metadata")
+    if has_domain and not all(
+        entity[field].strip() for field in ("integration_domain", "integration_display_name")
     ):
+        raise ValueError("Invalid setup entity metadata")
+
+
+def _validate_integration_account(entity):
+    """Require the configured account identity and name together."""
+    has_account = "integration_id" in entity
+    if has_account != ("integration_name" in entity):
+        raise ValueError("Invalid setup entity metadata")
+    if has_account and not entity["integration_id"].strip():
         raise ValueError("Invalid setup entity metadata")
 
 
@@ -170,20 +184,26 @@ def _validate_energy_grid(hints):
     if hints["energy_status"] == "ready" and "grid_power_entities" not in hints:
         raise ValueError("Ready Energy configuration requires its grid power channels")
     if "grid_power_entities" in hints:
-        powers = hints["grid_power_entities"]
-        if (
-            not isinstance(powers, list)
-            or len(set(powers)) != len(powers)
-            or any(
-                not isinstance(entity, str)
-                or not entity.startswith("sensor.")
-                or len(entity) > MAX_ENTITY_ID_LENGTH
-                for entity in powers
-            )
-        ):
-            raise ValueError("Invalid grid power suggestions")
+        _validate_grid_power_channels(hints["grid_power_entities"])
     if "settlement" in hints:
         _validate_grid_settlement(hints["terms"], hints["settlement"])
+
+
+def _valid_grid_power_channel(entity):
+    """Recognize a bounded Home Assistant sensor identity."""
+    return (
+        isinstance(entity, str)
+        and entity.startswith("sensor.")
+        and len(entity) <= MAX_ENTITY_ID_LENGTH
+    )
+
+
+def _validate_grid_power_channels(powers):
+    """Require a list of distinct power channels with the original sensor constraints."""
+    if not isinstance(powers, list) or len(set(powers)) != len(powers):
+        raise ValueError("Invalid grid power suggestions")
+    if not all(_valid_grid_power_channel(entity) for entity in powers):
+        raise ValueError("Invalid grid power suggestions")
 
 
 def _validate_grid_settlement(energy_terms, roles):
@@ -193,12 +213,23 @@ def _validate_grid_settlement(energy_terms, roles):
     terms = {term["entity_id"]: term["sign"] for term in energy_terms}
     for role, sign in (("imports", 1), ("exports", -1)):
         meters = roles[role]
-        if (
-            not isinstance(meters, list)
-            or any(not isinstance(meter, str) or terms.get(meter) != sign for meter in meters)
-            or len(set(meters)) != len(meters)
-        ):
-            raise ValueError("Invalid grid settlement bindings")
+        _validate_settlement_meters(meters, terms, sign)
+
+
+def _validate_settlement_meters(meters, terms, sign):
+    """Check signed source membership before measuring identity duplicates."""
+    message = "Invalid grid settlement bindings"
+    if not isinstance(meters, list) or not all(
+        _has_settlement_sign(meter, terms, sign) for meter in meters
+    ):
+        raise ValueError(message)
+    if len(set(meters)) != len(meters):
+        raise ValueError(message)
+
+
+def _has_settlement_sign(meter, terms, sign):
+    """Match the meter to its signed household energy term."""
+    return isinstance(meter, str) and terms.get(meter) == sign
 
 
 def _valid_battery_sensor(value):
@@ -274,17 +305,17 @@ def _valid_setup_sources(values):
 
 def _validate_setup_suggestions(hints):
     """Check setup-facing fields before judging Energy readiness."""
-    if (
-        not _valid_setup_sources(hints["soc"])
-        or not (hints["grid_power"] is None or isinstance(hints["grid_power"], str))
-        or type(hints["solar"]) is not bool
-        or not _valid_setup_sources(hints["solar_sources"])
-    ):
-        raise ValueError("Invalid setup suggestions")
+    message = "Invalid setup suggestions"
+    if not _valid_setup_sources(hints["soc"]):
+        raise ValueError(message)
+    if hints["grid_power"] is not None and not isinstance(hints["grid_power"], str):
+        raise ValueError(message)
+    if type(hints["solar"]) is not bool or not _valid_setup_sources(hints["solar_sources"]):
+        raise ValueError(message)
 
 
-def _validate_energy_hints(hints, timezone):
-    """Validate Energy suggestions in the order used by catalogue admission."""
+def _validate_energy_hint_fields(hints):
+    """Require the app's complete Energy suggestion schema."""
     if not isinstance(hints, dict) or set(hints) - {
         "settlement",
         "grid_power_entities",
@@ -301,6 +332,11 @@ def _validate_energy_hints(hints, timezone):
         "grid_export",
     }:
         raise ValueError("Invalid Energy suggestions")
+
+
+def _validate_energy_hints(hints, timezone):
+    """Validate Energy suggestions in the order used by catalogue admission."""
+    _validate_energy_hint_fields(hints)
     _validate_energy_consumers(hints.get("consumers", []))
     _validate_energy_grid(hints)
     # Reuse the domain parser for proposed AC energy channels. Never trust an arbitrary expression.
@@ -313,15 +349,26 @@ def _validate_energy_hints(hints, timezone):
         }
     )
     _validate_setup_suggestions(hints)
+    _validate_energy_readiness(hints)
+    _validate_energy_batteries(hints)
+    _validate_primary_export(hints)
+
+
+def _validate_energy_readiness(hints):
+    """Require a recognized readiness state and completed measured balance together."""
     if hints["energy_status"] not in ("missing", "incomplete", "ready"):
         raise ValueError("Invalid Energy status")
     if (hints["energy_status"] == "ready") != bool(hints["terms"]):
         raise ValueError("Energy readiness requires a complete balance")
-    _validate_energy_batteries(hints)
-    if hints["energy_status"] == "ready" and "settlement" in hints:
-        exports = hints["settlement"]["exports"]
-        if hints["grid_export"] != (exports[0] if exports else None):
-            raise ValueError("Primary grid export meter must match the Energy settlement order")
+
+
+def _validate_primary_export(hints):
+    """Require the primary grid export to match the first authorized Energy export."""
+    if hints["energy_status"] != "ready" or "settlement" not in hints:
+        return
+    exports = hints["settlement"]["exports"]
+    if hints["grid_export"] != (exports[0] if exports else None):
+        raise ValueError("Primary grid export meter must match the Energy settlement order")
 
 
 def _validate_installed_grid(configuration, hints):
@@ -421,14 +468,13 @@ class HACatalogue:
         healthy and unchanged. Unknown revisions or pending partial
         transfers cannot extend freshness. This performs no reconciliation.
         """
-        if (
-            self.value is None
-            or not isinstance(revision, str)
-            or revision != self.revision
-            or self.transfer.pending is not None
-        ):
+        if not self._matches_published_revision(revision) or self.transfer.pending is not None:
             raise ValueError("Catalogue confirmation does not match published sources")
         self.confirmed = now
+
+    def _matches_published_revision(self, revision):
+        """Recognize only the complete currently published revision."""
+        return self.value is not None and isinstance(revision, str) and revision == self.revision
 
     def _expire_refresh(self, now):
         """Permit a new explicit retry if an offline peer or lost failure reply leaves a request pending."""
@@ -523,52 +569,55 @@ class HACatalogue:
         if installation is None and not required:
             return None
         try:
-            if installation is None or solar is None or demand is None:
-                raise ValueError("Setup required")
-            self.validate_membership("installation", installation)
-            self.validate_membership("solar", solar)
-            if [asdict(energy_term) for energy_term in demand.terms] != self.value["suggestions"][
-                "terms"
-            ]:
-                raise ValueError("Household balance changed")
+            self._validate_installed_configuration(installation, solar, demand)
         except ValueError:
             return "energy_configuration_changed"
         return None
 
+    def _validate_installed_configuration(self, installation, solar, demand):
+        """Compare complete saved settings to the current Energy source catalogue."""
+        if any(configuration is None for configuration in (installation, solar, demand)):
+            raise ValueError("Setup required")
+        self.validate_membership("installation", installation)
+        self.validate_membership("solar", solar)
+        terms = [asdict(energy_term) for energy_term in demand.terms]
+        if terms != self.value["suggestions"]["terms"]:
+            raise ValueError("Household balance changed")
+
     def devices(self, configured):
         """Project Energy membership immediately. Missing ratings remain explicit setup-required devices."""
-        from uuid import NAMESPACE_URL, uuid5
-
         if self.value is None:
             return configured
         hints = self.value["suggestions"]
         if hints["energy_status"] != "ready":
             return display_devices(configured, self.value)
-        result = []
-        for kind, entities in (
+        energy_devices = (
             ("solar", hints["solar_sources"]),
-            ("battery", [battery_item["energy_entity"] for battery_item in hints["batteries"]]),
-        ):
-            for entity in entities:
-                saved = next(
-                    (
-                        device
-                        for device in configured or []
-                        if device["kind"] == kind and device.get("energy_entity") == entity
-                    ),
-                    None,
-                )
-                result.append(
-                    saved
-                    or {
-                        "id": kind
-                        + "_"
-                        + uuid5(NAMESPACE_URL, entity).hex[:GENERATED_DEVICE_ID_HEX_LENGTH],
-                        "kind": kind,
-                        "name": entity,
-                        "energy_entity": entity,
-                        "configured": False,
-                        "can_curtail": False,
-                    }
-                )
+            ("battery", [battery["energy_entity"] for battery in hints["batteries"]]),
+        )
+        result = [
+            _energy_device(configured, kind, entity)
+            for kind, entities in energy_devices
+            for entity in entities
+        ]
         return display_devices(result, self.value)
+
+
+def _energy_device(configured, kind, entity):
+    """Keep an installed Energy binding or project its stable setup-only identity."""
+    saved = next(
+        (
+            device
+            for device in configured or []
+            if device["kind"] == kind and device.get("energy_entity") == entity
+        ),
+        None,
+    )
+    return saved or {
+        "id": kind + "_" + uuid5(NAMESPACE_URL, entity).hex[:GENERATED_DEVICE_ID_HEX_LENGTH],
+        "kind": kind,
+        "name": entity,
+        "energy_entity": entity,
+        "configured": False,
+        "can_curtail": False,
+    }

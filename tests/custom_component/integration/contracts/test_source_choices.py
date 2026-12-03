@@ -133,6 +133,44 @@ def test_choice_publication_preserves_page_order_and_stops_on_close(monkeypatch,
     asyncio.run(scenario())
 
 
+def test_failed_choice_notification_keeps_other_scope_and_logs_only_owned_guidance(
+    monkeypatch, caplog
+):
+    """Treat a retryable failure as scope-local even if its status cannot be delivered."""
+    import logging
+    from types import SimpleNamespace
+
+    from aiohttp import ClientConnectionError
+
+    from custom_components.open_energy_planner import source_choices
+
+    ev = {"scope": "ev", "id": "a" * 32}
+    thermal = {"scope": "thermal", "id": "b" * 32}
+    attempted = []
+
+    async def publish(_coordinator, request):
+        attempted.append(request)
+        if request == ev:
+            raise ClientConnectionError("Synthetic failed capture")
+        return True
+
+    async def notify(method, endpoint, body):
+        assert (method, endpoint) == ("POST", "/v1/ha/source-choices")
+        assert body == {**ev, "failed": True}
+        raise ClientConnectionError("Synthetic private transport detail")
+
+    coordinator = SimpleNamespace(
+        choice_requests=set(), closed=False, client=SimpleNamespace(request=notify)
+    )
+    monkeypatch.setattr(source_choices, "_publish_choice", publish)
+    with caplog.at_level(logging.DEBUG, logger=source_choices.__name__):
+        asyncio.run(source_choices.refresh_choices(coordinator, [ev, thermal]))
+    assert attempted == [ev, thermal]
+    assert coordinator.choice_requests == {ev["id"], thermal["id"]}
+    assert "The app expires the request." in caplog.text
+    assert "Synthetic private transport detail" not in caplog.text
+
+
 @pytest.mark.parametrize("scope", ["ev", "thermal"])
 def test_source_choices_survive_an_observation_upload_timeout(monkeypatch, scope):
     """Vehicle and plug choices complete even when unrelated measurement upload fails."""
@@ -267,6 +305,127 @@ def test_source_transfer_cannot_delay_known_command_invalidation(monkeypatch, ch
 def test_large_scoped_queries_do_not_replace_energy_and_saved_car_becomes_active(monkeypatch):
     """A car at the tail of a paged query can be saved while unrelated sources stay outside active discovery."""
 
+    async def seed_choices(hass, entry):
+        """Keep the live Energy definition small and register larger editor-only options."""
+        hass.states.async_set(
+            "sensor.grid", "100", {"device_class": "power", "unit_of_measurement": "W"}
+        )
+        hass.states.async_set(
+            "sensor.import",
+            "10",
+            {
+                "device_class": "energy",
+                "unit_of_measurement": "kWh",
+                "state_class": "total_increasing",
+            },
+        )
+        for index in range(1500):
+            hass.states.async_set(
+                f"sensor.candidate_{index:04}",
+                "50",
+                {"device_class": "battery", "unit_of_measurement": "%"},
+            )
+        hass.states.async_set(
+            "sensor.zzz_zeekr",
+            "60",
+            {
+                "friendly_name": "Synthetic Zeekr battery",
+                "device_class": "battery",
+                "unit_of_measurement": "%",
+            },
+        )
+        hass.states.async_set("water_heater.synthetic_boiler", "on", {"current_temperature": 50})
+        await configure_energy(
+            hass,
+            entry,
+            [{"type": "grid", "stat_energy_from": "sensor.import", "stat_rate": "sensor.grid"}],
+        )
+
+    async def read_bounded_choices(session, url, coordinator, pages):
+        """Prove bounded, separate chooser results do not replace the active catalogue."""
+        async with session.get(url + "/v1/setup") as response:
+            before = (await response.json())["catalogue"]["data"]
+        assert {row["entity_id"] for row in before["entities"]} == {
+            "sensor.grid",
+            "sensor.import",
+        }
+        for scope in ("ev", "thermal"):
+            async with session.post(url + "/v1/ha/source-choices/" + scope, json={}) as response:
+                assert response.status == 200
+                assert (await response.json())["pending"]
+        await coordinator.sync()
+        async with session.get(url + "/v1/ha/source-choices/ev") as response:
+            result = await response.json()
+        assert not result["pending"] and not result["failed"]
+        assert any(
+            row["entity_id"] == "sensor.zzz_zeekr" for row in result["catalogue"]["entities"]
+        )
+        assert {row["entity_id"] for row in result["catalogue"]["entities"]} == {
+            "sensor.grid",
+            "sensor.import",
+            "sensor.zzz_zeekr",
+            *(f"sensor.candidate_{index:04}" for index in range(1500)),
+        }
+        async with session.get(url + "/v1/ha/source-choices/thermal") as response:
+            thermal = await response.json()
+        assert any(
+            row["entity_id"] == "water_heater.synthetic_boiler"
+            for row in thermal["catalogue"]["entities"]
+        )
+        assert all(
+            row["entity_id"] != "sensor.zzz_zeekr" for row in thermal["catalogue"]["entities"]
+        )
+        async with session.get(url + "/v1/setup") as response:
+            assert (await response.json())["catalogue"]["data"] == before
+        assert sum(page["scope"] == "ev" for page in pages) > 1
+        assert all(len(json.dumps(page).encode()) <= 262144 for page in pages)
+        completed = len(pages)
+        await coordinator.sync()
+        assert len(pages) == completed
+        async with session.get(url + "/v1/ev") as response:
+            current = await response.json()
+        assert current["catalogue"] == result["catalogue"]
+        async with session.get(url + "/v1/setup") as response:
+            assert (await response.json())["catalogue"]["data"] == before
+        async with session.get(url + "/v1/thermal") as response:
+            assert (await response.json())["catalogue"] == before
+        return before, result, current
+
+    async def save_selected_candidate(session, url, coordinator, catalogues):
+        """Only the saved explicit EV binding joins active discovery on the next sync."""
+        before, result, current = catalogues
+        vehicle = {
+            "id": str(uuid4()),
+            "soc_entity": "sensor.zzz_zeekr",
+            "soc_timestamp_attribute": None,
+            "capacity_kwh": 60,
+            "maximum_w": 11000,
+            "target_soc": 80,
+            "departure_time": "07:00",
+        }
+        async with session.post(
+            url + "/v1/ev/configuration",
+            json={
+                "configuration": {"vehicles": [vehicle], "points": []},
+                "expected_version": current["configuration_version"],
+            },
+        ) as response:
+            assert response.status == 200, "EV configuration request failed"
+        async with session.get(url + "/v1/ev") as response:
+            just_saved = await response.json()
+        assert just_saved["vehicles"][0]["name"] == "Synthetic Zeekr battery"
+        assert just_saved["catalogue"] == result["catalogue"]
+        async with session.get(url + "/v1/setup") as response:
+            assert (await response.json())["catalogue"]["data"] == before
+        await coordinator.sync()
+        async with session.get(url + "/v1/setup") as response:
+            active = (await response.json())["catalogue"]["data"]
+        assert {row["entity_id"] for row in active["entities"]} == {
+            "sensor.grid",
+            "sensor.import",
+            "sensor.zzz_zeekr",
+        }
+
     async def scenario():
         """Use authenticated app HTTP, genuine HA states and the integration's actual transfer path."""
         async with running_chain(live=True, recorder=True, peer_gateway=True) as (
@@ -277,41 +436,7 @@ def test_large_scoped_queries_do_not_replace_energy_and_saved_car_becomes_active
         ):
             coordinator = entry.runtime_data
             coordinator.plan_watch_task.cancel()
-            hass.states.async_set(
-                "sensor.grid", "100", {"device_class": "power", "unit_of_measurement": "W"}
-            )
-            hass.states.async_set(
-                "sensor.import",
-                "10",
-                {
-                    "device_class": "energy",
-                    "unit_of_measurement": "kWh",
-                    "state_class": "total_increasing",
-                },
-            )
-            for index in range(1500):
-                hass.states.async_set(
-                    f"sensor.candidate_{index:04}",
-                    "50",
-                    {"device_class": "battery", "unit_of_measurement": "%"},
-                )
-            hass.states.async_set(
-                "sensor.zzz_zeekr",
-                "60",
-                {
-                    "friendly_name": "Synthetic Zeekr battery",
-                    "device_class": "battery",
-                    "unit_of_measurement": "%",
-                },
-            )
-            hass.states.async_set(
-                "water_heater.synthetic_boiler", "on", {"current_temperature": 50}
-            )
-            await configure_energy(
-                hass,
-                entry,
-                [{"type": "grid", "stat_energy_from": "sensor.import", "stat_rate": "sensor.grid"}],
-            )
+            await seed_choices(hass, entry)
             pages = []
             original_request = coordinator.client.request
 
@@ -323,87 +448,8 @@ def test_large_scoped_queries_do_not_replace_energy_and_saved_car_becomes_active
 
             monkeypatch.setattr(coordinator.client, "request", request)
             async with ClientSession(headers={"Authorization": "Bearer " + TOKEN}) as session:
-                async with session.get(url + "/v1/setup") as response:
-                    before = (await response.json())["catalogue"]["data"]
-                assert {row["entity_id"] for row in before["entities"]} == {
-                    "sensor.grid",
-                    "sensor.import",
-                }
-                for scope in ("ev", "thermal"):
-                    async with session.post(
-                        url + "/v1/ha/source-choices/" + scope, json={}
-                    ) as response:
-                        assert response.status == 200
-                        assert (await response.json())["pending"]
-                await coordinator.sync()
-                async with session.get(url + "/v1/ha/source-choices/ev") as response:
-                    result = await response.json()
-                assert not result["pending"] and not result["failed"]
-                assert any(
-                    row["entity_id"] == "sensor.zzz_zeekr"
-                    for row in result["catalogue"]["entities"]
-                )
-                assert {row["entity_id"] for row in result["catalogue"]["entities"]} == {
-                    "sensor.grid",
-                    "sensor.import",
-                    "sensor.zzz_zeekr",
-                    *(f"sensor.candidate_{index:04}" for index in range(1500)),
-                }
-                async with session.get(url + "/v1/ha/source-choices/thermal") as response:
-                    thermal = await response.json()
-                assert any(
-                    row["entity_id"] == "water_heater.synthetic_boiler"
-                    for row in thermal["catalogue"]["entities"]
-                )
-                assert all(
-                    row["entity_id"] != "sensor.zzz_zeekr"
-                    for row in thermal["catalogue"]["entities"]
-                )
-                async with session.get(url + "/v1/setup") as response:
-                    assert (await response.json())["catalogue"]["data"] == before
-                assert sum(page["scope"] == "ev" for page in pages) > 1
-                assert all(len(json.dumps(page).encode()) <= 262144 for page in pages)
-                completed = len(pages)
-                await coordinator.sync()
-                assert len(pages) == completed
-                async with session.get(url + "/v1/ev") as response:
-                    current = await response.json()
-                assert current["catalogue"] == result["catalogue"]
-                async with session.get(url + "/v1/setup") as response:
-                    assert (await response.json())["catalogue"]["data"] == before
-                async with session.get(url + "/v1/thermal") as response:
-                    assert (await response.json())["catalogue"] == before
-                vehicle = {
-                    "id": str(uuid4()),
-                    "soc_entity": "sensor.zzz_zeekr",
-                    "soc_timestamp_attribute": None,
-                    "capacity_kwh": 60,
-                    "maximum_w": 11000,
-                    "target_soc": 80,
-                    "departure_time": "07:00",
-                }
-                async with session.post(
-                    url + "/v1/ev/configuration",
-                    json={
-                        "configuration": {"vehicles": [vehicle], "points": []},
-                        "expected_version": current["configuration_version"],
-                    },
-                ) as response:
-                    assert response.status == 200, "EV configuration request failed"
-                async with session.get(url + "/v1/ev") as response:
-                    just_saved = await response.json()
-                assert just_saved["vehicles"][0]["name"] == "Synthetic Zeekr battery"
-                assert just_saved["catalogue"] == result["catalogue"]
-                async with session.get(url + "/v1/setup") as response:
-                    assert (await response.json())["catalogue"]["data"] == before
-                await coordinator.sync()
-                async with session.get(url + "/v1/setup") as response:
-                    active = (await response.json())["catalogue"]["data"]
-                assert {row["entity_id"] for row in active["entities"]} == {
-                    "sensor.grid",
-                    "sensor.import",
-                    "sensor.zzz_zeekr",
-                }
+                catalogues = await read_bounded_choices(session, url, coordinator, pages)
+                await save_selected_candidate(session, url, coordinator, catalogues)
             async with (
                 ClientSession() as session,
                 session.post(url + "/v1/ha/source-choices/ev", json={}) as response,
@@ -423,6 +469,27 @@ def test_obsolete_installation_connection_cannot_consume_a_current_source_reques
     from homeassistant.config_entries import ConfigEntry, ConfigEntryState
 
     from custom_components.open_energy_planner.client import LocalClient
+
+    def obsolete_entry(current):
+        """Represent a different installation identity at the same local gateway."""
+        return ConfigEntry(
+            data={
+                "url": current.client.url,
+                "token": current.client.token,
+                "fingerprint": current.client.fingerprint.fingerprint.hex(),
+            },
+            options={},
+            domain="open_energy_planner",
+            entry_id="synthetic-obsolete-installation",
+            source="integration_discovery",
+            title="Obsolete synthetic installation",
+            unique_id=str(uuid4()),
+            version=1,
+            minor_version=1,
+            state=ConfigEntryState.NOT_LOADED,
+            discovery_keys=MappingProxyType({}),
+            subentries_data=[],
+        )
 
     async def scenario():
         """Load two genuine HA entries against one peer and retain only its matching producer."""
@@ -458,24 +525,7 @@ def test_obsolete_installation_connection_cannot_consume_a_current_source_reques
                     {"device_class": "battery", "unit_of_measurement": "%"},
                 )
             hass.states.async_set("binary_sensor.garage_plug", "on")
-            obsolete = ConfigEntry(
-                data={
-                    "url": current.client.url,
-                    "token": current.client.token,
-                    "fingerprint": current.client.fingerprint.fingerprint.hex(),
-                },
-                options={},
-                domain="open_energy_planner",
-                entry_id="synthetic-obsolete-installation",
-                source="integration_discovery",
-                title="Obsolete synthetic installation",
-                unique_id=str(uuid4()),
-                version=1,
-                minor_version=1,
-                state=ConfigEntryState.NOT_LOADED,
-                discovery_keys=MappingProxyType({}),
-                subentries_data=[],
-            )
+            obsolete = obsolete_entry(current)
             hass.config_entries._entries[obsolete.entry_id] = obsolete
             stale_writes = []
             original_request = LocalClient.request
@@ -487,7 +537,9 @@ def test_obsolete_installation_connection_cannot_consume_a_current_source_reques
                 return await original_request(client, method, path, body)
 
             monkeypatch.setattr(LocalClient, "request", request)
-            async with ClientSession(headers={"Authorization": "Bearer " + TOKEN}) as session:
+
+            async def verify_current_request(session):
+                """Only the matching entry may complete the nonce or publish current state."""
                 async with session.post(url + "/v1/ha/source-choices/ev", json={}) as response:
                     assert (await response.json())["pending"]
                 assert await hass.config_entries.async_setup(obsolete.entry_id)
@@ -512,6 +564,9 @@ def test_obsolete_installation_connection_cannot_consume_a_current_source_reques
                     await old.client.request("PUT", "/v1/enabled", {"enabled": False})
                 async with session.get(url + "/v1/snapshot") as response:
                     assert (await response.json())["enabled"] is True
+
+            async with ClientSession(headers={"Authorization": "Bearer " + TOKEN}) as session:
+                await verify_current_request(session)
             await hass.config_entries.async_unload(obsolete.entry_id)
 
     asyncio.run(scenario())
