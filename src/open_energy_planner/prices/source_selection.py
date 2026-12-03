@@ -63,6 +63,10 @@ class SourceSelection:
         self.configuration_version = None
         self.state_name = f"source-selection-{self.area}.json"
         self.settings_name = f"source-preferences-{self.area}.json"
+        self._restore_saved_selection(documents)
+
+    def _restore_saved_selection(self, documents):
+        """Keep initial read failures visible until both saved structures can be restored."""
         self._restoration_issue = self.issue
         try:
             self._restore_recommendations(documents)

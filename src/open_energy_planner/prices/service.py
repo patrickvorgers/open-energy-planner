@@ -136,6 +136,16 @@ def _stable_series(source):
     return type(source) is PriceSeries and all(type(point) is PricePoint for point in source.points)
 
 
+def _matching_price_digest(cache, series, preferences):
+    """Reuse only the digest for this immutable series and these effective preferences."""
+    if cache is None:
+        return None
+    cached_series, cached_preferences, digest = cache
+    if series is cached_series and preferences == cached_preferences:
+        return digest
+    return None
+
+
 def _price_digest(series, preferences):
     """Hash only effective market inputs and native evidence, excluding receipt clocks."""
     evidence = sorted(
@@ -356,14 +366,10 @@ class PriceService:
         series, selection = self.series, self.selection
         preferences = (selection.preferred,) if selection is not None else ()
         stable_preferences = _stable_preferences(preferences)
-        cached = self._version_cache
-        if (
-            cached is not None
-            and series is cached[0]
-            and stable_preferences
-            and preferences == cached[1]
-        ):
-            return cached[2]
+        if stable_preferences:
+            cached = _matching_price_digest(self._version_cache, series, preferences)
+            if cached is not None:
+                return cached
         digest = _price_digest(series, preferences)
         # Keep only one reusable snapshot. Mutable injected inputs still get a fresh digest.
         stable_series = type(series) is tuple and all(_stable_series(source) for source in series)
