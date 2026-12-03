@@ -274,15 +274,17 @@ leave usable cached prices available within their original validity.
 The scoring index `oep_price_pair_targets` uses `(area, bucket, target)`:
 market area and lead bucket are equality predicates, followed by the UTC target
 range. The actual-price primary key `(area, target)` supports the join. A daily
-assessment scores only matches in the configured 30-day window. Older evidence
+assessment groups pending buckets in one statement and scores only matches in
+the configured 30-day window. Its decisions commit together. Older evidence
 remains archived. This is a logical scoring boundary, not a physical-I/O limit.
 The optimizer chooses its access path. PostgreSQL may scan all retained actual
 prices for the area while using the forecast-pair range index.
 
 Current source preferences use the existing decision primary key
 `(area, bucket, day)`. For each configured lead bucket, the adapter requests its
-latest row with `ORDER BY day DESC LIMIT 1`. Three buckets return at most three
-rows, including when their latest assessment dates differ. It does not fetch or
+latest row with `ORDER BY day DESC LIMIT 1`. One statement combines the three
+independently indexed reads. It returns at most three rows, including when their
+latest assessment dates differ. It does not fetch or
 sort all retained daily decisions. No extra decision index or cached status table
 is needed.
 
@@ -293,12 +295,13 @@ only the index, never evidence, preferences or archived plans. Failed DDL follow
 the existing sanitized storage-fault/retry path. No data conversion or general
 schema-migration framework is introduced.
 
-`tests/database/contracts/test_price_history_performance.py` runs on the shared four-backend matrix.
-It retains five years of hourly actuals, forecasts in three lead buckets with two
-cohorts each, and daily decisions. It checks exact recent-window MAEs, staggered
-latest decisions, unchanged historical row counts, bounded database results and
-native query plans. The two-column-index repair test retains an original forecast
-receipt, including an injected creation failure followed by a successful retry. Reports in `results/ci/price-history-*.json` contain native plans and
+`tests/database/performance/test_price_queries.py` runs on the separate
+four-backend query-performance matrix. It retains five years of hourly actuals,
+forecasts in three lead buckets with two cohorts each, and daily decisions. It
+checks exact recent-window MAEs, staggered latest decisions, unchanged historical
+row counts, bounded database results and native query plans. The functional
+index-repair test in `tests/database/contracts/test_price_history_performance.py`
+retains an original receipt through an injected index-creation failure and retry. Reports in `results/ci/price-history-*.json` contain native plans and
 seven warmed timing samples for current reads versus the former full-history
 fetch. GitHub Actions preserves them alongside test reports. Timings are evidence,
 not hardware-independent CI limits or production latency guarantees.

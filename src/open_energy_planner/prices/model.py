@@ -62,16 +62,18 @@ class PricePoint:
         """Reject malformed time, value, classification and resolution metadata."""
         object.__setattr__(self, "start", aware(self.start))
         object.__setattr__(self, "end", aware(self.end))
-        if (
-            self.end - self.start < MIN_PRICE_INTERVAL
-            or type(self.value) not in (int, float)
-            or not isfinite(self.value)
-            or not isinstance(self.kind, PriceKind)
-            or type(self.native_resolution_minutes) is not int
-            or self.native_resolution_minutes <= 0
-        ):
+        if self.end - self.start < MIN_PRICE_INTERVAL:
             raise ValueError("Invalid price interval")
+        _validate_point_metadata(self.value, self.kind, self.native_resolution_minutes)
         object.__setattr__(self, "value", float(self.value))
+
+
+def _validate_point_metadata(value, kind, resolution):
+    """Check finite price values independently from their origin and native resolution."""
+    if type(value) not in (int, float) or not isfinite(value):
+        raise ValueError("Invalid price interval")
+    if not isinstance(kind, PriceKind) or type(resolution) is not int or resolution <= 0:
+        raise ValueError("Invalid price interval")
 
 
 @dataclass(frozen=True)
@@ -105,6 +107,10 @@ class PriceSeries:
             for value_item in (self.source_id, self.market_area, self.currency)
         ):
             raise ValueError("Price identity is required")
+        self._validate_points()
+
+    def _validate_points(self):
+        """Check the immutable bounded interval collection before building its archive identity."""
         if not isinstance(self.points, tuple) or not 1 <= len(self.points) <= MAX_PRICE_POINTS:
             raise ValueError("A price series requires between one and 512 immutable points")
         if not all(isinstance(point, PricePoint) for point in self.points):

@@ -440,11 +440,11 @@ def test_live_bootstrap_builds_complete_plan_from_settings_forecasts_prices_and_
 
         monkeypatch.setattr(forecast, "comparison", fail_reference)
 
-    async def scenario():
-        """Use real HTTP, physical forecasting and HiGHS. Only external weather and market responses are fixtures."""
-        now = datetime.now(UTC)
-        from open_energy_planner.storage.adapters.documents import SqlDocuments
+    from open_energy_planner.storage.adapters.documents import SqlDocuments
 
+    def seed_market_and_reference():
+        """Seed known market prices and a retained reference the fresh plan must not replace."""
+        now = datetime.now(UTC)
         stale_reference = {
             "end": (now - timedelta(days=3)).isoformat(),
             "reference_stored": {f"bat{index}": 0 for index in range(count)},
@@ -479,6 +479,277 @@ def test_live_bootstrap_builds_complete_plan_from_settings_forecasts_prices_and_
         )
         store = make_store(tmp_path, PriceStore)
         store.save((price,))
+        return store, stale_reference
+
+    async def configure_site(session, url):
+        """Write the actual contract, demand and installation settings through their normal endpoints."""
+        for path, body in (("contracts", settings()), ("demand", definition())):
+            if path == "demand" and count == 0:
+                body["terms"] = []
+            async with session.put(url + "/v1/" + path, json=body) as response:
+                assert response.status == 200, await response.text()
+        solar_definition = {"sources": [], "inverters": []}
+        physical = installation(count)
+        if count:
+            physical["batteries"][0].update(minimum_soc=60, recover_reserve=True)
+        if solar:
+            solar_definition = {
+                "sources": [
+                    {
+                        "source_id": "roof",
+                        "entity_id": "sensor.roof",
+                        "inverter_id": "inv0",
+                        "capacity_w": 1000,
+                        "orientation": "south",
+                        "can_curtail": True,
+                    },
+                    {
+                        "source_id": "shed",
+                        "entity_id": "sensor.shed",
+                        "inverter_id": "shed_inv",
+                        "capacity_w": 500,
+                        "orientation": "west",
+                    },
+                ],
+                "inverters": [
+                    {
+                        "inverter_id": "inv0",
+                        "ac_limit_w": 2000,
+                        "efficiency": 0.96,
+                        "hybrid": True,
+                    },
+                    {"inverter_id": "shed_inv", "ac_limit_w": 500, "efficiency": 0.95},
+                ],
+            }
+            physical["inverters"][0]["hybrid"] = True
+        async with session.put(url + "/v1/installation", json=physical) as response:
+            assert response.status == 200, await response.text()
+            state = await response.json()
+        return physical, solar_definition, state
+
+    async def bind_observations(session, url, installation_setup):
+        """Register catalogue and source evidence, then admit observations for the resulting revision."""
+        physical, solar_definition, state = installation_setup
+        from tests.ha_contract.support.metadata import setup_metadata
+
+        metadata = setup_metadata()
+        terms = [{"entity_id": "sensor.house", "sign": 1}]
+        terms.extend(
+            {"entity_id": source["entity_id"], "sign": 1} for source in solar_definition["sources"]
+        )
+        for battery in physical["batteries"]:
+            terms.extend(
+                [
+                    {"entity_id": battery["energy_entity"], "sign": 1},
+                    {"entity_id": "sensor.charge_" + battery["device_id"], "sign": -1},
+                ]
+            )
+        if count or solar:
+            terms.append({"entity_id": "sensor.export", "sign": -1})
+        async with session.put(
+            url + "/v1/demand",
+            json=definition(
+                terms=terms, expected_version=state["demand"]["configuration"]["version"]
+            ),
+        ) as response:
+            assert response.status == 200, await response.text()
+        metadata["suggestions"].update(
+            terms=terms,
+            solar=bool(solar),
+            solar_sources=[source_item["entity_id"] for source_item in solar_definition["sources"]],
+            solar_configurations=[
+                {
+                    "entity_id": source_item["entity_id"],
+                    "providers": [],
+                    "issue": "solar_configuration_not_available",
+                }
+                for source_item in solar_definition["sources"]
+            ],
+            batteries=[
+                {
+                    "energy_entity": battery_item["energy_entity"],
+                    "soc_entity": battery_item["soc_entity"],
+                    "power_entity": battery_item["power_entity"],
+                    "capacity_kwh": battery_item["capacity_kwh"],
+                    "charge_energy_entity": "sensor.charge_" + battery_item["device_id"],
+                }
+                for battery_item in physical["batteries"]
+            ],
+        )
+        async with session.post(url + "/v1/ha/catalogue", json=metadata) as response:
+            assert response.status == 200, await response.text()
+        async with session.put(url + "/v1/solar", json=solar_definition) as response:
+            assert response.status == 200, await response.text()
+        previous_revision = state["measurement_config"]["revision"]
+        async with session.get(url + "/v1/snapshot") as response:
+            state = await response.json()
+        config = state["measurement_config"]
+        assert (config["revision"] != previous_revision) is bool(count)
+        assert len(config["bindings"]) == 1 + 2 * count
+        await observe(session, url, config)
+        return previous_revision, config, metadata
+
+    def assert_reference_is_preserved(plan, stale_reference):
+        """Read the retained reference and prove the current publication did not overwrite it."""
+        archived = read_plan(tmp_path, plan["plan_id"])
+        reference = archived["reference_forecast"]
+        assert archived["reference_policy"] == "unoptimized-loads-v1"
+        assert reference["reference_policy"] == "unoptimized-loads-v1"
+        assert reference["reference_start"] == {
+            "stored": None,
+            "counters": {},
+            "status": "measured_common_start",
+            "estimated": False,
+        }
+        assert "reference_forecast_issue" not in archived
+        with closing(SqlPlanRepository(tmp_path)) as archive:
+            assert (
+                SqlDocuments(archive.engine, "savings").read("physical-reference.json")
+                == stale_reference
+            )
+
+    async def assert_reference_failure(session, url, plan):
+        """Keep a valid plan available while its optional reference is independently unavailable."""
+        archived = read_plan(tmp_path, plan["plan_id"])
+        expected_issue = (
+            "Reference forecast context is missing"
+            if reference_error is PendingSettlement
+            else "Reference forecast is unavailable. Plan publication continues. Inspect application diagnostics."
+        )
+        assert archived["reference_forecast_issue"] == expected_issue
+        assert "reference_forecast" not in archived
+        async with session.get(url + "/v1/plans/" + plan["plan_id"] + "/comparison") as response:
+            assert response.status == 200
+            comparison = await response.json()
+            assert comparison["comparison_issue"] == expected_issue
+            assert comparison["plan"]["reference_forecast_issue"] == expected_issue
+        async with session.get(url + "/v1/plans/" + plan["plan_id"]) as response:
+            assert response.status == 200
+            assert (await response.json())["reference_forecast_issue"] == expected_issue
+        if reference_error is not PendingSettlement:
+            assert any(
+                record.name == "open_energy_planner.app"
+                and record.levelno == logging.ERROR
+                and reference_error.__name__ in record.message
+                and "fail_reference" in record.message
+                for record in caplog.records
+            )
+        assert "SECRET_PASSWORD" not in caplog.text
+        assert "SECRET_TOKEN" not in caplog.text
+        assert "private.invalid" not in caplog.text
+        if reference_error is ValueError:
+            retained = {
+                **archived,
+                "plan_id": plan["plan_id"] + "-retained",
+                "reference_forecast_issue": (
+                    "postgresql://private:SECRET_PASSWORD@private.invalid/archive?token=SECRET_TOKEN"
+                ),
+            }
+            await assert_stored_reference_redaction(session, url, retained, expected_issue)
+
+    async def assert_stored_reference_redaction(session, url, retained, expected_issue):
+        """Check both actual readers omit private archive text while the original is preserved."""
+        with closing(SqlPlanRepository(tmp_path)) as archive:
+            archive.state["plan"] = retained
+            archive.save()
+            for suffix in ("", "/comparison"):
+                async with session.get(
+                    url + "/v1/plans/" + retained["plan_id"] + suffix
+                ) as response:
+                    assert response.status == 200
+                    text = await response.text()
+                    assert "SECRET_PASSWORD" not in text
+                    assert "SECRET_TOKEN" not in text
+                    assert "private.invalid" not in text
+                    result = await response.json()
+                    if suffix:
+                        assert result["comparison_issue"] == expected_issue
+                        result = result["plan"]
+                    assert result["reference_forecast_issue"] == expected_issue
+            assert archive.get_plan(retained["plan_id"]) == retained
+
+    def assert_plan_physics(plan):
+        """Compare the accepted battery dimensions, valuation and device commands with the configured inputs."""
+        assert len(plan["steps"]) >= MINIMUM_HORIZON_STEPS
+        assert len(plan["input_snapshot"]["problem"]["batteries"]) == count
+        values = plan["input_snapshot"]["problem"]["terminal_valuations"]
+        assert len(values) == count
+        assert all(value["method"] == "bounded-average-v1" for value in values)
+        final = {
+            battery_item["device_id"]: battery_item["end_kwh"]
+            for battery_item in plan["expected_flows"][-1]["batteries"]
+        }
+        inventory = sum(
+            min(
+                max(0, final[value["device_id"]] - value["reserve_kwh"]),
+                value["usable_kwh"],
+            )
+            * value["rate"]
+            for value in values
+        )
+        assert plan["independent_costs"]["terminal_value"] == pytest.approx(inventory)
+        assert len(plan["steps"][0]["devices"]) == count + int(solar)
+        assert plan["input_snapshot"]["demand_evidence"]
+        assert bool(plan["input_snapshot"]["solar_evidence"]) == solar
+
+    async def assert_live_reserve_and_missing_measurement(session, url, state, config):
+        """Observe the accepted reserve recovery before verifying rejection with missing measurements."""
+        plan = state["plan"]
+        cell = plan["input_snapshot"]["problem"]["batteries"][0]["battery"]
+        assert cell["initial_kwh"] == 1
+        assert cell["minimum_kwh"] == 1.2
+        assert cell["recover_reserve"] is True
+        assert plan["expected_flows"][0]["batteries"][0]["charge_kwh"] > 0
+
+        class ProjectionClock(datetime):
+            """Read reserve projections at the validated publication instant, before input expiry."""
+
+            @classmethod
+            def now(cls, tz=None):
+                """Keep API reads in the same valid first interval as the accepted candidate."""
+                return datetime.fromisoformat(plan["generated_at"]).astimezone(tz)
+
+        with monkeypatch.context() as projection:
+            projection.setattr(installation_api, "datetime", ProjectionClock)
+            for path in ("snapshot", "setup", "installation"):
+                async with session.get(url + "/v1/" + path) as response:
+                    assert response.ok, await response.text()
+                    document = await response.json()
+                    if path == "snapshot":
+                        document = document["installation"]
+                    devices = document["devices"]
+                    assert (
+                        next(device for device in devices if device["id"] == "bat0")[
+                            "reserve_status"
+                        ]
+                        == "recovery_required"
+                    )
+        state = await observe(session, url, config, unavailable="battery.bat0.soc")
+        assert state["plan"] is None
+        assert state["planning"]["reason"] == "required_measurement_unavailable"
+        return state
+
+    async def assert_stale_writes_are_rejected(session, url, state, admitted):
+        """Check stale settings and observation revisions leave the stored definitions intact."""
+        previous_revision, config = admitted
+        async with session.put(
+            url + "/v1/installation",
+            json={**state["installation"]["configuration"], "expected_version": "stale"},
+        ) as response:
+            assert response.status == 409
+        async with session.put(
+            url + "/v1/sources",
+            json={"bindings": config["bindings"], "expected_revision": config["revision"]},
+        ) as response:
+            assert response.status == 409
+        definitions = list_documents(tmp_path, "installation")
+        assert len(definitions) == (3 if count else 2)
+        assert previous_revision + ".json" in definitions
+        assert config["revision"] + ".json" in definitions
+
+    async def scenario():
+        """Use real HTTP, physical forecasting and HiGHS. Only external weather and market responses are fixtures."""
+        store, stale_reference = seed_market_and_reference()
 
         @asynccontextmanager
         async def prices(_database_engine):
@@ -501,258 +772,27 @@ def test_live_bootstrap_builds_complete_plan_from_settings_forecasts_prices_and_
         url = f"http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}"
         try:
             async with ClientSession(headers={"Authorization": f"Bearer {TOKEN}"}) as session:
-                for path, body in (("contracts", settings()), ("demand", definition())):
-                    if path == "demand" and count == 0:
-                        body["terms"] = []
-                    async with session.put(url + "/v1/" + path, json=body) as response:
-                        assert response.status == 200, await response.text()
-                solar_definition = {"sources": [], "inverters": []}
-                physical = installation(count)
-                if count:
-                    physical["batteries"][0].update(minimum_soc=60, recover_reserve=True)
-                if solar:
-                    solar_definition = {
-                        "sources": [
-                            {
-                                "source_id": "roof",
-                                "entity_id": "sensor.roof",
-                                "inverter_id": "inv0",
-                                "capacity_w": 1000,
-                                "orientation": "south",
-                                "can_curtail": True,
-                            },
-                            {
-                                "source_id": "shed",
-                                "entity_id": "sensor.shed",
-                                "inverter_id": "shed_inv",
-                                "capacity_w": 500,
-                                "orientation": "west",
-                            },
-                        ],
-                        "inverters": [
-                            {
-                                "inverter_id": "inv0",
-                                "ac_limit_w": 2000,
-                                "efficiency": 0.96,
-                                "hybrid": True,
-                            },
-                            {"inverter_id": "shed_inv", "ac_limit_w": 500, "efficiency": 0.95},
-                        ],
-                    }
-                    physical["inverters"][0]["hybrid"] = True
-                async with session.put(url + "/v1/installation", json=physical) as response:
-                    assert response.status == 200, await response.text()
-                    state = await response.json()
-                from tests.ha_contract.support.metadata import setup_metadata
-
-                metadata = setup_metadata()
-                terms = [{"entity_id": "sensor.house", "sign": 1}]
-                terms.extend(
-                    {"entity_id": source["entity_id"], "sign": 1}
-                    for source in solar_definition["sources"]
+                installation_setup = await configure_site(session, url)
+                previous_revision, config, metadata = await bind_observations(
+                    session, url, installation_setup
                 )
-                for battery in physical["batteries"]:
-                    terms.extend(
-                        [
-                            {"entity_id": battery["energy_entity"], "sign": 1},
-                            {"entity_id": "sensor.charge_" + battery["device_id"], "sign": -1},
-                        ]
-                    )
-                if count or solar:
-                    terms.append({"entity_id": "sensor.export", "sign": -1})
-                async with session.put(
-                    url + "/v1/demand",
-                    json=definition(
-                        terms=terms, expected_version=state["demand"]["configuration"]["version"]
-                    ),
-                ) as response:
-                    assert response.status == 200, await response.text()
-                metadata["suggestions"].update(
-                    terms=terms,
-                    solar=bool(solar),
-                    solar_sources=[
-                        source_item["entity_id"] for source_item in solar_definition["sources"]
-                    ],
-                    solar_configurations=[
-                        {
-                            "entity_id": source_item["entity_id"],
-                            "providers": [],
-                            "issue": "solar_configuration_not_available",
-                        }
-                        for source_item in solar_definition["sources"]
-                    ],
-                    batteries=[
-                        {
-                            "energy_entity": battery_item["energy_entity"],
-                            "soc_entity": battery_item["soc_entity"],
-                            "power_entity": battery_item["power_entity"],
-                            "capacity_kwh": battery_item["capacity_kwh"],
-                            "charge_energy_entity": "sensor.charge_" + battery_item["device_id"],
-                        }
-                        for battery_item in physical["batteries"]
-                    ],
-                )
-                async with session.post(url + "/v1/ha/catalogue", json=metadata) as response:
-                    assert response.status == 200, await response.text()
-                async with session.put(url + "/v1/solar", json=solar_definition) as response:
-                    assert response.status == 200, await response.text()
-                previous_revision = state["measurement_config"]["revision"]
-                async with session.get(url + "/v1/snapshot") as response:
-                    state = await response.json()
-                config = state["measurement_config"]
-                assert (config["revision"] != previous_revision) is bool(count)
-                assert len(config["bindings"]) == 1 + 2 * count
-                await observe(session, url, config)
                 state = await _wait_for_live_plan_snapshot(session, url, config)
                 plan = state["plan"]
                 WirePlan.parse(plan, config["revision"])
                 assert plan["device_commands"] is True
                 assert plan["reference_policy"] == "unoptimized-loads-v1"
-                if not reference_error:
-                    archived = read_plan(tmp_path, plan["plan_id"])
-                    reference = archived["reference_forecast"]
-                    assert archived["reference_policy"] == "unoptimized-loads-v1"
-                    assert reference["reference_policy"] == "unoptimized-loads-v1"
-                    assert reference["reference_start"] == {
-                        "stored": None,
-                        "counters": {},
-                        "status": "measured_common_start",
-                        "estimated": False,
-                    }
-                    assert "reference_forecast_issue" not in archived
-                    with closing(SqlPlanRepository(tmp_path)) as archive:
-                        assert (
-                            SqlDocuments(archive.engine, "savings").read("physical-reference.json")
-                            == stale_reference
-                        )
                 if reference_error:
-                    archived = read_plan(tmp_path, plan["plan_id"])
-                    expected_issue = (
-                        "Reference forecast context is missing"
-                        if reference_error is PendingSettlement
-                        else "Reference forecast is unavailable. Plan publication continues. Inspect application diagnostics."
-                    )
-                    assert archived["reference_forecast_issue"] == expected_issue
-                    assert "reference_forecast" not in archived
-                    async with session.get(
-                        url + "/v1/plans/" + plan["plan_id"] + "/comparison"
-                    ) as response:
-                        assert response.status == 200
-                        comparison = await response.json()
-                        assert comparison["comparison_issue"] == expected_issue
-                        assert comparison["plan"]["reference_forecast_issue"] == expected_issue
-                    async with session.get(url + "/v1/plans/" + plan["plan_id"]) as response:
-                        assert response.status == 200
-                        assert (await response.json())["reference_forecast_issue"] == expected_issue
-                    if reference_error is not PendingSettlement:
-                        assert any(
-                            record.name == "open_energy_planner.app"
-                            and record.levelno == logging.ERROR
-                            and reference_error.__name__ in record.message
-                            and "fail_reference" in record.message
-                            for record in caplog.records
-                        )
-                    assert "SECRET_PASSWORD" not in caplog.text
-                    assert "SECRET_TOKEN" not in caplog.text
-                    assert "private.invalid" not in caplog.text
-                    if reference_error is ValueError:
-                        retained = {
-                            **archived,
-                            "plan_id": plan["plan_id"] + "-retained",
-                            "reference_forecast_issue": (
-                                "postgresql://private:SECRET_PASSWORD@private.invalid/archive?token=SECRET_TOKEN"
-                            ),
-                        }
-                        with closing(SqlPlanRepository(tmp_path)) as archive:
-                            archive.state["plan"] = retained
-                            archive.save()
-                            for suffix in ("", "/comparison"):
-                                async with session.get(
-                                    url + "/v1/plans/" + retained["plan_id"] + suffix
-                                ) as response:
-                                    assert response.status == 200
-                                    text = await response.text()
-                                    assert "SECRET_PASSWORD" not in text
-                                    assert "SECRET_TOKEN" not in text
-                                    assert "private.invalid" not in text
-                                    result = await response.json()
-                                    if suffix:
-                                        assert result["comparison_issue"] == expected_issue
-                                        result = result["plan"]
-                                    assert result["reference_forecast_issue"] == expected_issue
-                            assert archive.get_plan(retained["plan_id"]) == retained
-                assert len(plan["steps"]) >= MINIMUM_HORIZON_STEPS
-                assert len(plan["input_snapshot"]["problem"]["batteries"]) == count
-                values = plan["input_snapshot"]["problem"]["terminal_valuations"]
-                assert len(values) == count
-                assert all(value["method"] == "bounded-average-v1" for value in values)
-                final = {
-                    battery_item["device_id"]: battery_item["end_kwh"]
-                    for battery_item in plan["expected_flows"][-1]["batteries"]
-                }
-                inventory = sum(
-                    min(
-                        max(0, final[value["device_id"]] - value["reserve_kwh"]),
-                        value["usable_kwh"],
-                    )
-                    * value["rate"]
-                    for value in values
-                )
-                assert plan["independent_costs"]["terminal_value"] == pytest.approx(inventory)
-                assert len(plan["steps"][0]["devices"]) == count + int(solar)
-                assert plan["input_snapshot"]["demand_evidence"]
-                assert bool(plan["input_snapshot"]["solar_evidence"]) == solar
+                    await assert_reference_failure(session, url, plan)
+                else:
+                    assert_reference_is_preserved(plan, stale_reference)
+                assert_plan_physics(plan)
                 if count:
-                    cell = plan["input_snapshot"]["problem"]["batteries"][0]["battery"]
-                    assert cell["initial_kwh"] == 1
-                    assert cell["minimum_kwh"] == 1.2
-                    assert cell["recover_reserve"] is True
-                    assert plan["expected_flows"][0]["batteries"][0]["charge_kwh"] > 0
-                    assert (
-                        next(
-                            device
-                            for device in state["installation"]["devices"]
-                            if device["id"] == "bat0"
-                        )["reserve_status"]
-                        == "recovery_required"
+                    state = await assert_live_reserve_and_missing_measurement(
+                        session, url, state, config
                     )
-
-                    class ProjectionClock(datetime):
-                        """Read reserve projections at the validated publication instant, before input expiry."""
-
-                        @classmethod
-                        def now(cls, tz=None):
-                            """Keep API reads in the same valid first interval as the accepted candidate."""
-                            return datetime.fromisoformat(plan["generated_at"]).astimezone(tz)
-
-                    with monkeypatch.context() as projection:
-                        projection.setattr(installation_api, "datetime", ProjectionClock)
-                        for path in ("setup", "installation"):
-                            async with session.get(url + "/v1/" + path) as response:
-                                devices = (await response.json())["devices"]
-                                assert (
-                                    next(device for device in devices if device["id"] == "bat0")[
-                                        "reserve_status"
-                                    ]
-                                    == "recovery_required"
-                                )
-                    state = await observe(session, url, config, unavailable="battery.bat0.soc")
-                    assert state["plan"] is None
-                    assert state["planning"]["reason"] == "required_measurement_unavailable"
-                async with session.put(
-                    url + "/v1/installation",
-                    json={**state["installation"]["configuration"], "expected_version": "stale"},
-                ) as response:
-                    assert response.status == 409
-                async with session.put(
-                    url + "/v1/sources",
-                    json={"bindings": config["bindings"], "expected_revision": config["revision"]},
-                ) as response:
-                    assert response.status == 409
-                definitions = list_documents(tmp_path, "installation")
-                assert len(definitions) == (3 if count else 2)
-                assert previous_revision + ".json" in definitions
-                assert config["revision"] + ".json" in definitions
+                await assert_stale_writes_are_rejected(
+                    session, url, state, (previous_revision, config)
+                )
                 if count == 2:
                     await _assert_rebound_battery_plan(session, url, metadata, plan)
         finally:

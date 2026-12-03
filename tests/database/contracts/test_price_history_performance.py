@@ -1,5 +1,7 @@
 """Repair price indexes safely and preserve small-data query correctness."""
 
+from itertools import product
+
 import pytest
 from sqlalchemy import Column, Index, MetaData, String, Table, event, inspect, select
 from sqlalchemy.exc import OperationalError
@@ -11,6 +13,34 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
     PRICE_PAIR_TARGETS,
 )
 from tests.database.support.history_datasets import retained_decisions, retained_pairs
+
+
+def _sample_price_rows(targets, window_start, area, identities):
+    """Use oversized old forecasts and small recent errors for each independent lead bucket."""
+    from datetime import timedelta
+
+    pairs = []
+    actuals = []
+    for target in targets:
+        actuals.append(
+            {"area": area, "target": target.isoformat(), "price": 0.0, "version": "c" * 64}
+        )
+        recent = target >= window_start
+        for bucket, cohort in product(range(3), range(2)):
+            pairs.append(
+                {
+                    "area": area,
+                    "bucket": bucket,
+                    "cohort": (target - timedelta(hours=6 + 24 * bucket + cohort)).isoformat(),
+                    "target": target.isoformat(),
+                    "primary_price": (0.01 if cohort == 0 else 0.03) if recent else 999.0,
+                    "alternative_price": (-0.005 if cohort == 0 else -0.015) if recent else 888.0,
+                    "primary_version": "a" * 64,
+                    "alternative_version": "b" * 64,
+                    **identities,
+                }
+            )
+    return pairs, actuals
 
 
 @pytest.mark.parametrize("identified", [False, True])
@@ -29,31 +59,7 @@ def test_compact_price_history_keeps_latest_buckets_and_excludes_old_errors(
         adapter = SqlAlchemySelectionStore(adapter.engine, sources=("primary", "alternative"))
     adapter.load(area)
     targets = [WINDOW_START - timedelta(hours=1), END - timedelta(days=2), END - timedelta(days=1)]
-    pairs = []
-    actuals = []
-    for target in targets:
-        actuals.append(
-            {"area": area, "target": target.isoformat(), "price": 0.0, "version": "c" * 64}
-        )
-        for bucket in range(3):
-            for cohort in range(2):
-                pairs.append(
-                    {
-                        "area": area,
-                        "bucket": bucket,
-                        "cohort": (target - timedelta(hours=6 + 24 * bucket + cohort)).isoformat(),
-                        "target": target.isoformat(),
-                        "primary_price": (0.01 if cohort == 0 else 0.03)
-                        if target >= WINDOW_START
-                        else 999.0,
-                        "alternative_price": (-0.005 if cohort == 0 else -0.015)
-                        if target >= WINDOW_START
-                        else 888.0,
-                        "primary_version": "a" * 64,
-                        "alternative_version": "b" * 64,
-                        **adapter.identities,
-                    }
-                )
+    pairs, actuals = _sample_price_rows(targets, WINDOW_START, area, adapter.identities)
     decisions = [
         {
             **next(retained_decisions(area)),

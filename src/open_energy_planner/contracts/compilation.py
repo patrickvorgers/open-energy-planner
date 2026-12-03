@@ -87,8 +87,8 @@ class BonusCompiler:
             )
         return tuple(result)
 
-    def current_evidence(self, contract, now, book, configuration, report, *, identities=None):
-        """Validate actual counter continuity once for planning and the read-only budget view."""
+    def current_evidence(self, contract, now, book, configuration, *, identities=None):
+        """Match confirmed statistics to the configured meters for planning and the budget view."""
         policies = tuple(_started_policies(self.families(contract), now, identities))
         if not policies:
             return ()
@@ -115,9 +115,7 @@ class BonusCompiler:
             middle = price.start + (price.end - price.start) / 2
             segments.append((price, middle, contract.bonus_at(middle)))
         identities = {chosen.rule_id for _, _, chosen in segments if chosen is not None}
-        evidence = self.current_evidence(
-            contract, now, book, configuration, report, identities=identities
-        )
+        evidence = self.current_evidence(contract, now, book, configuration, identities=identities)
         current = {item.rule_id: item for item in evidence}
         compiled = []
         for identity, versions in self.families(contract).items():
@@ -128,7 +126,6 @@ class BonusCompiler:
             initial = current[identity].initial_kwh if identity in current else 0.0
             compiled.append(
                 _prepare_bonus_family(
-                    identity,
                     policy,
                     intervals,
                     segments,
@@ -205,8 +202,9 @@ def _project_counter_evidence(policy, now, counter_version, seeds):
     )
 
 
-def _prepare_bonus_family(identity, policy, intervals, segments, initial, location):
+def _prepare_bonus_family(policy, intervals, segments, initial, location):
     """Prepare one immutable, interval-aligned rule with its original reset and opening quantity."""
+    identity = policy.rule_id
     rates, caps, periods, protected = [], [], [], []
     for _, (price, middle, chosen) in zip(intervals, segments, strict=True):
         if chosen is not None and chosen.rule_id != identity:

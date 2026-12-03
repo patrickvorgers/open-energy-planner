@@ -2,25 +2,23 @@
 
 import asyncio
 import logging
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from functools import cached_property
 from typing import Protocol
 
 from open_energy_planner.appliances.ev.fallback import EV_CONTROL_DEFERRED, EV_FALLBACK_REASONS
-from open_energy_planner.core.units import (
-    FULL_SOC_PERCENT,
-    SECONDS_PER_HOUR,
-    WATTS_PER_KW,
-)
 from open_energy_planner.home_assistant.observations import (
     BasisSource,
     InputsUnavailable,
+    PlanningBasis,
     SnapshotAssembler,
     SourceConfiguration,
 )
 
+from .home_assistant.observed_trajectory import trajectory_deviates
 from .optimization.domain import Strategy
-from .planning import PlanningCoordinator
+from .planning import InputSnapshot, PlanningCoordinator
 from .planning_policy import FINE_INTERVAL_MINUTES
 
 REPLAN_BOUNDARY_MINUTES = 5
@@ -32,9 +30,6 @@ BOUNDARY_RETRY_REASONS = (
     EV_CONTROL_DEFERRED,
     *EV_FALLBACK_REASONS,
 )
-GRID_DEVIATION_W = 1000
-BATTERY_DEVIATION_FRACTION = 0.05
-THERMAL_DEVIATION_C = 2
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -55,6 +50,27 @@ class ObservationState(Protocol):
     def store_sources(self, configuration: SourceConfiguration) -> None:
         """Atomically persist source replacement and invalidate the active plan pointer."""
         ...
+
+
+@dataclass(frozen=True)
+class _PreparedObservation:
+    """Keep the original capture time, planning basis and prepared snapshot together."""
+
+    now: datetime
+    basis: PlanningBasis
+    snapshot: InputSnapshot
+
+    @cached_property
+    def versions(self):
+        """Identify every input that can request a new planning round."""
+        return (
+            self.basis.config_revision,
+            self.basis.forecast_version,
+            self.basis.price_version,
+            self.snapshot.appliance_revision,
+            self.snapshot.ev_revision,
+            self.snapshot.thermal_revision,
+        )
 
 
 class LiveInputs:
@@ -155,23 +171,35 @@ class LiveInputs:
             boundary = (
                 _clock_boundary(max(boundary, self.clock()), REPLAN_BOUNDARY_MINUTES) + interval
             )
-            while (now := self.clock()) < boundary:
-                await sleep((boundary - now).total_seconds())
-            if (
-                _clock_boundary(now, FINE_INTERVAL_MINUTES) >= boundary
-                or self.planner.reason in BOUNDARY_RETRY_REASONS
-            ):
+            now = await self._wait_until(boundary, sleep)
+            if self._periodic_round_due(now, boundary):
                 self.replan_requested = True
             boundary = _clock_boundary(now, REPLAN_BOUNDARY_MINUTES)
-            if not self.replan_requested or self.planner.busy:
-                continue
-            async with lock:
-                if self.clock() >= boundary + BOUNDARY_START_WINDOW:
-                    continue
-                try:
-                    await self.refresh_async(boundary=boundary)
-                except Exception:
-                    _LOGGER.exception("Planning boundary refresh failed")
+            if self.replan_requested and not self.planner.busy:
+                await self._refresh_at_boundary(lock, boundary)
+
+    async def _wait_until(self, boundary, sleep):
+        """Wait for the captured UTC boundary without assuming one sleep reaches it."""
+        while (now := self.clock()) < boundary:
+            await sleep((boundary - now).total_seconds())
+        return now
+
+    def _periodic_round_due(self, now, boundary):
+        """Latch quarter-hour rounds and retry eligible expired or deferred inputs."""
+        return (
+            _clock_boundary(now, FINE_INTERVAL_MINUTES) >= boundary
+            or self.planner.reason in BOUNDARY_RETRY_REASONS
+        )
+
+    async def _refresh_at_boundary(self, lock, boundary):
+        """Prepare only inside the admitted clock window after acquiring the app lock."""
+        async with lock:
+            if self.clock() >= boundary + BOUNDARY_START_WINDOW:
+                return
+            try:
+                await self.refresh_async(boundary=boundary)
+            except Exception:
+                _LOGGER.exception("Planning boundary refresh failed")
 
     async def refresh_async(self, *, force=False, boundary=None):
         """Prepare off-loop, draining cancellation before releasing the caller-held state lock.
@@ -246,7 +274,28 @@ class LiveInputs:
         if isinstance(prepared, InputsUnavailable):
             self.invalidate(str(prepared))
             return
-        now, basis, snapshot = prepared
+        observation = _PreparedObservation(*prepared)
+        current = self._revalidate(observation.basis)
+        if current is None:
+            return
+        now, snapshot = observation.now, observation.snapshot
+        versions = observation.versions
+        self.current_snapshot = snapshot
+        elapsed = (now - self.last_submission).total_seconds() if self.last_submission else None
+        changes = self._ev_changes(snapshot, now)
+        regular = boundary is not None and boundary.minute % FINE_INTERVAL_MINUTES == 0
+        self.replan_requested = self._replan_needed(observation, regular, force, changes)
+        if not self._submission_due(force, boundary, current):
+            return
+        _, new_ev_sessions, stale_id = changes
+        reason = self._submission_reason(regular, force, new_ev_sessions, versions)
+        self._submit_prepared(observation, reason, elapsed)
+        if self.ev is not None:
+            self.ev.record_submitted_sessions(new_ev_sessions, snapshot.snapshot_id, stale_id)
+            self.ev.accept_execution_deviations(now)
+
+    def _revalidate(self, basis):
+        """Check observation and forecast expiry again before installing completed preparation."""
         try:
             current = self.clock()
             self.assembler.expiry(self.configuration, self.report, current)
@@ -254,35 +303,20 @@ class LiveInputs:
                 raise InputsUnavailable("forecast_or_prices_invalid")
         except InputsUnavailable as error:
             self.invalidate(str(error))
-            return
-        versions = (
-            basis.config_revision,
-            basis.forecast_version,
-            basis.price_version,
-            snapshot.appliance_revision,
-            snapshot.ev_revision,
-            snapshot.thermal_revision,
-        )
-        self.current_snapshot = snapshot
-        elapsed = (now - self.last_submission).total_seconds() if self.last_submission else None
-        ev_deviation, new_ev_sessions, stale_id = self._ev_changes(snapshot, now)
-        regular = boundary is not None and boundary.minute % FINE_INTERVAL_MINUTES == 0
-        self.replan_requested = (
-            self.replan_requested
-            or regular
-            or force
-            or versions != self.last_basis
+            return None
+        return current
+
+    def _replan_needed(self, observation, regular, force, changes):
+        """Keep pending work and request a new round for admitted input or execution changes."""
+        if self.replan_requested or regular or force:
+            return True
+        ev_deviation, new_ev_sessions, _ = changes
+        return (
+            observation.versions != self.last_basis
             or bool(new_ev_sessions)
             or ev_deviation
-            or self.deviated(snapshot, now)
+            or self.deviated(observation.snapshot, observation.now)
         )
-        if not self._submission_due(force, boundary, current):
-            return
-        reason = self._submission_reason(regular, force, new_ev_sessions, versions)
-        self._submit_prepared(snapshot, now, versions, reason, elapsed)
-        if self.ev is not None:
-            self.ev.record_submitted_sessions(new_ev_sessions, snapshot.snapshot_id, stale_id)
-            self.ev.accept_execution_deviations(now)
 
     def _ev_changes(self, snapshot, now):
         """Read EV departures from published execution and sessions unclaimed by an active round."""
@@ -342,8 +376,9 @@ class LiveInputs:
             return f"updated {changed}"
         return "pending measurement or publication updates"
 
-    def _submit_prepared(self, snapshot, now, versions, reason, elapsed):
+    def _submit_prepared(self, observation, reason, elapsed):
         """Log and latch the exact prepared evidence before handing it to the coordinator."""
+        snapshot, versions = observation.snapshot, observation.versions
         _LOGGER.info(
             "Planning requested: %s. %s",
             reason,
@@ -357,7 +392,7 @@ class LiveInputs:
             snapshot.measurement_version,
             versions,
         )
-        self.last_submission, self.last_basis = now, versions
+        self.last_submission, self.last_basis = observation.now, versions
         self.replan_requested = False
         self.planner.submit(snapshot)
 
@@ -371,95 +406,4 @@ class LiveInputs:
         published = getattr(self.planner, "published", None)
         if not published:
             return False
-        original, document = published
-        problem = snapshot.problem
-        batteries = {
-            battery_item.device_id: battery_item.battery for battery_item in problem.batteries
-        }
-        before = {
-            battery_item.device_id: battery_item.battery.initial_kwh
-            for battery_item in original.problem.batteries
-        }
-        vehicles = {work.session_id: work for work in problem.ev_work}
-        vehicle_before = {
-            work.session_id: work.initial_soc * work.capacity_kwh / FULL_SOC_PERCENT
-            for work in original.problem.ev_work
-        }
-        thermal = {work.device_id: work for work in problem.thermal_work}
-        thermal_before = {work.device_id: work.initial_c for work in original.problem.thermal_work}
-        for interval, flow in zip(
-            original.problem.intervals, document["expected_flows"], strict=True
-        ):
-            end = interval.start + timedelta(hours=interval.duration_h)
-            ends = {
-                battery_item["device_id"]: battery_item["end_kwh"]
-                for battery_item in flow["batteries"]
-            }
-            if interval.start <= now < end:
-                fraction = (now - interval.start).total_seconds() / (
-                    interval.duration_h * SECONDS_PER_HOUR
-                )
-                return (
-                    _battery_stock_deviated(batteries, before, ends, fraction)
-                    or _ev_stock_deviated(vehicles, vehicle_before, flow.get("ev", ()), fraction)
-                    or _thermal_stock_deviated(
-                        thermal, thermal_before, flow.get("thermal", ()), fraction
-                    )
-                    or _grid_deviated(self.report.readings, flow, interval.duration_h)
-                )
-            before = ends
-            for row in flow.get("ev", ()):
-                vehicle_before[row["session_id"]] += row["stored_kwh"]
-            for row in flow.get("thermal", ()):
-                thermal_before[row["device_id"]] = row["end_c"]
-        return False
-
-
-def _battery_stock_deviated(batteries, before, ends, fraction):
-    """Compare each battery with its interpolated, published energy in kWh."""
-    for key, battery in batteries.items():
-        if key not in before or key not in ends:
-            return True
-        expected = before[key] + fraction * (ends[key] - before[key])
-        if abs(battery.initial_kwh - expected) >= BATTERY_DEVIATION_FRACTION * battery.capacity_kwh:
-            return True
-    return False
-
-
-def _ev_stock_deviated(vehicles, vehicle_before, flows, fraction):
-    """Compare each observed EV session with the published energy added so far."""
-    for row in flows:
-        identity = row["session_id"]
-        vehicle = vehicles.get(identity)
-        if vehicle is not None:
-            expected = vehicle_before[identity] + fraction * row["stored_kwh"]
-            actual = vehicle.initial_soc * vehicle.capacity_kwh / FULL_SOC_PERCENT
-            if abs(actual - expected) >= BATTERY_DEVIATION_FRACTION * vehicle.capacity_kwh:
-                return True
-    return False
-
-
-def _thermal_stock_deviated(thermal, thermal_before, flows, fraction):
-    """Compare observed temperatures with the published trajectory in degrees Celsius."""
-    for row in flows:
-        identity = row["device_id"]
-        if identity in thermal and identity in thermal_before:
-            expected = thermal_before[identity] + fraction * (
-                row["end_c"] - thermal_before[identity]
-            )
-            if abs(thermal[identity].initial_c - expected) >= THERMAL_DEVIATION_C:
-                return True
-    return False
-
-
-def _grid_deviated(readings, flow, duration_h):
-    """Compare signed grid W with the published interval's mean power."""
-    grid_readings = [
-        reading_item.value
-        for reading_item in readings
-        if reading_item.key == "grid.power" or reading_item.key.startswith("grid.power.")
-    ]
-    imported = flow.get("grid_import", flow.get("grid_to_load", 0) + flow.get("grid_to_battery", 0))
-    exported = flow.get("grid_export", flow.get("pv_to_grid", 0) + flow.get("battery_to_grid", 0))
-    expected_w = (imported - exported) / duration_h * WATTS_PER_KW
-    return bool(grid_readings) and abs(sum(grid_readings) - expected_w) >= GRID_DEVIATION_W
+        return trajectory_deviates(published, snapshot, self.report, now)

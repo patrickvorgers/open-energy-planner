@@ -11,7 +11,7 @@ from aiohttp import ClientSession, ClientTimeout
 from open_energy_planner.core.units import BYTES_PER_KIB, HOURS_PER_DAY
 from open_energy_planner.storage.writes import complete_write
 
-from .model import TemperatureHour, aware, version
+from .model import TemperatureHour, aware, bounded_hourly_columns, version
 
 WEATHER_READ_CHUNK_BYTES = 16384
 MAX_WEATHER_HOURS = 9000
@@ -31,7 +31,13 @@ class TemperatureDays:
     def __init__(self, documents, url, params):
         """Bind the cache to the provider and full normalized request parameters."""
         self.documents = documents
+        self.url = url
+        self.params = params
         self.prefix = "temperature-day-" + version([url, params]) + "-"
+
+    def request(self, first, last):
+        """Add query dates to the exact provider parameters owned by the cache."""
+        return {**self.params, "start_date": first.isoformat(), "end_date": last.isoformat()}
 
     def read(self, first, last):
         """Read a year's day keys in one query with each hour's original knowledge time."""
@@ -139,9 +145,7 @@ class OpenMeteoTemperatureSource:
         first_recent = now.date() - timedelta(days=RECENT_WEATHER_DAYS)
         recent = TemperatureDays(self.documents, RECENT_URL, params)
         recent_days = await asyncio.to_thread(recent.read, first_recent, now.date())
-        refreshed = await self._refresh(
-            recent, RECENT_URL, params, first_recent, now.date(), now, recent_days
-        )
+        refreshed = await self._refresh(recent, (first_recent, now.date()), now, recent_days)
         return self.past + tuple(
             row for day in sorted(refreshed) for row in refreshed[day] if row.start + HOUR <= now
         )
@@ -157,14 +161,13 @@ class OpenMeteoTemperatureSource:
         ]
         for _, group in groupby(enumerate(missing), lambda item: item[1].toordinal() - item[0]):
             dates = tuple(day for _, day in group)
-            days = await self._refresh(cache, ARCHIVE_URL, params, dates[0], dates[-1], now, days)
+            days = await self._refresh(cache, (dates[0], dates[-1]), now, days)
         return days
 
-    async def _refresh(self, cache, url, params, first, last, now, previous):
+    async def _refresh(self, cache, bounds, now, previous):
         """Commit only completed hours after the provider response has passed validation."""
-        rows = await self._read(
-            url, {**params, "start_date": first.isoformat(), "end_date": last.isoformat()}, now
-        )
+        first, last = bounds
+        rows = await self._read(cache.url, cache.request(first, last), now)
         completed = tuple(row for row in rows if row.start + HOUR <= now)
         result = {}
 
@@ -201,12 +204,7 @@ def _temperature_columns(raw):
         raise ValueError("Unsupported temperature unit")
     hours = body["hourly"]
     times, values = hours["time"], hours["temperature_2m"]
-    if (
-        not isinstance(times, list)
-        or not isinstance(values, list)
-        or len(times) != len(values)
-        or len(times) > MAX_WEATHER_HOURS
-    ):
+    if not bounded_hourly_columns(times, values, MAX_WEATHER_HOURS):
         raise ValueError("Invalid weather coverage")
     return times, values
 

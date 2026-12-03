@@ -19,11 +19,8 @@ from open_energy_planner.solar.notifications import (
 from tests.frontend.browser.helpers import TOKEN
 
 
-@pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
-def test_solar_forecast_notice_explains_automatic_recovery_and_clears(app_page, app_site):
-    """Both notification views retain unknown status and clear confirmed recovery without a dismiss or technical details."""
-    page, url = app_page
-    page.clock.install()
+def _serve_solar_notifications(page):
+    """Feed the browser from the actual Solar provider and generic collection contract."""
     configuration = SolarConfiguration(
         (SolarSource("pv", "sensor.pv", "inverter", 1000, "south"),),
         (SolarInverter("inverter", 5000),),
@@ -40,11 +37,11 @@ def test_solar_forecast_notice_explains_automatic_recovery_and_clears(app_page, 
     center = NotificationCenter()
     center.register("solar", lambda: current[0], explain=explain_solar_problem)
     page.route("**/v1/notifications", lambda route: route.fulfill(json=center.document()))
-    page.goto(url + "/quality")
-    if "/api/hassio_ingress/" not in url:
-        page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-        page.get_by_role("button", name="Connect", exact=True).click()
-    banner = page.get_by_role("region", name="Notifications", exact=True)
+    return current
+
+
+def _check_solar_recovery_advice(banner):
+    """Keep actionable owner advice visible without internal codes or extra disclosures."""
     expect(banner.get_by_role("heading", name="Solar forecast is unavailable")).to_be_visible()
     expect(banner.locator("article > p")).to_have_text(
         "Weather data for the solar forecast is too old. Weather retrieval and solar forecast "
@@ -54,6 +51,20 @@ def test_solar_forecast_notice_explains_automatic_recovery_and_clears(app_page, 
     expect(banner.get_by_text("Technical details", exact=True)).to_have_count(0)
     expect(banner).not_to_contain_text("solar_weather_expired")
     expect(banner).not_to_contain_text("solar_forecast_unavailable")
+
+
+@pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
+def test_solar_forecast_notice_explains_automatic_recovery_and_clears(app_page, app_site):
+    """Both notification views retain unknown status and clear confirmed recovery without a dismiss or technical details."""
+    page, url = app_page
+    page.clock.install()
+    current = _serve_solar_notifications(page)
+    page.goto(url + "/quality")
+    if "/api/hassio_ingress/" not in url:
+        page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+        page.get_by_role("button", name="Connect", exact=True).click()
+    banner = page.get_by_role("region", name="Notifications", exact=True)
+    _check_solar_recovery_advice(banner)
     page.locator(".notification-toggle").click()
     popup = page.get_by_role("dialog", name="Notifications", exact=True)
     expect(popup).to_contain_text("Solar forecast is unavailable")

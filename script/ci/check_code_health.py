@@ -2,11 +2,16 @@
 
 import argparse
 import subprocess
+import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
 import lizard
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from script.ci.proof_git import immutable_named_sources
 
 SOURCE_ROOTS = {"src", "custom_components", "script", "test_environment", "ha_app", "docs/site"}
 VENDORED_CHART = "src/open_energy_planner/web/public/chart.umd.min.js"
@@ -39,21 +44,28 @@ def git_text(root, *arguments):
     return subprocess.check_output(["git", *arguments], cwd=root, timeout=60).decode("utf-8")
 
 
+def _tracked_changes(inventory):
+    """Decode the current and original paths in each tracked Git diff record."""
+    fields = iter(inventory.rstrip("\0").split("\0"))
+    for status in filter(None, fields):
+        original = next(fields)
+        current = next(fields) if status.startswith(("R", "C")) else original
+        yield status, current, original
+
+
 def changed_sources(root, base):
     """Yield current paths and their prior paths, including local untracked source."""
-    tracked = iter(
-        git_text(root, "diff", "--no-ext-diff", "--name-status", "-z", "--find-renames", base, "--")
-        .rstrip("\0")
-        .split("\0")
+    inventory = git_text(
+        root, "diff", "--no-ext-diff", "--name-status", "-z", "--find-renames", base, "--"
     )
-    for status in filter(None, tracked):
-        old_path = next(tracked)
-        path = next(tracked) if status.startswith(("R", "C")) else old_path
-        if status == "D" or not authored_source(path):
-            continue
-        if status.startswith(("A", "C")) or not authored_source(old_path):
-            old_path = None
-        yield path, old_path
+    for status, path, original in _tracked_changes(inventory):
+        if status != "D" and authored_source(path):
+            prior = (
+                original
+                if authored_source(original) and not status.startswith(("A", "C"))
+                else None
+            )
+            yield path, prior
     for path in git_text(root, "ls-files", "--others", "--exclude-standard", "-z").split("\0"):
         if authored_source(path):
             yield path, None
@@ -116,15 +128,17 @@ def code_health_findings(path, current_source, old_path=None, old_source=""):
 
 
 def worktree_findings(root, base):
-    """Load the relevant Git and working-tree source pairs for comparison."""
-    for path, old_path in changed_sources(root, base):
-        source_path = root / path
-        if source_path.is_symlink():
-            continue
-        prior = git_text(root, "show", f"{base}:{old_path}") if old_path else ""
-        yield from code_health_findings(
-            path, source_path.read_text(encoding="utf-8"), old_path, prior
-        )
+    """Load selected Git-base sources together and compare each current source in order."""
+    changed = [
+        (path, old_path)
+        for path, old_path in changed_sources(root, base)
+        if not (root / path).is_symlink()
+    ]
+    baseline = immutable_named_sources(base, root, (old for _, old in changed if old))
+    for path, old_path in changed:
+        prior = baseline[old_path].decode("utf-8") if old_path else ""
+        current = (root / path).read_text(encoding="utf-8")
+        yield from code_health_findings(path, current, old_path, prior)
 
 
 def main():

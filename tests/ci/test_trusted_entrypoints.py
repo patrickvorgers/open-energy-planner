@@ -7,6 +7,23 @@ from textwrap import dedent
 import pytest
 
 
+def test_commit_verification_isolates_events_that_skip_signature_checks():
+    """Keep ignored metadata and closed events from cancelling actual signature verification."""
+    root = Path(__file__).resolve().parents[2]
+    workflow = (root / ".github/workflows/verified-commits.yaml").read_text(encoding="utf-8")
+    configuration, job = workflow.split("jobs:\n", 1)
+    group = configuration.split("  group:", 1)[1].split("\n  cancel-in-progress:", 1)[0]
+    assert " ".join(group.split()).removeprefix(">- ") == (
+        "${{ (github.event.pull_request.state != 'open' "
+        "|| github.event.action == 'edited' && github.event.changes.base.ref.from == null) "
+        "&& format('verified-metadata-{0}', github.run_id) "
+        "|| format('verified-pr-{0}', github.event.pull_request.number) }}"
+    )
+    assert "cancel-in-progress: true" in configuration
+    assert "github.event.pull_request.state == 'open'" in job
+    assert "github.event.action != 'edited' || github.event.changes.base.ref.from != null" in job
+
+
 @pytest.mark.parametrize(
     "workflow,script",
     [
