@@ -112,7 +112,7 @@ def test_price_day_headers_align_and_show_original_cash(app_page):
         ("Grid export", "export", "sale"),
     ):
         energy = f"{amounts[direction + '_kwh']:,.3f}".rstrip("0").rstrip(".")
-        rate = f"{amounts['average_' + direction + '_rate']:,.3f}".rstrip("0").rstrip(".")
+        rate = f"{amounts['average_' + direction + '_rate']:,.2f}"
         expect(
             tooltip.get_by_role("row", name=label, exact=False).get_by_role("cell")
         ).to_have_text([energy, rate, f"{amounts[cash]:,.2f}"])
@@ -128,7 +128,14 @@ def test_price_day_headers_align_and_show_original_cash(app_page):
     heading.focus()
     heading.press("Escape")
     expect(tooltip).to_be_hidden()
-    page.locator("#plan-chart").scroll_into_view_if_needed()
+    chart = page.locator("#plan-chart")
+    chart.scroll_into_view_if_needed()
+    soc = chart.evaluate("""canvas => {
+        const axis = Chart.getChart(canvas).scales.soc;
+        return {min: axis.min, max: axis.max, ticks: axis.ticks.map(tick => tick.value)};
+    }""")
+    label_step = 20 if page.viewport_size["width"] < 500 else 10
+    assert soc == {"min": -5, "max": 105, "ticks": list(range(0, 101, label_step))}
     page.screenshot(path=str(directory / f"planning-soc-margin-{page.viewport_size['width']}.png"))
 
     prices.nth(1).get_by_role("button").focus()

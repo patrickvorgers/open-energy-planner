@@ -97,6 +97,9 @@ const LINKED_CHART_IDS = ["plan-chart", "price-chart"];
 const INTERVAL_POINTER_EVENTS = new Set(["mousemove", "touchstart", "touchmove"]);
 const LINKED_LEFT_AXIS_PX = 64;
 const LINKED_RIGHT_AXIS_PX = 58;
+const FULL_SOC_PERCENT = 100;
+const SOC_AXIS_MARGIN_PERCENTAGE_POINTS = 5;
+const SOC_TICK_STEP_PERCENTAGE_POINTS = 10;
 const PRICE_SERIES = {
     spot: {name: "Spot market rate", color: "#d9a300"},
     buy: {name: "Import rate", color: "#d56788"},
@@ -913,8 +916,10 @@ function buildOverviewTimeTicks(scale, canvas, datasets, calendarDates) {
 function overviewValueAxes({id, unit, minimum, balance, hasSoc, linked}) {
     return {
         y: {min: minimum ?? undefined, suggestedMin: balance ? 0 : undefined, stacked: balance, beginAtZero: id === "price-chart", title: {display: Boolean(unit), text: unit}, afterFit: linked ? scale => { scale.width = LINKED_LEFT_AXIS_PX; } : undefined, grid: {color: (context) => context.tick.value === 0 ? "#455d70" : "#edf1f5", lineWidth: (context) => context.tick.value === 0 ? 2 : 1}, ticks: {maxTicksLimit: 6, callback: (value) => unit === "W" ? number(value) : valueText(value, unit)}},
-        ...(hasSoc ? {soc: {position: "right", min: -5, max: 105, stacked: false, afterFit: linked ? scale => { scale.width = LINKED_RIGHT_AXIS_PX; } : undefined, title: {display: true, text: "SoC (%)"}, afterBuildTicks(scale) {
-            scale.ticks = Array.from({length: 11}, (_, index) => ({value: index * 10}));
+        ...(hasSoc ? {soc: {position: "right", min: -SOC_AXIS_MARGIN_PERCENTAGE_POINTS, max: FULL_SOC_PERCENT + SOC_AXIS_MARGIN_PERCENTAGE_POINTS,
+            stacked: false, afterFit: linked ? scale => { scale.width = LINKED_RIGHT_AXIS_PX; } : undefined, title: {display: true, text: "SoC (%)"}, afterBuildTicks(scale) {
+            const count = FULL_SOC_PERCENT / SOC_TICK_STEP_PERCENTAGE_POINTS + 1;
+            scale.ticks = Array.from({length: count}, (_, index) => ({value: index * SOC_TICK_STEP_PERCENTAGE_POINTS}));
         }, ticks: {callback: (value) => percentage(value, false)}, grid: {drawOnChartArea: false}}} : {})
     };
 }

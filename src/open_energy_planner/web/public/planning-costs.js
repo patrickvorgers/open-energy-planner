@@ -205,7 +205,7 @@ function priceDayBreakdown(costs, currency, number) {
 function appendPriceDayRow(group, [label, energy, rate, amount], number) {
     const row = group.insertRow(), heading = document.createElement("th");
     heading.scope = "row"; heading.textContent = label; row.append(heading);
-    for (const [value, format, missing] of [[energy, number, ""], [rate, number, ""], [amount, money, "—"]]) {
+    for (const [value, format, missing] of [[energy, number, ""], [rate, money, ""], [amount, money, "—"]]) {
         const cell = row.insertCell();
         cell.className = "chart-tooltip-value";
         cell.textContent = Number.isFinite(value) ? format(value) : missing;
