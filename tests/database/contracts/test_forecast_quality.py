@@ -545,8 +545,7 @@ def test_replaced_ha_device_and_missing_channel_cannot_borrow_history(archive):
         archive,
         [SOURCE],
         [{"entity_id": "sensor.absent", "sign": 1}],
-        START,
-        START + timedelta(hours=1),
+        (START, START + timedelta(hours=1)),
     ) == ({}, None)
 
 
@@ -557,10 +556,10 @@ def test_signed_household_balance_requires_every_meter_and_rejects_negative_reco
     receipt(archive, [(-1, 20), (0, 20.25)], source=export)
     terms = [{"entity_id": "sensor.house", "sign": 1}, {"entity_id": "sensor.export", "sign": -1}]
     actual, _received = measured(
-        archive, [SOURCE, export], terms, START, START + timedelta(hours=1)
+        archive, [SOURCE, export], terms, (START, START + timedelta(hours=1))
     )
     assert actual == {START: 0.75}
-    assert measured(archive, [SOURCE], terms, START, START + timedelta(hours=1))[0] == {}
+    assert measured(archive, [SOURCE], terms, (START, START + timedelta(hours=1)))[0] == {}
 
 
 def frozen_plan(archive):
@@ -670,13 +669,8 @@ def frozen_plan(archive):
     return plan, solar
 
 
-@pytest.mark.parametrize("guard", ["none", "hybrid", "shared", "clipping", "late", "unavailable"])
-def test_solar_feedback_excludes_only_affected_plan_hours_and_alternatives(archive, guard):
-    """Only two checked unrestricted hours score. Their original/alternative MAEs are independently 1/.5 kWh."""
-    from open_energy_planner.solar.curtailment import CurtailmentHistory, save_feedback
-    from open_energy_planner.solar.storage import SolarStore
-
-    plan, solar = frozen_plan(archive)
+def _prepare_solar_guard(plan, solar, guard):
+    """Retain the original and alternative forecasts on this topology and issue time."""
     definition = solar.read("configuration-solar-definition.json")
     definition["sources"][0]["curtailment_entity_id"] = "binary_sensor.roof"
     definition["sources"][0].update(capacity_w=5000, orientation="south")
@@ -713,6 +707,10 @@ def test_solar_feedback_excludes_only_affected_plan_hours_and_alternatives(archi
     plan["input_snapshot"]["problem"]["intervals"] = [
         {"start": row["start"], "duration_h": 1} for row in original["energies"]
     ]
+
+
+def _record_guard_measurements(archive, plan, guard):
+    """Record the selected source's meter data and any inverter sibling."""
     pv = next(
         source for source in plan["forecast_quality_sources"] if source["entity_id"] == "sensor.pv"
     )
@@ -736,6 +734,27 @@ def test_solar_feedback_excludes_only_affected_plan_hours_and_alternatives(archi
             source=sibling_meter,
             now=START + timedelta(hours=6),
         )
+
+
+def _assert_guarded_solar_score(row, expected_mae, eligible):
+    """Check that the original and alternative scores use the same eligible hours."""
+    assert row["coverage"] == {"hours": 5, "measured_hours": 5, "paired_hours": len(eligible)}
+    assert row["metrics"]["mae_kwh"] == (expected_mae if eligible else None)
+    assert [hour["error_kwh"] for hour in row["rows"]] == [
+        expected_mae if index in eligible else None for index in range(5)
+    ]
+    assert all(row["rows"][index]["evaluation_issue"] for index in (1, 3, 4))
+
+
+@pytest.mark.parametrize("guard", ["none", "hybrid", "shared", "clipping", "late", "unavailable"])
+def test_solar_feedback_excludes_only_affected_plan_hours_and_alternatives(archive, guard):
+    """Only two checked unrestricted hours score. Their original/alternative MAEs are independently 1/.5 kWh."""
+    from open_energy_planner.solar.curtailment import CurtailmentHistory, save_feedback
+    from open_energy_planner.solar.storage import SolarStore
+
+    plan, solar = frozen_plan(archive)
+    _prepare_solar_guard(plan, solar, guard)
+    _record_guard_measurements(archive, plan, guard)
     save_feedback(
         SolarStore(solar),
         None,
@@ -761,21 +780,16 @@ def test_solar_feedback_excludes_only_affected_plan_hours_and_alternatives(archi
         solar_feedback=unavailable if guard == "unavailable" else None,
     )
     source = next(row for row in result["series"] if row["scope"] == "solar")
+    eligible = {
+        "none": [0, 2],
+        "hybrid": [0, 2],
+        "shared": [0, 2],
+        "clipping": [0],
+        "late": [2],
+        "unavailable": [],
+    }[guard]
     for row, expected_mae in [(source, 1), (source["alternatives"][0], 0.5)]:
-        eligible = {
-            "none": [0, 2],
-            "hybrid": [0, 2],
-            "shared": [0, 2],
-            "clipping": [0],
-            "late": [2],
-            "unavailable": [],
-        }[guard]
-        assert row["coverage"] == {"hours": 5, "measured_hours": 5, "paired_hours": len(eligible)}
-        assert row["metrics"]["mae_kwh"] == (expected_mae if eligible else None)
-        assert [hour["error_kwh"] for hour in row["rows"]] == [
-            expected_mae if index in eligible else None for index in range(5)
-        ]
-        assert all(row["rows"][index]["evaluation_issue"] for index in (1, 3, 4))
+        _assert_guarded_solar_score(row, expected_mae, eligible)
 
 
 @pytest.mark.parametrize("partial_components", [False, True])
@@ -853,26 +867,14 @@ def test_frozen_household_device_and_pv_evidence_survives_restart_without_hindsi
     ]
 
 
-@pytest.mark.parametrize(
-    "scheduled_task", [False, True], ids=["baseline-exclusion", "appliance-task"]
-)
-def test_refinement_retains_original_household_and_component_archives(archive, scheduled_task):
-    """Keep original 1/.7-kWh forecasts. A .83-kWh task leaves 5.17 expected kWh, while full exclusion leaves 1.8. Controlled hours stay unscored."""
+def _archive_demand_refinement_evidence(archive, tasks, entity):
+    """Retain original, component and residual forecasts before the operational refinement."""
     from dataclasses import replace
-    from types import SimpleNamespace
 
-    from open_energy_planner.demand.basis import DemandEvidence
     from open_energy_planner.demand.calculation.model import DemandForecast, ForecastStep
     from open_energy_planner.demand.storage import DemandStore
     from open_energy_planner.demand.wire import forecast_document
-    from open_energy_planner.installation.model import InstallationProblem
-    from open_energy_planner.optimization.domain import Interval
-    from open_energy_planner.planning import InputSnapshot
-    from tests.app.appliance.test_appliances import ENTITY, service, task
 
-    tasks = service(archive.documents.engine)
-    if scheduled_task:
-        task(tasks, now=START)
     forecast = DemandForecast(
         "house-definition",
         "historical-fit",
@@ -886,7 +888,7 @@ def test_refinement_retains_original_household_and_component_archives(archive, s
     )
     component = replace(forecast, steps=tuple(replace(step, kwh=0.175) for step in forecast.steps))
     device = {
-        "entity_id": ENTITY,
+        "entity_id": entity,
         "weather_sensitive": False,
         "weather_features_used": False,
         "forecast": forecast_document(component),
@@ -906,6 +908,16 @@ def test_refinement_retains_original_household_and_component_archives(archive, s
         {"forecast": forecast_document(composite), "components": {"devices": [device]}},
     )
     store.archive_components(forecast, composite)
+    return forecast, component
+
+
+def _demand_refinement_snapshot(forecast):
+    """Use the accepted original forecast version in the independent six-hour planning input."""
+    from open_energy_planner.demand.basis import DemandEvidence
+    from open_energy_planner.installation.model import InstallationProblem
+    from open_energy_planner.optimization.domain import Interval
+    from open_energy_planner.planning import InputSnapshot
+
     original_evidence = DemandEvidence(
         forecast.version,
         forecast.configuration_version,
@@ -935,6 +947,23 @@ def test_refinement_retains_original_household_and_component_archives(archive, s
         problem,
         demand_evidence=(original_evidence,),
     )
+    return snapshot, original_evidence
+
+
+@pytest.mark.parametrize(
+    "scheduled_task", [False, True], ids=["baseline-exclusion", "appliance-task"]
+)
+def test_refinement_retains_original_household_and_component_archives(archive, scheduled_task):
+    """Keep original 1/.7-kWh forecasts. A .83-kWh task leaves 5.17 expected kWh, while full exclusion leaves 1.8. Controlled hours stay unscored."""
+    from types import SimpleNamespace
+
+    from tests.app.appliance.test_appliances import ENTITY, service, task
+
+    tasks = service(archive.documents.engine)
+    if scheduled_task:
+        task(tasks, now=START)
+    forecast, component = _archive_demand_refinement_evidence(archive, tasks, ENTITY)
+    snapshot, original_evidence = _demand_refinement_snapshot(forecast)
     refined_snapshot = tasks.prepare(
         snapshot,
         SimpleNamespace(),
@@ -1536,22 +1565,8 @@ def test_satellite_empty_receipts_never_announce_recovery(archive, caplog):
     from open_energy_planner.solar.calculation.model import version
     from open_energy_planner.weather.satellite import RadiationHour
 
-    async def scenario():
-        class Source:
-            calls = 0
-            mode = "failure"
-
-            async def read(self, location, start, end, now):
-                self.calls += 1
-                if self.mode == "failure":
-                    raise OSError("provider unavailable")
-                return (RadiationHour(start, 0),) if self.mode == "observed" else ()
-
-        documents = SqlDocuments(archive.documents.engine, "solar")
-        service = RadiationArchive(documents)
-        service.source = Source()
-        location = {"latitude": 52.52, "longitude": 13.41}
-        end, now = START + timedelta(days=1), START + timedelta(days=2)
+    async def verify_unusable_receipts(service, location, end, now):
+        """Keep failed, fresh-empty, cached-empty and stale receipts unavailable."""
         _missing, issue = await service.read(location, START, end, now)
         assert issue and not service.status.has_succeeded
         service.source.mode = "empty"
@@ -1573,6 +1588,25 @@ def test_satellite_empty_receipts_never_announce_recovery(archive, caplog):
             "ready." in record.message or "recovered." in record.message
             for record in caplog.records
         )
+        return empty, refreshed
+
+    async def scenario():
+        class Source:
+            calls = 0
+            mode = "failure"
+
+            async def read(self, location, start, end, now):
+                self.calls += 1
+                if self.mode == "failure":
+                    raise OSError("provider unavailable")
+                return (RadiationHour(start, 0),) if self.mode == "observed" else ()
+
+        documents = SqlDocuments(archive.documents.engine, "solar")
+        service = RadiationArchive(documents)
+        service.source = Source()
+        location = {"latitude": 52.52, "longitude": 13.41}
+        end, now = START + timedelta(days=1), START + timedelta(days=2)
+        empty, refreshed = await verify_unusable_receipts(service, location, end, now)
         service.source.mode = "observed"
         recovered, issue = await service.read(location, START, end, now + timedelta(minutes=40))
         assert issue is None and recovered["hours"] == [{"start": START.isoformat(), "ghi": 0}]
@@ -1619,7 +1653,7 @@ def test_original_radiation_uses_frozen_manifest_not_newer_weather(archive):
 
 def test_daily_candidates_keep_cutoff_configuration_and_complete_day_eligibility(archive):
     """An original 24-kWh day and 12-kWh candidate share 30 measured kWh. Later/configuration-mismatched models stay excluded."""
-    from open_energy_planner.forecast_quality.evidence import alternatives
+    from open_energy_planner.forecast_quality.evidence import AlternativeComparison, alternatives
 
     _daily, record, now, _context = daily_fixture(archive)
     documents = archive.documents
@@ -1667,7 +1701,9 @@ def test_daily_candidates_keep_cutoff_configuration_and_complete_day_eligibility
     assert incomplete["series"][0]["alternatives"][0]["metrics"]["mae_kwh"] is None
     assert (
         alternatives(
-            documents, {**original, "version": "missing"}, "household", "Home", {}, START, now, now
+            documents,
+            {**original, "version": "missing"},
+            AlternativeComparison("household", "Home", {}, (START, now), now),
         )
         == []
     )
@@ -1787,6 +1823,70 @@ def test_solar_day_api_combines_original_weather_and_independent_satellite_cache
         assert hourly["irradiance"]["observed_hours"] == 2
         assert "weather_location" not in hourly
 
+    async def verify_satellite_recovery(client, path, headers, roof, reference):
+        """Keep energy evidence when the retained satellite payload corrupts or expires."""
+        from open_energy_planner.solar.calculation.model import version
+
+        documents = SqlDocuments(repository.engine, "weather")
+        key = (
+            "quality-satellite-"
+            + version(
+                {
+                    "location": forecast["location"],
+                    "start": start.isoformat(),
+                    "end": end.isoformat(),
+                    "dataset": "dwd_sis_europe_africa_v4",
+                }
+            )
+            + ".json"
+        )
+        saved = documents.read(key)
+        documents.write(key, {**saved, "hours": [{"start": "corrupt-time", "ghi": 300}]})
+        degraded_response = await client.get(path, headers=headers)
+        assert degraded_response.status == 200
+        degraded = (await degraded_response.json())["series"][0]
+        assert "Satellite archive unavailable" in degraded["radiation"]["issue"]
+        assert degraded["rows"] == roof["rows"]
+        assert degraded["daily"] == roof["daily"]
+        damaged = {name: value for name, value in saved.items() if name != "received_at"}
+        documents.write(key, {**damaged, **timestamp})
+        recovered_response = await client.get(path, headers=headers)
+        assert recovered_response.status == 200
+        recovered = (await recovered_response.json())["series"][0]
+        assert recovered["radiation"]["issue"] is None
+        assert recovered["radiation"]["rows"] == reference["rows"]
+        assert recovered["rows"] == roof["rows"]
+        assert recovered["daily"] == roof["daily"]
+        assert source.calls == 2
+        return documents, key, saved
+
+    async def verify_empty_satellite_receipt(client, path, headers, roof, reference, storage):
+        """Cache an empty receipt and restore coverage without changing forecast scores."""
+        documents, key, saved = storage
+        source.empty = True
+        documents.write(key, {**saved, "received_at": start.isoformat()})
+        unavailable_response = await client.get(path, headers=headers)
+        assert unavailable_response.status == 200
+        unavailable = (await unavailable_response.json())["series"][0]
+        assert "unavailable" in unavailable["radiation"]["issue"]
+        assert unavailable["radiation"]["observed_hours"] == 0
+        assert unavailable["rows"] == roof["rows"]
+        assert unavailable["daily"] == roof["daily"]
+        empty_cached = (await (await client.get(path, headers=headers)).json())["series"][0]
+        assert "unavailable" in empty_cached["radiation"]["issue"]
+        assert empty_cached["rows"] == roof["rows"]
+        assert empty_cached["daily"] == roof["daily"]
+        assert source.calls == 3
+        source.empty = False
+        empty_receipt = documents.read(key)
+        documents.write(key, {**empty_receipt, "received_at": start.isoformat()})
+        restored = (await (await client.get(path, headers=headers)).json())["series"][0]
+        assert restored["radiation"]["issue"] is None
+        assert restored["radiation"]["rows"] == reference["rows"]
+        assert restored["rows"] == roof["rows"]
+        assert restored["daily"] == roof["daily"]
+        assert source.calls == 4
+
     async def scenario():
         """Verify authentication, real archived joins, cache reuse and restart on the app-owned database."""
         token = "satellite-quality-test-0123456789"
@@ -1833,68 +1933,12 @@ def test_solar_day_api_combines_original_weather_and_independent_satellite_cache
                 assert repeated["series"][0]["daily"] == roof["daily"]
                 assert source.calls == (1 if restart == 0 else 4)
                 if restart == 0:
-                    from open_energy_planner.solar.calculation.model import version
-
-                    documents = SqlDocuments(repository.engine, "weather")
-                    key = (
-                        "quality-satellite-"
-                        + version(
-                            {
-                                "location": forecast["location"],
-                                "start": start.isoformat(),
-                                "end": end.isoformat(),
-                                "dataset": "dwd_sis_europe_africa_v4",
-                            }
-                        )
-                        + ".json"
+                    storage = await verify_satellite_recovery(
+                        client, path, headers, roof, reference
                     )
-                    saved = documents.read(key)
-                    documents.write(
-                        key, {**saved, "hours": [{"start": "corrupt-time", "ghi": 300}]}
+                    await verify_empty_satellite_receipt(
+                        client, path, headers, roof, reference, storage
                     )
-                    degraded_response = await client.get(path, headers=headers)
-                    assert degraded_response.status == 200
-                    degraded = (await degraded_response.json())["series"][0]
-                    assert "Satellite archive unavailable" in degraded["radiation"]["issue"]
-                    assert degraded["rows"] == roof["rows"]
-                    assert degraded["daily"] == roof["daily"]
-                    damaged = {
-                        name: value for name, value in saved.items() if name != "received_at"
-                    }
-                    documents.write(key, {**damaged, **timestamp})
-                    recovered_response = await client.get(path, headers=headers)
-                    assert recovered_response.status == 200
-                    recovered = (await recovered_response.json())["series"][0]
-                    assert recovered["radiation"]["issue"] is None
-                    assert recovered["radiation"]["rows"] == reference["rows"]
-                    assert recovered["rows"] == roof["rows"]
-                    assert recovered["daily"] == roof["daily"]
-                    assert source.calls == 2
-                    source.empty = True
-                    documents.write(key, {**saved, "received_at": start.isoformat()})
-                    unavailable_response = await client.get(path, headers=headers)
-                    assert unavailable_response.status == 200
-                    unavailable = (await unavailable_response.json())["series"][0]
-                    assert "unavailable" in unavailable["radiation"]["issue"]
-                    assert unavailable["radiation"]["observed_hours"] == 0
-                    assert unavailable["rows"] == roof["rows"]
-                    assert unavailable["daily"] == roof["daily"]
-                    empty_cached = (await (await client.get(path, headers=headers)).json())[
-                        "series"
-                    ][0]
-                    assert "unavailable" in empty_cached["radiation"]["issue"]
-                    assert empty_cached["rows"] == roof["rows"]
-                    assert empty_cached["daily"] == roof["daily"]
-                    assert source.calls == 3
-                    source.empty = False
-                    empty_receipt = documents.read(key)
-                    documents.write(key, {**empty_receipt, "received_at": start.isoformat()})
-                    restored = (await (await client.get(path, headers=headers)).json())["series"][0]
-                    assert restored["radiation"]["issue"] is None
-                    assert restored["radiation"]["rows"] == reference["rows"]
-                    assert restored["rows"] == roof["rows"]
-                    assert restored["daily"] == roof["daily"]
-                    assert source.calls == 4
 
     asyncio.run(scenario())
 

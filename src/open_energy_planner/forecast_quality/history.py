@@ -15,6 +15,14 @@ from open_energy_planner.forecast_quality.policy import (
 from open_energy_planner.history.wire import parse_history
 
 
+def _already_requested(previous, end, now):
+    """Skip completed receipts and defer a failed source's retry until it is due."""
+    if previous is None:
+        return False
+    requested_end, retry_at = previous
+    return requested_end == end and (retry_at is None or now < retry_at)
+
+
 class HistoryArchive:
     """Own hourly receipt admission and immutable daily blocks, independently of model training."""
 
@@ -30,7 +38,7 @@ class HistoryArchive:
         )
         for source in sources:
             previous = self.attempts.get(source["version"])
-            if previous and previous[0] == end and (previous[1] is None or now < previous[1]):
+            if _already_requested(previous, end, now):
                 continue
             body = {
                 "entity_id": source["entity_id"],
@@ -66,14 +74,13 @@ class HistoryArchive:
         with self.documents.transaction():
             while day < end:
                 date = day.date().isoformat()
-                self._write_day(
-                    pending, date, history.entity_id, by_day.get(date, []), start, end, now
-                )
+                self._write_day(pending, date, by_day.get(date, []), (start, end), now)
                 day += DAY
         self.attempts[pending["configuration_version"]] = end, None
 
-    def _write_day(self, pending, date, entity_id, incoming, start, end, now):
+    def _write_day(self, pending, date, incoming, window, now):
         """Write a replacement block and its pointers inside the admission transaction."""
+        start, end = window
         name = self._pointer(pending["configuration_version"], date)
         old = self.documents.read(name) if self.documents.exists(name) else None
         retained = self.documents.read(old["block"])["hours"] if old else []
@@ -81,7 +88,7 @@ class HistoryArchive:
             [row for row in retained if not start <= datetime.fromisoformat(row[0]) < end]
             + incoming
         )
-        block = {"entity_id": entity_id, "hours": rows}
+        block = {"entity_id": pending["entity_id"], "hours": rows}
         block_name = "quality-block-" + digest(block) + ".json"
         if not self.documents.exists(block_name):
             self.documents.write(block_name, block)

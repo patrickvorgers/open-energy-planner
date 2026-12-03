@@ -154,6 +154,85 @@ def test_lab_restart_preserves_custom_settings_and_reports_partial_setup(
     assert setup["demand"] == {"user_value": "preserve"}
 
 
+@pytest.mark.parametrize("preview_accepted", [False, True])
+def test_fresh_lab_settings_preview_before_persisting(monkeypatch, preview_accepted):
+    """Preview the complete fixture, then persist its three independently versioned sections."""
+    term = {"entity_id": "sensor.oep_test_grid_import"}
+    setup = {
+        "catalogue": {
+            "data": {
+                "timezone": "Europe/Amsterdam",
+                "suggestions": {
+                    "energy_status": "ready",
+                    "terms": [term],
+                },
+            }
+        },
+        "annual_estimate": {"days": 28, "annual_kwh": 3000},
+        "demand": None,
+        "solar": None,
+        "installation": None,
+    }
+    calls = []
+
+    @asynccontextmanager
+    async def request(method, url, *, json=None):
+        """Return synthetic catalogue data and record every authenticated product operation."""
+        route = url.removeprefix("http://app:8099")
+        calls.append((method, route, json))
+
+        async def projection():
+            """Expose the initial unconfigured contract and the fixture catalogue."""
+            return {"status": "not_configured"} if route == "/v1/contracts" else setup
+
+        def check_status():
+            """Reject only the preview in the interrupted setup scenario."""
+            if route == "/v1/setup/preview" and not preview_accepted:
+                raise RuntimeError("fixture preview rejected")
+
+        yield SimpleNamespace(raise_for_status=check_status, json=projection)
+
+    @asynccontextmanager
+    async def session(*, headers):
+        """Keep all calls on a synthetic, authenticated HTTP boundary."""
+        assert headers == {"Authorization": "Bearer test-only"}
+        yield SimpleNamespace(
+            get=lambda url: request("GET", url),
+            post=lambda url, **options: request("POST", url, **options),
+            put=lambda url, **options: request("PUT", url, **options),
+        )
+
+    monkeypatch.setattr(provision_sample_settings, "ClientSession", session)
+    provision = provision_sample_settings.provision
+    if preview_accepted:
+        asyncio.run(provision(app_url="http://app:8099", token="test-only"))
+    else:
+        with pytest.raises(RuntimeError, match="fixture preview rejected"):
+            asyncio.run(provision(app_url="http://app:8099", token="test-only"))
+
+    assert [(method, route) for method, route, _ in calls[:5]] == [
+        ("GET", "/v1/setup?refresh=1"),
+        ("GET", "/v1/setup"),
+        ("GET", "/v1/contracts"),
+        ("PUT", "/v1/contracts"),
+        ("POST", "/v1/setup/preview"),
+    ]
+    assert calls[3][2]["contract_id"] == "interactive-test-only"
+    preview = calls[4][2]
+    assert preview["demand"]["terms"] == [term]
+    assert preview["demand"]["annual_kwh"] == 3000
+    assert {source["source_id"] for source in preview["solar"]["sources"]} == {
+        "lab_roof",
+        "lab_garage",
+    }
+    assert preview["installation"]["batteries"][0]["device_id"] == "lab_battery"
+    assert calls[5:] == (
+        [("PUT", "/v1/" + key, preview[key]) for key in ("demand", "solar", "installation")]
+        if preview_accepted
+        else []
+    )
+
+
 @pytest.mark.parametrize("legacy", [True, False])
 def test_automatic_provisioning_waits_for_new_or_migrated_supervisor_projection(legacy):
     """An active legacy status is insufficient. A fresh or retained entry must publish successful Supervisor ownership."""

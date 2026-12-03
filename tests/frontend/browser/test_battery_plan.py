@@ -1,5 +1,6 @@
 """Verify the optional Optimizer chart using a validated two-battery plan."""
 
+from datetime import timedelta
 from pathlib import Path
 
 import pytest
@@ -7,6 +8,7 @@ from playwright.sync_api import expect
 
 from tests.frontend.browser.documentation_fixture import START
 from tests.frontend.browser.helpers import TOKEN, open_chart_series
+from tests.frontend.browser.test_planning_window_costs import HEADERS, assert_amounts, open_plan
 
 
 @pytest.mark.parametrize("app_site", ["battery_planning"], indirect=True)
@@ -23,7 +25,77 @@ def test_optimizer_battery_plan_shares_the_window_and_groups_each_battery(app_pa
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
     expect(page.locator("#overview-status")).to_contain_text("Connected")
+    images = Path("results/ci/battery-plan")
+    images.mkdir(parents=True, exist_ok=True)
+    width = page.viewport_size["width"]
+    panel, summary, canvas = _open_battery_plan(page, images)
+    expect(canvas).to_be_visible()
+    legend = open_chart_series(page, "battery-plan-chart")
+    garage = legend.get_by_role("checkbox", name="Example garage battery")
+    home = legend.get_by_role("checkbox", name="Example home battery")
+    expect(garage).to_be_checked()
+    expect(home).to_be_checked()
+    legend.get_by_text("Chart series", exact=True).press("Escape")
+    state = _battery_chart_state(page)
+    _assert_batteries_match_optimizer(state)
+    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+    capture = panel if width < 500 else page.locator(".optimizer-scenario")
+    capture.screenshot(path=str(images / f"expanded-{width}.png"))
+    point = _inspect_battery_sources(page, canvas, images, state["pvColor"])
+    _assert_battery_series_controls(page, canvas, summary, garage)
+    if width == 1440:
+        _assert_battery_source_evidence(page, point, images)
 
+
+@pytest.mark.parametrize("app_site", ["battery_planning"], indirect=True)
+def test_retained_battery_chart_and_costs_use_one_saved_plan(app_page):
+    """The historical chart keeps its original battery trajectories and reference costs when cropped."""
+    page, url = app_page
+    with page.expect_response(
+        lambda response: response.url.endswith("/comparison?view=plan")
+    ) as chart_read:
+        identity = open_plan(page, url, now=START + timedelta(hours=9), linked=True)
+
+    original_url = url + f"/v1/plans/{identity}"
+    original = page.request.get(original_url, headers=HEADERS).json()
+    chart = chart_read.value
+    assert chart.ok
+    assert chart.url == original_url + "/comparison?view=plan"
+    projected = chart.json()["plan"]
+    assert projected["plan_id"] == identity
+    assert projected["expected_flows"] == original["expected_flows"]
+    assert any(routes for routes in projected["battery_flow_attribution"])
+
+    page.locator("#battery-plan-panel > summary").click()
+    page.wait_for_function("() => Boolean(Chart.getChart('battery-plan-chart'))")
+    full = _battery_chart_state(page)
+    _assert_batteries_match_optimizer(full)
+
+    with page.expect_response(
+        lambda response: response.url.startswith(original_url + "/comparison?start=")
+    ) as window_read:
+        page.get_by_role("button", name="Next 6 hours", exact=True).click()
+
+    window = window_read.value
+    assert window.ok
+    costs = window.json()
+    assert costs["valuation_basis"] == "original_plan"
+    assert costs["period"] == {
+        "start": START.isoformat(),
+        "end": (START + timedelta(hours=6)).isoformat(),
+        "duration_h": 6,
+    }
+    assert_amounts(page, costs)
+
+    cropped = _battery_chart_state(page)
+    assert cropped["series"] == full["series"]
+    assert cropped["range"] == cropped["optimizerRange"]
+    assert cropped["range"][1] - cropped["range"][0] == 6 * 60 * 60 * 1000
+    assert page.request.get(original_url, headers=HEADERS).json() == original
+
+
+def _open_battery_plan(page, images):
+    """Keep the chart lazy until a keyboard or touch action opens the Battery plan."""
     panel = page.locator(".optimizer-scenario #battery-plan-panel")
     summary = panel.locator(":scope > summary")
     expect(summary).to_have_text("Battery plan")
@@ -31,8 +103,6 @@ def test_optimizer_battery_plan_shares_the_window_and_groups_each_battery(app_pa
     canvas = panel.get_by_role("img", name="Planned power and state of charge by battery")
     expect(canvas).to_be_hidden()
     assert not page.evaluate("Boolean(Chart.getChart('battery-plan-chart'))")
-    images = Path("results/ci/battery-plan")
-    images.mkdir(parents=True, exist_ok=True)
     width = page.viewport_size["width"]
     if width == 1440:
         page.locator(".optimizer-scenario").screenshot(path=str(images / "collapsed-desktop.png"))
@@ -41,15 +111,12 @@ def test_optimizer_battery_plan_shares_the_window_and_groups_each_battery(app_pa
         summary.press("Enter")
     else:
         summary.tap()
+    return panel, summary, canvas
 
-    expect(canvas).to_be_visible()
-    legend = open_chart_series(page, "battery-plan-chart")
-    garage = legend.get_by_role("checkbox", name="Example garage battery")
-    home = legend.get_by_role("checkbox", name="Example home battery")
-    expect(garage).to_be_checked()
-    expect(home).to_be_checked()
-    legend.get_by_text("Chart series", exact=True).press("Escape")
-    state = page.evaluate("""() => {
+
+def _battery_chart_state(page):
+    """Read shared time, colors and separately attributed battery powers from the live charts."""
+    return page.evaluate("""() => {
         const chart = Chart.getChart('battery-plan-chart');
         const optimizer = Chart.getChart('plan-chart');
         const optimizerDataset = name => optimizer.data.datasets.find(dataset => dataset.label === name);
@@ -75,8 +142,13 @@ def test_optimizer_battery_plan_shares_the_window_and_groups_each_battery(app_pa
                 min: Math.min(...dataset.data.map(point => point.y)),
                 max: Math.max(...dataset.data.map(point => point.y)),
                 first: dataset.data[0].y,
+                points: dataset.data,
             }))};
     }""")
+
+
+def _assert_batteries_match_optimizer(state):
+    """Require every battery series and combined terminal power to match the optimizer evidence."""
     assert state["soc"] == [0, 100]
     assert state["range"] == state["optimizerRange"]
     assert state["chargeError"] < 0.00001
@@ -110,10 +182,11 @@ def test_optimizer_battery_plan_shares_the_window_and_groups_each_battery(app_pa
             for series in state["series"]
             if series["name"].endswith(f": {label}")
         )
-    assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
-    capture = panel if width < 500 else page.locator(".optimizer-scenario")
-    capture.screenshot(path=str(images / f"expanded-{width}.png"))
 
+
+def _inspect_battery_sources(page, canvas, images, pv_color):
+    """Check source attribution in a real tooltip and capture the exercised routes."""
+    width = page.viewport_size["width"]
     canvas.scroll_into_view_if_needed()
     point = canvas.evaluate("""element => {
         const chart = Chart.getChart(element);
@@ -139,7 +212,7 @@ def test_optimizer_battery_plan_shares_the_window_and_groups_each_battery(app_pa
             comparison.style.backgroundColor = color;
             return comparison.style.backgroundColor === element.style.backgroundColor;
         }""",
-        state["pvColor"],
+        pv_color,
     )
     if width == 1440:
         tooltip.screenshot(path=str(images / "charging-sources.png"))
@@ -161,7 +234,11 @@ def test_optimizer_battery_plan_shares_the_window_and_groups_each_battery(app_pa
         expect(tooltip).to_contain_text("Grid export")
         expect(tooltip).to_contain_text("Own use")
         tooltip.screenshot(path=str(images / "discharge-destinations.png"))
+    return point
 
+
+def _assert_battery_series_controls(page, canvas, summary, garage):
+    """Preserve selected battery visibility and a six-hour window after reopening."""
     open_chart_series(page, "battery-plan-chart")
     garage.uncheck()
     assert (
@@ -185,24 +262,26 @@ def test_optimizer_battery_plan_shares_the_window_and_groups_each_battery(app_pa
     open_chart_series(page, "battery-plan-chart")
     expect(garage).not_to_be_checked()
 
-    if width == 1440:
-        evidence = page.locator("#plan-evidence-panel > summary")
-        evidence.press("Enter")
-        page.locator("#interval-evidence-panel > summary").press("Enter")
-        inspector = page.get_by_role("slider", name="Inspect planning time")
-        inspector.press("Home")
-        # The captured PV example is within the first day of original quarter hours.
-        for _ in range(point["index"]):
-            inspector.press("ArrowRight")
-        page.get_by_text("Energy balance and source details", exact=True).press("Enter")
-        sources = page.locator("#inspect-values article").filter(
-            has=page.get_by_role("heading", name="Example home battery: Charging sources")
-        )
-        expect(sources.get_by_text("PV DC", exact=True)).to_be_visible()
-        amount = sources.locator("dd").first
-        expect(amount).to_contain_text(" kWh")
-        energy_kwh = float(amount.inner_text().removesuffix(" kWh"))
-        assert energy_kwh == pytest.approx(point["pvDcKw"] * 0.25, abs=0.0005)
-        sources.screenshot(path=str(images / "charging-sources-inspector.png"))
-        inspector.press("Home")
-        expect(sources.get_by_text("PV DC", exact=True)).to_have_count(0)
+
+def _assert_battery_source_evidence(page, point, images):
+    """Match the original interval kWh to the same chart quarter and source."""
+    evidence = page.locator("#plan-evidence-panel > summary")
+    evidence.press("Enter")
+    page.locator("#interval-evidence-panel > summary").press("Enter")
+    inspector = page.get_by_role("slider", name="Inspect planning time")
+    inspector.press("Home")
+    # The captured PV example is within the first day of original quarter hours.
+    for _ in range(point["index"]):
+        inspector.press("ArrowRight")
+    page.get_by_text("Energy balance and source details", exact=True).press("Enter")
+    sources = page.locator("#inspect-values article").filter(
+        has=page.get_by_role("heading", name="Example home battery: Charging sources")
+    )
+    expect(sources.get_by_text("PV DC", exact=True)).to_be_visible()
+    amount = sources.locator("dd").first
+    expect(amount).to_contain_text(" kWh")
+    energy_kwh = float(amount.inner_text().removesuffix(" kWh"))
+    assert energy_kwh == pytest.approx(point["pvDcKw"] * 0.25, abs=0.0005)
+    sources.screenshot(path=str(images / "charging-sources-inspector.png"))
+    inspector.press("Home")
+    expect(sources.get_by_text("PV DC", exact=True)).to_have_count(0)

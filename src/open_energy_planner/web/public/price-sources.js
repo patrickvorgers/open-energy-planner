@@ -53,7 +53,11 @@ export class PriceSourceSettings {
             this.#clearPreferences(container);
             return;
         }
+        this.#adoptPreferences(container, prices, settings);
+    }
 
+    /** Replace the editable baseline only after accepting the server response. */
+    #adoptPreferences(container, prices, settings) {
         const changedArea = this.area !== prices.market_area;
         this.area = prices.market_area;
         this.version = settings.configuration_version;

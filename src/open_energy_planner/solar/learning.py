@@ -96,6 +96,21 @@ class Calibration:
     history_version: str = ""
 
 
+def _unrestricted_hours(source, history, feedback):
+    """Yield adjacent measurements whose following hour has unrestricted production evidence."""
+    for previous, following in pairwise(history.hours):
+        start = following.start
+        if unrestricted_interval(source, start, start + timedelta(hours=1), feedback):
+            yield previous, following
+
+
+def _has_calibration_span(rows):
+    """Require both the minimum number of usable hours and their elapsed training span."""
+    return len(rows) >= MIN_CALIBRATION_SAMPLES and rows[-1][0] - rows[0][0] >= timedelta(
+        days=MIN_CALIBRATION_SPAN_DAYS
+    )
+
+
 def fit(source, history, physical_hours, before, inverter, *, feedback=None):
     """Learn one bounded factor per measured source from complete, uncurtailed daylight hours.
 
@@ -110,20 +125,14 @@ def fit(source, history, physical_hours, before, inverter, *, feedback=None):
         hour.start: hour for hour in physical_hours if hour.source_id == source.source_id
     }
     rows = []
-    for previous_hour, next_hour in pairwise(history.hours):
-        if not unrestricted_interval(
-            source, next_hour.start, next_hour.start + timedelta(hours=1), feedback
-        ):
-            continue
+    for previous_hour, next_hour in _unrestricted_hours(source, history, feedback):
         expected = predictions.get(next_hour.start)
         if training_sample_issue(source, inverter, previous_hour, next_hour, expected, before):
             continue
         actual = next_hour.total_kwh - previous_hour.total_kwh
         predicted = expected.ac_kwh if source.measurement_boundary == "ac" else expected.dc_kwh
         rows.append((next_hour.start, predicted, actual))
-    if len(rows) < MIN_CALIBRATION_SAMPLES or rows[-1][0] - rows[0][0] < timedelta(
-        days=MIN_CALIBRATION_SPAN_DAYS
-    ):
+    if not _has_calibration_span(rows):
         return None
     factor = calibration_factor(rows)
     return Calibration(source.source_id, factor, len(rows), version(rows), before)

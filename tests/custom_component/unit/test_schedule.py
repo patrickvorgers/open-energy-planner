@@ -229,3 +229,20 @@ def test_initial_not_ready_and_future_plan_start():
     plan_document["steps"][0]["start"] = (NOW + timedelta(seconds=1)).isoformat()
     schedule_item.accept(plan_document, NOW)
     assert schedule_item.project(NOW).status == "not_ready"
+
+
+def test_resume_and_validity_reasons_keep_precedence_over_staleness():
+    """Keep control unavailable until a newer plan and diagnose expiry before staleness."""
+    schedule = Schedule(max_age_seconds=30)
+    schedule.accept(command_plan(NOW), NOW)
+    stale = NOW + timedelta(seconds=30)
+    assert schedule.project(stale).status == "stale"
+    assert schedule.project(NOW + timedelta(seconds=90)).status == "expired"
+
+    schedule.pause(stale)
+    assert schedule.project(NOW + timedelta(seconds=90)).status == "paused"
+    schedule.resume(stale)
+    assert schedule.project(NOW + timedelta(seconds=90)).status == "waiting_for_new_plan"
+    newer = stale + timedelta(seconds=1)
+    schedule.accept(command_plan(newer), newer)
+    assert schedule.project(newer).status == "active"
