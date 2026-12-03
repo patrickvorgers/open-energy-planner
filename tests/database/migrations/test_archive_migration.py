@@ -30,6 +30,25 @@ ROUTES = [
 ]
 
 
+def test_shared_forecast_blocks_transfer_without_source(route):
+    """Both block owners survive transfer and the new database can allocate fresh numeric IDs."""
+    from tests.database.support.forecast_blocks import CHANGED, EDGE, FULL, forecast
+
+    (source, target), root = route
+    repository = SqlPlanRepository(root / "source", engine=source)
+    documents = SqlDocuments(source, "demand")
+    full, edge, changed = forecast(0, 48), forecast(12, 36), forecast(12, 36, changed=True)
+    documents.write(FULL, full)
+    documents.write(EDGE, edge)
+    counts = migrate_archive(source, target, overwrite_target=True)
+    assert counts["oep_forecast_blocks"] == 2
+    repository.close()
+    source.dispose()
+    copied = SqlDocuments(target, "demand")
+    copied.write(CHANGED, changed)
+    assert copied.read_many([FULL, EDGE, CHANGED]) == {FULL: full, EDGE: edge, CHANGED: changed}
+
+
 def test_unoptimized_reference_policy_and_service_transfer_without_source(route):
     """All backend routes preserve the exact reference policy and precision after the source closes."""
     (source, target), root = route
