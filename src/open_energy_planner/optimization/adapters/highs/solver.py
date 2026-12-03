@@ -8,6 +8,7 @@ from time import perf_counter
 import highspy
 
 from open_energy_planner.installation.model import InstallationProblem
+from open_energy_planner.optimization.adapters.highs.calibration import prioritize_calibration
 from open_energy_planner.optimization.adapters.highs.consumption import prioritize_consumption
 from open_energy_planner.optimization.adapters.highs.ere import compare_timing
 from open_energy_planner.optimization.adapters.highs.installation import InstallationModelFactory
@@ -85,6 +86,8 @@ def _prioritize_service(model, problem, deadline, options):
             "reserve_recovery_invalid_objective": Status.ERROR,
         }.get(recovery_issue, Status.NO_CANDIDATE)
         return status, recovery_issue
+    if calibration_issue := prioritize_calibration(model, deadline):
+        return Status.NO_CANDIDATE, calibration_issue
 
     from .thermal import prioritize_service as prioritize_thermal
 
