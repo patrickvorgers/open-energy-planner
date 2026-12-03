@@ -77,21 +77,30 @@ def _require_formal_actor(review, reviewers):
     reviewers.add(author["id"])
 
 
+def _formal_review_id(review, seen):
+    """Require a known review state and a unique stable review ID."""
+    if not isinstance(review, dict):
+        raise VerificationError("Invalid or duplicate formal review evidence")
+    review_id = review.get("id")
+    if not isinstance(review_id, str) or not review_id or review_id in seen:
+        raise VerificationError("Invalid or duplicate formal review evidence")
+    if review.get("state") not in {
+        "PENDING",
+        "COMMENTED",
+        "APPROVED",
+        "CHANGES_REQUESTED",
+        "DISMISSED",
+    }:
+        raise VerificationError("Invalid or duplicate formal review evidence")
+    return review_id
+
+
 def _require_valid_formal_reviewers(rows, seen, reviewers):
     """Validate page rows and remember reviewed actors to reject ambiguous history."""
-    states = {"PENDING", "COMMENTED", "APPROVED", "CHANGES_REQUESTED", "DISMISSED"}
     if not isinstance(rows, list) or len(rows) > 100:
         raise VerificationError("Invalid formal review evidence")
     for review in rows:
-        if (
-            not isinstance(review, dict)
-            or not isinstance(review.get("id"), str)
-            or not review["id"]
-            or review["id"] in seen
-            or review.get("state") not in states
-        ):
-            raise VerificationError("Invalid or duplicate formal review evidence")
-        seen.add(review["id"])
+        seen.add(_formal_review_id(review, seen))
         _require_formal_actor(review, reviewers)
         if review["state"] == "CHANGES_REQUESTED":
             raise VerificationError(
@@ -100,23 +109,46 @@ def _require_valid_formal_reviewers(rows, seen, reviewers):
             )
 
 
-def _formal_review_cursor(page, rows, seen, total, cursors):
-    """Return the next cursor, or confirm that every declared review was received."""
-    if page["hasNextPage"] is False:
-        if len(seen) != total:
+class _FormalReviewHistory:
+    """Track the frozen count, identities and pagination across formal review pages."""
+
+    def __init__(self):
+        """Start with no accepted review evidence."""
+        self.reviews = set()
+        self.reviewers = set()
+        self.cursors = set()
+        self.total = None
+
+    def _accept_count(self, total):
+        if type(total) is not int or total < 0:
+            raise VerificationError("Formal review count changed or is invalid")
+        if self.total is not None and total != self.total:
+            raise VerificationError("Formal review count changed or is invalid")
+        self.total = total
+
+    def _require_remaining_reviews(self, has_next_page, rows):
+        if has_next_page is not True or not rows or len(self.reviews) >= self.total:
             raise VerificationError("Incomplete formal review history")
-        return None
-    cursor = page["endCursor"]
-    if (
-        page["hasNextPage"] is not True
-        or not rows
-        or len(seen) >= total
-        or not isinstance(cursor, str)
-        or not cursor
-        or cursor in cursors
-    ):
-        raise VerificationError("Incomplete formal review history")
-    return cursor
+
+    def _next_cursor(self, page, rows):
+        if page["hasNextPage"] is False:
+            if len(self.reviews) != self.total:
+                raise VerificationError("Incomplete formal review history")
+            return None
+        cursor = page["endCursor"]
+        self._require_remaining_reviews(page["hasNextPage"], rows)
+        if not isinstance(cursor, str) or not cursor or cursor in self.cursors:
+            raise VerificationError("Incomplete formal review history")
+        self.cursors.add(cursor)
+        return cursor
+
+    def accept_page(self, response, head, base):
+        decision, rows, page, total = _formal_review_page(response, head, base)
+        self._accept_count(total)
+        _require_valid_formal_reviewers(rows, self.reviews, self.reviewers)
+        if decision == "CHANGES_REQUESTED":
+            raise VerificationError("GitHub still reports CHANGES_REQUESTED")
+        return self._next_cursor(page, rows)
 
 
 def require_clear_formal_reviews(repository, number, head, base, client):
@@ -129,10 +161,7 @@ def require_clear_formal_reviews(repository, number, head, base, client):
     """
     owner, name = repository.split("/")
     cursor = None
-    cursors = set()
-    seen = set()
-    reviewers = set()
-    expected_count = None
+    history = _FormalReviewHistory()
     for _ in range(MAX_THREAD_PAGES):
         response = client.post(
             "graphql",
@@ -142,24 +171,20 @@ def require_clear_formal_reviews(repository, number, head, base, client):
             },
         )
         try:
-            decision, rows, page, total = _formal_review_page(response, head, base)
-            if (
-                type(total) is not int
-                or total < 0
-                or (expected_count is not None and total != expected_count)
-            ):
-                raise VerificationError("Formal review count changed or is invalid")
-            expected_count = total
-            _require_valid_formal_reviewers(rows, seen, reviewers)
-            if decision == "CHANGES_REQUESTED":
-                raise VerificationError("GitHub still reports CHANGES_REQUESTED")
-            cursor = _formal_review_cursor(page, rows, seen, total, cursors)
+            cursor = history.accept_page(response, head, base)
             if cursor is None:
                 return
-            cursors.add(cursor)
         except (KeyError, TypeError) as error:
             raise VerificationError("Invalid formal review evidence") from error
     raise VerificationError("Formal reviews exceed the page limit")
+
+
+def _valid_resolved_thread(row, seen):
+    """Identify a resolved thread not repeated from an earlier page."""
+    if not isinstance(row, dict) or row.get("isResolved") is not True:
+        return False
+    thread_id = row.get("id")
+    return isinstance(thread_id, str) and thread_id not in seen
 
 
 def _resolved_thread_page(response, seen):
@@ -169,13 +194,7 @@ def _resolved_thread_page(response, seen):
     connection = response["data"]["repository"]["pullRequest"]["reviewThreads"]
     rows = connection["nodes"]
     page = connection["pageInfo"]
-    if not isinstance(rows, list) or any(
-        not isinstance(row, dict)
-        or row.get("isResolved") is not True
-        or not isinstance(row.get("id"), str)
-        or row["id"] in seen
-        for row in rows
-    ):
+    if not isinstance(rows, list) or not all(_valid_resolved_thread(row, seen) for row in rows):
         raise VerificationError("Open or invalid review threads remain")
     identifiers = {row["id"] for row in rows}
     if len(identifiers) != len(rows):
@@ -188,15 +207,12 @@ def _review_thread_cursor(page, rows, cursor):
     """Accept only completion or an advancing cursor with evidence on this page."""
     if page["hasNextPage"] is False:
         return None
-    if (
-        page["hasNextPage"] is not True
-        or not rows
-        or not isinstance(page["endCursor"], str)
-        or not page["endCursor"]
-        or page["endCursor"] == cursor
-    ):
+    if page["hasNextPage"] is not True or not rows:
         raise VerificationError("Incomplete review thread evidence")
-    return page["endCursor"]
+    next_cursor = page["endCursor"]
+    if not isinstance(next_cursor, str) or not next_cursor or next_cursor == cursor:
+        raise VerificationError("Incomplete review thread evidence")
+    return next_cursor
 
 
 def require_resolved_threads(repository, number, client):
@@ -266,12 +282,9 @@ def _convert_to_draft(client, node_id):
     response = client.post("graphql", {"query": DRAFT_MUTATION, "variables": {"id": node_id}})
     try:
         result = response["data"]["convertPullRequestToDraft"]["pullRequest"]
-        if (
-            response.get("errors")
-            or not isinstance(result, dict)
-            or result.get("id") != node_id
-            or result.get("isDraft") is not True
-        ):
+        if response.get("errors") or not isinstance(result, dict):
+            raise VerificationError("Draft transition was not confirmed")
+        if result.get("id") != node_id or result.get("isDraft") is not True:
             raise VerificationError("Draft transition was not confirmed")
     except (KeyError, TypeError) as error:
         raise VerificationError("Draft transition unavailable") from error

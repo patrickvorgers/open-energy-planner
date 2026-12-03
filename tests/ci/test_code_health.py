@@ -95,3 +95,40 @@ def test_changed_sources_include_untracked_changes_and_follow_tracked_renames(
         "src/existing.py": "src/existing.py",
         "src/new device.js": None,
     }
+
+
+def test_quick_compares_renames_and_added_sources_in_diff_order(tmp_path, monkeypatch):
+    """Batch renamed originals once while preserving growth and new-function findings in order."""
+    current = {
+        "src/renamed.py": python_function("renamed", 23),
+        "src/new.js": javascript_function("added", 20),
+        "script/existing.py": python_function("existing", 22),
+    }
+    for name, text in current.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+
+    records = [
+        ("src/renamed.py", "src/original.py"),
+        ("src/new.js", None),
+        ("script/existing.py", "script/existing.py"),
+    ]
+    baseline = {
+        "src/original.py": python_function("renamed", 22).encode(),
+        "script/existing.py": python_function("existing", 22).encode(),
+    }
+    reads = []
+
+    def read_sources(base, root, paths):
+        """Capture exactly the comparison inputs before returning immutable baseline evidence."""
+        reads.append((base, root, tuple(paths)))
+        return baseline
+
+    monkeypatch.setattr(check_code_health, "changed_sources", lambda *_: iter(records))
+    monkeypatch.setattr(check_code_health, "immutable_named_sources", read_sources)
+    assert list(check_code_health.worktree_findings(tmp_path, "immutable-base")) == [
+        "src/renamed.py:1: renamed: cyclomatic complexity 23 to 24 (limit 20)",
+        "src/new.js:1: added: cyclomatic complexity 21 (limit 20)",
+    ]
+    assert reads == [("immutable-base", tmp_path, ("src/original.py", "script/existing.py"))]

@@ -141,7 +141,7 @@ def base_test_only_profile(base_sha, commit_sha, *, selector="test_only_profile"
         if re.fullmatch(r"ci(?:\+performance-queries)?|selected:[a-z0-9,-]+", profile):
             return profile
     except (OSError, ValueError, tarfile.TarError, subprocess.SubprocessError):
-        pass
+        return None
     return None
 
 
@@ -177,13 +177,18 @@ def checkout_tree(expected_head=None):
     ).strip()
 
 
+def _tree_paths(raw_listing):
+    """Read path names and object metadata from NUL-delimited immutable Git records."""
+    for record in raw_listing.split(b"\0"):
+        if record:
+            metadata, raw_path = record.split(b"\t", 1)
+            yield raw_path, metadata
+
+
 def _list_test_source_blobs(raw_listing):
     """Identify Python test paths that refer to ordinary immutable Git blobs."""
     files = []
-    for record in raw_listing.split(b"\0"):
-        if not record:
-            continue
-        metadata, raw_path = record.split(b"\t", 1)
+    for raw_path, metadata in _tree_paths(raw_listing):
         path = raw_path.decode("utf-8")
         if not path.startswith("tests/") or not path.endswith(".py"):
             continue
@@ -196,7 +201,7 @@ def _list_test_source_blobs(raw_listing):
     return files
 
 
-def _decode_test_source_blobs(raw_contents, files):
+def _decode_source_blobs(raw_contents, files):
     """Decode ordered blobs, failing closed on mismatched, truncated or extra data."""
     stream = io.BytesIO(raw_contents)
     sources = {}
@@ -204,26 +209,29 @@ def _decode_test_source_blobs(raw_contents, files):
         blob, kind, raw_size = stream.readline().split()
         size = int(raw_size)
         if blob != requested_blob or kind != b"blob" or size < 0:
-            raise ValueError("Unexpected test source blob")
+            raise ValueError("Unexpected source blob")
         source = stream.read(size)
         if len(source) != size or stream.read(1) != b"\n":
-            raise ValueError("Truncated test source blob")
-        sources[path] = source.decode("utf-8-sig")
+            raise ValueError("Truncated source blob")
+        sources[path] = source
     if stream.read():
-        raise ValueError("Unexpected trailing test source data")
+        raise ValueError("Unexpected trailing source data")
     return sources
 
 
-def immutable_test_sources(revision, root):
-    """Read immutable blobs without candidate execution or archive attribute filtering."""
-    listing = subprocess.run(
-        ["git", "ls-tree", "-rz", sha(revision), "--", "tests"],
+def _tree_listing(revision, root, *prefixes):
+    """Return original Git tree entries without consulting checkout or export attributes."""
+    return subprocess.run(
+        ["git", "ls-tree", "-rz", sha(revision), "--", *prefixes],
         cwd=root,
         capture_output=True,
         check=True,
         timeout=GIT_TIMEOUT_SECONDS,
-    )
-    files = _list_test_source_blobs(listing.stdout)
+    ).stdout
+
+
+def _read_source_blobs(files, root):
+    """Fetch the selected source objects through one bounded Git batch process."""
     contents = subprocess.run(
         ["git", "cat-file", "--batch"],
         input=b"".join(blob + b"\n" for _, blob in files),
@@ -232,7 +240,33 @@ def immutable_test_sources(revision, root):
         check=True,
         timeout=GIT_TIMEOUT_SECONDS,
     )
-    return _decode_test_source_blobs(contents.stdout, files)
+    return _decode_source_blobs(contents.stdout, files)
+
+
+def immutable_test_sources(revision, root):
+    """Read immutable blobs without candidate execution or archive attribute filtering."""
+    files = _list_test_source_blobs(_tree_listing(revision, root, "tests"))
+    return {
+        path: source.decode("utf-8-sig") for path, source in _read_source_blobs(files, root).items()
+    }
+
+
+def immutable_named_sources(revision, root, paths):
+    """Read only explicitly named baseline blobs, retaining their raw source bytes."""
+    requested = {path.encode("utf-8"): path for path in paths}
+    if not requested:
+        return {}
+    files = []
+    for raw_path, metadata in _tree_paths(_tree_listing(revision, root)):
+        if raw_path not in requested:
+            continue
+        _, kind, blob = metadata.split()
+        if kind != b"blob":
+            raise VerificationError("Expected an immutable source blob")
+        files.append((requested.pop(raw_path), blob))
+    if requested:
+        raise VerificationError("Missing immutable source path")
+    return _read_source_blobs(files, root)
 
 
 def immutable_blob(blob, root="."):

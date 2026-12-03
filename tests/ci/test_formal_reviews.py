@@ -296,23 +296,8 @@ def test_pre_ready_and_premerge_snapshot_rechecks_live_objections(candidate, fau
         assert sum("reviewDecision" in query["query"] for query in client.queries) == 2
 
 
-@pytest.mark.parametrize("fault", [None, "ref", "event", "repository", "head", "api"])
-def test_trusted_dispatch_uses_read_only_snapshot_and_safe_failures(
-    candidate, monkeypatch, tmp_path, capsys, fault
-):
-    """Only an upstream main dispatch can publish a summary and failures never expose provider details."""
-    _, current, checks = candidate
-    repository = "patrickvorgers/open-energy-planner"
-    current["base"].update(ref="main", repo={"full_name": repository})
-    client = FormalEvidence(current, checks)
-    calls = []
-
-    def check(selected_repository, number, head, base, selected_client):
-        """Capture the dispatch boundary while simulating a safe transport failure."""
-        calls.append((selected_repository, number, head, base, selected_client))
-        if fault == "api":
-            raise VerificationError("Formal review evidence unavailable")
-
+def _configure_formal_snapshot_event(monkeypatch, tmp_path, repository, fault):
+    """Publish the frozen trusted-main event or exactly one invalid authority input."""
     event = {
         "repository": {"full_name": repository, "default_branch": "main"},
         "inputs": {"pull_request": "12", "expected_head": HEAD, "expected_base": BASE},
@@ -332,6 +317,27 @@ def test_trusted_dispatch_uses_read_only_snapshot_and_safe_failures(
         "GITHUB_STEP_SUMMARY": str(summary),
     }.items():
         monkeypatch.setenv(name, value)
+    return summary
+
+
+@pytest.mark.parametrize("fault", [None, "ref", "event", "repository", "head", "api"])
+def test_trusted_dispatch_uses_read_only_snapshot_and_safe_failures(
+    candidate, monkeypatch, tmp_path, capsys, fault
+):
+    """Only an upstream main dispatch can publish a summary and failures never expose provider details."""
+    _, current, checks = candidate
+    repository = "patrickvorgers/open-energy-planner"
+    current["base"].update(ref="main", repo={"full_name": repository})
+    client = FormalEvidence(current, checks)
+    calls = []
+
+    def check(selected_repository, number, head, base, selected_client):
+        """Capture the dispatch boundary while simulating a safe transport failure."""
+        calls.append((selected_repository, number, head, base, selected_client))
+        if fault == "api":
+            raise VerificationError("Formal review evidence unavailable")
+
+    summary = _configure_formal_snapshot_event(monkeypatch, tmp_path, repository, fault)
     monkeypatch.setattr(review_state, "GitHub", lambda token: client)
     monkeypatch.setattr(review_state, "check", check)
     assert review_state.main() == (1 if fault else 0)
@@ -385,7 +391,11 @@ def test_nonnull_review_node_id_accepts_approval_without_legacy_database_identit
             }
         ],
     )
-    require_clear_formal_reviews(REPOSITORY, 12, HEAD, BASE, FormalEvidence(pages=[response]))
+    client = FormalEvidence(pages=[response])
+    assert require_clear_formal_reviews(REPOSITORY, 12, HEAD, BASE, client) is None
+    assert [query["variables"] for query in client.queries] == [
+        {"owner": "owner", "name": "planner", "number": 12, "cursor": None}
+    ]
 
 
 @pytest.mark.parametrize(
