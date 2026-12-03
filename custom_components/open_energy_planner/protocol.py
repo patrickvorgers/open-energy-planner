@@ -124,14 +124,19 @@ def _validate_battery_setting(key, value):
         type(value) is not int or not 1 <= value <= MAX_CALIBRATION_INTERVAL_DAYS
     ):
         raise ValueError("Invalid calibration interval")
-    if key == "calibration_hold_hours" and (
-        type(value) not in (int, float)
-        or not isfinite(value)
-        or not MIN_CALIBRATION_HOLD_HOURS <= value <= MAX_CALIBRATION_HOLD_HOURS
-    ):
+    if key == "calibration_hold_hours" and not _calibration_hold_allowed(value):
         raise ValueError("Invalid calibration hold")
     if key == "recover_reserve" and type(value) is not bool:
         raise ValueError("Invalid reserve recovery permission")
+
+
+def _calibration_hold_allowed(value):
+    """Admit only finite numeric durations within the configured hold range."""
+    return (
+        type(value) in (int, float)
+        and isfinite(value)
+        and MIN_CALIBRATION_HOLD_HOURS <= value <= MAX_CALIBRATION_HOLD_HOURS
+    )
 
 
 def _device_property_values(key, value):
@@ -290,11 +295,20 @@ class Step:
 
 def validate_ev_context(context, steps):
     """Bind every EV command to one immutable car/session, time window and physical capability."""
-    devices = {device.device_id for device in steps[0].command.devices if device.kind == "ev"}
+    devices = _device_ids_for_kind(steps[0], "ev")
     if context is None:
         if devices:
             raise ValueError("EV commands require session context")
         return
+    by_point = _execution_points(_ev_execution_rows(context))
+    if set(by_point) != devices:
+        raise ValueError("EV commands and session context disagree")
+    for step, command in _commands_of_kind(steps, "ev"):
+        _validate_ev_step_target(step, command, by_point[command.device_id])
+
+
+def _ev_execution_rows(context):
+    """Check execution size, revision and row shape before binding any EV work."""
     if not isinstance(context, dict) or set(context) != {"revision", "work"}:
         raise ValueError("Invalid EV execution context")
     rows = context["work"]
@@ -303,15 +317,20 @@ def validate_ev_context(context, steps):
         raise TypeError("Invalid EV execution membership")
     if rows:
         identifier(context["revision"])
-    by_point = _execution_points(rows)
-    if set(by_point) != devices:
-        raise ValueError("EV commands and session context disagree")
+    return rows
+
+
+def _device_ids_for_kind(step, kind):
+    """Read the fixed kind membership from the first admitted execution step."""
+    return {device.device_id for device in step.command.devices if device.kind == kind}
+
+
+def _commands_of_kind(steps, kind):
+    """Yield typed execution instructions in their original step and device order."""
     for step in steps:
         for command in step.command.devices:
-            if command.kind != "ev":
-                continue
-            work = by_point[command.device_id]
-            _validate_ev_step_target(step, command, work)
+            if command.kind == kind:
+                yield step, command
 
 
 def _execution_points(rows):
@@ -334,44 +353,63 @@ def _execution_points(rows):
         if point_id in by_point:
             raise ValueError("Duplicate EV execution point")
         by_point[point_id] = row
-        for key, seen in identities.items():
-            value = identifier(row[key])
-            if value in seen:
-                raise ValueError("Multiply connected EV execution identity")
-            seen.add(value)
-        if (
-            any(
-                type(row[key]) not in (int, float)
-                or not isfinite(row[key])
-                or not float(row[key]).is_integer()
-                for key in ("minimum_w", "maximum_w")
-            )
-            or not 0 <= row["minimum_w"] <= row["maximum_w"] <= MAX_COMMAND_POWER_W
-            or row["maximum_w"] <= 0
-            or row["control"] not in ("on_off", "variable")
-        ):
-            raise ValueError("Invalid EV execution power limits")
+        _reserve_ev_execution_identities(row, identities)
+        _validate_ev_execution_power(row)
         if timestamp(row["ready_at"]) >= timestamp(row["deadline"]):
             raise ValueError("Invalid EV execution window")
     return by_point
+
+
+def _reserve_ev_execution_identities(row, identities):
+    """Prevent any vehicle or session from being bound to a second charge point."""
+    for key, seen in identities.items():
+        value = identifier(row[key])
+        if value in seen:
+            raise ValueError("Multiply connected EV execution identity")
+        seen.add(value)
+
+
+def _is_whole_ev_power(value):
+    """Require a finite, non-boolean whole-watt execution limit."""
+    return type(value) in (int, float) and isfinite(value) and float(value).is_integer()
+
+
+def _validate_ev_execution_power(row):
+    """Check representable limits independently of EV membership and timestamps."""
+    minimum, maximum = row["minimum_w"], row["maximum_w"]
+    if not (_is_whole_ev_power(minimum) and _is_whole_ev_power(maximum)):
+        raise ValueError("Invalid EV execution power limits")
+    if not 0 <= minimum <= maximum <= MAX_COMMAND_POWER_W or maximum <= 0:
+        raise ValueError("Invalid EV execution power limits")
+    if row["control"] not in ("on_off", "variable"):
+        raise ValueError("Invalid EV execution power limits")
 
 
 def _validate_ev_step_target(step, command, work):
     """Keep a step bound to the same EV work identity, charging window and power range."""
     if command.vehicle_id != work["vehicle_id"] or command.session_id != work["session_id"]:
         raise ValueError("EV command identity changed")
-    if command.power_w and (
-        step.start < timestamp(work["ready_at"])
-        or step.end > timestamp(work["deadline"])
-        or not work["minimum_w"] <= command.power_w <= work["maximum_w"]
-        or (work["control"] == "on_off" and command.power_w != work["maximum_w"])
-    ):
+    if not command.power_w:
+        return
+    if not _ev_execution_window_contains(step, work) or not _ev_step_power_allowed(command, work):
         raise ValueError("EV command exceeds its physical execution window or power")
+
+
+def _ev_execution_window_contains(step, work):
+    """Check the half-open execution interval against the admitted EV window."""
+    return step.start >= timestamp(work["ready_at"]) and step.end <= timestamp(work["deadline"])
+
+
+def _ev_step_power_allowed(command, work):
+    """Respect both the permitted charge-point range and a fixed on/off setpoint."""
+    if not work["minimum_w"] <= command.power_w <= work["maximum_w"]:
+        return False
+    return work["control"] != "on_off" or command.power_w == work["maximum_w"]
 
 
 def validate_thermal_context(context, steps):
     """Bind every heater target to bounded immutable configuration and a unique Energy meter."""
-    devices = {device.device_id for device in steps[0].command.devices if device.kind == "thermal"}
+    devices = _device_ids_for_kind(steps[0], "thermal")
     if context is None:
         if devices:
             raise ValueError("Thermal commands require execution context")
@@ -379,25 +417,13 @@ def validate_thermal_context(context, steps):
     by_id = _thermal_execution_devices(context)
     if set(by_id) != devices:
         raise ValueError("Thermal commands and execution context disagree")
-    for step in steps:
-        for command in step.command.devices:
-            if command.kind == "thermal":
-                _validate_thermal_command(step.start, command, by_id[command.device_id])
+    for step, command in _commands_of_kind(steps, "thermal"):
+        _validate_thermal_command(step.start, command, by_id[command.device_id])
 
 
 def _thermal_execution_devices(context):
-    """Decode a frozen roster and reserve its thermal identities before checking steps."""
-    if not isinstance(context, dict) or set(context) != {"revision", "devices"}:
-        raise ValueError("Invalid thermal execution context")
-    rows = context["devices"]
-    validate_projection_size(context, MAX_SNAPSHOT_RESPONSE_BYTES)
-    if not isinstance(rows, list):
-        raise TypeError("Invalid thermal execution membership")
-    if rows and (
-        not isinstance(context["revision"], str)
-        or not fullmatch(r"[0-9a-f]{64}", context["revision"])
-    ):
-        raise ValueError("Invalid thermal execution revision")
+    """Reserve each admitted thermal identity before checking its planned steps."""
+    rows = _thermal_execution_rows(context)
     by_id, seen = (
         {},
         {key: set() for key in ("energy_entity", "temperature_entity", "power_entity")},
@@ -409,6 +435,20 @@ def _thermal_execution_devices(context):
             identity = validate_boiler_context(row, by_id, seen)
         by_id[identity] = row
     return by_id
+
+
+def _thermal_execution_rows(context):
+    """Decode the frozen roster envelope and its revision before reading devices."""
+    if not isinstance(context, dict) or set(context) != {"revision", "devices"}:
+        raise ValueError("Invalid thermal execution context")
+    rows = context["devices"]
+    validate_projection_size(context, MAX_SNAPSHOT_RESPONSE_BYTES)
+    if not isinstance(rows, list):
+        raise TypeError("Invalid thermal execution membership")
+    revision = context["revision"]
+    if rows and not (isinstance(revision, str) and fullmatch(r"[0-9a-f]{64}", revision)):
+        raise ValueError("Invalid thermal execution revision")
+    return rows
 
 
 def _validate_thermal_command(start, command, row):
@@ -444,6 +484,13 @@ def validate_boiler_context(row, by_id, seen):
     identity = identifier(row["id"])
     if str(UUID(identity)) != identity or identity in by_id or row["enabled"] is not True:
         raise ValueError("Invalid thermal execution identity or permission")
+    _reserve_boiler_execution_sources(row, seen)
+    validate_boiler_quantities(row)
+    return identity
+
+
+def _reserve_boiler_execution_sources(row, seen):
+    """Require legal boiler source domains and keep each physical role unique."""
     for field, entities in seen.items():
         value = identifier(row[field])
         pattern = (
@@ -454,8 +501,6 @@ def validate_boiler_context(row, by_id, seen):
         if not fullmatch(pattern, value) or value in entities:
             raise ValueError("Invalid or duplicate thermal source")
         entities.add(value)
-    validate_boiler_quantities(row)
-    return identity
 
 
 def _bounded_thermal_quantity(value, minimum, maximum):
@@ -475,7 +520,11 @@ def validate_boiler_quantities(row):
         or not float(row["heater_w"]).is_integer()
     ):
         raise ValueError("Invalid thermal execution bounds")
-    profile = row["draw_profile_kwh"]
+    _validate_thermal_draw_profile(row["draw_profile_kwh"])
+
+
+def _validate_thermal_draw_profile(profile):
+    """Require a bounded 24-hour profile with positive demand."""
     if (
         not isinstance(profile, list)
         or len(profile) != THERMAL_PROFILE_HOURS
@@ -504,18 +553,21 @@ def validate_space_heating_context(row, by_id, seen):
     identity = identifier(row["id"])
     meter = identifier(row["energy_entity"])
     climate = identifier(row["climate_entity"])
-    if (
-        str(UUID(identity)) != identity
-        or identity in by_id
-        or not fullmatch(r"sensor\.[a-z0-9_]+", meter)
-        or meter in seen["energy_entity"]
-        or not fullmatch(r"climate\.[a-z0-9_]+", climate)
-    ):
+    if str(UUID(identity)) != identity or identity in by_id:
         raise ValueError("Invalid or duplicate space heating source")
+    _validate_space_heating_entities(meter, climate, seen["energy_entity"])
     _validate_space_heating_quantities(row)
     timestamp(row["ready_at"])
     seen["energy_entity"].add(meter)
     return identity
+
+
+def _validate_space_heating_entities(meter, climate, used_meters):
+    """Require a unique Energy meter and a thermostat from the expected domains."""
+    if not fullmatch(r"sensor\.[a-z0-9_]+", meter) or meter in used_meters:
+        raise ValueError("Invalid or duplicate space heating source")
+    if not fullmatch(r"climate\.[a-z0-9_]+", climate):
+        raise ValueError("Invalid or duplicate space heating source")
 
 
 def _validate_space_heating_quantities(row):
@@ -712,7 +764,7 @@ class Schedule:
         """Return the first reason execution is blocked, before selecting a planned interval."""
         if not self.enabled:
             return "paused"
-        if self.resume_after and (not self.plan or self.plan.generated_at <= self.resume_after):
+        if self._needs_newer_plan_after_resume():
             return "waiting_for_new_plan"
         if self.suspended or not self.plan:
             return "not_ready"
@@ -721,6 +773,12 @@ class Schedule:
         if (now - self.plan.generated_at).total_seconds() >= self.max_age_seconds:
             return "stale"
         return None
+
+    def _needs_newer_plan_after_resume(self):
+        """Require post-resume evidence independently of suspension or expiry."""
+        return self.resume_after is not None and (
+            self.plan is None or self.plan.generated_at <= self.resume_after
+        )
 
     def project(self, now):
         """Return the current half-open step only while enabled, fresh and within plan validity."""

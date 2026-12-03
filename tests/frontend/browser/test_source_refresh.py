@@ -117,12 +117,8 @@ def test_failed_choice_refresh_retains_existing_draft_and_explicit_retry(app_pag
     expect(capacity).to_have_value("62")
 
 
-@pytest.mark.parametrize(
-    "app_page", [{"width": 1280, "height": 900}, {"width": 390, "height": 844}], indirect=True
-)
-def test_boiler_source_refresh_preserves_raw_inputs_and_missing_selection(app_page):
-    """A late water-heater choice updates options while preserving an unsaved boiler and focus."""
-    page, url = app_page
+def _accept_late_boiler_source(page, url, headers):
+    """Publish a water heater after editing starts and verify the current volume and focus survive."""
     body = discover_boiler_sources(page, url)
     candidates = deepcopy(body)
     candidates["entities"].append(
@@ -135,7 +131,6 @@ def test_boiler_source_refresh_preserves_raw_inputs_and_missing_selection(app_pa
             "state_class": "",
         }
     )
-    headers = {"Authorization": "Bearer " + TOKEN}
     page.goto(url + "/appliance-settings/thermal")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
@@ -158,6 +153,17 @@ def test_boiler_source_refresh_preserves_raw_inputs_and_missing_selection(app_pa
     expect(page.locator("#status")).to_contain_text("sources refreshed")
     expect(volume).to_have_value("180")
     expect(volume).to_be_focused()
+    return body, volume
+
+
+@pytest.mark.parametrize(
+    "app_page", [{"width": 1280, "height": 900}, {"width": 390, "height": 844}], indirect=True
+)
+def test_boiler_source_refresh_preserves_raw_inputs_and_missing_selection(app_page):
+    """A late water-heater choice updates options while preserving an unsaved boiler and focus."""
+    page, url = app_page
+    headers = {"Authorization": "Bearer " + TOKEN}
+    body, volume = _accept_late_boiler_source(page, url, headers)
     page.get_by_label("Measured water temperature", exact=False).select_option(
         "water_heater.synthetic_tank"
     )
@@ -321,21 +327,10 @@ def test_empty_accepted_sources_show_unavailability_with_retained_vehicle_draft(
     expect(page.locator("#dirty")).to_have_text("All changes saved.")
 
 
-@pytest.mark.parametrize(
-    ("editor", "scenario"),
-    [
-        (editor, scenario)
-        for editor in ("ev", "thermal", "installation")
-        for scenario in ("initial", "status", "error")
-    ]
-    + [("installation", "apply")],
-)
-def test_actual_source_refresh_clients_forward_abort_signal_and_retain_drafts(
-    app_page, editor, scenario
-):
-    """Every real source-refresh caller forwards cancellation and releases its button for explicit retry."""
-    page, url = app_page
+def _open_source_refresh_editor(page, url, editor):
+    """Connect the requested editor and prepare the Installation draft before manual refresh."""
     discover_boiler_sources(page, url)
+    field = None
     if editor == "installation":
         connect(page)
         field = page.get_by_label("Maximum grid import (kW)", exact=True)
@@ -348,6 +343,11 @@ def test_actual_source_refresh_clients_forward_abort_signal_and_retain_drafts(
         page.get_by_role("button", name="Connect", exact=True).click()
         button = page.get_by_role("button", name="Refresh Home Assistant sources", exact=True)
     wait_for_product_reads(page)
+    return button, field
+
+
+def _intercept_source_refresh(page, scenario):
+    """Hold or fail the selected HTTP operation and record the real client's cancellation."""
     page.evaluate(
         """scenario => {
             const nativeFetch = window.fetch, nativeTimeout = AbortSignal.timeout.bind(AbortSignal);
@@ -393,16 +393,10 @@ def test_actual_source_refresh_clients_forward_abort_signal_and_retain_drafts(
         }""",
         scenario,
     )
-    if editor == "ev":
-        add_ev_appliance(page, "vehicle")
-        field = page.get_by_label("Capacity (kWh)", exact=False)
-        field.fill("64")
-    elif editor == "thermal":
-        add_thermal_appliance(page)
-        field = page.get_by_label("Water volume (litres)", exact=False)
-        field.fill("180")
-    else:
-        button.click()
+
+
+def _assert_failed_refresh_keeps_the_draft(page, editor, scenario, button, field):
+    """Verify cancellation and privacy, then return the number of reads required for retry."""
     expected = 2 if scenario in {"status", "apply"} else 1
     page.wait_for_function("count => window.sourceReads.length === count", arg=expected)
     assert page.evaluate("window.sourceBudgets") == [65000]
@@ -418,6 +412,36 @@ def test_actual_source_refresh_clients_forward_abort_signal_and_retain_drafts(
     expect(status).not_to_contain_text("PRIVATE-HTTP-SENTINEL")
     assert page.evaluate("window.errorBodyReads") == 0
     expect(field).to_have_value({"installation": "7.25", "ev": "64", "thermal": "180"}[editor])
+    return expected
+
+
+@pytest.mark.parametrize(
+    ("editor", "scenario"),
+    [
+        (editor, scenario)
+        for editor in ("ev", "thermal", "installation")
+        for scenario in ("initial", "status", "error")
+    ]
+    + [("installation", "apply")],
+)
+def test_actual_source_refresh_clients_forward_abort_signal_and_retain_drafts(
+    app_page, editor, scenario
+):
+    """Every real source-refresh caller forwards cancellation and releases its button for explicit retry."""
+    page, url = app_page
+    button, field = _open_source_refresh_editor(page, url, editor)
+    _intercept_source_refresh(page, scenario)
+    if editor == "ev":
+        add_ev_appliance(page, "vehicle")
+        field = page.get_by_label("Capacity (kWh)", exact=False)
+        field.fill("64")
+    elif editor == "thermal":
+        add_thermal_appliance(page)
+        field = page.get_by_label("Water volume (litres)", exact=False)
+        field.fill("180")
+    else:
+        button.click()
+    expected = _assert_failed_refresh_keeps_the_draft(page, editor, scenario, button, field)
     button.click()
     page.wait_for_function("count => window.sourceReads.length === count", arg=2 * expected)
     assert page.evaluate("window.sourceBudgets") == [65000, 65000]

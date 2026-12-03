@@ -52,29 +52,35 @@ class HomeAssistantBoundary:
         self.calls.append((method, path, deepcopy(kwargs)))
         if path.endswith("/info"):
             return {"ingress_panel": self.sidebar}
-        if path.endswith("/options"):
-            assert method == "POST" and kwargs["json"] == {"ingress_panel": True}
-            self.sidebar = True
-            result = {"result": "ok"}
-        elif path == "/api/states":
+        if path == "/api/states":
             return deepcopy(self.states)
-        elif path.startswith("/api/config/automation/config/"):
-            key = path.rsplit("/", 1)[-1]
-            if method == "GET":
-                if key not in self.definitions:
-                    raise ClientResponseError(
-                        SimpleNamespace(real_url="http://homeassistant" + path), (), status=404
-                    )
-                return deepcopy(self.definitions[key])
-            assert method == "POST"
-            self.definitions[key] = deepcopy(kwargs["json"])
-            result = {"result": "ok"}
-        else:
-            pytest.fail("Unexpected HA operation " + path)
+        if path.startswith("/api/config/automation/config/") and method == "GET":
+            return self._existing_automation(path)
+        self._write(method, path, kwargs)
         if self.fail_after == path:
             self.fail_after = None
             raise ConnectionError("Successful HA response lost")
-        return result
+        return {"result": "ok"}
+
+    def _existing_automation(self, path):
+        """Distinguish a missing automation from a user-owned existing definition."""
+        key = path.rsplit("/", 1)[-1]
+        if key not in self.definitions:
+            raise ClientResponseError(
+                SimpleNamespace(real_url="http://homeassistant" + path), (), status=404
+            )
+        return deepcopy(self.definitions[key])
+
+    def _write(self, method, path, kwargs):
+        """Apply the simulator mutation before any lost-response injection."""
+        if path.endswith("/options"):
+            assert method == "POST" and kwargs["json"] == {"ingress_panel": True}
+            self.sidebar = True
+        elif path.startswith("/api/config/automation/config/"):
+            assert method == "POST"
+            self.definitions[path.rsplit("/", 1)[-1]] = deepcopy(kwargs["json"])
+        else:
+            pytest.fail("Unexpected HA operation " + path)
 
 
 def run(boundary, journal, monkeypatch):

@@ -38,13 +38,14 @@ flowchart LR
         ARCHIVE[("Shared database<br/>Configuration, history and plan archives")]
         INSIGHTS["Evaluate savings and forecast quality"]
         UI["Authenticated API and web UI<br/>Configuration, plans, insights and activity"]
-        MCP["Optional MCP interface<br/>Bounded read-only OEP views"]
+        MCP["Optional MCP interface<br/>Network policy, read-only evidence and grants"]
         ARCHIVE --> INSIGHTS --> UI
     end
 
     subgraph EXECUTION["Home Assistant execution"]
         direction TB
         COMMANDS["OEP integration<br/>Current virtual commands"]
+        HTTPS["Home Assistant HTTPS<br/>MCP and OAuth routes"]
         EQUIPMENT["User automations and equipment<br/>Physical control and local safeguards"]
         COMMANDS --> EQUIPMENT
     end
@@ -52,6 +53,7 @@ flowchart LR
     SOURCES --> CORE
     CORE -->|Validated plan| REPORTING
     CHECKS -->|Committed plan and input evidence| MCP
+    HTTPS -->|Paired exchange with verified client IP| MCP
     CORE -->|Complete plan| EXECUTION
 
     style CORE fill:#eef5fc,stroke:#1c5a90,color:#172c41
@@ -61,7 +63,7 @@ flowchart LR
 
 MCP clients use a separate, revocable credential. The tools reuse the app’s planning,
 reporting and measurement owners. The
-[MCP setup guide](../users/access.md) explains the Home Assistant LAN port and local HTTP client connection.
+[MCP setup guide](../users/access.md) explains OAuth on the Home Assistant HTTPS origin and the independent local HTTP connection.
 
 ## Internal module and data flows
 

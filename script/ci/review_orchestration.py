@@ -40,15 +40,15 @@ from script.ci.review_preflight import (
 
 REVIEW_COMMAND = "/oep-reviewer review"
 UPSTREAM_REPOSITORY = "patrickvorgers/open-energy-planner"
-STATE_PREFIX = "<!-- oep-review-state:"
 MAX_PAGES = 10
+STATE_PREFIX = "<!-- oep-review-state:"
 MAX_QUOTA_QUERIES = 8
 MAX_CODERABBIT_REQUESTS = 2
+TERMINAL = {"complete", "blocked", "superseded"}
+PHASES = TERMINAL | {"sending", "quota", "coderabbit", "greptile", "kody", "codex", "waiting"}
 REPLY_TIMEOUT = timedelta(minutes=15)
 REVIEW_TIMEOUT = timedelta(hours=2)
 REQUEST_TIMEOUT = timedelta(days=7)
-TERMINAL = {"complete", "blocked", "superseded"}
-PHASES = TERMINAL | {"sending", "quota", "coderabbit", "greptile", "kody", "codex", "waiting"}
 PUBLIC_FAILURE_MESSAGES = {
     "requester": "The original review request or its requester authority could not be verified. Check the request comment and the requester's current PR authorship or repository write access, then request review again.",
     "publisher": "The provider command account could not be verified. Ask a repository administrator to check the OEP_REVIEW_COMMAND_TOKEN secret and its repository access before requesting review again.",
@@ -103,32 +103,28 @@ class RequesterAuthorityError(VerificationError):
 def require_command_account(repository, state, client, publisher):
     """Verify a separate user credential and keep one account across a durable request."""
     try:
-        if (
-            publisher is None
-            or publisher is client
-            or (state["sequence"] > 0 and "publisher_id" not in state)
-        ):
-            raise VerificationError("A separate command credential is required")
+        _require_separate_publisher(state, client, publisher)
         user = publisher.get("user")
-        if (
-            user.get("type") != "User"
-            or type(user.get("id")) is not int
-            or user["id"] <= 0
-            or not repository_writer(repository, user, client)
-            or state.get("publisher_id", user["id"]) != user["id"]
-        ):
+        if not _positive_user_id(user) or not repository_writer(repository, user, client):
+            raise VerificationError("The command account is not authorized")
+        if state.get("publisher_id", user["id"]) != user["id"]:
             raise VerificationError("The command account is not authorized")
     except VerificationError:
         raise CommandAccountError("Provider command account could not be verified") from None
     return user["id"]
 
 
-def instant(value):
-    """Parse a timezone-aware wire timestamp and normalize it to UTC."""
-    parsed = datetime.fromisoformat(value)
-    if parsed.tzinfo is None:
-        raise VerificationError("Review evidence requires aware timestamps")
-    return parsed.astimezone(UTC)
+def _require_separate_publisher(state, client, publisher):
+    """Require a dedicated credential and retain the established publisher for later steps."""
+    if publisher is None or publisher is client:
+        raise VerificationError("A separate command credential is required")
+    if state["sequence"] > 0 and "publisher_id" not in state:
+        raise VerificationError("A separate command credential is required")
+
+
+def _positive_user_id(user):
+    """Check the account type and numeric identity before any permission read."""
+    return user.get("type") == "User" and type(user.get("id")) is int and user["id"] > 0
 
 
 def is_bot(comment, login):
@@ -140,6 +136,14 @@ def is_bot(comment, login):
 def comments_for(repository, number, client):
     """Read complete bounded comment history, rejecting duplicate or incomplete metadata."""
     return review_comments(repository, number, client)
+
+
+def instant(value):
+    """Parse a timezone-aware wire timestamp and normalize it to UTC."""
+    parsed = datetime.fromisoformat(value)
+    if parsed.tzinfo is None:
+        raise VerificationError("Review evidence requires aware timestamps")
+    return parsed.astimezone(UTC)
 
 
 def _require_durable_counters(state):
@@ -187,19 +191,21 @@ def _require_state_credit(state):
     if "greptile_credit" not in state:
         return
     evidence = state["greptile_credit"]
-    if (
-        state["target"] != "codex"
-        or not isinstance(evidence, list)
-        or len(evidence) != 3
-        or any(type(value) is not int or value <= 0 for value in evidence[:2])
-        or evidence[0] <= evidence[1]
-        or not isinstance(evidence[2], str)
-        or instant(evidence[2]) > instant(state["sent"])
-    ):
+    if state["target"] != "codex" or not isinstance(evidence, list) or len(evidence) != 3:
+        raise VerificationError("Invalid durable Greptile credit evidence")
+    refusal, command, received = evidence
+    if not _credit_receipt_follows_command(refusal, command) or not isinstance(received, str):
+        raise VerificationError("Invalid durable Greptile credit evidence")
+    if instant(received) > instant(state["sent"]):
         raise VerificationError("Invalid durable Greptile credit evidence")
 
 
-def _parse_durable_state(body):
+def _credit_receipt_follows_command(refusal, command):
+    """Verify a refusal's numeric ID follows the matching provider command."""
+    return type(refusal) is int and type(command) is int and refusal > command > 0
+
+
+def parse_durable_state(body):
     """Decode an authenticated state envelope and retain the defaults for older receipts."""
     raw, separator, _ = body[len(STATE_PREFIX) :].partition(" -->\n")
     if not separator or len(raw) > 4000:
@@ -225,6 +231,34 @@ def _parse_durable_state(body):
     return state
 
 
+def confirmed_comment(response, body):
+    """Validate the acknowledged GraphQL comment without guessing its state or identity."""
+    if response.get("errors"):
+        raise VerificationError("Review command publication was not confirmed")
+    try:
+        result = response["data"]["addComment"]["commentEdge"]["node"]
+    except (KeyError, TypeError):
+        raise VerificationError("Review command publication was not confirmed") from None
+    if not _published_identity_matches(result, body):
+        raise VerificationError("Review command publication was not confirmed")
+    try:
+        instant(result["createdAt"])
+    except (ValueError, TypeError):
+        raise VerificationError("Review command publication was not confirmed") from None
+    return result
+
+
+def _published_identity_matches(result, body):
+    """Require the acknowledged comment to carry both IDs and the exact submitted text."""
+    if not isinstance(result, dict) or result.get("body") != body:
+        return False
+    return (
+        isinstance(result.get("id"), str)
+        and type(result.get("databaseId")) is int
+        and isinstance(result.get("createdAt"), str)
+    )
+
+
 def read_state(comments):
     """Load the latest controller-owned state without trusting contributor-authored markers."""
     states = []
@@ -236,7 +270,7 @@ def read_state(comments):
             or comment["user"].get("id") != GITHUB_ACTIONS_BOT_ID
         ):
             continue
-        state = _parse_durable_state(comment["body"])
+        state = parse_durable_state(comment["body"])
         state["node_id"] = comment["node_id"]
         states.append((comment["id"], state))
     return max(states, key=lambda item: item[0])[1] if states else None
@@ -288,8 +322,9 @@ def block_request(state, subject, client, category=None):
     return False
 
 
-def record_publication(state, identifier, created, subject, client):
+def _record_publication(step, identifier, created):
     """Keep the in-memory outbox pending until its durable confirmation is acknowledged."""
+    state = step.state
     confirmed = {
         **state,
         "phase": state["target"],
@@ -297,7 +332,7 @@ def record_publication(state, identifier, created, subject, client):
         "sent": created,
         "message": f"Waiting for {state['target']}. Request comment: {identifier}.",
     }
-    save_state(confirmed, subject, client)
+    save_state(confirmed, step.subject, step.client)
     state.update(confirmed)
 
 
@@ -307,25 +342,7 @@ def add_comment(subject, body, key, client):
         "graphql",
         {"query": ADD_COMMENT, "variables": {"subject": subject, "body": body, "key": key}},
     )
-    if response.get("errors"):
-        raise VerificationError("Review command publication was not confirmed")
-    try:
-        result = response["data"]["addComment"]["commentEdge"]["node"]
-    except (KeyError, TypeError):
-        raise VerificationError("Review command publication was not confirmed") from None
-    if (
-        not isinstance(result, dict)
-        or not isinstance(result.get("id"), str)
-        or type(result.get("databaseId")) is not int
-        or result.get("body") != body
-        or not isinstance(result.get("createdAt"), str)
-    ):
-        raise VerificationError("Review command publication was not confirmed")
-    try:
-        instant(result["createdAt"])
-    except (ValueError, TypeError):
-        raise VerificationError("Review command publication was not confirmed") from None
-    return result
+    return confirmed_comment(response, body)
 
 
 def _quota_retry_time(wait, created):
@@ -345,16 +362,12 @@ def quota_reply(body, created):
     )
     limited = "You're currently rate limited" in body or "Rate limit exceeded" in body
     wait = re.search(r"(?:available in|Please wait)\s+(\d+)\s+(seconds?|minutes?|hours?)", body)
-    if available and not limited:
-        return "available", None
-    if limited and not available:
-        if not wait:
-            return "limited", None
-        return "limited", _quota_retry_time(wait, created)
-    if (
-        available
-        or limited
-        or re.search(r"\b(?:quota|rate.limit|allowance|availability)\b", body, re.IGNORECASE)
+    if available != limited:
+        if available:
+            return "available", None
+        return "limited", _quota_retry_time(wait, created) if wait else None
+    if available or re.search(
+        r"\b(?:quota|rate.limit|allowance|availability)\b", body, re.IGNORECASE
     ):
         return "unknown", None
     return "unrelated", None
@@ -420,17 +433,20 @@ def provider_command_comment(row):
     return not is_bot(row, GITHUB_ACTIONS_BOT_LOGIN) and re.search(PROVIDER_COMMAND, row["body"])
 
 
+def _is_empty_codex_progress(codex):
+    """Accept only in-progress states with no positive finding claim."""
+    if not codex or codex.get("status") not in ("in_progress", "running"):
+        return False
+    return all(
+        value is None or value is False
+        for value in (codex.get("has_any_findings"), codex.get("has_unresolved_findings"))
+    )
+
+
 def _codex_progress_after_receipt(state, comments, published):
     """Identify an authenticated same-head progress publication with no reported findings."""
     codex = codex_review_state(comments, state["head"])
-    if (
-        not codex
-        or codex.get("status") not in ("in_progress", "running")
-        or any(
-            value is not None and value is not False
-            for value in (codex.get("has_any_findings"), codex.get("has_unresolved_findings"))
-        )
-    ):
+    if not _is_empty_codex_progress(codex):
         return None
     progress = [
         row
@@ -494,6 +510,15 @@ def _require_no_provider_review(row, state):
             raise VerificationError("Published provider review needs evaluation before fallback")
 
 
+def _record_review_row(row, seen):
+    """Reject duplicate or incomplete metadata before admitting an outside-diff review."""
+    if not isinstance(row, dict) or type(row.get("id")) is not int:
+        raise VerificationError("Incomplete or duplicate provider review history")
+    if row["id"] in seen:
+        raise VerificationError("Incomplete or duplicate provider review history")
+    seen.add(row["id"])
+
+
 def require_no_unclassified_feedback(repository, number, state, comments, client):
     """Stop technical fallback when new provider feedback needs operator evaluation.
 
@@ -510,9 +535,7 @@ def require_no_unclassified_feedback(repository, number, state, comments, client
         if not isinstance(rows, list) or len(rows) > 100:
             raise VerificationError("Invalid provider review history")
         for row in rows:
-            if not isinstance(row, dict) or type(row.get("id")) is not int or row["id"] in seen:
-                raise VerificationError("Incomplete or duplicate provider review history")
-            seen.add(row["id"])
+            _record_review_row(row, seen)
             _require_no_provider_review(row, state)
         if len(rows) < 100:
             return
@@ -535,39 +558,41 @@ def kody_request_command(checks):
     for check in checks:
         if check.get("app", {}).get("id") != KODY_APP_ID:
             continue
-        output = check.get("output") or {}
-        if (
-            check.get("name") != "Kody Code Review"
-            or check.get("status") != "completed"
-            or check.get("conclusion") != "skipped"
-            or output.get("title") != "Code Review Skipped"
-        ):
-            raise VerificationError("Kody already has evidence for this revision. Inspect it first")
-        summary = output.get("summary")
-        if summary == "Only Merge Commits (All new commits identified as merge commits)":
+        if _kody_requires_force(check):
             command = "@kody review --force"
-        elif (
-            summary
-            != "Automated Review is disabled — Enable 'Automated Code Review' in General Settings"
-        ):
-            raise VerificationError("Kody already has evidence for this revision. Inspect it first")
     return command
+
+
+def _kody_requires_force(check):
+    """Classify the two exact completed skip responses accepted for a Kody request."""
+    message = "Kody already has evidence for this revision. Inspect it first"
+    output = check.get("output") or {}
+    identity = check.get("name"), check.get("status"), check.get("conclusion")
+    if identity != ("Kody Code Review", "completed", "skipped"):
+        raise VerificationError(message)
+    if output.get("title") != "Code Review Skipped":
+        raise VerificationError(message)
+    summary = output.get("summary")
+    if summary == "Only Merge Commits (All new commits identified as merge commits)":
+        return True
+    if (
+        summary
+        == "Automated Review is disabled — Enable 'Automated Code Review' in General Settings"
+    ):
+        return False
+    raise VerificationError(message)
 
 
 def require_revision(repository, number, state, client):
     """Recheck the live Draft, current main, ancestry and cheap gates before each provider command."""
     current = client.get(f"repos/{repository}/pulls/{number}")
-    if (
-        current.get("state") != "open"
-        or current.get("draft") is not True
-        or current.get("head", {}).get("sha") != state["head"]
-        or current.get("base", {}).get("sha") != state["base"]
-        or current.get("base", {}).get("ref") != "main"
-        or current.get("base", {}).get("repo", {}).get("full_name") != repository
-        or current.get("user", {}).get("login") == "dependabot[bot]"
-        or client.get(f"repos/{repository}/git/ref/heads/main").get("object", {}).get("sha")
-        != state["base"]
-    ):
+    if not _unchanged_draft(current, state):
+        raise VerificationError("Frozen Draft or main revision changed")
+    if not _upstream_main_target(current.get("base"), repository):
+        raise VerificationError("Frozen Draft or main revision changed")
+    if current.get("user", {}).get("login") == "dependabot[bot]":
+        raise VerificationError("Frozen Draft or main revision changed")
+    if not _main_matches(repository, state["base"], client):
         raise VerificationError("Frozen Draft or main revision changed")
     require_included_base(repository, state["head"], state["base"], client)
     changed_files(repository, number, current, client)
@@ -576,9 +601,48 @@ def require_revision(repository, number, state, client):
     return current, checks
 
 
+def _upstream_main_target(base, repository):
+    """Recognize the expected repository and main ref without assuming nested shapes."""
+    if not isinstance(base, dict) or not isinstance(base.get("repo"), dict):
+        return False
+    return base["repo"].get("full_name") == repository and base.get("ref") == "main"
+
+
+def _main_matches(repository, base, client):
+    """Re-read live main instead of relying on the PR's reported base."""
+    return client.get(f"repos/{repository}/git/ref/heads/main").get("object", {}).get("sha") == base
+
+
 def command_marker(state):
     """Identify one durable provider action across worker restarts and uncertain HTTP responses."""
     return f"<!-- oep-review-command:{state['request']}:{state['sequence']} -->"
+
+
+def _recognized_availability_reply(state, comments, reply):
+    """Match one attributable reply to the immediately preceding CodeRabbit command."""
+    if state["phase"] not in {"quota", "coderabbit"} or not is_bot(reply, "coderabbitai[bot]"):
+        raise VerificationError("Validated CodeRabbit availability reply changed")
+    if reply not in comments or reply["id"] <= state["command"]:
+        raise VerificationError("Validated CodeRabbit availability reply changed")
+    created = instant(reply["created_at"])
+    if created < instant(state["sent"]):
+        raise VerificationError("Validated CodeRabbit availability reply changed")
+    if "<!-- This is an auto-generated reply by CodeRabbit -->" not in reply["body"]:
+        raise VerificationError("Validated CodeRabbit availability reply changed")
+    return quota_reply(reply["body"], created)[0]
+
+
+def _availability_authorizes(target, availability):
+    """Keep the original provider-specific command authorization table."""
+    if availability not in {"available", "limited"}:
+        return False
+    expected = {
+        "quota": availability,
+        "coderabbit": "available",
+        "greptile": "limited",
+        "codex": "limited" if greptile_fallback_target() == "codex" else None,
+    }
+    return expected.get(target) == availability
 
 
 def require_previous_feedback(state, comments, target, availability_reply):
@@ -589,29 +653,8 @@ def require_previous_feedback(state, comments, target, availability_reply):
     """
     previous_comments = comments
     if availability_reply is not None:
-        if (
-            state["phase"] not in {"quota", "coderabbit"}
-            or not is_bot(availability_reply, "coderabbitai[bot]")
-            or availability_reply not in comments
-            or availability_reply["id"] <= state["command"]
-            or instant(availability_reply["created_at"]) < instant(state["sent"])
-            or "<!-- This is an auto-generated reply by CodeRabbit -->"
-            not in availability_reply["body"]
-        ):
-            raise VerificationError("Validated CodeRabbit availability reply changed")
-        availability, _ = quota_reply(
-            availability_reply["body"], instant(availability_reply["created_at"])
-        )
-        if (
-            availability not in {"available", "limited"}
-            or {
-                "quota": availability,
-                "coderabbit": "available",
-                "greptile": "limited",
-                "codex": "limited" if greptile_fallback_target() == "codex" else None,
-            }.get(target)
-            != availability
-        ):
+        availability = _recognized_availability_reply(state, comments, availability_reply)
+        if not _availability_authorizes(target, availability):
             raise VerificationError("CodeRabbit availability does not authorize this command")
         previous_comments = [row for row in comments if row["id"] != availability_reply["id"]]
     if state["sequence"] > 0 and state.get("feedback_digest") != feedback_digest(previous_comments):
@@ -659,173 +702,181 @@ def _reserve_provider_command(state, target, checks, comments):
     return command, kody_command
 
 
-def _require_command_feedback(
-    repository,
-    number,
-    state,
-    target,
-    client,
-    checks,
-    comments,
-    availability_reply,
-    credit_reply,
-    paused_codex,
-):
-    """Keep credit refusal and the ordinary previous-provider evidence distinct."""
-    credit_evidence = None
-    if credit_reply is not None:
-        if state["phase"] != "greptile" or target != "codex":
-            raise VerificationError("Greptile credit evidence does not authorize this command")
-        credit_evidence = [credit_reply["id"], state["command"], state["sent"]]
-        require_credit_evidence(credit_evidence, comments)
-        require_no_unclassified_feedback(
-            repository, number, state, [row for row in comments if row != credit_reply], client
-        )
-        require_clear_formal_reviews(repository, number, state["head"], state["base"], client)
-        if greptile_completed_check(checks):
-            raise VerificationError("Greptile review publication is still possible")
-    else:
-        require_previous_feedback(state, comments, target, availability_reply)
-        if paused_codex:
-            require_paused_greptile_fallback(checks, state["checks_after"], availability_reply)
-            require_no_unclassified_feedback(
-                repository,
-                number,
-                state,
-                [row for row in comments if row != availability_reply],
-                client,
-            )
-            require_clear_formal_reviews(repository, number, state["head"], state["base"], client)
+class _ProviderEvidence:
+    """Hold the exact provider checks and comments observed in one read."""
+
+    def __init__(self, checks, comments):
+        """Retain the evidence views captured together."""
+        self.checks = checks
+        self.comments = comments
+
+
+class _ProposedCommand:
+    """Keep the request's old publication boundary when the durable state advances."""
+
+    def __init__(self, state, target, availability_reply, credit_reply):
+        """Capture the previous durable evidence before advancing state."""
+        self.target = target
+        self.availability_reply = availability_reply
+        self.credit_reply = credit_reply
+        self.previous_sent = state["sent"]
+        self.previous_command = state["command"]
+        self.previous_checks = state["checks_after"]
+        self.paused_codex = target == "codex" and state["phase"] in {"quota", "coderabbit"}
+
+
+def _credit_fallback_evidence(step, evidence, request):
+    """Authorize a verified Greptile credit refusal against the current provider state."""
+    state = step.state
+    if state["phase"] != "greptile" or request.target != "codex":
+        raise VerificationError("Greptile credit evidence does not authorize this command")
+    credit_evidence = [request.credit_reply["id"], state["command"], state["sent"]]
+    require_credit_evidence(credit_evidence, evidence.comments)
+    prior_comments = [row for row in evidence.comments if row != request.credit_reply]
+    require_no_unclassified_feedback(
+        step.repository, step.number, state, prior_comments, step.client
+    )
+    require_clear_formal_reviews(
+        step.repository, step.number, state["head"], state["base"], step.client
+    )
+    if greptile_completed_check(evidence.checks):
+        raise VerificationError("Greptile review publication is still possible")
     return credit_evidence
 
 
-def _publication_snapshot(repository, number, state, client):
+def _require_command_feedback(step, evidence, request):
+    """Keep credit refusal and the ordinary previous-provider evidence distinct."""
+    state = step.state
+    if request.credit_reply is not None:
+        return _credit_fallback_evidence(step, evidence, request)
+    require_previous_feedback(state, evidence.comments, request.target, request.availability_reply)
+    if request.paused_codex:
+        require_paused_greptile_fallback(
+            evidence.checks, state["checks_after"], request.availability_reply
+        )
+        prior_comments = [row for row in evidence.comments if row != request.availability_reply]
+        require_no_unclassified_feedback(
+            step.repository, step.number, state, prior_comments, step.client
+        )
+        require_clear_formal_reviews(
+            step.repository, step.number, state["head"], state["base"], step.client
+        )
+    return None
+
+
+def _publication_snapshot(step):
     """Reconfirm the current revision and evidence after persisting an outbox intent."""
-    _, final_checks = require_revision(repository, number, state, client)
-    require_resolved_threads(repository, number, client)
+    state = step.state
+    _, final_checks = require_revision(step.repository, step.number, state, step.client)
+    require_resolved_threads(step.repository, step.number, step.client)
     if provider_active(final_checks):
         raise VerificationError("A provider started before command publication")
-    final_comments = comments_for(repository, number, client)
+    final_comments = comments_for(step.repository, step.number, step.client)
     final_codex = codex_review_state(final_comments, state["head"])
     if final_codex and final_codex.get("status") != "completed":
         raise VerificationError("Codex started before command publication")
     if feedback_digest(final_comments) != state["feedback_digest"]:
         raise VerificationError("Provider feedback changed before command publication")
-    return final_checks, final_comments
+    return _ProviderEvidence(final_checks, final_comments)
 
 
-def _require_fallback_publication(
-    repository,
-    number,
-    state,
-    client,
-    snapshot,
-    prior_evidence,
-    credit_evidence,
-    availability_reply,
-):
+def _require_fallback_publication(step, evidence, request, credit_evidence):
     """Revalidate fallback evidence against the snapshot taken after saving the intent."""
-    final_checks, final_comments = snapshot
-    previous_sent, previous_command, previous_checks, paused_codex = prior_evidence
-    if credit_evidence is None and not paused_codex:
+    state = step.state
+    if credit_evidence is None and not request.paused_codex:
         return
     if credit_evidence is not None:
-        require_credit_evidence(credit_evidence, final_comments)
-        if greptile_completed_check(final_checks):
+        require_credit_evidence(credit_evidence, evidence.comments)
+        if greptile_completed_check(evidence.checks):
             raise VerificationError("Greptile review publication is still possible")
-    if paused_codex:
-        require_paused_greptile_fallback(final_checks, previous_checks, availability_reply)
+    if request.paused_codex:
+        require_paused_greptile_fallback(
+            evidence.checks, request.previous_checks, request.availability_reply
+        )
         if any(
-            row["id"] > previous_command and provider_command_comment(row) for row in final_comments
+            row["id"] > request.previous_command and provider_command_comment(row)
+            for row in evidence.comments
         ):
             raise VerificationError("Another provider command makes this request ambiguous")
     require_no_unclassified_feedback(
-        repository, number, {**state, "sent": previous_sent}, final_comments, client
+        step.repository,
+        step.number,
+        {**state, "sent": request.previous_sent},
+        evidence.comments,
+        step.client,
     )
-    require_clear_formal_reviews(repository, number, state["head"], state["base"], client)
+    require_clear_formal_reviews(
+        step.repository, step.number, state["head"], state["base"], step.client
+    )
 
 
-def send_command(
-    repository,
-    number,
-    state,
-    target,
-    subject,
-    client,
-    now,
-    publisher=None,
-    *,
-    availability_reply=None,
-    credit_reply=None,
-):
-    """Record an outbox intent, recheck identities and publish at most one command for that intent."""
-    _, checks = require_revision(repository, number, state, client)
-    require_resolved_threads(repository, number, client)
+def _initial_command_evidence(step):
+    """Recheck frozen revision, threads, and active work before proposing a provider command."""
+    _, checks = require_revision(step.repository, step.number, step.state, step.client)
+    require_resolved_threads(step.repository, step.number, step.client)
     if provider_active(checks):
         raise VerificationError("A provider is still working on this revision")
-    comments = comments_for(repository, number, client)
-    paused_codex = target == "codex" and state["phase"] in {"quota", "coderabbit"}
-    prior_evidence = state["sent"], state["command"], state["checks_after"], paused_codex
-    if paused_codex and (
-        greptile_fallback_target() != "codex"
-        or state["greptile_used"]
-        or any(
-            f"<!-- oep-greptile-head:{state['head']} -->" in row["body"].splitlines()
-            for row in comments
-        )
+    return _ProviderEvidence(checks, comments_for(step.repository, step.number, step.client))
+
+
+def _require_paused_route(state, evidence, request):
+    """Keep existing Greptile work authoritative when the repository pauses new requests."""
+    if not request.paused_codex:
+        return
+    if greptile_fallback_target() != "codex" or state["greptile_used"]:
+        raise VerificationError("The Greptile pause does not supersede existing review work")
+    if any(
+        f"<!-- oep-greptile-head:{state['head']} -->" in row["body"].splitlines()
+        for row in evidence.comments
     ):
         raise VerificationError("The Greptile pause does not supersede existing review work")
-    credit_evidence = _require_command_feedback(
-        repository,
-        number,
-        state,
-        target,
-        client,
-        checks,
-        comments,
-        availability_reply,
-        credit_reply,
-        paused_codex,
-    )
-    codex = codex_review_state(comments, state["head"])
+
+
+def _reserve_publication(step, evidence, request, credit_evidence):
+    """Record the outbox intent using the authorized requester and stable publisher account."""
+    state = step.state
+    codex = codex_review_state(evidence.comments, state["head"])
     if codex and codex.get("status") != "completed":
         raise VerificationError("Codex already has uncompleted work for this revision")
-    require_original_requester(repository, number, state, client)
-    publisher_id = require_command_account(repository, state, client, publisher)
-    command, kody_command = _reserve_provider_command(state, target, checks, comments)
+    require_original_requester(step.repository, step.number, state, step.client)
+    publisher_id = require_command_account(step.repository, state, step.client, step.publisher)
+    command, kody_command = _reserve_provider_command(
+        state, request.target, evidence.checks, evidence.comments
+    )
     state.update(
         phase="sending",
         publisher_id=publisher_id,
-        target=target,
+        target=request.target,
         sequence=state["sequence"] + 1,
-        checks_after=max((row["id"] for row in checks), default=0),
+        checks_after=max((row["id"] for row in evidence.checks), default=0),
         command=0,
-        sent=now.isoformat(),
-        message=f"Publishing the {target} request.",
-        feedback_digest=feedback_digest(comments),
+        sent=step.now.isoformat(),
+        message=f"Publishing the {request.target} request.",
+        feedback_digest=feedback_digest(evidence.comments),
     )
     if credit_evidence is not None:
         state["greptile_credit"] = credit_evidence
-    save_state(state, subject, client)
-    final_checks, final_comments = _publication_snapshot(repository, number, state, client)
-    _require_fallback_publication(
-        repository,
-        number,
-        state,
-        client,
-        (final_checks, final_comments),
-        prior_evidence,
-        credit_evidence,
-        availability_reply,
-    )
-    if target == "kody" and kody_request_command(final_checks) != kody_command:
+    step.save()
+    return command, kody_command
+
+
+def send_command(step, target, *, availability_reply=None, credit_reply=None):
+    """Record an outbox intent, recheck identities and publish at most one command for that intent."""
+    state = step.state
+    evidence = _initial_command_evidence(step)
+    request = _ProposedCommand(state, target, availability_reply, credit_reply)
+    _require_paused_route(state, evidence, request)
+    credit_evidence = _require_command_feedback(step, evidence, request)
+    command, kody_command = _reserve_publication(step, evidence, request, credit_evidence)
+    final = _publication_snapshot(step)
+    _require_fallback_publication(step, final, request, credit_evidence)
+    if target == "kody" and kody_request_command(final.checks) != kody_command:
         raise VerificationError("Kody request evidence changed before publication")
-    require_original_requester(repository, number, state, client)
-    require_command_account(repository, state, client, publisher)
-    result = add_comment(
-        subject, command + "\n" + command_marker(state), command_marker(state), publisher
-    )
-    record_publication(state, result["databaseId"], result["createdAt"], subject, client)
+    require_original_requester(step.repository, step.number, state, step.client)
+    require_command_account(step.repository, state, step.client, step.publisher)
+    marker = command_marker(state)
+    result = add_comment(step.subject, command + "\n" + marker, marker, step.publisher)
+    _record_publication(step, result["databaseId"], result["createdAt"])
 
 
 def github_user(user):
@@ -852,15 +903,17 @@ def repository_writer(repository, user, client):
     raise VerificationError("Repository permission could not be verified")
 
 
+def _valid_pr_number(number):
+    """Only positive concrete PR numbers may enter the trusted API paths."""
+    return type(number) is int and number > 0
+
+
 def requester_authorized(repository, number, command, client):
     """Allow a user to review their own upstream PR or exercise live upstream write authority."""
     user = command.get("user")
-    if (
-        repository != UPSTREAM_REPOSITORY
-        or type(number) is not int
-        or number <= 0
-        or not github_user(user)
-    ):
+    if repository != UPSTREAM_REPOSITORY or not _valid_pr_number(number):
+        return False
+    if not github_user(user):
         return False
     current = client.get(f"repos/{repository}/pulls/{number}")
     return requester_authorized_on_pr(repository, command, current, client)
@@ -871,13 +924,7 @@ def requester_authorized_on_pr(repository, command, current, client):
     user = command.get("user")
     if repository != UPSTREAM_REPOSITORY or not github_user(user):
         return False
-    base = current.get("base")
-    if (
-        not isinstance(base, dict)
-        or not isinstance(base.get("repo"), dict)
-        or base["repo"].get("full_name") != UPSTREAM_REPOSITORY
-        or base.get("ref") != "main"
-    ):
+    if not _upstream_main_target(current.get("base"), UPSTREAM_REPOSITORY):
         return False
     author = current.get("user")
     return (github_user(author) and author["id"] == user["id"]) or repository_writer(
@@ -910,10 +957,10 @@ def require_original_requester(repository, number, state, client):
         ) from None
 
 
-def start_request(repository, number, command, client, now, publisher=None):
+def _start_request(runtime, number, command):
     """Authorize a fresh exact command and reuse the existing frozen-review preflight."""
-    require_requester(repository, number, command, client)
-    current = client.get(f"repos/{repository}/pulls/{number}")
+    require_requester(runtime.repository, number, command, runtime.client)
+    current = runtime.pull(number)
     head, base = sha(current["head"]["sha"]), sha(current["base"]["sha"])
     state = {
         "request": command["id"],
@@ -930,31 +977,21 @@ def start_request(repository, number, command, client, now, publisher=None):
         "kody_used": False,
         "greptile_used": False,
         "codex_used": False,
-        "started": now.isoformat(),
-        "sent": now.isoformat(),
+        "started": runtime.now.isoformat(),
+        "sent": runtime.now.isoformat(),
         "resume": None,
         "message": "Checking the explicit request prerequisites.",
     }
-    save_state(state, current["node_id"], client)
+    step = _ReviewStep(runtime, number, state, current["node_id"])
+    step.save()
     try:
-        preflight(repository, number, head, base, client)
-        checks = current_checks(repository, head, client)
+        preflight(runtime.repository, number, head, base, runtime.client)
+        checks = current_checks(runtime.repository, head, runtime.client)
         kody_request_command(checks)
-        send_command(repository, number, state, "quota", current["node_id"], client, now, publisher)
+        step.request("quota")
     except VerificationError as error:
         if state["phase"] != "sending":
-            block_request(
-                state,
-                current["node_id"],
-                client,
-                category=(
-                    "publisher"
-                    if isinstance(error, CommandAccountError)
-                    else "requester"
-                    if isinstance(error, RequesterAuthorityError)
-                    else None
-                ),
-            )
+            step.block(_failure_category(error))
         raise
     return state
 
@@ -1006,51 +1043,85 @@ def _coderabbit_availability_reply(fresh):
     return replies[0] if replies else None
 
 
-def _advance_coderabbit(repository, number, state, subject, client, now, publisher, checks, fresh):
+class _ReviewStep:
+    """Bind one controller transition to its frozen state and separate GitHub clients."""
+
+    def __init__(self, runtime, number, state, subject):
+        """Associate this transition with its request and authenticated clients."""
+        self.repository = runtime.repository
+        self.number = number
+        self.state = state
+        self.subject = subject
+        self.client = runtime.client
+        self.now = runtime.now
+        self.publisher = runtime.publisher
+
+    def request(self, target, **evidence):
+        """Use the same guarded publication path for each provider transition."""
+        return send_command(self, target, **evidence)
+
+    def save(self):
+        """Acknowledge this transition via the durable controller-owned comment."""
+        return save_state(self.state, self.subject, self.client)
+
+    def block(self, category):
+        """Record the existing bounded public failure reason for this transition."""
+        return block_request(self.state, self.subject, self.client, category=category)
+
+    def age(self, field):
+        """Measure time against the clock of this specific transition."""
+        return self.now - instant(self.state[field])
+
+
+def _advance_coderabbit(step, checks, fresh):
     """Handle availability replies or let an active review reach its completion check."""
     parsed = _coderabbit_availability_reply(fresh)
-    if not parsed:
-        if state["phase"] != "quota":
-            return False
-        if now - instant(state["sent"]) > REPLY_TIMEOUT:
-            raise VerificationError(
-                "CodeRabbit availability reply timed out. No fallback was inferred"
-            )
-        return True
-
-    reply, availability, resume = parsed
+    if parsed is None:
+        return _await_coderabbit_availability(step)
+    reply, availability, _ = parsed
     if availability == "unknown":
         raise VerificationError("Unknown CodeRabbit availability. No provider was selected")
-    expired = now - instant(reply["created_at"]) > REPLY_TIMEOUT
-    if expired:
-        if provider_active(checks):
-            return True
-        target = "quota"
-    elif availability == "limited":
-        if provider_active(checks):
-            return True
-        state["resume"] = resume.isoformat() if resume is not None else None
-        if state["greptile_used"] or state["kody_used"]:
-            if resume is None:
-                raise VerificationError("CodeRabbit supplied no usable retry interval")
-            state.update(
-                phase="waiting",
-                message=f"CodeRabbit quota is exhausted. Recheck at {state['resume']}.",
-            )
-            save_state(state, subject, client)
-            return True
-        target = greptile_fallback_target()
-    elif state["phase"] == "quota":
-        if availability != "available":
-            raise VerificationError("Unknown CodeRabbit availability. No provider was selected")
-        target = "coderabbit"
-    else:
+    expired = step.now - instant(reply["created_at"]) > REPLY_TIMEOUT
+    if expired or availability == "limited":
+        _advance_coderabbit_retry(step, checks, parsed, expired=expired)
+        return True
+    if step.state["phase"] != "quota":
         return False
-
-    send_command(
-        repository, number, state, target, subject, client, now, publisher, availability_reply=reply
-    )
+    if availability != "available":
+        raise VerificationError("Unknown CodeRabbit availability. No provider was selected")
+    step.request("coderabbit", availability_reply=reply)
     return True
+
+
+def _await_coderabbit_availability(step):
+    """Wait only while an explicit quota request can still receive a timely reply."""
+    if step.state["phase"] != "quota":
+        return False
+    if step.age("sent") > REPLY_TIMEOUT:
+        raise VerificationError("CodeRabbit availability reply timed out. No fallback was inferred")
+    return True
+
+
+def _advance_coderabbit_retry(step, checks, parsed, *, expired):
+    """Retain active work, requery expired quota or use the permitted fallback."""
+    reply, _, resume = parsed
+    if provider_active(checks):
+        return
+    if expired:
+        step.request("quota", availability_reply=reply)
+        return
+    state = step.state
+    state["resume"] = resume.isoformat() if resume is not None else None
+    if not state["greptile_used"] and not state["kody_used"]:
+        step.request(greptile_fallback_target(), availability_reply=reply)
+        return
+    if resume is None:
+        raise VerificationError("CodeRabbit supplied no usable retry interval")
+    state.update(
+        phase="waiting",
+        message=f"CodeRabbit quota is exhausted. Recheck at {state['resume']}.",
+    )
+    step.save()
 
 
 def _terminal_provider_check(checks, phase, checks_after):
@@ -1080,29 +1151,33 @@ def _terminal_provider_check(checks, phase, checks_after):
 
 def _terminal_fallback_target(phase, provider_name, provider):
     """Classify recognized technical failures without granting permission to dispatch."""
-    output = provider.get("output") or {}
     if provider.get("name") != provider_name:
         return None
     conclusion = provider.get("conclusion")
-    if phase in {"coderabbit", "greptile"} and conclusion == "timed_out":
-        return "greptile" if phase == "coderabbit" else "kody"
-    if phase == "kody" and (
-        conclusion == "timed_out"
-        or (conclusion == "failure" and output.get("title") == "Code Review Failed")
-    ):
+    if conclusion == "timed_out":
+        return {"coderabbit": "greptile", "greptile": "kody", "kody": "codex"}.get(phase)
+    if phase == "kody" and _known_kody_failure(conclusion, provider.get("output") or {}):
         return "codex"
     return None
 
 
-def _complete_substantive_review(repository, number, state, subject, client, checks):
+def _known_kody_failure(conclusion, output):
+    """Accept only the documented terminal Kody failure signal."""
+    return conclusion == "failure" and output.get("title") == "Code Review Failed"
+
+
+def _complete_substantive_review(step, checks):
     """Publish completion separately from formal clearance for the current revision."""
+    state = step.state
     try:
-        require_automated_review(checks, repository, number, state["head"], client)
+        require_automated_review(checks, step.repository, step.number, state["head"], step.client)
     except VerificationError:
         return False
     message = "A substantive current-head review completed. Evaluate all findings before Ready for review."
     try:
-        require_clear_formal_reviews(repository, number, state["head"], state["base"], client)
+        require_clear_formal_reviews(
+            step.repository, step.number, state["head"], state["base"], step.client
+        )
     except VerificationError:
         message = (
             "A substantive current-head review completed, but formal review clearance "
@@ -1114,82 +1189,85 @@ def _complete_substantive_review(repository, number, state, subject, client, che
         phase="complete",
         message=message,
     )
-    save_state(state, subject, client)
+    step.save()
     return True
 
 
-def _advance_greptile_credit(
-    repository, number, state, subject, client, now, publisher, checks, fresh
-):
+def _advance_greptile_credit(step, checks, fresh):
     """Handle bounded credit refusal evidence before interpreting terminal provider checks."""
-    if state["phase"] == "greptile" and now - instant(state["sent"]) <= REVIEW_TIMEOUT:
-        refusals = [
-            row
-            for row in fresh
-            if greptile_credit_reply(row, state["command"], state["sent"])
-            and instant(row["created_at"]) <= now
-        ]
-        if refusals:
-            if len(refusals) != 1:
-                raise VerificationError("Ambiguous Greptile credit replies")
-            if provider_active(checks):
-                return True
-            send_command(
-                repository,
-                number,
-                state,
-                "codex",
-                subject,
-                client,
-                now,
-                publisher,
-                credit_reply=refusals[0],
-            )
-            return True
-    return False
+    state = step.state
+    if state["phase"] != "greptile" or step.age("sent") > REVIEW_TIMEOUT:
+        return False
+    refusals = [
+        row
+        for row in fresh
+        if greptile_credit_reply(row, state["command"], state["sent"])
+        and instant(row["created_at"]) <= step.now
+    ]
+    if not refusals:
+        return False
+    if len(refusals) != 1:
+        raise VerificationError("Ambiguous Greptile credit replies")
+    if not provider_active(checks):
+        step.request("codex", credit_reply=refusals[0])
+    return True
 
 
-def _advance_terminal_provider(
-    repository, number, state, subject, client, now, publisher, checks, comments
-):
+def _advance_terminal_provider(step, checks, comments):
     """Distinguish an eligible fallback from a result that requires operator review."""
+    state = step.state
     provider_name, provider = _terminal_provider_check(
         checks, state["phase"], state["checks_after"]
     )
-    if provider is not None:
-        target = _terminal_fallback_target(state["phase"], provider_name, provider)
-        if target is not None:
-            require_no_unclassified_feedback(repository, number, state, comments, client)
-            require_clear_formal_reviews(repository, number, state["head"], state["base"], client)
-            if target == "greptile":
-                target = greptile_fallback_target()
-            send_command(repository, number, state, target, subject, client, now, publisher)
-            return
-        if (
-            state["phase"] == "greptile"
-            and greptile_completed_check(checks)
-            and now - instant(state["sent"]) <= REVIEW_TIMEOUT
-        ):
-            return
-        raise VerificationError(
-            "Provider ended without substantive completion. Inspect its result and findings"
-        )
-    if now - instant(state["sent"]) > REVIEW_TIMEOUT:
-        raise VerificationError(
-            "Review completion is uncertain. No overlapping fallback was requested"
-        )
+    if provider is None:
+        if step.age("sent") > REVIEW_TIMEOUT:
+            raise VerificationError(
+                "Review completion is uncertain. No overlapping fallback was requested"
+            )
+        return
+    target = _terminal_fallback_target(state["phase"], provider_name, provider)
+    if target is not None:
+        _advance_documented_fallback(step, target, comments)
+        return
+    if _waiting_for_greptile_publication(step, checks):
+        return
+    raise VerificationError(
+        "Provider ended without substantive completion. Inspect its result and findings"
+    )
 
 
-def _matches_frozen_draft(repository, current, state, client):
-    """Confirm the draft and live base still match the original request."""
+def _waiting_for_greptile_publication(step, checks):
+    """Leave time for a successful Greptile check to publish its verified review."""
+    return (
+        step.state["phase"] == "greptile"
+        and greptile_completed_check(checks)
+        and step.age("sent") <= REVIEW_TIMEOUT
+    )
+
+
+def _advance_documented_fallback(step, target, comments):
+    """Require clean review evidence before a technically eligible fallback."""
+    state = step.state
+    require_no_unclassified_feedback(step.repository, step.number, state, comments, step.client)
+    require_clear_formal_reviews(
+        step.repository, step.number, state["head"], state["base"], step.client
+    )
+    step.request(greptile_fallback_target() if target == "greptile" else target)
+
+
+def _unchanged_draft(current, state):
+    """Match the original Draft metadata before any live base lookup."""
     return (
         current.get("state") == "open"
         and current.get("draft") is True
         and current.get("head", {}).get("sha") == state["head"]
         and current.get("base", {}).get("sha") == state["base"]
-        and client.get(f"repos/{repository}/git/ref/heads/main").get("object", {}).get("sha")
-        == state["base"]
     )
+
+
+def _matches_frozen_draft(repository, current, state, client):
+    """Confirm the draft and live base still match the original request."""
+    return _unchanged_draft(current, state) and _main_matches(repository, state["base"], client)
 
 
 def _fresh_provider_feedback(state, comments):
@@ -1206,61 +1284,97 @@ def _fresh_provider_feedback(state, comments):
     return fresh
 
 
+def _confirm_pending_publication(step, comments):
+    """Recover a unique publication receipt or leave an actionable blocked state."""
+    state = step.state
+    if state["phase"] != "sending":
+        return True
+    published = _recover_command_receipt(state, comments)
+    if published is None:
+        return step.block("sending")
+    _record_publication(step, published["id"], published["created_at"])
+    return True
+
+
+def _advance_waiting(step):
+    """Resume an explicitly timed CodeRabbit request without crossing the retry boundary."""
+    resume = step.state["resume"]
+    if resume is None:
+        return step.block("retry")
+    if step.now >= instant(resume):
+        step.request("quota")
+
+
+def _advance_active_phase(step, checks, comments):
+    """Dispatch only the next phase allowed by the previously recorded provider state."""
+    phase = step.state["phase"]
+    fresh = _fresh_provider_feedback(step.state, comments)
+    if phase == "waiting":
+        return _advance_waiting(step)
+    if phase in {"quota", "coderabbit"} and _advance_coderabbit(step, checks, fresh):
+        return None
+    if phase == "codex":
+        if step.age("sent") > REVIEW_TIMEOUT:
+            raise VerificationError(
+                "Codex completion is uncertain. Inspect its published review state"
+            )
+        return None
+    if not _advance_greptile_credit(step, checks, fresh):
+        _advance_terminal_provider(step, checks, comments)
+    return None
+
+
 def advance(repository, number, state, comments, client, now, publisher=None):
     """Resume one request using fresh provider metadata, without interpreting findings as failures."""
     if state["phase"] in TERMINAL:
-        return
+        return None
     current = client.get(f"repos/{repository}/pulls/{number}")
-    subject = current["node_id"]
+    runtime = _ReviewRuntime(repository, client, now, publisher)
+    step = _ReviewStep(runtime, number, state, current["node_id"])
     if not _matches_frozen_draft(repository, current, state, client):
         state.update(
             phase="superseded",
             message="The frozen Draft or main changed. Request review of the updated revision explicitly.",
         )
-        save_state(state, subject, client)
-        return
-    if now - instant(state["started"]) > REQUEST_TIMEOUT:
+        step.save()
+        return None
+    if step.age("started") > REQUEST_TIMEOUT:
         raise VerificationError(
             "Review request expired. Inspect provider state before requesting again"
         )
     checks = current_checks(repository, state["head"], client)
-    if _complete_substantive_review(repository, number, state, subject, client, checks):
-        return
-    if state["phase"] == "sending":
-        published = _recover_command_receipt(state, comments)
-        if published is None:
-            return block_request(state, subject, client, category="sending")
-        record_publication(state, published["id"], published["created_at"], subject, client)
-    if state["phase"] == "coderabbit" and now - instant(state["sent"]) > REVIEW_TIMEOUT:
-        return block_request(state, subject, client, category="coderabbit")
-    fresh = _fresh_provider_feedback(state, comments)
-    if state["phase"] == "waiting":
-        if state["resume"] is None:
-            return block_request(state, subject, client, category="retry")
-        if now >= instant(state["resume"]):
-            send_command(repository, number, state, "quota", subject, client, now, publisher)
-        return
-    if state["phase"] in {"quota", "coderabbit"} and _advance_coderabbit(
-        repository, number, state, subject, client, now, publisher, checks, fresh
-    ):
-        return
-    if state["phase"] == "codex":
-        if now - instant(state["sent"]) > REVIEW_TIMEOUT:
-            raise VerificationError(
-                "Codex completion is uncertain. Inspect its published review state"
-            )
-        return
-    if _advance_greptile_credit(
-        repository, number, state, subject, client, now, publisher, checks, fresh
-    ):
-        return
-    _advance_terminal_provider(
-        repository, number, state, subject, client, now, publisher, checks, comments
-    )
+    if _complete_substantive_review(step, checks):
+        return None
+    if not _confirm_pending_publication(step, comments):
+        return False
+    if state["phase"] == "coderabbit" and step.age("sent") > REVIEW_TIMEOUT:
+        return step.block("coderabbit")
+    return _advance_active_phase(step, checks, comments)
 
 
-def _pending_command(repository, number, state, comments, client):
-    """Find the latest still-authorized command from the durable PR inbox."""
+class _ReviewRuntime:
+    """Carry one workflow's repository, clock and distinct reader/publisher pair."""
+
+    def __init__(self, repository, client, now, publisher):
+        """Keep repository and clock fixed for the workflow event."""
+        self.repository = repository
+        self.client = client
+        self.now = now
+        self.publisher = publisher
+
+    def pull(self, number):
+        """Read one PR from the already authenticated repository boundary."""
+        return self.client.get(f"repos/{self.repository}/pulls/{number}")
+
+    def process(self, number, command_id=None):
+        """Send an event or sweep row through the same review inbox."""
+        return process_pr(
+            self.repository, number, self.client, self.now, command_id, self.publisher
+        )
+
+
+def _pending_commands(state, comments):
+    """Select unconsumed syntactically valid explicit commands newest first."""
     consumed = state["consumed"] if state else 0
     pending = [
         row
@@ -1269,14 +1383,22 @@ def _pending_command(repository, number, state, comments, client):
         and github_user(row.get("user"))
         and row["id"] > consumed
     ]
-    current = client.get(f"repos/{repository}/pulls/{number}") if pending else None
+    return pending
+
+
+def _pending_command(runtime, number, state, comments):
+    """Find the latest still-authorized command from the durable PR inbox."""
+    pending = _pending_commands(state, comments)
+    if not pending:
+        return None
+    current = runtime.pull(number)
     permissions = {}
     for candidate in sorted(pending, key=lambda row: row["id"], reverse=True):
         user = candidate["user"]
         identity = (user["id"], user["login"])
         if identity not in permissions:
             permissions[identity] = requester_authorized_on_pr(
-                repository, candidate, current, client
+                runtime.repository, candidate, current, runtime.client
             )
         if permissions[identity]:
             return candidate["id"]
@@ -1292,67 +1414,93 @@ def _explicit_command(comments, command_id):
     return commands[0]
 
 
-def _advance_saved_request(repository, number, state, comments, client, now, publisher):
+def _failure_category(error):
+    """Publish only an owned failure category, independent of the exception text."""
+    if isinstance(error, CommandAccountError):
+        return "publisher"
+    if isinstance(error, RequesterAuthorityError):
+        return "requester"
+    return None
+
+
+def _advance_saved_request(runtime, number, state, comments):
     """Persist an actionable failure except while publication is still uncertain."""
     try:
-        return advance(repository, number, state, comments, client, now, publisher) is not False
+        return (
+            advance(
+                runtime.repository,
+                number,
+                state,
+                comments,
+                runtime.client,
+                runtime.now,
+                runtime.publisher,
+            )
+            is not False
+        )
     except VerificationError as error:
         if state["phase"] == "sending":
             raise
-        subject = client.get(f"repos/{repository}/pulls/{number}")["node_id"]
-        if isinstance(error, CommandAccountError):
-            category = "publisher"
-        elif isinstance(error, RequesterAuthorityError):
-            category = "requester"
-        else:
-            category = None
-        return block_request(state, subject, client, category=category)
+        subject = runtime.pull(number)["node_id"]
+        return block_request(state, subject, runtime.client, category=_failure_category(error))
+
+
+def _consume_same_head_command(runtime, number, state, command):
+    """Consume only a verified command for the active revision without requesting new work."""
+    current = runtime.pull(number)
+    if not state or state["head"] != current.get("head", {}).get("sha"):
+        return False
+    if state["phase"] in {"blocked", "superseded"}:
+        return False
+    require_requester(runtime.repository, number, command, runtime.client)
+    state["consumed"] = command["id"]
+    save_state(state, current["node_id"], runtime.client)
+    return True
+
+
+def _handle_explicit_command(runtime, number, state, command):
+    """Tell the inbox when the command has already been consumed or creates a new request."""
+    if state and command["id"] <= state["consumed"]:
+        return True
+    if _consume_same_head_command(runtime, number, state, command):
+        return False
+    _start_request(runtime, number, command)
+    return True
 
 
 def process_pr(repository, number, client, now, command_id=None, publisher=None):
     """Serialize explicit requests and advance the current durable request."""
-    if type(number) is not int or number <= 0:
+    if not _valid_pr_number(number):
         raise VerificationError("Invalid review PR number")
+    runtime = _ReviewRuntime(repository, client, now, publisher)
     comments = comments_for(repository, number, client)
     state = read_state(comments)
     if command_id is None:
         # A queued Actions event can be replaced without losing the comment.
-        command_id = _pending_command(repository, number, state, comments, client)
+        command_id = _pending_command(runtime, number, state, comments)
     if command_id is not None:
         command = _explicit_command(comments, command_id)
-        if state and command_id <= state["consumed"]:
-            return True
-        current = client.get(f"repos/{repository}/pulls/{number}")
-        if (
-            state
-            and state["head"] == current.get("head", {}).get("sha")
-            and state["phase"] not in {"blocked", "superseded"}
-        ):
-            require_requester(repository, number, command, client)
-            state["consumed"] = command_id
-            save_state(state, current["node_id"], client)
-        else:
-            start_request(repository, number, command, client, now, publisher)
+        if _handle_explicit_command(runtime, number, state, command):
             return True
     if state:
-        return _advance_saved_request(repository, number, state, comments, client, now, publisher)
+        return _advance_saved_request(runtime, number, state, comments)
     return True
 
 
 def _trusted_repository(event):
     repository = environ["GITHUB_REPOSITORY"]
-    if (
-        environ.get("GITHUB_REF") != "refs/heads/main"
-        or event.get("repository", {}).get("default_branch") != "main"
-        or event.get("repository", {}).get("full_name") != repository
-        or repository != UPSTREAM_REPOSITORY
-        or not re.fullmatch(r"[A-Za-z0-9_-]+/[A-Za-z0-9_.-]+", repository)
-    ):
+    event_repository = event.get("repository", {})
+    context = (
+        environ.get("GITHUB_REF"),
+        event_repository.get("default_branch"),
+        event_repository.get("full_name"),
+    )
+    if context != ("refs/heads/main", "main", repository) or repository != UPSTREAM_REPOSITORY:
         raise VerificationError("Review orchestration requires trusted main")
     return repository
 
 
-def _process_issue_comment(event, repository, client, now, publisher):
+def _process_issue_comment(event, runtime):
     if event.get("action") not in {"created", "edited"} or not event.get("issue", {}).get(
         "pull_request"
     ):
@@ -1361,25 +1509,22 @@ def _process_issue_comment(event, repository, client, now, publisher):
     number = event["issue"]["number"]
     explicit = event["action"] == "created" and comment.get("body", "").strip() == REVIEW_COMMAND
     if explicit or any(is_bot(comment, login) for login in PROVIDER_BOT_LOGINS):
-        return process_pr(
-            repository, number, client, now, comment["id"] if explicit else None, publisher
-        )
+        return runtime.process(number, comment["id"] if explicit else None)
     return True
 
 
-def _sweep_open_requests(repository, client, now, publisher):
+def _sweep_open_requests(runtime):
     """Visit the complete bounded inventory, even when one PR cannot advance."""
     failed = False
     for page in range(1, MAX_PAGES + 1):
-        pulls = client.get_list(f"repos/{repository}/pulls?state=open&per_page=100&page={page}")
+        pulls = runtime.client.get_list(
+            f"repos/{runtime.repository}/pulls?state=open&per_page=100&page={page}"
+        )
         if len(pulls) > 100:
             raise VerificationError("Invalid open PR inventory")
         for pull in pulls:
             try:
-                if (
-                    process_pr(repository, pull["number"], client, now, publisher=publisher)
-                    is False
-                ):
+                if runtime.process(pull["number"]) is False:
                     failed = True
             except (VerificationError, KeyError, TypeError, ValueError, OSError):
                 failed = True
@@ -1391,9 +1536,9 @@ def _sweep_open_requests(repository, client, now, publisher):
     raise VerificationError("Open PR inventory exceeds the page limit")
 
 
-def _run_event(event_name, event, repository, client, now, publisher):
+def _run_event(event_name, event, runtime):
     if event_name == "issue_comment":
-        return _process_issue_comment(event, repository, client, now, publisher)
+        return _process_issue_comment(event, runtime)
     if event_name not in {"schedule", "workflow_dispatch", "check_run"}:
         raise VerificationError("Unsupported review orchestration event")
     if event_name == "check_run" and event.get("check_run", {}).get("app", {}).get("id") not in {
@@ -1403,7 +1548,7 @@ def _run_event(event_name, event, repository, client, now, publisher):
         CODEX_APP_ID,
     }:
         return True
-    return _sweep_open_requests(repository, client, now, publisher)
+    return _sweep_open_requests(runtime)
 
 
 def main():
@@ -1414,11 +1559,8 @@ def main():
         client = GitHub(environ["GITHUB_TOKEN"])
         command_token = environ.get("OEP_REVIEW_COMMAND_TOKEN")
         publisher = GitHub(command_token) if command_token else None
-        now = datetime.now(UTC)
-        if (
-            _run_event(environ["GITHUB_EVENT_NAME"], event, repository, client, now, publisher)
-            is False
-        ):
+        runtime = _ReviewRuntime(repository, client, datetime.now(UTC), publisher)
+        if _run_event(environ["GITHUB_EVENT_NAME"], event, runtime) is False:
             return 1
     except (VerificationError, KeyError, TypeError, ValueError, OSError):
         print("Review orchestration stopped. Inspect the workflow and PR status before any retry.")

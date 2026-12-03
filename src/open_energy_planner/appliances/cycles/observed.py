@@ -11,6 +11,23 @@ from .model import ApplianceWork, instant, restore_profile
 OBSERVATION_MAX_AGE_SECONDS = 2 * SAMPLE_SECONDS
 
 
+def _new_recent_observation(previous, observed_until, now):
+    """Admit only forward-moving evidence within the live observation window."""
+    if previous and observed_until <= instant(previous["observed_until"]):
+        return False
+    return timedelta(0) <= now - observed_until <= timedelta(seconds=OBSERVATION_MAX_AGE_SECONDS)
+
+
+def _keep_running_observation(current, previous, power_entity, learned_profile):
+    """Freeze a copy of the profile at the observed start and retain it on later updates."""
+    same_start = previous and previous["started_at"] == current["started_at"]
+    return {
+        **current,
+        "power_entity": power_entity,
+        "profile": deepcopy(previous.get("profile") if same_start else learned_profile),
+    }
+
+
 def observe(settings, rows, cycles, activity, power_entity, now, *, observed_until=None):
     """Persist recent evidence and return whether a new running observation was accepted.
 
@@ -22,20 +39,14 @@ def observe(settings, rows, cycles, activity, power_entity, now, *, observed_unt
         return False
     observed_until = observed_until or instant(rows[-1]["at"]) + timedelta(seconds=SAMPLE_SECONDS)
     previous = settings.get("observed_run")
-    if previous and observed_until <= instant(previous["observed_until"]):
-        return False
-    if not timedelta(0) <= now - observed_until <= timedelta(seconds=OBSERVATION_MAX_AGE_SECONDS):
+    if not _new_recent_observation(previous, observed_until, now):
         return False
     if activity.get("running"):
-        current = activity["running"]
-        same = previous and previous["started_at"] == current["started_at"]
-        settings["observed_run"] = {
-            **current,
-            "power_entity": power_entity,
-            "profile": deepcopy(previous.get("profile") if same else settings.get("profile")),
-        }
+        settings["observed_run"] = _keep_running_observation(
+            activity["running"], previous, power_entity, settings.get("profile")
+        )
         return True
-    elif previous and previous["status"] not in ("complete", "idle"):
+    if previous and previous["status"] not in ("complete", "idle"):
         settings["observed_run"] = _finish_observation(previous, cycles, activity, observed_until)
     return False
 

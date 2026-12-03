@@ -87,7 +87,7 @@ def inline_native_weights(value):
     return False
 
 
-def _next_id(connection, table):
+def next_archive_id(connection, table):
     """Allocate above the greatest live ID under the shared writer guard.
 
     IDs are private and can be copied to any backend without resetting a sequence.
@@ -129,7 +129,7 @@ def _target_ids(connection, hashes):
         )
         missing = [target for target in batch if target not in found]
         if missing:
-            first = _next_id(connection, DOCUMENT_LINK_TARGETS)
+            first = next_archive_id(connection, DOCUMENT_LINK_TARGETS)
             additions = dict(zip(missing, range(first, first + len(missing)), strict=True))
             connection.execute(
                 DOCUMENT_LINK_TARGETS.insert(),
@@ -187,7 +187,7 @@ def _write_links(connection, kind, namespace, references, owners, old_targets):
     """Persist changed links and reclaim dictionary entries no longer in use."""
     missing = [name for name, hashes in references.items() if hashes and name not in owners]
     if missing:
-        first = _next_id(connection, DOCUMENT_LINK_OWNERS)
+        first = next_archive_id(connection, DOCUMENT_LINK_OWNERS)
         additions = dict(zip(missing, range(first, first + len(missing)), strict=True))
         connection.execute(
             DOCUMENT_LINK_OWNERS.insert(),

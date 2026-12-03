@@ -87,30 +87,31 @@ def _parse_source_binding(raw):
     quantity = raw.get("quantity")
     if not re.fullmatch(r"sensor\.[a-z0-9_]+", entity) or quantity not in UNITS:
         raise ValueError("Select a supported sensor quantity")
-    required, multiplier = raw.get("required", True), raw.get("multiplier", 1)
     age = number(
         raw.get("maximum_age_s", MAX_READING_AGE_SECONDS),
         minimum=1,
         maximum=MAX_SOURCE_AGE_SECONDS,
     )
     attribute = raw.get("timestamp_attribute")
-    if type(required) is not bool or type(multiplier) is not int or multiplier not in (-1, 1):
-        raise ValueError("Invalid source direction or required flag")
-    if quantity != "power" and multiplier != 1:
-        raise ValueError("Only power sources support direction inversion")
+    required, multiplier = _source_direction(raw, quantity)
     if attribute is not None:
         identifier(attribute)
     return SourceSpec(key, entity, quantity, required, multiplier, age, attribute)
 
 
+def _source_direction(raw, quantity):
+    """Validate presence and direction together before accepting source metadata."""
+    required, multiplier = raw.get("required", True), raw.get("multiplier", 1)
+    if type(required) is not bool or type(multiplier) is not int or multiplier not in (-1, 1):
+        raise ValueError("Invalid source direction or required flag")
+    if quantity != "power" and multiplier != 1:
+        raise ValueError("Only power sources support direction inversion")
+    return required, multiplier
+
+
 def _validate_source_roles(specs):
     """Require the primary grid and validate quantity and presence rules across sensors."""
-    if len({spec.key for spec in specs}) != len(specs) or not any(
-        source.required for source in specs
-    ):
-        raise ValueError("Unique source keys and at least one required source are needed")
-    if not any(spec.key == "grid.power" and spec.required for spec in specs):
-        raise ValueError("The grid power source is required")
+    _require_source_keys(specs)
     expected = {
         "grid.power": "power",
         "battery.power": "power",
@@ -121,17 +122,34 @@ def _validate_source_roles(specs):
     }
     if any(spec.key in expected and spec.quantity != expected[spec.key] for spec in specs):
         raise ValueError("Source role has an incompatible quantity")
+    _validate_grid_extension(
+        specs, "grid.power.", "power", "Every additional grid power source must be required power"
+    )
+    _validate_grid_extension(
+        specs,
+        "grid.export_energy.",
+        "energy",
+        "Every additional export meter must be required energy",
+    )
+
+
+def _require_source_keys(specs):
+    """Ensure every source has its own key and the installation has required grid power."""
+    if len({spec.key for spec in specs}) != len(specs) or not any(
+        source.required for source in specs
+    ):
+        raise ValueError("Unique source keys and at least one required source are needed")
+    if not any(spec.key == "grid.power" and spec.required for spec in specs):
+        raise ValueError("The grid power source is required")
+
+
+def _validate_grid_extension(specs, prefix, quantity, error_message):
+    """Require each secondary grid meter to provide its assigned quantity."""
     if any(
-        spec.key.startswith("grid.power.") and (spec.quantity != "power" or not spec.required)
+        spec.key.startswith(prefix) and (spec.quantity != quantity or not spec.required)
         for spec in specs
     ):
-        raise ValueError("Every additional grid power source must be required power")
-    if any(
-        spec.key.startswith("grid.export_energy.")
-        and (spec.quantity != "energy" or not spec.required)
-        for spec in specs
-    ):
-        raise ValueError("Every additional export meter must be required energy")
+        raise ValueError(error_message)
 
 
 def _validate_distinct_grid_meters(specs):
