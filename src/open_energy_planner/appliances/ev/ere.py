@@ -237,6 +237,11 @@ class BookingCredit:
         """Measured gross import and conservative future background import."""
         return self.measured_import_kwh + self.background_import_kwh
 
+    def incremental_income(self, charging, attributable):
+        """Value only the eligible increase over the frozen booking baseline."""
+        eligible = min(self.base_charge + charging, self.base_import + attributable)
+        return max(0, eligible - self.baseline) * self.rate
+
     def applies(self, step):
         """Use only intervals contained in the booking period."""
         return (
@@ -261,6 +266,11 @@ def solar_surplus(problem, step):
     return max(0, available_ac - step.load_kwh)
 
 
+def attributable_charge(charging, net_import, surplus):
+    """Bound booked charging by non-solar charging and attributable grid import."""
+    return min(max(0, net_import), max(0, charging - surplus))
+
+
 def credit_income(problem, flows):
     """Independently settle projected incremental revenue from physical evidence."""
     income = 0.0
@@ -275,7 +285,6 @@ def credit_income(problem, flows):
             ac = sum(row.ac_kwh for row in flow.ev if row.session_id in sessions)
             charging += ac
             net_import = flow.grid_import - sum(row.import_kwh for row in flow.inverters)
-            attributable += min(max(0, net_import), max(0, ac - solar_surplus(problem, step)))
-        eligible = min(credit.base_charge + charging, credit.base_import + attributable)
-        income += max(0, eligible - credit.baseline) * credit.rate
+            attributable += attributable_charge(ac, net_import, solar_surplus(problem, step))
+        income += credit.incremental_income(charging, attributable)
     return income

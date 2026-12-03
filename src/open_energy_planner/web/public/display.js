@@ -87,6 +87,24 @@ export function planStrategy(value) {
 export function planName(plan) {
     return `${when(plan.generated_at)}: ${planStrategy(plan.strategy)}`;
 }
+/** Only reorder numeric fields when Home Assistant explicitly chooses their order. */
+function numericDateOrder(locale, format) {
+    if (!Object.hasOwn(DATE_FIELD_ORDERS, locale.date_format)) return undefined;
+    if (format.month && !["numeric", "2-digit"].includes(format.month)) return undefined;
+    if (format.dateStyle && format.dateStyle !== "short") return undefined;
+    return DATE_FIELD_ORDERS[locale.date_format];
+}
+
+/** Reorder the date fields without rewriting time, locale literals or calendar values. */
+function reorderNumericDate(rendered, parts, order) {
+    const dateParts = parts.filter(part => order.includes(part.type));
+    if (dateParts.length !== 3) return rendered;
+    const first = parts.indexOf(dateParts[0]), last = parts.indexOf(dateParts.at(-1));
+    const original = parts.slice(first, last + 1).map(part => part.value).join("");
+    const separator = parts.slice(first, last).find(part => part.type === "literal")?.value || "/";
+    return rendered.replace(original, order.map(name => dateParts.find(part => part.type === name).value).join(separator));
+}
+
 /** Show minute precision in HA time or an explicit source zone, overriding options.timeZone without changing stored instants. */
 export function when(value, options = {}, zone = timeZone) {
     const hasStyle = options.dateStyle !== undefined || options.timeStyle !== undefined;
@@ -96,15 +114,10 @@ export function when(value, options = {}, zone = timeZone) {
     if (["full", "long", "medium"].includes(format.timeStyle)) format.timeStyle = "short";
     const locale = homeAssistantLocale(), language = dateLanguage(locale, format), instant = new Date(value);
     const rendered = instant.toLocaleString(language, format);
-    const order = Object.hasOwn(DATE_FIELD_ORDERS, locale.date_format) ? DATE_FIELD_ORDERS[locale.date_format] : undefined;
-    if (!order || (format.month && !["numeric", "2-digit"].includes(format.month)) || (format.dateStyle && format.dateStyle !== "short")) return rendered;
+    const order = numericDateOrder(locale, format);
+    if (!order) return rendered;
     const parts = new Intl.DateTimeFormat(language, format).formatToParts(instant);
-    const dateParts = parts.filter(part => order.includes(part.type));
-    if (dateParts.length !== 3) return rendered;
-    const first = parts.indexOf(dateParts[0]), last = parts.indexOf(dateParts.at(-1));
-    const original = parts.slice(first, last + 1).map(part => part.value).join("");
-    const separator = parts.slice(first, last).find(part => part.type === "literal")?.value || "/";
-    return rendered.replace(original, order.map(name => dateParts.find(part => part.type === name).value).join(separator));
+    return reorderNumericDate(rendered, parts, order);
 }
 /** Present a calendar date without shifting its day. Timestamp dates still use installation time. */
 export function dateLabel(value) {

@@ -545,7 +545,8 @@ def register(
 
         Supplying either query bound requires both start and end as increasing,
         timezone-aware ISO timestamps. This mode returns only window_summary's
-        period, scenario amounts/issues and original valuation basis. It omits
+        period, original price provenance, scenario amounts/issues (including any optimizer
+        ERE projection), and original valuation basis. It omits
         the plan, evidence and separate valuation data.
 
         Raises:

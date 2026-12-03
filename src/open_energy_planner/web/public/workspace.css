@@ -191,6 +191,9 @@
 .chart-tooltip td { padding:3px 4px; border:0; color:inherit; font-size:12px; vertical-align:top; }
 .chart-tooltip .chart-linked-cost { margin:0 0 8px; }
 .chart-tooltip .chart-linked-cost th { position:static; padding:3px 4px; border:0; background:none; color:inherit; text-align:start; font-size:inherit; font-weight:400; }
+.chart-tooltip .price-day-costs th[scope="col"] { text-align:end; }
+.chart-tooltip .price-day-costs tfoot th { vertical-align:top; }
+.chart-tooltip .price-day-costs .chart-tooltip-total th { border-top:1px solid #ffffff40; font-weight:600; padding-top:6px; }
 .chart-linked-cost th[scope="rowgroup"] { font-weight:700; }
 .chart-linked-cost tbody + tbody th[scope="rowgroup"] { padding-top:7px; border-top:1px solid #ffffff40; }
 .chart-tooltip .chart-linked-rates tr:first-child > * { padding-top:7px; border-top:1px solid #ffffff40; }

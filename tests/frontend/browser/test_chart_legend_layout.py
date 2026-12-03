@@ -127,7 +127,7 @@ def _assert_linked_plot_layout_and_inspection(page, optimizer):
     assert plan.evaluate("canvas => Chart.getChart(canvas).scales.x.options.display") is False
     assert price.evaluate("canvas => Chart.getChart(canvas).scales.x.options.display") is True
     expect(plan.locator("..").get_by_role("list", name="Chart calendar days")).to_be_visible()
-    expect(price.locator("..").get_by_role("list", name="Chart calendar days")).to_have_count(0)
+    expect(price.locator("..").get_by_role("list", name="Chart calendar days")).to_be_visible()
     scales = page.evaluate("""() => ["plan-chart", "price-chart"].map(id => {
         const chart = Chart.getChart(id);
         return [chart.scales.x.min, chart.scales.x.max, chart.chartArea.left, chart.chartArea.right];
