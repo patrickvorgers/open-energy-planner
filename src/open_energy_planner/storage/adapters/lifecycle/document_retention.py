@@ -85,29 +85,35 @@ def _valid_cursor(stage, cursor):
         return False
 
 
+def _index_document_page(connection, cursor, now):
+    """Index the next page, sharing block lookups and decoding ordinary documents one at a time."""
+    query = select(DOCUMENTS).order_by(DOCUMENTS.c.namespace, DOCUMENTS.c.name)
+    if cursor is not None:
+        query = query.where(_after_pair(DOCUMENTS.c.namespace, DOCUMENTS.c.name, cursor))
+    rows = connection.execute(query.limit(REFERENCE_BACKFILL_BATCH_ROWS)).mappings().all()
+    forecasts = unpack_documents(
+        connection,
+        (
+            (position, row["payload"])
+            for position, row in enumerate(rows)
+            if row["payload"].startswith(FORECAST_PAYLOAD_PREFIX)
+        ),
+    )
+    for position, row in enumerate(rows):
+        value = (
+            forecasts[position]
+            if position in forecasts
+            else unpack_document(connection, row["payload"])
+        )
+        index_document(connection, row["namespace"], row["name"], value, now)
+    return rows
+
+
 def _backfill(connection, progress, now):
     """Index one bounded legacy batch, requiring both owner classes before enabling expiry."""
     cursor = progress["after"]
     if progress["stage"] == "documents":
-        query = select(DOCUMENTS).order_by(DOCUMENTS.c.namespace, DOCUMENTS.c.name)
-        if cursor is not None:
-            query = query.where(_after_pair(DOCUMENTS.c.namespace, DOCUMENTS.c.name, cursor))
-        rows = connection.execute(query.limit(REFERENCE_BACKFILL_BATCH_ROWS)).mappings().all()
-        forecasts = unpack_documents(
-            connection,
-            (
-                (position, row["payload"])
-                for position, row in enumerate(rows)
-                if row["payload"].startswith(FORECAST_PAYLOAD_PREFIX)
-            ),
-        )
-        for position, row in enumerate(rows):
-            value = (
-                forecasts[position]
-                if position in forecasts
-                else unpack_document(connection, row["payload"])
-            )
-            index_document(connection, row["namespace"], row["name"], value, now)
+        rows = _index_document_page(connection, cursor, now)
         return (
             {"stage": "documents", "after": [rows[-1]["namespace"], rows[-1]["name"]]}
             if len(rows) == REFERENCE_BACKFILL_BATCH_ROWS
