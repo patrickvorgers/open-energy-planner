@@ -30,6 +30,7 @@ from open_energy_planner.storage.adapters.payloads import (
 
 FORECAST_PAYLOAD_PREFIX = "oep:forecast-blocks:"
 BLOCK_SECONDS = 6 * 3600
+BLOCK_COMPRESSION_LEVEL = 6
 BATCH_IDS = 128
 SERIES_FIELDS = {"steps", "energies"}
 ARCHIVE_KINDS = {("solar", "forecast"), ("demand", "forecast"), ("demand", "consumer-forecast")}
@@ -107,7 +108,7 @@ def _binary(raw):
     """Compress individual blocks when profitable, within the shared JSON byte bound."""
     if len(raw) > MAX_COMPRESSED_JSON_BYTES:
         return raw
-    compressed = gzip.compress(raw, compresslevel=6, mtime=0)
+    compressed = gzip.compress(raw, compresslevel=BLOCK_COMPRESSION_LEVEL, mtime=0)
     return min(raw, compressed, key=len)
 
 

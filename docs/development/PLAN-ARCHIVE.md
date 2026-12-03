@@ -265,7 +265,9 @@ boundaries. It shares identical whole arrays and can address a contiguous
 matching range within an already stored complete block. If an edge range has
 different values or no matching full block, it stores the exact partial block.
 The forecast window, interval precision and model provenance are unchanged.
-Mutable pointers, prices and weather snapshots retain their own storage paths.
+Both the block payload and its forecast manifest use their own compression path.
+Background text recompression skips them. Mutable pointers, prices and weather
+snapshots retain their own storage paths.
 
 New writes use the shared schema. An existing development SQLite archive can
 be rewritten through external maintenance while the app is stopped. The

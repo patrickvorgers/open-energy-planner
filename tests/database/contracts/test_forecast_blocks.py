@@ -3,37 +3,24 @@
 import json
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from hashlib import sha256
 
 import pytest
 from sqlalchemy import event, func, select
 
 from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle.document_retention import maintain_documents
-from open_energy_planner.storage.adapters.lifecycle.schema import DOCUMENT_METADATA, FORECAST_BLOCKS
+from open_energy_planner.storage.adapters.lifecycle.retention import recompress
+from open_energy_planner.storage.adapters.lifecycle.schema import (
+    DOCUMENT_METADATA,
+    DOCUMENTS,
+    FORECAST_BLOCKS,
+    SCHEMA,
+)
+from open_energy_planner.storage.adapters.payloads import encode_payload
 from tests.database.contracts.test_document_backends import archive  # noqa: F401
 from tests.database.support.document_retention import finish_index
-
-DAY = datetime(2026, 1, 1, tzinfo=UTC)
-FULL = "forecast-" + "a" * 64 + ".json"
-EDGE = "forecast-" + "b" * 64 + ".json"
-CHANGED = "forecast-" + "c" * 64 + ".json"
-
-
-def forecast(start, stop, *, changed=False):
-    """Build original quarter-hour values with auditable metadata and one nested array."""
-    return {
-        "forecast": {
-            "issued_at": (DAY + timedelta(minutes=15 * start)).isoformat(),
-            "steps": [
-                {
-                    "start": (DAY + timedelta(minutes=15 * index)).isoformat(),
-                    "duration_h": 0.25,
-                    "kwh": -0.0 if changed and index == start else index / 16,
-                }
-                for index in range(start, stop)
-            ],
-        }
-    }
+from tests.database.support.forecast_blocks import CHANGED, EDGE, FULL, forecast
 
 
 def _block_count(engine):
@@ -146,3 +133,39 @@ def _sql_capture(engine, callback):
         yield
     finally:
         event.remove(engine, "before_cursor_execute", callback)
+
+
+def test_background_recompression_preserves_block_forecasts(archive):  # noqa: F811
+    """Recompress old JSON while retaining the binary blocks and their readable manifest."""
+    engine, _ = archive
+    forecasts = SqlDocuments(engine, "demand")
+    maintenance = SqlDocuments(engine, "savings")
+    document = forecast(0, 24)
+    evidence = "".join(sha256(str(index).encode()).hexdigest() for index in range(160))
+    for step in document["forecast"]["steps"]:
+        step["evidence"] = evidence
+    forecasts.write(FULL, document)
+    manifest = select(DOCUMENTS.c.payload).where(DOCUMENTS.c.name == FULL)
+    with engine.connect() as connection:
+        initial_size = len(connection.scalar(manifest))
+    # Put the raw envelope just above the text compression floor, with its body below it.
+    document["evidence"] = "x" * (4097 - initial_size - len(',"evidence":""'))
+    forecasts.write(FULL, document)
+    old_payload = '{"evidence":"' + "repeated original value " * 400 + '"}'
+    with engine.begin() as connection:
+        connection.execute(
+            DOCUMENTS.insert().values(namespace="savings", name="legacy.json", payload=old_payload)
+        )
+        before = connection.scalar(manifest)
+        blocks_before = connection.scalars(select(FORECAST_BLOCKS.c.payload)).all()
+    assert len(before) == 4097
+    assert encode_payload(before) != before
+    assert len(blocks_before[0]) > 4096
+
+    assert sum(recompress(maintenance) for _ in range(len(SCHEMA.tables) + 1)) == 1
+    assert maintenance.read("legacy.json") == json.loads(old_payload)
+    assert forecasts.read(FULL) == document
+    assert FORECAST_BLOCKS.name not in maintenance.read("compression.json")["completed"]
+    with engine.connect() as connection:
+        assert connection.scalar(manifest) == before
+        assert connection.scalars(select(FORECAST_BLOCKS.c.payload)).all() == blocks_before

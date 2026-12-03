@@ -32,7 +32,7 @@ ROUTES = [
 
 def test_shared_forecast_blocks_transfer_without_source(route):
     """Both block owners survive transfer and the new database can allocate fresh numeric IDs."""
-    from tests.database.contracts.test_forecast_blocks import CHANGED, EDGE, FULL, forecast
+    from tests.database.support.forecast_blocks import CHANGED, EDGE, FULL, forecast
 
     (source, target), root = route
     repository = SqlPlanRepository(root / "source", engine=source)
