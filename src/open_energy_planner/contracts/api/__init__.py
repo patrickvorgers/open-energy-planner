@@ -276,7 +276,6 @@ class ContractAPI:
                 now,
                 self.bonus_counters.current,
                 self.live.configuration,
-                self.live.report,
                 identities={active_bonus.rule_id},
             )
         except ValueError:
@@ -452,7 +451,7 @@ class ContractAPI:
                 _add_saved_budget_opening(row, seed)
             live = _budget_live_sources(self)
             evidence = BonusCompiler().current_evidence(
-                contract, now, book, live.configuration, live.report, identities={rule.rule_id}
+                contract, now, book, live.configuration, identities={rule.rule_id}
             )[0]
             row.update(
                 used_kwh=evidence.initial_kwh,
