@@ -6,6 +6,27 @@ function visibleFocusTarget(element) {
     return element && element !== document.body && element.isConnected && !element.disabled && element.getClientRects().length > 0;
 }
 
+/** Wrap keyboard focus between the cancel and confirm buttons. */
+function wrapConfirmationFocus(event) {
+    if (event.key !== "Tab") return;
+    const [cancel, confirm] = event.currentTarget.querySelectorAll("button");
+    const origin = event.shiftKey ? cancel : confirm;
+    if (document.activeElement !== origin) return;
+    event.preventDefault();
+    const destination = event.shiftKey ? confirm : cancel;
+    destination.focus();
+}
+
+/** Cancel a click on the native backdrop outside the dialog bounds. */
+function dismissConfirmationBackdrop(event) {
+    const dialog = event.currentTarget;
+    if (event.target !== dialog) return;
+    const bounds = dialog.getBoundingClientRect();
+    const outsideHorizontally = event.clientX < bounds.left || event.clientX > bounds.right;
+    const outsideVertically = event.clientY < bounds.top || event.clientY > bounds.bottom;
+    if (outsideHorizontally || outsideVertically) dialog.close("cancel");
+}
+
 /** Build the native dialog and bind its keyboard and backdrop dismissals. */
 function createConfirmationDialog({title, message, confirmLabel}) {
     const dialog = document.createElement("dialog");
@@ -17,16 +38,8 @@ function createConfirmationDialog({title, message, confirmLabel}) {
     dialog.querySelector("h2").textContent = title;
     dialog.querySelector("p").textContent = message;
     dialog.querySelector(".confirmation-accept").textContent = confirmLabel;
-    dialog.addEventListener("keydown", event => {
-        if (event.key !== "Tab") return;
-        const buttons = dialog.querySelectorAll("button");
-        if (event.shiftKey && document.activeElement === buttons[0]) { event.preventDefault(); buttons[1].focus(); }
-        else if (!event.shiftKey && document.activeElement === buttons[1]) { event.preventDefault(); buttons[0].focus(); }
-    });
-    dialog.addEventListener("click", event => {
-        const bounds = dialog.getBoundingClientRect();
-        if (event.target === dialog && (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom)) dialog.close("cancel");
-    });
+    dialog.addEventListener("keydown", wrapConfirmationFocus);
+    dialog.addEventListener("click", dismissConfirmationBackdrop);
     return dialog;
 }
 

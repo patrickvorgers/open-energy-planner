@@ -142,6 +142,7 @@ REVIEW_METADATA_FILES = frozenset(
         ".github/workflows/review-orchestration.yaml",
     }
 )
+FOCUSED_CI_FILES = PROOF_CI_FILES | REVIEW_METADATA_FILES | {ADMISSION_WORKFLOW}
 CHECKS_WORKFLOW = ".github/workflows/checks.yaml"
 SETUP_PYTHON_REFERENCE = (
     r"(?m)^([ \t]*uses: actions/setup-python@)[0-9a-f]{40}(?:[ \t]+#[^\r\n]*)?[ \t]*$"
@@ -236,7 +237,7 @@ def is_pytest_module(path):
     return any(PurePosixPath(path).match(pattern) for pattern in PYTEST_MODULE_PATTERNS)
 
 
-def _import_dependencies(node, package, path, dynamic_names, builtin_import_names):
+def _import_dependencies(node, package, path, dynamic_loaders):
     """Return static import names, or None if an import cannot be resolved statically."""
     if isinstance(node, ast.Import):
         return [alias.name for alias in node.names]
@@ -249,31 +250,40 @@ def _import_dependencies(node, package, path, dynamic_names, builtin_import_name
             base = ".".join(parts[: len(parts) - node.level + 1] + ([base] if base else []))
         return [base, *(base + "." + alias.name for alias in node.names)]
     if isinstance(node, ast.Call):
-        return _dynamic_dependency(node, dynamic_names, builtin_import_names)
+        return _dynamic_dependency(node, dynamic_loaders)
     return ()
 
 
-def _dynamic_dependency(call, dynamic_names, builtin_import_names):
+def _dynamic_loader_kind(function, dynamic_loaders):
+    """Distinguish builtin and importlib loaders from unrelated callables."""
+    if isinstance(function, ast.Name):
+        return dynamic_loaders.get(function.id)
+    if isinstance(function, ast.Attribute):
+        return {"import_module": "importlib", "__import__": "builtin"}.get(function.attr)
+    return None
+
+
+def _literal_module_argument(call):
+    """Return one absolute literal module name, or preserve uncertainty."""
+    argument = next(iter(call.args), None)
+    if not isinstance(argument, ast.Constant):
+        return None
+    module = argument.value
+    return [module] if isinstance(module, str) and not module.startswith(".") else None
+
+
+def _dynamic_dependency(call, dynamic_loaders):
     """Resolve a recognized dynamic import, preserving uncertainty for nonliteral calls."""
-    function = call.func
-    if isinstance(function, ast.Name) and function.id in dynamic_names:
-        builtin_import = function.id in builtin_import_names
-    elif isinstance(function, ast.Attribute) and function.attr in {"import_module", "__import__"}:
-        builtin_import = function.attr == "__import__"
-    else:
+    kind = _dynamic_loader_kind(call.func, dynamic_loaders)
+    if kind is None:
         return ()
-    if builtin_import and (len(call.args) > 1 or call.keywords):
+    if kind == "builtin" and (len(call.args) > 1 or call.keywords):
         return None
-    if not call.args or not isinstance(call.args[0], ast.Constant):
-        return None
-    module = call.args[0].value
-    if not isinstance(module, str) or module.startswith("."):
-        return None
-    return [module]
+    return _literal_module_argument(call)
 
 
 def _dynamic_import_names(nodes):
-    """Recognize both built-in and aliased dynamic loaders in the parsed source."""
+    """Recognize aliased loaders, counting ambiguous named bindings as builtins."""
     aliases = {
         (alias.asname or alias.name, alias.name)
         for node in nodes
@@ -281,17 +291,21 @@ def _dynamic_import_names(nodes):
         for alias in node.names
         if (node.module, alias.name) in {("importlib", "import_module"), ("builtins", "__import__")}
     }
-    dynamic_names = {"__import__", "import_module"} | {name for name, _ in aliases}
-    builtin_names = {"__import__"} | {name for name, origin in aliases if origin == "__import__"}
-    return dynamic_names, builtin_names
+    names = dict.fromkeys({"import_module"} | {name for name, _ in aliases}, "importlib")
+    names.update(
+        dict.fromkeys(
+            {"__import__"} | {name for name, origin in aliases if origin == "__import__"}, "builtin"
+        )
+    )
+    return names
 
 
-def _indirect_loader(node, dynamic_names, direct_calls):
+def _indirect_loader(node, dynamic_loaders, direct_calls):
     """A reference outside a direct call can load a helper through another name."""
     if id(node) in direct_calls:
         return False
     if isinstance(node, ast.Name):
-        return isinstance(node.ctx, ast.Load) and node.id in dynamic_names
+        return isinstance(node.ctx, ast.Load) and node.id in dynamic_loaders
     if isinstance(node, ast.Attribute):
         return isinstance(node.ctx, ast.Load) and node.attr in {"import_module", "__import__"}
     return False
@@ -327,14 +341,14 @@ def _source_test_dependencies(path, source, test_modules):
     dependencies = set()
     has_dynamic_imports = False
     nodes = tuple(ast.walk(ast.parse(source, filename=path)))
-    dynamic_names, builtin_names = _dynamic_import_names(nodes)
+    dynamic_loaders = _dynamic_import_names(nodes)
     direct_calls = {id(node.func) for node in nodes if isinstance(node, ast.Call)}
     for node in nodes:
-        if _indirect_loader(node, dynamic_names, direct_calls):
+        if _indirect_loader(node, dynamic_loaders, direct_calls):
             has_dynamic_imports = True
         if _unclassified_test_declaration(node):
             raise ValueError("Unclassified pytest plugin or wildcard declarations require full CI")
-        names = _import_dependencies(node, package, path, dynamic_names, builtin_names)
+        names = _import_dependencies(node, package, path, dynamic_loaders)
         if names is None:
             has_dynamic_imports = True
             continue
@@ -410,13 +424,18 @@ def _app_storage_profile(module_directories, domain, ha_suites):
     return None
 
 
+def _is_app_wire_contract(path):
+    """Recognize shared app data contracts by their documented filenames."""
+    return path.stem in {"wire", "model"} or path.stem.endswith("_wire")
+
+
 def _app_source_profile(path, module):
     """Apply first-party app ownership after shared and explicit path overrides."""
     domain, separator, _ = module.partition("/")
     if not separator or domain not in DOMAIN_DIRECTORIES | {"storage"}:
         return "full"
     ha_suites = DOMAIN_HA_SUITES.get(domain, ())
-    if path.stem in {"wire", "model"} or path.stem.endswith("_wire"):
+    if _is_app_wire_contract(path):
         return focused_profile(
             "unit-app",
             "unit-ha-contract",
@@ -428,17 +447,15 @@ def _app_source_profile(path, module):
     storage_profile = _app_storage_profile(module_directories, domain, ha_suites)
     if storage_profile is not None:
         return storage_profile
+    if path.suffix != ".py":
+        return "full"
     domain_storage = "storage" in module_directories or path.stem == "storage"
-    return (
-        focused_profile(
-            "unit-app",
-            "unit-ha-contract",
-            "browser",
-            *ha_suites,
-            *(("databases",) if domain_storage else ()),
-        )
-        if path.suffix == ".py"
-        else "full"
+    return focused_profile(
+        "unit-app",
+        "unit-ha-contract",
+        "browser",
+        *ha_suites,
+        *(("databases",) if domain_storage else ()),
     )
 
 
@@ -479,15 +496,20 @@ def _integration_profile(path, name):
     return "full"
 
 
+def _is_documentation_path(path, name):
+    """Recognize the complete documentation tree and maintained Markdown sources."""
+    if name.startswith("docs/"):
+        return True
+    if path.suffix != ".md":
+        return False
+    if len(path.parts) > 1:
+        return path.parts[0] in DOCUMENTATION_DIRECTORIES
+    return name in DOCUMENTATION_FILES
+
+
 def _early_path_profile(path, name):
     """Recognize documentation and explicit boundaries that always require full CI."""
-    if name.startswith("docs/"):
-        return "documentation"
-    if path.suffix == ".md" and (
-        name in DOCUMENTATION_FILES
-        or len(path.parts) > 1
-        and path.parts[0] in DOCUMENTATION_DIRECTORIES
-    ):
+    if _is_documentation_path(path, name):
         return "documentation"
     if (
         name.startswith("tests/app/")
@@ -535,17 +557,24 @@ def path_profile(path):
         return early_profile
     if name == "src/open_energy_planner/installation/forecast_policy.py":
         return focused_profile("unit-app")
-    if name_is_shared_root(path) and path.name in APP_ROOT_PROFILES:
-        return APP_ROOT_PROFILES[path.name]
-    if name in PROOF_CI_FILES or name == ADMISSION_WORKFLOW or name in REVIEW_METADATA_FILES:
+    if name_is_shared_root(path) and (root_profile := APP_ROOT_PROFILES.get(path.name)):
+        return root_profile
+    if name in FOCUSED_CI_FILES:
         return "ci"
     if name in HA_CI_FILES:
         return focused_profile("ha")
+    directory_profile = _directory_profile(name)
+    return (
+        directory_profile if directory_profile is not None else _remaining_path_profile(path, name)
+    )
+
+
+def _directory_profile(name):
+    """Use the longest declared directory prefix so specific owners take precedence."""
     for directory in sorted(DIRECTORY_PROFILES, key=len, reverse=True):
-        profile = DIRECTORY_PROFILES[directory]
         if name.startswith(directory):
-            return profile
-    return _remaining_path_profile(path, name)
+            return DIRECTORY_PROFILES[directory]
+    return None
 
 
 def name_is_shared_root(path):
@@ -589,23 +618,32 @@ def _push_workflow_field(parents, indentation, line):
     return True
 
 
+def _workflow_field_lines(text):
+    """Yield the original offsets of nonempty, noncomment workflow lines."""
+    offset = 0
+    for line in text.splitlines(keepends=True):
+        if line.strip() and not line.lstrip().startswith("#"):
+            yield offset, line
+        offset += len(line)
+
+
+def _discard_closed_workflow_fields(parents, indentation):
+    """End prior fields when the next line returns to their indentation."""
+    while parents and parents[-1][0] >= indentation:
+        parents.pop()
+
+
 def workflow_step_reference(text, position):
     """Recognize a block-style step field, conservatively rejecting ambiguous YAML prefixes."""
     parents = []
-    offset = 0
-    for line in text.splitlines(keepends=True):
-        reference = offset == position
-        offset += len(line)
-        if not line.strip() or line.lstrip().startswith("#"):
-            continue
+    for offset, line in _workflow_field_lines(text):
         if "\t" in line:
             return False
         indentation = len(line) - len(line.lstrip(" "))
-        while parents and parents[-1][0] >= indentation:
-            parents.pop()
+        _discard_closed_workflow_fields(parents, indentation)
         if parents and parents[-1][2]:
             continue
-        if reference:
+        if offset == position:
             return _is_workflow_step_field(parents, indentation)
         if not _push_workflow_field(parents, indentation, line):
             return False
@@ -638,25 +676,27 @@ def _validate_change_record(old_mode, new_mode, status):
         raise _UncertainDiff("Unsupported file mode or change status")
 
 
-def _changed_path_profiles(output, root):
-    """Validate raw diff records in order and yield each path's functional owner."""
+def _changed_regular_paths(output):
+    """Validate immutable diff records in order before applying any ownership rules."""
     fields = output.split(b"\0")
     if not output or fields.pop() != b"" or len(fields) % 2:
         raise _UncertainDiff("Empty or malformed complete PR diff")
     for metadata, raw_path in zip(fields[::2], fields[1::2], strict=True):
         old_mode, new_mode, old_blob, new_blob, status = metadata.split()
         _validate_change_record(old_mode, new_mode, status)
-        path = PurePosixPath(raw_path.decode("utf-8"))
-        profile = path_profile(path)
-        if (
-            str(path) == CHECKS_WORKFLOW
-            and status == b"M"
-            and setup_python_reference_only(old_blob, new_blob, root)
-        ):
-            profile = "ci"
-        # Additions and deletions in the flat app root have no proven owner.
-        if status != b"M" and name_is_shared_root(path):
+        yield PurePosixPath(raw_path.decode("utf-8")), status, old_blob, new_blob
+
+
+def _changed_path_profiles(output, root):
+    """Yield the functional owner, honoring the single workflow pin exception."""
+    for path, status, old_blob, new_blob in _changed_regular_paths(output):
+        if str(path) == CHECKS_WORKFLOW and status == b"M":
+            profile = "ci" if setup_python_reference_only(old_blob, new_blob, root) else "full"
+        elif status != b"M" and name_is_shared_root(path):
+            # Additions and deletions in the flat app root have no proven owner.
             profile = "full"
+        else:
+            profile = path_profile(path)
         yield path, profile
 
 
@@ -700,6 +740,25 @@ def _directly_changed_suites(base, tested, root, reasons):
     return required, changed_helpers
 
 
+def _include_consumer_suites(consumers, required, reasons):
+    """Add ordered test-helper evidence until a consumer requires full CI."""
+    for consumer in consumers:
+        profile = path_profile(PurePosixPath(consumer))
+        reasons.append((profile, "Test helper consumer: " + consumer))
+        if profile == "full":
+            return False
+        required.update(selected_suites(profile))
+    return True
+
+
+def _valid_ci_revisions(*revisions):
+    """Require immutable lowercase SHA values before looking at any Git evidence."""
+    return all(
+        isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{40}", revision)
+        for revision in revisions
+    )
+
+
 def _select_functional_profile(base, tested, root=".", *, reasons=None, fallback=None):
     """Union required checks for immutable input, defaulting to full CI on uncertainty."""
     if reasons is None:
@@ -712,22 +771,16 @@ def _select_functional_profile(base, tested, root=".", *, reasons=None, fallback
         reasons.append(("full", reason))
         return "full"
 
-    if not all(
-        isinstance(revision, str) and re.fullmatch(r"[0-9a-f]{40}", revision)
-        for revision in (base, tested)
-    ):
+    if not _valid_ci_revisions(base, tested):
         return full("Invalid or unavailable immutable comparison revisions")
     try:
         required, changed_helpers = _directly_changed_suites(base, tested, root, reasons)
         if any(route == "full" for route, _ in reasons):
             return "full"
-        if changed_helpers:
-            for consumer in _changed_test_consumers(base, tested, root, changed_helpers):
-                profile = path_profile(PurePosixPath(consumer))
-                reasons.append((profile, "Test helper consumer: " + consumer))
-                if profile == "full":
-                    return "full"
-                required.update(selected_suites(profile))
+        if changed_helpers and not _include_consumer_suites(
+            _changed_test_consumers(base, tested, root, changed_helpers), required, reasons
+        ):
+            return "full"
     except _UncertainDiff as error:
         return full(str(error))
     except (OSError, SubprocessError, UnicodeError, ValueError, SyntaxError):
@@ -904,7 +957,7 @@ def _event_selection():
                 else "full"
             )
         except (OSError, KeyError, TypeError, ValueError):
-            pass
+            return "full", reasons
     return profile, reasons
 
 

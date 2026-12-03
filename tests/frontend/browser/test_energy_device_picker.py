@@ -166,18 +166,8 @@ def _assert_released_ev_meter_available(app_page, before, reload_page):
     return meter
 
 
-@pytest.mark.parametrize("reload_page", [False, True])
-def test_removed_boiler_becomes_available_and_can_be_added_again(app_page, reload_page):
-    """Boiler removal releases only its own forecast after Save and permits a fresh typed addition after reload."""
-    page, url = app_page
-    headers = assigned_devices(page, url)
-    page.goto(url + "/appliance-settings/thermal")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
-    before = page.request.get(url + "/v1/consumers", headers=headers).json()
-    original = page.request.get(url + "/v1/thermal", headers=headers).json()["configuration"][
-        "stores"
-    ][0]
+def _remove_configured_boiler(page, url, headers, before):
+    """Cancel once and save once, retaining the existing consumer list until Save."""
     for save_removal in (False, True):
         page.locator("#thermal-more summary").click()
         page.locator("#remove-thermal").click()
@@ -197,6 +187,10 @@ def test_removed_boiler_becomes_available_and_can_be_added_again(app_page, reloa
         page.request.get(url + "/v1/thermal", headers=headers).json()["configuration"]["stores"]
         == []
     )
+
+
+def _choose_released_boiler_meter(page, url, headers, before, reload_page):
+    """Reopen the common picker and use only the meter released by the saved removal."""
     if reload_page:
         page.reload()
         page.get_by_label("Installation API token", exact=True).fill(TOKEN)
@@ -219,6 +213,10 @@ def test_removed_boiler_becomes_available_and_can_be_added_again(app_page, reloa
             path=f"results/ci/ev-delete-readd/boiler-available-{page.viewport_size['width']}.png"
         )
     meter.click()
+
+
+def _save_readded_boiler(page, url, headers, original):
+    """Save the replacement and verify it owns exactly one consumer assignment."""
     page.locator('[data-field="temperature_entity"]').select_option("sensor.temperature")
     page.locator('[data-field="power_entity"]').select_option("sensor.grid")
     for field, value in {
@@ -238,6 +236,23 @@ def test_removed_boiler_becomes_available_and_can_be_added_again(app_page, reloa
     consumers = page.request.get(url + "/v1/consumers", headers=headers).json()
     assert sum(row["entity_id"] == "sensor.second_meter" for row in consumers["selected"]) == 1
     assert consumers["thermal_meters"] == ["sensor.second_meter"]
+
+
+@pytest.mark.parametrize("reload_page", [False, True])
+def test_removed_boiler_becomes_available_and_can_be_added_again(app_page, reload_page):
+    """Boiler removal releases only its own forecast after Save and permits a fresh typed addition after reload."""
+    page, url = app_page
+    headers = assigned_devices(page, url)
+    page.goto(url + "/appliance-settings/thermal")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    before = page.request.get(url + "/v1/consumers", headers=headers).json()
+    original = page.request.get(url + "/v1/thermal", headers=headers).json()["configuration"][
+        "stores"
+    ][0]
+    _remove_configured_boiler(page, url, headers, before)
+    _choose_released_boiler_meter(page, url, headers, before, reload_page)
+    _save_readded_boiler(page, url, headers, original)
 
 
 @pytest.mark.parametrize("category", ["consumption", "ev", "thermal"])
@@ -493,50 +508,30 @@ def test_boiler_energy_pair_override_refresh_and_cancel_match_charge_point_behav
     assert after["configuration"] == configuration
 
 
-@pytest.mark.parametrize("category", ["point", "boiler"])
-@pytest.mark.parametrize("change", ["linked", "unlinked", "removed", "claimed"])
-def test_pending_refresh_updates_authoritative_choice_before_typed_draft(
-    app_page, category, change
-):
-    """Apply refreshed ownership and power before opening the typed editor.
+def _open_configured_boiler_for_refresh(page, url, headers):
+    """Start from a saved boiler so its existing typed editor can request source choices."""
+    thermal = page.request.get(url + "/v1/thermal", headers=headers).json()
+    configuration = thermal_document()["configuration"]
+    configuration["stores"][0].update(
+        energy_entity="sensor.second_meter",
+        power_entity="sensor.grid",
+        temperature_entity="sensor.temperature",
+    )
+    assert page.request.post(
+        url + "/v1/thermal/configuration",
+        headers=headers,
+        data={
+            "configuration": configuration,
+            "expected_version": thermal["configuration_version"],
+        },
+    ).ok
+    page.goto(url + "/appliance-settings/thermal")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
 
-    Linked choices open the editor with refreshed power. Unlinked choices open
-    with no power. Removed and claimed choices are rejected without an editor.
-    The configuration version remains unchanged in every case.
-    """
-    page, url = app_page
-    body, headers = prepare_charge_point(page, url)
-    editor = "ev" if category == "point" else "thermal"
-    if category == "boiler":
-        thermal = page.request.get(url + "/v1/thermal", headers=headers).json()
-        configuration = thermal_document()["configuration"]
-        configuration["stores"][0].update(
-            energy_entity="sensor.second_meter",
-            power_entity="sensor.grid",
-            temperature_entity="sensor.temperature",
-        )
-        assert page.request.post(
-            url + "/v1/thermal/configuration",
-            headers=headers,
-            data={
-                "configuration": configuration,
-                "expected_version": thermal["configuration_version"],
-            },
-        ).ok
-        page.goto(url + "/appliance-settings/thermal")
-        page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-        page.get_by_role("button", name="Connect", exact=True).click()
-    before = page.request.get(url + "/v1/" + editor, headers=headers).json()
-    with page.expect_response(
-        lambda response: (
-            response.request.method == "POST"
-            and response.url.endswith("/v1/ha/source-choices/" + editor)
-        )
-    ) as refresh_response:
-        page.get_by_role("button", name="Refresh Home Assistant sources", exact=True).click()
-    picker = open_sources(page, category)
-    chosen = picker.locator('button[title="sensor.charger_energy"]')
-    expect(chosen).to_be_enabled()
+
+def _updated_picker_catalogue(body, change):
+    """Represent a newly linked, unlinked or withdrawn source in the fresh catalogue."""
     changed = deepcopy(body)
     meter = next(
         row
@@ -549,28 +544,27 @@ def test_pending_refresh_updates_authoritative_choice_before_typed_draft(
         meter.pop("power_entity")
     elif change == "removed":
         changed["suggestions"]["consumers"].remove(meter)
-    assert page.request.post(url + "/v1/ha/catalogue", headers=headers, data=changed).ok
-    if change == "claimed":
-        consumers = page.request.get(url + "/v1/consumers", headers=headers).json()
-        assert page.request.put(
-            url + "/v1/consumers",
-            headers=headers,
-            data={
-                "selected": [
-                    *consumers["selected"],
-                    {"entity_id": "sensor.charger_energy", "weather_sensitive": False},
-                ],
-                "expected_version": consumers["version"],
-            },
-        ).ok
-    assert page.request.post(
-        url + "/v1/ha/source-choices",
+    return changed
+
+
+def _claim_picker_meter_as_consumer(page, url, headers):
+    """Commit the competing ordinary appliance assignment against its current version."""
+    consumers = page.request.get(url + "/v1/consumers", headers=headers).json()
+    assert page.request.put(
+        url + "/v1/consumers",
         headers=headers,
-        data={"scope": editor, "id": refresh_response.value.json()["id"], "page": changed},
+        data={
+            "selected": [
+                *consumers["selected"],
+                {"entity_id": "sensor.charger_energy", "weather_sensitive": False},
+            ],
+            "expected_version": consumers["version"],
+        },
     ).ok
-    expect(page.locator("#status")).to_contain_text("sources refreshed")
-    expect(picker).to_be_visible()
-    chosen.click()
+
+
+def _assert_picker_selection_uses_current_evidence(page, category, change):
+    """Verify the typed draft or refusal corresponds to the refreshed choice."""
     power = page.get_by_label(
         "Measured AC charging power" if category == "point" else "Measured heater power",
         exact=False,
@@ -592,5 +586,47 @@ def test_pending_refresh_updates_authoritative_choice_before_typed_draft(
                 exact=True,
             )
         ).to_be_enabled()
+
+
+@pytest.mark.parametrize("category", ["point", "boiler"])
+@pytest.mark.parametrize("change", ["linked", "unlinked", "removed", "claimed"])
+def test_pending_refresh_updates_authoritative_choice_before_typed_draft(
+    app_page, category, change
+):
+    """Apply refreshed ownership and power before opening the typed editor.
+
+    Linked choices open the editor with refreshed power. Unlinked choices open
+    with no power. Removed and claimed choices are rejected without an editor.
+    The configuration version remains unchanged in every case.
+    """
+    page, url = app_page
+    body, headers = prepare_charge_point(page, url)
+    editor = "ev" if category == "point" else "thermal"
+    if category == "boiler":
+        _open_configured_boiler_for_refresh(page, url, headers)
+    before = page.request.get(url + "/v1/" + editor, headers=headers).json()
+    with page.expect_response(
+        lambda response: (
+            response.request.method == "POST"
+            and response.url.endswith("/v1/ha/source-choices/" + editor)
+        )
+    ) as refresh_response:
+        page.get_by_role("button", name="Refresh Home Assistant sources", exact=True).click()
+    picker = open_sources(page, category)
+    chosen = picker.locator('button[title="sensor.charger_energy"]')
+    expect(chosen).to_be_enabled()
+    changed = _updated_picker_catalogue(body, change)
+    assert page.request.post(url + "/v1/ha/catalogue", headers=headers, data=changed).ok
+    if change == "claimed":
+        _claim_picker_meter_as_consumer(page, url, headers)
+    assert page.request.post(
+        url + "/v1/ha/source-choices",
+        headers=headers,
+        data={"scope": editor, "id": refresh_response.value.json()["id"], "page": changed},
+    ).ok
+    expect(page.locator("#status")).to_contain_text("sources refreshed")
+    expect(picker).to_be_visible()
+    chosen.click()
+    _assert_picker_selection_uses_current_evidence(page, category, change)
     after = page.request.get(url + "/v1/" + editor, headers=headers).json()
     assert after["configuration_version"] == before["configuration_version"]

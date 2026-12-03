@@ -106,6 +106,29 @@ def _prioritize_service(model, problem, deadline, options):
     return None
 
 
+def _configure_native(native, time_limit):
+    """Apply the shared solver defaults and the complete round's time limit."""
+    for key, value in dict(NATIVE_OPTIONS, time_limit=time_limit).items():
+        if native.setOptionValue(key, value) != highspy.HighsStatus.kOk:
+            raise ValueError(f"Rejected native option: {key}")
+
+
+def _prove_priorities(model, problem, options, deadline):
+    """Prove device service and any requested consumption optimum before financial search."""
+    stopped = _prioritize_service(model, problem, deadline, options)
+    if stopped is not None or options.strategy != Strategy.CONSUMPTION:
+        return None, stopped
+    optimum, issue = prioritize_consumption(model, problem, deadline)
+    if not issue:
+        return optimum, None
+    status = {
+        "consumption_infeasible": Status.INFEASIBLE,
+        "consumption_native_error": Status.ERROR,
+        "consumption_invalid_objective": Status.ERROR,
+    }.get(issue, Status.NO_CANDIDATE)
+    return None, (status, issue)
+
+
 def _prepare_financial_search(native, started, deadline):
     """Switch to financial precision and telemetry only within the remaining whole-round budget."""
     remaining = deadline - perf_counter()
@@ -215,34 +238,16 @@ class HighsSolver:
         try:
             model = self.factory.build(problem)
             native = model.context.native
-            for key, value in dict(NATIVE_OPTIONS, time_limit=options.time_limit_s).items():
-                if native.setOptionValue(key, value) != highspy.HighsStatus.kOk:
-                    raise ValueError(f"Rejected native option: {key}")
+            _configure_native(native, options.time_limit_s)
             build_seconds = perf_counter() - started
             solving = perf_counter()
             deadline = started + options.time_limit_s
-            stopped = _prioritize_service(model, problem, deadline, options)
+            consumption_optimum, stopped = _prove_priorities(model, problem, options, deadline)
             if stopped is not None:
                 status, reason = stopped
                 return SolveResult(
                     status, None, reason, build_seconds, perf_counter() - solving, None
                 )
-            consumption_optimum = None
-            if options.strategy == Strategy.CONSUMPTION:
-                consumption_optimum, issue = prioritize_consumption(model, problem, deadline)
-                if issue:
-                    return SolveResult(
-                        Status.INFEASIBLE
-                        if issue == "consumption_infeasible"
-                        else Status.ERROR
-                        if issue in ("consumption_native_error", "consumption_invalid_objective")
-                        else Status.NO_CANDIDATE,
-                        None,
-                        issue,
-                        build_seconds,
-                        perf_counter() - solving,
-                        None,
-                    )
             financial = _prepare_financial_search(native, started, deadline)
             if financial is None:
                 return SolveResult(

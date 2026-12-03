@@ -1,44 +1,58 @@
 """Prove HA partitions preserve every scenario, shared-app serialization and process failures."""
 
-import ast
 from pathlib import Path
+from textwrap import dedent
 from threading import Event
 from types import SimpleNamespace
 
 import pytest
 
-from script.ci import check_ha, ha_shard
+from script.ci import check_ha
+from tests.ci.ha_partition_safety import energy_startup_calls, source_functions, uses_shared_app
+from tests.ci.partition_collection import assert_complete_partition, collected_nodes
 
 
-def test_two_ha_partitions_cover_each_case_once_and_keep_remote_app_serial():
-    """Independent cases cover all four history variants. Remote plan/pause cases never overlap across processes."""
-    identifiers = [
-        *(
-            f"tests/custom_component/integration/test_ha_chain.py::test_native_test_data_reuses_energy_ids_units_and_preferences[{variant}]"
-            for variant in ("False-False", "False-True", "True-False", "True-True")
-        ),
-        "tests/custom_component/integration/test_ha_chain.py::test_remote_plan",
-        "tests/custom_component/integration/test_ha_chain.py::test_remote_pause",
-        "tests/custom_component/integration/thermal/test_thermal.py::test_evidence",
-        "tests/custom_component/integration/test_ha_chain.py::test_other_case",
+def test_two_ha_partitions_cover_each_case_once_and_keep_remote_app_serial(tmp_path):
+    """Use the actual plugin to route four history cases and serialize two shared-app cases."""
+    path = tmp_path / "test_ha_partition.py"
+    path.write_text(
+        dedent("""
+            import pytest
+
+            @pytest.mark.parametrize("variant", ["A", "B", "C", "D"])
+            def test_native_test_data_reuses_energy_ids_units_and_preferences(variant):
+                pass
+
+            def test_remote_plan():
+                pass
+
+            def test_remote_pause():
+                pass
+
+            def test_thermal_case():
+                pass
+
+            def test_other_case():
+                pass
+        """),
+        encoding="utf-8",
+    )
+    complete = collected_nodes(path)
+    partitions = [
+        collected_nodes(path, ("-p", "script.ci.ha_shard", "--ha-shard", str(worker)))
+        for worker in (0, 1)
     ]
-    partitions = []
-    for worker in (0, 1):
-        items = [SimpleNamespace(nodeid=identifier) for identifier in reversed(identifiers)]
-        deselected = []
-        config = SimpleNamespace(
-            getoption=lambda name, worker=worker: worker,
-            hook=SimpleNamespace(
-                pytest_deselected=lambda items, deselected=deselected: deselected.extend(items)
-            ),
-        )
-        ha_shard.pytest_collection_modifyitems(config, items)
-        partitions.append({item.nodeid for item in items})
-        assert len(items) + len(deselected) == len(identifiers)
-        assert sum("test_native_test_data" in item.nodeid for item in items) == 2
-    assert partitions[0] | partitions[1] == set(identifiers)
-    assert not partitions[0] & partitions[1]
-    assert all("test_remote_" not in identifier for identifier in partitions[1])
+    assert len(complete) == 8
+    assert_complete_partition(complete, partitions)
+    assert [sum("test_native_test_data" in case for case in part) for part in partitions] == [
+        2,
+        2,
+    ]
+    assert [case for case in partitions[0] if "::test_remote_" in case] == [
+        f"{path.name}::test_remote_pause",
+        f"{path.name}::test_remote_plan",
+    ]
+    assert all("::test_remote_" not in case for case in partitions[1])
 
 
 @pytest.mark.parametrize("failed_worker", [None, 0, 1])
@@ -64,25 +78,19 @@ def test_ha_processes_overlap_join_and_propagate_failure(monkeypatch, failed_wor
     assert all(event.is_set() for event in finished)
 
 
-def test_shared_remote_app_users_keep_serial_partition_contract():
+@pytest.fixture(scope="module")
+def native_ha_source():
+    """Share one scan of HA scenario sources between the two isolation checks."""
+    return source_functions(Path(__file__).resolve().parents[1] / "custom_component")
+
+
+def test_shared_remote_app_users_keep_serial_partition_contract(native_ha_source):
     """Guard the concurrency boundary when adding scenarios that mutate the shared solver app."""
-    root = Path(__file__).resolve().parents[1] / "custom_component/integration"
-    for source in root.rglob("test_*.py"):
-        module = ast.parse(source.read_text(encoding="utf-8"))
-        for scenario in module.body:
-            if not isinstance(scenario, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            shared_calls = [
-                call
-                for call in ast.walk(scenario)
-                if isinstance(call, ast.Call)
-                and (
-                    isinstance(call.func, ast.Name)
-                    and call.func.id in {"remote_reset", "remote_replan"}
-                    or any(keyword.arg == "remote_url" for keyword in call.keywords)
-                )
-            ]
-            if shared_calls:
+    for path, functions in native_ha_source:
+        if path.parts[0] != "integration" or not path.name.startswith("test_"):
+            continue
+        for scenario in functions:
+            if uses_shared_app(scenario):
                 assert scenario.name.startswith("test_remote_"), scenario.name
 
 
@@ -118,23 +126,12 @@ def test_filtered_ha_run_allows_only_empty_peer_of_a_successful_worker(
     assert sorted(seen) == [0, 1]
 
 
-def test_energy_http_startup_cannot_bypass_the_isolated_port_owner():
+def test_energy_http_startup_cannot_bypass_the_isolated_port_owner(native_ha_source):
     """Every direct native Energy setup uses the central helper instead of the shared default port."""
-    root = Path(__file__).resolve().parents[1] / "custom_component"
-    owners = []
-    for path in root.rglob("*.py"):
-        source = ast.parse(path.read_text(encoding="utf-8"))
-        for function in source.body:
-            if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            for call in ast.walk(function):
-                if (
-                    isinstance(call, ast.Call)
-                    and isinstance(call.func, ast.Name)
-                    and call.func.id == "async_setup_component"
-                    and len(call.args) >= 2
-                    and isinstance(call.args[1], ast.Constant)
-                    and call.args[1].value == "energy"
-                ):
-                    owners.append((path.relative_to(root).as_posix(), function.name))
+    owners = [
+        (path.as_posix(), function.name)
+        for path, functions in native_ha_source
+        for function in functions
+        for _ in energy_startup_calls(function)
+    ]
     assert owners == [("support/chain.py", "setup_energy")]

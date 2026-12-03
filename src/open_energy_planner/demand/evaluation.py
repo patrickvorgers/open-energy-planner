@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import timedelta
+from functools import partial
 from itertools import pairwise
 from math import isfinite
 from typing import Protocol
@@ -76,30 +77,18 @@ def compare(configuration, samples, cutoffs, scorer: DecisionScorer, *, temperat
     baseline_costs, ridge_costs, modes = [], [], set()
     for cutoff in cutoffs:
         train = tuple(sample for sample in samples if sample.start + timedelta(hours=1) <= cutoff)
-        actual = tuple(
-            sample
-            for sample in samples
-            if cutoff <= sample.start < cutoff + timedelta(hours=PLANNING_HORIZON_HOURS)
-        )
-        if len(actual) != PLANNING_HORIZON_HOURS or any(
-            actual_item.start != cutoff + timedelta(hours=index)
-            for index, actual_item in enumerate(actual)
-        ):
-            raise ValueError("Evaluation requires complete future realization")
+        actual = _window_realization(samples, cutoff)
         known_weather = tuple(
             temperature for temperature in temperatures if temperature.known_at <= cutoff
         )
         ridge = RidgeDemandModel.fit(configuration, train, temperatures=known_weather)
         modes.add(ridge.temperature_enabled)
-        for model, costs in (
-            (WeekdayProfile.fit(configuration, train), baseline_costs),
-            (ridge, ridge_costs),
-        ):
-            forecast = predict(configuration, train, cutoff, model, temperatures=known_weather)
-            value = scorer.cost(forecast, actual)
-            if type(value) not in (int, float) or not isfinite(value):
-                raise ValueError("Invalid decision evaluation")
-            costs.append(value)
+        project = partial(predict, configuration, train, cutoff, temperatures=known_weather)
+        baseline_cost, ridge_cost = _window_costs(
+            scorer, actual, project, (WeekdayProfile.fit(configuration, train), ridge)
+        )
+        baseline_costs.append(baseline_cost)
+        ridge_costs.append(ridge_cost)
     if len(modes) != 1:
         raise ValueError("Weather feature modes differ between evaluation windows")
     return DecisionComparison(
@@ -110,3 +99,25 @@ def compare(configuration, samples, cutoffs, scorer: DecisionScorer, *, temperat
         tuple(baseline_costs),
         tuple(ridge_costs),
     )
+
+
+def _window_realization(samples, cutoff):
+    """Require one observed sample for every full hour of the planning horizon."""
+    end = cutoff + timedelta(hours=PLANNING_HORIZON_HOURS)
+    actual = tuple(sample for sample in samples if cutoff <= sample.start < end)
+    if len(actual) != PLANNING_HORIZON_HOURS or any(
+        item.start != cutoff + timedelta(hours=index) for index, item in enumerate(actual)
+    ):
+        raise ValueError("Evaluation requires complete future realization")
+    return actual
+
+
+def _window_costs(scorer, actual, project, models):
+    """Score each projected model against the same observed realization."""
+    costs = []
+    for model in models:
+        value = scorer.cost(project(model), actual)
+        if type(value) not in (int, float) or not isfinite(value):
+            raise ValueError("Invalid decision evaluation")
+        costs.append(value)
+    return costs

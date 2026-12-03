@@ -32,14 +32,19 @@ def _discovery_responses(body, market_area):
         raise ValueError("Invalid HA price report")
     if body["market_area"] != market_area or body["currency"] != "EUR":
         raise ValueError("HA price area or currency changed")
-    if type(body["available"]) is not bool or body["reason"] not in _DISCOVERY_REASONS:
-        raise ValueError("Invalid HA price discovery")
-    if body["available"] != (body["reason"] in _AVAILABLE_REASONS):
-        raise ValueError("Inconsistent HA price discovery")
+    _validate_discovery_state(body["available"], body["reason"])
     rows = body["responses"]
     if not isinstance(rows, list) or len(rows) > MAX_RESPONSE_DAYS:
         raise ValueError("Invalid HA price responses")
     return rows
+
+
+def _validate_discovery_state(available, reason):
+    """Admit only recognized availability states with matching boolean evidence."""
+    if type(available) is not bool or reason not in _DISCOVERY_REASONS:
+        raise ValueError("Invalid HA price discovery")
+    if available != (reason in _AVAILABLE_REASONS):
+        raise ValueError("Inconsistent HA price discovery")
 
 
 def _response_day(row):

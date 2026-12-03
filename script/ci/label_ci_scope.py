@@ -122,23 +122,53 @@ def _ensure_performance_scope_color(client, repository):
         client.write("PATCH", label_path, {"color": PERFORMANCE_SCOPE_COLOR})
 
 
+def _current_pull(document, base, head):
+    """Match the open PR's exact base and head before any issue-label mutation."""
+    if document.get("state") != "open":
+        return False
+    actual_base, actual_head = document.get("base"), document.get("head")
+    if not isinstance(actual_base, dict) or not isinstance(actual_head, dict):
+        return False
+    return actual_base.get("sha") == base and actual_head.get("sha") == head
+
+
+def _remove_scope_label(client, issue_labels_path, label):
+    """Treat a concurrently removed label as absent and propagate any other denial."""
+    try:
+        client.write("DELETE", f"{issue_labels_path}/{quote(label, safe='')}")
+    except LabelWriteError as error:
+        if error.status != 404:
+            raise
+
+
+def _ensure_planned_labels(client, repository, planned, missing):
+    """Prepare repository labels before attaching the complete selection to the PR."""
+    for label in missing:
+        _ensure_scope_label(client, repository, label)
+    if PERFORMANCE_SCOPE_LABEL in planned and PERFORMANCE_SCOPE_LABEL not in missing:
+        _ensure_performance_scope_color(client, repository)
+
+
+def _attach_scope_labels(client, issue_labels_path, missing_labels, current):
+    """Attach the complete selection if needed and still tied to the same PR revision."""
+    if not missing_labels:
+        return True
+    if current() is None:
+        return False
+    client.write("POST", issue_labels_path, {"labels": missing_labels})
+    return True
+
+
 def update(event, repository, client):
     """Replace only scope labels for the current PR range, preserving request and user labels."""
     number, base, head = identity(event, repository)
-    path = f"repos/{repository}/pulls/{number}"
+    pull_path = f"repos/{repository}/pulls/{number}"
+    issue_labels_path = f"repos/{repository}/issues/{number}/labels"
 
     def current():
         """Refuse stale jobs before each PR mutation, including base retargeting and closure."""
-        document = client.get(path)
-        if (
-            document.get("state") != "open"
-            or not isinstance(document.get("base"), dict)
-            or not isinstance(document.get("head"), dict)
-            or document.get("base", {}).get("sha") != base
-            or document.get("head", {}).get("sha") != head
-        ):
-            return None
-        return document
+        document = client.get(pull_path)
+        return document if _current_pull(document, base, head) else None
 
     if current() is None:
         return None
@@ -150,28 +180,14 @@ def update(event, repository, client):
         return None
     labels = {item["name"] for item in document["labels"]}
     missing_labels = sorted(planned_labels - labels)
-    for label in missing_labels:
-        _ensure_scope_label(client, repository, label)
-    if PERFORMANCE_SCOPE_LABEL in planned_labels and PERFORMANCE_SCOPE_LABEL not in missing_labels:
-        _ensure_performance_scope_color(client, repository)
-    if missing_labels:
+    _ensure_planned_labels(client, repository, planned_labels, missing_labels)
+    if not _attach_scope_labels(client, issue_labels_path, missing_labels, current):
+        return None
+    obsolete = sorted(label for label in labels - planned_labels if label.startswith(SCOPE_PREFIX))
+    for label in obsolete:
         if current() is None:
             return None
-        client.write(
-            "POST", f"repos/{repository}/issues/{number}/labels", {"labels": missing_labels}
-        )
-    for previous in sorted(labels - planned_labels):
-        if previous.startswith(SCOPE_PREFIX):
-            if current() is None:
-                return None
-            try:
-                client.write(
-                    "DELETE",
-                    f"repos/{repository}/issues/{number}/labels/{quote(previous, safe='')}",
-                )
-            except LabelWriteError as error:
-                if error.status != 404:
-                    raise
+        _remove_scope_label(client, issue_labels_path, label)
     return profile
 
 

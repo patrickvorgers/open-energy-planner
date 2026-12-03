@@ -221,25 +221,29 @@ CAPTURE_REQUEST_FAILURE = "Settlement capture unavailable. Inspect application l
 _LOGGER = logging.getLogger(__name__)
 
 
+def _expected_bounds(query):
+    """Validate both period boundaries together so an incomplete window cannot be read."""
+    try:
+        start, end = (datetime.fromisoformat(query[key]) for key in ("start", "end"))
+        if any(bound.utcoffset() is None for bound in (start, end)) or start >= end:
+            raise ValueError
+    except (KeyError, ValueError):
+        raise web.HTTPBadRequest(
+            text="Choose an increasing, timezone-aware planning period"
+        ) from None
+    return start, end
+
+
 def _expected_projection(query):
     """Read either a plan projection or both aware bounds of a financial period."""
     view = query.get("view")
-    if view not in (None, "plan", "simulations", "evidence") or (
-        view is not None and ("start" in query or "end" in query)
-    ):
+    if view not in (None, "plan", "simulations", "evidence"):
         raise web.HTTPBadRequest(text="Choose a plan view or a financial period")
-    window = None
-    if "start" in query or "end" in query:
-        try:
-            start, end = (datetime.fromisoformat(query[key]) for key in ("start", "end"))
-            if start.utcoffset() is None or end.utcoffset() is None or start >= end:
-                raise ValueError
-            window = start, end
-        except (KeyError, ValueError):
-            raise web.HTTPBadRequest(
-                text="Choose an increasing, timezone-aware planning period"
-            ) from None
-    return view, window
+    if "start" not in query and "end" not in query:
+        return view, None
+    if view is not None:
+        raise web.HTTPBadRequest(text="Choose a plan view or a financial period")
+    return None, _expected_bounds(query)
 
 
 async def _expected_response(request, result):
@@ -541,7 +545,8 @@ def register(
 
         Supplying either query bound requires both start and end as increasing,
         timezone-aware ISO timestamps. This mode returns only window_summary's
-        period, scenario amounts/issues and original valuation basis. It omits
+        period, original price provenance, scenario amounts/issues (including any optimizer
+        ERE projection), and original valuation basis. It omits
         the plan, evidence and separate valuation data.
 
         Raises:
@@ -572,24 +577,28 @@ def register(
             result = await asyncio.to_thread(simulation_view, result)
         return await _expected_response(request, result)
 
+    async def maintain_retained_financial_inputs(site):
+        """Apply archive writes under the same lock, honoring cancellation between writes."""
+        async with mutation_lock:
+            if site:
+                cancelled = await complete_write(
+                    thin, plans, runtime.documents, datetime.now(UTC), site.timezone
+                )
+                if cancelled:
+                    raise cancelled
+            cancelled = await complete_write(recompress, runtime.documents)
+            if cancelled:
+                raise cancelled
+
     async def maintain_financial_archive(site, last_maintenance_failure):
         """Thin plans and recompress recipes without losing committed daily results."""
         try:
-            async with mutation_lock:
-                if site:
-                    cancelled = await complete_write(
-                        thin, plans, runtime.documents, datetime.now(UTC), site.timezone
-                    )
-                    if cancelled:
-                        raise cancelled
-                cancelled = await complete_write(recompress, runtime.documents)
-                if cancelled:
-                    raise cancelled
+            await maintain_retained_financial_inputs(site)
             if last_maintenance_failure is not None:
                 _LOGGER.info(
                     "Archive maintenance recovered. Bounded background processing continues."
                 )
-            last_maintenance_failure = None
+            return None
         except Exception as error:  # noqa: BLE001 - Isolate maintenance failures and log only sanitized traces.
             if asyncio.current_task().cancelling():
                 raise asyncio.CancelledError from None
@@ -602,8 +611,7 @@ def register(
                 SAVINGS_WORKER_SECONDS,
                 trace if failure != last_maintenance_failure else "",
             )
-            last_maintenance_failure = failure
-        return last_maintenance_failure
+            return failure
 
     async def maintain_forecast_archive(last_document_failure):
         """Maintain retained forecasts independently of financial or archive maintenance failures."""
@@ -670,6 +678,37 @@ def register(
             )
         return last_state
 
+    def report_financial_pause(last_state, issue, verb):
+        """Keep owned prerequisite guidance visible without repeating the same warning."""
+        state = issue, True
+        runtime.issue, runtime.attention = state
+        if state != last_state:
+            _LOGGER.warning("Settlement %s: %s", verb, issue)
+        return state
+
+    async def run_financial_round(last_state, settlement_logger):
+        """Return readiness for archive maintenance and the deduplicated settlement status."""
+        site, ready = None, False
+        try:
+            site = await financial_round()
+            ready = True
+            last_state = report_settlement_state(last_state, settlement_logger)
+        except SavingsPrerequisiteMissing as error:
+            last_state = report_financial_pause(last_state, error.issue, "needs attention")
+        except SavingsTimezoneChanged:
+            last_state = report_financial_pause(last_state, TIMEZONE_PAUSE_MESSAGE, "paused")
+        except Exception:
+            if asyncio.current_task().cancelling():
+                raise asyncio.CancelledError from None
+            runtime.issue = "Settlement processing failed. Inspect application logs"
+            runtime.attention = True
+            last_state = runtime.issue, runtime.attention
+            settlement_logger.exception(
+                "The last successful financial results are retained. Planning continues independently. Check settlement and storage diagnostics.",
+                retry_seconds=SAVINGS_WORKER_SECONDS,
+            )
+        return ready, site, last_state
+
     async def worker():
         """Advance at most one day per round. Keep errors visible without stopping planning."""
         settlement_logger = BackgroundLog(_LOGGER, "Settlement processing")
@@ -677,31 +716,9 @@ def register(
         last_maintenance_failure = None
         last_document_failure = None
         while True:
-            financial_ready = False
-            try:
-                site = await financial_round()
-                financial_ready = True
-                last_state = report_settlement_state(last_state, settlement_logger)
-            except SavingsPrerequisiteMissing as error:
-                runtime.issue, runtime.attention = error.issue, True
-                if last_state != (runtime.issue, runtime.attention):
-                    _LOGGER.warning("Settlement needs attention: %s", runtime.issue)
-                last_state = runtime.issue, runtime.attention
-            except SavingsTimezoneChanged:
-                runtime.issue, runtime.attention = TIMEZONE_PAUSE_MESSAGE, True
-                if last_state != (runtime.issue, runtime.attention):
-                    _LOGGER.warning("Settlement paused: %s", TIMEZONE_PAUSE_MESSAGE)
-                last_state = runtime.issue, runtime.attention
-            except Exception:
-                if asyncio.current_task().cancelling():
-                    raise asyncio.CancelledError from None
-                runtime.issue = "Settlement processing failed. Inspect application logs"
-                runtime.attention = True
-                last_state = runtime.issue, runtime.attention
-                settlement_logger.exception(
-                    "The last successful financial results are retained. Planning continues independently. Check settlement and storage diagnostics.",
-                    retry_seconds=SAVINGS_WORKER_SECONDS,
-                )
+            financial_ready, site, last_state = await run_financial_round(
+                last_state, settlement_logger
+            )
             if financial_ready:
                 last_maintenance_failure = await maintain_financial_archive(
                     site, last_maintenance_failure

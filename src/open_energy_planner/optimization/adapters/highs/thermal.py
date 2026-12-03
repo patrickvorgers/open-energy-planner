@@ -58,7 +58,6 @@ def _declare_segments(native, work, intervals, binding):
     """Add chronological heat balance and comfort bounds using the current store's variables."""
     temperatures = binding.variables["temperature"]
     deficits = binding.variables["shortfall"]
-    quarter_seconds = FINE_INTERVAL_MINUTES * SECONDS_PER_MINUTE
     controls, ac_rows, power_rows, on_rows, unmet_rows = {}, [], [], [], []
     previous = work.initial_c
     passive_temperature = work.initial_c
@@ -67,7 +66,8 @@ def _declare_segments(native, work, intervals, binding):
         ambient = work.ambient_for(interval_index)
         unmet_draw = 0
         if hours:
-            on, power, ac = _heater_command(native, work, step, hours, controls, quarter_seconds)
+            on, power = _heater_command(native, work, step, controls)
+            ac = power * hours / WATTS_PER_KW
             demand = work.demand_kwh[interval_index]
             exponent = work.loss_w_per_c / WATTS_PER_KW * hours / work.capacity_kwh_per_c
             decay = exp(-exponent)
@@ -108,20 +108,20 @@ def _declare_segments(native, work, intervals, binding):
     return previous, tuple(ac_rows), tuple(power_rows), tuple(on_rows), tuple(unmet_rows)
 
 
-def _heater_command(native, work, step, hours, controls, quarter_seconds):
+def _heater_command(native, work, step, controls):
     """Create at most one enabled heater binary per active UTC quarter."""
     end = step.start + timedelta(hours=step.duration_h)
     active_start = max(step.start, work.state_at or step.start)
     if active_start < work.ready_at:
-        return 0, 0, 0
+        return 0, 0
+    quarter_seconds = FINE_INTERVAL_MINUTES * SECONDS_PER_MINUTE
     quarter = int(active_start.timestamp()) // quarter_seconds
     if end.timestamp() > (quarter + 1) * quarter_seconds + THERMAL_TIME_TOLERANCE_SECONDS:
         raise ValueError("Thermal control intervals are not exactly refined")
     if quarter not in controls:
         controls[quarter] = native.addBinary()
     on = controls[quarter]
-    power = work.heater_w * on
-    return on, power, power * hours / WATTS_PER_KW
+    return on, work.heater_w * on
 
 
 def _declare_exhaustion(native, demand, temperature, maximum_c):
@@ -201,6 +201,19 @@ def _lock_thermal_priority(native, expression, deadline):
         return "thermal_service_error"
     optimum = native.getObjectiveValue()
     solution = native.getSolution()
+    issue = _thermal_priority_issue(native, optimum, solution)
+    if issue is not None:
+        return issue
+    native.addConstr(expression <= max(0.0, optimum) + THERMAL_PRIORITY_TOLERANCE_KWH)
+    seed = highspy.HighsSolution()
+    seed.col_value, seed.value_valid = list(solution.col_value), True
+    if native.setSolution(seed) != highspy.HighsStatus.kOk:
+        raise ValueError("Thermal priority incumbent was rejected")
+    return None
+
+
+def _thermal_priority_issue(native, optimum, solution):
+    """Require a feasible finite incumbent and prove any remaining positive deficit."""
     feasible = (
         solution.value_valid
         and native.getInfo().primal_solution_status
@@ -217,11 +230,6 @@ def _lock_thermal_priority(native, expression, deadline):
             if native.getModelStatus() == highspy.HighsModelStatus.kTimeLimit
             else "thermal_service_unproven"
         )
-    native.addConstr(expression <= max(0.0, optimum) + THERMAL_PRIORITY_TOLERANCE_KWH)
-    seed = highspy.HighsSolution()
-    seed.col_value, seed.value_valid = list(solution.col_value), True
-    if native.setSolution(seed) != highspy.HighsStatus.kOk:
-        raise ValueError("Thermal priority incumbent was rejected")
     return None
 
 
@@ -238,21 +246,16 @@ def prioritize_service(model, problem, deadline):
         return None
     native = model.context.native
     objective, sense = native.getObjective()
-    saved_options = {}
     priority_options = {
         "mip_abs_gap": THERMAL_PRIORITY_TOLERANCE_KWH / 10,
         "mip_rel_gap": 0.0,
         "objective_target": -highspy.kHighsInf,
     }
-    for option in priority_options:
-        status, previous = native.getOptionValue(option)
-        if status != highspy.HighsStatus.kOk:
-            raise ValueError("Thermal priority option is unavailable")
-        saved_options[option] = previous
+    saved_options = _thermal_priority_options(native, priority_options)
     try:
-        for option, setting in priority_options.items():
-            if native.setOptionValue(option, setting) != highspy.HighsStatus.kOk:
-                raise ValueError("Thermal priority option was rejected")
+        _set_thermal_priority_options(
+            native, priority_options, "Thermal priority option was rejected"
+        )
         for expression in _thermal_priority_expressions(model, problem, works):
             if isinstance(expression, (int, float)):
                 continue
@@ -261,7 +264,25 @@ def prioritize_service(model, problem, deadline):
                 return issue
     finally:
         native.setObjective(objective, sense)
-        for option, previous in saved_options.items():
-            if native.setOptionValue(option, previous) != highspy.HighsStatus.kOk:
-                raise ValueError("Thermal priority option could not be restored")
+        _set_thermal_priority_options(
+            native, saved_options, "Thermal priority option could not be restored"
+        )
     return None
+
+
+def _thermal_priority_options(native, options):
+    """Read all previous native values before changing any thermal priority setting."""
+    saved = {}
+    for option in options:
+        status, previous = native.getOptionValue(option)
+        if status != highspy.HighsStatus.kOk:
+            raise ValueError("Thermal priority option is unavailable")
+        saved[option] = previous
+    return saved
+
+
+def _set_thermal_priority_options(native, options, error):
+    """Apply or restore the exact native options in their original order."""
+    for option, value in options.items():
+        if native.setOptionValue(option, value) != highspy.HighsStatus.kOk:
+            raise ValueError(error)

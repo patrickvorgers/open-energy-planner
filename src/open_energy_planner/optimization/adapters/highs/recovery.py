@@ -92,7 +92,7 @@ def prioritize_reserve(model, problem: InstallationProblem, deadline):
     ):
         raise ValueError("Rejected reserve priority precision")
     try:
-        columns, issue = _restore_checkpoints(context, native, problem, units, deadline)
+        columns, issue = _restore_checkpoints(context, problem, units, deadline)
         if issue is not None:
             return issue
     finally:
@@ -125,8 +125,9 @@ def _reserve_targets(problem):
     ]
 
 
-def _restore_checkpoints(context, native, problem, units, deadline):
+def _restore_checkpoints(context, problem, units, deadline):
     """Lock each proved aggregate optimum before progressing to the next original boundary."""
+    native = context.native
     checkpoints = set(problem.reserve_checkpoints)
     for interval_index in range(len(problem.intervals)):
         step = problem.intervals[interval_index]

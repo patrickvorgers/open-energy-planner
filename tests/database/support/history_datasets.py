@@ -1,6 +1,7 @@
 """Generate bounded raw history rows independently of application schema and serializers."""
 
 from datetime import UTC, datetime, timedelta
+from itertools import product
 from json import JSONEncoder
 
 START = datetime(2021, 10, 22, tzinfo=UTC)
@@ -33,24 +34,22 @@ def retained_decisions(area):
 
 def retained_pairs(area):
     """Two cohorts give recent hourly MAEs 0.02 and 0.01. Older extreme errors must never enter the window."""
+    recent = ((0.01, -0.005), (0.03, -0.015))
+    older = ((999.0, 888.0), (999.0, 888.0))
     for hour in range(int((END - START).total_seconds() / 3600)):
         target = START + timedelta(hours=hour)
-        for bucket in range(3):
-            for cohort in range(2):
-                yield {
-                    "area": area,
-                    "bucket": bucket,
-                    "cohort": (target - timedelta(hours=6 + 24 * bucket + cohort)).isoformat(),
-                    "target": target.isoformat(),
-                    "primary_price": (0.01 if cohort == 0 else 0.03)
-                    if target >= WINDOW_START
-                    else 999.0,
-                    "alternative_price": (-0.005 if cohort == 0 else -0.015)
-                    if target >= WINDOW_START
-                    else 888.0,
-                    "primary_version": "a" * 64,
-                    "alternative_version": "b" * 64,
-                }
+        prices = recent if target >= WINDOW_START else older
+        for bucket, (cohort, (primary, alternative)) in product(range(3), enumerate(prices)):
+            yield {
+                "area": area,
+                "bucket": bucket,
+                "cohort": (target - timedelta(hours=6 + 24 * bucket + cohort)).isoformat(),
+                "target": target.isoformat(),
+                "primary_price": primary,
+                "alternative_price": alternative,
+                "primary_version": "a" * 64,
+                "alternative_version": "b" * 64,
+            }
 
 
 def retained_actuals(area):

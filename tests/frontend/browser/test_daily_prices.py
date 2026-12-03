@@ -332,20 +332,8 @@ def test_hovering_the_peer_chart_dismisses_a_different_pinned_interval(app_page)
     expect(reading).not_to_contain_text("Revenue")
 
 
-@pytest.mark.parametrize("app_site", ["prices_daily"], indirect=True)
-@pytest.mark.parametrize(
-    "day,count,status", [("2026-03-29", 92, "final"), ("2026-10-25", 100, "provisional")]
-)
-def test_preview_renders_dst_quarters_and_keeps_unknown_rates(app_page, day, count, status):
-    """The price view keeps the whole backend ranking and exact interval gaps on DST days."""
-    page, url = app_page
-    zone = ZoneInfo("Europe/Amsterdam")
-    start = datetime.fromisoformat(day).replace(tzinfo=zone).astimezone(UTC)
-    now = start + timedelta(hours=12)
-    end = start + timedelta(minutes=15 * count)
-    assert end.astimezone(zone).date() == date.fromisoformat(day) + timedelta(days=1)
-    page.clock.set_fixed_time(now)
-    discover(page, url, timezone="Europe/Amsterdam")
+def _fixture_dst_quarters(start, count, status):
+    """Build independently timed price quarters with a deliberately unavailable midpoint."""
     missing = count // 2
     rows = []
     for index in range(count):
@@ -363,14 +351,12 @@ def test_preview_renders_dst_quarters_and_keeps_unknown_rates(app_page, day, cou
                 "bonus_issue": "fixture_missing_basis",
             }
         )
-    chosen = {"cheapest": rows[6:18], "most_expensive": rows[-12:]}
-    selection = {
-        "day": day,
-        "status": status,
-        "currency": "EUR",
-        "quarters": rows,
-        **{kind: [row["start"] for row in quarters] for kind, quarters in chosen.items()},
-    }
+    return rows, missing
+
+
+def _route_dst_price_preview(page, now, selection):
+    """Supply the market rank and a separate known/no-plan price preview."""
+    rows = selection["quarters"]
     page.route(
         "**/v1/plans?*", lambda route: route.fulfill(json={"plans": [], "next_before": None})
     )
@@ -386,6 +372,32 @@ def test_preview_renders_dst_quarters_and_keeps_unknown_rates(app_page, day, cou
         ),
     )
     page.route("**/v1/prices/daily?*", lambda route: route.fulfill(json={"days": [selection]}))
+
+
+@pytest.mark.parametrize("app_site", ["prices_daily"], indirect=True)
+@pytest.mark.parametrize(
+    "day,count,status", [("2026-03-29", 92, "final"), ("2026-10-25", 100, "provisional")]
+)
+def test_preview_renders_dst_quarters_and_keeps_unknown_rates(app_page, day, count, status):
+    """The price view keeps the whole backend ranking and exact interval gaps on DST days."""
+    page, url = app_page
+    zone = ZoneInfo("Europe/Amsterdam")
+    start = datetime.fromisoformat(day).replace(tzinfo=zone).astimezone(UTC)
+    now = start + timedelta(hours=12)
+    end = start + timedelta(minutes=15 * count)
+    assert end.astimezone(zone).date() == date.fromisoformat(day) + timedelta(days=1)
+    page.clock.set_fixed_time(now)
+    discover(page, url, timezone="Europe/Amsterdam")
+    rows, missing = _fixture_dst_quarters(start, count, status)
+    chosen = {"cheapest": rows[6:18], "most_expensive": rows[-12:]}
+    selection = {
+        "day": day,
+        "status": status,
+        "currency": "EUR",
+        "quarters": rows,
+        **{kind: [row["start"] for row in quarters] for kind, quarters in chosen.items()},
+    }
+    _route_dst_price_preview(page, now, selection)
     page.goto(url + "/overview")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()

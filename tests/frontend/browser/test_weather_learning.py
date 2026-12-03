@@ -12,22 +12,8 @@ from tests.frontend.browser.helpers import TOKEN
 from tests.frontend.browser.quality_helpers import show_hour
 
 
-@pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
-@pytest.mark.parametrize(
-    "status",
-    [
-        "collecting_forward_accuracy",
-        "no_consistent_accuracy_benefit",
-        "accuracy_validated",
-        "historical_replay",
-    ],
-)
-def test_weather_candidate_waiting_rejected_and_validated_are_separate_from_activation(
-    app_page, status
-):
-    """The real responsive view explains forward evidence without changing its frozen daily graph."""
-    page, url = app_page
-    start = datetime(2026, 10, 25, 23, tzinfo=UTC)
+def _forward_learning(start, status):
+    """Build the original forward comparison evidence."""
     validated = status == "accuracy_validated"
     windows = [
         {
@@ -37,7 +23,7 @@ def test_weather_candidate_waiting_rejected_and_validated_are_separate_from_acti
         }
         for index in range(3)
     ]
-    learning = {
+    return {
         "required_relative_benefit_percent": 5,
         "required_absolute_benefit_kwh": 0.001,
         "status": status,
@@ -62,7 +48,11 @@ def test_weather_candidate_waiting_rejected_and_validated_are_separate_from_acti
             "reason": "incomplete_measurements",
         },
     }
-    source = {
+
+
+def _original_forecast(start):
+    """Build the same published day for all current-model states."""
+    return {
         "id": "sensor.heat",
         "title": "Heat pump",
         "model_label": "Original weekday profile",
@@ -98,6 +88,39 @@ def test_weather_candidate_waiting_rejected_and_validated_are_separate_from_acti
         },
         "coverage": {"hours": 24, "measured_hours": 24, "paired_hours": 24},
     }
+
+
+def _apply_replay_evidence(device):
+    """Equip the current device with its live and historical replay rows."""
+    device.pop("weather_learning")
+    device.update(
+        status="accuracy_validated",
+        forecast={"model": "xgboost-weather-v1"},
+        model_selection={
+            "status": "accuracy_validated",
+            "completed_windows": 2,
+            "historical_seasons": {"winter": 0, "spring": 0, "summer": 0, "autumn": 1},
+            "excluded_reason": "controlled_use",
+            "windows": [
+                {
+                    "day": "2026-10-26",
+                    "source": "live",
+                    "mae_kwh": {"baseline": 0.16, "ridge": 0.1, "weather": 0.05},
+                    "daily_energy_error_kwh": {"baseline": 1.4, "ridge": 0.91, "weather": 0.28},
+                },
+                {
+                    "day": "2026-10-25",
+                    "source": "historical_replay",
+                    "mae_kwh": {"baseline": 0.14, "ridge": 0.09, "weather": 0.04},
+                    "daily_energy_error_kwh": {"baseline": 1.15, "ridge": 0.8, "weather": 0.24},
+                },
+            ],
+        },
+    )
+
+
+def _quality_response(start, status):
+    """Pair the original forecast with a separate current-model record."""
     body = {
         "day": "2026-10-26",
         "start": start.isoformat(),
@@ -106,7 +129,7 @@ def test_weather_candidate_waiting_rejected_and_validated_are_separate_from_acti
         "as_of": (start + timedelta(days=2)).isoformat(),
         "timezone": "Europe/Amsterdam",
         "issues": [],
-        "series": [source],
+        "series": [_original_forecast(start)],
         "current_models": {
             "consumers": {
                 "options": [{"entity_id": "sensor.heat", "name": "Heat pump"}],
@@ -116,10 +139,12 @@ def test_weather_candidate_waiting_rejected_and_validated_are_separate_from_acti
                         {
                             "entity_id": "sensor.heat",
                             "forecast": {
-                                "model": "xgboost-weather-v1" if validated else "ridge-v2"
+                                "model": "xgboost-weather-v1"
+                                if status == "accuracy_validated"
+                                else "ridge-v2"
                             },
                             "weather_features_used": True,
-                            "weather_learning": learning,
+                            "weather_learning": _forward_learning(start, status),
                         }
                     ],
                 },
@@ -128,31 +153,81 @@ def test_weather_candidate_waiting_rejected_and_validated_are_separate_from_acti
     }
     if status == "historical_replay":
         device = body["current_models"]["consumers"]["result"]["devices"][0]
-        device.pop("weather_learning")
-        device.update(
-            status="accuracy_validated",
-            forecast={"model": "xgboost-weather-v1"},
-            model_selection={
-                "status": "accuracy_validated",
-                "completed_windows": 2,
-                "historical_seasons": {"winter": 0, "spring": 0, "summer": 0, "autumn": 1},
-                "excluded_reason": "controlled_use",
-                "windows": [
-                    {
-                        "day": "2026-10-26",
-                        "source": "live",
-                        "mae_kwh": {"baseline": 0.16, "ridge": 0.1, "weather": 0.05},
-                        "daily_energy_error_kwh": {"baseline": 1.4, "ridge": 0.91, "weather": 0.28},
-                    },
-                    {
-                        "day": "2026-10-25",
-                        "source": "historical_replay",
-                        "mae_kwh": {"baseline": 0.14, "ridge": 0.09, "weather": 0.04},
-                        "daily_energy_error_kwh": {"baseline": 1.15, "ridge": 0.8, "weather": 0.24},
-                    },
-                ],
-            },
+        _apply_replay_evidence(device)
+    return body
+
+
+def _assert_replay_details(page, details):
+    """Verify that live and historical rows retain their distinct scores."""
+    expect(page.locator(".quality-current-summary")).to_contain_text(
+        "Component forecast model: xgboost-weather-v1"
+    )
+    expect(details).to_contain_text("2 complete local days, including 1 historical replay")
+    expect(details).to_contain_text(
+        "Historical test days by season: Winter: 0, Spring: 0, Summer: 0, Autumn: 1."
+    )
+    hourly_errors = details.locator("p").filter(has_text="Mean absolute hourly error")
+    expect(hourly_errors).to_have_count(2)
+    expect(hourly_errors.nth(0)).to_contain_text(
+        re.compile(r"Baseline: 0[.,]16 kWh, Ridge: 0[.,]1 kWh, Weather: 0[.,]05 kWh")
+    )
+    expect(hourly_errors.nth(1)).to_contain_text(
+        re.compile(
+            r"\(historical replay\): Mean absolute hourly error: "
+            r"Baseline: 0[.,]14 kWh, Ridge: 0[.,]09 kWh, Weather: 0[.,]04 kWh"
         )
+    )
+    daily_errors = details.locator("p").filter(has_text="Absolute daily energy error")
+    expect(daily_errors).to_have_count(2)
+    expect(daily_errors.nth(0)).to_contain_text(
+        re.compile(r"Baseline: 1[.,]4 kWh, Ridge: 0[.,]91 kWh, Weather: 0[.,]28 kWh")
+    )
+    expect(daily_errors.nth(1)).to_contain_text(
+        re.compile(r"Baseline: 1[.,]15 kWh, Ridge: 0[.,]8 kWh, Weather: 0[.,]24 kWh")
+    )
+    expect(details).to_contain_text("Days with planned device operation are excluded")
+    expect(details).not_to_contain_text("complete forward days")
+
+
+def _assert_forward_details(details, status):
+    """Verify learning readiness and the separate activation boundary."""
+    expect(details).to_contain_text("Shadow waiting for decision evidence")
+    expect(details).to_contain_text(
+        "Home Assistant retains control of operating mode, comfort and safety."
+    )
+    expect(details).to_contain_text("Excluded comparison")
+    expect(details).to_contain_text("5.0%")
+    expect(details).to_contain_text("0.001 kWh per hour")
+    expect(details).to_contain_text("816 of 840 measured hours")
+    expect(details).to_contain_text("A complete preceding day of measurements is unavailable")
+    if status == "collecting_forward_accuracy":
+        expect(details).to_contain_text("2 of 3 complete forward days")
+        expect(details).to_contain_text("Collecting later measurements")
+    elif status == "accuracy_validated":
+        expect(details).to_contain_text(
+            "Household activation still requires the existing decision comparison."
+        )
+    else:
+        expect(details).to_contain_text("The simpler model is retained")
+
+
+@pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
+@pytest.mark.parametrize(
+    "status",
+    [
+        "collecting_forward_accuracy",
+        "no_consistent_accuracy_benefit",
+        "accuracy_validated",
+        "historical_replay",
+    ],
+)
+def test_weather_candidate_waiting_rejected_and_validated_are_separate_from_activation(
+    app_page, status
+):
+    """The real responsive view explains forward evidence without changing its frozen daily graph."""
+    page, url = app_page
+    start = datetime(2026, 10, 25, 23, tzinfo=UTC)
+    body = _quality_response(start, status)
     page.route(
         "**/v1/forecast-quality/days",
         lambda route: route.fulfill(json={"days": ["2026-10-26"], "next_before": None}),
@@ -177,53 +252,9 @@ def test_weather_candidate_waiting_rejected_and_validated_are_separate_from_acti
     details = page.locator(".quality-current-model")
     expect(page.locator(".quality-current-summary")).to_contain_text("Component forecast model")
     if status == "historical_replay":
-        expect(page.locator(".quality-current-summary")).to_contain_text(
-            "Component forecast model: xgboost-weather-v1"
-        )
-        expect(details).to_contain_text("2 complete local days, including 1 historical replay")
-        expect(details).to_contain_text(
-            "Historical test days by season: Winter: 0, Spring: 0, Summer: 0, Autumn: 1."
-        )
-        hourly_errors = details.locator("p").filter(has_text="Mean absolute hourly error")
-        expect(hourly_errors).to_have_count(2)
-        expect(hourly_errors.nth(0)).to_contain_text(
-            re.compile(r"Baseline: 0[.,]16 kWh, Ridge: 0[.,]1 kWh, Weather: 0[.,]05 kWh")
-        )
-        expect(hourly_errors.nth(1)).to_contain_text(
-            re.compile(
-                r"\(historical replay\): Mean absolute hourly error: "
-                r"Baseline: 0[.,]14 kWh, Ridge: 0[.,]09 kWh, Weather: 0[.,]04 kWh"
-            )
-        )
-        daily_errors = details.locator("p").filter(has_text="Absolute daily energy error")
-        expect(daily_errors).to_have_count(2)
-        expect(daily_errors.nth(0)).to_contain_text(
-            re.compile(r"Baseline: 1[.,]4 kWh, Ridge: 0[.,]91 kWh, Weather: 0[.,]28 kWh")
-        )
-        expect(daily_errors.nth(1)).to_contain_text(
-            re.compile(r"Baseline: 1[.,]15 kWh, Ridge: 0[.,]8 kWh, Weather: 0[.,]24 kWh")
-        )
-        expect(details).to_contain_text("Days with planned device operation are excluded")
-        expect(details).not_to_contain_text("complete forward days")
+        _assert_replay_details(page, details)
     else:
-        expect(details).to_contain_text("Shadow waiting for decision evidence")
-        expect(details).to_contain_text(
-            "Home Assistant retains control of operating mode, comfort and safety."
-        )
-        expect(details).to_contain_text("Excluded comparison")
-        expect(details).to_contain_text("5.0%")
-        expect(details).to_contain_text("0.001 kWh per hour")
-        expect(details).to_contain_text("816 of 840 measured hours")
-        expect(details).to_contain_text("A complete preceding day of measurements is unavailable")
-        if status == "collecting_forward_accuracy":
-            expect(details).to_contain_text("2 of 3 complete forward days")
-            expect(details).to_contain_text("Collecting later measurements")
-        elif validated:
-            expect(details).to_contain_text(
-                "Household activation still requires the existing decision comparison."
-            )
-        else:
-            expect(details).to_contain_text("The simpler model is retained")
+        _assert_forward_details(details, status)
     expect(page.locator("#quality-charts h2")).to_have_text("Heat pump")
     expect(show_hour(page)).to_contain_text("Original weekday profile")
     page.locator("#quality-chart-0").press("Escape")

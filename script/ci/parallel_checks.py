@@ -346,9 +346,7 @@ def join_reports(profile, directory):
         combine_reports(destination)
     _copy_preflight_reports(destination)
     shutil.copyfile(PREPARED / "parallel-plan.json", destination / "parallel-plan.json")
-    completion.write_completion(profile, completed)
-    if plan["source_tree"] != checkout_tree():
-        raise RuntimeError("Checkout changed while joining parallel evidence")
+    completion.write_completion(profile, completed, expected_tree=plan["source_tree"])
 
 
 def main():

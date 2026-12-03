@@ -3,10 +3,10 @@
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import event
 
 from tests.app.savings.support.scenarios import END, bindings, frame
 from tests.database.support.history_datasets import retained_evaluation, settlement_batches
+from tests.database.support.query_evidence import executed_sql, query_count
 
 
 @pytest.mark.parametrize(("quarters", "batches"), [(96, 1), (100, 2)])
@@ -17,24 +17,15 @@ def test_capture_uses_bounded_queries_and_retry_does_not_write(settlement, quart
         frame(start=END + timedelta(minutes=15 * quarter)) for quarter in range(1, quarters + 1)
     )
     context = {"bindings": bindings(), "seeds": [], "location": None}
-    statements = []
-
-    def count(_connection, _cursor, statement, _parameters, _context, _many):
-        """Record statement types sent through the real backend cursor."""
-        statements.append(statement.split(maxsplit=1)[0].upper())
-
-    event.listen(engine, "before_cursor_execute", count)
-    try:
+    with executed_sql(engine) as statements:
         store.put_frames(frames, context)
-        assert statements.count("SELECT") == batches
-        assert statements.count("INSERT") == batches
+    assert query_count(statements) == batches
+    assert query_count(statements, "INSERT") == batches
 
-        statements.clear()
+    with executed_sql(engine) as retry:
         store.put_frames(frames, context)
-        assert statements.count("SELECT") == batches
-        assert statements.count("INSERT") == 0
-    finally:
-        event.remove(engine, "before_cursor_execute", count)
+    assert query_count(retry) == batches
+    assert query_count(retry, "INSERT") == 0
     assert len(store.frames(limit=quarters + 2)) == quarters + 2
 
 
@@ -57,14 +48,20 @@ def test_three_year_period_query_aggregates_without_loading_all_detail(settlemen
             connection.execute(SETTLEMENT_FRAMES.insert(), frames)
             connection.execute(SETTLEMENT_EVALUATIONS.insert(), evaluations)
     begin = perf_counter()
-    result = runtime.overview(datetime(2023, 1, 1, tzinfo=UTC), datetime(2024, 1, 1, tzinfo=UTC))
+    with executed_sql(engine) as annual_sql:
+        result = runtime.overview(
+            datetime(2023, 1, 1, tzinfo=UTC), datetime(2024, 1, 1, tzinfo=UTC)
+        )
     elapsed = perf_counter() - begin
     assert result["coverage"]["evaluated"] == 35040
     assert result["savings"] == pytest.approx(-3504)
     assert len(result["intervals"]) == 96
     assert result["details_truncated"]
     assert len(result["chart"]) == 365
-    full = runtime.overview(first, last)
+    with executed_sql(engine) as full_sql:
+        full = runtime.overview(first, last)
     assert len(full["chart"]) == 36
     assert full["coverage"]["evaluated"] == count
+    # One retained revision lookup and three bounded result, total and bin reads.
+    assert query_count(annual_sql) == query_count(full_sql) == 4
     assert elapsed < 30  # Detect a read-all regression, not a hardware-specific performance target.

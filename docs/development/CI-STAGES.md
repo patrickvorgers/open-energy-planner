@@ -110,9 +110,11 @@ Python and JavaScript in `src/`, `custom_components/`, `script/`,
 `test_environment/`, `ha_app/` and `docs/site/`. The vendored Chart.js asset is
 excluded. Tests retain their behavioural and Ruff checks.
 
-The check compares function measurements with their Git-base values. It fails
-when a new function exceeds either budget, or when an existing function increases
-a measurement above its budget. It uses the old path for a Git-detected rename
+The check reads the selected original source blobs in one bounded Git batch
+from the immutable base. It compares their function measurements with the
+working-tree sources. It fails when a new function exceeds either budget, or
+when an existing function increases a measurement above its budget. It uses
+the old path for a Git-detected rename
 and treats a changed function as new when its previous counterpart is ambiguous.
 Lizard's counts are independent of RepoWise's. Responsibility, nesting,
 compatibility and test assertions remain review criteria.

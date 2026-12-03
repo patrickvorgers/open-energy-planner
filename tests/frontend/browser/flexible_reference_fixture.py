@@ -20,108 +20,117 @@ from tests.frontend.browser.documentation_fixture import START
 from tests.frontend.browser.documentation_fixture import seed as seed_household
 
 
+def _device_problem(original, ere):
+    """Keep the original household and solar evidence while adding independent device work."""
+    problem = refine_heat(physical_context(original), START)
+    vehicle = EVWork(
+        "example-session",
+        "example-point",
+        "example-car",
+        START + timedelta(hours=18),
+        START + timedelta(hours=32),
+        60,
+        40,
+        50,
+        2300,
+        7000,
+        "variable",
+    )
+    problem = refine(problem, (vehicle,))
+    if ere:
+        first, last = period_bounds(START, "Europe/Amsterdam", "year")
+        credit = BookingCredit(first, last, ("example-point",), 0.083, 2000, 10000, 50, 150)
+        problem = replace(problem, ere_credits=(credit,))
+    return replace(
+        problem,
+        thermal_work=(
+            ThermalWork(
+                "example-boiler",
+                START,
+                50,
+                45,
+                70,
+                20,
+                0.1,
+                0,
+                2000,
+                1,
+                tuple(
+                    2 * step.duration_h if step.start.hour == 19 else 0
+                    for step in problem.intervals
+                ),
+                50,
+            ),
+        ),
+    )
+
+
+def _load_components(problem):
+    """Keep base household load distinct from the original EV and thermal channels."""
+    return (
+        LoadComponent(
+            None,
+            "example-household",
+            tuple(
+                LoadStep(step.start, step.duration_h, step.load_kwh) for step in problem.intervals
+            ),
+            tuple(
+                LoadStep(step.start, step.duration_h, step.load_kwh) for step in problem.intervals
+            ),
+        ),
+        *(
+            LoadComponent(
+                entity,
+                "example-device",
+                tuple(LoadStep(step.start, step.duration_h, 0) for step in problem.intervals),
+                tuple(LoadStep(step.start, step.duration_h, 0) for step in problem.intervals),
+            )
+            for entity in ("sensor.example_car_energy", "sensor.example_boiler_energy")
+        ),
+    )
+
+
+def _snapshot(original, problem):
+    """Describe the physical input and typed device evidence used by the reference."""
+    return InputSnapshot(
+        "flexible-reference-example",
+        "example-installation",
+        START,
+        "example-meters",
+        "example-forecasts",
+        "example-prices",
+        problem,
+        contract_version=original["input_snapshot"]["contract_version"],
+        load_components=_load_components(problem),
+        ev_evidence=(
+            {
+                "work": {
+                    "point_id": "example-point",
+                    "vehicle_id": "example-car",
+                    "session_id": "example-session",
+                },
+                "energy_entity": "sensor.example_car_energy",
+            },
+        ),
+        thermal_evidence=(
+            {
+                "configuration": {
+                    "id": "example-boiler",
+                    "energy_entity": "sensor.example_boiler_energy",
+                }
+            },
+        ),
+    )
+
+
 def seed(directory, *, ere=False):
     """Preserve full solar/household variation and independently validate the solved flexible plan."""
     seed_household(directory)
     repository = SqlPlanRepository(directory)
     try:
         original = repository.state["plan"]
-        problem = refine_heat(physical_context(original), START)
-        vehicle = EVWork(
-            "example-session",
-            "example-point",
-            "example-car",
-            START + timedelta(hours=18),
-            START + timedelta(hours=32),
-            60,
-            40,
-            50,
-            2300,
-            7000,
-            "variable",
-        )
-        problem = refine(problem, (vehicle,))
-        if ere:
-            first, last = period_bounds(START, "Europe/Amsterdam", "year")
-            credit = BookingCredit(first, last, ("example-point",), 0.083, 2000, 10000, 50, 150)
-            problem = replace(problem, ere_credits=(credit,))
-        problem = replace(
-            problem,
-            thermal_work=(
-                ThermalWork(
-                    "example-boiler",
-                    START,
-                    50,
-                    45,
-                    70,
-                    20,
-                    0.1,
-                    0,
-                    2000,
-                    1,
-                    tuple(
-                        2 * step.duration_h if step.start.hour == 19 else 0
-                        for step in problem.intervals
-                    ),
-                    50,
-                ),
-            ),
-        )
-        snapshot = InputSnapshot(
-            "flexible-reference-example",
-            "example-installation",
-            START,
-            "example-meters",
-            "example-forecasts",
-            "example-prices",
-            problem,
-            contract_version=original["input_snapshot"]["contract_version"],
-            load_components=(
-                LoadComponent(
-                    None,
-                    "example-household",
-                    tuple(
-                        LoadStep(step.start, step.duration_h, step.load_kwh)
-                        for step in problem.intervals
-                    ),
-                    tuple(
-                        LoadStep(step.start, step.duration_h, step.load_kwh)
-                        for step in problem.intervals
-                    ),
-                ),
-                *(
-                    LoadComponent(
-                        entity,
-                        "example-device",
-                        tuple(
-                            LoadStep(step.start, step.duration_h, 0) for step in problem.intervals
-                        ),
-                        tuple(
-                            LoadStep(step.start, step.duration_h, 0) for step in problem.intervals
-                        ),
-                    )
-                    for entity in ("sensor.example_car_energy", "sensor.example_boiler_energy")
-                ),
-            ),
-            ev_evidence=(
-                {
-                    "work": {
-                        "point_id": "example-point",
-                        "vehicle_id": "example-car",
-                        "session_id": "example-session",
-                    },
-                    "energy_entity": "sensor.example_car_energy",
-                },
-            ),
-            thermal_evidence=(
-                {
-                    "configuration": {
-                        "id": "example-boiler",
-                        "energy_entity": "sensor.example_boiler_energy",
-                    }
-                },
-            ),
-        )
+        problem = _device_problem(original, ere)
+        snapshot = _snapshot(original, problem)
         result = HighsSolver().solve(problem, SolveOptions(30))
         assert result.plan is not None, result.status
         costs = validate(problem, result.plan)

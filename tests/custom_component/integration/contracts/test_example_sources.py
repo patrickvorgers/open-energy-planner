@@ -96,8 +96,53 @@ async def _retain_explicit_wallbox_power(hass, entry, retained_power):
     )
 
 
-async def _save_explicit_example_sources(request, extra_sources, retained_power, sync):
-    """Save Energy-linked sources and explicitly selected controls through normal revisioned HTTP."""
+async def _seed_and_publish_example_sources(hass, entry, retained_power):
+    """Seed Home Assistant Energy and publish native EV and Thermal examples."""
+    hass.states.async_set("sensor.grid", "0", {"unit_of_measurement": "W", "device_class": "power"})
+    hass.states.async_set(
+        "sensor.import",
+        "100",
+        {
+            "unit_of_measurement": "kWh",
+            "device_class": "energy",
+            "state_class": "total_increasing",
+        },
+    )
+    await configure_energy(
+        hass,
+        entry,
+        [{"type": "grid", "stat_energy_from": "sensor.import", "stat_rate": "sensor.grid"}],
+    )
+    if retained_power:
+        await _retain_explicit_wallbox_power(hass, entry, retained_power)
+    await setup_ev(hass, entry)
+    await setup_thermal(hass, entry)
+    coordinator = entry.runtime_data
+    coordinator.catalogue_sent = None
+    await coordinator.sync()
+    return coordinator
+
+
+def _example_choice_entities(retained_power):
+    """Name the two scopes that may be offered before they can become active."""
+    return {
+        "ev": {
+            "sensor.oep_test_car_a_soc",
+            "sensor.oep_test_car_b_soc",
+            retained_power or "sensor.oep_test_wallbox_a_power",
+            "sensor.oep_test_wallbox_b_power",
+            "binary_sensor.oep_test_wallbox_a_connected",
+            "binary_sensor.oep_test_wallbox_b_connected",
+        },
+        "thermal": {
+            "sensor.oep_test_boiler_power",
+            "sensor.oep_test_boiler_temperature",
+        },
+    }
+
+
+async def _assert_picker_choices_do_not_activate_sources(request, extra_sources, retained_power):
+    """Read the native choices while retaining the accepted Energy catalogue exactly."""
     before = (await request("GET", "/v1/setup"))["catalogue"]["data"]
     active_before = {entity["entity_id"] for entity in before["entities"]}
     energy_powers = {
@@ -108,6 +153,10 @@ async def _save_explicit_example_sources(request, extra_sources, retained_power,
     for scope, required in extra_sources.items():
         await examples.ensure_source_choices(request, scope, required)
         assert (await request("GET", "/v1/setup"))["catalogue"]["data"] == before
+
+
+async def _save_example_configurations(request):
+    """Save both typed configurations against the current app revisions."""
     for scope, configuration in (
         (
             "ev",
@@ -124,16 +173,14 @@ async def _save_explicit_example_sources(request, extra_sources, retained_power,
                 "expected_version": current["configuration_version"],
             },
         )
-    await sync()
+
+
+async def _assert_saved_sources_and_local_states(request, hass, extra_sources, retained_power):
+    """Verify the accepted catalogue, saved settings and local HA values after the save."""
     active = (await request("GET", "/v1/setup"))["catalogue"]["data"]
     assert set.union(*extra_sources.values()) <= {
         entity["entity_id"] for entity in active["entities"]
     }
-    return active
-
-
-async def _assert_example_sources_saved(hass, request, active, retained_power):
-    """Check selected bindings without changing the existing sensor state or enabling charging."""
     saved_ev = await request("GET", "/v1/ev")
     assert len(saved_ev["vehicles"]) == 2
     assert saved_ev["points"][0]["power_entity"] == (
@@ -165,44 +212,8 @@ def test_example_choices_enable_versioned_saves_without_broadening_active_source
             url,
             _root,
         ):
-            hass.states.async_set(
-                "sensor.grid", "0", {"unit_of_measurement": "W", "device_class": "power"}
-            )
-            hass.states.async_set(
-                "sensor.import",
-                "100",
-                {
-                    "unit_of_measurement": "kWh",
-                    "device_class": "energy",
-                    "state_class": "total_increasing",
-                },
-            )
-            await configure_energy(
-                hass,
-                entry,
-                [{"type": "grid", "stat_energy_from": "sensor.import", "stat_rate": "sensor.grid"}],
-            )
-            if retained_power:
-                await _retain_explicit_wallbox_power(hass, entry, retained_power)
-            await setup_ev(hass, entry)
-            await setup_thermal(hass, entry)
-            coordinator = entry.runtime_data
-            coordinator.catalogue_sent = None
-            await coordinator.sync()
-            extra_sources = {
-                "ev": {
-                    "sensor.oep_test_car_a_soc",
-                    "sensor.oep_test_car_b_soc",
-                    retained_power or "sensor.oep_test_wallbox_a_power",
-                    "sensor.oep_test_wallbox_b_power",
-                    "binary_sensor.oep_test_wallbox_a_connected",
-                    "binary_sensor.oep_test_wallbox_b_connected",
-                },
-                "thermal": {
-                    "sensor.oep_test_boiler_power",
-                    "sensor.oep_test_boiler_temperature",
-                },
-            }
+            coordinator = await _seed_and_publish_example_sources(hass, entry, retained_power)
+            extra_sources = _example_choice_entities(retained_power)
             async with examples.product_requests(app_url=url, token=TOKEN) as product_request:
 
                 async def request(method, path, body=None):
@@ -212,9 +223,13 @@ def test_example_choices_enable_versioned_saves_without_broadening_active_source
                         await coordinator.sync()
                     return result
 
-                active = await _save_explicit_example_sources(
-                    request, extra_sources, retained_power, coordinator.sync
+                await _assert_picker_choices_do_not_activate_sources(
+                    request, extra_sources, retained_power
                 )
-                await _assert_example_sources_saved(hass, request, active, retained_power)
+                await _save_example_configurations(request)
+                await coordinator.sync()
+                await _assert_saved_sources_and_local_states(
+                    request, hass, extra_sources, retained_power
+                )
 
     asyncio.run(scenario())
