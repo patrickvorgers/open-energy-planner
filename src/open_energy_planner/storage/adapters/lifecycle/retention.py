@@ -314,7 +314,11 @@ def _compression_table(completed, current):
     """Resume the recorded incomplete table before starting the next payload table."""
     first = None
     for table in SCHEMA.sorted_tables:
-        if "payload" not in table.c or not isinstance(table.c.payload.type, Text) or table.name in completed:
+        if (
+            "payload" not in table.c
+            or not isinstance(table.c.payload.type, Text)
+            or table.name in completed
+        ):
             continue
         if table.name == current:
             return table
