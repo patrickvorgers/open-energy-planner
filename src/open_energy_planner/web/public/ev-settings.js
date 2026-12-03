@@ -139,7 +139,7 @@ function syncEditorVisibility(row, locked, missingBasics) {
 }
 
 /** Retain precise numeric drafts while target SoC shows one decimal when idle and exact values during editing. */
-function input(card, row, key, label, help, type = "number", limits = {}, accessibleLabel = label) {
+function input(card, row, {key, label, help, type = "number", limits = {}, accessibleLabel = label}) {
     const wrapper = node("label"), control = node("input"); wrapper.className = "ev-field"; wrapper.append(node("span", label)); control.type = type; control.required = true;
     control.setAttribute("aria-label", accessibleLabel);
     const watts = ["maximum_w", "minimum_w", "power_w"].includes(key);
@@ -147,7 +147,11 @@ function input(card, row, key, label, help, type = "number", limits = {}, access
     control.oninput = () => { const value = type === "number" ? inputNumber(control) : control.value; row[key] = watts && value !== null ? Math.round(value * WATTS_PER_KW) : value; changed(); };
     wrapper.append(control); if (help) wrapper.append(node("small", help)); card.append(wrapper); return control;
 }
-function select(card, row, key, label, help, options, emptyMessage = "No matching Home Assistant sources were discovered. Check that the integration exposes this sensor, then choose Refresh Home Assistant sources.") {
+/** Render a discovered source, including the previous saved option if it became unavailable. */
+function select(card, row, {
+    key, label, help, options,
+    emptyMessage = "No matching Home Assistant sources were discovered. Check that the integration exposes this sensor, then choose Refresh Home Assistant sources.",
+}) {
     const wrapper = node("label"), control = node("select"); wrapper.className = "ev-field"; wrapper.append(node("span", label)); control.required = true; control.dataset.field = key;
     control.setAttribute("aria-label", label);
     const blank = node("option", "Select a source"); blank.value = ""; control.append(blank);
@@ -171,9 +175,7 @@ function appendUnavailableSource(control, key, selectedValue, options) {
 
 /** Edit AC-to-battery conversion on the car, using the same form and save boundary as its limits. */
 function chargingEfficiency(card, row) {
-    const phases = select(card, row, "charging_phases", "AC charging phases",
-        "Choose how this vehicle charges at your charge point. Changing phases loads the defaults for that mode.",
-        [["1", "Single-phase"], ["3", "Three-phase"]]);
+    const phases = select(card, row, { key: "charging_phases", label: "AC charging phases", help: "Choose how this vehicle charges at your charge point. Changing phases loads the defaults for that mode.", options: [["1", "Single-phase"], ["3", "Three-phase"]] });
     phases.options[0].textContent = "Unspecified (original curve)";
     phases.required = false;
     const group = node("fieldset");
@@ -201,8 +203,8 @@ function chargingEfficiency(card, row) {
                 row.efficiency_stages.splice(index, 1);
                 drawStages(); changed(); group.querySelectorAll("input")[Math.min(index, row.efficiency_stages.length - 1) * 2].focus();
             };
-            input(fields, stage, "power_w", "AC power (kW)", "", "number", {min: 0.001, max: 100, step: 0.001}, "Stage " + position + " AC power (kW)");
-            input(fields, stage, "efficiency_percent", "Efficiency (%)", "", "number", {min: 1, max: 100, step: "any"}, "Stage " + position + " efficiency (%)");
+            input(fields, stage, { key: "power_w", label: "AC power (kW)", help: "", limits: {min: 0.001, max: 100, step: 0.001}, accessibleLabel: "Stage " + position + " AC power (kW)" });
+            input(fields, stage, { key: "efficiency_percent", label: "Efficiency (%)", help: "", limits: {min: 1, max: 100, step: "any"}, accessibleLabel: "Stage " + position + " efficiency (%)" });
             fields.append(remove); group.append(fields);
         });
         const actions = node("div"); actions.className = "ev-stage-actions";
@@ -261,7 +263,7 @@ function pickVehicleIntegrationType(card, row, candidates, source) {
     const type = integrationTypeSelections.get(row.id) ?? (source ? vehicleIntegration(source) : "");
     integrationTypeSelections.set(row.id, type);
     if (type && !groups.has(type)) groups.set(type, "Previously selected integration (unavailable)");
-    const integrationControl = select(card, {type}, "type", "Home Assistant integration", "Select the integration that reports this car's battery percentage.", pickerOptions(groups));
+    const integrationControl = select(card, {type}, { key: "type", label: "Home Assistant integration", help: "Select the integration that reports this car's battery percentage.", options: pickerOptions(groups) });
     integrationControl.required = false;
     integrationControl.parentElement.style.gridColumn = "1 / -1";
     integrationControl.onchange = () => {
@@ -294,22 +296,30 @@ function changeVehicleInstance(row, type, chosen, candidates) {
 
 /** Use the saved account choice and preserve unavailable instances until replaced. */
 function pickVehicleIntegrationInstance(card, row, typed, source, type) {
-    const entries = new Map(typed.map(entity => [entity.integration_id || "other", entity.integration_name || "Other Home Assistant sources"]));
-    const selectedSource = source && vehicleIntegration(source) === type ? source : null;
-    const integration = instanceForVehicle(row, entries, selectedSource);
+    const {entries, integration, missing} = vehicleInstanceChoice(row, typed, source, type);
     integrationSelections.set(row.id, integration);
-    const missing = integration && !entries.has(integration);
     if (missing) entries.set(integration, "Previously selected instance (unavailable)");
     if (entries.size <= 1 && !missing) return integration;
 
     const help = missing
         ? "The previously selected instance is unavailable. Refresh sources or explicitly choose the account that owns this car. The existing sensor is retained until you choose a replacement."
         : "Several accounts or instances supply this integration. Choose the one that owns the car.";
-    const control = select(card, {integration}, "integration", "Home Assistant integration instance", help, pickerOptions(entries));
+    const control = select(card, {integration}, { key: "integration", label: "Home Assistant integration instance", help, options: pickerOptions(entries) });
     control.required = false;
     control.parentElement.style.gridColumn = "1 / -1";
     control.onchange = () => changeVehicleInstance(row, type, control.value, typed);
     return integration;
+}
+
+/** Resolve the available account set and preserve the original saved decision when absent. */
+function vehicleInstanceChoice(row, entities, source, type) {
+    const entries = new Map(entities.map(entity => [
+        entity.integration_id || "other",
+        entity.integration_name || "Other Home Assistant sources",
+    ]));
+    const selectedSource = source && vehicleIntegration(source) === type ? source : null;
+    const integration = instanceForVehicle(row, entries, selectedSource);
+    return {entries, integration, missing: integration && !entries.has(integration)};
 }
 
 /** Distinguish device-owned sources from HA helpers without a device. */
@@ -361,7 +371,7 @@ function pickVehicleDevice(card, row, scoped, hierarchy) {
     deviceSelections.set(row.id, device);
     if (device && !devices.has(device)) devices.set(device, "Previously selected device (unavailable)");
     const noDevices = type && integration ? "No compatible devices were found. Refresh Home Assistant sources to check again." : "";
-    const control = select(card, {device}, "device", "Home Assistant device", "A single compatible device is selected automatically.", pickerOptions(devices), noDevices);
+    const control = select(card, {device}, { key: "device", label: "Home Assistant device", help: "A single compatible device is selected automatically.", options: pickerOptions(devices), emptyMessage: noDevices });
     control.required = false;
     control.parentElement.style.gridColumn = "1 / -1";
     bindVehicleDevice(control, row, scoped, hierarchy);
@@ -411,7 +421,7 @@ function recognitionSources(card, row) {
         const options = candidates.filter(entity => entity.entity_id.startsWith(domain));
         if (source) defaultRecognitionSource(row, field, options, deviceClass);
         const choices = options.map(entity => [entity.entity_id, `${entity.name || entity.entity_id} (${entity.entity_id})`]);
-        const control = select(card, row, field, label, help, choices, "No compatible sources are available for this car. Recognition can use the other configured evidence.");
+        const control = select(card, row, { key: field, label, help, options: choices, emptyMessage: "No compatible sources are available for this car. Recognition can use the other configured evidence." });
         control.required = false;
         control.options[0].textContent = "Not provided";
         control.onchange = () => { row[field] = control.value || null; changed(); };
@@ -425,7 +435,7 @@ function connectedSource(card, row) {
     const searchLabel = node("label"), search = node("input"); searchLabel.className = "ev-field"; searchLabel.append(node("span", "Find connection sensor")); search.type = "search";
     search.setAttribute("aria-label", "Find connection sensor");
     searchLabel.append(search, node("small", "Optional search filter. Choose the actual sensor under Vehicle connected.")); group.append(searchLabel);
-    const control = select(group, row, "connected_entity", "Vehicle connected", "Choose a sensor that stays On while plugged in, even when charging is paused. Charging, door and fault sensors do not establish a connection.", candidates);
+    const control = select(group, row, { key: "connected_entity", label: "Vehicle connected", help: "Choose a sensor that stays On while plugged in, even when charging is paused. Charging, door and fault sensors do not establish a connection.", options: candidates });
     const searchable = [...control.options].filter(option => option.value).map(option => [option.value, option.textContent]);
     const result = node("small"); result.setAttribute("role", "status"); result.style.gridColumn = "1 / -1"; group.append(result);
     search.oninput = () => {
@@ -513,43 +523,60 @@ function renderVehicleEditor(row, openByVehicle) {
         const duplicate = selection.entities.some(other => other.entity_id !== entity.entity_id && (other.name || other.entity_id) === label);
         return [entity.entity_id, duplicate ? `${label} (${entity.entity_id})` : label];
     });
-    const socControl = select(basics, row, "soc_entity", "Vehicle state of charge", "Choose the sensor that reports this car's battery percentage.", sources,
-        selection.device ? "No compatible battery sensor was found. Refresh Home Assistant sources to check again." : "");
+    const socControl = select(basics, row, { key: "soc_entity", label: "Vehicle state of charge", help: "Choose the sensor that reports this car's battery percentage.", options: sources, emptyMessage: selection.device ? "No compatible battery sensor was found. Refresh Home Assistant sources to check again." : "" });
     socControl.onchange = () => { setSocSource(row, socControl.value); render(); changed(); };
     recognitionSources(recognition, row);
     const advanced = node("details"); advanced.append(node("summary", "Optional original sample timestamp"));
-    const stamp = input(advanced, row, "soc_timestamp_attribute", "SoC timestamp attribute", "Original sample timestamps are detected when supplied in common timestamp attributes. Optionally enter an exact attribute name to override detection. An old value remains a labelled last-known estimate.", "text"); stamp.required = false; stamp.oninput = () => { row.soc_timestamp_attribute = stamp.value || null; changed(); }; recognition.append(advanced);
-    input(basics, row, "capacity_kwh", "Usable battery capacity (kWh)", "Usable energy, not the manufacturer's gross pack size.", "number", {min: 0.1, max: 1000, step: 0.1});
-    input(basics, row, "maximum_w", "Maximum vehicle AC charging power (kW)", "The car's own AC limit. The lower of this and the charge point limit applies.", "number", {min: 0.001, max: 100, step: 0.001});
+    const stamp = input(advanced, row, { key: "soc_timestamp_attribute", label: "SoC timestamp attribute", help: "Original sample timestamps are detected when supplied in common timestamp attributes. Optionally enter an exact attribute name to override detection. An old value remains a labelled last-known estimate.", type: "text" }); stamp.required = false; stamp.oninput = () => { row.soc_timestamp_attribute = stamp.value || null; changed(); }; recognition.append(advanced);
+    input(basics, row, { key: "capacity_kwh", label: "Usable battery capacity (kWh)", help: "Usable energy, not the manufacturer's gross pack size.", limits: {min: 0.1, max: 1000, step: 0.1} });
+    input(basics, row, { key: "maximum_w", label: "Maximum vehicle AC charging power (kW)", help: "The car's own AC limit. The lower of this and the charge point limit applies.", limits: {min: 0.001, max: 100, step: 0.001} });
     chargingEfficiency(profile, row);
-    input(preferences, row, "target_soc", "Target state of charge (%)", "Default battery percentage for a newly planned charging request. Each request can override it.", "number", {min: 0, max: 100, step: "any"});
-    input(preferences, row, "departure_time", "Default departure time", "Local Home Assistant time for a new automatic request when this car connects without a planned request. Existing requests retain their own departure.", "time");
+    input(preferences, row, { key: "target_soc", label: "Target state of charge (%)", help: "Default battery percentage for a newly planned charging request. Each request can override it.", limits: {min: 0, max: 100, step: "any"} });
+    input(preferences, row, { key: "departure_time", label: "Default departure time", help: "Local Home Assistant time for a new automatic request when this car connects without a planned request. Existing requests retain their own departure.", type: "time" });
     find("vehicles").append(card);
 }
 
 /** Render the Energy-owned sources, control limits and permitted vehicles for a draft charger. */
 function renderChargePointEditor(row) {
-    const card = node("section"); card.className = "settings-fields"; card.hidden = row.id !== selectedId; card.append(node("h3", "Home Assistant sources"));
+    const card = node("section");
+    card.className = "settings-fields";
+    card.hidden = row.id !== selectedId;
+    card.append(node("h3", "Home Assistant sources"));
+    appendChargePointSources(card, row);
+    appendChargePointLimits(card, row);
+    appendAllowedVehicles(card, row);
+    if (current.ere_available) renderEreEditor(card, row);
+    find("points").append(card);
+}
+
+/** Keep Energy-owned readings pinned to the current choice for this draft. */
+function appendChargePointSources(card, row) {
     const energySource = current.energy_consumers.find(source => source.entity_id === row.energy_entity);
     if (editing && energySource) row.power_entity = energySource.power_entity || "";
-    const meter = select(card, row, "energy_entity", "Charging consumption meter", "Defined by the selected Home Assistant Energy device. To use another device, remove this charge point and add it again.", energySource ? [[energySource.entity_id, energySource.name]] : [], "This device is no longer configured in Home Assistant Energy. Restore it there, then refresh Home Assistant sources.");
+    const meter = select(card, row, { key: "energy_entity", label: "Charging consumption meter", help: "Defined by the selected Home Assistant Energy device. To use another device, remove this charge point and add it again.", options: energySource ? [[energySource.entity_id, energySource.name]] : [], emptyMessage: "This device is no longer configured in Home Assistant Energy. Restore it there, then refresh Home Assistant sources." });
     meter.dataset.energyOwned = "true";
-    const measured = select(card, row, "power_entity", "Measured AC charging power", "Defined by device power consumption in Home Assistant Energy. Update the source there, then refresh Home Assistant sources.", metadata(entity => entity.entity_id === energySource?.power_entity), "Configure device power consumption in Home Assistant Energy, then refresh Home Assistant sources before saving.");
+    const measured = select(card, row, { key: "power_entity", label: "Measured AC charging power", help: "Defined by device power consumption in Home Assistant Energy. Update the source there, then refresh Home Assistant sources.", options: metadata(entity => entity.entity_id === energySource?.power_entity), emptyMessage: "Configure device power consumption in Home Assistant Energy, then refresh Home Assistant sources before saving." });
     measured.dataset.energyOwned = "true";
     connectedSource(card, row);
+}
+
+/** Show only the control limits applicable to the selected capability. */
+function appendChargePointLimits(card, row) {
     card.append(node("h3", "Charging limits"));
-    const control = select(card, row, "control", "Control capability", "Physical actions remain in your HA automation. Measurement only never produces a charging request.", [["read_only", "Measurement only"], ["on_off", "On/off at fixed power"], ["variable", "Variable power"]]);
+    const control = select(card, row, { key: "control", label: "Control capability", help: "Physical actions remain in your HA automation. Measurement only never produces a charging request.", options: [["read_only", "Measurement only"], ["on_off", "On/off at fixed power"], ["variable", "Variable power"]] });
     control.parentElement.style.gridColumn = "1 / -1";
     control.onchange = () => { row.control = control.value; row.minimum_w = row.control === "variable" ? "" : 0; render(); changed(); };
-    const minimum = input(card, row, "minimum_w", "Minimum active charging power (kW)", "Lowest power for variable charging only. On/off charging uses the lower of the point and vehicle maxima. Off remains available.", "number", {min: 0, max: 100, step: 0.001});
+    const minimum = input(card, row, { key: "minimum_w", label: "Minimum active charging power (kW)", help: "Lowest power for variable charging only. On/off charging uses the lower of the point and vehicle maxima. Off remains available.", limits: {min: 0, max: 100, step: 0.001} });
     minimum.required = row.control === "variable";
     minimum.parentElement.hidden = row.control !== "variable";
-    input(card, row, "maximum_w", "Maximum charging power (kW)", "Point/cable upper limit, not a required vehicle rating. An 11 kW point can charge a 3.68 kW car at 3.68 kW. Set each car's actual AC limit under Vehicles.", "number", {min: 0.001, max: 100, step: 0.001});
+    input(card, row, { key: "maximum_w", label: "Maximum charging power (kW)", help: "Point/cable upper limit, not a required vehicle rating. An 11 kW point can charge a 3.68 kW car at 3.68 kW. Set each car's actual AC limit under Vehicles.", limits: {min: 0.001, max: 100, step: 0.001} });
+}
+
+/** Retain explicit allowed-vehicle decisions in the same charge-point draft. */
+function appendAllowedVehicles(card, row) {
     const group = node("fieldset"); group.append(node("legend", "Allowed vehicles"));
     for (const car of draft.vehicles) { const label = node("label"), check = node("input"); check.type = "checkbox"; check.checked = row.vehicle_ids.includes(car.id); check.onchange = () => { row.vehicle_ids = check.checked ? [...row.vehicle_ids, car.id] : row.vehicle_ids.filter((id) => id !== car.id); changed(); }; label.append(check, node("span", current.vehicles.find((vehicle) => vehicle.id === car.id)?.name || car.soc_entity || "New vehicle")); group.append(label); }
     card.append(group);
-    if (current.ere_available) renderEreEditor(card, row);
-    find("points").append(card);
 }
 
 /** Use the existing charger form and save bar for a Dutch installation's ERE policy. */
@@ -561,10 +588,8 @@ function renderEreEditor(card, row) {
     const fields = node("div"); fields.className = "settings-fields"; fields.dataset.ereFields = ""; group.append(fields);
     const shared = draft.points.find(point => point.id !== row.id && point.ere)?.ere;
     const settings = row.ere || (shared ? {...shared} : {period: "quarter", rate: null});
-    const period = select(fields, settings, "period", "Booking period",
-        "Use the period your ERE provider books. Participating charge points share the period and rate.", [["quarter", "Calendar quarter"], ["year", "Calendar year"]]);
-    const rate = input(fields, settings, "rate", "Net compensation (EUR/kWh)",
-        "Enter the amount you receive per eligible kWh, after provider costs.", "number", {min: 0.000001, max: 100, step: "any"});
+    const period = select(fields, settings, { key: "period", label: "Booking period", help: "Use the period your ERE provider books. Participating charge points share the period and rate.", options: [["quarter", "Calendar quarter"], ["year", "Calendar year"]] });
+    const rate = input(fields, settings, { key: "rate", label: "Net compensation (EUR/kWh)", help: "Enter the amount you receive per eligible kWh, after provider costs.", limits: {min: 0.000001, max: 100, step: "any"} });
     function applyEnabled() {
         fields.hidden = !enabled.checked;
         period.disabled = rate.disabled = !enabled.checked;

@@ -244,10 +244,8 @@ def test_selected_manual_sensor_survives_matching_device_and_refresh(app_page):
     expect(page.get_by_label("Usable battery capacity (kWh)", exact=True)).to_have_value("78.5")
 
 
-@pytest.mark.parametrize("removed_level", ["instance", "device", "type"])
-def test_missing_parent_remains_visible_without_rebinding_after_refresh(app_page, removed_level):
-    """A disappearing account, device or integration stays explicit until the user chooses a replacement."""
-    page, url = app_page
+def _replacement_source(removed_level):
+    """Provide one alternate source with only the intended hierarchy level different."""
     replacement = vehicle_source("sensor.synthetic_second_soc", "second", entry="account-b")
     if removed_level == "device":
         replacement.update(integration_id="account-a", integration_name="Synthetic account A")
@@ -255,6 +253,33 @@ def test_missing_parent_remains_visible_without_rebinding_after_refresh(app_page
         replacement.update(
             integration_domain="replacement_ev", integration_display_name="Replacement EV"
         )
+    return replacement
+
+
+def _choose_replacement_parent(page, removed_level):
+    """Require the vanished parent to stay selected until an explicit replacement."""
+    if removed_level == "instance":
+        parent = page.get_by_label("Home Assistant integration instance", exact=True)
+        expect(parent).to_have_value("account-a")
+        expect(parent.locator("option:checked")).to_contain_text("unavailable")
+        parent.select_option("account-b")
+    elif removed_level == "device":
+        parent = page.get_by_label("Home Assistant device", exact=True)
+        expect(parent).to_have_value("synthetic-zeekr")
+        expect(parent.locator("option:checked")).to_contain_text("unavailable")
+        parent.select_option("second")
+    else:
+        parent = page.get_by_label("Home Assistant integration", exact=True)
+        expect(parent).to_have_value("zeekr_ev")
+        expect(parent.locator("option:checked")).to_contain_text("unavailable")
+        parent.select_option("replacement_ev")
+
+
+@pytest.mark.parametrize("removed_level", ["instance", "device", "type"])
+def test_missing_parent_remains_visible_without_rebinding_after_refresh(app_page, removed_level):
+    """A disappearing account, device or integration stays explicit until the user chooses a replacement."""
+    page, url = app_page
+    replacement = _replacement_source(removed_level)
     headers = prepare_vehicle(page, url, extra=[replacement])
     page.get_by_label("Home Assistant integration", exact=True).select_option("zeekr_ev")
     if removed_level == "instance":
@@ -286,21 +311,7 @@ def test_missing_parent_remains_visible_without_rebinding_after_refresh(app_page
     expect(page.locator("#status")).to_contain_text("sources refreshed")
     expect(soc).to_have_value("sensor.synthetic_zeekr_soc")
     expect(page.get_by_label("Usable battery capacity (kWh)", exact=True)).to_have_value("78.5")
-    if removed_level == "instance":
-        parent = page.get_by_label("Home Assistant integration instance", exact=True)
-        expect(parent).to_have_value("account-a")
-        expect(parent.locator("option:checked")).to_contain_text("unavailable")
-        parent.select_option("account-b")
-    elif removed_level == "device":
-        parent = page.get_by_label("Home Assistant device", exact=True)
-        expect(parent).to_have_value("synthetic-zeekr")
-        expect(parent.locator("option:checked")).to_contain_text("unavailable")
-        parent.select_option("second")
-    else:
-        parent = page.get_by_label("Home Assistant integration", exact=True)
-        expect(parent).to_have_value("zeekr_ev")
-        expect(parent.locator("option:checked")).to_contain_text("unavailable")
-        parent.select_option("replacement_ev")
+    _choose_replacement_parent(page, removed_level)
     expect(soc).to_have_value("sensor.synthetic_second_soc")
     expect(page.get_by_label("Usable battery capacity (kWh)", exact=True)).to_have_value("78.5")
     page.get_by_role("button", name="Cancel", exact=True).click()
