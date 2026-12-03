@@ -104,7 +104,7 @@ const PRICE_SERIES = {
     buy: {name: "Import rate", color: "#d56788"},
     sell: {name: "Export rate", color: "#399bc1"},
     bonus: {name: "Export rate incl. bonus", color: "#9255b7"},
-    ere: {name: "EV price with full ERE", color: "#395274", conditional: true},
+    ere: {name: "Import rate incl. ERE", color: "#395274", conditional: true},
 };
 const hiddenPriceSeries = new Set([PRICE_SERIES.ere.name]);
 let linkedInterval = null;
@@ -360,7 +360,7 @@ function appendEreRates(group, {importRate, creditRate}, buyRate) {
     if (!Number.isFinite(buyRate) || money(importRate) !== money(buyRate)) {
         appendCostRow(group, "Import rate for EV charging", importRate, money, "EUR/kWh");
     }
-    appendCostRow(group, "ERE credit per eligible kWh", -creditRate, money, "EUR/kWh");
+    appendCostRow(group, "Estimated ERE credit", creditRate ? -creditRate : 0, money, "EUR/kWh");
     appendCostRow(group, PRICE_SERIES.ere.name, importRate - creditRate, money, "EUR/kWh", PRICE_SERIES.ere.color, true);
 }
 
@@ -417,16 +417,9 @@ function renderLinkedTooltip(chart, tooltip, interval, y, pinned = true) {
     } else {
         const title = document.createElement("p");
         title.className = "chart-tooltip-title";
-        title.textContent = `From ${when(start)} to ${when(end)}`;
+        title.textContent = `From ${when(interval.coveredStart)} to ${when(interval.coveredEnd)}`;
         tooltip.replaceChildren(title, linkedCostTable(interval));
-        const ereNote = interval.erePrice
-            ? "Assumes full ERE eligibility for this charging. Actual eligibility is estimated for the booking period."
-            : null;
-        const notes = [ereNote, interval.priceStatus, ...dailyPriceNotes(time, interval)].filter(Boolean);
-        if (interval.coveredStart !== start || interval.coveredEnd !== end) {
-            notes.unshift(`Partial quarter: ${when(interval.coveredStart)} to ${when(interval.coveredEnd)} only.`);
-        }
-        for (const text of notes) {
+        for (const text of dailyPriceNotes(time, interval)) {
             const note = document.createElement("p");
             note.className = "chart-tooltip-explanation";
             note.textContent = text;
@@ -718,11 +711,6 @@ function dailyPriceNotes(time, interval = null) {
     return mark ? [`${DAILY_PRICE_NOTES[mark.extreme]}: ${optionLabel(mark.status)}`] : [];
 }
 
-function priceTooltipNotes(item, step, priceHoverTime) {
-    const time = Number.isFinite(priceHoverTime) ? priceHoverTime : item.parsed.x;
-    return [priceInputPlanId ? step?.priceStatus : null, ...dailyPriceNotes(time)].filter(Boolean);
-}
-
 /** Supply interval evidence and identify any retained whole-day market ranking. */
 function chartTooltipNotes(items, {id, balance, axisTime, priceHoverTime}) {
     if (balance && items.length) {
@@ -731,8 +719,9 @@ function chartTooltipNotes(items, {id, balance, axisTime, priceHoverTime}) {
         return balanceNotes(bar, axisTime);
     }
     if (!items.length || ["forecast-chart", "reference-chart", "self-consumption-chart"].includes(id)) return "";
-    const step = inspectSteps.find((step) => step.start <= items[0].parsed.x && items[0].parsed.x < step.end);
-    if (id === "price-chart") return priceTooltipNotes(items[0], step, priceHoverTime);
+    if (id === "price-chart") return dailyPriceNotes(
+        Number.isFinite(priceHoverTime) ? priceHoverTime : items[0].parsed.x
+    );
     return [];
 }
 
@@ -1760,33 +1749,22 @@ function originalApplianceValues(plan, index) {
     return applianceValues;
 }
 
-/** Display native market-rate resolution without inferring unknown publication status. */
-function originalTariffProvenance(tariff) {
-    if (!tariff) return "Market provenance unavailable";
-    const provenance = tariff.price_kind === "published" ? "Published market rate"
-        : tariff.price_kind === "forecast" ? "Forecast market rate" : "Market rate provenance unclassified";
-    return `${provenance}: Native ${tariff.native_resolution_minutes}-minute resolution`;
-}
-
 /** Associate ERE timing and conditional prices with participating charging in the frozen plan. */
-function intervalEreEvidence(plan, flow, {time, end, rates, currency}) {
+function intervalEreEvidence(plan, flow, {time, end, index, rates, currency}) {
     const period = plan.ere?.periods?.find(row => Date.parse(row.start) <= time && end <= Date.parse(row.end));
     const charging = (flow.ev || []).filter(row => row.ac_kwh > 0 && period?.sessions?.includes(row.session_id));
     if (!charging.length) return {};
     return {
         ereNotes: intervalEreNotes(plan.ere, charging),
-        erePrice: currency === "EUR" ? intervalErePrice(plan, period, rates.buyRate, charging) : null,
+        erePrice: currency === "EUR" ? intervalErePrice(plan.ere.interval_credits?.[index], rates.buyRate) : null,
     };
 }
 
-/** Read the original rate for this booking period, leaving older incomplete evidence unknown. */
-function intervalErePrice(plan, period, importRate, charging) {
-    const creditRate = plan.input_snapshot?.problem?.ere_credits?.find(
-        row => row.start === period.start && row.end === period.end
-    )?.rate;
-    if (!Number.isFinite(importRate) || !Number.isFinite(creditRate) || creditRate <= 0) return null;
-    const chargingKwh = charging.reduce((total, row) => total + row.ac_kwh, 0);
-    return {importRate, creditRate, chargingKwh};
+/** Express the server's allocated ERE estimate per participating EV kWh. */
+function intervalErePrice(credit, importRate) {
+    if (!credit || !Number.isFinite(importRate) || !(credit.charging_kwh > 0) ||
+        !Number.isFinite(credit.estimated_income)) return null;
+    return {importRate, creditRate: credit.estimated_income / credit.charging_kwh, chargingKwh: credit.charging_kwh};
 }
 
 /** Describe the booked period's plan comparison only for participating EV charging. */
@@ -1819,9 +1797,8 @@ function originalIntervalEvidence(plan, step, index, context) {
     appendIntervalSolarEvidence(plan, step, command, inverterGroups, deviceValues);
     return {start: time, end,
         gridImport: imported, gridExport: exported, currency,
-        ...intervalEreEvidence(plan, flow, {time, end, rates, currency}),
+        ...intervalEreEvidence(plan, flow, {time, end, index, rates, currency}),
         ...rates,
-        priceStatus: originalTariffProvenance(tariff),
         values: [
             intervalCard("Energy in this interval", [["Grid import", imported, "kWh"], ["Grid export", exported, "kWh"], ["Household demand: AC", step.load_kwh, "kWh"], ["Available solar: DC", step.pv_kwh, "kWh"]]),
             intervalCard("Electricity rates", [["Import", prices.buy_price, `${currency}/kWh`], ["Export", prices.sell_price, `${currency}/kWh`]]),

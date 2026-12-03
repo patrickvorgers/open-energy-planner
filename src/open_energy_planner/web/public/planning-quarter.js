@@ -61,14 +61,12 @@ function quarterReadout(start, parts) {
     const quarter = {start, end: start + QUARTER_MILLISECONDS, coveredStart,
         coveredEnd, currency: firstStep.currency, firstStep};
     if (parts.some((part, index) => index && part.start !== parts[index - 1].end)) {
-        return {...quarter, priceStatus: "Market rate provenance unavailable", imports: {}, exports: {}};
+        return {...quarter, imports: {}, exports: {}};
     }
     const duration = coveredEnd - coveredStart;
     const includesBonus = parts.some(({step}) => Number.isFinite(step.exportWithBonus) && step.exportWithBonus !== step.sellRate);
-    const priceStatus = parts.every(({step}) => step.priceStatus === firstStep.priceStatus)
-        ? firstStep.priceStatus : "Market rate provenance varies within the covered quarter";
     const ereNotes = [...new Set(parts.flatMap(({step}) => step.ereNotes || []))];
-    return {...quarter, priceStatus, includesBonus, ereNotes, erePrice: quarterErePrice(parts),
+    return {...quarter, includesBonus, ereNotes, erePrice: quarterErePrice(parts),
         spotRate: meanRate(parts, step => step.spotRate, duration),
         buyRate: meanRate(parts, importRate, duration),
         sellRate: meanRate(parts, baseExportRate, duration),

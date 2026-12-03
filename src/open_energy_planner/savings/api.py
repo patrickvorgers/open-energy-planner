@@ -34,7 +34,7 @@ from .repricing import PlanValuations
 from .runtime import SavingsRuntime, quarter
 from .scenarios import ScenarioViews
 from .storage.adapters.sqlalchemy import SettlementStore
-from .windows import window_summary
+from .windows import plan_ere_interval_credits, window_summary
 
 DAILY_SAVINGS = web.AppKey("daily_savings", Callable)
 PLAN_WINDOW = web.AppKey("plan_window", Callable)
@@ -169,6 +169,8 @@ def initial_plan_view(plan):
                 }
                 for tariff in snapshot["tariff_evidence"]
             ]
+    if result.get("ere"):
+        result["ere"] = {**result["ere"], "interval_credits": plan_ere_interval_credits(plan)}
     return result
 
 

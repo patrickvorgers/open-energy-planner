@@ -1,6 +1,6 @@
 """Display frozen ERE timing evidence on actual charging in the original plan."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -96,15 +96,31 @@ def test_price_chart_explains_the_optional_ere_price_on_charging_quarters(app_pa
     tooltip = page.locator("#price-chart-tooltip")
     legend = page.locator("#price-chart-legend")
     series_menu = legend.get_by_text("Chart series", exact=True)
-    label = "EV price with full ERE"
+    label = "Import rate incl. ERE"
     series_menu.click()
     conditional_price = legend.get_by_role("checkbox", name=label)
     expect(conditional_price).not_to_be_checked()
     series_menu.click()
-    expected = select_price_quarter(price_chart, active=True)["buy"]
-    expect(tooltip.get_by_role("row", name="ERE credit per eligible kWh")).to_contain_text("-0.08")
-    expect(tooltip.get_by_role("row", name=label)).to_contain_text(f"{expected - 0.083:.2f}")
-    expect(tooltip).to_contain_text("Assumes full ERE eligibility")
+    selected = select_price_quarter(price_chart, active=True)
+    plan_id = page.locator("#plan-version").input_value()
+    response = page.request.get(
+        f"{url}/v1/plans/{plan_id}/comparison?view=plan",
+        headers={"Authorization": "Bearer " + TOKEN},
+    )
+    assert response.ok
+    original = response.json()["plan"]
+    credits = original["ere"]["interval_credits"]
+    assert sum(row["estimated_income"] for row in credits.values()) == pytest.approx(
+        original["ere"]["expected_income"]
+    )
+    credit = original_interval_credit(original, selected["time"])
+    estimated_rate = credit["estimated_income"] / credit["charging_kwh"]
+    expected = selected["buy"] - estimated_rate
+    expect(tooltip.get_by_role("row", name="Estimated ERE credit")).to_contain_text(
+        f"{-estimated_rate:.2f}"
+    )
+    expect(tooltip.get_by_role("row", name=label)).to_contain_text(f"{expected:.2f}")
+    expect(tooltip.locator(".chart-tooltip-explanation").filter(has_text="ERE")).to_have_count(0)
 
     series_menu.click()
     conditional_price.check()
@@ -128,7 +144,7 @@ def test_price_chart_explains_the_optional_ere_price_on_charging_quarters(app_pa
     page.screenshot(path=str(directory / f"ere-price-line-{width}.png"))
 
     select_price_quarter(price_chart, active=True)
-    expect(tooltip.get_by_role("row", name=label)).to_contain_text(f"{expected - 0.083:.2f}")
+    expect(tooltip.get_by_role("row", name=label)).to_contain_text(f"{expected:.2f}")
     page.screenshot(path=str(directory / f"ere-price-{width}.png"))
 
     quiet = select_price_quarter(price_chart, active=False)
@@ -145,6 +161,17 @@ def test_price_chart_explains_the_optional_ere_price_on_charging_quarters(app_pa
     }""",
         {"label": label, "time": quiet["time"]},
     )
+
+
+def original_interval_credit(plan, time):
+    """Match the selected point to the original interval and its booked credit."""
+    intervals = plan["input_snapshot"]["problem"]["intervals"]
+    index = max(
+        index
+        for index, interval in enumerate(intervals)
+        if datetime.fromisoformat(interval["start"]).timestamp() * 1000 <= time
+    )
+    return plan["ere"]["interval_credits"][str(index)]
 
 
 def select_price_quarter(price_chart, *, active):

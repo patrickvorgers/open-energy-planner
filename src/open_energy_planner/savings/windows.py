@@ -159,6 +159,15 @@ def _costs(problem, cash, initial, window):
     }
 
 
+def _booking_step_energy(problem, step, flow, sessions):
+    """Read participating EV energy and its attributable import from frozen flows."""
+    charge = fsum(_energy(row["ac_kwh"]) for row in flow["ev"] if row["session_id"] in sessions)
+    net_import = _energy(flow["grid_import"]) - fsum(
+        _energy(row["import_kwh"]) for row in flow["inverters"]
+    )
+    return charge, attributable_charge(charge, net_import, solar_surplus(problem, step))
+
+
 def _booking_income_for_window(credit, sessions, problem, steps, window):
     """Difference the cumulative booking values at the original window edges."""
     start, end = window
@@ -171,52 +180,91 @@ def _booking_income_for_window(credit, sessions, problem, steps, window):
         duration = timedelta(hours=step.duration_h)
         before = max(0.0, min(1.0, (start - step.start) / duration))
         through = min(1.0, (end - step.start) / duration)
-        ac = fsum(_energy(row["ac_kwh"]) for row in flow["ev"] if row["session_id"] in sessions)
-        net_import = _energy(flow["grid_import"]) - fsum(
-            _energy(row["import_kwh"]) for row in flow["inverters"]
-        )
-        attributable = attributable_charge(ac, net_import, solar_surplus(problem, step))
-        prior_charge += before * ac
+        charge, attributable = _booking_step_energy(problem, step, flow, sessions)
+        prior_charge += before * charge
         prior_import += before * attributable
-        end_charge += through * ac
+        end_charge += through * charge
         end_import += through * attributable
     return credit.incremental_income(end_charge, end_import) - credit.incremental_income(
         prior_charge, prior_import
     )
 
 
+def _booking_inputs(original):
+    """Restore the original credits and their participating EV sessions."""
+    for raw in original["ere_credits"]:
+        credit = BookingCredit(
+            **{
+                **raw,
+                "start": datetime.fromisoformat(raw["start"]),
+                "end": datetime.fromisoformat(raw["end"]),
+            }
+        )
+        sessions = {
+            work["session_id"]
+            for work in original["ev_work"]
+            if work["point_id"] in credit.point_ids
+        }
+        yield credit, sessions
+
+
+def _booking_steps(plan, original, problem):
+    """Restore base load because reference physics folds EV and other services into it."""
+    return tuple(
+        (replace(step, load_kwh=_energy(raw["load_kwh"])), flow)
+        for step, raw, flow in zip(
+            problem.intervals, original["intervals"], plan["expected_flows"], strict=True
+        )
+    )
+
+
 def _window_ere_income(plan, problem, window):
     """Allocate estimated ERE in chronological order across the original forecast."""
     original = plan["input_snapshot"]["problem"]
-    inputs = original.get("ere_credits", ())
-    if not inputs:
+    if not original.get("ere_credits"):
         return {"ere_income": None} if plan.get("ere") else {}
     try:
-        # Physical replay folds EV and other services into load. ERE uses the original base.
-        steps = tuple(
-            (replace(step, load_kwh=_energy(raw["load_kwh"])), flow)
-            for step, raw, flow in zip(
-                problem.intervals, original["intervals"], plan["expected_flows"], strict=True
-            )
+        steps = _booking_steps(plan, original, problem)
+        income = fsum(
+            _booking_income_for_window(credit, sessions, problem, steps, window)
+            for credit, sessions in _booking_inputs(original)
         )
-        amounts = []
-        for raw in inputs:
-            credit = BookingCredit(
-                **{
-                    **raw,
-                    "start": datetime.fromisoformat(raw["start"]),
-                    "end": datetime.fromisoformat(raw["end"]),
-                }
-            )
-            sessions = {
-                work["session_id"]
-                for work in original["ev_work"]
-                if work["point_id"] in credit.point_ids
-            }
-            amounts.append(_booking_income_for_window(credit, sessions, problem, steps, window))
-        return {"ere_income": fsum(amounts)}
+        return {"ere_income": income}
     except (ValueError, KeyError, TypeError, OverflowError):
         return {"ere_income": None}
+
+
+def _booking_interval_credits(credit, sessions, problem, steps):
+    """Allocate each change in the cumulative booking estimate to its charging interval."""
+    cumulative_charge = cumulative_import = previous_value = 0.0
+    for index, (step, flow) in enumerate(steps):
+        if not credit.applies(step):
+            continue
+        charge, attributable = _booking_step_energy(problem, step, flow, sessions)
+        if charge <= 0:
+            continue
+        cumulative_charge += charge
+        cumulative_import += attributable
+        value = credit.incremental_income(cumulative_charge, cumulative_import)
+        yield index, {"charging_kwh": charge, "estimated_income": value - previous_value}
+        previous_value = value
+
+
+def plan_ere_interval_credits(plan):
+    """Project charging evidence for Planning using the same period cap as cost reporting."""
+    try:
+        original = plan["input_snapshot"]["problem"]
+        if not original.get("ere_credits"):
+            return {}
+        problem = physical_context(plan)
+        steps = _booking_steps(plan, original, problem)
+        return {
+            index: estimate
+            for credit, sessions in _booking_inputs(original)
+            for index, estimate in _booking_interval_credits(credit, sessions, problem, steps)
+        }
+    except (ValueError, KeyError, TypeError, OverflowError):
+        return {}
 
 
 def _uses_forecast_prices(plan, start, end):

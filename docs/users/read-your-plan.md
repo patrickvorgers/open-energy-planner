@@ -69,13 +69,16 @@ A manual charging session uses the normal EV request and replanning controls.
 OEP keeps the ERE estimate separate from supplier costs and battery **Savings**.
 
 In **Price inputs**, selecting a quarter with planned ERE charging shows the
-import rate for that charging, the credit per eligible kWh and the conditional
-EV price after the credit. If a quarter contains more than one charging
-fragment, these rates are weighted by the planned participating EV energy.
-Enable **EV price with full ERE** under **Chart series** to show the same
-comparison as a dashed line during scheduled charging. The line is off by
-default. The comparison assumes full eligibility for that charging. Actual
-eligibility is estimated for the whole provider booking period.
+estimated credit per participating EV kWh and **Import rate incl. ERE**.
+That rate subtracts the portion of the booking-period estimate allocated to
+the charging interval. It can include a partial credit or zero credit.
+If a quarter contains more than one charging fragment, these rates are
+weighted by the planned participating EV energy.
+
+Enable **Import rate incl. ERE** under **Chart series** to show the estimate as
+a dashed line during scheduled charging. The line is off by default. Supplier
+import rates, price rankings and energy costs continue to use the original
+electricity rates.
 
 ### Read the battery plan
 
