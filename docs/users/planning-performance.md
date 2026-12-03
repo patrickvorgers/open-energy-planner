@@ -64,6 +64,12 @@ The solver can find a candidate before it finishes improving it. That observatio
 
 The solver budget applies to solver work. Total elapsed time can also include worker startup, preparation and publication. A total above the solver budget therefore does not by itself prove a timeout defect.
 
+If an EV charging schedule cannot be verified, OEP can retry with a plan that
+includes the expected charging load and issues no new charging commands. The
+primary calculation has its full solver budget. The fallback has a separate
+20-second solver budget. When both attempts ran, the dialog lists the elapsed
+duration, solver budget and stop reason for each.
+
 ## Read plan improvement
 
 The calculation dialog shows observed candidate costs and a best possible bound when available. **Remaining possible improvement** is a model-quality bound in currency and, where defined, a percentage. It is not percentage completed or an estimate of remaining seconds.

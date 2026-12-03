@@ -181,7 +181,10 @@ def _lock_ev_priority(native, expression, maximum_service, deadline):
         return "ev_service_error"
     solution = native.getSolution()
     complete = _useful_charge_maximum_proven(native, solution, maximum_service)
-    if native.getModelStatus() != highspy.HighsModelStatus.kOptimal and not complete:
+    status = native.getModelStatus()
+    if status != highspy.HighsModelStatus.kOptimal and not complete:
+        if status == highspy.HighsModelStatus.kTimeLimit:
+            return "ev_service_time_limit"
         return "ev_service_unproven"
     native.addConstr(expression >= -native.getObjectiveValue() - EV_ENERGY_TOLERANCE_KWH)
     seed = highspy.HighsSolution()

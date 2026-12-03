@@ -1,6 +1,6 @@
 """Rebuild a safe planning input with charging treated as uncontrolled load."""
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import timedelta
 from math import fsum
 
@@ -11,6 +11,19 @@ EV_SERVICE_UNPROVEN = "ev_service_unproven"
 EV_FALLBACK_REASONS = (EV_SERVICE_UNPROVEN, "ev_service_time_limit")
 EV_CONTROL_DEFERRED = "ev_control_deferred"
 EV_FALLBACK_BUDGET_SECONDS = 20
+
+
+@dataclass(frozen=True)
+class EVFallbackAttempt:
+    """Retain bounded evidence for each child, including startup and result transport."""
+
+    primary_reason: str
+    primary_seconds: float
+    primary_budget_seconds: float
+    fallback_reason: str
+    fallback_seconds: float
+    fallback_budget_seconds: float
+    used: bool
 
 
 def _charging_series(chargers, bounds, intervals, windows):
