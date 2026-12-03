@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from math import fsum, isfinite
 
+from ..appliances.ev.ere import BookingCredit, attributable_charge, solar_surplus
 from ..core.units import SECONDS_PER_HOUR
 from ..optimization.export_bonus import ExportBonus, settle
 from .accounting import inventory
@@ -111,6 +112,7 @@ def _costs(problem, cash, initial, window):
     """Slice mean frozen flows and retain the original inventory curve at both edges."""
     start, end = window
     purchase, sale, bonus, wear = [], [], [], []
+    imports, exports = [], []
     previous = dict(initial)
     opening = closing = None
     for index, (step, row) in enumerate(cash.aligned):
@@ -126,9 +128,11 @@ def _costs(problem, cash, initial, window):
             if opening is None:
                 opening = _interpolated_stock(previous, stored, begin_fraction)
             closing = _interpolated_stock(previous, stored, end_fraction)
-            purchase.append(_energy(row["import_kwh"]) * step.buy_price * fraction)
+            imports.append(_energy(row["import_kwh"]) * fraction)
+            purchase.append(imports[-1] * step.buy_price)
             exported = cash.exported[index]
-            sale.append(exported * step.sell_price * fraction)
+            exports.append(exported * fraction)
+            sale.append(exports[-1] * step.sell_price)
             wear.append(_energy(row["wear"]) * fraction)
             bonus.extend(
                 _partial_bonus(cash.bonuses, index, exported, (begin_fraction, end_fraction))
@@ -136,17 +140,98 @@ def _costs(problem, cash, initial, window):
         previous = stored
     if opening is None or closing is None:
         raise ValueError(WINDOW_COST_ISSUE)
-    electricity = fsum(purchase) - fsum(sale) - fsum(bonus)
+    paid, received = fsum(purchase), fsum(sale)
+    imported, exported = fsum(imports), fsum(exports)
+    electricity = paid - received - fsum(bonus)
     change = inventory(problem, closing) - inventory(problem, opening)
     return {
-        "purchase": fsum(purchase),
-        "sale": fsum(sale),
+        "purchase": paid,
+        "sale": received,
+        "import_kwh": imported,
+        "export_kwh": exported,
+        "average_import_rate": paid / imported if imported else None,
+        "average_export_rate": received / exported if exported else None,
         "bonus": fsum(bonus),
         "wear": fsum(wear),
         "electricity_cost": electricity,
         "inventory_change": change,
         "economic_cost": electricity + fsum(wear) - change,
     }
+
+
+def _booking_income_for_window(credit, sessions, problem, steps, window):
+    """Difference the cumulative booking values at the original window edges."""
+    start, end = window
+    prior_charge = prior_import = end_charge = end_import = 0.0
+    for step, flow in steps:
+        if step.start >= end:
+            break
+        if not credit.applies(step):
+            continue
+        duration = timedelta(hours=step.duration_h)
+        before = max(0.0, min(1.0, (start - step.start) / duration))
+        through = min(1.0, (end - step.start) / duration)
+        ac = fsum(_energy(row["ac_kwh"]) for row in flow["ev"] if row["session_id"] in sessions)
+        net_import = _energy(flow["grid_import"]) - fsum(
+            _energy(row["import_kwh"]) for row in flow["inverters"]
+        )
+        attributable = attributable_charge(ac, net_import, solar_surplus(problem, step))
+        prior_charge += before * ac
+        prior_import += before * attributable
+        end_charge += through * ac
+        end_import += through * attributable
+    return credit.incremental_income(end_charge, end_import) - credit.incremental_income(
+        prior_charge, prior_import
+    )
+
+
+def _window_ere_income(plan, problem, window):
+    """Allocate estimated ERE in chronological order across the original forecast."""
+    original = plan["input_snapshot"]["problem"]
+    inputs = original.get("ere_credits", ())
+    if not inputs:
+        return {"ere_income": None} if plan.get("ere") else {}
+    try:
+        # Physical replay folds EV and other services into load. ERE uses the original base.
+        steps = tuple(
+            (replace(step, load_kwh=_energy(raw["load_kwh"])), flow)
+            for step, raw, flow in zip(
+                problem.intervals, original["intervals"], plan["expected_flows"], strict=True
+            )
+        )
+        amounts = []
+        for raw in inputs:
+            credit = BookingCredit(
+                **{
+                    **raw,
+                    "start": datetime.fromisoformat(raw["start"]),
+                    "end": datetime.fromisoformat(raw["end"]),
+                }
+            )
+            sessions = {
+                work["session_id"]
+                for work in original["ev_work"]
+                if work["point_id"] in credit.point_ids
+            }
+            amounts.append(_booking_income_for_window(credit, sessions, problem, steps, window))
+        return {"ere_income": fsum(amounts)}
+    except (ValueError, KeyError, TypeError, OverflowError):
+        return {"ere_income": None}
+
+
+def _uses_forecast_prices(plan, start, end):
+    """Identify forecast inputs overlapping this exact original plan window."""
+    for tariff in plan["input_snapshot"].get("tariff_evidence") or ():
+        if tariff.get("price_kind") != "forecast":
+            continue
+        try:
+            if datetime.fromisoformat(tariff["start"]) < end and start < datetime.fromisoformat(
+                tariff["end"]
+            ):
+                return True
+        except (KeyError, TypeError, ValueError):
+            continue
+    return False
 
 
 def window_summary(plan, scenarios, start, end):
@@ -168,6 +253,7 @@ def window_summary(plan, scenarios, start, end):
         "scenarios": {},
         "valuation_basis": "original_plan",
     }
+    result["uses_forecast_prices"] = start < end and _uses_forecast_prices(plan, start, end)
     for name in ("optimizer", "without_battery", "self_consumption"):
         entry = result["scenarios"][name] = {}
         if start >= end:
@@ -222,4 +308,12 @@ def _scenario_costs(plan, scenarios, name, window):
             initial = {}
     definitions = plan["input_snapshot"]["problem"].get("export_bonuses", ())
     cash = _projected_cash(problem, rows, definitions, reference_start)
-    return _costs(problem, cash, initial, window)
+    costs = _costs(problem, cash, initial, window)
+    if name == "optimizer":
+        costs.update(_window_ere_income(plan, problem, window))
+        if "ere_income" in costs:
+            income = costs["ere_income"]
+            costs["net_cost_including_ere"] = (
+                costs["electricity_cost"] - income if income is not None else None
+            )
+    return costs

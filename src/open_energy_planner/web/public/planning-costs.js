@@ -169,6 +169,50 @@ function renderScenarioCosts(host, {costs, currency, benefit, showBenefit, valua
     }
 }
 
+/** Display original planned volumes, effective rates and cash in one table. */
+function priceDayBreakdown(costs, currency, number) {
+    const table = document.createElement("table");
+    table.className = "chart-linked-cost price-day-costs";
+    const columns = table.createTHead().insertRow();
+    for (const label of ["", "kWh", `Avg. ${currency}/kWh`, currency]) {
+        const heading = document.createElement("th");
+        heading.scope = "col"; heading.textContent = label; columns.append(heading);
+    }
+    const income = [
+        ["Grid export", costs.export_kwh, costs.average_export_rate, costs.sale],
+        ["Export bonus", null, null, costs.bonus]
+    ];
+    const ere = "ere_income" in costs;
+    if (ere) income.push(["Estimated ERE", null, null, costs.ere_income]);
+    for (const [label, rows] of [
+        ["Expenses", [["Grid import", costs.import_kwh, costs.average_import_rate, costs.purchase]]],
+        ["Income", income],
+    ]) {
+        const group = table.createTBody(), heading = document.createElement("th");
+        heading.scope = "rowgroup"; heading.colSpan = 4;
+        heading.textContent = label; group.insertRow().append(heading);
+        for (const item of rows) appendPriceDayRow(group, item, number);
+    }
+    const totals = table.createTFoot();
+    if (ere) appendPriceDayRow(totals, ["Net electricity cost", null, null, costs.electricity_cost], number);
+    const total = ere ? ["Net cost incl. ERE", null, null, costs.net_cost_including_ere]
+        : ["Net electricity cost", null, null, costs.electricity_cost];
+    appendPriceDayRow(totals, total, number).className = "chart-tooltip-total";
+    return table;
+}
+
+/** Leave inapplicable quantities and averages blank while marking missing money. */
+function appendPriceDayRow(group, [label, energy, rate, amount], number) {
+    const row = group.insertRow(), heading = document.createElement("th");
+    heading.scope = "row"; heading.textContent = label; row.append(heading);
+    for (const [value, format, missing] of [[energy, number, ""], [rate, number, ""], [amount, money, "—"]]) {
+        const cell = row.insertCell();
+        cell.className = "chart-tooltip-value";
+        cell.textContent = Number.isFinite(value) ? format(value) : missing;
+    }
+    return row;
+}
+
 /** Share successful financial slices only within this exact selection. */
 export function createPlanningCosts({api, number, openOriginal, positionDayTooltip}) {
     let plan = null, currentKey = "", revision = 0;
@@ -266,6 +310,28 @@ export function createPlanningCosts({api, number, openOriginal, positionDayToolt
         positionDayTooltip(tooltip, button);
     }
 
+    /** Inspect this date without letting a closed or replaced tooltip accept a late response. */
+    async function showPriceDay(tooltip, button, owner, start, end) {
+        const content = document.createElement("div");
+        content.setAttribute("aria-live", "polite");
+        content.textContent = "Loading expected electricity costs…";
+        tooltip.querySelector(".chart-tooltip-explanation").before(content);
+        try {
+            const {scenarios, uses_forecast_prices: forecast} = await windowCosts(
+                plan?.id === owner.id ? plan : owner, start, end
+            );
+            if (!content.isConnected || tooltip.hidden) return;
+            const costs = scenarios?.optimizer?.costs;
+            if (!costs) throw new Error("Missing electricity costs");
+            content.replaceChildren(priceDayBreakdown(costs, owner.currency, number));
+            if (forecast) content.prepend("Estimate: Includes forecast prices.");
+        } catch {
+            if (!content.isConnected || tooltip.hidden) return;
+            content.textContent = "Expected electricity costs are unavailable.";
+        }
+        positionDayTooltip(tooltip, button);
+    }
+
     /** Reset all scenario amounts when the active Planning selection is cleared. */
     function clearTotals() {
         for (const [name, id] of [...SCENARIO_COST_HOSTS].reverse()) {
@@ -273,5 +339,5 @@ export function createPlanningCosts({api, number, openOriginal, positionDayToolt
         }
     }
 
-    return {/** Read the currently selected archive for companion views. */ get plan() { return plan; }, replacePlan, render, showPeriod, showDay, clearTotals};
+    return {/** Read the currently selected archive for companion views. */ get plan() { return plan; }, replacePlan, render, showPeriod, showDay, showPriceDay, clearTotals};
 }

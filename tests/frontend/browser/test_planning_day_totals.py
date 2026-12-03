@@ -66,6 +66,79 @@ def test_all_planning_dates_expose_daily_energy(app_page):
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
 
+@pytest.mark.parametrize("app_site", ["documentation"], indirect=True)
+def test_price_day_headers_align_and_show_original_cash(app_page):
+    """Match both calendars and show the server's covered cash rather than summing price rates."""
+    page, url = app_page
+    page.clock.set_fixed_time(START)
+    page.goto(url + "/overview")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    wait_for_product_reads(page)
+    page.locator('[data-hours="0"]').click()
+    wait_for_product_reads(page)
+    optimizer = page.locator("#plan-chart").locator("..").get_by_role("listitem")
+    prices = page.locator("#price-chart").locator("..").get_by_role("listitem")
+    assert prices.evaluate_all("items => items.map(item => item.getAttribute('aria-label'))") == (
+        optimizer.evaluate_all("items => items.map(item => item.getAttribute('aria-label'))")
+    )
+    for index in range(prices.count()):
+        assert prices.nth(index).bounding_box()["x"] == pytest.approx(
+            optimizer.nth(index).bounding_box()["x"], abs=1
+        )
+        assert prices.nth(index).bounding_box()["width"] == pytest.approx(
+            optimizer.nth(index).bounding_box()["width"], abs=1
+        )
+
+    heading = prices.first.get_by_role("button", name="Expected electricity costs for", exact=False)
+    heading.scroll_into_view_if_needed()
+    if page.viewport_size["width"] < 500:
+        heading.tap()
+    else:
+        heading.hover()
+    tooltip = page.locator("#price-chart-tooltip")
+    expect(tooltip).to_contain_text("Totals cover this complete calendar day.")
+    plan_id = page.locator("#plan-version").input_value()
+    result = page.request.get(
+        url + f"/v1/plans/{plan_id}/comparison",
+        params={"start": START.isoformat(), "end": (START + timedelta(days=1)).isoformat()},
+        headers={"Authorization": "Bearer " + TOKEN},
+    )
+    assert result.ok
+    amounts = result.json()["scenarios"]["optimizer"]["costs"]
+    expect(tooltip.get_by_role("columnheader")).to_have_text(["", "kWh", "Avg. EUR/kWh", "EUR"])
+    for label, direction, cash in (
+        ("Grid import", "import", "purchase"),
+        ("Grid export", "export", "sale"),
+    ):
+        energy = f"{amounts[direction + '_kwh']:,.3f}".rstrip("0").rstrip(".")
+        rate = f"{amounts['average_' + direction + '_rate']:,.3f}".rstrip("0").rstrip(".")
+        expect(
+            tooltip.get_by_role("row", name=label, exact=False).get_by_role("cell")
+        ).to_have_text([energy, rate, f"{amounts[cash]:,.2f}"])
+    for label, key in (("Export bonus", "bonus"), ("Net electricity cost", "electricity_cost")):
+        expect(
+            tooltip.get_by_role("row", name=label, exact=False).get_by_role("cell").last
+        ).to_have_text(f"{amounts[key]:,.2f}")
+    expect(tooltip).not_to_contain_text("Includes forecast prices")
+    expect(tooltip).not_to_contain_text("ERE")
+    directory = Path("results/ci/price-day-costs")
+    directory.mkdir(parents=True, exist_ok=True)
+    page.screenshot(path=str(directory / f"price-day-costs-{page.viewport_size['width']}.png"))
+    heading.focus()
+    heading.press("Escape")
+    expect(tooltip).to_be_hidden()
+    page.locator("#plan-chart").scroll_into_view_if_needed()
+    page.screenshot(path=str(directory / f"planning-soc-margin-{page.viewport_size['width']}.png"))
+
+    prices.nth(1).get_by_role("button").focus()
+    expect(tooltip).to_contain_text("Estimate: Includes forecast prices.")
+    page.get_by_role("button", name="Next 6 hours", exact=True).click()
+    prices.first.get_by_role("button").focus()
+    expect(tooltip).to_contain_text("From 00:00 to 06:00.")
+    expect(tooltip).to_contain_text("Partial day.")
+
+
 def check_complete_planning_date(page, url, identity, snapshot, directory):
     """Check all independent archived kWh, focus and viewport facts for a complete day."""
     card = page.locator("#" + identity).locator("..")

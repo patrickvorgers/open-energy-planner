@@ -225,7 +225,8 @@ def _assert_calendar_redraw_preserves_owners(page, canvas):
     headings = optimizer_days.locator(":scope > *")
     original_headings = headings.all_text_contents()
     assert original_headings
-    expect(price_days).to_have_count(0)
+    price_headings = price_days.locator(":scope > *")
+    expect(price_headings).to_have_text(original_headings)
     before = page.evaluate(
         "JSON.stringify(Chart.getChart(document.getElementById('price-chart')).data)"
     )
@@ -237,7 +238,8 @@ def _assert_calendar_redraw_preserves_owners(page, canvas):
     }""")
     expect(optimizer_days).to_have_count(1)
     expect(headings).to_have_text(original_headings)
-    expect(price_days).to_have_count(0)
+    expect(price_days).to_have_count(1)
+    expect(price_headings).to_have_text(original_headings)
     assert (
         page.evaluate("JSON.stringify(Chart.getChart(document.getElementById('price-chart')).data)")
         == before

@@ -372,7 +372,9 @@ def _assert_rendered_balance_geometry(page):
             stackExtremes: [0,1,2].flatMap(index => [
                 chart.data.datasets.filter(dataset => dataset.type === 'bar').reduce((sum, dataset) => sum + Math.min(0, dataset.data[index].y), 0),
                 chart.data.datasets.filter(dataset => dataset.type === 'bar').reduce((sum, dataset) => sum + Math.max(0, dataset.data[index].y), 0)]),
-            soc: [chart.scales.soc.min, chart.scales.soc.max],
+            socMargins: [chart.scales.soc.getPixelForValue(100) - chart.chartArea.top,
+                chart.chartArea.bottom - chart.scales.soc.getPixelForValue(0)],
+            socTicks: chart.scales.soc.ticks.map(tick => tick.value),
             socLabels: chart.scales.soc.ticks.map(tick => tick.label),
             timeTitle: chart.options.scales.x.title.display,
             wattLabels: [0.2,0.4].map(value => Chart.getChart(document.getElementById("energy-chart")).options.scales.y.ticks.callback(value)),
@@ -385,7 +387,10 @@ def _assert_rendered_balance_geometry(page):
     margin = (highest - lowest) * 0.1
     assert state["limits"][0] <= lowest - margin
     assert state["limits"][1] >= highest + margin
-    assert state["soc"] == [0, 100]
+    assert min(state["socMargins"]) >= 5
+    assert state["socTicks"][0] == 0
+    assert state["socTicks"][-1] == 100
+    assert all(0 <= tick <= 100 for tick in state["socTicks"])
     assert state["socLabels"] and all(label.endswith(".0") for label in state["socLabels"])
     assert state["timeTitle"] is False
     assert state["wattLabels"] == ["0.2", "0.4"]

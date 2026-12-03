@@ -548,22 +548,11 @@ function planningDayCoverage(date, from, to, balanceItems) {
     return {notes, periodLabel};
 }
 
-/**
- * Attach inspection of signed daily kWh without changing archived plan inputs.
- * @param {Chart} instance Chart supplying current series visibility and canvas geometry.
- * @param {Array} series Balance series with covered mean-power intervals in kW.
- * @param {HTMLElement} tooltip Shared content, visibility, classes, sizing and leave handler are mutable.
- * @param {{owner: HTMLButtonElement|null, pinned: boolean}} summary Exclusive per-chart owner.
- * Pinned means explicit click/tap activation rather than a hover/focus preview.
- * @param {HTMLElement} heading Calendar list item whose children are replaced and listeners installed.
- * @param {{date: string, start: number, end: number, full: string}} day Local date and accessible label,
- * with visible start/end in epoch milliseconds. Missing energy stays unavailable. No positive
- * covered duration means no summary opens. Opening and dismissal mutate summary ownership.
- */
-function planningDayHeading(instance, series, tooltip, summary, heading, {date, start, end, full}) {
+/** Install the same exclusive date-tooltip interaction on both linked charts. */
+function chartDayHeading({tooltip, summary, heading, label, render}) {
     const button = document.createElement("button");
     button.type = "button"; button.className = "chart-day-summary";
-    button.setAttribute("aria-label", `Expected energy totals for ${full}`);
+    button.setAttribute("aria-label", label);
     button.append(...heading.childNodes); heading.append(button); heading.removeAttribute("title");
     let hovered = false, focused = false, dismissed = false;
     /** A late blur from the previous date must not dismiss its successor's content. */
@@ -577,20 +566,13 @@ function planningDayHeading(instance, series, tooltip, summary, heading, {date, 
     /** Read current visible flows and transfer the accessible description to this date only. */
     const show = () => {
         if (dismissed) return;
-        const totals = planningDayTotals(instance, series, {date, start, end});
-        if (!totals) return;
-        const {from, to, items, balanceItems, notes, periodLabel} = totals;
+        if (!render(button)) return;
         if (summary.owner !== button) {
             summary.owner?.removeAttribute("aria-describedby");
             summary.owner = button; summary.pinned = false;
         }
-        const bounds = button.getBoundingClientRect(), canvas = instance.canvas.getBoundingClientRect();
-        renderTooltip({chart: instance, tooltip: {opacity: 1, dataPoints: items, balanceItems, title: [`Expected energy totals: ${dateLabel(date)}`],
-            periodLabel, afterBody: notes, caretX: bounds.left + bounds.width / 2 - canvas.left, caretY: bounds.bottom - canvas.top}}, tooltip, true);
         tooltip.classList.add("chart-tooltip-day");
         button.setAttribute("aria-describedby", tooltip.id);
-        const scenario = {"plan-chart": "optimizer", "self-consumption-chart": "self_consumption"}[instance.canvas.id];
-        if (scenario) periodCosts.showDay(tooltip, button, scenario, from, to);
         positionDayTooltip(tooltip, button);
         tooltip.onmouseleave = event => { if (!focused && !button.contains(event.relatedTarget)) hide(); };
     };
@@ -608,6 +590,34 @@ function planningDayHeading(instance, series, tooltip, summary, heading, {date, 
     });
     button.addEventListener("keydown", event => { if (event.key === "Escape") { dismissed = true; hide(); } });
 }
+/** Render energy flows and the original scenario benefit for this date. */
+function renderPlanningDay(instance, series, tooltip, button, day) {
+    const totals = planningDayTotals(instance, series, day);
+    if (!totals) return false;
+    const {from, to, items, balanceItems, notes, periodLabel} = totals;
+    const bounds = button.getBoundingClientRect(), canvas = instance.canvas.getBoundingClientRect();
+    renderTooltip({chart: instance, tooltip: {opacity: 1, dataPoints: items, balanceItems,
+        title: [`Expected energy totals: ${dateLabel(day.date)}`], periodLabel, afterBody: notes,
+        caretX: bounds.left + bounds.width / 2 - canvas.left, caretY: bounds.bottom - canvas.top}}, tooltip, true);
+    const scenario = {"plan-chart": "optimizer", "self-consumption-chart": "self_consumption"}[instance.canvas.id];
+    if (scenario) periodCosts.showDay(tooltip, button, scenario, from, to);
+    return true;
+}
+
+/** Render the visible coverage and request archived money for those same bounds. */
+function renderPriceDay(tooltip, button, owner, {date, start, end}) {
+    const from = Math.max(start, owner.start), to = Math.min(end, owner.end);
+    if (!(to > from)) return false;
+    const {periodLabel, notes} = planningDayCoverage(date, from, to, []);
+    tooltip.hidden = false;
+    tooltip.classList.remove("chart-tooltip-balance", "chart-tooltip-linked");
+    tooltip.replaceChildren();
+    tooltipHeading(tooltip, {title: [`Expected electricity costs: ${dateLabel(date)}`], periodLabel});
+    appendTooltipNotes(tooltip, {tooltip: {afterBody: notes}, interval: null, totalItems: [], chartId: "price-chart"});
+    periodCosts.showPriceDay(tooltip, button, owner, from, to);
+    return true;
+}
+
 /** Linear time spacing needs interval-specific widths: an hour must occupy four quarter-hour widths. */
 const intervalWidths = {id: "intervalWidths", afterDatasetsUpdate(instance) {
     instance.data.datasets.forEach((dataset, datasetIndex) => {
@@ -903,7 +913,9 @@ function buildOverviewTimeTicks(scale, canvas, datasets, calendarDates) {
 function overviewValueAxes({id, unit, minimum, balance, hasSoc, linked}) {
     return {
         y: {min: minimum ?? undefined, suggestedMin: balance ? 0 : undefined, stacked: balance, beginAtZero: id === "price-chart", title: {display: Boolean(unit), text: unit}, afterFit: linked ? scale => { scale.width = LINKED_LEFT_AXIS_PX; } : undefined, grid: {color: (context) => context.tick.value === 0 ? "#455d70" : "#edf1f5", lineWidth: (context) => context.tick.value === 0 ? 2 : 1}, ticks: {maxTicksLimit: 6, callback: (value) => unit === "W" ? number(value) : valueText(value, unit)}},
-        ...(hasSoc ? {soc: {position: "right", min: 0, max: 100, stacked: false, afterFit: linked ? scale => { scale.width = LINKED_RIGHT_AXIS_PX; } : undefined, title: {display: true, text: "SoC (%)"}, ticks: {callback: (value) => percentage(value, false)}, grid: {drawOnChartArea: false}}} : {})
+        ...(hasSoc ? {soc: {position: "right", min: -5, max: 105, stacked: false, afterFit: linked ? scale => { scale.width = LINKED_RIGHT_AXIS_PX; } : undefined, title: {display: true, text: "SoC (%)"}, afterBuildTicks(scale) {
+            scale.ticks = Array.from({length: 11}, (_, index) => ({value: index * 10}));
+        }, ticks: {callback: (value) => percentage(value, false)}, grid: {drawOnChartArea: false}}} : {})
     };
 }
 
@@ -1078,16 +1090,24 @@ function overviewChartOptions({
     utcDays, calendarDates, axisTime, planningLegend, onHover, readout,
     tooltip, daySummary, hideTooltip
 }) {
-    const onHeading = planningLegend ? (instance, heading, day) => {
+    const priceOwner = id === "price-chart" && priceInputPlanId ? {
+        id: priceInputPlanId, currency: unit.split("/")[0], windows: new Map(),
+        start: inspectSteps[0]?.start, end: inspectSteps.at(-1)?.end
+    } : null;
+    const onHeading = planningLegend || priceOwner ? (instance, heading, day) => {
         hideTooltip();
-        planningDayHeading(instance, series, tooltip, daySummary, heading, day);
+        chartDayHeading({tooltip, summary: daySummary, heading,
+            label: `Expected ${priceOwner ? "electricity costs" : "energy totals"} for ${day.full}`,
+            render: priceOwner ? button => renderPriceDay(tooltip, button, priceOwner, day)
+                : button => renderPlanningDay(instance, series, tooltip, button, day)
+        });
     } : null;
     return {
         responsive: true, maintainAspectRatio: false, animation: false, parsing: false,
         layout: {padding: {right: linked && !hasSoc ? LINKED_RIGHT_AXIS_PX : 0, bottom: gridSteps ? GRID_MODE_STRIP_HEIGHT_PX : 0}},
         interaction: {mode: "nearest", axis: "x", intersect: false},
         onHover,
-        plugins: {calendarDays: {utc: utcDays, showHeadings: showPlanningDayHeadings(id), onHeading}, valueAxisHeadroom: {group: null}, legend: {display: false}, tooltip: readout},
+        plugins: {calendarDays: {utc: utcDays, onHeading}, valueAxisHeadroom: {group: null}, legend: {display: false}, tooltip: readout},
         scales: {x: overviewTimeAxis({id, canvas, datasets, utcDays, calendarDates, axisTime}),
             ...overviewValueAxes({id, unit, minimum, balance, hasSoc, linked})},
         onClick: id === "energy-chart" ? (_event, elements) => inspectGridExchange(datasets, elements[0]) : undefined
@@ -1101,7 +1121,7 @@ function overviewChartOptions({
  * Points/segments are timed lines with null
  * gaps. Price points retain their published/forecast kind for interval-specific strokes.
  * Balance intervals are projected onto quarter-hour bars with explicit coverage.
- * axis: "soc" uses the right-hand 0–100% axis. utcDays selects UTC date labels.
+ * axis: "soc" uses the right-hand percentage axis with clearance at both limits. utcDays selects UTC date labels.
  * Calendar headings, alternating bands and midnight separators follow installation
  * time unless utcDays selects UTC. Timestamped charts reserve heading space and
  * remove their headings on destruction. Clock ticks show installation time
@@ -1141,10 +1161,6 @@ function chart(id, series, {utcDays = false, calendarDates = false, unit = "", m
     if (id === "price-chart") loadDailyPrices(result);
 }
 
-/** Keep day labels in the stand-alone price preview and above the Optimizer. */
-function showPlanningDayHeadings(id) {
-    return id !== "price-chart" || !priceInputPlanId;
-}
 /** Give the standalone price preview its own coverage when no plan is linked. */
 function pricePreviewBounds(currentQuarter) {
     const start = currentPriceWindow ? Math.max(currentPriceWindow.start, currentQuarter) : undefined;
