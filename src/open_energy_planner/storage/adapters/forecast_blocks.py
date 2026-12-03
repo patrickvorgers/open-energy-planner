@@ -1,0 +1,395 @@
+"""Store exact forecast intervals in shared UTC-aligned blocks."""
+
+import gzip
+import json
+import zlib
+from collections import defaultdict
+from copy import deepcopy
+from dataclasses import dataclass
+from datetime import datetime
+from hashlib import sha256
+from itertools import batched, groupby, pairwise
+
+from sqlalchemy import select
+
+from open_energy_planner.storage.adapters.lifecycle.document_references import (
+    archive_family,
+    next_archive_id,
+)
+from open_energy_planner.storage.adapters.lifecycle.schema import (
+    FORECAST_BLOCK_LINKS,
+    FORECAST_BLOCKS,
+    FORECAST_MANIFESTS,
+)
+from open_energy_planner.storage.adapters.payloads import (
+    MAX_COMPRESSED_JSON_BYTES,
+    _inflate_single_member,
+    decode_payload,
+    encode_payload,
+)
+
+FORECAST_PAYLOAD_PREFIX = "oep:forecast-blocks:"
+BLOCK_SECONDS = 6 * 3600
+BLOCK_COMPRESSION_LEVEL = 6
+BATCH_IDS = 128
+SERIES_FIELDS = {"steps", "energies"}
+ARCHIVE_KINDS = {("solar", "forecast"), ("demand", "forecast"), ("demand", "consumer-forecast")}
+
+
+def archive_has_blocks(namespace, name):
+    """Match only the immutable forecast types that own block storage."""
+    kind, _ = archive_family(namespace, name)
+    return (namespace, kind) in ARCHIVE_KINDS
+
+
+def _json(value):
+    """Keep archived numbers and field names exact and deterministic."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def _seconds(value):
+    """Read an aware ISO time without rounding or inferring its timezone."""
+    if not isinstance(value, str):
+        raise TypeError("Invalid forecast interval time")
+    instant = datetime.fromisoformat(value)
+    if instant.utcoffset() is None or instant.microsecond:
+        raise ValueError("Invalid forecast interval time")
+    return int(instant.timestamp())
+
+
+def _intervals(value):
+    """Admit only rows with an explicit positive duration and aware interval start."""
+    if not value or any(not isinstance(row, dict) for row in value):
+        return ()
+    try:
+        intervals = [_bounds(row) for row in value]
+    except (TypeError, ValueError, OverflowError, OSError):
+        return ()
+    if any(start >= end for start, end in intervals):
+        return ()
+    return intervals
+
+
+def _bounds(row):
+    """Derive coverage from an explicit end or the forecast's duration in hours."""
+    start = _seconds(row.get("start"))
+    if "end" in row:
+        return start, _seconds(row["end"])
+    duration = row.get("duration_h")
+    if type(duration) not in (int, float):
+        raise ValueError("Invalid forecast interval duration")
+    return start, start + round(duration * 3600)
+
+
+@dataclass(frozen=True)
+class _Block:
+    """Canonical serialized rows and the fixed UTC bucket they belong to."""
+
+    bucket: int
+    rows: tuple[str, ...]
+    full: bool
+    raw: bytes
+    digest: str
+
+
+def _groups(value, intervals):
+    """Retain original order and group by each interval's UTC start."""
+    for bucket, group in groupby(zip(intervals, value), lambda row: row[0][0] // BLOCK_SECONDS):
+        members = list(group)
+        bounds = bucket * BLOCK_SECONDS, (bucket + 1) * BLOCK_SECONDS
+        full = (members[0][0][0], members[-1][0][1]) == bounds
+        full = full and all(left[0][1] == right[0][0] for left, right in pairwise(members))
+        rows = tuple(_json(row) for _, row in members)
+        raw = ("[" + ",".join(rows) + "]").encode()
+        yield _Block(bucket, rows, full, raw, sha256(raw).hexdigest())
+
+
+def _binary(raw):
+    """Compress individual blocks when profitable, within the shared JSON byte bound."""
+    if len(raw) > MAX_COMPRESSED_JSON_BYTES:
+        return raw
+    compressed = gzip.compress(raw, compresslevel=BLOCK_COMPRESSION_LEVEL, mtime=0)
+    return min(raw, compressed, key=len)
+
+
+def _rows(payload):
+    """Decode and validate a block's JSON array."""
+    raw = _inflate_single_member(payload) if payload.startswith(b"\x1f\x8b") else payload
+    rows = json.loads(raw)
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("Invalid stored forecast block")
+    return rows
+
+
+def _existing_blocks(connection, blocks):
+    """Resolve whole-block matches before considering any slices."""
+    table = FORECAST_BLOCKS
+    digests = sorted({block.digest for block in blocks})
+    existing = {}
+    for batch in batched(digests, BATCH_IDS):
+        existing.update(
+            connection.execute(
+                select(table.c.digest, table.c.id).where(table.c.digest.in_(batch))
+            ).all()
+        )
+    return existing
+
+
+def _full_candidates(connection, buckets):
+    """Load complete blocks only for buckets that need an edge match."""
+    table = FORECAST_BLOCKS
+    candidates = defaultdict(list)
+    for batch in batched(sorted(buckets), BATCH_IDS):
+        rows = connection.execute(
+            select(table.c.full_bucket, table.c.id, table.c.payload)
+            .where(table.c.full_bucket.in_(batch))
+            .order_by(table.c.id)
+        )
+        for bucket, block_id, payload in rows:
+            candidates[bucket].append((block_id, tuple(map(_json, _rows(payload)))))
+    return candidates
+
+
+def _find_slice(candidates, rows):
+    """Require every serialized row in the requested slice to match exactly."""
+    for block_id, candidate in candidates:
+        try:
+            offset = candidate.index(rows[0])
+        except ValueError:
+            continue
+        if candidate[offset : offset + len(rows)] == rows:
+            return [block_id, offset, len(rows)]
+    return None
+
+
+class _BlockWriter:
+    """Resolve all blocks in a forecast and publish new blocks in bounded inserts."""
+
+    def __init__(self, connection, blocks):
+        """Preload whole and edge candidates once for the document."""
+        self.connection = connection
+        self.existing = _existing_blocks(connection, blocks)
+        buckets = {
+            block.bucket for block in blocks if not block.full and block.digest not in self.existing
+        }
+        self.candidates = _full_candidates(connection, buckets)
+        self.pending = []
+        self.next_id = None
+
+    def reference(self, block):
+        """Return a block ID or a block ID with a zero-based row offset and length."""
+        existing = self.existing.get(block.digest)
+        if existing is not None:
+            return existing
+        if not block.full:
+            match = _find_slice(self.candidates[block.bucket], block.rows)
+            if match is not None:
+                return match
+        return self._add(block)
+
+    def _add(self, block):
+        """Allocate one private ID and make the new whole block available to later arrays."""
+        if self.next_id is None:
+            self.next_id = next_archive_id(self.connection, FORECAST_BLOCKS)
+        block_id = self.next_id
+        self.next_id += 1
+        self.pending.append(
+            {
+                "id": block_id,
+                "digest": block.digest,
+                "full_bucket": block.bucket if block.full else None,
+                "payload": _binary(block.raw),
+            }
+        )
+        self.existing[block.digest] = block_id
+        if block.full:
+            self.candidates[block.bucket].append((block_id, block.rows))
+        return block_id
+
+    def flush(self):
+        """Store only new blocks, using the caller's single archive transaction."""
+        for batch in batched(self.pending, BATCH_IDS):
+            self.connection.execute(FORECAST_BLOCKS.insert(), list(batch))
+
+
+def _extract(value, path, series):
+    """Record list paths explicitly so original metadata cannot collide with block markers."""
+    if isinstance(value, dict):
+        return {key: _extract(item, (*path, key), series) for key, item in value.items()}
+    if not isinstance(value, list):
+        return value
+    intervals = _intervals(value) if path and path[-1] in SERIES_FIELDS else ()
+    if intervals:
+        series.append((path, tuple(_groups(value, intervals))))
+        return None
+    return [_extract(item, (*path, index), series) for index, item in enumerate(value)]
+
+
+def _block_id(reference):
+    """Read the numeric address from a full-block reference or slice."""
+    return reference if type(reference) is int else reference[0]
+
+
+def pack_forecast(connection, value):
+    """Encode admitted forecast arrays and return the exact set of referenced blocks."""
+    series = []
+    manifest = _extract(value, (), series)
+    if not series:
+        return encode_payload(_json(value)), set()
+    writer = _BlockWriter(connection, tuple(block for _, blocks in series for block in blocks))
+    references = [(path, [writer.reference(block) for block in blocks]) for path, blocks in series]
+    writer.flush()
+    links = {_block_id(reference) for _, series_refs in references for reference in series_refs}
+    payload = FORECAST_PAYLOAD_PREFIX + encode_payload(_json([manifest, references]))
+    return payload, links
+
+
+def _linked_rows(blocks, reference):
+    """Resolve a full block or validate a nonempty in-bounds slice before restoring it."""
+    rows = blocks[_block_id(reference)]
+    if type(reference) is int:
+        return deepcopy(rows)
+    _, offset, count = reference
+    if (
+        type(offset) is not int
+        or type(count) is not int
+        or not 0 <= offset < offset + count <= len(rows)
+    ):
+        raise ValueError("Invalid stored forecast range")
+    return deepcopy(rows[offset : offset + count])
+
+
+def _restore_series(manifest, series, blocks):
+    """Put exact arrays back into their recorded positions in the document."""
+    for path, refs in series:
+        parent = manifest
+        for part in path[:-1]:
+            parent = parent[part]
+        if parent[path[-1]] is not None:
+            raise ValueError("Invalid stored forecast path")
+        parent[path[-1]] = [row for reference in refs for row in _linked_rows(blocks, reference)]
+    return manifest
+
+
+def _manifests(payloads):
+    """Parse each representation and collect the IDs needed for the entire read page."""
+    parsed = {}
+    block_ids = set()
+    for name, payload in payloads:
+        if payload.startswith(FORECAST_PAYLOAD_PREFIX):
+            manifest, series, ids = _read_manifest(payload)
+            block_ids.update(ids)
+            parsed[name] = manifest, series
+        else:
+            parsed[name] = json.loads(decode_payload(payload)), ()
+    return parsed, block_ids
+
+
+def _read_manifest(payload):
+    """Validate the block envelope while plain-payload readers retain their original errors."""
+    try:
+        manifest, series = json.loads(decode_payload(payload.removeprefix(FORECAST_PAYLOAD_PREFIX)))
+        block_ids = {_block_id(reference) for _, refs in series for reference in refs}
+        return manifest, series, block_ids
+    except (IndexError, KeyError, TypeError, ValueError):
+        raise ValueError("Stored forecast blocks are invalid or missing") from None
+
+
+def _load_blocks(connection, block_ids):
+    """Fetch each block once per page, bounding SQL parameters across all supported engines."""
+    table = FORECAST_BLOCKS
+    blocks = {}
+    for batch in batched(sorted(block_ids), BATCH_IDS):
+        rows = connection.execute(select(table.c.id, table.c.payload).where(table.c.id.in_(batch)))
+        blocks.update((block_id, _rows(block_payload)) for block_id, block_payload in rows)
+    return blocks
+
+
+def unpack_documents(connection, payloads):
+    """Read ordinary or block-encoded documents, sharing lookups across a batch."""
+    parsed, block_ids = _manifests(payloads)
+    try:
+        blocks = _load_blocks(connection, block_ids)
+        return {
+            name: _restore_series(manifest, series, blocks)
+            for name, (manifest, series) in parsed.items()
+        }
+    except (IndexError, KeyError, TypeError, ValueError, zlib.error):
+        raise ValueError("Stored forecast blocks are invalid or missing") from None
+
+
+def unpack_document(connection, payload):
+    """Restore one archive document with the same decoding rules as a page."""
+    return unpack_documents(connection, ((None, payload),))[None]
+
+
+def collect_unused_forecast_blocks(connection, block_ids):
+    """Reclaim only blocks whose last owner no longer exists."""
+    for batch in batched(sorted(block_ids), BATCH_IDS):
+        connection.execute(
+            FORECAST_BLOCKS.delete().where(
+                FORECAST_BLOCKS.c.id.in_(batch),
+                ~select(FORECAST_BLOCK_LINKS.c.block_id)
+                .where(FORECAST_BLOCK_LINKS.c.block_id == FORECAST_BLOCKS.c.id)
+                .exists(),
+            )
+        )
+
+
+def _owner_links(connection, owner_id):
+    """Return one immutable manifest's existing block IDs."""
+    return set(
+        connection.scalars(
+            select(FORECAST_BLOCK_LINKS.c.block_id).where(
+                FORECAST_BLOCK_LINKS.c.manifest_id == owner_id
+            )
+        )
+    )
+
+
+def replace_forecast_links(connection, namespace, name, block_ids):
+    """Keep ownership synchronized with the document and reclaim replaced blocks."""
+    table = FORECAST_MANIFESTS
+    key = (table.c.namespace == namespace) & (table.c.name == name)
+    owner_id = connection.scalar(select(table.c.id).where(key))
+    if owner_id is None and not block_ids:
+        return
+    if owner_id is None:
+        owner_id = next_archive_id(connection, table)
+        connection.execute(table.insert().values(id=owner_id, namespace=namespace, name=name))
+        previous = set()
+    else:
+        previous = _owner_links(connection, owner_id)
+    removed = previous - block_ids
+    added = block_ids - previous
+    if added:
+        connection.execute(
+            FORECAST_BLOCK_LINKS.insert(),
+            [{"manifest_id": owner_id, "block_id": block_id} for block_id in sorted(added)],
+        )
+    for batch in batched(sorted(removed), BATCH_IDS):
+        connection.execute(
+            FORECAST_BLOCK_LINKS.delete().where(
+                FORECAST_BLOCK_LINKS.c.manifest_id == owner_id,
+                FORECAST_BLOCK_LINKS.c.block_id.in_(batch),
+            )
+        )
+    if not block_ids:
+        connection.execute(table.delete().where(table.c.id == owner_id))
+    collect_unused_forecast_blocks(connection, removed)
+
+
+def forecast_block_ids(connection, namespace, names):
+    """Capture affected block IDs before deleting a bounded family of documents."""
+    eligible = [name for name in names if archive_has_blocks(namespace, name)]
+    if not eligible:
+        return set()
+    manifests = FORECAST_MANIFESTS
+    links = FORECAST_BLOCK_LINKS
+    return set(
+        connection.scalars(
+            select(links.c.block_id)
+            .select_from(manifests.join(links))
+            .where(manifests.c.namespace == namespace, manifests.c.name.in_(eligible))
+        )
+    )

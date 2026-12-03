@@ -21,10 +21,12 @@ from open_energy_planner.prices.model import aware
 from open_energy_planner.solar.backtest import HistoricalForecastAssessment
 from open_energy_planner.solar.calculation.model import (
     MAX_SOLAR_ENERGY_KWH,
+    SolarSource,
     identity,
     number,
     version,
 )
+from open_energy_planner.solar.curtailment import CurtailmentHistory
 from open_energy_planner.solar.learning import (
     MIN_CALIBRATION_SAMPLES,
     TrainingExclusion,
@@ -143,69 +145,87 @@ class TrainingSummary:
         try:
             arguments = dict(body)
             arguments["status"] = TrainingStatus(arguments["status"])
-            for name in ("validation_start", "validation_end", "training_start", "training_end"):
-                arguments[name] = (
-                    aware(datetime.fromisoformat(arguments[name])) if arguments[name] else None
-                )
-            for name in ("excluded_periods", "diagnostic_periods"):
-                arguments[name] = tuple(
-                    (
-                        aware(datetime.fromisoformat(start)),
-                        aware(datetime.fromisoformat(end)),
-                        reason,
-                    )
-                    for start, end, reason in arguments[name]
-                )
-            trend = arguments.get("time_trend")
-            if trend is not None:
-                arguments["time_trend"] = TrendAssessment(
-                    **{
-                        **trend,
-                        "status": TrendStatus(trend["status"]),
-                        "reference": aware(datetime.fromisoformat(trend["reference"]))
-                        if trend["reference"]
-                        else None,
-                        "folds": tuple(
-                            TrendFold(
-                                **{
-                                    **fold,
-                                    **{
-                                        name: aware(datetime.fromisoformat(fold[name]))
-                                        for name in (
-                                            "training_end",
-                                            "validation_start",
-                                            "validation_end",
-                                        )
-                                    },
-                                }
-                            )
-                            for fold in trend["folds"]
-                        ),
-                    }
-                )
+            _restore_summary_times(arguments)
+            _restore_summary_periods(arguments)
+            if (trend := arguments.get("time_trend")) is not None:
+                arguments["time_trend"] = _restore_summary_trend(trend)
             assessment = arguments.get("historical_assessment")
             arguments["historical_assessment"] = (
                 HistoricalForecastAssessment.restore(assessment) if assessment is not None else None
             )
             result = cls(**arguments)
-            if any(
-                type(getattr(result, name)) is not int or getattr(result, name) < 0
-                for name in (
-                    "source_hours",
-                    "training_hours",
-                    "validation_hours",
-                    "training_days",
-                    "validation_days",
-                    "training_samples",
-                    "validation_samples",
-                )
-            ):
-                raise ValueError("Invalid solar training counts")
+            _validate_summary_counts(result)
             if document(result) != body:
                 raise ValueError("Solar training summary changed")
             return result
         except (AttributeError, KeyError, TypeError, ValueError, OverflowError):
             raise ValueError("Invalid solar training summary") from None
+
+
+def _restore_summary_times(arguments):
+    """Decode optional original training and validation boundaries."""
+    for name in ("validation_start", "validation_end", "training_start", "training_end"):
+        arguments[name] = _summary_stamp(arguments[name]) if arguments[name] else None
+
+
+def _restore_summary_periods(arguments):
+    """Decode the existing exclusion and diagnostic period format."""
+    for name in ("excluded_periods", "diagnostic_periods"):
+        arguments[name] = tuple(
+            (
+                _summary_stamp(start),
+                _summary_stamp(end),
+                reason,
+            )
+            for start, end, reason in arguments[name]
+        )
+
+
+def _restore_summary_trend(trend):
+    """Decode the historical trend and its independently bounded folds."""
+    return TrendAssessment(
+        **{
+            **trend,
+            "status": TrendStatus(trend["status"]),
+            "reference": _summary_stamp(trend["reference"]) if trend["reference"] else None,
+            "folds": tuple(_restore_summary_fold(fold) for fold in trend["folds"]),
+        }
+    )
+
+
+def _summary_stamp(value):
+    """Decode a solar training archive's aware timestamp."""
+    return aware(datetime.fromisoformat(value))
+
+
+def _restore_summary_fold(fold):
+    """Restore one trend fold's exact fitting and validation boundary."""
+    return TrendFold(
+        **{
+            **fold,
+            **{
+                name: _summary_stamp(fold[name])
+                for name in ("training_end", "validation_start", "validation_end")
+            },
+        }
+    )
+
+
+def _validate_summary_counts(result):
+    """Reject malformed hour, day and native training sample counts."""
+    if any(
+        type(getattr(result, name)) is not int or getattr(result, name) < 0
+        for name in (
+            "source_hours",
+            "training_hours",
+            "validation_hours",
+            "training_days",
+            "validation_days",
+            "training_samples",
+            "validation_samples",
+        )
+    ):
+        raise ValueError("Invalid solar training counts")
 
 
 def solar_geometry(instants, location, duration_h=1):
@@ -273,18 +293,23 @@ def _validate_tree_links(tree, count):
         if type(node) is not int or not 0 <= node < count or node in seen:
             raise ValueError("Invalid solar tree links")
         seen.add(node)
-        if tree["parents"][node] != parent:
-            raise ValueError("Inconsistent solar tree parent")
-        left, right = tree["left_children"][node], tree["right_children"][node]
-        if left == right == -1:
-            continue
-        if depth >= TREE_DEPTH or type(tree["split_indices"][node]) is not int:
-            raise ValueError("Invalid solar tree depth")
-        if not 0 <= tree["split_indices"][node] < len(FEATURE_NAMES):
-            raise ValueError("Invalid solar tree feature")
-        pending.extend(((left, depth + 1, node), (right, depth + 1, node)))
+        pending.extend(_tree_children(tree, node, depth, parent))
     if len(seen) != count:
         raise ValueError("Unreachable solar tree nodes")
+
+
+def _tree_children(tree, node, depth, parent):
+    """Check a node's parent and return its permitted outgoing links in archive order."""
+    if tree["parents"][node] != parent:
+        raise ValueError("Inconsistent solar tree parent")
+    left, right = tree["left_children"][node], tree["right_children"][node]
+    if left == right == -1:
+        return ()
+    if depth >= TREE_DEPTH or type(tree["split_indices"][node]) is not int:
+        raise ValueError("Invalid solar tree depth")
+    if not 0 <= tree["split_indices"][node] < len(FEATURE_NAMES):
+        raise ValueError("Invalid solar tree feature")
+    return (left, depth + 1, node), (right, depth + 1, node)
 
 
 def _validate_tree(tree, tree_index):
@@ -311,24 +336,7 @@ def _validate_tree(tree, tree_index):
 
 def _validate_node_arrays(tree, count):
     """Require finite node quantities and the supported numeric split representation."""
-    for array_name in (
-        "base_weights",
-        "default_left",
-        "left_children",
-        "loss_changes",
-        "parents",
-        "right_children",
-        "split_conditions",
-        "split_indices",
-        "split_type",
-        "sum_hessian",
-    ):
-        if not isinstance(tree[array_name], list) or len(tree[array_name]) != count:
-            raise ValueError("Invalid solar tree arrays")
-        if any(
-            type(value) not in (int, float) or not isfinite(value) for value in tree[array_name]
-        ):
-            raise ValueError("Invalid solar tree quantity")
+    _validate_node_quantities(tree, count)
     if any(
         tree[array_name]
         for array_name in (
@@ -343,6 +351,32 @@ def _validate_node_arrays(tree, count):
         value not in (0, 1) for value in tree["default_left"]
     ):
         raise ValueError("Unsupported solar tree splits")
+    _validate_node_indices(tree)
+
+
+def _validate_node_quantities(tree, count):
+    """Validate each array's owned length and finite numeric format in input order."""
+    for array_name in (
+        "base_weights",
+        "default_left",
+        "left_children",
+        "loss_changes",
+        "parents",
+        "right_children",
+        "split_conditions",
+        "split_indices",
+        "split_type",
+        "sum_hessian",
+    ):
+        values = tree[array_name]
+        if not isinstance(values, list) or len(values) != count:
+            raise ValueError("Invalid solar tree arrays")
+        if any(type(value) not in (int, float) or not isfinite(value) for value in values):
+            raise ValueError("Invalid solar tree quantity")
+
+
+def _validate_node_indices(tree):
+    """Require integer representations after structural and split validation."""
     for array_name in (
         "left_children",
         "right_children",
@@ -442,6 +476,15 @@ def _booster(model_json):
     return model
 
 
+def _is_model_reference(value):
+    """Require the lowercase SHA-256 representation persisted by the archive."""
+    return (
+        isinstance(value, str)
+        and len(value) == 64
+        and all(character in "0123456789abcdef" for character in value)
+    )
+
+
 @dataclass(frozen=True)
 class SolarBoostedModel:
     """Retain source-bound metadata and native JSON, with no executable Python serialization."""
@@ -499,11 +542,7 @@ class SolarBoostedModel:
             self.training_version,
             self.model_digest,
         ):
-            if (
-                not isinstance(reference, str)
-                or len(reference) != 64
-                or any(character not in "0123456789abcdef" for character in reference)
-            ):
+            if not _is_model_reference(reference):
                 raise ValueError("Invalid solar model reference")
 
     @cached_property
@@ -576,6 +615,31 @@ class SolarBoostedModel:
         from xgboost import DMatrix
 
         known_at = aware(known_at)
+        self._validate_prediction(location, known_at, duration_h, offset_minutes)
+        offset = timedelta(minutes=offset_minutes)
+        rows = tuple((row.start + offset, row) for row in weather if row.received_at <= known_at)
+        geometry = solar_geometry(tuple(start for start, _ in rows), location, duration_h)
+        daylight = tuple((start, row) for start, row in rows if geometry[start][3] > 0)
+        result = {start: 0.0 for start, _ in rows if geometry[start][3] == 0}
+        if not daylight:
+            return result
+        booster = _booster(self.model_json)
+        features = [_features(start, row, geometry[start], duration_h) for start, row in daylight]
+        values = booster.predict(
+            DMatrix(np.array(features), feature_names=list(FEATURE_NAMES), nthread=1)
+        )
+        if not np.isfinite(values).all():
+            raise ValueError("Nonfinite solar learning output")
+        result.update(
+            {
+                start: self._predicted_energy(start, value, duration_h)
+                for (start, _), value in zip(daylight, values, strict=True)
+            }
+        )
+        return result
+
+    def _validate_prediction(self, location, known_at, duration_h, offset_minutes):
+        """Reject a prediction outside the trained site, issue clock or supported grid."""
         if self.created_at > known_at:
             raise ValueError("Solar model was created after prediction")
         if version(asdict(location)) != self.location_version:
@@ -586,47 +650,13 @@ class SolarBoostedModel:
             duration_h == 1 and offset_minutes != 0
         ):
             raise ValueError("Invalid solar prediction offset")
-        rows = tuple(row for row in weather if row.received_at <= known_at)
-        offset = timedelta(minutes=offset_minutes)
-        geometry = solar_geometry(tuple(row.start + offset for row in rows), location, duration_h)
-        daylight = tuple(row for row in rows if geometry[row.start + offset][3] > 0)
-        result = {row.start + offset: 0.0 for row in rows if geometry[row.start + offset][3] == 0}
-        if daylight:
-            values = _booster(self.model_json).predict(
-                DMatrix(
-                    np.array(
-                        [
-                            _features(
-                                row.start + offset, row, geometry[row.start + offset], duration_h
-                            )
-                            for row in daylight
-                        ]
-                    ),
-                    feature_names=list(FEATURE_NAMES),
-                    nthread=1,
-                )
-            )
-            if not np.isfinite(values).all():
-                raise ValueError("Nonfinite solar learning output")
-            result.update(
-                {
-                    row.start + offset: max(
-                        0.0,
-                        min(
-                            self.max_power_kw,
-                            float(value)
-                            * (
-                                self.time_trend.factor(row.start + offset)
-                                if self.time_trend
-                                else 1.0
-                            ),
-                        ),
-                    )
-                    * duration_h
-                    for row, value in zip(daylight, values, strict=True)
-                }
-            )
-        return result
+
+    def _predicted_energy(self, start, value, duration_h):
+        """Apply the retained yield trend and clamp to the measured physical rating."""
+        power = float(value)
+        if self.time_trend:
+            power *= self.time_trend.factor(start)
+        return max(0.0, min(self.max_power_kw, power)) * duration_h
 
 
 @dataclass(frozen=True)
@@ -719,13 +749,6 @@ def _forecast_weather_samples(source_id, location, forecast_runs, forecast_physi
             ):
                 samples[conditions.start].append((conditions, expected.get(conditions.start)))
     return samples
-
-
-def _weather_samples(source, location, weather, physical_hours, forecast_runs, forecast_physical):
-    """Distinguish the controlled experiment from production's original-run evidence."""
-    if forecast_runs is None:
-        return _controlled_weather_samples(source.source_id, weather, physical_hours)
-    return _forecast_weather_samples(source.source_id, location, forecast_runs, forecast_physical)
 
 
 def _predict_rows(model_json, rows, max_power_kw, trend=None):
@@ -845,27 +868,6 @@ def _periods(excluded):
     return tuple(periods)
 
 
-def _meter_hours(source, history, before, max_power_kw, feedback):
-    """Apply the measured-hour, cutoff and control gates before considering weather realizations."""
-    upper_kwh = max_power_kw * AC_METER_HEADROOM
-    for previous, following in pairwise(history.hours if history else ()):
-        instant = following.start
-        end = instant + timedelta(hours=1)
-        observed = following.total_kwh - previous.total_kwh
-        reason = None
-        if instant - previous.start != timedelta(hours=1):
-            reason = TrainingExclusion.HISTORY_GAP
-        elif end > before:
-            reason = TrainingExclusion.INCOMPLETE_HOUR
-        elif observed < 0:
-            reason = TrainingExclusion.METER_CORRECTION
-        elif not learning_interval(source, instant, end):
-            reason = "before_learning_start"
-        elif not unrestricted_interval(source, instant, end, feedback):
-            reason = "control_history_unconfirmed"
-        yield instant, observed, reason, observed > upper_kwh
-
-
 def _weather_exclusion(conditions, known_at, over_meter_limit):
     """Check weather knowledge before reporting an out-of-range production observation."""
     if conditions is None:
@@ -897,25 +899,59 @@ def _physical_target(source, expected):
     return expected.ac_kwh if source.measurement_boundary == "ac" else expected.dc_kwh
 
 
-def _training_rows(source, measured_hours, samples, geometry, known_at):
-    """Combine eligible measured hours with weather and preserve the owned exclusion order."""
-    rows, excluded, diagnostics = [], [], []
-    for instant, observed, over_meter_limit, hour_geometry in _daylight_meter_hours(
-        measured_hours, geometry, excluded
-    ):
-        for conditions, expected in samples.get(instant, ((None, None),)):
-            reason = _weather_exclusion(conditions, known_at, over_meter_limit)
-            if reason is not None:
-                excluded.append((instant, reason))
-                continue
-            physical = _physical_target(source, expected)
-            rows.append(
-                (instant, physical, observed, _features(instant, conditions, hour_geometry))
-            )
-            if source.can_curtail and observed == 0 and conditions.ghi >= HIGH_IRRADIANCE_W_M2:
-                diagnostics.append((instant, "possible_production_limitation"))
-    rows.sort(key=lambda row: (row[0], row[3]))
-    return rows, sorted(set(excluded)), sorted(set(diagnostics))
+@dataclass(frozen=True)
+class _TrainingAdmission:
+    """Keep the original cutoff, knowledge time and metering controls together."""
+
+    source: SolarSource
+    before: datetime
+    known_at: datetime
+    max_power_kw: float
+    feedback: CurtailmentHistory | None
+
+    def meter_hours(self, history):
+        """Apply the measured-hour, cutoff and control gates before considering weather realizations."""
+        upper_kwh = self.max_power_kw * AC_METER_HEADROOM
+        for previous, following in pairwise(history.hours if history else ()):
+            instant = following.start
+            end = instant + timedelta(hours=1)
+            observed = following.total_kwh - previous.total_kwh
+            reason = None
+            if instant - previous.start != timedelta(hours=1):
+                reason = TrainingExclusion.HISTORY_GAP
+            elif end > self.before:
+                reason = TrainingExclusion.INCOMPLETE_HOUR
+            elif observed < 0:
+                reason = TrainingExclusion.METER_CORRECTION
+            elif not learning_interval(self.source, instant, end):
+                reason = "before_learning_start"
+            elif not unrestricted_interval(self.source, instant, end, self.feedback):
+                reason = "control_history_unconfirmed"
+            yield instant, observed, reason, observed > upper_kwh
+
+    def training_rows(self, measured_hours, samples, geometry):
+        """Combine eligible measured hours with weather and preserve the owned exclusion order."""
+        rows, excluded, diagnostics = [], [], []
+        for instant, observed, over_meter_limit, hour_geometry in _daylight_meter_hours(
+            measured_hours, geometry, excluded
+        ):
+            for conditions, expected in samples.get(instant, ((None, None),)):
+                reason = _weather_exclusion(conditions, self.known_at, over_meter_limit)
+                if reason is not None:
+                    excluded.append((instant, reason))
+                    continue
+                physical = _physical_target(self.source, expected)
+                rows.append(
+                    (instant, physical, observed, _features(instant, conditions, hour_geometry))
+                )
+                if (
+                    self.source.can_curtail
+                    and observed == 0
+                    and conditions.ghi >= HIGH_IRRADIANCE_W_M2
+                ):
+                    diagnostics.append((instant, "possible_production_limitation"))
+        rows.sort(key=lambda row: (row[0], row[3]))
+        return rows, sorted(set(excluded)), sorted(set(diagnostics))
 
 
 def _yield_anomalies(training, capacity_w):
@@ -1056,8 +1092,10 @@ def fit_boosted_model(
     to their explicit historical UTC period and cannot authorize future outcomes.
     """
     before, known_at = _training_cutoffs(before, known_at)
-    samples = _weather_samples(
-        source, location, weather, physical_hours, forecast_runs, forecast_physical
+    samples = (
+        _controlled_weather_samples(source.source_id, weather, physical_hours)
+        if forecast_runs is None
+        else _forecast_weather_samples(source.source_id, location, forecast_runs, forecast_physical)
     )
     instants = tuple(following.start for following in history.hours[1:]) if history else ()
     geometry = _history_geometry(instants, location)
@@ -1066,8 +1104,10 @@ def fit_boosted_model(
         if source.measurement_boundary == "ac"
         else source.capacity_w / 1000 * MAX_DC_CAPACITY_MULTIPLE
     )
-    measured = _meter_hours(source, history, before, max_power_kw, feedback)
-    rows, excluded, diagnostics = _training_rows(source, measured, samples, geometry, known_at)
+    admission = _TrainingAdmission(source, before, known_at, max_power_kw, feedback)
+    rows, excluded, diagnostics = admission.training_rows(
+        admission.meter_hours(history), samples, geometry
+    )
     window = _split_training_window(rows, before)
     training, validation = window.training, window.validation
     diagnostics.extend(_yield_anomalies(training, source.capacity_w))

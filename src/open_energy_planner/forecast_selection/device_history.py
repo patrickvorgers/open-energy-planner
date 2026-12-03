@@ -2,9 +2,9 @@
 
 import logging
 from collections import defaultdict
-from collections.abc import Sequence
-from dataclasses import dataclass
-from datetime import UTC, datetime, time, timedelta
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import UTC, date, datetime, time, timedelta
 from functools import partial
 from hashlib import sha256
 from math import fsum
@@ -15,7 +15,12 @@ from zoneinfo import ZoneInfo
 from open_energy_planner.core.calendar import day_window
 from open_energy_planner.core.units import HOURS_PER_DAY
 from open_energy_planner.demand.calculation.forecasting import MIN_RIDGE_TRAINING_DAYS
-from open_energy_planner.demand.calculation.model import DemandHour, digest, quantity
+from open_energy_planner.demand.calculation.model import (
+    DemandConfiguration,
+    DemandHour,
+    digest,
+    quantity,
+)
 from open_energy_planner.demand.training import daily_models
 from open_energy_planner.forecast_selection.calculation.accuracy import (
     HOUR,
@@ -25,6 +30,7 @@ from open_energy_planner.forecast_selection.calculation.accuracy import (
 )
 from open_energy_planner.runtime.diagnostics.logging import BackgroundLog
 from open_energy_planner.weather.model import TemperatureHour
+from open_energy_planner.weather.run import ForecastWeatherRun
 
 REPLAY_HISTORY_DAYS = 364
 REPLAY_WEEKDAYS_PER_SEASON = 4
@@ -35,6 +41,19 @@ REPLAY_WEATHER_HISTORY_DAYS = 366
 REPLAY_POLICY = "device-chronological-weather-replay-v1"
 _LOGGER = logging.getLogger(__name__)
 _REPLAY_LOGS = WeakKeyDictionary()
+
+
+@dataclass(frozen=True)
+class DeviceReplayInputs:
+    """Bind the scheduled replay to its original candidates and measurement boundary."""
+
+    configuration: DemandConfiguration
+    samples: Sequence[DemandHour]
+    temperatures: Sequence[TemperatureHour]
+    windows: Sequence[tuple[date, datetime, ForecastWeatherRun | None]]
+    models: Mapping[str, object]
+    excluded_dates: Sequence[str]
+    now: datetime
 
 
 @dataclass(frozen=True)
@@ -131,13 +150,14 @@ def spread_replays(candidates, timezone, score, *, stopping=lambda: False):
             (candidate, _temperature(day, run, timezone) if run else 0.0)
         )
     results = []
-    for (season, weekend), remaining in sorted(groups.items()):
-        results.extend(_score_group(remaining, season, weekend, score, stopping))
+    for group, remaining in sorted(groups.items()):
+        results.extend(_score_group(remaining, group, score, stopping))
     return tuple(sorted(results, key=lambda row: row["day"]))
 
 
-def _score_group(remaining, season, weekend, score, stopping):
+def _score_group(remaining, group, score, stopping):
     """Alternate cold and mild days within one season and day-type quota."""
+    season, weekend = group
     limit = REPLAY_WEEKEND_DAYS_PER_SEASON if weekend else REPLAY_WEEKDAYS_PER_SEASON
     typical = median(temperature for _, temperature in remaining)
     # Rotate the starting weekday so small season groups do not favor one calendar day.
@@ -228,12 +248,10 @@ def current_replays(evidence, family, windows):
     )
 
 
-def evaluate(documents, configuration, samples, temperatures, windows, models, excluded, **options):
+def evaluate(documents, inputs, **options):
     """Return historical comparison scores with their transient source binding."""
-    scores = replay_scores(
-        documents, configuration, samples, temperatures, windows, models, excluded, **options
-    )
-    sources = _window_sources(windows)
+    scores = replay_scores(documents, inputs, **options)
+    sources = _window_sources(inputs.windows)
     return tuple((_window_identity(sources[score["day"]]), score) for score in scores)
 
 
@@ -250,39 +268,31 @@ def _report_replay_recovery(log, attempted_fit, failed):
         log.success("Historical device forecasts can be evaluated again.")
 
 
-def replay_scores(
-    documents,
-    configuration,
-    samples,
-    temperatures,
-    windows,
-    models,
-    excluded_dates,
-    *,
-    now,
-    controlled=lambda day: False,
-    stopping=lambda: False,
-):
+def replay_scores(documents, inputs, *, controlled=lambda day: False, stopping=lambda: False):
     """Score original weather windows against complete measured days.
 
     The archive, configuration, measured energy, historical temperatures and
     current model roles are independent inputs. Exclusions, live control and
     stopping are caller-owned admission policies.
     """
-    if not _replay_inputs_available(documents, windows, models, excluded_dates):
+    if not _replay_inputs_available(
+        documents, inputs.windows, inputs.models, inputs.excluded_dates
+    ):
         return ()
-    lookback = {day.isoformat() for day in _lookback_days(now, configuration.timezone)}
-    family = replay_family(configuration, models)
+    timezone = inputs.configuration.timezone
+    lookback = {day.isoformat() for day in _lookback_days(inputs.now, timezone)}
+    family = replay_family(inputs.configuration, inputs.models)
     path = f"device-replay-{family}.json"
     retained = _retained_replays(documents, path, lookback)
-    windows = tuple(window for window in windows if window[0].isoformat() in lookback)
+    windows = tuple(window for window in inputs.windows if window[0].isoformat() in lookback)
     if not windows:
         return ()
-    training = _replay_training(samples, temperatures, windows, models)
+    inputs = replace(inputs, windows=windows)
+    training = _replay_training(inputs.samples, inputs.temperatures, windows, inputs.models)
     logs = _REPLAY_LOGS.setdefault(documents, {})
     log = logs.setdefault(family, BackgroundLog(_LOGGER, "Device forecast history replay"))
     attempted_fit = failed = False
-    eligible = _eligible_replays(training, windows, configuration.timezone, family, excluded_dates)
+    eligible = _eligible_replays(training, inputs, family)
 
     def retain(day, entry):
         """Commit each finished test before any later fit can fail or be interrupted."""
@@ -291,7 +301,7 @@ def replay_scores(
 
     def score_retained(day, evidence, saved):
         """Checkpoint a new score while leaving an exact cached score untouched."""
-        result = _score_predictions(day, evidence, saved, models)
+        result = _score_predictions(day, evidence, saved, inputs.models)
         if result is not None and result is not saved.get("score"):
             retain(day, {**saved, "score": result})
         return result
@@ -302,7 +312,7 @@ def replay_scores(
         day, origin, run = candidate
         attempted_fit = True
         try:
-            predictions = _predictions(configuration, training, candidate, evidence, models)
+            predictions = _predictions(inputs, training, candidate, evidence)
         except (ImportError, OSError, RuntimeError):
             if not failed:
                 log.exception(
@@ -335,7 +345,7 @@ def replay_scores(
 
     results = spread_replays(
         (window for window in windows if window[0] in eligible),
-        configuration.timezone,
+        timezone,
         score,
         stopping=stopping,
     )
@@ -385,19 +395,19 @@ def _extend_training_fingerprint(training, training_end, origin, fingerprint):
     return training_end
 
 
-def _eligible_replays(training, windows, timezone, family, excluded_dates):
+def _eligible_replays(training, inputs, family):
     """Fingerprint training strictly before each origin and require complete measured hours."""
     fingerprint = sha256()
     training_end = 0
     eligible = {}
-    for day, origin, run in sorted(windows):
+    for day, origin, run in sorted(inputs.windows):
         training_end = _extend_training_fingerprint(training, training_end, origin, fingerprint)
         if (
             training_end < MIN_RIDGE_TRAINING_DAYS * HOURS_PER_DAY
-            or day.isoformat() in excluded_dates
+            or day.isoformat() in inputs.excluded_dates
         ):
             continue
-        hours, _ = comparison_hours(day, timezone)
+        hours, _ = comparison_hours(day, inputs.configuration.timezone)
         measured = [training.measured.get(hour) for hour in hours]
         if not hours or any(value is None for value in measured):
             continue
@@ -445,7 +455,7 @@ def _score_predictions(day, evidence, saved, models):
     }
 
 
-def _predictions(configuration, training, candidate, evidence, models):
+def _predictions(inputs, training, candidate, evidence):
     """Fit on the chronological prefix and forecast using temperatures from the original run."""
     _, origin, run = candidate
     prefix = training.samples[: evidence.training_end]
@@ -461,19 +471,19 @@ def _predictions(configuration, training, candidate, evidence, models):
     )
     fitted = daily_models(
         None,
-        configuration,
+        inputs.configuration,
         prefix,
         origin,
         temperatures=weather,
         weather_sensitive=observed is not None,
-        include_weather="weather" in models,
+        include_weather="weather" in inputs.models,
         raise_on_transient_failure=True,
     )
     if not fitted["baseline"].residual_profile or any(
         role not in fitted
         or getattr(fitted[role], "temperature_enabled", False)
         != getattr(model, "temperature_enabled", False)
-        for role, model in models.items()
+        for role, model in inputs.models.items()
     ):
         return None
     predicted_weather = {row.start: row.celsius for row in run.hours} if run else {}
@@ -483,7 +493,7 @@ def _predictions(configuration, training, candidate, evidence, models):
                 fitted[role].predict(hour, temperature=predicted_weather.get(hour))
                 for hour in evidence.hours
             ]
-            for role in models
+            for role in inputs.models
         }
     except ValueError:
         return None

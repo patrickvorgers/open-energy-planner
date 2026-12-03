@@ -20,14 +20,8 @@ from tests.frontend.browser.helpers import TOKEN
 cycle_service = appliance_service_fixture
 
 
-@pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
-@pytest.mark.parametrize(
-    "app_page", [{"width": 1280, "height": 1000}, {"width": 390, "height": 844}], indirect=True
-)
-def test_planning_links_select_device_and_insights_retain_unshiftable_history(app_page):
-    """Device identity, eight recent cycles, retained models and narrow screens survive the page split."""
-    page, url = app_page
-    page.clock.install()
+def _planning_cycle_evidence():
+    """Provide independent cycle, reserved meter and unselected profile evidence."""
     start = datetime(2026, 11, 1, tzinfo=UTC)
     cycles = [
         {
@@ -58,16 +52,36 @@ def test_planning_links_select_device_and_insights_retain_unshiftable_history(ap
         for entity, name, shiftable in (
             ("sensor.washer", "Example washer", False),
             ("sensor.dishwasher", "Example dishwasher", True),
+            ("sensor.charge_meter", "Reserved charging meter", True),
+            ("sensor.heater_meter", "Reserved thermal meter", True),
+            ("sensor.unselected", "Unselected retained device", True),
         )
     ]
+    devices.append({"entity_id": "sensor.without_evidence", "name": "No cycle evidence"})
     sources = {
-        "charging_meters": [],
-        "thermal_meters": [],
-        "selected": [{"entity_id": device["entity_id"]} for device in devices],
+        "charging_meters": ["sensor.charge_meter"],
+        "thermal_meters": ["sensor.heater_meter"],
+        "selected": [
+            {"entity_id": device["entity_id"]}
+            for device in devices
+            if device["entity_id"] != "sensor.unselected"
+        ],
         "options": [
             {"entity_id": device["entity_id"], "name": device["name"]} for device in devices
         ],
     }
+    return devices, sources
+
+
+@pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
+@pytest.mark.parametrize(
+    "app_page", [{"width": 1280, "height": 1000}, {"width": 390, "height": 844}], indirect=True
+)
+def test_planning_links_select_device_and_insights_retain_unshiftable_history(app_page):
+    """Device identity, eight recent cycles, retained models and narrow screens survive the page split."""
+    page, url = app_page
+    page.clock.install()
+    devices, sources = _planning_cycle_evidence()
     page.route("**/v1/appliances", lambda route: route.fulfill(json={"devices": devices}))
     page.route("**/v1/consumers?view=settings", lambda route: route.fulfill(json=sources))
     page.goto(url + "/appliances")
@@ -82,6 +96,9 @@ def test_planning_links_select_device_and_insights_retain_unshiftable_history(ap
     page.get_by_role("link", name="View cycle insights", exact=True).click()
     authenticate(page, url)
     expect(page.locator("#profile-device")).to_have_value("sensor.dishwasher")
+    expect(page.locator("#profile-device option")).to_have_text(
+        ["Example washer", "Example dishwasher"]
+    )
     expect(page.get_by_role("button", name="Appliance is ready", exact=True)).to_have_count(0)
     expect(page.locator("#detected-cycles > li")).to_have_count(8)
     expect(page.get_by_role("button", name="Next", exact=True)).to_have_count(0)
@@ -117,7 +134,7 @@ def test_planning_links_select_device_and_insights_retain_unshiftable_history(ap
     authenticate(content, url)
     expect(content.locator("#profile-device")).to_have_value("sensor.dishwasher")
     expect(page.locator('.sidebar a[aria-current="page"]')).to_contain_text("Appliance cycles")
-    sources["charging_meters"] = ["sensor.dishwasher"]
+    sources["charging_meters"].append("sensor.dishwasher")
     page.clock.fast_forward(300000)
     expect(content.locator("#profile-device option")).to_have_text(["Example washer"])
     sources["selected"] = []

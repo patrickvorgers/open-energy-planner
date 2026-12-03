@@ -158,7 +158,7 @@ def test_coverage_uses_real_day_edges_and_stops_at_first_gap(day, hours):
             if index != 2
         ]
     }
-    view = radiation_view({}, satellite, start, end, end + timedelta(hours=1))
+    view = radiation_view({}, satellite, (start, end), end + timedelta(hours=1))
     assert view["complete_until"] == (start + timedelta(hours=2)).isoformat()
     assert view["observed_hours"] == hours - 1
     assert view["hours"] == hours
@@ -172,6 +172,6 @@ def test_empty_future_and_fractional_boundary_do_not_claim_complete_coverage():
     for start, now in [(START, START), (START + timedelta(minutes=30), START + timedelta(days=1))]:
         end = start + timedelta(days=1)
         view = radiation_view(
-            {}, {"hours": [{"start": START.isoformat(), "ghi": 500}]}, start, end, now
+            {}, {"hours": [{"start": START.isoformat(), "ghi": 500}]}, (start, end), now
         )
         assert view["complete_until"] is None

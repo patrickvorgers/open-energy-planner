@@ -25,12 +25,13 @@ def original_radiation(documents, forecast, start, end):
     for block in manifest["blocks"]:
         if not start.date().isoformat() <= block["day"] <= end.date().isoformat():
             continue
-        values.update(_received_radiation(documents, block, start, end, issued))
+        values.update(_received_radiation(documents, block, (start, end), issued))
     return values
 
 
-def _received_radiation(documents, block, start, end, issued):
+def _received_radiation(documents, block, window, issued):
     """Project one original weather block using its publication-time receipt boundaries."""
+    start, end = window
     values = {}
     hours = documents.read("block-" + block["block"] + ".json")["hours"]
     receipts = dict(block["receipts"])
@@ -44,13 +45,14 @@ def _received_radiation(documents, block, start, end, issued):
     return values
 
 
-def radiation_view(forecast, satellite, start, end, now, *, issue=None):
+def radiation_view(forecast, satellite, window, now, *, issue=None):
     """Keep gaps and compute coverage from the selected day's first complete UTC hour.
 
     The complete-through marker stops at the first missing observation, even
     when later observations exist. Fractional edge hours are not fabricated.
     Energy scores remain independent of this optional weather reference.
     """
+    start, end = window
     observed = {
         datetime.fromisoformat(row["start"]): row["ghi"]
         for row in satellite.get("hours", ())
@@ -160,10 +162,11 @@ class RadiationArchive:
                     return self.result(cached)
             except (KeyError, TypeError, ValueError, OverflowError):
                 cached = {}
-            return await self._refresh(key, cached, location, start, end, now)
+            return await self._refresh(key, cached, location, (start, end), now)
 
-    async def _refresh(self, key, cached, location, start, end, now):
+    async def _refresh(self, key, cached, location, window, now):
         """Refresh one stale site/day under its existing lock and retain it on provider failure."""
+        start, end = window
         if self.source is None:
             return (
                 cached,

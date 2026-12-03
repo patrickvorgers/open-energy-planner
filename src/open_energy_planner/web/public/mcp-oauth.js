@@ -1,0 +1,185 @@
+/** Discover and approve read-only OAuth access through the paired Home Assistant origin. */
+import {bindCopy} from "./mcp-copy.js";
+import {bindNetwork} from "./mcp-network.js";
+
+const CONSENT_STORAGE = "open-energy-planner:mcp-consent";
+const CONSENT_PATH = "/v1/mcp-oauth/consent";
+const RESOURCE = "/api/open_energy_planner/mcp";
+const RESOURCE_METADATA = "/.well-known/oauth-protected-resource" + RESOURCE;
+const ISSUER = "/api/open_energy_planner/oauth";
+const DISCOVERY_TIMEOUT = 5000;
+
+/** Share a pending request only within the first-party Home Assistant browser tab. */
+export function pendingConsent() {
+    try {
+        const handle = sessionStorage.getItem(CONSENT_STORAGE);
+        return /^[A-Za-z0-9_-]{43}$/.test(handle ?? "") ? handle : null;
+    } catch {
+        return null;
+    }
+}
+
+function clearConsent(handle) {
+    if (pendingConsent() === handle) sessionStorage.removeItem(CONSENT_STORAGE);
+}
+
+/** Match a discovery reply to the app serving this Access page and claim no unverified address. */
+async function discover(proof) {
+    const options = {cache: "no-store", credentials: "omit", redirect: "error", signal: AbortSignal.timeout(DISCOVERY_TIMEOUT)};
+    const resource = new URL(RESOURCE, location.origin);
+    const metadata = new URL(RESOURCE_METADATA, location.origin);
+    const [description, challenge, authorization] = await Promise.all([
+        fetch(metadata, options),
+        fetch(resource, options),
+        fetch("/.well-known/oauth-authorization-server" + ISSUER, options),
+    ]);
+    if (!description.ok || !authorization.ok || challenge.status !== 401) return null;
+    if (!challenge.headers.get("WWW-Authenticate")?.includes('resource_metadata="' + metadata.href + '"')) return null;
+    const [details, server] = await Promise.all([description.json(), authorization.json()]);
+    const issuer = location.origin + ISSUER;
+    const matchingInstallation = details.installation_proof === proof && details.resource === resource.href;
+    const advertisedIssuer = details.authorization_servers?.includes(issuer) && server.issuer === issuer;
+    if (!matchingInstallation || !advertisedIssuer || !server.code_challenge_methods_supported?.includes("S256")) return null;
+    return resource.href;
+}
+
+function bindConsent(api, field) {
+    const panel = field("consent");
+    const client = field("consent-client");
+    const status = field("consent-status");
+    const actions = field("consent-actions");
+    const back = field("consent-return");
+    const approve = field("consent-approve");
+    const deny = field("consent-deny");
+
+    /** Record a single explicit user decision before displaying the validated callback. */
+    async function decide(handle, allow) {
+        approve.disabled = deny.disabled = true;
+        try {
+            const result = await api(CONSENT_PATH, "POST", {request: handle, allow});
+            clearConsent(handle);
+            back.href = result.redirect;
+            back.hidden = false;
+            actions.hidden = true;
+            status.textContent = allow ? "Read-only access approved." : "Access denied.";
+        } catch {
+            status.textContent = "Could not complete the request. Try again or restart the connection in your client.";
+        } finally {
+            approve.disabled = deny.disabled = false;
+        }
+    }
+
+    return async () => {
+        const handle = pendingConsent();
+        if (!handle) return;
+        panel.hidden = false;
+        actions.hidden = true;
+        status.textContent = "Loading the connection request.";
+        try {
+            const request = await api(CONSENT_PATH + "?request=" + encodeURIComponent(handle));
+            client.textContent = request.client_name + " requests read-only access. Return address: " + request.redirect_uri;
+            status.textContent = "";
+            approve.onclick = () => decide(handle, true);
+            deny.onclick = () => decide(handle, false);
+            actions.hidden = false;
+        } catch {
+            clearConsent(handle);
+            status.textContent = "This request is unavailable. Restart the connection in your client.";
+        }
+    };
+}
+
+export function bindOAuth(api, field) {
+    const checkConsent = bindConsent(api, field);
+    const loadClients = bindAuthorizedClients(api, field);
+    const url = field("https-url");
+    const prompt = field("https-setup-prompt");
+    const copyStatus = field("https-copy-status");
+    const refresh = bindDiscovery(field);
+    let installationProof;
+    const loadNetwork = bindNetwork(api, field, policy => refresh(installationProof, policy));
+
+    bindCopy(field("https-copy"), () => url.value, url, copyStatus, "HTTPS URL");
+    bindCopy(field("https-prompt"), () => url.value && (
+        "Help me add Open Energy Planner as a read-only MCP server in this client. Server URL: " + url.value +
+        ". Use Streamable HTTP and the client's OAuth sign-in. Ask me to review access in Home Assistant."
+    ), prompt, copyStatus, "HTTPS setup prompt");
+    return async proof => {
+        if (!proof) return;
+        installationProof = proof;
+        const httpsPanel = field("https");
+        httpsPanel.hidden = false;
+        void checkConsent();
+        void loadClients();
+        await refresh(proof, await loadNetwork());
+    };
+}
+
+/** Show names from the authenticated grant inventory and keep disconnect feedback nearby. */
+function bindAuthorizedClients(api, field) {
+    const list = field("clients");
+    const status = field("clients-status");
+    const revoke = field("https-revoke");
+
+    function render(clients, message) {
+        const rows = clients.map(name => {
+            const row = document.createElement("li");
+            row.textContent = name;
+            return row;
+        });
+        list.replaceChildren(...rows);
+        list.hidden = revoke.hidden = !rows.length;
+        status.textContent = message ?? (rows.length ? "" : "No authorized clients.");
+    }
+
+    revoke.onclick = async () => {
+        revoke.disabled = true;
+        try {
+            await api(CONSENT_PATH, "DELETE", {});
+            render([], "All OAuth clients disconnected.");
+        } catch {
+            status.textContent = "Could not disconnect OAuth clients. Try again.";
+        } finally {
+            revoke.disabled = false;
+        }
+    };
+
+    return async () => {
+        try {
+            const {clients} = await api(CONSENT_PATH);
+            render(clients);
+        } catch {
+            status.textContent = "Authorized clients could not be loaded. Reload to try again.";
+        }
+    };
+}
+
+/** Keep discovery scoped to the latest saved policy and current browser origin. */
+function bindDiscovery(field) {
+    const status = field("https-status");
+    const address = field("https-address");
+    let request = 0;
+    return async (proof, policy) => {
+        const current = ++request;
+        address.hidden = true;
+        field("https-url").value = "";
+        field("https-copy-status").textContent = "";
+        field("https-setup-prompt").hidden = true;
+        if (location.protocol !== "https:") {
+            status.textContent = "Open Home Assistant through HTTPS to connect a client.";
+            return;
+        }
+        status.textContent = "Checking whether MCP is reachable at your Home Assistant address.";
+        const endpoint = await discover(proof).catch(() => null);
+        if (current !== request) return;
+        if (endpoint) {
+            field("https-url").value = endpoint;
+            status.textContent = "";
+            address.hidden = false;
+        } else {
+            status.textContent = policy?.local_only
+                ? "MCP is unavailable from this connection. Use an allowed local network and check that Home Assistant can verify the client address."
+                : "MCP is not reachable over HTTPS at this address. Check how your HTTPS proxy routes to Home Assistant or connect manually.";
+        }
+    };
+}

@@ -77,6 +77,16 @@ def parse_source(body):
     )
 
 
+def _suggestion_meter(group, meters):
+    """Validate the group shape before reading its authorized Energy meter."""
+    if not isinstance(group, dict) or set(group) != {"entity_id", "providers", "issue"}:
+        raise ValueError("Invalid solar configuration suggestion")
+    entity = group["entity_id"]
+    if not isinstance(entity, str) or entity not in meters:
+        raise ValueError("Solar configuration suggestion does not match Energy")
+    return entity
+
+
 def validate_configuration_suggestions(body, meters):
     """Validate provider-neutral import shape, identity and capacity against Energy meters."""
     if not isinstance(body, list):
@@ -84,10 +94,8 @@ def validate_configuration_suggestions(body, meters):
     seen = set()
     assigned = set()
     for group in body:
-        if not isinstance(group, dict) or set(group) != {"entity_id", "providers", "issue"}:
-            raise ValueError("Invalid solar configuration suggestion")
-        entity = group["entity_id"]
-        if not isinstance(entity, str) or entity not in meters or entity in seen:
+        entity = _suggestion_meter(group, meters)
+        if entity in seen:
             raise ValueError("Solar configuration suggestion does not match Energy")
         seen.add(entity)
         imports = _suggestion_imports(group)
@@ -133,25 +141,29 @@ def document(value):
     return json.loads(json.dumps(asdict(value), default=str, allow_nan=False))
 
 
+def _omit_empty_source_fields(source):
+    """Keep absent date and panel-name defaults outside the canonical document."""
+    for field in (
+        "unrestricted_history_start",
+        "unrestricted_history_end",
+        "learning_start",
+        "curtailment_entity_id",
+    ):
+        if source[field] is None:
+            source.pop(field)
+    for group in (source, *source["ha_imports"]):
+        for panel in group["panels"]:
+            if not panel["name"]:
+                panel.pop("name")
+
+
 def configuration_document(value):
     """Return an editable settings document with its compare-and-set version."""
     if value is None:
         return None
     body = document(value)
-    # Omit absent optional dates and empty panel names from the canonical document.
     for source in body["sources"]:
-        for field in (
-            "unrestricted_history_start",
-            "unrestricted_history_end",
-            "learning_start",
-            "curtailment_entity_id",
-        ):
-            if source[field] is None:
-                source.pop(field)
-        for group in (source, *source["ha_imports"]):
-            for panel in group["panels"]:
-                if not panel["name"]:
-                    panel.pop("name")
+        _omit_empty_source_fields(source)
     return {**body, "version": value.version}
 
 

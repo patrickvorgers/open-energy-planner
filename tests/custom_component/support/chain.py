@@ -42,6 +42,7 @@ async def running_chain(
     fixture_devices=True,
     before_start=None,
     peer_gateway=False,
+    mcp_ingress=False,
     compact_history=True,
 ):
     """Run isolated real HA and an authenticated test app with bounded lifecycle cleanup.
@@ -49,7 +50,11 @@ async def running_chain(
     Recorder-enabled chains retain all hourly fixture history and recent fine
     history. compact_history=False exercises unchanged full generator imports.
     This test-only policy never applies to the real Supervisor developer lab.
+    The MCP ingress fixture needs a local app and paired gateway to set trusted
+    ingress and the Supervisor panel identity together.
     """
+    if mcp_ingress and (not peer_gateway or remote_url is not None):
+        raise ValueError("MCP ingress requires a local app and a pinned peer gateway")
     with TemporaryDirectory() as directory, ExitStack() as stack:
         if recorder and compact_history:
             from .fixture_history import compact_fixture_history
@@ -145,6 +150,7 @@ async def running_chain(
                     solver=FixtureSolver() if not live else None,
                     source="home_assistant" if live else "synthetic",
                     basis_source=future,
+                    ingress_peer="127.0.0.1" if mcp_ingress else None,
                 )
             )
             await runner.setup()
@@ -189,6 +195,8 @@ async def running_chain(
 
                 assert runner is not None
                 pairing = runner.app[PAIRING_KEY]
+                if mcp_ingress:
+                    pairing.ui_url = "/app/local_open_energy_planner"
                 tls_context, pin = certificate(root / "app", pairing.instance_id)
                 pairing.fingerprint = pin
                 secret = "fixture-ev-peer-proof-0123456789"
