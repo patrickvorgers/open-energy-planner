@@ -40,6 +40,20 @@ const baseExportRate = step => step.sellRate;
 /** Value expected export at the bonus-inclusive price when the plan has one. */
 const exportRate = step => step.exportWithBonus ?? step.sellRate;
 
+/** Weight the conditional price by participating EV energy in the covered fragments. */
+function quarterErePrice(parts) {
+    let energy = 0, imports = 0, credits = 0;
+    for (const {step, fraction} of parts) {
+        if (!step.erePrice) continue;
+        const {importRate, creditRate, chargingKwh} = step.erePrice;
+        const coveredEnergy = chargingKwh * fraction;
+        energy += coveredEnergy;
+        imports += importRate * coveredEnergy;
+        credits += creditRate * coveredEnergy;
+    }
+    return energy > 0 ? {importRate: imports / energy, creditRate: credits / energy} : null;
+}
+
 /** Summarize only contiguous plan evidence, keeping an empty quarter readable. */
 function quarterReadout(start, parts) {
     const {start: coveredStart, step: firstStep} = parts[0];
@@ -54,7 +68,7 @@ function quarterReadout(start, parts) {
     const priceStatus = parts.every(({step}) => step.priceStatus === firstStep.priceStatus)
         ? firstStep.priceStatus : "Market rate provenance varies within the covered quarter";
     const ereNotes = [...new Set(parts.flatMap(({step}) => step.ereNotes || []))];
-    return {...quarter, priceStatus, includesBonus, ereNotes,
+    return {...quarter, priceStatus, includesBonus, ereNotes, erePrice: quarterErePrice(parts),
         spotRate: meanRate(parts, step => step.spotRate, duration),
         buyRate: meanRate(parts, importRate, duration),
         sellRate: meanRate(parts, baseExportRate, duration),

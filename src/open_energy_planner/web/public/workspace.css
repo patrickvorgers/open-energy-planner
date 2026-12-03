@@ -179,6 +179,7 @@
 @media(max-width:640px) { .workspace .toolbar { display:flex; } .workspace .toolbar > label { flex-basis:100%; } }
 
 .series-swatch { display:inline-block; width:14px; height:10px; border-radius:2px; flex-shrink:0; }
+.series-swatch-conditional { height:0; border-top:2px dashed currentColor; border-radius:0; }
 .series-swatch-expected { background-image:repeating-linear-gradient(135deg,transparent 0 2px,#ffffffb3 2px 5px); }
 .chart-device-key { margin:4px 0 0; color:#64748b; font-size:0.75rem; line-height:1.5; }
 .converter-balances { margin-top:20px; }
