@@ -795,6 +795,27 @@ def test_scheduled_calibration_can_use_cheaper_hours_after_the_nominal_date():
     assert forecast_hold_end(unit, inputs.intervals, result.plan.flows) == latest
 
 
+@pytest.mark.parametrize(
+    ("changes", "message"),
+    [
+        ({"calibration_due_at": NOW.replace(tzinfo=None)}, "aware times"),
+        ({"calibration_hold_hours": None}, "charging window and duration"),
+        ({"calibration_charge": False}, "charging window and duration"),
+        ({"calibration_earliest_at": NOW + timedelta(hours=5)}, "ordered completion window"),
+    ],
+)
+def test_frozen_calibration_window_requires_valid_bounds(changes, message):
+    """Reject ambiguous, inactive or reversed windows before solving them."""
+    valid = {
+        "calibration_charge": True,
+        "calibration_hold_hours": 3,
+        "calibration_earliest_at": NOW,
+        "calibration_due_at": NOW + timedelta(hours=4),
+    }
+    with pytest.raises(ValueError, match=message):
+        replace(problem().batteries[0], **(valid | changes))
+
+
 @pytest.mark.planner_scenario
 def test_predicted_hold_release_expires_the_live_command_plan():
     """Future discharge is visible, but a fresh measured plan is needed to apply it."""

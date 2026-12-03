@@ -295,6 +295,10 @@ class BatteryState:
         number(self.dc_efficiency, MIN_POSITIVE_BATTERY_SETTING, 1)
         if type(self.can_follow_grid) is not bool:
             raise TypeError("Grid-following permission must be boolean")
+        self._validate_calibration()
+
+    def _validate_calibration(self):
+        """Check frozen calibration state and keep both completion bounds aware."""
         if type(self.calibration_charge) is not bool:
             raise TypeError("Calibration charge must be boolean")
         if self.calibration_hold_until is not None and (
@@ -306,20 +310,18 @@ class BatteryState:
             number(
                 self.calibration_hold_hours, MIN_CALIBRATION_HOLD_HOURS, MAX_CALIBRATION_HOLD_HOURS
             )
-        if self.calibration_due_at is not None and (
-            not isinstance(self.calibration_due_at, datetime)
-            or self.calibration_due_at.utcoffset() is None
-            or not self.calibration_charge
-            or self.calibration_hold_hours is None
-        ):
-            raise ValueError(
-                "Scheduled calibration requires an aware deadline and configured duration"
-            )
-        if self.calibration_earliest_at is not None and (
-            not isinstance(self.calibration_earliest_at, datetime)
-            or self.calibration_earliest_at.utcoffset() is None
-            or self.calibration_due_at is None
-            or self.calibration_earliest_at > self.calibration_due_at
+        for bound in (self.calibration_due_at, self.calibration_earliest_at):
+            if bound is not None and (not isinstance(bound, datetime) or bound.utcoffset() is None):
+                raise ValueError("Calibration completion bounds require aware times")
+        if self.calibration_due_at is None:
+            if self.calibration_earliest_at is not None:
+                raise ValueError("Calibration requires an ordered completion window")
+            return
+        if not self.calibration_charge or self.calibration_hold_hours is None:
+            raise ValueError("Scheduled calibration requires a charging window and duration")
+        if (
+            self.calibration_earliest_at is not None
+            and self.calibration_earliest_at > self.calibration_due_at
         ):
             raise ValueError("Calibration requires an ordered completion window")
 
