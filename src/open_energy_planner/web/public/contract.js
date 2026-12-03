@@ -858,8 +858,13 @@ async function load() {
 }
 
 find("contract-connect").onsubmit = (event) => { event.preventDefault(); token = find("contract-token").value; find("contract-token").value = ""; load(); };
+/** Block changes to saved rule selection while draft work is unsettled. */
+function priceRuleEditPending() {
+    return busy || saveState.busy || saveState.dirty;
+}
+
 find("add-period").onclick = () => {
-    if (busy || saveState.busy || saveState.dirty) { say("Save or cancel your changes before adding a price rule."); return; }
+    if (priceRuleEditPending()) { say("Save or cancel your changes before adding a price rule."); return; }
     const previous = periods[selectedPeriod]; addPeriod({}, undefined, previous); editing = true; selectPeriod(periods.length - 1); syncEditor();
 };
 find("price-rule-select").onchange = event => {
@@ -869,12 +874,12 @@ find("price-rule-select").onchange = event => {
 find("edit-period").onclick = () => { editing = true; syncEditor(); };
 find("delete-period").onclick = async () => {
     find("contract-more").open = false;
-    if (busy || saveState.busy || saveState.dirty) { say("Save or cancel your changes before deleting a rule."); return; }
+    if (priceRuleEditPending()) { say("Save or cancel your changes before deleting a rule."); return; }
     if (periods.length <= 1) { say("Keep at least one price rule. Edit it or add a replacement first."); return; }
     const selected = periods[selectedPeriod];
     const openingVersion = version;
     if (!await confirmAction({title: "Delete price rule?", message: `Price rule starting ${selected.effective_from.value} will be removed.\n\nThe preceding rule extends until the next rule. Deleting the first rule removes coverage before the next rule. Save contract applies this change. Original plans remain unchanged.`, confirmLabel: "Delete price rule", returnFocus: find("contract-more").querySelector("summary")})) return;
-    if (busy || saveState.busy || saveState.dirty || version !== openingVersion || periods[selectedPeriod] !== selected || periods.length <= 1) return;
+    if (priceRuleEditPending() || version !== openingVersion || periods[selectedPeriod] !== selected || periods.length <= 1) return;
     removeRule(periods, selected, "Price rule"); editing = true; syncEditor();
 };
 find("preview-contract").onclick = preview;
@@ -919,14 +924,18 @@ function selectPeriod(index) {
     for (const block of document.querySelectorAll(".rule-preview")) block.hidden = Number(block.dataset.periodIndex) !== index;
     syncEditor();
 }
-/** Gate explicit editing without changing values or SaveBar's confirmed baseline. */
-function syncEditor() {
-    const locked = busy || saveState.busy || !saveState.ready;
-    const readOnly = locked || !editing;
+/** Keep tariff fields and contract identity on the same input lock. */
+function syncEditorFields(readOnly) {
     for (const inputs of periods) {
         inputs.effective_from.closest("details").querySelector("fieldset").disabled = readOnly;
     }
     find("contract-identity").querySelectorAll("input,select").forEach(input => { input.disabled = readOnly; });
+}
+
+/** Gate explicit editing without changing values or SaveBar's confirmed baseline. */
+function syncEditor() {
+    const locked = busy || saveState.busy || !saveState.ready;
+    syncEditorFields(locked || !editing);
     find("contract-editor").classList.toggle("settings-readonly", !editing);
     find("contract-periods").hidden = !editing;
     find("contract-identity").hidden = !editing || find("market-area")?.type === "hidden";
