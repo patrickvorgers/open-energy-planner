@@ -391,12 +391,13 @@ time and activation time serve different purposes. Settlement needs activation t
 | `enabled` | Integer, default 1 | Boolean flag encoded as 0/1. Whether execution was enabled. |
 | `context_hash` | String(64), default empty string | Hash of comparison bindings to detect installation/source changes. Empty when no plan. |
 
-Settlement's `context_plan()` skips null-plan rows and resolves the most recent
-non-null archived plan at or before the interval for its physical/evaluation
-context. Clearing commands therefore does not erase that historical context.
-This does not make the preceding advice active: `active_advice()` reads the full
-activation timeline, including null/disabled rows, and clips advice to plan validity.
-An interval without active advice can still be settled from its measurements.
+Settlement's `context_plan()` resolves the latest non-null logical plan ID at
+or before the interval start. Clearing advice leaves that historical physical
+and market context available. `activations(start, end)` reads the last
+activation at or before `start` and the changes strictly between `start` and
+`end`, including entries with a null plan ID and entries with execution disabled.
+Measured settlement can proceed when advice has been cleared or execution is
+disabled.
 
 ### `oep_plan_contexts`
 
