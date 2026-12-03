@@ -181,11 +181,12 @@ async def _assert_charge_request_controls(native):
     await hass.services.async_call(
         "number", "set_value", {"entity_id": target, "value": 85}, blocking=True
     )
+    # Move the 07:00 default later so the saved date still has a future deadline.
     await hass.services.async_call(
-        "time", "set_value", {"entity_id": daily, "time": "06:30:00"}, blocking=True
+        "time", "set_value", {"entity_id": daily, "time": "07:30:00"}, blocking=True
     )
     assert hass.states.get(target).state == "85.0"
-    assert hass.states.get(daily).state == "06:30:00"
+    assert hass.states.get(daily).state == "07:30:00"
     vehicle = next(car for car in coordinator.ev["vehicles"] if car["id"] == OTHER_CAR)
     assert vehicle["target_soc"] == 80
     assert vehicle["departure_time"] == "07:00"
