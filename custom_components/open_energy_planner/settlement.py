@@ -119,13 +119,11 @@ def _interpolated_endpoint(rows, target, seconds):
     """Use a complete counter bracket without interpolating across a reset."""
     left = target // seconds * seconds
     start_counter_entry, end_counter_entry = rows.get(left), rows.get(left + seconds)
-    if not (
-        start_counter_entry
-        and end_counter_entry
-        and start_counter_entry.get("state") is not None
-        and end_counter_entry.get("state") is not None
-        and end_counter_entry["sum"] >= start_counter_entry["sum"] - COUNTER_ROUNDING_KWH
-    ):
+    if not (start_counter_entry and end_counter_entry):
+        return None
+    if start_counter_entry.get("state") is None or end_counter_entry.get("state") is None:
+        return None
+    if not end_counter_entry["sum"] >= start_counter_entry["sum"] - COUNTER_ROUNDING_KWH:
         return None
     part = (target - left) / seconds
     return (
@@ -136,89 +134,82 @@ def _interpolated_endpoint(rows, target, seconds):
     )
 
 
-def _endpoint(usable, datasets, entity, instant):
-    """Prefer fine sums and their brackets before trying the hourly fallback."""
-    if entity not in usable:
-        raise ValueError(f"Energy statistics metadata is unusable: {entity}")
-    target = instant.timestamp()
-    for data, seconds in datasets:
-        rows = data[entity]
-        if target in rows:
-            row = rows[target]
-            return (
-                float(row["sum"]),
-                float(row["state"]) if row.get("state") is not None else None,
-                "estimated_hourly" if seconds == HOUR_SECONDS else "recorded",
-            )
-        estimated = _interpolated_endpoint(rows, target, seconds)
-        if estimated is not None:
-            return estimated
-    raise ValueError(f"Settlement statistics have a gap: {entity} at {instant.isoformat()}")
+class _RecorderSettlement:
+    """Selected Recorder channels and their normalized endpoint datasets."""
 
+    def __init__(self, hass, entities, window):
+        self.entities = sorted(entities)
+        self.usable, self.datasets = _recorder_endpoints(hass, entities, *window)
 
-def _channel_values(usable, datasets, entity, cursor, right):
-    """Validate cumulative and physical counter evidence before retaining a channel."""
-    start_counter, meter, start_quality = _endpoint(usable, datasets, entity, cursor)
-    end_counter, _, end_quality = _endpoint(usable, datasets, entity, right)
-    delta = end_counter - start_counter
-    if (
-        delta < -COUNTER_ROUNDING_KWH
-        or delta > MAX_SETTLEMENT_ENERGY_KWH
-        or not isfinite(delta)
-        or (
-            meter is not None
-            and (not isfinite(meter) or not 0 <= meter <= MAX_SETTLEMENT_METER_KWH)
+    def _endpoint(self, entity, instant):
+        """Prefer fine sums and their brackets before trying the hourly fallback."""
+        if entity not in self.usable:
+            raise ValueError(f"Energy statistics metadata is unusable: {entity}")
+        target = instant.timestamp()
+        for data, seconds in self.datasets:
+            rows = data[entity]
+            if target in rows:
+                row = rows[target]
+                return (
+                    float(row["sum"]),
+                    float(row["state"]) if row.get("state") is not None else None,
+                    "estimated_hourly" if seconds == HOUR_SECONDS else "recorded",
+                )
+            estimated = _interpolated_endpoint(rows, target, seconds)
+            if estimated is not None:
+                return estimated
+        raise ValueError(f"Settlement statistics have a gap: {entity} at {instant.isoformat()}")
+
+    def _channel_values(self, entity, cursor, right):
+        """Validate cumulative and physical counter evidence before retaining a channel."""
+        start_counter, meter, start_quality = self._endpoint(entity, cursor)
+        end_counter, _, end_quality = self._endpoint(entity, right)
+        delta = end_counter - start_counter
+        valid_delta = (
+            isfinite(delta) and -COUNTER_ROUNDING_KWH <= delta <= MAX_SETTLEMENT_ENERGY_KWH
         )
-    ):
-        raise ValueError(f"Invalid settlement sum: {entity}")
-    return delta, meter, start_quality, end_quality
+        valid_meter = meter is None or 0 <= meter <= MAX_SETTLEMENT_METER_KWH
+        if not (valid_delta and valid_meter):
+            raise ValueError(f"Invalid settlement sum: {entity}")
+        return delta, meter, start_quality, end_quality
+
+    def frame(self, cursor, right):
+        """Build one complete quarter fragment with the least precise channel quality."""
+        channels, meters, quality = {}, {}, "recorded"
+        for entity in self.entities:
+            delta, meter, start_quality, end_quality = self._channel_values(entity, cursor, right)
+            channels[entity] = max(0, delta)
+            if meter is not None:
+                meters[entity] = meter
+            for candidate in (start_quality, end_quality):
+                if candidate == "estimated_hourly" or (
+                    candidate == "estimated_boundary" and quality == "recorded"
+                ):
+                    quality = candidate
+        return {
+            "start": cursor.isoformat(),
+            "end": right.isoformat(),
+            "channels": channels,
+            "battery_start": {},
+            "battery_end": {},
+            "meter_start": meters,
+            "quality": quality,
+        }
 
 
-def _frame(usable, datasets, entities, cursor, right):
-    """Build one complete quarter fragment with the least precise channel quality."""
-    channels, meters, quality = {}, {}, "recorded"
-    for entity in sorted(entities):
-        delta, meter, start_quality, end_quality = _channel_values(
-            usable, datasets, entity, cursor, right
-        )
-        channels[entity] = max(0, delta)
-        if meter is not None:
-            meters[entity] = meter
-        for candidate in (start_quality, end_quality):
-            if candidate == "estimated_hourly" or (
-                candidate == "estimated_boundary" and quality == "recorded"
-            ):
-                quality = candidate
-    return {
-        "start": cursor.isoformat(),
-        "end": right.isoformat(),
-        "channels": channels,
-        "battery_start": {},
-        "battery_end": {},
-        "meter_start": meters,
-        "quality": quality,
-    }
-
-
-def _read_settlement(hass, request, imports, exports, entities, start, end):
+def _read_settlement(hass, entities, window, report):
     """Scan bounded intervals and keep coverage open for missing or invalid evidence."""
-    usable, datasets = _recorder_endpoints(hass, entities, start, end)
-    base_report = {
-        "request_version": request["version"],
-        "imports": imports,
-        "exports": exports,
-        "frames": [],
-        "scanned_until": end.isoformat(),
-    }
-    report_bytes = len(json.dumps(base_report).encode())
-    frames, cursor = _scan_settlement_frames(usable, datasets, entities, start, end, report_bytes)
-    if cursor <= start:
+    records = _RecorderSettlement(hass, entities, window)
+    report_bytes = len(json.dumps(report).encode())
+    frames, cursor = _scan_settlement_frames(records, window, report_bytes)
+    if cursor <= window[0]:
         return None
-    return {**base_report, "frames": frames, "scanned_until": cursor.isoformat()}
+    return {**report, "frames": frames, "scanned_until": cursor.isoformat()}
 
 
-def _scan_settlement_frames(usable, datasets, entities, start, end, report_bytes):
+def _scan_settlement_frames(records, window, report_bytes):
     """Advance the scanned cursor only through intervals that fit the existing report budget."""
+    start, end = window
     frames, cursor, unavailable = [], start, False
     for _ in range(MAX_CAPTURE_INTERVALS):
         if cursor >= end:
@@ -229,7 +220,7 @@ def _scan_settlement_frames(usable, datasets, entities, start, end, report_bytes
         )
         right = min(end, boundary)
         try:
-            frame = _frame(usable, datasets, entities, cursor, right)
+            frame = records.frame(cursor, right)
             added_bytes = len(json.dumps(frame, allow_nan=False).encode()) + (2 if frames else 0)
             if report_bytes + added_bytes > MAX_SETTLEMENT_REPORT_BYTES:
                 break
@@ -251,12 +242,9 @@ def _scan_settlement_frames(usable, datasets, entities, start, end, report_bytes
 def _capture_range(request, now):
     """Admit only aware Recorder windows within the completed bounded history."""
     start, end = (datetime.fromisoformat(request[key]) for key in ("start", "end"))
-    if (
-        start.utcoffset() is None
-        or end.utcoffset() is None
-        or not timedelta(0) < end - start <= timedelta(days=MAX_CAPTURE_DAYS)
-        or end > now
-    ):
+    if start.utcoffset() is None or end.utcoffset() is None:
+        raise ValueError("Invalid settlement capture range")
+    if not timedelta(0) < end - start <= timedelta(days=MAX_CAPTURE_DAYS) or end > now:
         raise ValueError("Invalid settlement capture range")
     return start, end
 
@@ -297,7 +285,14 @@ class SettlementBridge:
 
         def read():
             """Read and build the bounded report inside Recorder's owned executor."""
-            return _read_settlement(self.hass, request, imports, exports, entities, start, end)
+            report = {
+                "request_version": request["version"],
+                "imports": imports,
+                "exports": exports,
+                "frames": [],
+                "scanned_until": end.isoformat(),
+            }
+            return _read_settlement(self.hass, entities, (start, end), report)
 
         try:
             return await asyncio.wait_for(
