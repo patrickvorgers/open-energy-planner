@@ -281,7 +281,7 @@ def _assert_inspection_with_only_battery_state_visible(page, canvas, popup):
 
     def expect_balance():
         """Check only the visible series and the totals of the independently specified flows."""
-        expect(popup).to_contain_text("SoC at start")
+        expect(popup).not_to_contain_text("SoC at start")
         expect(popup.locator(".chart-tooltip-state .chart-tooltip-value")).to_have_text("50.0")
         expect(popup.locator(".chart-tooltip-total .chart-tooltip-value")).to_have_text(
             ["16", "-16"]
@@ -301,12 +301,12 @@ def _assert_inspection_with_only_battery_state_visible(page, canvas, popup):
     canvas.press("Home")
     expect_balance()
     reading = page.locator("#linked-chart-reading")
-    expect(reading).to_contain_text("SoC at start")
+    expect(reading).to_contain_text("50.0")
     if page.viewport_size["width"] < 500:
         canvas.press("Escape")
         canvas.tap(position=point)
         expect_balance()
-        expect(reading).to_contain_text("SoC at start")
+        expect(reading).to_contain_text("50.0")
     open_chart_series(page, "plan-chart")
     legend.get_by_role("button", name="Select all", exact=True).click()
     page.keyboard.press("Escape")
@@ -418,7 +418,7 @@ def _assert_first_balance_tooltip(page, canvas, popup):
     expect(popup.get_by_role("heading")).to_have_text(
         ["Production", "Consumption", "Battery state"]
     )
-    expect(popup.locator("section").nth(2)).to_contain_text("SoC at start")
+    expect(popup.locator("section").nth(2)).not_to_contain_text("SoC at start")
     expect(popup.locator("section").nth(2).locator(".chart-tooltip-value")).to_have_text("50.0")
     sections = popup.locator("section")
     expect(sections.nth(0)).to_contain_text("Solar production")
@@ -478,7 +478,7 @@ def _assert_balance_totals_after_filtering(page, popup):
         chart.update('none');
     }""")
     expect(popup.get_by_role("heading")).to_have_text(["Battery state"])
-    expect(popup).to_contain_text("SoC")
+    expect(popup.get_by_text("Original battery", exact=True)).to_be_visible()
     expect(popup).to_contain_text("50")
 
 
@@ -650,6 +650,14 @@ def test_split_quarter_tooltips_show_compact_balance_and_original_cash(app_page)
         url + f"/v1/plans/{plan_id}/comparison?view=plan", headers=headers
     ).json()
     start = _set_split_quarter_fixture(body["plan"])
+    battery_id = body["plan"]["input_snapshot"]["problem"]["batteries"][0]["device_id"]
+    body["plan"]["battery_calibration"] = {
+        battery_id: {
+            "hold_hours": 3,
+            "hold_until": (start + timedelta(hours=3)).isoformat(),
+            "estimated": True,
+        }
+    }
     page.clock.set_fixed_time(start)
     page.route("**/comparison?view=plan", lambda route: route.fulfill(json=body))
     page.goto(url + "/overview?plan=" + plan_id)
@@ -665,12 +673,29 @@ def test_split_quarter_tooltips_show_compact_balance_and_original_cash(app_page)
         ["Production", "Consumption", "Battery state"]
     )
     expect(optimizer_tooltip.locator(".chart-tooltip-total")).to_have_count(2)
-    expect(optimizer_tooltip).to_contain_text("SoC at start")
+    expect(optimizer_tooltip).not_to_contain_text("SoC at start")
+    expect(optimizer_tooltip).to_contain_text("(Calibration, 3hr hold)")
+    expect(optimizer_tooltip).not_to_contain_text("expected until")
     expect(optimizer_tooltip.locator(".chart-tooltip-explanation")).to_have_count(0)
     width = page.viewport_size["width"]
     page.screenshot(path=f"results/ci/planning-quarter-optimizer-{width}.png")
     title = optimizer_tooltip.locator(".chart-tooltip-title").text_content()
     _assert_split_quarter_prices(page, start, title)
+    reference = page.locator("#self-consumption-chart")
+    page.wait_for_function("() => Boolean(Chart.getChart('self-consumption-chart'))")
+    reference.evaluate(
+        """canvas => {
+            const chart = Chart.getChart(canvas);
+            const datasetIndex = chart.data.datasets.findIndex(
+                dataset => dataset.tooltipGroup === "Battery state");
+            const point = chart.getDatasetMeta(datasetIndex).data[0];
+            chart.tooltip.setActiveElements([{datasetIndex, index: 0}], {x: point.x, y: point.y});
+            chart.options.plugins.tooltip.external({chart, tooltip: chart.tooltip});
+        }"""
+    )
+    reference_tooltip = page.locator("#self-consumption-chart-tooltip")
+    expect(reference_tooltip.locator(".chart-tooltip-state .chart-tooltip-value")).to_be_visible()
+    expect(reference_tooltip).not_to_contain_text("SoC at start")
 
 
 def _set_split_quarter_fixture(plan):

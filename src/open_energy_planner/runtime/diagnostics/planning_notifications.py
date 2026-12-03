@@ -202,6 +202,13 @@ _PLANNING_NOTICES = {
         "/overview",
         "info",
     ),
+    "battery_calibration_time_limit": NoticeText(
+        "Battery calibration timing was not proved in time",
+        "The calculation reached its time limit before confirming a calibration schedule. "
+        "Calibration scheduling will be retried in the next planning round.",
+        "View planning performance",
+        "/planning-performance",
+    ),
     "battery_calibration_unreadable": NoticeText(
         "Battery calibration progress is unavailable",
         "The retained calibration progress for the configured batteries is missing or unreadable. "

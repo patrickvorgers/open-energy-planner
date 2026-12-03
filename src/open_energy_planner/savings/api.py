@@ -89,6 +89,7 @@ PLAN_VIEW_FIELDS = (
     "consumption_objective",
     "steps",
     "expected_flows",
+    "battery_calibration",
     "independent_costs",
     "comparison_names",
     "appliance_schedule",
