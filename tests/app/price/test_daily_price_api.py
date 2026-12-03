@@ -36,6 +36,41 @@ from tests.ha_contract.test_observation_inputs import configuration
 TOKEN = "local-daily-price-test-0123456789abcdef"
 
 
+async def _read_final_delivery_day(session, url, evidence, headers):
+    """Check authenticated admission and keep the original final-day reference."""
+    async with session.get(url + "/v1/prices/daily") as response:
+        assert response.status == 401
+    async with session.post(
+        url + "/v1/ha/catalogue",
+        json={**setup_metadata(), "timezone": "Europe/Amsterdam"},
+        headers=headers,
+    ) as response:
+        assert response.status == 200
+    params = {
+        "start": evidence.points[0].start.isoformat(),
+        "end": evidence.points[-1].end.isoformat(),
+    }
+    async with session.get(url + "/v1/prices/daily", params=params, headers=headers) as response:
+        assert response.status == 200
+        document = await response.json()
+    assert document["days"][0]["status"] == "final"
+    assert document["days"][0]["cheapest"] == [
+        point.start.isoformat() for point in evidence.points[:12]
+    ]
+    for invalid in (
+        {"start": "2026-11-17T00:00:00", "end": "2026-11-18T00:00:00Z"},
+        {"start": "private-query-sentinel"},
+        {"start": "2026-11-17T00:00:00Z", "end": "2026-11-22T00:00:00Z"},
+        {"start": params["end"], "end": params["start"]},
+    ):
+        async with session.get(
+            url + "/v1/prices/daily", params=invalid, headers=headers
+        ) as response:
+            assert response.status == 400
+            assert "private-query-sentinel" not in await response.text()
+    return params, document
+
+
 def test_daily_price_api_requires_authentication_and_bounded_aware_periods(tmp_path, monkeypatch):
     """Real HTTP rejects invalid inputs/configuration and withdraws uncovered future rankings while retaining final days."""
     monkeypatch.setattr("open_energy_planner.app.PRICE_SCHEDULE_POLL_SECONDS", 0.01)
@@ -92,39 +127,8 @@ def test_daily_price_api_requires_authentication_and_bounded_aware_periods(tmp_p
         url = f"http://127.0.0.1:{site._server.sockets[0].getsockname()[1]}"
         try:
             async with ClientSession() as session:
-                async with session.get(url + "/v1/prices/daily") as response:
-                    assert response.status == 401
                 headers = {"Authorization": "Bearer " + TOKEN}
-                async with session.post(
-                    url + "/v1/ha/catalogue",
-                    json={**setup_metadata(), "timezone": "Europe/Amsterdam"},
-                    headers=headers,
-                ) as response:
-                    assert response.status == 200
-                params = {
-                    "start": evidence.points[0].start.isoformat(),
-                    "end": evidence.points[-1].end.isoformat(),
-                }
-                async with session.get(
-                    url + "/v1/prices/daily", params=params, headers=headers
-                ) as response:
-                    assert response.status == 200
-                    document = await response.json()
-                assert document["days"][0]["status"] == "final"
-                assert document["days"][0]["cheapest"] == [
-                    point.start.isoformat() for point in evidence.points[:12]
-                ]
-                for invalid in (
-                    {"start": "2026-11-17T00:00:00", "end": "2026-11-18T00:00:00Z"},
-                    {"start": "private-query-sentinel"},
-                    {"start": "2026-11-17T00:00:00Z", "end": "2026-11-22T00:00:00Z"},
-                    {"start": params["end"], "end": params["start"]},
-                ):
-                    async with session.get(
-                        url + "/v1/prices/daily", params=invalid, headers=headers
-                    ) as response:
-                        assert response.status == 400
-                        assert "private-query-sentinel" not in await response.text()
+                params, document = await _read_final_delivery_day(session, url, evidence, headers)
                 future_params = {
                     "start": forecast.points[0].start.isoformat(),
                     "end": forecast.points[-1].end.isoformat(),
@@ -240,6 +244,82 @@ def test_daily_refresh_withdraws_forecast_that_expires_during_provider_wait(tmp_
     asyncio.run(scenario())
 
 
+def _official_portal_client(day, now, hour_rows):
+    """Supply official wire fixtures through the real direct-source adapter."""
+
+    async def portal_day(_endpoint, query):
+        """Supply the requested official provider envelope without an external network request."""
+        if query["date"] != day.isoformat():
+            raise PricesUnavailable("fixture_not_published")
+        assert query["currency"] == "EUR" and query["deliveryArea"] == "NL"
+        return {
+            "currency": "EUR",
+            "market": "DayAhead",
+            "deliveryDateCET": day.isoformat(),
+            "updatedAt": now.isoformat(),
+            "areaStates": [{"state": "Final", "areas": ["NL"]}],
+            "multiAreaEntries": [
+                {
+                    "deliveryStart": row["start"],
+                    "deliveryEnd": row["end"],
+                    "entryPerArea": {"NL": row["price"]},
+                }
+                for row in hour_rows
+            ],
+        }
+
+    client = AsyncMock()
+    client.get.side_effect = portal_day
+    return client
+
+
+async def _wait_requested_delivery(source, now, day):
+    """Wait for the real Home Assistant bridge to request this delivery day."""
+    while not (requests := source.request(now)["days"]):
+        await asyncio.sleep(0.01)
+    requested = next(row for row in requests if row["date"] == day.isoformat())
+    return requested
+
+
+async def _wait_final_ranking(session, headers, start, end):
+    """Read the real endpoint until it publishes a final daily ranking."""
+    while True:
+        response = await session.get(
+            "/v1/prices/daily",
+            headers=headers,
+            params={"start": start.isoformat(), "end": end.isoformat()},
+        )
+        assert response.status == 200
+        days = (await response.json())["days"]
+        if days and days[0]["status"] == "final":
+            return days
+        await asyncio.sleep(0.01)
+
+
+def _assert_ranked_delivery(day, start, end, hours, days):
+    """Require the original day, bounds, negative price and exact ranked quarters."""
+    assert len(days) == 1
+    result = days[0]
+    assert (result["day"], result["status"], result["currency"]) == (
+        day.isoformat(),
+        "final",
+        "EUR",
+    )
+    quarters = result["quarters"]
+    assert len(quarters) == hours * 4
+    assert quarters[0]["start"] == start.isoformat() and quarters[-1]["end"] == end.isoformat()
+    assert quarters[0]["market_price"] == -0.05
+    assert all(row["price_kind"] == "published" for row in quarters)
+    assert result["cheapest"] == [
+        (start + timedelta(minutes=15 * index)).isoformat() for index in range(12)
+    ]
+    assert result["most_expensive"] == [
+        (start + timedelta(hours=hour, minutes=15 * quarter)).isoformat()
+        for hour in range(hours - 1, hours - 4, -1)
+        for quarter in range(4)
+    ]
+
+
 @pytest.mark.parametrize("day,hours", [(date(2026, 3, 29), 23), (date(2026, 10, 25), 25)])
 @pytest.mark.parametrize("transport", ["direct", "home_assistant"])
 def test_official_delivery_day_reaches_retained_ranking_api(
@@ -278,30 +358,7 @@ def test_official_delivery_day_reaches_retained_ranking_api(
             for index in range(hours)
         ]
 
-        async def portal_day(_endpoint, query):
-            """Supply the requested official provider envelope without an external network request."""
-            if query["date"] != day.isoformat():
-                raise PricesUnavailable("fixture_not_published")
-            assert query["currency"] == "EUR" and query["deliveryArea"] == "NL"
-            return {
-                "currency": "EUR",
-                "market": "DayAhead",
-                "deliveryDateCET": day.isoformat(),
-                "updatedAt": now.isoformat(),
-                "areaStates": [{"state": "Final", "areas": ["NL"]}],
-                "multiAreaEntries": [
-                    {
-                        "deliveryStart": row["start"],
-                        "deliveryEnd": row["end"],
-                        "entryPerArea": {"NL": row["price"]},
-                    }
-                    for row in hour_rows
-                ],
-            }
-
-        client = AsyncMock()
-        client.get.side_effect = portal_day
-
+        client = _official_portal_client(day, now, hour_rows)
         source = AutomaticPublishedPrices("NL", NordPoolPrices(client, "NL"))
         available = transport == "home_assistant"
         discovery = {
@@ -331,9 +388,7 @@ def test_official_delivery_day_reaches_retained_ranking_api(
             assert catalog.status == 200
             async with asyncio.timeout(5):
                 if available:
-                    while not (requests := source.request(now)["days"]):
-                        await asyncio.sleep(0.01)
-                    requested = next(row for row in requests if row["date"] == day.isoformat())
+                    requested = await _wait_requested_delivery(source, now, day)
                     response = await session.post(
                         "/v1/ha/market-prices",
                         headers=headers,
@@ -341,17 +396,7 @@ def test_official_delivery_day_reaches_retained_ranking_api(
                     )
                     assert response.status == 200
                     assert await response.json() == {"accepted": True}
-                while True:
-                    response = await session.get(
-                        "/v1/prices/daily",
-                        headers=headers,
-                        params={"start": start.isoformat(), "end": end.isoformat()},
-                    )
-                    assert response.status == 200
-                    days = (await response.json())["days"]
-                    if days and days[0]["status"] == "final":
-                        break
-                    await asyncio.sleep(0.01)
+                days = await _wait_final_ranking(session, headers, start, end)
             if available:
                 client.get.assert_not_awaited()
             else:
@@ -362,26 +407,7 @@ def test_official_delivery_day_reaches_retained_ranking_api(
             assert_committed_publication(service.store.documents.engine, accepted)
             assert service.store.load() == (accepted,)
             assert_published_prices_reach_planning(service.store, accepted, now)
-        assert len(days) == 1
-        result = days[0]
-        assert (result["day"], result["status"], result["currency"]) == (
-            day.isoformat(),
-            "final",
-            "EUR",
-        )
-        quarters = result["quarters"]
-        assert len(quarters) == hours * 4
-        assert quarters[0]["start"] == start.isoformat() and quarters[-1]["end"] == end.isoformat()
-        assert quarters[0]["market_price"] == -0.05
-        assert all(row["price_kind"] == "published" for row in quarters)
-        assert result["cheapest"] == [
-            (start + timedelta(minutes=15 * index)).isoformat() for index in range(12)
-        ]
-        assert result["most_expensive"] == [
-            (start + timedelta(hours=hour, minutes=15 * quarter)).isoformat()
-            for hour in range(hours - 1, hours - 4, -1)
-            for quarter in range(4)
-        ]
+        _assert_ranked_delivery(day, start, end, hours, days)
 
     asyncio.run(scenario())
 

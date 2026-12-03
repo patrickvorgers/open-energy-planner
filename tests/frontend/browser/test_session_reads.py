@@ -1,44 +1,20 @@
 """Public session reads share concurrent work without caching settled metadata or credentials."""
 
-import asyncio
-
 import pytest
-from aiohttp import web
-
-from tests.frontend.browser import conftest as browser_fixtures
-
-
-@pytest.fixture(autouse=True)
-def concurrent_session_transport(monkeypatch):
-    """Keep public metadata in flight briefly so independently loaded documents can join it."""
-    create_app = browser_fixtures.create_app
-
-    def create(*arguments, **keywords):
-        """Retain the real authenticated app and add latency only to public metadata."""
-        app = create_app(*arguments, **keywords)
-
-        @web.middleware
-        async def delay(request, handler):
-            """Allow sibling callers to reach the same pending public read before its response."""
-            if request.path == "/setup/session":
-                await asyncio.sleep(0.050)
-            return await handler(request)
-
-        app.middlewares.insert(0, delay)
-        return app
-
-    monkeypatch.setattr(browser_fixtures, "create_app", create)
 
 
 @pytest.mark.parametrize("app_site", ["documentation"], indirect=True)
 def test_five_pages_and_workspace_share_only_concurrent_session_reads(app_page):
     """Five real pages and the nested workspace make one public read each, with no authorization header."""
     page, url = app_page
-    reads = []
-    page.on(
-        "request",
-        lambda request: reads.append(request) if request.url.endswith("/setup/session") else None,
-    )
+    pending_reads = []
+
+    def hold(route):
+        """Signal only after Playwright receives the real public session request."""
+        pending_reads.append(route)
+        page.evaluate("count => {window.sessionHeldCount = count;}", len(pending_reads))
+
+    page.route("**/setup/session", hold)
     for path in (
         "/overview",
         "/setup",
@@ -47,11 +23,16 @@ def test_five_pages_and_workspace_share_only_concurrent_session_reads(app_page):
         "/activity",
         "/workspace?page=%2Foverview",
     ):
-        reads.clear()
-        page.goto(url + path)
+        pending_reads.clear()
+        # Keep the real read outstanding until the page and its iframe have run their startup scripts.
+        page.goto(url + path, wait_until="load")
+        page.wait_for_function("() => window.sessionHeldCount >= 1")
+        assert len(pending_reads) == 1, path
+        read = pending_reads[0]
+        assert "authorization" not in read.request.headers
+        read.fulfill(response=read.fetch())
         page.wait_for_load_state("networkidle")
-        assert len(reads) == 1, path
-        assert "authorization" not in reads[0].headers
+        assert len(pending_reads) == 1, path
 
 
 def test_one_cancelled_session_consumer_does_not_cancel_other_readers(app_page):

@@ -163,6 +163,23 @@ def test_climate_and_mode_share_normal_ha_virtual_control(tmp_path):
 def test_room_virtual_targets_stop_on_thermostat_override_or_shared_source(tmp_path):
     """A valid room plan issues bounded virtual intent and releases it on changed physical evidence."""
 
+    def verify_execution_boundary(thermal_context, power):
+        """Check valid dispatch, early and partial execution, and oversized physical quantities."""
+        step = SimpleNamespace(start=dt_util.utcnow(), command=SimpleNamespace(devices=[power]))
+        validate_thermal_context(thermal_context, [step])
+        step.start -= timedelta(minutes=1)
+        with pytest.raises(ValueError, match="precedes its dispatch boundary"):
+            validate_thermal_context(thermal_context, [step])
+        step.start += timedelta(minutes=1)
+        power.power_w = 500
+        with pytest.raises(ValueError, match="differs from fixed heater power"):
+            validate_thermal_context(thermal_context, [step])
+        power.power_w = 1000
+        thermal_context["devices"][0]["heater_w"] = 10**400
+        with pytest.raises(ValueError, match="Invalid space heating execution quantity"):
+            validate_thermal_context(thermal_context, [step])
+        thermal_context["devices"][0]["heater_w"] = 1000
+
     async def scenario():
         """Distinguish valid off intervals from missing or revoked authority."""
         hass = HomeAssistant(str(tmp_path))
@@ -188,25 +205,41 @@ def test_room_virtual_targets_stop_on_thermostat_override_or_shared_source(tmp_p
             }
             data.schedule.document["thermal_context"]["devices"] = [context]
             power = SimpleNamespace(kind="thermal", device_id=identity, power_w=1000)
-            step = SimpleNamespace(start=dt_util.utcnow(), command=SimpleNamespace(devices=[power]))
-            validate_thermal_context(data.schedule.document["thermal_context"], [step])
-            step.start -= timedelta(minutes=1)
-            with pytest.raises(ValueError, match="precedes its dispatch boundary"):
-                validate_thermal_context(data.schedule.document["thermal_context"], [step])
-            step.start += timedelta(minutes=1)
-            power.power_w = 500
-            with pytest.raises(ValueError, match="differs from fixed heater power"):
-                validate_thermal_context(data.schedule.document["thermal_context"], [step])
-            power.power_w = 1000
-            context["heater_w"] = 10**400
-            with pytest.raises(ValueError, match="Invalid space heating execution quantity"):
-                validate_thermal_context(data.schedule.document["thermal_context"], [step])
-            context["heater_w"] = 1000
+            verify_execution_boundary(data.schedule.document["thermal_context"], power)
             data.schedule.project = lambda _now: SimpleNamespace(
                 command=SimpleNamespace(devices=[power])
             )
             target = RoomPreheatTarget(data, app, "preheat_target")
             enabled = RoomHeatRequested(data, app, "room_heat_requested")
+
+            def verify_room_withdrawal():
+                """Separate a valid off interval from missing thermostat and meter authority."""
+                power.power_w = 0
+                assert target.native_value is None
+                assert enabled.available and enabled.is_on is False
+                hass.states.async_set(
+                    "climate.hall", "heat", {"current_temperature": 19.9, "temperature": 20}
+                )
+                assert target.native_value is None
+                assert not enabled.available
+                hass.states.async_set(
+                    "climate.hall", "heat", {"current_temperature": 20.1, "temperature": 20}
+                )
+                power.power_w = 1000
+                data.consumer_forecasts["options"].append({})
+                assert not enabled.available
+                data.consumer_forecasts["options"].pop()
+                assert enabled.available and enabled.is_on
+                data.thermal["shared_sources"] = [{"meter": meter}]
+                assert target.native_value is None
+                assert not enabled.available
+                data.thermal["shared_sources"] = []
+                hass.states.async_set(
+                    "climate.hall", "heat", {"current_temperature": 20.1, "temperature": 21}
+                )
+                assert target.native_value is None
+                assert not enabled.available
+
             hass.states.async_set(
                 "climate.hall", "heat", {"current_temperature": 20.1, "temperature": 20}
             )
@@ -226,31 +259,7 @@ def test_room_virtual_targets_stop_on_thermostat_override_or_shared_source(tmp_p
                 data.schedule.project = lambda _now: SimpleNamespace(command=None)
                 assert target.native_value is None
             data.schedule.project = current_project
-            power.power_w = 0
-            assert target.native_value is None
-            assert enabled.available and enabled.is_on is False
-            hass.states.async_set(
-                "climate.hall", "heat", {"current_temperature": 19.9, "temperature": 20}
-            )
-            assert target.native_value is None
-            assert not enabled.available
-            hass.states.async_set(
-                "climate.hall", "heat", {"current_temperature": 20.1, "temperature": 20}
-            )
-            power.power_w = 1000
-            data.consumer_forecasts["options"].append({})
-            assert not enabled.available
-            data.consumer_forecasts["options"].pop()
-            assert enabled.available and enabled.is_on
-            data.thermal["shared_sources"] = [{"meter": meter}]
-            assert target.native_value is None
-            assert not enabled.available
-            data.thermal["shared_sources"] = []
-            hass.states.async_set(
-                "climate.hall", "heat", {"current_temperature": 20.1, "temperature": 21}
-            )
-            assert target.native_value is None
-            assert not enabled.available
+            verify_room_withdrawal()
         finally:
             await hass.async_stop()
 
@@ -583,10 +592,8 @@ def test_room_projection_rejects_malformed_source(source):
         receive(document)
 
 
-def test_real_service_projection_normalizes_full_settings_and_actual_identity():
-    """The actual SQL-backed app document crosses the HA boundary without weakening field validation."""
-    from sqlalchemy import create_engine
-
+def _sql_thermal_document(engine):
+    """Build the real retained Thermal configuration and its matching measured projection."""
     from open_energy_planner.appliances.cycles.service import ApplianceService
     from open_energy_planner.appliances.ev.service import EVService
     from open_energy_planner.appliances.forecasting import ConsumerForecasts
@@ -594,63 +601,92 @@ def test_real_service_projection_normalizes_full_settings_and_actual_identity():
     from open_energy_planner.storage.adapters.documents import SqlDocuments
     from open_energy_planner.storage.adapters.lifecycle.schema import SCHEMA
 
+    SCHEMA.create_all(engine)
+    now = dt_util.utcnow()
+    identity = "00000000-0000-4000-8000-000000000010"
+    metadata = {
+        "entities": [
+            {
+                "entity_id": "sensor.boiler_energy",
+                "device_class": "energy",
+                "unit": "kWh",
+                "device_name": "Boiler",
+            },
+            {
+                "entity_id": "sensor.boiler_temperature",
+                "device_class": "temperature",
+                "unit": "°C",
+            },
+            {"entity_id": "sensor.boiler_power", "device_class": "power", "unit": "W"},
+        ],
+        "suggestions": {"consumers": [{"entity_id": "sensor.boiler_energy", "upstream": None}]},
+    }
+    configured = {
+        key: value
+        for key, value in device(now).items()
+        if key not in {"name", "actual", "issue", "planned"}
+    }
+    configured.update(
+        id=identity,
+        volume_litres=200,
+        ambient_c=20,
+        loss_w_per_c=1,
+        draw_profile_kwh=[0.2] * 24,
+    )
+    documents = SqlDocuments(engine, "planning")
+    consumers = ConsumerForecasts(SqlDocuments(engine, "demand"))
+    consumers.sync(metadata)
+    appliances = ApplianceService(documents, consumers)
+    vehicles = EVService(documents, consumers, appliances)
+    app = ThermalService(documents, consumers, appliances, vehicles)
+    app.configure({"stores": [configured]}, metadata)
+    app.receive(
+        {
+            "configuration_version": app.configuration_version,
+            "at": now.isoformat(),
+            "readings": [
+                {
+                    "id": identity,
+                    "temperature_c": 55,
+                    "power_w": 0,
+                    "observed_at": now.isoformat(),
+                }
+            ],
+        },
+        now,
+    )
+    document = app.document(now, metadata)
+    return document
+
+
+def _verify_projection_rejects_invalid_fields(document):
+    """Keep foreign identity, missing fields and invalid physical quantities fail-closed."""
+    for mutation in ("unknown", "actual_id", "profile", "summary", "ambient", "incomplete"):
+        corrupted = deepcopy(document)
+        target = corrupted["devices"][0]
+        if mutation == "unknown":
+            target["unexpected"] = True
+        elif mutation == "actual_id":
+            target["actual"]["id"] = "other"
+        elif mutation == "profile":
+            target["draw_profile_kwh"][0] = float("nan")
+        elif mutation == "summary":
+            target["ending_stock_shortfall_kwh"] = float("inf")
+        elif mutation == "ambient":
+            target.update(ambient_c=55, maximum_c=50)
+        else:
+            del target["volume_litres"]
+        with pytest.raises(ValueError):
+            receive(corrupted)
+
+
+def test_real_service_projection_normalizes_full_settings_and_actual_identity():
+    """The actual SQL-backed app document crosses the HA boundary without weakening field validation."""
+    from sqlalchemy import create_engine
+
     engine = create_engine("sqlite://")
     try:
-        SCHEMA.create_all(engine)
-        now = dt_util.utcnow()
-        identity = "00000000-0000-4000-8000-000000000010"
-        metadata = {
-            "entities": [
-                {
-                    "entity_id": "sensor.boiler_energy",
-                    "device_class": "energy",
-                    "unit": "kWh",
-                    "device_name": "Boiler",
-                },
-                {
-                    "entity_id": "sensor.boiler_temperature",
-                    "device_class": "temperature",
-                    "unit": "°C",
-                },
-                {"entity_id": "sensor.boiler_power", "device_class": "power", "unit": "W"},
-            ],
-            "suggestions": {"consumers": [{"entity_id": "sensor.boiler_energy", "upstream": None}]},
-        }
-        configured = {
-            key: value
-            for key, value in device(now).items()
-            if key not in {"name", "actual", "issue", "planned"}
-        }
-        configured.update(
-            id=identity,
-            volume_litres=200,
-            ambient_c=20,
-            loss_w_per_c=1,
-            draw_profile_kwh=[0.2] * 24,
-        )
-        documents = SqlDocuments(engine, "planning")
-        consumers = ConsumerForecasts(SqlDocuments(engine, "demand"))
-        consumers.sync(metadata)
-        appliances = ApplianceService(documents, consumers)
-        vehicles = EVService(documents, consumers, appliances)
-        app = ThermalService(documents, consumers, appliances, vehicles)
-        app.configure({"stores": [configured]}, metadata)
-        app.receive(
-            {
-                "configuration_version": app.configuration_version,
-                "at": now.isoformat(),
-                "readings": [
-                    {
-                        "id": identity,
-                        "temperature_c": 55,
-                        "power_w": 0,
-                        "observed_at": now.isoformat(),
-                    }
-                ],
-            },
-            now,
-        )
-        document = app.document(now, metadata)
+        document = _sql_thermal_document(engine)
         row = document["devices"][0]
         row.update(ending_target_c=55, ending_stock_shortfall_kwh=0.1, comfort_shortfall_kwh=None)
         assert row["actual"]["id"] == row["id"]
@@ -659,23 +695,7 @@ def test_real_service_projection_normalizes_full_settings_and_actual_identity():
         assert "id" not in accepted["actual"]
         assert "draw_profile_kwh" not in accepted
         assert "ending_target_c" not in accepted
-        for mutation in ("unknown", "actual_id", "profile", "summary", "ambient", "incomplete"):
-            corrupted = deepcopy(document)
-            target = corrupted["devices"][0]
-            if mutation == "unknown":
-                target["unexpected"] = True
-            elif mutation == "actual_id":
-                target["actual"]["id"] = "other"
-            elif mutation == "profile":
-                target["draw_profile_kwh"][0] = float("nan")
-            elif mutation == "summary":
-                target["ending_stock_shortfall_kwh"] = float("inf")
-            elif mutation == "ambient":
-                target.update(ambient_c=55, maximum_c=50)
-            else:
-                del target["volume_litres"]
-            with pytest.raises(ValueError):
-                receive(corrupted)
+        _verify_projection_rejects_invalid_fields(document)
     finally:
         engine.dispose()
 
@@ -689,6 +709,30 @@ def test_coordinator_outage_and_local_unavailability_emit_guarded_stop_without_r
 
     from custom_components.open_energy_planner.coordinator import PlanCoordinator
     from custom_components.open_energy_planner.protocol import Command, DeviceCommand, Projection
+
+    def install_mixed_schedule(hass, peer, now):
+        """Admit one heater, battery and vehicle into the same active projection."""
+        row = device(now)
+        thermal_target = DeviceCommand("tank", "thermal", power_w=2000)
+        battery_target = DeviceCommand("battery", "battery", power_w=-500)
+        vehicle_target = DeviceCommand(
+            "wallbox", "ev", power_w=7000, vehicle_id="car", session_id="connected-session"
+        )
+        accepted = Projection(
+            "active", Command("inactive", (thermal_target, battery_target, vehicle_target))
+        )
+        peer.schedule = SimpleNamespace(
+            document={"thermal_context": {"revision": "a" * 64, "devices": [deepcopy(row)]}},
+            resume_after=now,
+            project=lambda _now: accepted,
+            next_boundary=lambda _now: None,
+            plan=SimpleNamespace(plan_id="accepted-plan"),
+        )
+        available_ev(peer, now)
+        peer.schedule.document["ev_context"] = {"revision": "ev-revision"}
+        peer.thermal = coordinator(hass, row).thermal
+        peer.consumer_forecasts = {"options": [{"entity_id": row["energy_entity"]}]}
+        return accepted, battery_target, vehicle_target
 
     async def scenario():
         """Exercise the real coordinator synchronization failure and local refresh/event path."""
@@ -713,26 +757,7 @@ def test_coordinator_outage_and_local_unavailability_emit_guarded_stop_without_r
         try:
             report(hass)
             now = dt_util.utcnow()
-            row = device(now)
-            thermal_target = DeviceCommand("tank", "thermal", power_w=2000)
-            battery_target = DeviceCommand("battery", "battery", power_w=-500)
-            vehicle_target = DeviceCommand(
-                "wallbox", "ev", power_w=7000, vehicle_id="car", session_id="connected-session"
-            )
-            accepted = Projection(
-                "active", Command("inactive", (thermal_target, battery_target, vehicle_target))
-            )
-            peer.schedule = SimpleNamespace(
-                document={"thermal_context": {"revision": "a" * 64, "devices": [deepcopy(row)]}},
-                resume_after=now,
-                project=lambda _now: accepted,
-                next_boundary=lambda _now: None,
-                plan=SimpleNamespace(plan_id="accepted-plan"),
-            )
-            available_ev(peer, now)
-            peer.schedule.document["ev_context"] = {"revision": "ev-revision"}
-            peer.thermal = coordinator(hass, row).thermal
-            peer.consumer_forecasts = {"options": [{"entity_id": row["energy_entity"]}]}
+            accepted, battery_target, vehicle_target = install_mixed_schedule(hass, peer, now)
             peer.refresh(now)
             await hass.async_block_till_done()
             await peer.sync()
@@ -931,11 +956,8 @@ def test_optional_thermal_projection_fault_keeps_real_mixed_plan_and_guards_only
     from custom_components.open_energy_planner.const import RELEASE
     from custom_components.open_energy_planner.coordinator import PlanCoordinator
 
-    async def scenario():
-        """Use actual protocol parsing, membership checks and public events instead of a mocked Schedule."""
-        hass = HomeAssistant(str(tmp_path))
-        identity = "00000000-0000-4000-8000-000000000101"
-        now = dt_util.utcnow()
+    def mixed_snapshot(now, identity):
+        """Build one coherent original plan with independent Thermal and EV input revisions."""
         row = device(now)
         row["id"] = identity
         frozen = {
@@ -1013,6 +1035,10 @@ def test_optional_thermal_projection_fault_keeps_real_mixed_plan_and_guards_only
             "plan": plan,
             "thermal": projection,
         }
+        return snapshot
+
+    def mixed_transport(snapshot):
+        """Expose current plan, commands and optional evidence through their distinct requests."""
 
         async def read_snapshot():
             """Return independently copied transport documents, preserving coordinator mutation ownership."""
@@ -1043,13 +1069,58 @@ def test_optional_thermal_projection_fault_keeps_real_mixed_plan_and_guards_only
                 "ev_points": [{"id": "wallbox", "control": "variable"}],
             }
 
-        client = SimpleNamespace(
+        return SimpleNamespace(
             plan_status=AsyncMock(side_effect=status),
             plan=AsyncMock(side_effect=commands),
             service_requests=AsyncMock(side_effect=read_snapshot),
             request=AsyncMock(side_effect=observations),
             acknowledge=AsyncMock(),
         )
+
+    def apply_projection_fault(snapshot):
+        """Change only the optional Thermal part of an otherwise valid successor."""
+        if fault == "malformed":
+            snapshot["thermal"] = {"broken": True}
+        elif fault == "missing":
+            snapshot.pop("thermal")
+        elif fault == "revision":
+            snapshot["thermal"]["revision"] = "c" * 64
+        elif fault == "binding":
+            snapshot["thermal"]["devices"][0]["temperature_entity"] = "sensor.other_temperature"
+        else:
+            snapshot["thermal"]["devices"] = []
+            snapshot["thermal"]["revision"] = "c" * 64
+
+    async def verify_invalid_plan_refused(peer, snapshot, replacement, identity):
+        """Optional projection tolerance must not weaken malformed-plan validation."""
+        invalid = deepcopy(replacement)
+        invalid["plan_id"] = "invalid-partial-heater-power"
+        invalid["steps"][0]["devices"][identity]["power_w"] = 1000
+        snapshot["plan"] = invalid
+        await peer.sync()
+        assert peer.schedule.plan.plan_id == "mixed-replacement"
+        assert peer.issue == "synchronization_failed"
+
+        for field, value in (
+            ("volume_litres", 10**400),
+            ("draw_profile_kwh", [10**400] + [0] * 23),
+        ):
+            invalid = deepcopy(replacement)
+            invalid["plan_id"] = "invalid-out-of-range-boiler-" + field
+            invalid["thermal_context"]["devices"][0][field] = value
+            snapshot["plan"] = invalid
+            await peer.sync()
+            assert peer.schedule.plan.plan_id == "mixed-replacement"
+            assert peer.issue == "synchronization_failed"
+
+    async def scenario():
+        """Use actual protocol parsing, membership checks and public events instead of a mocked Schedule."""
+        hass = HomeAssistant(str(tmp_path))
+        identity = "00000000-0000-4000-8000-000000000101"
+        now = dt_util.utcnow()
+        snapshot = mixed_snapshot(now, identity)
+        plan = snapshot["plan"]
+        client = mixed_transport(snapshot)
         peer = PlanCoordinator(
             hass, SimpleNamespace(entry_id="mixed-thermal", data={"url": "http://app"}), client
         )
@@ -1073,17 +1144,7 @@ def test_optional_thermal_projection_fault_keeps_real_mixed_plan_and_guards_only
             replacement = deepcopy(plan)
             replacement.update(plan_id="mixed-replacement", generated_at=now.isoformat())
             snapshot["plan"] = replacement
-            if fault == "malformed":
-                snapshot["thermal"] = {"broken": True}
-            elif fault == "missing":
-                snapshot.pop("thermal")
-            elif fault == "revision":
-                snapshot["thermal"]["revision"] = "c" * 64
-            elif fault == "binding":
-                snapshot["thermal"]["devices"][0]["temperature_entity"] = "sensor.other_temperature"
-            else:
-                snapshot["thermal"]["devices"] = []
-                snapshot["thermal"]["revision"] = "c" * 64
+            apply_projection_fault(snapshot)
             await peer.sync()
             await hass.async_block_till_done()
             assert peer.schedule.plan.plan_id == "mixed-replacement"
@@ -1095,26 +1156,7 @@ def test_optional_thermal_projection_fault_keeps_real_mixed_plan_and_guards_only
             assert events[-1]["devices"][identity]["power_w"] is None
             assert events[-1]["devices"]["battery"]["power_w"] == -500
             assert events[-1]["devices"]["wallbox"]["power_w"] == 7000
-            # Optional projection tolerance does not weaken malformed-plan validation.
-            invalid = deepcopy(replacement)
-            invalid["plan_id"] = "invalid-partial-heater-power"
-            invalid["steps"][0]["devices"][identity]["power_w"] = 1000
-            snapshot["plan"] = invalid
-            await peer.sync()
-            assert peer.schedule.plan.plan_id == "mixed-replacement"
-            assert peer.issue == "synchronization_failed"
-
-            for field, value in (
-                ("volume_litres", 10**400),
-                ("draw_profile_kwh", [10**400] + [0] * 23),
-            ):
-                invalid = deepcopy(replacement)
-                invalid["plan_id"] = "invalid-out-of-range-boiler-" + field
-                invalid["thermal_context"]["devices"][0][field] = value
-                snapshot["plan"] = invalid
-                await peer.sync()
-                assert peer.schedule.plan.plan_id == "mixed-replacement"
-                assert peer.issue == "synchronization_failed"
+            await verify_invalid_plan_refused(peer, snapshot, replacement, identity)
         finally:
             peer.closed = True
             for cancel in (peer.boundary_cancel, peer.thermal_cancel):

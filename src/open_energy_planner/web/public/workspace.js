@@ -1,5 +1,6 @@
 /** Keep navigation mounted while the browser owns each content document and its lifecycle. */
 import {bindSettingsActions, closeSettingsNavigation} from "./settings-actions.js";
+import {pendingConsent} from "./mcp-oauth.js";
 import {appNavigationUrl, guardNavigation, navigationLink} from "./save-bar.js";
 bindSettingsActions();
 
@@ -85,7 +86,9 @@ document.addEventListener("click", event => {
 
 // The first Overview navigation must include the legacy fragment, which HTTP never receives.
 const overviewStart = frame.dataset.overviewStart;
-if (overviewStart) {
+if (pendingConsent()) {
+    frame.src = new URL("access?embedded=1", base).href;
+} else if (overviewStart) {
     const target = new URL(overviewStart, location.href);
     if (["#planning", "#savings"].includes(location.hash)) target.hash = location.hash;
     frame.src = target.href;

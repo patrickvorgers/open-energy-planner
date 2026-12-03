@@ -76,7 +76,7 @@ def execution_counts(profile, directory=None, *, suites=None):
     return counts
 
 
-def write_completion(profile, completed):
+def write_completion(profile, completed, *, expected_tree=None):
     """Publish evidence only after every selected command succeeded in this invocation."""
     required = required_suites(profile)
     if completed != required:
@@ -85,6 +85,8 @@ def write_completion(profile, completed):
         )
     counts = execution_counts(profile)
     source_tree = checkout_tree()
+    if expected_tree is not None and source_tree != expected_tree:
+        raise RuntimeError("Checkout changed while joining parallel evidence")
     REPORT.write_text(
         json.dumps(
             {

@@ -21,16 +21,10 @@ from open_energy_planner.savings.windows import window_summary
 START = datetime(2026, 11, 19, 8, tzinfo=UTC)
 
 
-def document(*, cycle=False, grid_limit=10000, prices=(0.4, 0.1)):
-    """Freeze cheap-later EV/heat, with an optional movable 0.25-kWh cycle.
-
-    The car needs 0.46 useful kWh. A 2.3-kW AC charger delivers 1.84 kW,
-    requiring 0.575 AC kWh. Raising a 0.1-kWh/K tank from 35 to 40 C needs
-    0.5 kWh. Both were optimized into the last quarter. The unoptimized
-    reference must provide these services in the expensive first quarter.
-    """
+def _saved_problem(cycle, grid_limit, prices):
+    """Use the original installation limits, tariff intervals and flexible-work definitions."""
     end = START + timedelta(minutes=30)
-    physics = InstallationProblem(
+    return InstallationProblem(
         tuple(
             Interval(START + timedelta(minutes=15 * index), 0.25, price, 0)
             for index, price in enumerate(prices)
@@ -46,34 +40,47 @@ def document(*, cycle=False, grid_limit=10000, prices=(0.4, 0.1)):
         if cycle
         else (),
     )
-    flows = [
-        {
-            "grid_import": 0 if index == 0 else 1.075 + (0.25 if cycle else 0),
-            "grid_export": 0,
-            "batteries": [],
-            "inverters": [],
-            "solar": [],
-            "ev": [
-                {
-                    "session_id": "session",
-                    "ac_kwh": 0 if index == 0 else 0.575,
-                    "stored_kwh": 0 if index == 0 else 0.46,
-                    "power_w": 0 if index == 0 else 2300,
-                }
-            ],
-            "thermal": [
-                {
-                    "device_id": "boiler",
-                    "ac_kwh": 0 if index == 0 else 0.5,
-                    "end_c": 35 if index == 0 else 40,
-                    "shortfall_kwh": 0,
-                    "unmet_draw_kwh": 0,
-                    "power_w": 0 if index == 0 else 2000,
-                }
-            ],
-        }
-        for index in range(2)
-    ]
+
+
+def _optimized_flow(index, cycle):
+    """Keep the independent expected EV, boiler and cycle timing for one original quarter."""
+    return {
+        "grid_import": 0 if index == 0 else 1.075 + (0.25 if cycle else 0),
+        "grid_export": 0,
+        "batteries": [],
+        "inverters": [],
+        "solar": [],
+        "ev": [
+            {
+                "session_id": "session",
+                "ac_kwh": 0 if index == 0 else 0.575,
+                "stored_kwh": 0 if index == 0 else 0.46,
+                "power_w": 0 if index == 0 else 2300,
+            }
+        ],
+        "thermal": [
+            {
+                "device_id": "boiler",
+                "ac_kwh": 0 if index == 0 else 0.5,
+                "end_c": 35 if index == 0 else 40,
+                "shortfall_kwh": 0,
+                "unmet_draw_kwh": 0,
+                "power_w": 0 if index == 0 else 2000,
+            }
+        ],
+    }
+
+
+def document(*, cycle=False, grid_limit=10000, prices=(0.4, 0.1)):
+    """Freeze cheap-later EV/heat, with an optional movable 0.25-kWh cycle.
+
+    The car needs 0.46 useful kWh. A 2.3-kW AC charger delivers 1.84 kW,
+    requiring 0.575 AC kWh. Raising a 0.1-kWh/K tank from 35 to 40 C needs
+    0.5 kWh. Both were optimized into the last quarter. The unoptimized
+    reference must provide these services in the expensive first quarter.
+    """
+    physics = _saved_problem(cycle, grid_limit, prices)
+    flows = [_optimized_flow(index, cycle) for index in range(2)]
     cost = (1.075 + (0.25 if cycle else 0)) * prices[1]
     return json.loads(
         json.dumps(

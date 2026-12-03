@@ -75,40 +75,65 @@ def _interval_attribution(flow, inverter_rows, topology):
             (device, _nonnegative(batteries[device]["charge_kwh"]), dc_efficiency)
             for device, dc_efficiency in local_batteries
         ]
-        demand_dc = sum(amount / dc_efficiency for _, amount, dc_efficiency in local_charging)
         solar_dc = sum(_nonnegative(solar[source]) for source in local_solar)
-        direct = min(demand_dc, solar_dc)
-        solar_export = min(converter_export, (solar_dc - direct) * efficiency)
+        allocated, solar_export = _converter_charge(
+            local_charging, solar_dc, (converter_import, converter_export), efficiency
+        )
+        charging.update(allocated)
         solar_ac += solar_export
-        if demand_dc:
-            charge_ac = min(converter_import, (demand_dc - direct) / efficiency)
-            for device, amount, dc_efficiency in local_charging:
-                if amount:
-                    charging[device] = (
-                        amount,
-                        amount * direct / demand_dc,
-                        charge_ac * (amount / dc_efficiency) / demand_dc,
-                        dc_efficiency * efficiency,
-                    )
         local_discharging = [
             (device, _nonnegative(batteries[device]["discharge_kwh"]), dc_efficiency)
             for device, dc_efficiency in local_batteries
         ]
-        available_ac = sum(
-            amount * dc_efficiency * efficiency for _, amount, dc_efficiency in local_discharging
+        discharging.update(
+            _converter_discharge(local_discharging, converter_export - solar_export, efficiency)
         )
-        if available_ac:
-            output_share = min(1.0, (converter_export - solar_export) / available_ac)
-            for device, amount, dc_efficiency in local_discharging:
-                if amount:
-                    discharging[device] = (
-                        amount,
-                        amount * dc_efficiency * efficiency * output_share,
-                        output_share,
-                    )
 
-    grid_import = _nonnegative(flow["grid_import"])
-    grid_export = _nonnegative(flow["grid_export"])
+    grid = _nonnegative(flow["grid_import"]), _nonnegative(flow["grid_export"])
+    converters = solar_ac, imported_ac, exported_ac
+    return _bus_attribution(grid, converters, charging, discharging)
+
+
+def _converter_charge(local_charging, solar_dc, exchange, efficiency):
+    """Allocate local DC solar before converting remaining demand from the AC bus."""
+    converter_import, converter_export = exchange
+    demand_dc = sum(amount / dc_efficiency for _, amount, dc_efficiency in local_charging)
+    direct = min(demand_dc, solar_dc)
+    solar_export = min(converter_export, (solar_dc - direct) * efficiency)
+    if not demand_dc:
+        return {}, solar_export
+    charge_ac = min(converter_import, (demand_dc - direct) / efficiency)
+    return {
+        device: (
+            amount,
+            amount * direct / demand_dc,
+            charge_ac * (amount / dc_efficiency) / demand_dc,
+            dc_efficiency * efficiency,
+        )
+        for device, amount, dc_efficiency in local_charging
+        if amount
+    }, solar_export
+
+
+def _converter_discharge(local_discharging, export_room, efficiency):
+    """Share the converter's remaining AC export among the contributing batteries."""
+    available_ac = sum(
+        amount * dc_efficiency * efficiency for _, amount, dc_efficiency in local_discharging
+    )
+    if not available_ac:
+        return {}
+    output_share = min(1.0, export_room / available_ac)
+    return {
+        device: (amount, amount * dc_efficiency * efficiency * output_share, output_share)
+        for device, amount, dc_efficiency in local_discharging
+        if amount
+    }
+
+
+def _bus_attribution(grid, converters, charging, discharging):
+    """Respect the house-load, charging and grid priorities on the shared AC bus."""
+    grid_import, grid_export = grid
+    solar_ac, imported_ac, exported_ac = converters
     # The AC balance already includes appliances, EV and thermal work in aggregate.
     own_load = max(0.0, grid_import + exported_ac - grid_export - imported_ac)
     charging_ac = sum(amount_ac for _, _, amount_ac, _ in charging.values())

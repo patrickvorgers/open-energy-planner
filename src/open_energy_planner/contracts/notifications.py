@@ -51,22 +51,24 @@ def contract_notifications(
     """
     if state.unknown:
         return None
-    notices = []
-    text = explain_contract_problem(state.cause, history_issue) if state.cause else None
-    if text is not None and export_meters and state.cause.startswith("bonus_"):
-        text = replace(
-            text,
-            message=text.message + "\n\nConfigured grid export meters: " + ", ".join(export_meters),
-        )
-    if state.status != "ready" and text is not None:
-        notice = planning_notice(state, text)
-        detail = (
-            history_issue
-            if state.status != "calculating" and state.cause.startswith("bonus_")
-            else None
-        )
-        notices.append(replace(notice, detail=detail))
-    return tuple(notices)
+    cause = state.cause
+    if state.status == "ready" or not cause:
+        return ()
+    text = explain_contract_problem(cause, history_issue)
+    if text is None:
+        return ()
+    detail = None
+    if cause.startswith("bonus_"):
+        if export_meters:
+            text = replace(
+                text,
+                message=text.message
+                + "\n\nConfigured grid export meters: "
+                + ", ".join(export_meters),
+            )
+        if state.status != "calculating":
+            detail = history_issue
+    return (replace(planning_notice(state, text), detail=detail),)
 
 
 def explain_contract_problem(reason: str, history_issue: str | None = None) -> NoticeText | None:

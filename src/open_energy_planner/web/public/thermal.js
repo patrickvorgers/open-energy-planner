@@ -3,6 +3,7 @@ import {when, useHomeAssistantTimezone} from "./display.js";
 import "./chart_theme.js";
 import {calendarDays, calendarTime} from "./chart_days.js";
 import {bindSettingsActions} from "./settings-actions.js";
+import {boilerMonitorFacts, thermalDecimal as decimal} from "./thermal-evidence.js";
 bindSettingsActions();
 const base = document.querySelector('meta[name="oep-api-base"]').content;
 const find = id => document.getElementById(id);
@@ -18,8 +19,6 @@ async function api(path, body) {
 }
 /** Source names and diagnostics are text, never markup. */
 function node(tag, text) { const item = document.createElement(tag); if (text !== undefined) item.textContent = text; return item; }
-/** Unknown measurements remain unavailable. Temperature displays retain one decimal. */
-function decimal(value, digits = 1) { return Number.isFinite(value) ? value.toLocaleString(undefined, {minimumFractionDigits: digits, maximumFractionDigits: digits}) : "Unavailable"; }
 /** Send one daily action, keeping failed input and never claiming physical execution. */
 async function intent(field, value) {
     if (busy || !selectedId) return;
@@ -67,16 +66,7 @@ function renderEvidence() {
     const device = current?.devices?.find(candidate => candidate.id === selectedId);
     if (!device) { parent.append(node("p", "No configured store is selected.")); renderChart(null); return; }
     if (device.issue) parent.append(node("p", device.issue));
-    parent.append(node("p", `Measured temperature: ${decimal(device.actual?.temperature_c)} °C`));
-    parent.append(node("p", `Measured heater power: ${decimal(Number.isFinite(device.actual?.power_w) ? device.actual.power_w / 1000 : null, 2)} kW`));
-    parent.append(node("p", device.actual?.observed_at ? `HA report: ${when(device.actual.observed_at)}` : "No fresh measurement available."));
-    const now = Date.now(), active = (device.planned || []).find(row => Date.parse(row.start) <= now && now < Date.parse(row.end));
-    parent.append(node("p", active ? `Planned heating request: ${active.power_w > 0 ? "On" : "Off"}` : "No current heating request."));
-    const deficits = (device.planned || []).map(row => row.shortfall_kwh).filter(Number.isFinite);
-    parent.append(node("p", deficits.length ? `Largest predicted comfort deficit: ${decimal(Math.max(...deficits), 3)} thermal kWh` : "No current predicted comfort evidence."));
-    parent.append(node("p", `Unserved hot-water heat demand: ${decimal(device.unmet_draw_kwh, 3)} thermal kWh`));
-    parent.append(node("p", `Ending stock target: ${decimal(device.ending_target_c)} °C`));
-    parent.append(node("p", `Predicted ending stock deficit: ${decimal(device.ending_stock_shortfall_kwh, 3)} thermal kWh`));
+    parent.append(...boilerMonitorFacts(device, Date.now()).map(fact => node("p", fact)));
     renderChart(device);
 }
 

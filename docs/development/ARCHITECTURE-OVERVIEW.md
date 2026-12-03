@@ -38,13 +38,14 @@ flowchart LR
         ARCHIVE[("Shared database<br/>Configuration, history and plan archives")]
         INSIGHTS["Evaluate savings and forecast quality"]
         UI["Authenticated API and web UI<br/>Configuration, plans, insights and activity"]
-        MCP["Optional MCP interface<br/>Bounded read-only OEP views"]
+        MCP["Optional MCP interface<br/>Network policy, read-only evidence and grants"]
         ARCHIVE --> INSIGHTS --> UI
     end
 
     subgraph EXECUTION["Home Assistant execution"]
         direction TB
         COMMANDS["OEP integration<br/>Current virtual commands"]
+        HTTPS["Home Assistant HTTPS<br/>MCP and OAuth routes"]
         EQUIPMENT["User automations and equipment<br/>Physical control and local safeguards"]
         COMMANDS --> EQUIPMENT
     end
@@ -52,6 +53,7 @@ flowchart LR
     SOURCES --> CORE
     CORE -->|Validated plan| REPORTING
     CHECKS -->|Committed plan and input evidence| MCP
+    HTTPS -->|Paired exchange with verified client IP| MCP
     CORE -->|Complete plan| EXECUTION
 
     style CORE fill:#eef5fc,stroke:#1c5a90,color:#172c41
@@ -61,7 +63,7 @@ flowchart LR
 
 MCP clients use a separate, revocable credential. The tools reuse the app’s planning,
 reporting and measurement owners. The
-[MCP setup guide](../users/access.md) explains the Home Assistant LAN port and local HTTP client connection.
+[MCP setup guide](../users/access.md) explains OAuth on the Home Assistant HTTPS origin and the independent local HTTP connection.
 
 ## Internal module and data flows
 
@@ -88,11 +90,12 @@ flowchart TD
     STATES["Selected HA entity states<br/>Power and battery SoC"] --> PUSH["HA observation sender<br/>Initial capture, changes and freshness heartbeat"]
     RECORDER["HA Recorder<br/>Statistics and supported raw histories"] --> HA
     HA -->|Catalogue| CATALOGUE["home_assistant/setup_catalogue.py<br/>Admit and expose available sources"]
-    PUSH -->|Current timestamped observations| OBS["home_assistant/observations.py and live_inputs.py<br/>Validate observations against the configured sources"]
+    PUSH -->|Current timestamped observations| INGRESS["runtime/observation_ingress.py<br/>Admit the report against the active source revision"]
+    INGRESS --> OBS["home_assistant/observations.py and live_inputs.py<br/>Validate readiness and assemble live inputs"]
     HA -->|Requested history batches| HIST["Domain importers<br/>Normalize and store measured series by source"]
     HA -->|Core lifecycle hint| NOTICE["Home Assistant lifecycle diagnostics<br/>Planning notifications"]
     CATALOGUE --> CONFIG["installation/<br/>Bind meters and configure topology and limits"]
-    CONFIG --> OBS
+    CONFIG --> INGRESS
     OBS --> LIVE["Live planning inputs"]
     HIST --> DOWNSTREAM["Forecast learning, appliance cycles<br/>and historical evaluation"]
 ```

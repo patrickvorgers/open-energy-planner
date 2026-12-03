@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import logging
 import os
 import secrets
 from pathlib import Path
@@ -11,6 +12,26 @@ from aiohttp import ClientError, ClientSession, ClientTimeout
 
 CLIENT_ID = "http://localhost:8123/"
 TOKEN = os.environ.get("OEP_API_TOKEN", "local-test-only-0123456789abcdef")
+_LOGGER = logging.getLogger(__name__)
+
+
+def _is_supervised_status(state):
+    """Recognize the status projection of the native Supervisor-managed entry."""
+    return state["entity_id"].endswith("open_energy_planner_status") and (
+        state.get("attributes", {}).get("connection_type") == "supervisor"
+    )
+
+
+def _supervised_entry_ready(platform, existing, states):
+    """Require one loaded platform, one EMS entry, and its ready local projection."""
+    if len(platform) != 1 or platform[0].get("state") != "loaded":
+        return False
+    if len(existing) != 1:
+        return False
+    return any(
+        _is_supervised_status(state) and not state["attributes"].get("connection_issue")
+        for state in states
+    )
 
 
 async def wait_for_automatic(request, *, attempts=90, delay=1):
@@ -22,17 +43,7 @@ async def wait_for_automatic(request, *, attempts=90, delay=1):
             raise RuntimeError("Duplicate development EMS entries")
         platform = [item for item in entries if item["domain"] == "hassio"]
         states = await request("GET", "/api/states")
-        if (
-            len(platform) == 1
-            and platform[0].get("state") == "loaded"
-            and len(existing) == 1
-            and any(
-                state["entity_id"].endswith("open_energy_planner_status")
-                and state.get("attributes", {}).get("connection_type") == "supervisor"
-                and not state["attributes"].get("connection_issue")
-                for state in states
-            )
-        ):
+        if _supervised_entry_ready(platform, existing, states):
             return
         await asyncio.sleep(delay)
     raise RuntimeError("Automatic Supervisor connection did not become ready")
@@ -56,8 +67,8 @@ async def _wait_for_onboarding(session, url):
             async with session.get(url + "/api/onboarding") as response:
                 if response.status in (200, 404):
                     return await response.json() if response.status == 200 else []
-        except (ClientError, TimeoutError):
-            pass
+        except (ClientError, TimeoutError) as error:
+            _LOGGER.debug("Isolated HA onboarding is still unavailable (%s)", type(error).__name__)
         await asyncio.sleep(1)
     raise RuntimeError("Development HA did not start within two minutes")
 
@@ -161,15 +172,7 @@ async def _wait_for_commands(request, *, automatic):
     """Return whether commands are active, allowing connection alone in setup-only mode."""
     for _ in range(60):
         states = await request("GET", "/api/states")
-        connected = [
-            status_record
-            for status_record in states
-            if status_record["entity_id"].endswith("open_energy_planner_status")
-            and (
-                not automatic
-                or status_record.get("attributes", {}).get("connection_type") == "supervisor"
-            )
-        ]
+        connected = _connected_statuses(states, automatic)
         active = [
             status_record for status_record in connected if status_record["state"] == "active"
         ]
@@ -179,6 +182,22 @@ async def _wait_for_commands(request, *, automatic):
             return True
         await asyncio.sleep(1)
     raise RuntimeError("Development virtual commands did not become active")
+
+
+def _connected_statuses(states, automatic):
+    """Retain the expected EMS status projection for the selected connection mode."""
+    if automatic:
+        return [state for state in states if _is_supervised_status(state)]
+    return [state for state in states if state["entity_id"].endswith("open_energy_planner_status")]
+
+
+async def _complete_onboarding(request, steps):
+    """Finish only genuinely pending onboarding after acquiring the session token."""
+    for step in steps:
+        if step["done"] or step["step"] == "user":
+            continue
+        body = {"client_id": CLIENT_ID, "redirect_uri": CLIENT_ID}
+        await request("POST", "/api/onboarding/" + step["step"], json=body)
 
 
 async def provision(*, examples_journal=None, example_request=None):
@@ -202,11 +221,7 @@ async def provision(*, examples_journal=None, example_request=None):
         steps = await _wait_for_onboarding(session, url)
         tokens = await _login(request, state, steps, path)
         session.headers["Authorization"] = "Bearer " + tokens["access_token"]
-        for step in steps:
-            if step["done"] or step["step"] == "user":
-                continue
-            body = {"client_id": CLIENT_ID, "redirect_uri": CLIENT_ID}
-            await request("POST", "/api/onboarding/" + step["step"], json=body)
+        await _complete_onboarding(request, steps)
 
         if os.environ.get("OEP_DEV_ONBOARD_ONLY") == "true":
             print("Isolated development HA onboarding complete. Existing credentials retained.")

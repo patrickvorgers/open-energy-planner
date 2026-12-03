@@ -1,8 +1,12 @@
 """Admit HA setup discovery and reconcile current domain ownership without platform installation."""
 
+from __future__ import annotations
+
 import logging
-from dataclasses import replace
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
+from typing import TYPE_CHECKING, Protocol
 
 from aiohttp import web
 
@@ -23,6 +27,19 @@ from open_energy_planner.installation.api import catalogue as installation_catal
 from open_energy_planner.installation.storage import sources
 from open_energy_planner.notifications.model import NoticeText, Notification, Severity
 from open_energy_planner.storage.writes import complete_write
+
+if TYPE_CHECKING:
+    from asyncio import Lock
+
+    from open_energy_planner.appliances.cycles.service import ApplianceService
+    from open_energy_planner.contracts.storage import ContractStore
+    from open_energy_planner.demand.runtime import DemandRuntime
+    from open_energy_planner.home_assistant.catalogue import HACatalogue
+    from open_energy_planner.home_assistant.observations import SourceConfiguration
+    from open_energy_planner.installation.storage import InstallationStore
+    from open_energy_planner.planning import InputSnapshot
+    from open_energy_planner.solar.runtime import SolarRuntime
+
 
 PANEL_CHANGE_NOTICE_MINUTES = 5
 _LOGGER = logging.getLogger(__name__)
@@ -68,36 +85,49 @@ def _retained_batteries(batteries, hints):
     return retained
 
 
-class SetupDiscovery:
-    """Reconcile authenticated HA metadata with current installation and retained domain settings."""
+def _confirmable_source(identity, available):
+    """Check that the configured source has a supported current descriptor."""
+    if not isinstance(identity, str) or len(identity) > MAX_ENTITY_ID_LENGTH:
+        return False
+    return (
+        identity.partition(".")[0] in ("sensor", "binary_sensor", "water_heater", "climate")
+        and identity in available
+    )
 
-    def __init__(
-        self,
-        catalogue,
-        installation,
-        demand,
-        solar,
-        lock,
-        live,
-        persist,
-        required,
-        contracts,
-        appliances,
-        source_entities,
-    ):
-        """Borrow stores and the current binding projection under the shared configuration lock."""
-        self.catalogue = catalogue
-        self.installation = installation
-        self.demand = demand
-        self.solar = solar
-        self.lock = lock
-        self.live = live
-        self.persist = persist
-        self.required = required
-        self.contracts = contracts
-        self.appliances = appliances
-        self.source_entities = source_entities
-        self.panel_changes = {}
+
+class _DiscoveryInputs(Protocol):
+    """The observation capability borrowed from the app's composition root."""
+
+    configuration: SourceConfiguration | None
+    current_snapshot: InputSnapshot | None
+    configuration_issue: Callable[[], str | None]
+
+    def install_configuration(self, configuration: SourceConfiguration) -> None:
+        """Install the source bindings after their configuration was stored."""
+
+    def invalidate(self, reason: str) -> None:
+        """Revoke planning readiness when source ownership changes."""
+
+    async def refresh_async(self) -> None:
+        """Refresh readiness after applying confirmed source ownership."""
+
+
+@dataclass(eq=False, repr=False, kw_only=True)
+class SetupDiscovery:
+    """Reconcile authenticated HA metadata under the caller's shared configuration lock."""
+
+    catalogue: HACatalogue
+    installation: InstallationStore
+    demand: DemandRuntime
+    solar: SolarRuntime
+    lock: Lock
+    live: _DiscoveryInputs | None
+    persist: Callable[..., Awaitable[None]]
+    required: bool
+    contracts: ContractStore | None
+    appliances: ApplianceService | None
+    source_entities: Callable[[], list[str]]
+    panel_changes: dict = field(default_factory=dict, init=False)
 
     def panel_settings(self):
         """Present last-known ownership separately from whether fresh metadata is currently readable."""
@@ -335,13 +365,8 @@ class SetupDiscovery:
         available = {
             entity["entity_id"] for entity in (self.catalogue.value or {}).get("entities", ())
         }
-        if not isinstance(identities, list) or any(
-            not isinstance(identity, str)
-            or len(identity) > MAX_ENTITY_ID_LENGTH
-            or identity.partition(".")[0]
-            not in ("sensor", "binary_sensor", "water_heater", "climate")
-            or identity not in available
-            for identity in identities
+        if not isinstance(identities, list) or not all(
+            _confirmable_source(identity, available) for identity in identities
         ):
             raise ValueError("Current sources require fresh discovery")
         self.catalogue.confirm(body["confirmed_revision"], datetime.now(UTC))

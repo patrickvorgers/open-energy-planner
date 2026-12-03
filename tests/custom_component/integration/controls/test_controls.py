@@ -1,6 +1,8 @@
 """Verify real HA entities, command freshness, controls and safe state transitions."""
 
 import asyncio
+from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
@@ -11,10 +13,18 @@ pytest.importorskip(
 )
 
 from aiohttp import ClientSession, web
+from homeassistant.components.energy.data import async_get_manager
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr
+from homeassistant.helpers import entity_registry as er
 from homeassistant.setup import async_setup_component
 from homeassistant.util import dt as dt_util
 
 from custom_components.open_energy_planner.const import DOMAIN
+from test_environment.oep_test_fixture.ev import DATA_KEY, setup_ev
+from tests.app.ev.support.devices import CAR, OTHER_CAR, POINT
 from tests.custom_component.support.chain import (
     COMPONENT,
     TOKEN,
@@ -26,528 +36,691 @@ from tests.custom_component.support.chain import (
 from tests.ha_contract.support.commands import command_plan
 
 
+@dataclass(frozen=True)
+class _FixtureEv:
+    """Bind the simulated wallbox and registry to the running native entry."""
+
+    hass: HomeAssistant
+    entry: ConfigEntry
+
+    @property
+    def coordinator(self):
+        """Return the installed integration coordinator for this entry."""
+        return self.entry.runtime_data
+
+    @property
+    def fixture(self):
+        """Read only the simulated vehicle and wallbox meters."""
+        return self.hass.data[DATA_KEY]
+
+    @property
+    def registry(self):
+        """Return the real HA entity registry."""
+        return er.async_get(self.hass)
+
+    def entity(self, domain, identity, key):
+        """Resolve the virtual identity independently of HA-generated display names."""
+        value = self.registry.async_get_entity_id(
+            domain, DOMAIN, f"{self.entry.entry_id}_ev_{identity}_{key}"
+        )
+        assert value is not None
+        return value
+
+
+@dataclass(frozen=True)
+class _ActiveEvPlan:
+    """Keep the plan and entity identities used through cancellation and reconnect."""
+
+    plan: dict
+    now: datetime
+    nonce: str
+    permission: str
+    power: str
+    retained_battery: object
+
+
+async def _seed_ev_fixture(hass, entry):
+    """Register synthetic Recorder and EV sources for the test entry."""
+    hass.states.async_set(
+        "sensor.ev_grid", 0, {"unit_of_measurement": "W", "device_class": "power"}
+    )
+    hass.states.async_set(
+        "sensor.ev_import",
+        100,
+        {
+            "unit_of_measurement": "kWh",
+            "device_class": "energy",
+            "state_class": "total_increasing",
+        },
+    )
+    await configure_energy(
+        hass,
+        entry,
+        [
+            {
+                "type": "grid",
+                "stat_energy_from": "sensor.ev_import",
+                "stat_rate": "sensor.ev_grid",
+            }
+        ],
+    )
+    await setup_ev(hass, entry)
+
+
+async def _configure_fixture_ev(native, url):
+    """Load the live catalogue before committing both vehicle identities and the paired wallbox."""
+    coordinator, hass, fixture = native.coordinator, native.hass, native.fixture
+    async with ClientSession(headers={"Authorization": f"Bearer {TOKEN}"}) as session:
+        async with session.post(url + "/v1/ha/source-choices/ev", json={}) as response:
+            assert response.status == 200
+            assert (await response.json())["pending"]
+        await coordinator.sync()
+        async with session.get(url + "/v1/ha/source-choices/ev") as response:
+            assert response.status == 200
+            choices = await response.json()
+        assert not choices["pending"] and not choices["failed"]
+        assert {car["soc"] for car in fixture["cars"]} <= {
+            entity["entity_id"] for entity in choices["catalogue"]["entities"]
+        }
+        async with session.get(url + "/v1/ev") as response:
+            state = await response.json()
+        configuration = {
+            "vehicles": [
+                {
+                    "id": vehicle_id,
+                    "soc_entity": fixture["cars"][vehicle_index]["soc"],
+                    "capacity_kwh": capacity_kwh,
+                    "maximum_w": maximum_w,
+                    "target_soc": 80,
+                    "departure_time": "07:00",
+                }
+                for vehicle_index, (vehicle_id, capacity_kwh, maximum_w) in enumerate(
+                    ((CAR, 60, 11000), (OTHER_CAR, 40, 7400))
+                )
+            ],
+            "points": [
+                {
+                    "id": POINT,
+                    "energy_entity": fixture["points"][0]["energy"],
+                    "power_entity": fixture["points"][0]["power"],
+                    "connected_entity": fixture["points"][0]["connected"],
+                    "minimum_w": 1400,
+                    "maximum_w": 11000,
+                    "control": "variable",
+                    "vehicle_ids": [CAR, OTHER_CAR],
+                }
+            ],
+        }
+        async with session.post(
+            url + "/v1/ev/configuration",
+            json={
+                "configuration": configuration,
+                "expected_version": state["configuration_version"],
+            },
+        ) as response:
+            assert response.status == 200, await response.text()
+    await coordinator.sync()
+    await hass.async_block_till_done()
+
+
+async def _assert_charge_request_controls(native):
+    """Preserve defaults while native controls edit, cancel and repeat the same charge request."""
+    hass, coordinator = native.hass, native.coordinator
+    registry, entity = native.registry, native.entity
+    target = entity("number", OTHER_CAR, "target_soc")
+    daily = entity("time", OTHER_CAR, "departure_time")
+    assert hass.states.get(target).state == "unavailable"
+    await hass.services.async_call(
+        "button",
+        "press",
+        {"entity_id": entity("button", OTHER_CAR, "schedule_charging")},
+        blocking=True,
+    )
+    vehicle = next(car for car in coordinator.ev["vehicles"] if car["id"] == OTHER_CAR)
+    assert vehicle["charging_request"]["repeat_weekdays"] == []
+    await hass.services.async_call(
+        "number", "set_value", {"entity_id": target, "value": 85}, blocking=True
+    )
+    # Move the 07:00 default later so the saved date still has a future deadline.
+    await hass.services.async_call(
+        "time", "set_value", {"entity_id": daily, "time": "07:30:00"}, blocking=True
+    )
+    assert hass.states.get(target).state == "85.0"
+    assert hass.states.get(daily).state == "07:30:00"
+    vehicle = next(car for car in coordinator.ev["vehicles"] if car["id"] == OTHER_CAR)
+    assert vehicle["target_soc"] == 80
+    assert vehicle["departure_time"] == "07:00"
+    assert vehicle["charging_request"]["target_soc"] == 85
+    device_id = registry.async_get(target).device_id
+    request = vehicle["charging_request"]
+    await hass.services.async_call(
+        DOMAIN,
+        "ev_cancel",
+        {
+            "device_id": device_id,
+            "request_id": request["id"],
+            "expected_version": request["version"],
+        },
+        blocking=True,
+    )
+    assert hass.states.get(target).state == "unavailable"
+    request_id = str(uuid4())
+    schedule = {
+        "device_id": device_id,
+        "request_id": request_id,
+        "target_soc": 85,
+        "departure": (dt_util.utcnow() + timedelta(hours=12)).isoformat(),
+        "repeat_weekdays": [0, 2, 4],
+    }
+    for _ in range(2):
+        await hass.services.async_call(DOMAIN, "ev_schedule", schedule, blocking=True)
+    vehicle = next(car for car in coordinator.ev["vehicles"] if car["id"] == OTHER_CAR)
+    assert vehicle["charging_request"]["id"] == request_id
+    assert vehicle["charging_request"]["repeat_weekdays"] == [0, 2, 4]
+    assert vehicle["target_soc"] == 80
+    return device_id
+
+
+async def _assert_selected_vehicle_identity(native):
+    """Keep car B selected even when both devices have the same user-facing name."""
+    hass, coordinator, fixture = native.hass, native.coordinator, native.fixture
+    registry, entity = native.registry, native.entity
+    car_select = entity("select", POINT, "vehicle")
+    await hass.services.async_call(
+        "oep_test_fixture",
+        "ev_connect",
+        {"point": 0, "vehicle": 1, "connected": True},
+        blocking=True,
+    )
+    await coordinator.sync()
+    await hass.async_block_till_done()
+    assert hass.states.get(car_select).state == "Test car B"
+    assert hass.states.get(car_select).attributes["options"] == [
+        "Unknown",
+        "Test car A",
+        "Test car B",
+    ]
+    devices = dr.async_get(hass)
+    for car in fixture["cars"]:
+        registered = registry.async_get(car["soc"])
+        assert registered is not None and registered.device_id is not None
+        devices.async_update_device(registered.device_id, name_by_user="Shared car")
+    await hass.async_block_till_done()
+    await coordinator.sync()
+    await hass.async_block_till_done()
+    car_a = f"Shared car ({fixture['cars'][0]['soc']})"
+    car_b = f"Shared car ({fixture['cars'][1]['soc']})"
+    assert hass.states.get(car_select).state == car_b
+    assert car_a != car_b
+    assert hass.states.get(car_select).attributes["options"] == ["Unknown", car_a, car_b]
+    await hass.services.async_call(
+        "select", "select_option", {"entity_id": car_select, "option": car_b}, blocking=True
+    )
+    await hass.async_block_till_done()
+    assert coordinator.ev["points"][0]["vehicle_id"] == OTHER_CAR
+
+
+async def _install_ev_blueprint(native):
+    """Apply the actual integration blueprint to the exclusively simulated wallbox."""
+    hass, entity = native.hass, native.entity
+    permission, power = (
+        entity("binary_sensor", POINT, "charging"),
+        entity("sensor", POINT, "power"),
+    )
+    assert await async_setup_component(
+        hass,
+        "automation",
+        {
+            "automation": [
+                {
+                    "id": "simulated_ev_chain",
+                    "alias": "Simulated EV chain",
+                    "use_blueprint": {
+                        "path": "open_energy_planner/ev.yaml",
+                        "input": {
+                            "permission": permission,
+                            "power": power,
+                            "charge_action": [
+                                {
+                                    "action": "oep_test_fixture.ev_power",
+                                    "data": {
+                                        "point": 0,
+                                        "power_w": "{{ requested_power_w }}",
+                                    },
+                                }
+                            ],
+                            "stop_action": [
+                                {
+                                    "action": "oep_test_fixture.ev_power",
+                                    "data": {"point": 0, "power_w": 0},
+                                }
+                            ],
+                        },
+                    },
+                }
+            ]
+        },
+    )
+    await hass.async_block_till_done()
+    return permission, power
+
+
+def _ev_and_battery_plan(coordinator):
+    """Build the currently admitted EV nonce and two independent battery intervals."""
+    now = dt_util.utcnow()
+    plan = command_plan(now, powers=(0, 0))
+    plan["config_revision"] = coordinator.schedule.config_revision
+    nonce = coordinator.ev["points"][0]["actual"]["session_id"]
+    plan["ev_context"] = {
+        "revision": coordinator.ev["revision"],
+        "work": [
+            {
+                "point_id": POINT,
+                "vehicle_id": OTHER_CAR,
+                "session_id": nonce,
+                "maximum_w": 7400,
+                "minimum_w": 1400,
+                "control": "variable",
+                "ready_at": now.isoformat(),
+                "deadline": plan["valid_until"],
+            }
+        ],
+    }
+    for step in plan["steps"]:
+        step["devices"] = {
+            POINT: {
+                "kind": "ev",
+                "power_w": 2000,
+                "vehicle_id": OTHER_CAR,
+                "session_id": nonce,
+            }
+        }
+    for step in plan["steps"]:
+        step["devices"]["battery"] = {
+            "kind": "battery",
+            "mode": "fixed_power",
+            "power_w": -1000,
+        }
+    plan["steps"][1]["devices"]["battery"]["power_w"] = -900
+    return plan, now, nonce
+
+
+async def _start_fixture_ev_plan(native):
+    """Only the selected connected wallbox receives charging power while the battery stays independent."""
+    hass, coordinator, fixture = native.hass, native.coordinator, native.fixture
+    permission, power = await _install_ev_blueprint(native)
+    plan, now, nonce = _ev_and_battery_plan(coordinator)
+    coordinator.schedule.accept(plan, now)
+    coordinator.refresh(now)
+    await hass.async_block_till_done()
+    assert hass.states.get(permission).state == "on"
+    assert hass.states.get(power).state == "2000"
+    assert fixture["data"]["points"][0]["power_w"] == 2000
+    assert fixture["data"]["points"][1]["power_w"] == 0
+    retained_battery = next(
+        target for target in coordinator.projection.command.devices if target.kind == "battery"
+    )
+    assert retained_battery.power_w == -1000
+    return _ActiveEvPlan(plan, now, nonce, permission, power, retained_battery)
+
+
+@dataclass(frozen=True)
+class _CancelInterleave:
+    """Carry the paused old snapshot and independently confirmed durable write."""
+
+    snapshot_started: asyncio.Event
+    release_snapshot: asyncio.Event
+    accepted_cancel: asyncio.Event
+    original_snapshot: Callable
+    original_status: Callable
+    original_request: Callable
+    pending_write_permissions: list
+
+
+async def _patch_cancel_interleave(native, active, monkeypatch, lost_reply):
+    """Pause one pre-cancel response, then simulate the documented outage and optional lost reply."""
+    hass, coordinator = native.hass, native.coordinator
+    plan, permission = active.plan, active.permission
+    from copy import deepcopy
+
+    from aiohttp import ClientConnectionError
+
+    original_snapshot, original_request = (
+        coordinator.client.service_requests,
+        coordinator.client.request,
+    )
+    original_status = coordinator.client.plan_status
+    older = await original_snapshot()
+    older.update(
+        ev=deepcopy(coordinator.ev),
+        source="demo",
+        installation={},
+    )
+    earlier_status = {
+        **await original_status(),
+        "enabled": True,
+        "plan_id": plan["plan_id"],
+        "acknowledged_plan": plan["plan_id"],
+    }
+    snapshot_started, release_snapshot, accepted_cancel = (
+        asyncio.Event(),
+        asyncio.Event(),
+        asyncio.Event(),
+    )
+
+    async def delayed_then_disconnected():
+        """Retain one pre-cancel snapshot and fail the subsequent post-write refresh."""
+        if not snapshot_started.is_set():
+            snapshot_started.set()
+            await release_snapshot.wait()
+            return older
+        raise ClientConnectionError("Synthetic app outage after accepted cancel")
+
+    async def status_then_disconnected():
+        """Keep the fixture plan authoritative until the same simulated app outage."""
+        if accepted_cancel.is_set():
+            raise ClientConnectionError("Synthetic command outage after accepted cancel")
+        return earlier_status
+
+    pending_write_permissions = []
+
+    async def confirmed_request(method, path, body=None):
+        """Record durable cancellation acceptance without changing the authentic response."""
+        if lost_reply and path == "/v1/ev/cancel":
+            # A poll can expose still-current server state while the write is pending.
+            coordinator.ev = deepcopy(older["ev"])
+            coordinator.refresh()
+            pending_write_permissions.append(hass.states.get(permission).state)
+        result = await original_request(method, path, body)
+        if path == "/v1/ev/cancel":
+            accepted_cancel.set()
+            if lost_reply:
+                raise ClientConnectionError("Synthetic committed cancellation reply loss")
+        return result
+
+    monkeypatch.setattr(coordinator.client, "service_requests", delayed_then_disconnected)
+    monkeypatch.setattr(coordinator.client, "plan_status", status_then_disconnected)
+    monkeypatch.setattr(coordinator.client, "request", confirmed_request)
+    return _CancelInterleave(
+        snapshot_started,
+        release_snapshot,
+        accepted_cancel,
+        original_snapshot,
+        original_status,
+        original_request,
+        pending_write_permissions,
+    )
+
+
+@dataclass(frozen=True)
+class _EvStopEvidence:
+    """Observe actual wallbox zero power and the independent battery transition."""
+
+    stopped: asyncio.Event
+    boundary: asyncio.Event
+    commands: list
+    stop_watch: Callable
+    command_watch: Callable
+
+
+def _watch_ev_stop(native):
+    """Observe real events while the cancelled EV write is accepted."""
+    hass, fixture = native.hass, native.fixture
+    from homeassistant.core import callback
+    from homeassistant.helpers.event import async_track_state_change_event
+
+    stopped, boundary_event = asyncio.Event(), asyncio.Event()
+    command_events = []
+
+    @callback
+    def observe_stop(event):
+        """A measured zero-power transition proves the asynchronous simulated stop ran."""
+        state = event.data.get("new_state")
+        if state is not None and float(state.state) == 0:
+            stopped.set()
+
+    @callback
+    def observe_command(event):
+        """Retain actual command events and identify the independent second battery interval."""
+        command_events.append(event.data)
+        if event.data.get("devices", {}).get("battery", {}).get("power_w") == -900:
+            boundary_event.set()
+
+    stop_watch = async_track_state_change_event(hass, [fixture["points"][0]["power"]], observe_stop)
+    command_watch = hass.bus.async_listen(DOMAIN + "_command", observe_command)
+    return _EvStopEvidence(stopped, boundary_event, command_events, stop_watch, command_watch)
+
+
+def _cancel_request_from_native(native, cancel_path, device_id):
+    """Use the exact native button identity or the same declared durable service request."""
+    coordinator, entity = native.coordinator, native.entity
+    vehicle = next(car for car in coordinator.ev["vehicles"] if car["id"] == OTHER_CAR)
+    request = vehicle["charging_request"]
+    if cancel_path == "button":
+        domain, action, payload = (
+            "button",
+            "press",
+            {"entity_id": entity("button", OTHER_CAR, "cancel_charging")},
+        )
+    else:
+        domain, action, payload = (
+            DOMAIN,
+            "ev_cancel",
+            {
+                "device_id": device_id,
+                "request_id": request["id"],
+                "expected_version": request["version"],
+            },
+        )
+    return domain, action, payload
+
+
+async def _cancel_during_native_snapshot(native, active, interleave, request, lost_reply):
+    """Prove local stop stays durable across a delayed read and an unrelated battery boundary."""
+    hass, coordinator, fixture = native.hass, native.coordinator, native.fixture
+    permission, retained_battery, now = active.permission, active.retained_battery, active.now
+    evidence = _watch_ev_stop(native)
+    command_events = evidence.commands
+    pending_write_permissions = interleave.pending_write_permissions
+    cancel_path, device_id = request
+    tasks = []
+    try:
+        tasks.append(asyncio.create_task(coordinator.sync()))
+        await asyncio.wait_for(interleave.snapshot_started.wait(), timeout=5)
+        domain, action, payload = _cancel_request_from_native(native, cancel_path, device_id)
+        tasks.append(
+            asyncio.create_task(hass.services.async_call(domain, action, payload, blocking=True))
+        )
+        await asyncio.wait_for(interleave.accepted_cancel.wait(), timeout=5)
+        assert hass.states.get(permission).state == "off"
+        await asyncio.wait_for(evidence.stopped.wait(), timeout=5)
+        assert fixture["data"]["points"][0]["power_w"] == 0
+        assert retained_battery in coordinator.projection.command.devices
+        assert command_events
+        if lost_reply:
+            assert pending_write_permissions == ["off"]
+        assert all(
+            event["devices"][POINT]["power_w"] is None
+            for event in command_events
+            if POINT in event.get("devices", {})
+        )
+        assert command_events[-1]["devices"][POINT]["power_w"] is None
+        coordinator.refresh(now + timedelta(seconds=31))
+        await asyncio.wait_for(evidence.boundary.wait(), timeout=5)
+        assert command_events[-1]["devices"][POINT]["power_w"] is None
+        assert command_events[-1]["devices"]["battery"]["power_w"] == -900
+        assert fixture["data"]["points"][0]["power_w"] == 0
+        coordinator.refresh()
+    finally:
+        interleave.release_snapshot.set()
+        try:
+            outcomes = await asyncio.wait_for(
+                asyncio.gather(*tasks, return_exceptions=True), timeout=5
+            )
+        finally:
+            evidence.stop_watch()
+            evidence.command_watch()
+    return outcomes
+
+
+async def _assert_durable_ev_cancellation(native, active, monkeypatch, request, lost_reply):
+    """Check accepted cancellation with and without the reply and restore actual transport."""
+    hass, coordinator, fixture = native.hass, native.coordinator, native.fixture
+    permission, retained_battery = active.permission, active.retained_battery
+    interleave = await _patch_cancel_interleave(native, active, monkeypatch, lost_reply)
+    outcomes = await _cancel_during_native_snapshot(native, active, interleave, request, lost_reply)
+    assert outcomes[0] is None
+    if lost_reply:
+        assert isinstance(outcomes[1], HomeAssistantError)
+    else:
+        assert outcomes[1] is None
+    assert hass.states.get(permission).state == "off"
+    assert fixture["data"]["points"][0]["power_w"] == 0
+    assert retained_battery in coordinator.projection.command.devices
+    monkeypatch.setattr(coordinator.client, "service_requests", interleave.original_snapshot)
+    monkeypatch.setattr(coordinator.client, "plan_status", interleave.original_status)
+    monkeypatch.setattr(coordinator.client, "request", interleave.original_request)
+    await coordinator.sync()
+    assert (
+        next(car for car in coordinator.ev["vehicles"] if car["id"] == OTHER_CAR)[
+            "charging_request"
+        ]
+        is None
+    )
+
+
+async def _resume_fixture_ev(native, active, device_id):
+    """Restart only after the new departure request is represented by a fresh accepted plan."""
+    hass, coordinator = native.hass, native.coordinator
+    plan, permission, power = active.plan, active.permission, active.power
+    await hass.services.async_call(
+        DOMAIN,
+        "ev_schedule",
+        {
+            "device_id": device_id,
+            "request_id": str(uuid4()),
+            "target_soc": 85,
+            "departure": (dt_util.utcnow() + timedelta(hours=12)).isoformat(),
+        },
+        blocking=True,
+    )
+    assert hass.states.get(permission).state == "off"
+    plan["ev_context"]["revision"] = coordinator.ev["revision"]
+    plan["plan_id"] = str(uuid4())
+    plan["generated_at"] = dt_util.utcnow().isoformat()
+    coordinator.schedule.accept(plan, dt_util.utcnow())
+    coordinator.refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get(permission).state == "on"
+    assert hass.states.get(power).state == "2000"
+
+
+async def _withdraw_at_current_car_target(native, active):
+    """Reject stale or other-car values and stop only when the current vehicle reaches its target."""
+    hass, coordinator, fixture = native.hass, native.coordinator, native.fixture
+    permission, power, nonce = active.permission, active.power, active.nonce
+    coordinator.service_cancel()
+    coordinator.service_cancel = None
+    coordinator.plan_watch_task.cancel()
+    await asyncio.gather(coordinator.plan_watch_task, return_exceptions=True)
+    installed_plan = coordinator.schedule.plan
+    vehicle = next(car for car in coordinator.ev["vehicles"] if car["id"] == OTHER_CAR)
+    anchored_at = datetime.fromisoformat(vehicle["actual"]["observed_at"])
+    old_sample = (anchored_at - timedelta(seconds=1)).isoformat()
+    soc_entity = fixture["cars"][1]["soc"]
+    for value in ("unavailable", "95"):
+        hass.states.async_set(
+            soc_entity, value, {"unit_of_measurement": "%", "Last updated": old_sample}
+        )
+        await hass.async_block_till_done()
+        assert hass.states.get(permission).state == "on"
+        assert hass.states.get(power).state == "2000"
+    await hass.services.async_call(
+        "oep_test_fixture", "ev_soc", {"vehicle": 0, "soc": 95}, blocking=True
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get(permission).state == "on"
+    await hass.services.async_call(
+        "oep_test_fixture", "ev_soc", {"vehicle": 1, "soc": 85}, blocking=True
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get(permission).state == "off"
+    assert hass.states.get(power).state == "0"
+    assert fixture["data"]["points"][0]["power_w"] == 0
+    assert coordinator.schedule.plan is installed_plan
+    assert coordinator.ev_sessions[POINT]["session_id"] == nonce
+    return soc_entity, old_sample
+
+
+async def _assert_ev_reconnect_rejects_old_nonce(native, active, sample):
+    """Keep the old command unusable after a new physical session without an app sync."""
+    hass, coordinator, fixture = native.hass, native.coordinator, native.fixture
+    permission, power, nonce = active.permission, active.power, active.nonce
+    soc_entity, old_sample = sample
+    for value in ("unavailable", "50"):
+        hass.states.async_set(
+            soc_entity, value, {"unit_of_measurement": "%", "Last updated": old_sample}
+        )
+        await hass.async_block_till_done()
+        assert hass.states.get(permission).state == "off"
+        assert hass.states.get(power).state == "0"
+    await hass.services.async_call(
+        "oep_test_fixture", "ev_soc", {"vehicle": 1, "soc": 50}, blocking=True
+    )
+    await hass.services.async_call(
+        "oep_test_fixture",
+        "ev_connect",
+        {"point": 0, "vehicle": 1, "connected": False},
+        blocking=True,
+    )
+    coordinator.refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get(permission).state == "off"
+    assert fixture["data"]["points"][0]["power_w"] == 0
+    assert len((await async_get_manager(hass)).data["device_consumption"]) == 2
+    await hass.services.async_call(
+        "oep_test_fixture",
+        "ev_connect",
+        {"point": 0, "vehicle": 1, "connected": True},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+    # No app sync occurs across the physical reconnect. The old nonce must stay unusable.
+    assert coordinator.ev_sessions[POINT]["session_id"] != nonce
+    assert coordinator.ev_sessions[POINT]["connected"] is True
+    coordinator.refresh()
+    await hass.async_block_till_done()
+    assert hass.states.get(permission).state == "off"
+    assert fixture["data"]["points"][0]["power_w"] == 0
+
+
 @pytest.mark.parametrize("cancel_path", ["button", "service"])
 @pytest.mark.parametrize("lost_reply", [False, True])
 def test_ev_native_controls_explicit_identity_blueprint_and_local_withdrawal(
     monkeypatch, cancel_path, lost_reply
 ):
     """Real HA selects car B, persists its target/departure and drives only a simulated wallbox. SoC/identity loss withdraw permission."""
-    from homeassistant.components.energy.data import async_get_manager
-    from homeassistant.helpers import device_registry as dr
-    from homeassistant.helpers import entity_registry as er
-
-    from test_environment.oep_test_fixture.ev import DATA_KEY, setup_ev
-    from tests.app.ev.support.devices import CAR, OTHER_CAR, POINT
 
     async def scenario():
-        """Select car B and charge through the blueprint. Target SoC and disconnect withdraw permission. Reconnect rejects the old session."""
+        """Select, cancel and reconnect through the same actual paired native session."""
         async with running_chain(live=True, recorder=True, peer_gateway=True) as (
             hass,
             entry,
             url,
             _root,
         ):
-            hass.states.async_set(
-                "sensor.ev_grid", 0, {"unit_of_measurement": "W", "device_class": "power"}
+            await _seed_ev_fixture(hass, entry)
+            native = _FixtureEv(hass, entry)
+            await _configure_fixture_ev(native, url)
+            device_id = await _assert_charge_request_controls(native)
+            await _assert_selected_vehicle_identity(native)
+            active = await _start_fixture_ev_plan(native)
+            await _assert_durable_ev_cancellation(
+                native, active, monkeypatch, (cancel_path, device_id), lost_reply
             )
-            hass.states.async_set(
-                "sensor.ev_import",
-                100,
-                {
-                    "unit_of_measurement": "kWh",
-                    "device_class": "energy",
-                    "state_class": "total_increasing",
-                },
-            )
-            await configure_energy(
-                hass,
-                entry,
-                [
-                    {
-                        "type": "grid",
-                        "stat_energy_from": "sensor.ev_import",
-                        "stat_rate": "sensor.ev_grid",
-                    }
-                ],
-            )
-            await setup_ev(hass, entry)
-            coordinator = entry.runtime_data
-            fixture = hass.data[DATA_KEY]
-            async with ClientSession(headers={"Authorization": f"Bearer {TOKEN}"}) as session:
-                async with session.post(url + "/v1/ha/source-choices/ev", json={}) as response:
-                    assert response.status == 200
-                    assert (await response.json())["pending"]
-                await coordinator.sync()
-                async with session.get(url + "/v1/ha/source-choices/ev") as response:
-                    assert response.status == 200
-                    choices = await response.json()
-                assert not choices["pending"] and not choices["failed"]
-                assert {car["soc"] for car in fixture["cars"]} <= {
-                    entity["entity_id"] for entity in choices["catalogue"]["entities"]
-                }
-                async with session.get(url + "/v1/ev") as response:
-                    state = await response.json()
-                configuration = {
-                    "vehicles": [
-                        {
-                            "id": vehicle_id,
-                            "soc_entity": fixture["cars"][vehicle_index]["soc"],
-                            "capacity_kwh": capacity_kwh,
-                            "maximum_w": maximum_w,
-                            "target_soc": 80,
-                            "departure_time": "07:00",
-                        }
-                        for vehicle_index, (vehicle_id, capacity_kwh, maximum_w) in enumerate(
-                            ((CAR, 60, 11000), (OTHER_CAR, 40, 7400))
-                        )
-                    ],
-                    "points": [
-                        {
-                            "id": POINT,
-                            "energy_entity": fixture["points"][0]["energy"],
-                            "power_entity": fixture["points"][0]["power"],
-                            "connected_entity": fixture["points"][0]["connected"],
-                            "minimum_w": 1400,
-                            "maximum_w": 11000,
-                            "control": "variable",
-                            "vehicle_ids": [CAR, OTHER_CAR],
-                        }
-                    ],
-                }
-                async with session.post(
-                    url + "/v1/ev/configuration",
-                    json={
-                        "configuration": configuration,
-                        "expected_version": state["configuration_version"],
-                    },
-                ) as response:
-                    assert response.status == 200, await response.text()
-            await coordinator.sync()
-            await hass.async_block_till_done()
-            registry = er.async_get(hass)
-
-            def entity(domain, identity, key):
-                """Resolve the exact virtual registry identity, independent of HA-generated display entity names."""
-                value = registry.async_get_entity_id(
-                    domain, DOMAIN, f"{entry.entry_id}_ev_{identity}_{key}"
-                )
-                assert value is not None
-                return value
-
-            car_select = entity("select", POINT, "vehicle")
-            target = entity("number", OTHER_CAR, "target_soc")
-            daily = entity("time", OTHER_CAR, "departure_time")
-            assert hass.states.get(target).state == "unavailable"
-            await hass.services.async_call(
-                "button",
-                "press",
-                {"entity_id": entity("button", OTHER_CAR, "schedule_charging")},
-                blocking=True,
-            )
-            vehicle = next(car for car in coordinator.ev["vehicles"] if car["id"] == OTHER_CAR)
-            assert vehicle["charging_request"]["repeat_weekdays"] == []
-            await hass.services.async_call(
-                "number", "set_value", {"entity_id": target, "value": 85}, blocking=True
-            )
-            await hass.services.async_call(
-                "time", "set_value", {"entity_id": daily, "time": "06:30:00"}, blocking=True
-            )
-            assert hass.states.get(target).state == "85.0"
-            assert hass.states.get(daily).state == "06:30:00"
-            vehicle = next(car for car in coordinator.ev["vehicles"] if car["id"] == OTHER_CAR)
-            assert vehicle["target_soc"] == 80
-            assert vehicle["departure_time"] == "07:00"
-            assert vehicle["charging_request"]["target_soc"] == 85
-            device_id = registry.async_get(target).device_id
-            request = vehicle["charging_request"]
-            await hass.services.async_call(
-                DOMAIN,
-                "ev_cancel",
-                {
-                    "device_id": device_id,
-                    "request_id": request["id"],
-                    "expected_version": request["version"],
-                },
-                blocking=True,
-            )
-            assert hass.states.get(target).state == "unavailable"
-            request_id = str(uuid4())
-            schedule = {
-                "device_id": device_id,
-                "request_id": request_id,
-                "target_soc": 85,
-                "departure": (dt_util.utcnow() + timedelta(hours=12)).isoformat(),
-                "repeat_weekdays": [0, 2, 4],
-            }
-            for _ in range(2):
-                await hass.services.async_call(DOMAIN, "ev_schedule", schedule, blocking=True)
-            vehicle = next(car for car in coordinator.ev["vehicles"] if car["id"] == OTHER_CAR)
-            assert vehicle["charging_request"]["id"] == request_id
-            assert vehicle["charging_request"]["repeat_weekdays"] == [0, 2, 4]
-            assert vehicle["target_soc"] == 80
-            await hass.services.async_call(
-                "oep_test_fixture",
-                "ev_connect",
-                {"point": 0, "vehicle": 1, "connected": True},
-                blocking=True,
-            )
-            await coordinator.sync()
-            await hass.async_block_till_done()
-            assert hass.states.get(car_select).state == "Test car B"
-            assert hass.states.get(car_select).attributes["options"] == [
-                "Unknown",
-                "Test car A",
-                "Test car B",
-            ]
-            devices = dr.async_get(hass)
-            for car in fixture["cars"]:
-                registered = registry.async_get(car["soc"])
-                assert registered is not None and registered.device_id is not None
-                devices.async_update_device(registered.device_id, name_by_user="Shared car")
-            await hass.async_block_till_done()
-            await coordinator.sync()
-            await hass.async_block_till_done()
-            car_a = f"Shared car ({fixture['cars'][0]['soc']})"
-            car_b = f"Shared car ({fixture['cars'][1]['soc']})"
-            assert hass.states.get(car_select).state == car_b
-            assert car_a != car_b
-            assert hass.states.get(car_select).attributes["options"] == ["Unknown", car_a, car_b]
-            await hass.services.async_call(
-                "select", "select_option", {"entity_id": car_select, "option": car_b}, blocking=True
-            )
-            await hass.async_block_till_done()
-            assert coordinator.ev["points"][0]["vehicle_id"] == OTHER_CAR
-            permission, power = (
-                entity("binary_sensor", POINT, "charging"),
-                entity("sensor", POINT, "power"),
-            )
-            assert await async_setup_component(
-                hass,
-                "automation",
-                {
-                    "automation": [
-                        {
-                            "id": "simulated_ev_chain",
-                            "alias": "Simulated EV chain",
-                            "use_blueprint": {
-                                "path": "open_energy_planner/ev.yaml",
-                                "input": {
-                                    "permission": permission,
-                                    "power": power,
-                                    "charge_action": [
-                                        {
-                                            "action": "oep_test_fixture.ev_power",
-                                            "data": {
-                                                "point": 0,
-                                                "power_w": "{{ requested_power_w }}",
-                                            },
-                                        }
-                                    ],
-                                    "stop_action": [
-                                        {
-                                            "action": "oep_test_fixture.ev_power",
-                                            "data": {"point": 0, "power_w": 0},
-                                        }
-                                    ],
-                                },
-                            },
-                        }
-                    ]
-                },
-            )
-            await hass.async_block_till_done()
-            now = dt_util.utcnow()
-            plan = command_plan(now, powers=(0, 0))
-            plan["config_revision"] = coordinator.schedule.config_revision
-            nonce = coordinator.ev["points"][0]["actual"]["session_id"]
-            plan["ev_context"] = {
-                "revision": coordinator.ev["revision"],
-                "work": [
-                    {
-                        "point_id": POINT,
-                        "vehicle_id": OTHER_CAR,
-                        "session_id": nonce,
-                        "maximum_w": 7400,
-                        "minimum_w": 1400,
-                        "control": "variable",
-                        "ready_at": now.isoformat(),
-                        "deadline": plan["valid_until"],
-                    }
-                ],
-            }
-            for step in plan["steps"]:
-                step["devices"] = {
-                    POINT: {
-                        "kind": "ev",
-                        "power_w": 2000,
-                        "vehicle_id": OTHER_CAR,
-                        "session_id": nonce,
-                    }
-                }
-            for step in plan["steps"]:
-                step["devices"]["battery"] = {
-                    "kind": "battery",
-                    "mode": "fixed_power",
-                    "power_w": -1000,
-                }
-            plan["steps"][1]["devices"]["battery"]["power_w"] = -900
-            coordinator.schedule.accept(plan, now)
-            coordinator.refresh(now)
-            await hass.async_block_till_done()
-            assert hass.states.get(permission).state == "on"
-            assert hass.states.get(power).state == "2000"
-            assert fixture["data"]["points"][0]["power_w"] == 2000
-            assert fixture["data"]["points"][1]["power_w"] == 0
-            retained_battery = next(
-                target
-                for target in coordinator.projection.command.devices
-                if target.kind == "battery"
-            )
-            assert retained_battery.power_w == -1000
-            from copy import deepcopy
-
-            from aiohttp import ClientConnectionError
-
-            original_snapshot, original_request = (
-                coordinator.client.service_requests,
-                coordinator.client.request,
-            )
-            original_status = coordinator.client.plan_status
-            older = await original_snapshot()
-            older.update(
-                ev=deepcopy(coordinator.ev),
-                source="demo",
-                installation={},
-            )
-            earlier_status = {
-                **await original_status(),
-                "enabled": True,
-                "plan_id": plan["plan_id"],
-                "acknowledged_plan": plan["plan_id"],
-            }
-            snapshot_started, release_snapshot, accepted_cancel = (
-                asyncio.Event(),
-                asyncio.Event(),
-                asyncio.Event(),
-            )
-
-            async def delayed_then_disconnected():
-                """Retain one pre-cancel snapshot and fail the subsequent post-write refresh."""
-                if not snapshot_started.is_set():
-                    snapshot_started.set()
-                    await release_snapshot.wait()
-                    return older
-                raise ClientConnectionError("Synthetic app outage after accepted cancel")
-
-            async def status_then_disconnected():
-                """Keep the fixture plan authoritative until the same simulated app outage."""
-                if accepted_cancel.is_set():
-                    raise ClientConnectionError("Synthetic command outage after accepted cancel")
-                return earlier_status
-
-            pending_write_permissions = []
-
-            async def confirmed_request(method, path, body=None):
-                """Record durable cancellation acceptance without changing the authentic response."""
-                if lost_reply and path == "/v1/ev/cancel":
-                    # A poll can expose still-current server state while the write is pending.
-                    coordinator.ev = deepcopy(older["ev"])
-                    coordinator.refresh()
-                    pending_write_permissions.append(hass.states.get(permission).state)
-                result = await original_request(method, path, body)
-                if path == "/v1/ev/cancel":
-                    accepted_cancel.set()
-                    if lost_reply:
-                        raise ClientConnectionError("Synthetic committed cancellation reply loss")
-                return result
-
-            monkeypatch.setattr(coordinator.client, "service_requests", delayed_then_disconnected)
-            monkeypatch.setattr(coordinator.client, "plan_status", status_then_disconnected)
-            monkeypatch.setattr(coordinator.client, "request", confirmed_request)
-            from homeassistant.core import callback
-            from homeassistant.exceptions import HomeAssistantError
-            from homeassistant.helpers.event import async_track_state_change_event
-
-            stopped, boundary_event = asyncio.Event(), asyncio.Event()
-            command_events = []
-
-            @callback
-            def observe_stop(event):
-                """A measured zero-power transition proves the asynchronous simulated stop ran."""
-                state = event.data.get("new_state")
-                if state is not None and float(state.state) == 0:
-                    stopped.set()
-
-            @callback
-            def observe_command(event):
-                """Retain actual command events and identify the independent second battery interval."""
-                command_events.append(event.data)
-                if event.data.get("devices", {}).get("battery", {}).get("power_w") == -900:
-                    boundary_event.set()
-
-            stop_watch = async_track_state_change_event(
-                hass, [fixture["points"][0]["power"]], observe_stop
-            )
-            command_watch = hass.bus.async_listen(DOMAIN + "_command", observe_command)
-            tasks = []
-            try:
-                tasks.append(asyncio.create_task(coordinator.sync()))
-                await asyncio.wait_for(snapshot_started.wait(), timeout=5)
-                vehicle = next(car for car in coordinator.ev["vehicles"] if car["id"] == OTHER_CAR)
-                request = vehicle["charging_request"]
-                if cancel_path == "button":
-                    domain, action, payload = (
-                        "button",
-                        "press",
-                        {"entity_id": entity("button", OTHER_CAR, "cancel_charging")},
-                    )
-                else:
-                    domain, action, payload = (
-                        DOMAIN,
-                        "ev_cancel",
-                        {
-                            "device_id": device_id,
-                            "request_id": request["id"],
-                            "expected_version": request["version"],
-                        },
-                    )
-                tasks.append(
-                    asyncio.create_task(
-                        hass.services.async_call(domain, action, payload, blocking=True)
-                    )
-                )
-                await asyncio.wait_for(accepted_cancel.wait(), timeout=5)
-                assert hass.states.get(permission).state == "off"
-                await asyncio.wait_for(stopped.wait(), timeout=5)
-                assert fixture["data"]["points"][0]["power_w"] == 0
-                assert retained_battery in coordinator.projection.command.devices
-                assert command_events
-                if lost_reply:
-                    assert pending_write_permissions == ["off"]
-                assert all(
-                    event["devices"][POINT]["power_w"] is None
-                    for event in command_events
-                    if POINT in event.get("devices", {})
-                )
-                assert command_events[-1]["devices"][POINT]["power_w"] is None
-                coordinator.refresh(now + timedelta(seconds=31))
-                await asyncio.wait_for(boundary_event.wait(), timeout=5)
-                assert command_events[-1]["devices"][POINT]["power_w"] is None
-                assert command_events[-1]["devices"]["battery"]["power_w"] == -900
-                assert fixture["data"]["points"][0]["power_w"] == 0
-                coordinator.refresh()
-            finally:
-                release_snapshot.set()
-                try:
-                    outcomes = await asyncio.wait_for(
-                        asyncio.gather(*tasks, return_exceptions=True), timeout=5
-                    )
-                finally:
-                    stop_watch()
-                    command_watch()
-            assert outcomes[0] is None
-            if lost_reply:
-                assert isinstance(outcomes[1], HomeAssistantError)
-            else:
-                assert outcomes[1] is None
-            assert hass.states.get(permission).state == "off"
-            assert fixture["data"]["points"][0]["power_w"] == 0
-            assert retained_battery in coordinator.projection.command.devices
-            monkeypatch.setattr(coordinator.client, "service_requests", original_snapshot)
-            monkeypatch.setattr(coordinator.client, "plan_status", original_status)
-            monkeypatch.setattr(coordinator.client, "request", original_request)
-            await coordinator.sync()
-            assert (
-                next(car for car in coordinator.ev["vehicles"] if car["id"] == OTHER_CAR)[
-                    "charging_request"
-                ]
-                is None
-            )
-            await hass.services.async_call(
-                DOMAIN,
-                "ev_schedule",
-                {
-                    "device_id": device_id,
-                    "request_id": str(uuid4()),
-                    "target_soc": 85,
-                    "departure": (dt_util.utcnow() + timedelta(hours=12)).isoformat(),
-                },
-                blocking=True,
-            )
-            assert hass.states.get(permission).state == "off"
-            plan["ev_context"]["revision"] = coordinator.ev["revision"]
-            plan["plan_id"] = str(uuid4())
-            plan["generated_at"] = dt_util.utcnow().isoformat()
-            coordinator.schedule.accept(plan, dt_util.utcnow())
-            coordinator.refresh()
-            await hass.async_block_till_done()
-            assert hass.states.get(permission).state == "on"
-            assert hass.states.get(power).state == "2000"
-            coordinator.service_cancel()
-            coordinator.service_cancel = None
-            coordinator.plan_watch_task.cancel()
-            await asyncio.gather(coordinator.plan_watch_task, return_exceptions=True)
-            installed_plan = coordinator.schedule.plan
-            vehicle = next(car for car in coordinator.ev["vehicles"] if car["id"] == OTHER_CAR)
-            anchored_at = datetime.fromisoformat(vehicle["actual"]["observed_at"])
-            old_sample = (anchored_at - timedelta(seconds=1)).isoformat()
-            soc_entity = fixture["cars"][1]["soc"]
-            for value in ("unavailable", "95"):
-                hass.states.async_set(
-                    soc_entity, value, {"unit_of_measurement": "%", "Last updated": old_sample}
-                )
-                await hass.async_block_till_done()
-                assert hass.states.get(permission).state == "on"
-                assert hass.states.get(power).state == "2000"
-            await hass.services.async_call(
-                "oep_test_fixture", "ev_soc", {"vehicle": 0, "soc": 95}, blocking=True
-            )
-            await hass.async_block_till_done()
-            assert hass.states.get(permission).state == "on"
-            await hass.services.async_call(
-                "oep_test_fixture", "ev_soc", {"vehicle": 1, "soc": 85}, blocking=True
-            )
-            await hass.async_block_till_done()
-            assert hass.states.get(permission).state == "off"
-            assert hass.states.get(power).state == "0"
-            assert fixture["data"]["points"][0]["power_w"] == 0
-            assert coordinator.schedule.plan is installed_plan
-            assert coordinator.ev_sessions[POINT]["session_id"] == nonce
-            for value in ("unavailable", "50"):
-                hass.states.async_set(
-                    soc_entity, value, {"unit_of_measurement": "%", "Last updated": old_sample}
-                )
-                await hass.async_block_till_done()
-                assert hass.states.get(permission).state == "off"
-                assert hass.states.get(power).state == "0"
-            await hass.services.async_call(
-                "oep_test_fixture", "ev_soc", {"vehicle": 1, "soc": 50}, blocking=True
-            )
-            await hass.services.async_call(
-                "oep_test_fixture",
-                "ev_connect",
-                {"point": 0, "vehicle": 1, "connected": False},
-                blocking=True,
-            )
-            coordinator.refresh()
-            await hass.async_block_till_done()
-            assert hass.states.get(permission).state == "off"
-            assert fixture["data"]["points"][0]["power_w"] == 0
-            assert len((await async_get_manager(hass)).data["device_consumption"]) == 2
-            await hass.services.async_call(
-                "oep_test_fixture",
-                "ev_connect",
-                {"point": 0, "vehicle": 1, "connected": True},
-                blocking=True,
-            )
-            await hass.async_block_till_done()
-            # No app sync occurs across the physical reconnect. The old nonce must stay unusable.
-            assert coordinator.ev_sessions[POINT]["session_id"] != nonce
-            assert coordinator.ev_sessions[POINT]["connected"] is True
-            coordinator.refresh()
-            await hass.async_block_till_done()
-            assert hass.states.get(permission).state == "off"
-            assert fixture["data"]["points"][0]["power_w"] == 0
+            await _resume_fixture_ev(native, active, device_id)
+            sample = await _withdraw_at_current_car_target(native, active)
+            await _assert_ev_reconnect_rejects_old_nonce(native, active, sample)
 
     asyncio.run(scenario())
 
@@ -748,6 +921,236 @@ def test_fixed_pv_export_warning_is_actionable_in_actual_ha(monkeypatch):
     asyncio.run(scenario())
 
 
+@dataclass(frozen=True)
+class _CapabilityEntities:
+    """Hold the registry identities observed before and after capability withdrawal."""
+
+    battery: str
+    solar: str
+    solar_permission: str
+    details: str
+    fixed: str
+    reserve: str
+    capacity: str
+    permission: str
+    wear: str
+
+
+def _independent_unit_capabilities(coordinator):
+    """Define one controllable battery, one controllable PV and one fixed PV meter."""
+    coordinator.devices = [
+        {
+            "id": "store_a",
+            "kind": "battery",
+            "name": "Store A",
+            "reserve_status": "recovery_required",
+            "configured": True,
+            "configuration": {
+                "capacity_kwh": 10,
+                "recover_reserve": True,
+                "calibration_enabled": True,
+                "calibration_interval_days": 14,
+                "calibration_hold_hours": 3,
+                "can_follow_grid": True,
+                "wear_cost_per_kwh": 0.025,
+                "minimum_soc": 20,
+                "charge_limit_w": 2000,
+                "inverter": {
+                    "inverter_id": "hybrid",
+                    "ac_limit_w": 3000,
+                    "efficiency": 0.96,
+                    "hybrid": True,
+                },
+            },
+        },
+        {"id": "roof_a", "kind": "solar", "name": "Roof A"},
+        {
+            "id": "fixed",
+            "kind": "solar",
+            "name": "Fixed PV",
+            "energy_entity": "sensor.fixed_production",
+            "can_curtail": False,
+            "configured": True,
+            "configuration": {"capacity_w": 1200},
+        },
+    ]
+
+
+def _assert_battery_configuration(hass, entry, details_id, solar_id):
+    """Expose the original capacity, inverter efficiency, permission and wear units."""
+    registry = er.async_get(hass)
+    capacity_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.entry_id}_unit_store_a_config_capacity_kwh"
+    )
+    efficiency_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.entry_id}_unit_store_a_config_inverter_efficiency"
+    )
+    assert hass.states.get(capacity_id).state == "10"
+    assert hass.states.get(capacity_id).attributes["unit_of_measurement"] == "kWh"
+    assert hass.states.get(efficiency_id).state == "96.0"
+    assert hass.states.get(efficiency_id).attributes["unit_of_measurement"] == "%"
+    permission_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.entry_id}_unit_store_a_config_can_follow_grid"
+    )
+    wear_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.entry_id}_unit_store_a_config_wear_cost_per_kwh"
+    )
+    assert hass.states.get(permission_id).state == "yes"
+    assert registry.async_get(permission_id).translation_key == "permission"
+    assert registry.async_get(details_id).translation_key == "setup_status"
+    assert registry.async_get(solar_id).translation_key == "solar_enabled"
+    mode_id = registry.async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_unit_store_a_mode")
+    assert registry.async_get(mode_id).translation_key == "battery_mode"
+    assert hass.states.get(wear_id).state == "0.025"
+    assert hass.states.get(wear_id).attributes["cost_basis"] == (
+        "contract_currency_per_internal_discharged_kwh"
+    )
+    return capacity_id, permission_id, wear_id
+
+
+def _assert_battery_reserve_and_calibration(hass, entry):
+    """Keep battery recovery and calibration settings independently addressable."""
+    registry = er.async_get(hass)
+    reserve_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.entry_id}_unit_store_a_reserve_status"
+    )
+    recovery_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.entry_id}_unit_store_a_config_recover_reserve"
+    )
+    assert hass.states.get(reserve_id).state == "recovery_required"
+    assert registry.async_get(reserve_id).translation_key == "reserve_status"
+    assert hass.states.get(recovery_id).state == "yes"
+    for setting_key, expected_state, measurement_unit in (
+        ("calibration_enabled", "yes", None),
+        ("calibration_interval_days", "14", "d"),
+        ("calibration_hold_hours", "3", "h"),
+    ):
+        entity_id = registry.async_get_entity_id(
+            "sensor", DOMAIN, f"{entry.entry_id}_unit_store_a_config_{setting_key}"
+        )
+        assert hass.states.get(entity_id).state == expected_state
+        assert hass.states.get(entity_id).attributes.get("unit_of_measurement") == measurement_unit
+    return reserve_id
+
+
+def _assert_capability_entities(hass, entry):
+    """Validate original installation units, labels and fixed PV availability."""
+    registry = er.async_get(hass)
+    battery_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.entry_id}_unit_store_a_power"
+    )
+    solar_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.entry_id}_unit_roof_a_enabled"
+    )
+    solar_permission_id = registry.async_get_entity_id(
+        "binary_sensor", DOMAIN, f"{entry.entry_id}_unit_roof_a_enabled"
+    )
+    assert (
+        registry.async_get(solar_permission_id).device_id == registry.async_get(solar_id).device_id
+    )
+    assert (
+        registry.async_get_entity_id(
+            "binary_sensor", DOMAIN, f"{entry.entry_id}_unit_fixed_enabled"
+        )
+        is None
+    )
+    details_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.entry_id}_unit_store_a_setup_status"
+    )
+    fixed_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.entry_id}_unit_fixed_config_capacity_w"
+    )
+    capacity_id, permission_id, wear_id = _assert_battery_configuration(
+        hass, entry, details_id, solar_id
+    )
+    assert "capacity_kwh" not in hass.states.get(details_id).attributes
+    assert hass.states.get(fixed_id).state == "1200"
+    meter_id = registry.async_get_entity_id(
+        "sensor", DOMAIN, f"{entry.entry_id}_unit_fixed_config_energy_entity"
+    )
+    assert hass.states.get(meter_id).state == "sensor.fixed_production"
+    assert (
+        registry.async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_unit_fixed_enabled")
+        is None
+    )
+    reserve_id = _assert_battery_reserve_and_calibration(hass, entry)
+    return _CapabilityEntities(
+        battery_id,
+        solar_id,
+        solar_permission_id,
+        details_id,
+        fixed_id,
+        reserve_id,
+        capacity_id,
+        permission_id,
+        wear_id,
+    )
+
+
+def _assert_available_device_targets(hass, coordinator, now, entities):
+    """Show independent battery and solar commands at the same admitted instant."""
+    battery_id, solar_id = entities.battery, entities.solar
+    assert hass.states.get(battery_id).state == "-500"
+    solar = hass.states.get(solar_id)
+    assert solar.state == "off"
+    assert solar.attributes["mode"] == "on_off"
+    assert solar.attributes["applicable"] is True
+    assert solar.attributes["grid_device"] is None
+    assert solar.attributes["measurement_side"] == "solar_production"
+    assert hass.states.get(entities.solar_permission).state == "off"
+    coordinator.refresh(now + timedelta(seconds=31))
+    assert hass.states.get(entities.solar_permission).state == "on"
+    assert hass.states.get(solar_id).state == "on"
+
+
+async def _assert_expired_device_targets(hass, coordinator, now, entities):
+    """Expire commands without losing settings, then reconcile withdrawn PV capabilities."""
+    battery_id, solar_id, details_id, fixed_id = (
+        entities.battery,
+        entities.solar,
+        entities.details,
+        entities.fixed,
+    )
+    reserve_id, capacity_id, permission_id, wear_id = (
+        entities.reserve,
+        entities.capacity,
+        entities.permission,
+        entities.wear,
+    )
+    registry = er.async_get(hass)
+    coordinator.refresh(now + timedelta(hours=2))
+    assert hass.states.get(battery_id).state == "unavailable"
+    assert hass.states.get(entities.solar_permission).state == "unavailable"
+    assert hass.states.get(details_id).state == "configured"
+    assert hass.states.get(reserve_id).state == "recovery_required"
+    coordinator.devices[0]["reserve_status"] = "reserve_satisfied"
+    coordinator.devices[0]["configuration"]["capacity_kwh"] = 12
+    coordinator.devices[0]["configuration"]["can_follow_grid"] = False
+    coordinator.refresh(now + timedelta(hours=2))
+    assert hass.states.get(reserve_id).state == "reserve_satisfied"
+    assert hass.states.get(capacity_id).state == "12"
+    assert hass.states.get(permission_id).state == "no"
+    assert hass.states.get(wear_id).state == "0.025"
+    assert hass.states.get(capacity_id).attributes["unit_of_measurement"] == "kWh"
+    coordinator.devices[1]["can_curtail"] = False
+    coordinator.refresh(now + timedelta(hours=2))
+    await hass.async_block_till_done()
+    assert registry.async_get(entities.solar_permission) is None
+    assert hass.states.get(entities.solar_permission) is None
+    assert registry.async_get(solar_id) is None
+    assert hass.states.get(solar_id) is None
+    coordinator.devices[1]["can_curtail"] = True
+    coordinator.refresh(now + timedelta(hours=2))
+    await hass.async_block_till_done()
+    assert registry.async_get(entities.solar_permission) is not None
+    assert hass.states.get(entities.solar_permission).state == "unavailable"
+    coordinator.devices = [coordinator.devices[0]]
+    coordinator.refresh(now + timedelta(hours=2))
+    await hass.async_block_till_done()
+    assert registry.async_get(fixed_id) is None
+    assert registry.async_get(entities.solar_permission) is None
+
+
 def test_actual_ha_reconciles_per_device_capabilities_and_expires_targets():
     """Independent battery/PV commands create only their configured entities, become unavailable on expiry and are removed on capability withdrawal."""
 
@@ -755,155 +1158,69 @@ def test_actual_ha_reconciles_per_device_capabilities_and_expires_targets():
         """Use the real HA entity platform with a validated local schedule, never hardware services."""
         async with running_chain() as (hass, entry, _url, _root):
             coordinator = entry.runtime_data
-            coordinator.devices = [
-                {
-                    "id": "store_a",
-                    "kind": "battery",
-                    "name": "Store A",
-                    "reserve_status": "recovery_required",
-                    "configured": True,
-                    "configuration": {
-                        "capacity_kwh": 10,
-                        "recover_reserve": True,
-                        "calibration_enabled": True,
-                        "calibration_interval_days": 14,
-                        "calibration_hold_hours": 3,
-                        "can_follow_grid": True,
-                        "wear_cost_per_kwh": 0.025,
-                        "minimum_soc": 20,
-                        "charge_limit_w": 2000,
-                        "inverter": {
-                            "inverter_id": "hybrid",
-                            "ac_limit_w": 3000,
-                            "efficiency": 0.96,
-                            "hybrid": True,
-                        },
-                    },
-                },
-                {"id": "roof_a", "kind": "solar", "name": "Roof A"},
-                {
-                    "id": "fixed",
-                    "kind": "solar",
-                    "name": "Fixed PV",
-                    "energy_entity": "sensor.fixed_production",
-                    "can_curtail": False,
-                    "configured": True,
-                    "configuration": {"capacity_w": 1200},
-                },
-            ]
+            _independent_unit_capabilities(coordinator)
             now = dt_util.utcnow()
             plan = command_plan(now, powers=(0, 0))
-            for step in plan["steps"]:
+            for step_index, step in enumerate(plan["steps"]):
                 step["devices"] = {
                     "store_a": {"kind": "battery", "power_w": -500},
-                    "roof_a": {"kind": "solar", "enabled": False},
+                    "roof_a": {"kind": "solar", "enabled": step_index == 1},
                 }
             coordinator.schedule.accept(plan, now)
             coordinator.refresh(now)
             await hass.async_block_till_done()
-            from homeassistant.helpers import entity_registry as er
+            entities = _assert_capability_entities(hass, entry)
+            _assert_available_device_targets(hass, coordinator, now, entities)
+            await _assert_expired_device_targets(hass, coordinator, now, entities)
 
-            registry = er.async_get(hass)
-            battery_id = registry.async_get_entity_id(
-                "sensor", DOMAIN, f"{entry.entry_id}_unit_store_a_power"
-            )
-            solar_id = registry.async_get_entity_id(
-                "sensor", DOMAIN, f"{entry.entry_id}_unit_roof_a_enabled"
-            )
-            details_id = registry.async_get_entity_id(
-                "sensor", DOMAIN, f"{entry.entry_id}_unit_store_a_setup_status"
-            )
-            fixed_id = registry.async_get_entity_id(
-                "sensor", DOMAIN, f"{entry.entry_id}_unit_fixed_config_capacity_w"
-            )
-            capacity_id = registry.async_get_entity_id(
-                "sensor", DOMAIN, f"{entry.entry_id}_unit_store_a_config_capacity_kwh"
-            )
-            efficiency_id = registry.async_get_entity_id(
-                "sensor", DOMAIN, f"{entry.entry_id}_unit_store_a_config_inverter_efficiency"
-            )
-            assert hass.states.get(capacity_id).state == "10"
-            assert hass.states.get(capacity_id).attributes["unit_of_measurement"] == "kWh"
-            assert hass.states.get(efficiency_id).state == "96.0"
-            assert hass.states.get(efficiency_id).attributes["unit_of_measurement"] == "%"
-            permission_id = registry.async_get_entity_id(
-                "sensor", DOMAIN, f"{entry.entry_id}_unit_store_a_config_can_follow_grid"
-            )
-            wear_id = registry.async_get_entity_id(
-                "sensor", DOMAIN, f"{entry.entry_id}_unit_store_a_config_wear_cost_per_kwh"
-            )
-            assert hass.states.get(permission_id).state == "yes"
-            assert registry.async_get(permission_id).translation_key == "permission"
-            assert registry.async_get(details_id).translation_key == "setup_status"
-            assert registry.async_get(solar_id).translation_key == "solar_enabled"
-            mode_id = registry.async_get_entity_id(
-                "sensor", DOMAIN, f"{entry.entry_id}_unit_store_a_mode"
-            )
-            assert registry.async_get(mode_id).translation_key == "battery_mode"
-            assert hass.states.get(wear_id).state == "0.025"
-            assert hass.states.get(wear_id).attributes["cost_basis"] == (
-                "contract_currency_per_internal_discharged_kwh"
-            )
-            assert "capacity_kwh" not in hass.states.get(details_id).attributes
-            assert hass.states.get(fixed_id).state == "1200"
-            meter_id = registry.async_get_entity_id(
-                "sensor", DOMAIN, f"{entry.entry_id}_unit_fixed_config_energy_entity"
-            )
-            assert hass.states.get(meter_id).state == "sensor.fixed_production"
-            assert (
-                registry.async_get_entity_id(
-                    "sensor", DOMAIN, f"{entry.entry_id}_unit_fixed_enabled"
-                )
-                is None
-            )
-            reserve_id = registry.async_get_entity_id(
-                "sensor", DOMAIN, f"{entry.entry_id}_unit_store_a_reserve_status"
-            )
-            recovery_id = registry.async_get_entity_id(
-                "sensor", DOMAIN, f"{entry.entry_id}_unit_store_a_config_recover_reserve"
-            )
-            assert hass.states.get(reserve_id).state == "recovery_required"
-            assert registry.async_get(reserve_id).translation_key == "reserve_status"
-            assert hass.states.get(recovery_id).state == "yes"
-            for setting_key, expected_state, measurement_unit in (
-                ("calibration_enabled", "yes", None),
-                ("calibration_interval_days", "14", "d"),
-                ("calibration_hold_hours", "3", "h"),
-            ):
-                entity_id = registry.async_get_entity_id(
-                    "sensor", DOMAIN, f"{entry.entry_id}_unit_store_a_config_{setting_key}"
-                )
-                assert hass.states.get(entity_id).state == expected_state
-                assert (
-                    hass.states.get(entity_id).attributes.get("unit_of_measurement")
-                    == measurement_unit
-                )
-            assert hass.states.get(battery_id).state == "-500"
-            solar = hass.states.get(solar_id)
-            assert solar.state == "off"
-            assert solar.attributes["mode"] == "on_off"
-            assert solar.attributes["applicable"] is True
-            assert solar.attributes["grid_device"] is None
-            assert solar.attributes["measurement_side"] == "solar_production"
-            coordinator.refresh(now + timedelta(hours=2))
-            assert hass.states.get(battery_id).state == "unavailable"
-            assert hass.states.get(details_id).state == "configured"
-            assert hass.states.get(reserve_id).state == "recovery_required"
-            coordinator.devices[0]["reserve_status"] = "reserve_satisfied"
-            coordinator.devices[0]["configuration"]["capacity_kwh"] = 12
-            coordinator.devices[0]["configuration"]["can_follow_grid"] = False
-            coordinator.refresh(now + timedelta(hours=2))
-            assert hass.states.get(reserve_id).state == "reserve_satisfied"
-            assert hass.states.get(capacity_id).state == "12"
-            assert hass.states.get(permission_id).state == "no"
-            assert hass.states.get(wear_id).state == "0.025"
-            assert hass.states.get(capacity_id).attributes["unit_of_measurement"] == "kWh"
-            coordinator.devices = [coordinator.devices[0]]
-            coordinator.refresh(now + timedelta(hours=2))
+    asyncio.run(scenario())
+
+
+def test_solar_permission_returns_when_capability_is_restored_during_removal(monkeypatch):
+    """Restore curtailment while removal is pending and recover the entity without another refresh."""
+    from custom_components.open_energy_planner.device_sensors import SolarProductionPermitted
+
+    async def scenario():
+        """Pause the real binary entity removal while a fresh catalogue is published."""
+        async with running_chain() as (hass, entry, _url, _root):
+            coordinator = entry.runtime_data
+            _independent_unit_capabilities(coordinator)
+            now = dt_util.utcnow()
+            plan = command_plan(now, powers=(0, 0))
+            for step in plan["steps"]:
+                step["devices"] = {"roof_a": {"kind": "solar", "enabled": True}}
+            coordinator.schedule.accept(plan, now)
+            coordinator.refresh(now)
             await hass.async_block_till_done()
-            assert registry.async_get(fixed_id) is None
-            assert registry.async_get(solar_id) is None
-            assert hass.states.get(solar_id) is None
+            solar_permission_id = er.async_get(hass).async_get_entity_id(
+                "binary_sensor", DOMAIN, f"{entry.entry_id}_unit_roof_a_enabled"
+            )
+            assert hass.states.get(solar_permission_id).state == "on"
+
+            removal_started = asyncio.Event()
+            allow_removal = asyncio.Event()
+            original_remove = SolarProductionPermitted.async_remove
+
+            async def delayed_remove(entity, *args, **kwargs):
+                """Wait at the withdrawal boundary before removing the real HA entity."""
+                removal_started.set()
+                await allow_removal.wait()
+                await original_remove(entity, *args, **kwargs)
+
+            monkeypatch.setattr(SolarProductionPermitted, "async_remove", delayed_remove)
+            try:
+                coordinator.devices[1]["can_curtail"] = False
+                coordinator.refresh(now)
+                await asyncio.wait_for(removal_started.wait(), timeout=5)
+                coordinator.devices[1]["can_curtail"] = True
+                coordinator.refresh(now)
+            finally:
+                allow_removal.set()
+
+            await hass.async_block_till_done()
+            restored_state = hass.states.get(solar_permission_id)
+            assert restored_state is not None
+            assert restored_state.state == "on"
 
     asyncio.run(scenario())
 
@@ -1315,9 +1632,60 @@ def test_user_automation_can_capture_commands_and_fallback_without_hardware():
     asyncio.run(scenario())
 
 
+def _assert_zero_grid_transition(hass, entry, coordinator, now, ids):
+    """A following battery need not have an applicable power command while the independent fixed target stays positive."""
+    registry = er.async_get(hass)
+    assert hass.states.get(ids["power"]).state == "0"
+    assert hass.states.get(ids["power"]).attributes["applicable"] is True
+    assert hass.states.get(ids["power"]).attributes["grid_device"] is None
+    assert hass.states.get(ids["power"]).attributes["measurement_side"] == "battery_terminal_dc"
+    assert hass.states.get(ids["mode"]).state == "fixed_power"
+    assert hass.states.get(ids["mode"]).attributes["device_class"] == "enum"
+    assert hass.states.get(ids["zero_grid"]).state == "off"
+    assert find(hass, "grid_control_mode").state == "inactive"
+    assert find(hass, "grid_power_target").state == "unknown"
+    coordinator.refresh(now + timedelta(seconds=31))
+    assert hass.states.get(ids["zero_grid"]).state == "on"
+    assert find(hass, "grid_control_mode").state == "zero_grid"
+    assert find(hass, "grid_power_target").state == "0"
+    assert hass.states.get(ids["power"]).state == "unknown"
+    assert hass.states.get(ids["power"]).attributes["applicable"] is False
+    assert hass.states.get(ids["power"]).attributes["grid_device"] == "grid"
+    mode = hass.states.get(ids["mode"])
+    assert mode.state == "follow_grid_target"
+    assert mode.attributes["applicable"] is True
+    assert mode.attributes["grid_device"] == "grid"
+    assert mode.attributes["measurement_side"] == "battery_terminal_dc"
+    assert "plan_id" not in mode.attributes
+    assert registry.async_get(ids["power"]).disabled_by is None
+    fixed_id = registry.async_get_entity_id("sensor", DOMAIN, f"{entry.entry_id}_unit_fixed_power")
+    assert hass.states.get(fixed_id).state == "500"
+
+
+def _assert_zero_grid_terminal_states(hass, coordinator, now, ids):
+    """Keep historic targets unavailable when stale, expired or manually paused."""
+    stale_at = now + timedelta(seconds=32)
+    coordinator.schedule.max_age_seconds = 32
+    coordinator.refresh(stale_at)
+    assert find(hass, "open_energy_planner_status").state == "stale"
+    assert find(hass, "grid_power_target").state == "unavailable"
+    assert hass.states.get(ids["zero_grid"]).state == "unavailable"
+    assert hass.states.get(ids["power"]).state == "unavailable"
+    assert hass.states.get(ids["mode"]).state == "unavailable"
+
+    coordinator.refresh(coordinator.schedule.plan.valid_until)
+    assert find(hass, "open_energy_planner_status").state == "expired"
+
+    coordinator.schedule.pause(stale_at)
+    coordinator.refresh(coordinator.schedule.plan.valid_until)
+    assert find(hass, "open_energy_planner_status").state == "paused"
+    assert hass.states.get(ids["power"]).state == "unavailable"
+    assert hass.states.get(ids["mode"]).state == "unavailable"
+    assert find(hass, "grid_control_mode").state == "unavailable"
+
+
 def test_multi_device_zero_grid_modes_keep_power_enabled_but_inapplicable():
     """Following publishes grid zero and battery unknown/applicable=false. Fixed idle remains numeric zero, while pause makes all commands unavailable."""
-    from homeassistant.helpers import entity_registry as er
 
     async def scenario():
         """Exercise actual HA enum sensors, stable registry identities and independent follower/fixed batteries."""
@@ -1348,51 +1716,11 @@ def test_multi_device_zero_grid_modes_keep_power_enabled_but_inapplicable():
                 )
                 for key in ("power", "mode")
             }
-            assert hass.states.get(ids["power"]).state == "0"
-            assert hass.states.get(ids["power"]).attributes["applicable"] is True
-            assert hass.states.get(ids["power"]).attributes["grid_device"] is None
-            assert (
-                hass.states.get(ids["power"]).attributes["measurement_side"]
-                == "battery_terminal_dc"
+            ids["zero_grid"] = registry.async_get_entity_id(
+                "binary_sensor", DOMAIN, f"{entry.entry_id}_grid_zero_grid_requested"
             )
-            assert hass.states.get(ids["mode"]).state == "fixed_power"
-            assert hass.states.get(ids["mode"]).attributes["device_class"] == "enum"
-            assert find(hass, "grid_control_mode").state == "inactive"
-            assert find(hass, "grid_power_target").state == "unknown"
-            coordinator.refresh(now + timedelta(seconds=31))
-            assert find(hass, "grid_control_mode").state == "zero_grid"
-            assert find(hass, "grid_power_target").state == "0"
-            assert hass.states.get(ids["power"]).state == "unknown"
-            assert hass.states.get(ids["power"]).attributes["applicable"] is False
-            assert hass.states.get(ids["power"]).attributes["grid_device"] == "grid"
-            mode = hass.states.get(ids["mode"])
-            assert mode.state == "follow_grid_target"
-            assert mode.attributes["applicable"] is True
-            assert mode.attributes["grid_device"] == "grid"
-            assert mode.attributes["measurement_side"] == "battery_terminal_dc"
-            assert "plan_id" not in mode.attributes
-            assert registry.async_get(ids["power"]).disabled_by is None
-            fixed_id = registry.async_get_entity_id(
-                "sensor", DOMAIN, f"{entry.entry_id}_unit_fixed_power"
-            )
-            assert hass.states.get(fixed_id).state == "500"
-            stale_at = now + timedelta(seconds=32)
-            coordinator.schedule.max_age_seconds = 32
-            coordinator.refresh(stale_at)
-            assert find(hass, "open_energy_planner_status").state == "stale"
-            assert find(hass, "grid_power_target").state == "unavailable"
-            assert hass.states.get(ids["power"]).state == "unavailable"
-            assert hass.states.get(ids["mode"]).state == "unavailable"
-
-            coordinator.refresh(coordinator.schedule.plan.valid_until)
-            assert find(hass, "open_energy_planner_status").state == "expired"
-
-            coordinator.schedule.pause(stale_at)
-            coordinator.refresh(coordinator.schedule.plan.valid_until)
-            assert find(hass, "open_energy_planner_status").state == "paused"
-            assert hass.states.get(ids["power"]).state == "unavailable"
-            assert hass.states.get(ids["mode"]).state == "unavailable"
-            assert find(hass, "grid_control_mode").state == "unavailable"
+            _assert_zero_grid_transition(hass, entry, coordinator, now, ids)
+            _assert_zero_grid_terminal_states(hass, coordinator, now, ids)
 
     asyncio.run(scenario())
 

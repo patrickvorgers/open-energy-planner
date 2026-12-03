@@ -45,14 +45,28 @@ active and retained plans, device state, contract rules, forecasts, financial
 evidence and operational diagnostics. The tools use the same plan archive and
 accepted source data as the web interface. Reads do not refresh providers or
 create plans. They preserve the distinction between advice, receipt and measured
-outcomes. The app reuses its installation UUID and stores
-the MCP credential verifier in its private technical data directory, outside the
-transferable archive. The `open_energy_planner.mcp` package owns credential
-management, MCP protocol handling and projections of the existing read models. Home Assistant
-maps host TCP port 61531 to the app’s separate MCP listener on TCP port 8100.
-Supervisor owns the configurable host mapping. OEP reads the active mapping for
-the Installation page. The management API uses the browser administration session.
-The MCP path requires its own bearer credential. See [MCP access](../docs/users/access.md).
+outcomes. The app reuses its installation UUID. The MCP package owns credentials,
+OAuth grants, the MCP protocol and projections of existing read models.
+Supervisor maps the configurable LAN port to the separate MCP listener on
+TCP port 8100. Access reads the mapping and uses the dedicated manual token
+for the LAN endpoint.
+
+The Home Assistant integration exposes an allowlist of public MCP and OAuth
+routes at the HTTPS origin accepted by the Home Assistant server. It forwards bounded requests
+to the app over the existing authenticated, pinned connection. The integration
+uses the effective client IP from the Home Assistant server and excludes addresses
+in its trusted proxy ranges. The app checks the installation's saved HTTPS network
+policy before every public OAuth or MCP operation. Local-only access denies a
+missing source and requires an explicit matching private subnet. The policy is
+persisted in the same private technical data directory as the OAuth verifiers.
+An unreadable saved policy prevents HTTPS authorization and MCP requests.
+Access confirms the HTTPS resource and its installation proof through browser discovery.
+The app grants scope only after a Home Assistant ingress consent decision on that same origin.
+Authorization requests are short-lived and codes are single-use, with S256
+PKCE and exact registered callback binding. The app persists access and refresh
+token verifiers in its private technical data directory, outside the
+transferable archive. Manual and OAuth credentials have independent lifecycles
+and both use the same read-only MCP tools. See [MCP access](../docs/users/access.md).
 
 Published-price composition automatically prefers a uniquely compatible loaded
 official HA Nord Pool entry. The integration owns discovery and public action
@@ -575,9 +589,9 @@ Exact component releases must match for new plan acceptance. Only loaded valid p
 | Virtual device | Public interface |
 |---|---|
 | EMS | Enable intent, actual status/reasons, calculation status, key comparison results |
-| Grid | Active/inactive zero-grid target. Only active numeric target is 0 W |
+| Grid | Binary zero-grid request, existing active/inactive enum and applicable 0 W target |
 | Battery | Derived Fixed power/Follow grid target mode and applicable signed fixed W |
-| PV | Only configured on/off or power-limit command capability |
+| PV | Binary production permission and existing on/off enum for configured on/off curtailment |
 
 Grid owns the authoritative zero-grid command. A configured follower's mode is derived, not a second independent command. Otherwise `fixed_power` publishes a usable signed numeric target. The app plans consistency. HA projects it. Users translate grid control physically and process fixed power only in the appropriate numeric mode.
 

@@ -1,0 +1,208 @@
+"""Prove the measured Savings path against real HA Recorder and authenticated intake."""
+
+import asyncio
+import json
+from contextlib import closing
+from dataclasses import asdict
+from datetime import datetime, timedelta
+from types import SimpleNamespace
+
+import pytest
+
+pytest.importorskip("homeassistant", reason="Real HA integration runs in the pinned container")
+
+from aiohttp import ClientSession
+from aiohttp.test_utils import TestServer
+from homeassistant.auth import auth_manager_from_config
+from homeassistant.components.energy.data import async_get_manager
+from homeassistant.components.recorder import get_instance
+from homeassistant.components.recorder.models import StatisticMeanType
+from homeassistant.components.recorder.statistics import async_import_statistics
+
+from custom_components.open_energy_planner.settlement import SettlementBridge
+from open_energy_planner.app import _create_http_application
+from open_energy_planner.demand.calculation.model import EnergyTerm
+from open_energy_planner.installation.location import SiteLocation
+from open_energy_planner.prices.model import PriceKind, PricePoint, PriceSeries
+from open_energy_planner.prices.storage.adapters.published import retain
+from open_energy_planner.savings import api as savings_api
+from open_energy_planner.savings.daily import DailySavings
+from open_energy_planner.savings.runtime import SETTLEMENT_RECORDER_DELAY
+from open_energy_planner.savings.storage.adapters.sqlalchemy import stamp
+from open_energy_planner.storage.adapters.lifecycle.schema import ACTIVATIONS
+from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
+from tests.app.savings.support.scenarios import END, START, contract, problem
+from tests.custom_component.support.chain import TOKEN, running_chain, setup_energy
+
+IMPORT = "sensor.settlement_import"
+DISCHARGE = "sensor.settlement_discharge"
+SITE = SiteLocation(52, 5, "UTC")
+
+
+async def _seed_recorder(hass):
+    """Provide one physical quarter from real hourly Recorder counter brackets."""
+    hass.auth = await auth_manager_from_config(hass, [], [])
+    assert await setup_energy(hass)
+    manager = await async_get_manager(hass)
+    await manager.async_update(
+        {
+            "energy_sources": [
+                {"type": "grid", "flow_from": [{"stat_energy_from": IMPORT}], "flow_to": []}
+            ],
+            "device_consumption": [],
+        }
+    )
+    for entity, hourly_kwh in ((IMPORT, 4), (DISCHARGE, 8)):
+        async_import_statistics(
+            hass,
+            {
+                "statistic_id": entity,
+                "source": "recorder",
+                "name": None,
+                "has_sum": True,
+                "mean_type": StatisticMeanType.NONE,
+                "unit_of_measurement": "kWh",
+                "unit_class": "energy",
+            },
+            [
+                {
+                    "start": START + timedelta(hours=index - 1),
+                    "sum": 100 + hourly_kwh * index,
+                    "state": 100 + hourly_kwh * index,
+                }
+                for index in range(2)
+            ],
+        )
+    await get_instance(hass).async_block_till_done()
+
+
+def _seed_archive(repository):
+    """Provide the immutable activation and matching wholesale evidence for the quarter."""
+    document = {
+        "plan_id": "recorder-settlement",
+        "generated_at": START.isoformat(),
+        "strategy": "minimize cost",
+        "solution_status": "optimal",
+        "steps": [],
+        "market_area": "NL",
+        "currency": "EUR",
+        "input_snapshot": {
+            "problem": json.loads(
+                json.dumps(asdict(problem()), default=lambda item: item.isoformat())
+            )
+        },
+    }
+    repository.state["plan"] = document
+    repository.save()
+    with repository.engine.begin() as connection:
+        connection.execute(
+            ACTIVATIONS.insert().values(activated_at=stamp(START), plan_id=document["plan_id"])
+        )
+        retain(
+            connection,
+            (
+                PriceSeries(
+                    "recorder-price",
+                    "NL",
+                    "EUR",
+                    START,
+                    None,
+                    None,
+                    (PricePoint(START, END, 0.1, PriceKind.PUBLISHED, 15),),
+                ),
+            ),
+        )
+
+
+def _settlement_app(repository):
+    """Compose the production HTTP authentication and settlement handler with fixture configuration."""
+    lock = asyncio.Lock()
+
+    async def save_state():
+        await asyncio.to_thread(repository.save)
+
+    app = _create_http_application(TOKEN, repository, lock, save_state)
+    terms = (EnergyTerm(IMPORT, 1), EnergyTerm(DISCHARGE, 1))
+    capture, runtime = savings_api.register(
+        app,
+        repository,
+        SimpleNamespace(current=contract()),
+        SimpleNamespace(current=None),
+        SimpleNamespace(current=SimpleNamespace(batteries=())),
+        SimpleNamespace(configuration=SimpleNamespace(sources=())),
+        SimpleNamespace(configuration=SimpleNamespace(terms=terms)),
+        lock,
+        SimpleNamespace(value=None),
+        lambda: SITE,
+        mutation_lock=asyncio.Lock(),
+    )
+    return app, capture, runtime
+
+
+async def _capture_and_publish(server, bridge, capture, runtime):
+    """Accept the requested frame once, then prove a stale replay leaves the billed day intact."""
+    pending = await capture()
+    assert pending["start"] == START.isoformat()
+    assert pending["end"] == END.isoformat()
+    report = await bridge.capture(pending)
+    assert report["frames"][0]["channels"] == {DISCHARGE: 2, IMPORT: 1}
+    url = server.make_url("/v1/settlement")
+    async with ClientSession() as session, session.post(url, json=report) as response:
+        assert response.status == 401
+    async with ClientSession(headers={"Authorization": f"Bearer {TOKEN}"}) as session:
+        async with session.post(url, json=report) as response:
+            assert response.status == 200, await response.text()
+        retained = runtime.store.frames()
+        assert len(retained) == 1
+        assert retained[0]["frame"] == report["frames"][0]
+        async with session.post(url, json=report) as response:
+            assert response.status == 409, await response.text()
+        assert runtime.store.frames() == retained
+
+        daily = DailySavings(runtime)
+        selected_contract = contract()
+        # Start recovery on the capture day without relying on the first background round.
+        assert daily.process(selected_contract, END + SETTLEMENT_RECORDER_DELAY, SITE) is None
+        assert runtime.documents.read("daily-upgrade.json") == {
+            "day": START.date().isoformat(),
+            "timezone": SITE.timezone,
+        }
+        day = daily.process(selected_contract, START + timedelta(days=7), SITE)
+        assert day["finalizes_after"] == (START.replace(hour=0) + timedelta(days=4)).isoformat()
+        assert day["finalized_at"] is not None
+        assert day["cash"]["actual_cost"] == pytest.approx(0.30)
+        assert day["cash"]["without_battery_cost"] == pytest.approx(0.90)
+        assert day["cash"]["savings"] == pytest.approx(0.60)
+        assert day["cash"]["coverage_seconds"] == day["cash"]["estimated_seconds"] == 900
+
+        # A stale response cannot rewind the finalized capture boundary or alter the billed day.
+        checkpoint = runtime.documents.read("capture.json")
+        assert checkpoint["end"] == day["end"]
+        async with session.post(url, json=report) as response:
+            assert response.status == 409, await response.text()
+        assert runtime.documents.read("capture.json") == checkpoint
+        assert runtime.store.day(after=START.replace(hour=0)) == day
+
+
+def test_recorder_receipt_is_billed_once_and_replay_preserves_the_published_day(monkeypatch):
+    """One real quarter costs EUR 0.30 instead of EUR 0.90 from the same measured household."""
+
+    class CaptureClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            instant = END + SETTLEMENT_RECORDER_DELAY
+            return instant.astimezone(tz) if tz else instant.replace(tzinfo=None)
+
+    monkeypatch.setattr(savings_api, "datetime", CaptureClock)
+    monkeypatch.setattr(savings_api, "SAVINGS_WORKER_SECONDS", 3600)
+
+    async def scenario():
+        async with running_chain(live=True, recorder=True) as (hass, _entry, _url, root):
+            await _seed_recorder(hass)
+            with closing(SqlPlanRepository(root / "settlement")) as repository:
+                _seed_archive(repository)
+                app, capture, runtime = _settlement_app(repository)
+                async with TestServer(app) as server:
+                    await _capture_and_publish(server, SettlementBridge(hass), capture, runtime)
+
+    asyncio.run(scenario())

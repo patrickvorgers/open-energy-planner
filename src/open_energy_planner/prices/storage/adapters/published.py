@@ -71,9 +71,7 @@ def _publication_changes(source, published, current, sequence):
             "version": source.version,
             "price": point.value,
         }
-        changed_quote = (
-            previous is None or previous.price != values["price"] or previous.end != values["end"]
-        )
+        changed_quote = not _same_quote(previous, values)
         if previous is None:
             inserts.append(values)
         elif changed_quote or previous.version != values["version"]:
@@ -89,6 +87,13 @@ def _publication_changes(source, published, current, sequence):
                 }
             )
     return inserts, updates, events
+
+
+def _same_quote(previous, values):
+    """Compare settlement values separately from receipt and source-version changes."""
+    return (
+        previous is not None and previous.price == values["price"] and previous.end == values["end"]
+    )
 
 
 def _update_prices(connection, scope, rows):

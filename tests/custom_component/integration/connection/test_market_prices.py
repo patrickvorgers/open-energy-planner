@@ -3,7 +3,7 @@
 import asyncio
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
@@ -17,6 +17,47 @@ from homeassistant.helpers import entity_registry as er
 
 from custom_components.open_energy_planner.market_prices import MarketPriceBridge
 from tests.custom_component.support.chain import running_chain
+
+
+async def _assert_invalid_delivery_days(bridge, request, now):
+    """Reject duplicate, out-of-window and malformed IDs before any action runs."""
+    for days, message in (
+        ([*request["days"], *request["days"]], "Duplicate market price day"),
+        ([{**request["days"][0], "date": "2026-11-03"}], "Market price days outside"),
+        (
+            [{**request["days"][0], "request_id": "truncated"}],
+            "Invalid market price day request",
+        ),
+    ):
+        with pytest.raises(ValueError, match=message):
+            await bridge.capture({**request, "days": days}, now)
+
+
+async def _assert_pending_transfer_lifecycle(bridge, request, report, day):
+    """Retain undelivered replies until success or a permanent HTTP rejection."""
+    reply = report["responses"][0]
+    client = SimpleNamespace(request=AsyncMock(side_effect=TimeoutError))
+    with patch.object(bridge, "capture", AsyncMock(return_value=report)):
+        await bridge.transfer(request, client)
+        assert bridge.replies
+        client.request.side_effect = None
+        await bridge.transfer(request, client)
+        assert bridge.replies == {}
+        for status in (400, 409, 413):
+            bridge.replies = {day: reply}
+            client.request.side_effect = ClientResponseError(None, (), status=status)
+            await bridge.transfer(request, client)
+            assert bridge.replies == {}
+
+
+async def _assert_partial_report(hass, sensor, request, now):
+    """Keep the pending publication status when a later day in the request succeeds."""
+    hass.states.async_set(sensor.entity_id, "off")
+    today = {"date": now.date().isoformat(), "request_id": "b" * 32}
+    bridge = MarketPriceBridge(hass)
+    report = await bridge.capture({**request, "days": [*request["days"], today]}, now)
+    assert report["reason"] == "waiting_for_publication"
+    assert report["responses"] == [{**today, "data": {"NL": [{"price": -50}]}}]
 
 
 def test_discovery_availability_retry_and_transfer_ownership(tmp_path):
@@ -74,37 +115,18 @@ def test_discovery_availability_retry_and_transfer_ownership(tmp_path):
         ]
         await bridge.capture(request, now + timedelta(minutes=1))
         assert len(calls) == 1
-        for days, message in (
-            ([*request["days"], *request["days"]], "Duplicate market price day"),
-            ([{**request["days"][0], "date": "2026-11-03"}], "Market price days outside"),
-            (
-                [{**request["days"][0], "request_id": "truncated"}],
-                "Invalid market price day request",
-            ),
-        ):
-            with pytest.raises(ValueError, match=message):
-                await bridge.capture({**request, "days": days}, now + timedelta(minutes=1))
+        await _assert_invalid_delivery_days(bridge, request, now + timedelta(minutes=1))
         cached = await bridge.capture(request, now + timedelta(minutes=1))
         assert cached["responses"] == first["responses"]
         assert len(calls) == 1
-        capture = bridge.capture
-        bridge.capture = AsyncMock(return_value=first)
-        client = SimpleNamespace(request=AsyncMock(side_effect=TimeoutError))
-        await bridge.transfer(request, client)
-        assert bridge.replies
-        client.request.side_effect = None
-        await bridge.transfer(request, client)
-        assert bridge.replies == {}
-        for status in (400, 409, 413):
-            bridge.replies = {now.date() + timedelta(days=1): first["responses"][0]}
-            client.request.side_effect = ClientResponseError(None, (), status=status)
-            await bridge.transfer(request, client)
-            assert bridge.replies == {}
-        bridge.capture = capture
+        await _assert_pending_transfer_lifecycle(
+            bridge, request, first, now.date() + timedelta(days=1)
+        )
         assert (await bridge.capture(request, now + timedelta(minutes=2)))["responses"] == []
         assert len(calls) == 1
         await bridge.capture(request, now + timedelta(minutes=30))
         assert len(calls) == 2
+        await _assert_partial_report(hass, sensor, request, now)
         entries.append(entry)
         assert (await bridge.capture(request, now))["reason"] == "ambiguous"
         entries.pop()

@@ -15,6 +15,15 @@ INVENTORY_ROUNDOFF_TOLERANCE_KWH = 1e-07
 MIN_POSITIVE_VALUE_OR_VOLUME = 1e-12
 
 
+def _valid_valuation_window(start, end):
+    """Check that the original evidence covers at most one aware day."""
+    if not isinstance(start, datetime) or not isinstance(end, datetime):
+        return False
+    if start.utcoffset() is None or end.utcoffset() is None:
+        return False
+    return start < end <= start + timedelta(hours=TERMINAL_VALUATION_HOURS)
+
+
 @dataclass(frozen=True)
 class TerminalValuation:
     """Freeze one average net internal-kWh value and its bounded opportunity volume.
@@ -50,13 +59,7 @@ class TerminalValuation:
         number(self.rate, 0, MAX_VALUATION_VOLUME_KWH)
         if (
             not isinstance(self.tariff_evidence, tuple)
-            or not isinstance(self.window_start, datetime)
-            or not isinstance(self.window_end, datetime)
-            or self.window_start.utcoffset() is None
-            or self.window_end.utcoffset() is None
-            or not self.window_start
-            < self.window_end
-            <= self.window_start + timedelta(hours=TERMINAL_VALUATION_HOURS)
+            or not _valid_valuation_window(self.window_start, self.window_end)
             or self.price_basis not in ("post_horizon_prices", "trailing_window_proxy")
             or self.method != "bounded-average-v1"
         ):

@@ -167,17 +167,8 @@ def test_contract_valuation_failure_and_late_period_response_keep_correct_basis(
         expect(page.locator("#ems-costs")).to_contain_text("Contract updated")
 
 
-@pytest.mark.parametrize("app_site", ["savings_corrected"], indirect=True)
-@pytest.mark.parametrize("savings_now", [datetime(2026, 11, 13, 12, tzinfo=UTC)])
-@pytest.mark.parametrize("slice_state", ["available", "loading", "failure"])
-def test_latest_plan_shows_full_contract_valuation_by_default_after_first_quarter(
-    app_page, savings_now, slice_state
-):
-    """Default ongoing advice shows the 0.80 whole-plan correction beside original remaining-quarter cost 0.20."""
-    page, url = app_page
-    # The teaching plan starts at yesterday's midnight and consumes two kWh at 0.20 originally or 0.40 corrected.
-    first = savings_now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
-    page.clock.set_fixed_time(first + timedelta(minutes=15))
+def _hold_or_reject_original_cost_slice(page, slice_state):
+    """Keep the original period request visibly pending or failed until the assertion."""
     held = []
     if slice_state == "loading":
 
@@ -192,13 +183,11 @@ def test_latest_plan_shows_full_contract_valuation_by_default_after_first_quarte
             "**/comparison?start=**",
             lambda route: route.fulfill(status=503, body="Synthetic period unavailable"),
         )
-    page.goto(url + "/overview")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
-    expect(page.locator("#overview-status")).to_contain_text("Connected")
-    if slice_state != "loading":
-        wait_for_product_reads(page)
-    assert "plan=" not in page.url
+    return held
+
+
+def _assert_original_and_revalued_cost_cards(page, savings_now, slice_state):
+    """Keep original period costs and whole-plan contract repricing visible independently."""
     for host in ("ems-costs", "self-consumption-costs"):
         card = page.locator("#" + host)
         expect(card.locator(".contract-valuation")).to_be_visible()
@@ -218,6 +207,10 @@ def test_latest_plan_shows_full_contract_valuation_by_default_after_first_quarte
         )
         expect(card.locator(".selected-period-costs")).to_contain_text("Original contract")
         expect(card.get_by_text("Import cost", exact=True).first).not_to_be_visible()
+
+
+def _assert_original_cost_slice_status(page, slice_state, held):
+    """Verify the original cost slice or its explicit loading and failure status."""
     caption = page.locator("#ems-costs").locator("..").locator(".scenario-period")
     if slice_state == "available":
         expect(caption).to_contain_text("11/12/2026, 12:15 AM")
@@ -233,6 +226,29 @@ def test_latest_plan_shows_full_contract_valuation_by_default_after_first_quarte
         wait_for_product_reads(page)
     else:
         expect(caption).to_contain_text("Expected costs for the selected period are unavailable")
+
+
+@pytest.mark.parametrize("app_site", ["savings_corrected"], indirect=True)
+@pytest.mark.parametrize("savings_now", [datetime(2026, 11, 13, 12, tzinfo=UTC)])
+@pytest.mark.parametrize("slice_state", ["available", "loading", "failure"])
+def test_latest_plan_shows_full_contract_valuation_by_default_after_first_quarter(
+    app_page, savings_now, slice_state
+):
+    """Default ongoing advice shows the 0.80 whole-plan correction beside original remaining-quarter cost 0.20."""
+    page, url = app_page
+    # The teaching plan starts at yesterday's midnight and consumes two kWh at 0.20 originally or 0.40 corrected.
+    first = savings_now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
+    page.clock.set_fixed_time(first + timedelta(minutes=15))
+    held = _hold_or_reject_original_cost_slice(page, slice_state)
+    page.goto(url + "/overview")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    expect(page.locator("#overview-status")).to_contain_text("Connected")
+    if slice_state != "loading":
+        wait_for_product_reads(page)
+    assert "plan=" not in page.url
+    _assert_original_and_revalued_cost_cards(page, savings_now, slice_state)
+    _assert_original_cost_slice_status(page, slice_state, held)
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
 
 
@@ -584,13 +600,8 @@ def test_export_bonus_panel_groups_all_controls_and_preserves_toggle_values(app_
     )
 
 
-def test_optional_price_comparison_previews_saves_reloads_and_disables(app_page):
-    """Desktop/mobile edit an explicit gate using native controls. Save/reload preserves it and disabling removes it."""
-    page, url = app_page
-    discover(page, url)
-    page.goto(url + "/contract")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+def _open_unsaved_export_bonus(page, url):
+    """Set the ordinary bonus in the editor and prevent an implicit contract save."""
     expect(page.get_by_label("Bidding area", exact=True)).to_have_count(0)
     edit_price_rule(page)
     page.get_by_label("Contract starts", exact=True).fill("2026-01-01")
@@ -605,12 +616,10 @@ def test_optional_price_comparison_previews_saves_reloads_and_disables(app_page)
     assert before_save["status"] == "not_configured"
     save_bounds = page.get_by_role("button", name="Save contract", exact=True).bounding_box()
     assert save_bounds and 0 <= save_bounds["y"] < page.viewport_size["height"]
-    expression = page.get_by_label("Price expression", exact=True)
-    expect(expression).to_be_hidden()
-    toggle = page.get_by_role("checkbox", name="Enable price condition", exact=True)
-    toggle.focus()
-    page.keyboard.press("Space")
-    expect(expression).to_have_value("market")
+
+
+def _assert_price_condition_group_layout(page):
+    """Keep condition fields, help and preview bounded as a distinct control group."""
     condition = page.get_by_role("group", name="Price condition", exact=True)
     bounds = condition.bounding_box()
     labels = condition.locator("label").all()
@@ -628,6 +637,10 @@ def test_optional_price_comparison_previews_saves_reloads_and_disables(app_page)
         path=f"results/ci/price-condition-{page.viewport_size['width']}.png",
         style=".settings-toolbar { visibility:hidden; }",
     )
+
+
+def _save_and_read_back_price_condition(page, expression, toggle):
+    """Preview, persist and reopen the exact decimal condition."""
     expression.fill("market + 0.02")
     comparison = page.get_by_label("Comparison", exact=True)
     assert comparison.locator("option").all_text_contents() == [
@@ -654,6 +667,24 @@ def test_optional_price_comparison_previews_saves_reloads_and_disables(app_page)
     expect(page.get_by_label("Threshold (€/kWh)", exact=True)).to_have_value(
         "0.0200000000000000000000000001"
     )
+
+
+def test_optional_price_comparison_previews_saves_reloads_and_disables(app_page):
+    """Desktop/mobile edit an explicit gate using native controls. Save/reload preserves it and disabling removes it."""
+    page, url = app_page
+    discover(page, url)
+    page.goto(url + "/contract")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    _open_unsaved_export_bonus(page, url)
+    expression = page.get_by_label("Price expression", exact=True)
+    expect(expression).to_be_hidden()
+    toggle = page.get_by_role("checkbox", name="Enable price condition", exact=True)
+    toggle.focus()
+    page.keyboard.press("Space")
+    expect(expression).to_have_value("market")
+    _assert_price_condition_group_layout(page)
+    _save_and_read_back_price_condition(page, expression, toggle)
     edit_price_rule(page)
     toggle.uncheck()
     expect(expression).to_be_hidden()
@@ -719,9 +750,8 @@ def test_price_rules_replace_at_next_start_without_editable_end_dates(app_page):
     assert len(body["periods"]) == 1 and body["periods"][0]["effective_until"] is None
 
 
-def test_saved_rule_selector_shows_active_summary_and_edits_only_selected_rule(app_page):
-    """Desktop/mobile summarize the active rule. Editing an older selected rule stays an unsaved draft."""
-    page, url = app_page
+def _save_three_price_rule_periods(page, url):
+    """Record historical, active and scheduled rule choices against the real contract store."""
     discover(page, url)
     now = datetime.now(UTC)
     starts = [now - timedelta(days=400), now - timedelta(days=1), now + timedelta(days=1)]
@@ -753,9 +783,11 @@ def test_saved_rule_selector_shows_active_summary_and_edits_only_selected_rule(a
     headers = {"Authorization": "Bearer " + TOKEN}
     response = page.request.put(url + "/v1/contracts", headers=headers, data=body)
     assert response.status == 200, response.text()
-    page.goto(url + "/contract")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    return headers, starts
+
+
+def _assert_saved_price_rule_context(page, starts):
+    """Keep the active summary selected while independently checking all dated choices."""
     rows = page.locator("#contract-periods > details")
     expect(rows).to_have_count(3)
     expect(rows.nth(0)).to_be_hidden()
@@ -771,6 +803,11 @@ def test_saved_rule_selector_shows_active_summary_and_edits_only_selected_rule(a
             f"Price rule: {dates[index]}: {status}"
         )
     expect(rows.nth(1).get_by_label("Import formula", exact=True)).to_be_disabled()
+    return rows, dates, saved_context
+
+
+def _assert_older_price_rule_edits_stay_unsaved(page, url, headers, rows, dates, saved_context):
+    """Open only the older rule, then discard changes without rewriting the active rule."""
     page.locator("#price-rule-select").select_option("0")
     older = rows.nth(0)
     expect(older).to_be_hidden()
@@ -789,6 +826,17 @@ def test_saved_rule_selector_shows_active_summary_and_edits_only_selected_rule(a
     page.get_by_label("Price rule starts", exact=True).nth(1).fill("2030-01-01")
     expect(page.locator("#rule-context")).to_have_text(saved_context)
     assert page.request.get(url + "/v1/contracts", headers=headers).json() == saved
+
+
+def test_saved_rule_selector_shows_active_summary_and_edits_only_selected_rule(app_page):
+    """Desktop/mobile summarize the active rule. Editing an older selected rule stays an unsaved draft."""
+    page, url = app_page
+    headers, starts = _save_three_price_rule_periods(page, url)
+    page.goto(url + "/contract")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    rows, dates, saved_context = _assert_saved_price_rule_context(page, starts)
+    _assert_older_price_rule_edits_stay_unsaved(page, url, headers, rows, dates, saved_context)
 
 
 @pytest.mark.parametrize("app_site", ["savings"], indirect=True)

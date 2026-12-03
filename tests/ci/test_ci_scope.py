@@ -435,16 +435,14 @@ def test_quick_checks_stop_before_any_test_runtime_or_docker_build(monkeypatch, 
         ]
 
 
-@pytest.mark.parametrize("focused", [False, True])
-@pytest.mark.parametrize("fail_build", [False, True])
-@pytest.mark.parametrize("prebuilt", [False, True])
-@pytest.mark.parametrize("performance", [False, True])
-def test_orchestrator_preserves_scope_failure_and_cleanup(
-    monkeypatch, focused, fail_build, prebuilt, performance
-):
-    """Run only native for docs, retain all four database/framework suites otherwise, and always clean up after failures."""
+def _is_build_command(command, prebuilt):
+    """Match the build or the initial inspection when CI already has prepared images."""
+    return "build" in command or (prebuilt and "native" in command)
+
+
+def _record_orchestrator_calls(monkeypatch, *, focused, fail_build, prebuilt, performance):
+    """Record commands and independently enforce non-overlapping database access."""
     calls = []
-    performance = performance and not focused
     database_access = Lock()
 
     def run_command(command, **kwargs):
@@ -456,7 +454,7 @@ def test_orchestrator_preserves_scope_failure_and_cleanup(
             calls.append((command, kwargs["check"]))
             if database_command:
                 Event().wait(0.05)
-            if fail_build and ("build" in command or (prebuilt and "native" in command)):
+            if fail_build and _is_build_command(command, prebuilt):
                 raise subprocess.CalledProcessError(1, command)
         finally:
             if database_command:
@@ -474,11 +472,11 @@ def test_orchestrator_preserves_scope_failure_and_cleanup(
             *(["--prebuilt"] if prebuilt else []),
         ],
     )
-    if fail_build:
-        with pytest.raises(subprocess.CalledProcessError):
-            runpy.run_path(str(ROOT / "script/ci/ci.py"), run_name="__main__")
-    else:
-        runpy.run_path(str(ROOT / "script/ci/ci.py"), run_name="__main__")
+    return calls
+
+
+def _assert_orchestrator_entry(calls, *, focused, fail_build, prebuilt):
+    """Check that the supervisor and image inspection use the required identities."""
     supervisor = ([sys.executable, "-m", "script.supervisor.check_supervisor"], True)
     if not focused and not fail_build:
         assert calls.pop() == supervisor
@@ -501,104 +499,143 @@ def test_orchestrator_preserves_scope_failure_and_cleanup(
     assert compose[3].startswith("oep-check-")
     if prebuilt:
         assert compose[3] == "oep-check-12345-1"
+
+
+def _orchestrator_operations(calls):
+    """Check best-effort Compose cleanup and return only the preceding operations."""
     operations = [command[6:] for command, _ in calls]
     assert operations[-2:] == [
         ["logs", "--no-color"],
         ["--profile", "test", "down", "--volumes", "--remove-orphans"],
     ]
     assert calls[-2][1] is False and calls[-1][1] is False
-    if not fail_build:
-        if focused:
-            expected = [
-                ["--profile", "test", "build", "native"],
-                [
-                    "run",
-                    "--rm",
-                    "native",
-                    "script/ci/check_native.py",
-                    "--documentation-only",
-                ],
-            ]
-        else:
-            expected = [
-                [
-                    "--profile",
-                    "test",
-                    "build",
-                    "native",
-                    "app",
-                    "ha-tests",
-                    "provision-tests",
-                    "ui-tests",
-                    "db-tests",
-                ],
-                *(worker_arguments(Path("results/ci"), worker) for worker in (0, 1, 2, 3, 4, 5)),
-                [
-                    "run",
-                    "--no-deps",
-                    "--rm",
-                    "ha-tests",
-                    "-m",
-                    "script.ci.pytest_suites",
-                    "ha-contracts",
-                ],
-                [
-                    "run",
-                    "--rm",
-                    "native",
-                    "script/ci/check_native.py",
-                    "--without-database-contracts",
-                ],
-                ["up", "--detach", "--wait", "postgres-test", "mariadb-test", "mysql-test"],
-                ["run", "--rm", "db-tests"],
-                ["run", "--rm", "db-tests", "-m", "script.ci.pytest_suites", "performance-queries"],
-                ["up", "--no-build", "--detach", "--wait", "app"],
-                [
-                    "run",
-                    "--rm",
-                    "ha-tests",
-                    "-m",
-                    "script.ci.check_ha",
-                    "--ignore=tests/custom_component/integration/contracts",
-                ],
-                ["run", "--rm", "provision-tests"],
-            ]
-        if not focused:
-            early_commands = [
-                [
-                    "run",
-                    "--rm",
-                    "native",
-                    "script/ci/check_native.py",
-                    "--without-database-contracts",
-                ],
-                *(worker_arguments(Path("results/ci"), worker) for worker in (0, 1, 2, 3, 4, 5)),
-            ]
-            for command in early_commands:
-                assert operations.count(command) == 1
-                assert operations.index(command) < next(
-                    index
-                    for index, operation in enumerate(operations)
-                    if operation[-1] == "ha-contracts"
-                )
-                operations.remove(command)
-                expected.remove(command)
-            assert operations.count(["run", "--rm", "db-tests"]) == 1
-            operations.remove(["run", "--rm", "db-tests"])
-            expected.remove(["run", "--rm", "db-tests"])
-            performance_command = [
-                "run",
-                "--rm",
-                "db-tests",
-                "-m",
-                "script.ci.pytest_suites",
-                "performance-queries",
-            ]
-            assert operations.count(performance_command) == int(performance)
-            if performance:
-                operations.remove(performance_command)
-            expected.remove(performance_command)
-        assert operations[:-2] == (expected[1:] if prebuilt else expected)
+    return operations[:-2]
+
+
+def _assert_documentation_operations(operations, prebuilt):
+    """Run only the documentation native command after the optional image build."""
+    expected = [
+        ["--profile", "test", "build", "native"],
+        [
+            "run",
+            "--rm",
+            "native",
+            "script/ci/check_native.py",
+            "--documentation-only",
+        ],
+    ]
+    assert operations == (expected[1:] if prebuilt else expected)
+
+
+def _assert_full_operations(operations, *, prebuilt, performance):
+    """Compare the full selected commands, preserving concurrent worker ordering."""
+    expected = [
+        [
+            "--profile",
+            "test",
+            "build",
+            "native",
+            "app",
+            "ha-tests",
+            "provision-tests",
+            "ui-tests",
+            "db-tests",
+        ],
+        *(worker_arguments(Path("results/ci"), worker) for worker in (0, 1, 2, 3, 4, 5)),
+        [
+            "run",
+            "--no-deps",
+            "--rm",
+            "ha-tests",
+            "-m",
+            "script.ci.pytest_suites",
+            "ha-contracts",
+        ],
+        [
+            "run",
+            "--rm",
+            "native",
+            "script/ci/check_native.py",
+            "--without-database-contracts",
+        ],
+        ["up", "--detach", "--wait", "postgres-test", "mariadb-test", "mysql-test"],
+        ["run", "--rm", "db-tests"],
+        ["run", "--rm", "db-tests", "-m", "script.ci.pytest_suites", "performance-queries"],
+        ["up", "--no-build", "--detach", "--wait", "app"],
+        [
+            "run",
+            "--rm",
+            "ha-tests",
+            "-m",
+            "script.ci.check_ha",
+            "--ignore=tests/custom_component/integration/contracts",
+        ],
+        ["run", "--rm", "provision-tests"],
+    ]
+    early_commands = [
+        [
+            "run",
+            "--rm",
+            "native",
+            "script/ci/check_native.py",
+            "--without-database-contracts",
+        ],
+        *(worker_arguments(Path("results/ci"), worker) for worker in (0, 1, 2, 3, 4, 5)),
+    ]
+    for command in early_commands:
+        assert operations.count(command) == 1
+        assert operations.index(command) < next(
+            index for index, operation in enumerate(operations) if operation[-1] == "ha-contracts"
+        )
+        operations.remove(command)
+        expected.remove(command)
+    assert operations.count(["run", "--rm", "db-tests"]) == 1
+    operations.remove(["run", "--rm", "db-tests"])
+    expected.remove(["run", "--rm", "db-tests"])
+    performance_command = [
+        "run",
+        "--rm",
+        "db-tests",
+        "-m",
+        "script.ci.pytest_suites",
+        "performance-queries",
+    ]
+    assert operations.count(performance_command) == int(performance)
+    if performance:
+        operations.remove(performance_command)
+    expected.remove(performance_command)
+    assert operations == (expected[1:] if prebuilt else expected)
+
+
+@pytest.mark.parametrize("focused", [False, True])
+@pytest.mark.parametrize("fail_build", [False, True])
+@pytest.mark.parametrize("prebuilt", [False, True])
+@pytest.mark.parametrize("performance", [False, True])
+def test_orchestrator_preserves_scope_failure_and_cleanup(
+    monkeypatch, focused, fail_build, prebuilt, performance
+):
+    """Run the selected suites, propagate build failures and release service resources."""
+    performance = performance and not focused
+    calls = _record_orchestrator_calls(
+        monkeypatch,
+        focused=focused,
+        fail_build=fail_build,
+        prebuilt=prebuilt,
+        performance=performance,
+    )
+    if fail_build:
+        with pytest.raises(subprocess.CalledProcessError):
+            runpy.run_path(str(ROOT / "script/ci/ci.py"), run_name="__main__")
+    else:
+        runpy.run_path(str(ROOT / "script/ci/ci.py"), run_name="__main__")
+    _assert_orchestrator_entry(calls, focused=focused, fail_build=fail_build, prebuilt=prebuilt)
+    operations = _orchestrator_operations(calls)
+    if fail_build:
+        return
+    if focused:
+        _assert_documentation_operations(operations, prebuilt)
+    else:
+        _assert_full_operations(operations, prebuilt=prebuilt, performance=performance)
 
 
 def test_failed_supervisor_acceptance_fails_full_ci_after_fast_service_cleanup(monkeypatch):
