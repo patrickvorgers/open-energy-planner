@@ -75,9 +75,8 @@ async def configure_shiftable_dishwasher(hass, entry, url):
     return entity, device
 
 
-async def assert_dishwasher_cycle_measurements(hass, entry, entity, device):
+async def assert_dishwasher_cycle_measurements(hass, entry, entity, device, end):
     """Verify the learned cycle and its native HA measurements."""
-    end = dt_util.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
     start = end - timedelta(hours=2)
     result = await hass.services.async_call(
         DOMAIN,

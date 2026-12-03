@@ -36,11 +36,13 @@ def test_dishwasher_history_learning_virtual_entities_and_blueprint_reject_stale
 
     async def scenario():
         async with running_chain(live=True, recorder=True) as (hass, entry, url, _root):
+            # Select a cycle that will already be complete when the fixture seeds Recorder.
+            cycle_end = dt_util.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
             entity, device = await appliance_evidence.configure_shiftable_dishwasher(
                 hass, entry, url
             )
             await appliance_evidence.assert_dishwasher_cycle_measurements(
-                hass, entry, entity, device
+                hass, entry, entity, device, cycle_end
             )
             (
                 date_entity,
