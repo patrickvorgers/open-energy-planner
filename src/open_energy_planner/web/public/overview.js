@@ -1099,24 +1099,32 @@ function overviewTimeAxis({id, canvas, datasets, utcDays, calendarDates, axisTim
         title: {display: utcDays || calendarDates, text: "Calendar date"}};
 }
 
-/** Configure layout, axes and the chart's read-only input handlers. */
-function overviewChartOptions({
-    id, canvas, series, datasets, unit, minimum, balance, linked, hasSoc, gridSteps,
-    utcDays, calendarDates, axisTime, planningLegend, onHover, readout,
-    tooltip, daySummary, hideTooltip
-}) {
+/** Attach a heading only where the chart has original-plan day evidence. */
+function overviewDayHeading({id, unit, series, planningLegend, tooltip, daySummary, hideTooltip}) {
     const priceOwner = id === "price-chart" && priceInputPlanId ? {
         id: priceInputPlanId, currency: unit.split("/")[0], windows: new Map(),
         start: inspectSteps[0]?.start, end: inspectSteps.at(-1)?.end
     } : null;
-    const onHeading = planningLegend || priceOwner ? (instance, heading, day) => {
+    if (!planningLegend && !priceOwner) return null;
+    return (instance, heading, day) => {
         hideTooltip();
         chartDayHeading({tooltip, summary: daySummary, heading,
             label: `Expected ${priceOwner ? "electricity costs" : "energy totals"} for ${day.full}`,
             render: priceOwner ? button => renderPriceDay(tooltip, button, priceOwner, day)
                 : button => renderPlanningDay(instance, series, tooltip, button, day)
         });
-    } : null;
+    };
+}
+
+/** Configure layout, axes and the chart's read-only input handlers. */
+function overviewChartOptions({
+    id, canvas, series, datasets, unit, minimum, balance, linked, hasSoc, gridSteps,
+    utcDays, calendarDates, axisTime, planningLegend, onHover, readout,
+    tooltip, daySummary, hideTooltip
+}) {
+    const onHeading = overviewDayHeading({
+        id, unit, series, planningLegend, tooltip, daySummary, hideTooltip
+    });
     return {
         responsive: true, maintainAspectRatio: false, animation: false, parsing: false,
         layout: {padding: {right: linked && !hasSoc ? LINKED_RIGHT_AXIS_PX : 0, bottom: gridSteps ? GRID_MODE_STRIP_HEIGHT_PX : 0}},
