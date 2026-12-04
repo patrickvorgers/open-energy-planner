@@ -260,16 +260,25 @@ def _parse_statistics_hours(rows, start, end):
 
 def _parse_statistics_hour(row, start, end):
     """Check one UTC Recorder hour and preserve its optional physical export state."""
-    if not isinstance(row, list) or len(row) != 3 or type(row[0]) not in (float, int):
+    if not isinstance(row, list) or len(row) != 3:
         raise ValueError("Invalid statistics row")
-    instant = datetime.fromtimestamp(row[0], UTC)
+    timestamp, total, state = row
+    if type(timestamp) not in (float, int):
+        raise ValueError("Invalid statistics row")
+    instant = datetime.fromtimestamp(timestamp, UTC)
     if instant != instant.replace(minute=0, second=0, microsecond=0) or not start <= instant < end:
         raise ValueError("Statistics outside requested hour boundaries")
-    total = energy(row[1])
-    state = energy(row[2]) if row[2] is not None else None
-    if state is not None and state < 0:
+    return instant, energy(total), _physical_export_state(state)
+
+
+def _physical_export_state(state):
+    """Preserve a missing endpoint and reject a negative physical counter."""
+    if state is None:
+        return None
+    value = energy(state)
+    if value < 0:
         raise ValueError("Invalid physical export state")
-    return instant, total, state
+    return value
 
 
 def derive_statistics(request, channels, book, now):

@@ -9,7 +9,7 @@ from uuid import UUID
 import pytest
 
 from open_energy_planner.contracts.bonus_history import BonusHistory
-from open_energy_planner.contracts.compilation import BonusCompiler
+from open_energy_planner.contracts.compilation import BonusCompiler, BonusPlanningEvidence
 from open_energy_planner.contracts.wire import contract_document, parse_contract
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.adapters.highs import HighsSolver
@@ -97,7 +97,7 @@ def test_new_supplier_does_not_use_exports_before_its_start_or_require_a_future_
         for index in range(2)
     )
     compiled, evidence = BonusCompiler().compile(
-        contract, (None, None), prices, now, book, config, report
+        contract, (None, None), prices, BonusPlanningEvidence(now, book, config, report.location)
     )
     future = next(bonus for bonus in compiled if bonus.rule_id == contract.bonuses[-1].rule_id)
     assert future.initial_kwh == 0

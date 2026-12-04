@@ -2,7 +2,6 @@
 
 from dataclasses import replace
 from datetime import datetime
-from functools import partial
 from math import fsum
 
 from open_energy_planner.core.units import SECONDS_PER_HOUR, WATTS_PER_KW
@@ -11,7 +10,7 @@ from open_energy_planner.optimization.calculation.consumption import evaluate_co
 
 from ..installation.model import InstallationPlan
 from ..optimization.domain import Costs, Interval
-from ..savings.accounting import bill, inventory
+from ..savings.accounting import BonusUsage, bill, inventory
 from ..savings.context import physical_context
 from ..savings.model import ENERGY_TOLERANCE_KWH, PendingSettlement, parse_frame
 from ..solar.learning import INVERTER_CLIPPING_THRESHOLD
@@ -141,7 +140,12 @@ def score(capture, original, records, market_rows, contract, replay, seeds=()):
     )
     location = original["input_snapshot"].get("site_location")
     location = SiteLocation(**location) if location else None
-    bill_frame = partial(bill, contract, seeds=seeds, market_rows=market_rows, location=location)
+
+    def bill_frame(frame, flows, counters):
+        """Use this quarter's measured physical opening with the shared original seeds."""
+        usage = BonusUsage(counters, seeds, frame.meter_start)
+        return bill(contract, frame, flows, market_rows, location, bonus_usage=usage)
+
     result = {
         scenario: _score_scenario(problem, actual, capture[scenario]["steps"], bill_frame, replay)
         for scenario in COMPARISON_SCENARIOS
@@ -158,7 +162,7 @@ def _score_scenario(problem, actual, commands, bill_frame, replay):
     """Replay one frozen sequence with independently owned counters and inventory."""
     stored = dict(actual[0][0].battery_start)
     counters = {}
-    bill_frame(actual[0][0], 0, 0, counters)
+    bill_frame(actual[0][0], (0, 0), counters)
     opening_value = inventory(problem, stored)
     purchase = sale = bonus = wear = 0.0
     flows, tariffs = [], []
@@ -166,7 +170,7 @@ def _score_scenario(problem, actual, commands, bill_frame, replay):
         command = frozen_commands(commands, frame.start, frame.end)
         flow, step_wear = replay(problem, step, stored, command)
         stored = {row.device_id: row.end_kwh for row in flow.batteries}
-        amounts = bill_frame(frame, flow.grid_import, flow.grid_export, counters)
+        amounts = bill_frame(frame, (flow.grid_import, flow.grid_export), counters)
         purchase += amounts["purchase"]
         sale += amounts["sale"]
         bonus += amounts["bonus"]

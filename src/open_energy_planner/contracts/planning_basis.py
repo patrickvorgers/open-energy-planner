@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from itertools import pairwise
 from typing import Protocol
 
-from open_energy_planner.contracts.compilation import BonusCompiler
+from open_energy_planner.contracts.compilation import BonusCompiler, BonusPlanningEvidence
 from open_energy_planner.contracts.model import ContractSchedule, TariffCalculator, TariffEvidence
 from open_energy_planner.core.units import SECONDS_PER_HOUR
 from open_energy_planner.home_assistant.observations import (
@@ -84,7 +84,7 @@ class ContractBasisSource:
         book = self.counters()
         try:
             bonus_rules, bonus_evidence = compiler.compile(
-                contract, intervals, used, now, book, configuration, report
+                contract, intervals, used, BonusPlanningEvidence(now, book, configuration, location)
             )
         except (ValueError, TypeError, KeyError) as error:
             reason = str(error)

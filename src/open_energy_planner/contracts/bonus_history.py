@@ -71,6 +71,14 @@ def _active_periods(contract, now):
     )
 
 
+def _history_periods(contract, now):
+    """Keep all active periods for retention and request only those in the planning horizon."""
+    relevant = _relevant_rule_ids(contract, now)
+    active = _active_periods(contract, now)
+    requested = tuple((identity, start) for identity, start in active if identity in relevant)
+    return active, requested
+
+
 def _validated_periods(book, entity_id, end):
     """Only matching statistics with a valid checkpoint can suppress a new history request."""
     periods = set()
@@ -97,7 +105,9 @@ def _needs_history(book, entity_id, periods, end):
     """Require a complete hour and skip periods with matching compiled statistics."""
     if book and _validated_periods(book, entity_id, end).issuperset(periods):
         return False
-    return not any(start > end or start.minute or start.second for _, start in periods)
+    return bool(periods) and not any(
+        start > end or start.minute or start.second for _, start in periods
+    )
 
 
 class BonusHistory:
@@ -110,14 +120,9 @@ class BonusHistory:
         specs = required_export_sources(configuration)
         if not specs:
             return None
-        entity_id = export_identity(spec.entity_id for spec in specs)
-        relevant = _relevant_rule_ids(contract, now)
-        active_periods = _active_periods(contract, now)
-        periods = tuple(
-            (identity, start) for identity, start in active_periods if identity in relevant
-        )
-        if not periods:
-            return None
+        entity_ids = tuple(spec.entity_id for spec in specs)
+        entity_id = export_identity(entity_ids)
+        active_periods, periods = _history_periods(contract, now)
         end = now.replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)
         if not _needs_history(book, entity_id, periods, end):
             return None
@@ -129,7 +134,7 @@ class BonusHistory:
             periods,
             active_periods,
             end,
-            tuple(spec.entity_id for spec in specs),
+            entity_ids,
             True,
         )
 
