@@ -163,31 +163,35 @@ def _prior_failure(client, context):
     return latest if failed_candidate(client, latest) else None
 
 
+def _eligible_label_run(client, runs, label, proof):
+    """Match one parked native label request that followed the disposition."""
+    if not label or instant(label["created_at"]) <= instant(proof.created_at):
+        return None
+    labels = [run for run, intent in runs if intent.action == "labeled" and is_dormant(client, run)]
+    require(len(labels) <= 1, "Several native runs match this explicit request")
+    return labels[0] if labels else None
+
+
 def _select(client, context, proof, *, owner_only):
     """Choose one proved dormant native attempt and its explicit retry predecessor."""
     runs = _current_runs(client, context)
     ready = [run for run, intent in runs if intent.action == "ready_for_review"]
     require(len(ready) <= 1, "No unique native Ready run for this generation")
     label = _active_retry_label(context, owner_only=owner_only)
-    labels = []
-    if label and instant(label["created_at"]) > instant(proof.created_at):
-        labels = [
-            run for run, intent in runs if intent.action == "labeled" and is_dormant(client, run)
-        ]
-        require(len(labels) <= 1, "Several native runs match this explicit request")
-        if labels:
-            failed = _prior_failure(client, context)
-            if failed and instant(label["created_at"]) > instant(failed["updated_at"]):
-                return labels[0], number(failed["id"])
+    manual = _eligible_label_run(client, runs, label, proof)
+    if manual:
+        failed = _prior_failure(client, context)
+        if failed and instant(label["created_at"]) > instant(failed["updated_at"]):
+            return manual, number(failed["id"])
 
-    if not owner_only and proof.post_ready and ready and is_dormant(client, ready[0]):
-        return ready[0], 0
-    if labels and (
-        not ready or (ready[0]["run_attempt"] == 1 and ready[0]["status"] == "completed")
-    ):
-        # A manual recovery claims the same initial slot as a delayed automatic handoff.
-        return labels[0], 0
-    return None, 0
+    if ready:
+        native = ready[0]
+        if not owner_only and proof.post_ready and is_dormant(client, native):
+            return native, 0
+        if manual and (native["run_attempt"], native["status"]) != (1, "completed"):
+            return None, 0
+    # A manual recovery claims the same initial slot as a delayed automatic handoff.
+    return manual, 0
 
 
 def create_claim(client, pull, publisher):
@@ -290,6 +294,55 @@ def launch_claim(client, run, attempt, publisher):
     return True
 
 
+def _match_native_event(client, event, context, run_attempt):
+    """Authenticate the original native run and active Ready or label transition."""
+    owner_only = not trusted_envelope(client, context.head, context.base)
+    require(
+        not owner_only or event.get("action") == "labeled",
+        "Checks workflow changed. The repository owner must apply ci: run after the current disposition",
+    )
+    run_id, _ = run_attempt
+    run = client.get(f"{ROOT}/actions/runs/{number(run_id)}")
+    workflow_id, _ = native_runs(client, context.head)
+    intent = NativeIntent.from_run(run)
+    require(
+        intent is not None
+        and (intent.action, intent.event_time)
+        == (event.get("action"), event["pull_request"].get("updated_at"))
+        and (run.get("id"), run.get("run_attempt")) == run_attempt,
+        "Native candidate event identity does not match GitHub's run",
+    )
+    native_binding(client, run, intent, context.current, workflow_id)
+    transition = (
+        context.ready
+        if intent.action == "ready_for_review"
+        else _active_retry_label(context, owner_only=owner_only)
+    )
+    require(
+        transition and _same_trigger(run, intent, transition),
+        "Native event no longer matches the current Ready intent",
+    )
+    return run, intent
+
+
+def _admit_claimed_candidate(client, event, run, intent):
+    """Run all current admission checks around the exact reserved continuation."""
+    attempt = run["run_attempt"]
+    require(
+        attempt == 2 and run.get("triggering_actor", {}).get("id") == ACTIONS_ACTOR,
+        "Candidate reruns must originate in the trusted RepoWise continuation",
+    )
+    claim = read_claim(run["id"], attempt, client)
+    require(
+        (claim.pull, claim.head, claim.base) == (intent.pull, intent.head, intent.base)
+        and claim.manual == (intent.action == "labeled"),
+        "Candidate claim belongs to a different candidate",
+    )
+    _confirm_claim(client, claim)
+    admission.check(event, REPOSITORY, client)
+    _confirm_claim(client, claim)
+
+
 def native_candidate(event, client, run_id, attempt):
     """Park an ordinary native intent or recheck every gate on the exclusively claimed rerun."""
     repository = event["repository"]["full_name"]
@@ -314,46 +367,10 @@ def native_candidate(event, client, run_id, attempt):
         return False
     context = ReadyContext.load(client, pull)
     require((base, head) == (context.base, context.head), "Native candidate is stale")
-    owner_only = not trusted_envelope(client, head, base)
-    require(
-        not owner_only or event.get("action") == "labeled",
-        "Checks workflow changed. The repository owner must apply ci: run after the current disposition",
-    )
-    run = client.get(f"{ROOT}/actions/runs/{number(run_id)}")
-    workflow_id, _ = native_runs(client, head)
-    intent = NativeIntent.from_run(run)
-    require(
-        intent is not None
-        and (intent.action, intent.event_time) == (event.get("action"), initial.get("updated_at"))
-        and run.get("id") == run_id
-        and run.get("run_attempt") == attempt,
-        "Native candidate event identity does not match GitHub's run",
-    )
-    native_binding(client, run, intent, context.current, workflow_id)
-    transition = (
-        context.ready
-        if intent.action == "ready_for_review"
-        else _active_retry_label(context, owner_only=owner_only)
-    )
-    require(
-        transition and _same_trigger(run, intent, transition),
-        "Native event no longer matches the current Ready intent",
-    )
+    run, intent = _match_native_event(client, event, context, (run_id, attempt))
     if attempt == 1:
         return True
-    require(
-        attempt == 2 and run.get("triggering_actor", {}).get("id") == ACTIONS_ACTOR,
-        "Candidate reruns must originate in the trusted RepoWise continuation",
-    )
-    claim = read_claim(run_id, attempt, client)
-    require(
-        (claim.pull, claim.head, claim.base) == (pull, head, base)
-        and claim.manual == (intent.action == "labeled"),
-        "Candidate claim belongs to a different candidate",
-    )
-    _confirm_claim(client, claim)
-    admission.check(event, REPOSITORY, client)
-    _confirm_claim(client, claim)
+    _admit_claimed_candidate(client, event, run, intent)
     return False
 
 
@@ -384,6 +401,32 @@ def _write_output(key, value):
         output.write(f"{key}={value}\n")
 
 
+def _emit_native_result(client, event, run, attempt):
+    """Publish evidence only for the current admitted attempt."""
+    deferred = native_candidate(event, client, run, attempt)
+    _write_output("deferred", "true" if deferred else "false")
+    if not deferred:
+        _write_output("admitted_attempt", attempt)
+
+
+def _process_wake(client, pull, mode, run):
+    """Reserve or launch one confirmed wake, with outputs for the matching job only."""
+    if not pull:
+        return
+    if mode == "claim":
+        claim = create_claim(client, pull, run)
+        if claim:
+            _write_output("candidate_run", claim.run)
+            _write_output("candidate_attempt", claim.attempt)
+    elif launch_claim(
+        client,
+        number(int(environ["OEP_CANDIDATE_RUN"])),
+        number(int(environ["OEP_CANDIDATE_ATTEMPT"])),
+        run,
+    ):
+        print("GitHub accepted the exact native candidate continuation.")
+
+
 def main():
     """Run one read-only contender, reference writer or Actions rerunner in its own job."""
     try:
@@ -394,26 +437,9 @@ def main():
         attempt = number(int(environ["GITHUB_RUN_ATTEMPT"]))
         client = CandidateGitHub(environ["GITHUB_TOKEN"])
         if mode == "native" and event_name == "pull_request":
-            deferred = native_candidate(event, client, run, attempt)
-            _write_output("deferred", "true" if deferred else "false")
-            if not deferred:
-                _write_output("admitted_attempt", attempt)
+            _emit_native_result(client, event, run, attempt)
         elif mode in {"claim", "launch"} and attempt == 1:
-            pull = _wake_pull(event, event_name)
-            if not pull:
-                return 0
-            if mode == "claim":
-                claim = create_claim(client, pull, run)
-                if claim:
-                    _write_output("candidate_run", claim.run)
-                    _write_output("candidate_attempt", claim.attempt)
-            elif launch_claim(
-                client,
-                number(int(environ["OEP_CANDIDATE_RUN"])),
-                number(int(environ["OEP_CANDIDATE_ATTEMPT"])),
-                run,
-            ):
-                print("GitHub accepted the exact native candidate continuation.")
+            _process_wake(client, _wake_pull(event, event_name), mode, run)
         else:
             raise VerificationError(
                 "This workflow attempt does not authorize candidate admission or launch"

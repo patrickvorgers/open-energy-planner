@@ -1,6 +1,7 @@
 """Regression tests for the exact native continuation and its durable claim."""
 
 import json
+import sys
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from dataclasses import replace
@@ -531,20 +532,20 @@ def test_retry_cancelled_candidate_only_if_native_admission_and_prepare_really_r
     assert retry.run == label_run and retry.retry_of == RUN
 
 
-@pytest.mark.parametrize("route", ["fork", "dependabot"])
-def test_legacy_forks_and_dependabot_keep_current_admission_without_claims(
-    github, monkeypatch, route
-):
+@pytest.mark.parametrize("route", ["fork", "dependabot", "external-repository"])
+def test_legacy_entries_keep_current_admission_without_claims(github, monkeypatch, route):
     """The currently supported non-deferred populations use the unchanged full legacy gate."""
     event = _event()
     if route == "fork":
         event["pull_request"]["head"]["repo"]["id"] = 999
-    else:
+    elif route == "dependabot":
         event["pull_request"]["user"]["login"] = "dependabot[bot]"
+    else:
+        event["repository"]["full_name"] = "example/rehearsal"
     checks = []
     monkeypatch.setattr(controller.admission, "check", lambda *args: checks.append(args))
     assert not controller.native_candidate(event, github, RUN, 1)
-    assert len(checks) == 1
+    assert checks == [(event, event["repository"]["full_name"], github)]
     assert github.refs == {}
 
 
@@ -584,3 +585,140 @@ def test_privileged_jobs_have_separate_write_scopes_and_only_run_trusted_main():
     assert "types: [created]" in claim
     assert "github.event.workflow_run.run_attempt == 1" in claim
     assert "github.event.workflow_run.event == 'pull_request'" in claim
+
+
+@pytest.fixture
+def run_cli(github, tmp_path, monkeypatch):
+    """Run the actual entrypoint with synthetic webhook files and no network."""
+    monkeypatch.setattr(controller, "CandidateGitHub", lambda token: github)
+    monkeypatch.setattr(controller.admission, "check", lambda *args: None)
+    event_path = tmp_path / "event.json"
+    output = tmp_path / "output"
+    monkeypatch.setenv("GITHUB_EVENT_PATH", str(event_path))
+    monkeypatch.setenv("GITHUB_OUTPUT", str(output))
+    monkeypatch.setenv("GITHUB_TOKEN", "local-placeholder")
+
+    def invoke(mode, event_name, event, *, run_id=130, attempt=1):
+        output.write_text("", encoding="utf-8")
+        event_path.write_text(json.dumps(event), encoding="utf-8")
+        monkeypatch.setattr(sys, "argv", [str(controller.__file__), mode])
+        monkeypatch.setenv("GITHUB_EVENT_NAME", event_name)
+        monkeypatch.setenv("GITHUB_RUN_ID", str(run_id))
+        monkeypatch.setenv("GITHUB_RUN_ATTEMPT", str(attempt))
+        return controller.main(), output.read_text(encoding="utf-8").splitlines()
+
+    return invoke
+
+
+def _comment_wake():
+    """Represent a GitHub conversation wake with a disposition marker."""
+    return {
+        "repository": {"full_name": controller.REPOSITORY},
+        "action": "created",
+        "issue": {"number": PULL, "pull_request": {"url": "pr"}},
+        "comment": {"body": DISPOSITION["body"]},
+    }
+
+
+def _parked_wake():
+    """Represent the GitHub completion wake for an original native run."""
+    return {
+        "repository": {"full_name": controller.REPOSITORY},
+        "action": "completed",
+        "workflow_run": NATIVE,
+    }
+
+
+@pytest.mark.parametrize(
+    ("event_name", "event"),
+    [("issue_comment", _comment_wake()), ("workflow_run", _parked_wake())],
+)
+def test_cli_claim_launch_and_admitted_output(github, run_cli, monkeypatch, event_name, event):
+    """Both wakes use fixed outputs and a replay cannot relaunch the attempt."""
+    assert run_cli("claim", event_name, event) == (
+        0,
+        [f"candidate_run={RUN}", "candidate_attempt=2"],
+    )
+    monkeypatch.setenv("OEP_CANDIDATE_RUN", str(RUN))
+    monkeypatch.setenv("OEP_CANDIDATE_ATTEMPT", "2")
+    assert run_cli("launch", event_name, event, attempt=2) == (1, [])
+    assert github.reruns == []
+    assert run_cli("launch", event_name, event) == (0, [])
+    assert run_cli("launch", event_name, event) == (0, [])
+    assert run_cli("claim", event_name, event, run_id=131) == (0, [])
+    assert github.reruns == [RUN]
+    assert run_cli("native", "pull_request", _event(), run_id=RUN, attempt=2) == (
+        0,
+        ["deferred=false", "admitted_attempt=2"],
+    )
+
+
+def test_cli_park_has_no_admitted_attempt(run_cli):
+    """A successful parked job cannot authorize preparation."""
+    assert run_cli("native", "pull_request", _event(), run_id=RUN) == (0, ["deferred=true"])
+
+
+@pytest.mark.parametrize(
+    ("event_name", "event"),
+    [
+        ("issue_comment", {**_comment_wake(), "comment": {"body": "ordinary conversation"}}),
+        ("issue_comment", {**_comment_wake(), "issue": {"number": PULL}}),
+        ("issue_comment", {**_comment_wake(), "action": "edited"}),
+        ("workflow_run", {**_parked_wake(), "workflow_run": {**NATIVE, "run_attempt": 2}}),
+        (
+            "workflow_run",
+            {**_parked_wake(), "workflow_run": {**NATIVE, "display_title": "unrelated"}},
+        ),
+        (
+            "workflow_dispatch",
+            {"repository": {"full_name": controller.REPOSITORY}, "action": "completed"},
+        ),
+    ],
+)
+def test_cli_ignores_irrelevant_wakes(github, run_cli, event_name, event):
+    """Irrelevant wakes publish no claim and perform no rerun."""
+    assert run_cli("claim", event_name, event) == (0, [])
+    assert github.refs == {} and github.reruns == []
+
+
+def test_cli_invalid_or_unconfirmed_input_fails_closed(github, run_cli, monkeypatch):
+    """Invalid input and a missing claim cannot start work."""
+    github.comments.clear()
+    assert run_cli("claim", "issue_comment", _comment_wake()) == (0, [])
+    assert run_cli("native", "pull_request", {}, run_id=RUN) == (1, [])
+    monkeypatch.setenv("OEP_CANDIDATE_RUN", str(RUN))
+    monkeypatch.setenv("OEP_CANDIDATE_ATTEMPT", "2")
+    assert run_cli("launch", "issue_comment", _comment_wake()) == (1, [])
+    assert github.refs == {} and github.reruns == []
+
+
+@pytest.mark.parametrize("kind", ["missing", "ambiguous", "ref", "sha", "signature", "parents"])
+def test_claim_requires_the_reusable_workflows_exact_signed_merge(github, monkeypatch, kind):
+    """A valid PR title and head cannot substitute for signed reusable-workflow provenance."""
+    candidates = github.runs[RUN]["referenced_workflows"]
+    if kind == "missing":
+        candidates.clear()
+    elif kind == "ambiguous":
+        candidates.append(deepcopy(candidates[0]))
+    elif kind == "ref":
+        candidates[0]["ref"] = "refs/pull/999/merge"
+    elif kind == "sha":
+        candidates[0]["sha"] = HEAD
+    else:
+        original = github.get
+
+        def forged_merge(path):
+            result = original(path)
+            if path == f"{ROOT}/git/commits/{MERGE}":
+                if kind == "signature":
+                    result["verification"]["verified"] = False
+                else:
+                    result["parents"].reverse()
+            return result
+
+        monkeypatch.setattr(github, "get", forged_merge)
+
+    with pytest.raises(VerificationError):
+        controller.create_claim(github, PULL, 100)
+    assert github.refs == {}
+    assert github.reruns == []

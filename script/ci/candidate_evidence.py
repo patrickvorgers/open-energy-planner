@@ -110,27 +110,36 @@ def ready_generation(history):
     return latest
 
 
-def native_binding(client, run, intent, current, workflow_id):
-    """Verify immutable run SHA and GitHub's exact PR association in addition to the title."""
-    links = run.get("pull_requests")
-    require(isinstance(links, list) and len(links) == 1, "Native run has no unique PR association")
-    link = links[0]
-    base = current["base"]
-    head = current["head"]
+def _require_native_workflow(run, current, workflow_id):
+    """Match the native Checks workflow and original source repository."""
+    base, head = current["base"], current["head"]
     require(
         run.get("event") == "pull_request"
         and run.get("path", "").partition("@")[0] == WORKFLOW
         and run.get("workflow_id") == workflow_id
-        and run.get("head_sha") == intent.head == head["sha"]
+        and run.get("head_sha") == head["sha"]
         and run.get("head_branch") == head["ref"]
         and run.get("repository", {}).get("id") == base["repo"]["id"]
-        and run.get("head_repository", {}).get("id") == head["repo"]["id"]
-        and link.get("number") == intent.pull == current["number"]
-        and link.get("head", {}).get("sha") == intent.head
-        and link.get("base", {}).get("sha") == intent.base == base["sha"]
+        and run.get("head_repository", {}).get("id") == head["repo"]["id"],
+        "Native run identity does not match the reviewed revisions",
+    )
+
+
+def _require_native_pull_link(links, intent, current):
+    """Match GitHub's unique PR link to the exact original native intent."""
+    require(isinstance(links, list) and len(links) == 1, "Native run has no unique PR association")
+    link = links[0]
+    require(
+        link.get("number") == intent.pull == current["number"]
+        and link.get("head", {}).get("sha") == intent.head == current["head"]["sha"]
+        and link.get("base", {}).get("sha") == intent.base == current["base"]["sha"]
         and link.get("base", {}).get("ref") == "main",
         "Native run identity does not match the reviewed revisions",
     )
+
+
+def _require_native_merge(client, run, intent):
+    """Match the reusable workflow to the signed synthetic merge and its two parents."""
     referenced = [
         item
         for item in run.get("referenced_workflows", [])
@@ -152,6 +161,13 @@ def native_binding(client, run, intent, current, workflow_id):
         and [row.get("sha") for row in commit.get("parents", [])] == [intent.base, intent.head],
         "Native candidate merge source does not have the reviewed head and base",
     )
+
+
+def native_binding(client, run, intent, current, workflow_id):
+    """Require independent workflow, PR-link and signed-source evidence for one native run."""
+    _require_native_pull_link(run.get("pull_requests"), intent, current)
+    _require_native_workflow(run, current, workflow_id)
+    _require_native_merge(client, run, intent)
 
 
 def native_runs(client, head):
