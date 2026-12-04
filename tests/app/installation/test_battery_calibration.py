@@ -850,8 +850,9 @@ def test_frozen_calibration_window_requires_valid_bounds(changes, message):
 
 @pytest.mark.planner_scenario
 @pytest.mark.parametrize("scheduled", [False, True])
-def test_predicted_hold_release_expires_the_live_command_plan(scheduled):
-    """Expire the plan before forecast discharge for observed and scheduled holds."""
+@pytest.mark.parametrize("follow_grid", [False, True])
+def test_predicted_hold_release_expires_the_live_command_plan(scheduled, follow_grid):
+    """Expire before fixed discharge or local regulation despite zero forecast flow."""
     from open_energy_planner.installation.commands import plan_document
     from open_energy_planner.synthetic import capture
 
@@ -869,7 +870,8 @@ def test_predicted_hold_release_expires_the_live_command_plan(scheduled):
     )
     unit = replace(
         original_unit,
-        battery=replace(original_unit.battery, initial_kwh=2),
+        battery=replace(original_unit.battery, initial_kwh=2, wear_cost_per_kwh=0.01),
+        can_follow_grid=follow_grid,
         **calibration,
     )
     snapshot = capture(NOW)
@@ -877,7 +879,7 @@ def test_predicted_hold_release_expires_the_live_command_plan(scheduled):
         original,
         batteries=(unit,),
         intervals=tuple(
-            replace(step, load_kwh=1 if index == 1 else 0, buy_price=1)
+            replace(step, load_kwh=1 if index == 1 and not follow_grid else 0, buy_price=1)
             for index, step in enumerate(original.intervals)
         ),
     )
@@ -886,13 +888,80 @@ def test_predicted_hold_release_expires_the_live_command_plan(scheduled):
     costs = validate(inputs, result.plan)
     document = plan_document(replace(snapshot, problem=inputs), result, costs, NOW)
     assert document["steps"][0]["devices"]["battery"]["power_w"] == 0
-    assert document["steps"][1]["devices"]["battery"]["power_w"] == 4000
+    assert document["steps"][0]["grid_control_mode"] == "inactive"
+    released_step = document["steps"][1]
+    assert released_step["grid_control_mode"] == ("zero_grid" if follow_grid else "inactive")
+    assert released_step["devices"]["battery"] == {
+        "kind": "battery",
+        "mode": "follow_grid_target" if follow_grid else "fixed_power",
+        "power_w": None if follow_grid else 4000,
+    }
     assert document["valid_until"] == deadline.isoformat()
     assert document["battery_calibration"]["battery"] == {
         "hold_hours": 0.25 if scheduled else 3,
         "hold_until": deadline.isoformat(),
         "estimated": scheduled,
     }
+
+
+@pytest.mark.planner_scenario
+def test_release_waits_for_the_next_complete_control_group():
+    """An observed hold ending at a billing split cannot change the active command."""
+    from open_energy_planner.installation.commands import plan_document
+    from open_energy_planner.synthetic import capture
+
+    original = problem(interval_count=3)
+    first, following, last = original.intervals
+    hold_end = NOW + timedelta(minutes=7, seconds=30)
+    intervals = (
+        replace(first, duration_h=0.125, control_group="split"),
+        replace(first, start=hold_end, duration_h=0.125, control_group="split"),
+        following,
+        last,
+    )
+    unit = replace(
+        original.batteries[0],
+        battery=replace(original.batteries[0].battery, initial_kwh=2, wear_cost_per_kwh=0.01),
+        can_follow_grid=True,
+        calibration_hold_hours=3,
+        calibration_hold_until=hold_end,
+    )
+    inputs = replace(original, intervals=intervals, batteries=(unit,))
+    result = HighsSolver().solve(inputs)
+    assert result.status == Status.OPTIMAL, result
+    snapshot = replace(capture(NOW), problem=inputs)
+    document = plan_document(snapshot, result, validate(inputs, result.plan), NOW)
+    first_step, next_step, *_ = document["steps"]
+    assert first_step["end"] == following.start.isoformat()
+    assert first_step["grid_control_mode"] == "inactive"
+    assert next_step["start"] == following.start.isoformat()
+    assert next_step["grid_control_mode"] == "zero_grid"
+    assert document["valid_until"] == following.start.isoformat()
+
+
+@pytest.mark.planner_scenario
+def test_charge_after_calibration_release_requires_a_whole_watt():
+    """After a hold a sub-watt gap cannot be filled with a clipped 1 W request."""
+    original = problem(interval_count=3)
+    start, discharge, recharge = original.intervals
+    intervals = (
+        replace(start, buy_price=1),
+        replace(discharge, duration_h=0.125, load_kwh=0.000125, buy_price=10),
+        replace(recharge, start=NOW + timedelta(minutes=22.5), buy_price=-1),
+    )
+    unit = replace(
+        original.batteries[0],
+        battery=replace(original.batteries[0].battery, initial_kwh=2, charge_limit_w=1),
+        calibration_charge=True,
+        calibration_hold_hours=0.25,
+        calibration_due_at=discharge.start,
+    )
+    inputs = replace(original, intervals=intervals, batteries=(unit,), grid_export_limit_w=0)
+    result = HighsSolver().solve(inputs)
+    assert result.status == Status.OPTIMAL, result
+    assert result.plan.flows[1].batteries[0].discharge_kwh == pytest.approx(0.000125)
+    assert result.plan.flows[2].batteries[0].charge_kwh == 0
+    validate(inputs, result.plan)
 
 
 @pytest.mark.planner_scenario

@@ -10,7 +10,7 @@ from open_energy_planner.core.units import FULL_SOC_PERCENT, WATTS_PER_KW
 
 from ..build_info import RELEASE
 from ..planning_policy import command_deadline
-from .calibration import forecast_hold_end
+from .calibration import calibration_hold_end, calibration_restricts
 
 PLAN_SCHEMA_VERSION = 3
 WHOLE_WATT_TOLERANCE = 1e-05
@@ -18,22 +18,19 @@ CALIBRATION_ENERGY_ROUNDOFF_KWH = 1e-07
 ZERO_GRID_MAX_EXCHANGE_W = 10
 
 
-def _can_follow_grid(unit, stored):
-    """Exclude batteries that need fixed commands for calibration or reserve recovery."""
-    return (
-        unit.can_follow_grid
-        and not unit.calibration_charge
-        and unit.calibration_hold_until is None
-        and stored[unit.device_id] >= unit.battery.minimum_kwh
-    )
-
-
-def _group_followers(problem, flows, units):
-    """Choose zero-grid followers only when every segment of their control group qualifies."""
+def _battery_groups(problem, flows, units, hold_ends):
+    """Freeze calibration rules at group start and require every segment for grid following."""
     stored = {identity: unit.battery.initial_kwh for identity, unit in units.items()}
-    group_followers = {}
+    groups = {}
     for interval_index, (interval, flow) in enumerate(zip(problem.intervals, flows, strict=True)):
         group = interval.control_group or interval_index
+        if group not in groups:
+            restricted = {
+                identity
+                for identity, unit in units.items()
+                if calibration_restricts(unit, hold_ends[identity], interval.start, not groups)
+            }
+            groups[group] = _BatteryGroup(set(units) - restricted, restricted)
         # Use the same power margin even when replanning shortens the first interval.
         grid_exchange_w = (
             (abs(flow.grid_import) + abs(flow.grid_export)) * WATTS_PER_KW / interval.duration_h
@@ -41,12 +38,14 @@ def _group_followers(problem, flows, units):
         eligible = set()
         if grid_exchange_w <= ZERO_GRID_MAX_EXCHANGE_W + WHOLE_WATT_TOLERANCE:
             eligible = {
-                unit.device_id for unit in problem.batteries if _can_follow_grid(unit, stored)
+                identity
+                for identity, unit in units.items()
+                if unit.can_follow_grid and stored[identity] >= unit.battery.minimum_kwh
             }
         # Billing splits must not create a new following/fixed decision inside one original control.
-        group_followers.setdefault(group, eligible).intersection_update(eligible)
+        groups[group].followers.intersection_update(eligible)
         stored.update({battery.device_id: battery.end_kwh for battery in flow.batteries})
-    return group_followers
+    return groups
 
 
 @dataclass
@@ -54,6 +53,7 @@ class _BatteryGroup:
     """Track the followers and one fixed calibration request per battery in a control group."""
 
     followers: set[str]
+    restricted: set[str]
     calibration_commands: dict[str, int] = field(default_factory=dict)
 
 
@@ -63,15 +63,16 @@ def _battery_commands(units, batteries, duration_h, group):
     for battery in batteries:
         unit = units[battery.device_id]
         power = (battery.discharge_kwh - battery.charge_kwh) * WATTS_PER_KW / duration_h
+        calibration_charge = unit.calibration_charge and battery.device_id in group.restricted
         if (
-            unit.calibration_charge
+            calibration_charge
             and power <= 0
             and abs(battery.end_kwh - unit.battery.capacity_kwh) <= CALIBRATION_ENERGY_ROUNDOFF_KWH
         ):
             power = -ceil(max(0, -power) - WHOLE_WATT_TOLERANCE)
         if abs(power - round(power)) > WHOLE_WATT_TOLERANCE:
             raise ValueError("Fractional device command")
-        if unit.calibration_charge:
+        if calibration_charge:
             power = group.calibration_commands.setdefault(battery.device_id, round(power))
         following = battery.device_id in group.followers
         commands[battery.device_id] = {
@@ -128,14 +129,11 @@ def _same_controls(previous, step, require_adjacency):
     return all(previous[key] == step[key] for key in ("devices", "grid_control_mode"))
 
 
-def _plan_steps(problem, flows):
+def _plan_steps(problem, flows, hold_ends):
     """Build device steps across billing boundaries, preserving each observable control change."""
     steps = []
     units = {unit.device_id: unit for unit in problem.batteries}
-    groups = {
-        group: _BatteryGroup(followers)
-        for group, followers in _group_followers(problem, flows, units).items()
-    }
+    groups = _battery_groups(problem, flows, units, hold_ends)
     previous_group = None
     for interval_index, (interval, flow) in enumerate(zip(problem.intervals, flows, strict=True)):
         group = groups[interval.control_group or interval_index]
@@ -286,16 +284,18 @@ def _ere_schedule(problem, plan):
     }
 
 
-def _calibration_forecast(problem, flows):
+def _calibration_forecast(problem, hold_ends):
     """Record the measured or predicted hold end independently of native decisions."""
     forecast = {}
     for unit in problem.batteries:
         if not (unit.calibration_charge or unit.calibration_hold_until is not None):
             continue
         hold_hours = unit.calibration_hold_hours
-        hold_until = unit.calibration_hold_until
-        if unit.calibration_due_at is not None:
-            hold_until = forecast_hold_end(unit, problem.intervals, flows)
+        hold_until = (
+            hold_ends[unit.device_id]
+            if unit.calibration_due_at is not None
+            else unit.calibration_hold_until
+        )
         forecast[unit.device_id] = {
             "hold_hours": hold_hours,
             "hold_until": hold_until.isoformat() if hold_until is not None else None,
@@ -305,7 +305,7 @@ def _calibration_forecast(problem, flows):
 
 
 def _command_valid_until(snapshot, now, steps, calibration):
-    """Expire the whole command plan before any discharge that assumes completion."""
+    """Expire before discharge or local regulation that assumes completion."""
     last = snapshot.problem.intervals[-1]
     expiry = min(
         last.start + timedelta(hours=last.duration_h),
@@ -320,7 +320,11 @@ def _command_valid_until(snapshot, now, steps, calibration):
     for step in steps:
         start = datetime.fromisoformat(step["start"])
         if any(
-            start >= end and step["devices"][identity]["power_w"] > 0
+            start >= end
+            and (
+                step["devices"][identity]["mode"] == "follow_grid_target"
+                or step["devices"][identity]["power_w"] > 0
+            )
             for identity, end in conditional.items()
         ):
             return min(expiry, start).isoformat()
@@ -342,8 +346,12 @@ def plan_document(snapshot, result, costs, now):
     plan = result.plan
     starts = dict(plan.appliance_starts)
     _validate_controlled_components(snapshot, starts)
-    steps = _plan_steps(problem, plan.flows)
-    calibration = _calibration_forecast(problem, plan.flows)
+    hold_ends = {
+        unit.device_id: calibration_hold_end(unit, problem.intervals, plan.flows)
+        for unit in problem.batteries
+    }
+    steps = _plan_steps(problem, plan.flows, hold_ends)
+    calibration = _calibration_forecast(problem, hold_ends)
     return {
         "schema": PLAN_SCHEMA_VERSION,
         "release": RELEASE,

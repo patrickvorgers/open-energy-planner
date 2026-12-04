@@ -60,6 +60,12 @@ Hover over a date, focus it with the keyboard or tap it to see its energy totals
 
 The blue **Zero on the meter** strip above the Optimizer time labels marks when the selected plan schedules that mode. Gaps mean it is inactive. Point to a blue block, focus it with the keyboard or tap it to see the full planned time range. The strip follows the visible chart range. Its schedule describes planned control, while the bars show expected energy flows.
 
+During calibration, the battery uses fixed power. The Optimizer forecast returns
+to the usual battery rules at the first full control interval after the expected
+hold end. This can include **Zero on the meter** when the battery reserve and
+forecast grid exchange allow it. Actual discharge and local regulation still
+require measured completion and a fresh plan.
+
 ### Read the ERE note on a charging interval
 
 If a Dutch charge point includes ERE, inspect a charging interval in **Optimizer**.

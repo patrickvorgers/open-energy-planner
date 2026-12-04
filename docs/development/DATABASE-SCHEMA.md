@@ -292,7 +292,10 @@ When calibration affects a plan, `battery_calibration` maps its device IDs to
 `hold_hours`, the configured duration in elapsed hours, `hold_until`, an aware
 ISO instant or null, and `estimated`, which is true for a hold based on a
 forecasted full charge. This projection describes the original plan. It does
-not extend command validity or record measured completion.
+not extend command validity or record measured completion. Forecast steps
+return to ordinary control at the first full control interval after the expected
+hold end. Plan validity ends before any fixed discharge or local grid regulation
+that relies on that forecasted completion.
 
 `independent_costs.ere_income` records the estimated incremental ERE proceeds
 in EUR for the selected plan, with zero when the round has no ERE proceeds.

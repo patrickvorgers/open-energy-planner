@@ -50,7 +50,9 @@ def forecast_hold_end(unit, intervals, flows):
     capacity = unit.battery.capacity_kwh - CALIBRATION_FORECAST_TOLERANCE_KWH
     full_since = intervals[0].start if unit.battery.initial_kwh >= capacity else None
     for step, flow in zip(intervals, flows, strict=True):
-        battery = next(row for row in flow.batteries if row.device_id == unit.device_id)
+        battery = next((row for row in flow.batteries if row.device_id == unit.device_id), None)
+        if battery is None:
+            return None
         end = step.start + timedelta(hours=step.duration_h)
         if full_since is not None:
             completion = full_since + hold
@@ -65,6 +67,26 @@ def forecast_hold_end(unit, intervals, flows):
         elif full_since is None:
             full_since = end
     return None
+
+
+def calibration_hold_end(unit, intervals, flows):
+    """Return a usable hold end from measured progress or the proposed energy flows."""
+    if unit.calibration_due_at is not None:
+        return forecast_hold_end(unit, intervals, flows)
+    if unit.calibration_hold_hours is not None:
+        return unit.calibration_hold_until
+    return None
+
+
+def calibration_restricts(unit, hold_end, group_start, first_group):
+    """Keep calibration rules until a complete control group can use the normal ones."""
+    if not (unit.calibration_charge or unit.calibration_hold_until is not None):
+        return False
+    return (
+        hold_end is None
+        or group_start < hold_end
+        or (first_group and unit.calibration_hold_until is not None)
+    )
 
 
 def definition(battery):
