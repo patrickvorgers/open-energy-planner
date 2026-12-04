@@ -1,4 +1,11 @@
 name: Checks
+run-name: >-
+  ${{ github.event_name == 'pull_request' &&
+      (github.event.action == 'ready_for_review' || github.event.label.name == 'ci: run') &&
+      format('OEP candidate v1: {0} {1} {2} {3} {4}', github.event.pull_request.number,
+        github.event.action, github.event.pull_request.head.sha,
+        github.event.pull_request.base.sha, github.event.pull_request.updated_at)
+      || github.event.pull_request.title || github.event.head_commit.message || github.ref }}
 on:
   push:
     branches: [main]
@@ -16,10 +23,15 @@ permissions:
   contents: read
 
 concurrency:
-  # Other label edits must not cancel a deliberately requested candidate run.
+  # A delayed first-attempt intent may never evict a running or queued continuation.
+  # Draft, amended head and legacy Dependabot/fork handling share the existing group.
   group: >-
-    ${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'ci: run'
-        && format('ignored-label-{0}', github.run_id)
+    ${{ github.event_name == 'pull_request' &&
+        ((github.event.action == 'labeled' && github.event.label.name != 'ci: run') ||
+         (github.run_attempt == '1' && github.event.action != 'converted_to_draft' &&
+          github.event.pull_request.user.login != 'dependabot[bot]' &&
+          github.event.pull_request.head.repo.id == github.event.repository.id)) &&
+        format('candidate-intent-{0}', github.run_id)
         || format('pr-ci-{0}', github.event.pull_request.number || github.ref) }}
   cancel-in-progress: true
 
@@ -38,7 +50,9 @@ jobs:
       pull-requests: read
   prepare:
     needs: candidate
-    if: needs.candidate.outputs.reuse != 'true'
+    if: >-
+      needs.candidate.outputs.reuse != 'true' && needs.candidate.outputs.deferred != 'true' &&
+      (github.event_name != 'pull_request' || needs.candidate.outputs.admitted_attempt == github.run_attempt)
     name: Prepare selected test images and inventories
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -47,6 +61,7 @@ jobs:
         shell: bash
     outputs:
       profile: ${{ steps.selection.outputs.profile }}
+      admitted_attempt: ${{ needs.candidate.outputs.admitted_attempt }}
       documentation_only: ${{ steps.scope.outputs.documentation_only }}
       test_only: ${{ steps.scope.outputs.test_only }}
       matrix_profile: ${{ steps.scope.outputs.matrix_profile }}
@@ -222,7 +237,9 @@ jobs:
 
   tests:
     needs: prepare
-    if: needs.prepare.result == 'success'
+    if: >-
+      needs.prepare.result == 'success' &&
+      (github.event_name != 'pull_request' || needs.prepare.outputs.admitted_attempt == github.run_attempt)
     name: Selected tests (${{ matrix.name }})
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -314,6 +331,7 @@ jobs:
     needs: [candidate, prepare, tests]
     if: >-
       !cancelled() && needs.candidate.outputs.reuse != 'true' &&
+      (github.event_name != 'pull_request' || needs.candidate.outputs.admitted_attempt == github.run_attempt) &&
       needs.prepare.result == 'success' && needs.tests.result == 'success'
     name: Quality and integration (AMD64)
     runs-on: ubuntu-24.04

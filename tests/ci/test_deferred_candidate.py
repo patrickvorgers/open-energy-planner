@@ -1,0 +1,586 @@
+"""Regression tests for the exact native continuation and its durable claim."""
+
+import json
+from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
+from dataclasses import replace
+from pathlib import Path
+from threading import Lock
+
+import pytest
+
+from script.ci import candidate_controller as controller
+from script.ci import candidate_evidence as evidence
+from script.ci.candidate_claim import EMPTY_OID, read_claim, reserve
+from script.ci.check_main_ci_reuse import PARKED_STEP, _latest_candidate_run
+from script.ci.proof_git import VerificationError
+
+HEAD = "a" * 40
+BASE = "b" * 40
+MERGE = "d" * 40
+WORKFLOW_ID = 405520375
+PULL = 502
+READY_TIME = "2026-12-04T06:37:43Z"
+SCAN_TIME = "2026-12-04T06:37:47Z"
+SCAN_END = "2026-12-04T06:38:20Z"
+COMMENT_TIME = "2026-12-04T06:43:00Z"
+OWNER = 10108665
+REPOSITORY_ID = 144
+ROOT = evidence.ROOT
+RUN = 47282800660
+
+READY = {
+    "event": "ready_for_review",
+    "node_id": "RFRE_initial",
+    "actor": {"id": OWNER},
+    "created_at": READY_TIME,
+}
+PR = {
+    "number": PULL,
+    "state": "open",
+    "draft": False,
+    "updated_at": READY_TIME,
+    "base": {
+        "ref": "main",
+        "sha": BASE,
+        "repo": {"id": REPOSITORY_ID, "full_name": controller.REPOSITORY, "owner": {"id": OWNER}},
+    },
+    "head": {"ref": "codex/example", "sha": HEAD, "repo": {"id": REPOSITORY_ID}},
+    "user": {"id": OWNER, "login": "patrickvorgers"},
+    "labels": [],
+}
+NATIVE = {
+    "id": RUN,
+    "run_number": 1248,
+    "workflow_id": WORKFLOW_ID,
+    "path": evidence.WORKFLOW,
+    "event": "pull_request",
+    "head_sha": HEAD,
+    "head_branch": "codex/example",
+    "repository": {"id": REPOSITORY_ID},
+    "head_repository": {"id": REPOSITORY_ID},
+    "pull_requests": [
+        {"number": PULL, "head": {"sha": HEAD}, "base": {"sha": BASE, "ref": "main"}}
+    ],
+    "referenced_workflows": [
+        {
+            "path": f"{controller.REPOSITORY}/{evidence.ADMISSION_WORKFLOW}@{MERGE}",
+            "ref": f"refs/pull/{PULL}/merge",
+            "sha": MERGE,
+        }
+    ],
+    "actor": {"id": OWNER},
+    "run_attempt": 1,
+    "display_title": f"OEP candidate v1: {PULL} ready_for_review {HEAD} {BASE} {READY_TIME}",
+    "status": "completed",
+    "conclusion": "success",
+    "created_at": READY_TIME,
+    "updated_at": "2026-12-04T06:37:51Z",
+}
+SCAN = {
+    "id": 144872227505,
+    "head_sha": HEAD,
+    "name": "Repowise review",
+    "app": {"id": 3768688},
+    "status": "completed",
+    "conclusion": "success",
+    "started_at": SCAN_TIME,
+    "completed_at": SCAN_END,
+    "output": {
+        "text": "```json\n"
+        + json.dumps({"run": 144872227505, "head": HEAD, "base": BASE})
+        + "\n```"
+    },
+}
+DISPOSITION = {
+    "id": 7403771963,
+    "user": {"type": "User", "id": OWNER},
+    "created_at": COMMENT_TIME,
+    "body": f"<!-- oep-repowise-disposition:{HEAD}:{BASE}:144872227505 -->\nReviewed current findings.",
+}
+
+
+def _jobs(run, step, *extras):
+    """Report one completed admission job and any actual preparation job."""
+    return [
+        {
+            "run_id": run["id"],
+            "run_attempt": run["run_attempt"],
+            "name": "candidate / Candidate and pre-build checks",
+            "conclusion": "success",
+            "steps": [{"name": step, "conclusion": "success"}],
+        },
+        *[
+            {
+                "run_id": run["id"],
+                "run_attempt": run["run_attempt"],
+                "name": name,
+                "conclusion": result,
+            }
+            for name, result in extras
+        ],
+    ]
+
+
+def _inventory(field, rows):
+    """Create one faithful complete GitHub list response."""
+    return {"total_count": len(rows), field: rows}
+
+
+class GitHubFake:
+    """Supply authoritative API rows and a thread-safe multi-ref compare-and-set."""
+
+    def __init__(self):
+        """Install fixed independent Ready, scan and job evidence."""
+        self.pr = deepcopy(PR)
+        self.timeline = [deepcopy(READY)]
+        self.scans = [deepcopy(SCAN)]
+        self.comments = [deepcopy(DISPOSITION)]
+        self.main = BASE
+        self.runs = {RUN: deepcopy(NATIVE)}
+        self.jobs = {(RUN, 1): _jobs(NATIVE, PARKED_STEP)}
+        self.objects = {}
+        self.refs = {}
+        self.guard = Lock()
+        self.reruns = []
+        self.remove_ack = None
+        self.rerun_ack = None
+        self.changed_envelope = False
+
+    def get(self, path):
+        """Return the exact GitHub resource requested by admission."""
+        assert path.startswith(f"{ROOT}/")
+        route = path.removeprefix(f"{ROOT}/")
+        if route == f"pulls/{PULL}":
+            return deepcopy(self.pr)
+        if route == f"git/commits/{MERGE}":
+            return {
+                "sha": MERGE,
+                "parents": [{"sha": BASE}, {"sha": HEAD}],
+                "verification": {"verified": True, "reason": "valid"},
+            }
+        if route == "git/ref/heads/main":
+            return {"object": {"sha": self.main}}
+        if route == "actions/workflows/checks.yaml":
+            return {"path": evidence.WORKFLOW, "id": WORKFLOW_ID}
+        if route.startswith("actions/workflows/checks.yaml/runs?"):
+            return _inventory("workflow_runs", deepcopy(list(self.runs.values())))
+        if route.startswith("actions/runs/"):
+            _, _, run_id, *job = route.split("/")
+            if not job:
+                return deepcopy(self.runs[int(run_id)])
+            assert job == ["attempts", job[1], "jobs?per_page=100"]
+            return _inventory("jobs", self.jobs[(int(run_id), int(job[1]))])
+        if route.startswith("contents/"):
+            return {"sha": HEAD if self.changed_envelope and route.endswith(HEAD) else BASE}
+        if route.startswith(f"commits/{HEAD}/check-runs?"):
+            return _inventory("check_runs", self.scans)
+        if route.startswith("git/tags/"):
+            return self.objects[route.removeprefix("git/tags/")]
+        raise AssertionError(path)
+
+    def get_list(self, path):
+        """Return the bounded PR timeline or verified conversation comments."""
+        if path == f"{ROOT}/issues/{PULL}/timeline?per_page=100&page=1":
+            return self.timeline
+        if path == f"{ROOT}/issues/{PULL}/comments?per_page=100&page=1":
+            return self.comments
+        raise AssertionError(path)
+
+    def post(self, path, payload):
+        """Make both refs appear together or leave both unchanged."""
+        assert path == "graphql"
+        with self.guard:
+            variables = payload["variables"]
+            if "claim" in variables:
+                refs = {
+                    field: {"target": {"__typename": "Tag", "oid": self.refs[ref]}}
+                    if ref in self.refs
+                    else None
+                    for field, ref in variables.items()
+                    if field in {"claim", "run"}
+                }
+                return {"data": {"repository": refs}}
+            updates = variables["input"]["refUpdates"]
+            assert len(updates) == 2
+            assert all(row["beforeOid"] == EMPTY_OID for row in updates)
+            if any(row["name"] in self.refs for row in updates):
+                return {"errors": [{"message": "already exists"}]}
+            if self.remove_ack != "before":
+                self.refs.update({row["name"]: row["afterOid"] for row in updates})
+            if self.remove_ack:
+                raise VerificationError("uncertain mutation")
+            return {"data": {"updateRefs": {}}}
+
+    def create_candidate_tag(self, payload):
+        """Create a unique immutable object for one sequence of claim values."""
+        with self.guard:
+            oid = f"{len(self.objects) + 1:040x}"
+            self.objects[oid] = {
+                **payload,
+                "object": {"sha": payload["object"], "type": "commit"},
+                "sha": oid,
+            }
+        return {"sha": oid}
+
+    def request_rerun(self, run_id):
+        """Observe exactly one scoped request and exercise both acknowledgement failures."""
+        self.reruns.append(run_id)
+        if self.rerun_ack != "before":
+            run = self.runs[run_id]
+            run.update(
+                run_attempt=2, status="queued", triggering_actor={"id": controller.ACTIONS_ACTOR}
+            )
+        if self.rerun_ack:
+            raise VerificationError("request acknowledgement lost")
+
+
+@pytest.fixture
+def github():
+    """Give each test a clean GitHub snapshot."""
+    client = GitHubFake()
+    original_get = client.get
+    client.get = lambda path: {"node_id": "R_oep"} if path == ROOT else original_get(path)
+    return client
+
+
+def _event():
+    """Return the immutable original pull request webhook payload."""
+    return {
+        "repository": {"full_name": controller.REPOSITORY},
+        "number": PULL,
+        "action": "ready_for_review",
+        "pull_request": deepcopy(PR),
+    }
+
+
+def _label(github, *, created_at="2026-12-04T07:02:06Z", run_id=RUN + 1):
+    """Add an actual label application and its independently parked native run."""
+    github.pr["labels"] = [{"name": "ci: run"}]
+    github.timeline.append(
+        {
+            "event": "labeled",
+            "actor": {"id": OWNER},
+            "created_at": created_at,
+            "label": {"name": "ci: run"},
+        }
+    )
+    run = deepcopy(NATIVE)
+    run.update(
+        id=run_id,
+        run_number=NATIVE["run_number"] + run_id - RUN,
+        display_title=f"OEP candidate v1: {PULL} labeled {HEAD} {BASE} {READY_TIME}",
+        created_at=created_at,
+    )
+    github.runs[run_id] = run
+    github.jobs[(run_id, 1)] = _jobs(run, PARKED_STEP)
+    return run_id
+
+
+def test_native_ready_parks_with_no_claim_or_write(github):
+    """The initial native attempt proves its source and stops before review admission."""
+    assert controller.native_candidate(_event(), github, RUN, 1)
+    assert github.refs == {}
+    assert github.reruns == []
+
+
+@pytest.mark.parametrize("old_scan", ["older", "no_human", "bot", "replaced", "pending"])
+def test_wake_requires_latest_post_ready_scan_and_human_disposition(github, old_scan):
+    """A marker or old green check cannot reserve a candidate prematurely."""
+    if old_scan == "older":
+        github.scans[0]["started_at"] = READY_TIME
+    elif old_scan == "no_human":
+        github.comments.clear()
+    elif old_scan == "bot":
+        github.comments[0]["user"]["type"] = "Bot"
+    elif old_scan == "replaced":
+        github.scans.append({**github.scans[0], "id": 144872227506})
+    else:
+        github.scans[0].update(status="in_progress", conclusion=None)
+    if old_scan == "older":
+        assert controller.create_claim(github, PULL, 100) is None
+        assert github.refs == {}
+        return
+    with pytest.raises(VerificationError):
+        controller.create_claim(github, PULL, 100)
+    assert github.refs == {}
+
+
+def test_concurrent_ready_label_and_comment_contenders_share_one_slot(github):
+    """One claimant wins even when a deliberate label and two wakes race."""
+    _label(github)
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        claims = list(
+            executor.map(
+                lambda actor: controller.create_claim(github, PULL, actor), range(100, 108)
+            )
+        )
+    [claim] = [claim for claim in claims if claim]
+    assert claim.run == RUN and claim.attempt == 2
+    assert len(github.refs) == 2
+    assert read_claim(RUN, 2, github) == claim
+    assert controller.launch_claim(github, RUN, 2, claim.publisher)
+    assert not controller.launch_claim(github, RUN, 2, claim.publisher)
+    assert github.reruns == [RUN]
+
+
+@pytest.mark.parametrize("moment", ["before", "after"])
+def test_cas_lost_ack_is_resolved_only_to_exact_claim(github, moment):
+    """No other publisher may adopt a winner or a missing claim."""
+    github.remove_ack = moment
+    if moment == "after":
+        claim = controller.create_claim(github, PULL, 201)
+        assert claim and read_claim(RUN, 2, github).publisher == 201
+        assert not reserve(replace(claim, publisher=202), github)
+    else:
+        with pytest.raises(VerificationError, match="claim was not confirmed"):
+            controller.create_claim(github, PULL, 201)
+        assert github.refs == {}
+
+
+@pytest.mark.parametrize("moment", ["before", "after"])
+def test_rerun_lost_ack_does_not_repeat_the_post(github, moment):
+    """Reconcile the exact original run and expected increment once."""
+    claim = controller.create_claim(github, PULL, 100)
+    github.rerun_ack = moment
+    if moment == "after":
+        assert controller.launch_claim(github, RUN, 2, claim.publisher)
+    else:
+        with pytest.raises(VerificationError, match="did not confirm"):
+            controller.launch_claim(github, RUN, 2, claim.publisher)
+    assert github.reruns == [RUN]
+
+
+def test_frozen_ready_generation_and_main_are_verified_before_claim_and_launch(github):
+    """Same-head re-Ready or main advancement invalidates the previously reserved attempt."""
+    claim = controller.create_claim(github, PULL, 100)
+    github.timeline.append(
+        {**READY, "node_id": "RFRE_reopened", "created_at": "2026-12-04T06:49:43Z"}
+    )
+    with pytest.raises(VerificationError, match="revisions changed"):
+        controller.launch_claim(github, RUN, 2, claim.publisher)
+    github.timeline.pop()
+    github.main = "c" * 40
+    with pytest.raises(VerificationError, match="current upstream main"):
+        controller.launch_claim(github, RUN, 2, claim.publisher)
+    assert github.reruns == []
+
+
+@pytest.mark.parametrize(
+    "field,value",
+    [("workflow_id", 9), ("event", "workflow_dispatch"), ("head_sha", BASE), ("pull_requests", [])],
+)
+def test_untrusted_display_title_cannot_substitute_run_provenance(github, field, value):
+    """A convincing run title cannot authorize a different workflow, head or PR."""
+    github.runs[RUN][field] = value
+    with pytest.raises(VerificationError):
+        controller.create_claim(github, PULL, 100)
+    assert github.refs == {}
+
+
+def test_github_ui_rerun_cannot_consume_the_controller_claim(github, monkeypatch):
+    """The claimed attempt is admitted only by the expected scoped Actions identity."""
+    claim = controller.create_claim(github, PULL, 100)
+    assert controller.launch_claim(github, RUN, 2, claim.publisher)
+    run = github.runs[RUN]
+    run["triggering_actor"] = {"id": OWNER}
+    with pytest.raises(VerificationError, match="trusted RepoWise"):
+        controller.native_candidate(_event(), github, RUN, 2)
+    run["triggering_actor"] = {"id": controller.ACTIONS_ACTOR}
+    checks = []
+    monkeypatch.setattr(controller.admission, "check", lambda *args: checks.append(args))
+    assert not controller.native_candidate(_event(), github, RUN, 2)
+    assert len(checks) == 1
+    run["run_attempt"] = 3
+    with pytest.raises(VerificationError, match="trusted RepoWise"):
+        controller.native_candidate(_event(), github, RUN, 3)
+
+
+def test_deliberate_retry_after_real_failure_uses_new_claim_and_native_label_run(github):
+    """A healthy or pending candidate never permits an automatic or label fork."""
+    claim = controller.create_claim(github, PULL, 100)
+    assert controller.launch_claim(github, RUN, 2, claim.publisher)
+    retry_run = _label(github)
+    assert not controller.create_claim(github, PULL, 101)
+    run = github.runs[RUN]
+    run.update(status="completed", conclusion="failure", updated_at="2026-12-04T07:01:08Z")
+    github.jobs[(RUN, 2)] = _jobs(run, evidence.ADMISSION_STEP, (evidence.PREPARE_STEP, "success"))
+    retry = controller.create_claim(github, PULL, 102)
+    assert retry.run == retry_run and retry.retry_of == RUN
+    assert controller.launch_claim(github, retry_run, 2, retry.publisher)
+    assert github.reruns == [RUN, retry_run]
+    assert not controller.create_claim(github, PULL, 103)
+
+
+def test_main_reuse_skips_only_proven_dormant_attempts(github):
+    """A later parked intent cannot hide a prior actual candidate or a real failure."""
+    run = github.runs[RUN]
+    run.update(run_attempt=2)
+    retry_run = _label(github)
+    assert _latest_candidate_run(github, ROOT, HEAD)["id"] == RUN
+    github.runs[retry_run]["conclusion"] = "failure"
+    assert _latest_candidate_run(github, ROOT, HEAD)["id"] == retry_run
+
+
+def test_heavy_jobs_require_same_admitted_attempt_and_treat_intents_as_separate():
+    """A UI partial rerun may retain previous outputs but cannot use them in a new attempt."""
+    repo = Path(__file__).resolve().parents[2]
+    workflow = (repo / ".github/workflows/checks.yaml").read_text()
+    assert "format('candidate-intent-{0}', github.run_id)" in workflow
+    assert "github.event.action != 'converted_to_draft'" in workflow
+    assert (
+        "(github.event_name != 'pull_request' || needs.candidate.outputs.admitted_attempt == github.run_attempt)"
+        in workflow
+    )
+    assert "needs.prepare.outputs.admitted_attempt == github.run_attempt" in workflow
+    assert workflow.count("needs.candidate.outputs.admitted_attempt == github.run_attempt") == 2
+
+
+def _label_event():
+    """Return one immutable ci: run webhook after Ready."""
+    event = _event()
+    event.update(action="labeled", label={"name": "ci: run"})
+    return event
+
+
+def test_recovery_after_missing_ready_run_keeps_delayed_ready_out_of_shared_slot(github):
+    """A later automatic trigger neither cancels nor steals an already reserved manual intent."""
+    delayed = github.runs.pop(RUN)
+    label_run = _label(github)
+    claim = controller.create_claim(github, PULL, 100)
+    assert claim.manual and claim.retry_of == 0 and claim.run == label_run
+    github.runs[RUN] = delayed
+    assert controller.create_claim(github, PULL, 101) is None
+    with pytest.raises(VerificationError, match="did not publish"):
+        controller.launch_claim(github, label_run, 2, 101)
+    assert controller.launch_claim(github, label_run, 2, 100)
+    assert github.reruns == [label_run]
+
+
+def test_nonscanning_ready_requires_a_fresh_disposition_then_new_label(github):
+    """Existing evidence may be renewed by a human, with no silent pre-Ready bypass."""
+    github.scans[0].update(started_at="2026-12-04T06:35:10Z", completed_at="2026-12-04T06:36:20Z")
+    github.comments[0]["created_at"] = "2026-12-04T06:37:31Z"
+    label_run = _label(github)
+    with pytest.raises(VerificationError, match="after Ready"):
+        controller.create_claim(github, PULL, 100)
+    github.comments[0]["created_at"] = "2026-12-04T07:01:14Z"
+    claim = controller.create_claim(github, PULL, 101)
+    assert claim.manual and claim.run == label_run and claim.retry_of == 0
+    assert controller.launch_claim(github, label_run, 2, claim.publisher)
+
+
+def test_native_run_must_wait_for_changed_scan_resolution_even_after_cas(github):
+    """A newer scan invalidates the occupied slot and does not authorize another matrix."""
+    claim = controller.create_claim(github, PULL, 100)
+    newer = deepcopy(github.scans[0])
+    newer["id"] += 1
+    newer["output"]["text"] = newer["output"]["text"].replace(str(claim.scan), str(newer["id"]))
+    github.scans.append(newer)
+    with pytest.raises(VerificationError, match="latest scan"):
+        controller.launch_claim(github, RUN, 2, claim.publisher)
+    github.comments[0]["body"] = github.comments[0]["body"].replace(
+        str(claim.scan), str(newer["id"])
+    )
+    with pytest.raises(VerificationError, match="evidence changed"):
+        controller.launch_claim(github, RUN, 2, claim.publisher)
+    assert controller.create_claim(github, PULL, 102) is None
+    assert github.reruns == []
+
+
+def test_changed_workflow_needs_owner_label_but_still_passes_same_claim_and_review(
+    github, monkeypatch
+):
+    """An ordinary envelope edit retains native provenance and runs via the explicit owner path."""
+    github.changed_envelope = True
+    github.pr["user"]["id"] = 42
+    with pytest.raises(VerificationError, match="repository owner"):
+        controller.native_candidate(_event(), github, RUN, 1)
+    github.runs[RUN]["conclusion"] = "failure"
+    label_run = _label(github)
+    github.timeline[-1]["actor"]["id"] = 42
+    github.runs[label_run]["actor"]["id"] = 42
+    assert controller.create_claim(github, PULL, 100) is None
+    with pytest.raises(VerificationError, match="current Ready intent"):
+        controller.native_candidate(_label_event(), github, label_run, 1)
+    github.timeline[-1]["actor"]["id"] = OWNER
+    github.runs[label_run]["actor"]["id"] = OWNER
+    assert controller.native_candidate(_label_event(), github, label_run, 1)
+    claim = controller.create_claim(github, PULL, 101)
+    assert claim.manual and claim.run == label_run
+    assert controller.launch_claim(github, label_run, 2, claim.publisher)
+    checks = []
+    monkeypatch.setattr(controller.admission, "check", lambda *args: checks.append(args))
+    assert not controller.native_candidate(_label_event(), github, label_run, 2)
+    assert len(checks) == 1
+    assert github.reruns == [label_run]
+
+
+def test_retry_cancelled_candidate_only_if_native_admission_and_prepare_really_ran(github):
+    """A cancelled deferred or never-started job does not qualify as an admitted prior candidate."""
+    initial = controller.create_claim(github, PULL, 100)
+    assert controller.launch_claim(github, RUN, 2, initial.publisher)
+    run = github.runs[RUN]
+    run.update(status="completed", conclusion="cancelled", updated_at="2026-12-04T07:01:08Z")
+    label_run = _label(github)
+    jobs = _jobs(run, evidence.ADMISSION_STEP, (evidence.PREPARE_STEP, "cancelled"))
+    github.jobs[(RUN, 2)] = jobs
+    assert controller.create_claim(github, PULL, 101) is None
+    jobs[1]["steps"] = [{"name": "Capture the checked-out source tree", "conclusion": "success"}]
+    retry = controller.create_claim(github, PULL, 102)
+    assert retry.run == label_run and retry.retry_of == RUN
+
+
+@pytest.mark.parametrize("route", ["fork", "dependabot"])
+def test_legacy_forks_and_dependabot_keep_current_admission_without_claims(
+    github, monkeypatch, route
+):
+    """The currently supported non-deferred populations use the unchanged full legacy gate."""
+    event = _event()
+    if route == "fork":
+        event["pull_request"]["head"]["repo"]["id"] = 999
+    else:
+        event["pull_request"]["user"]["login"] = "dependabot[bot]"
+    checks = []
+    monkeypatch.setattr(controller.admission, "check", lambda *args: checks.append(args))
+    assert not controller.native_candidate(event, github, RUN, 1)
+    assert len(checks) == 1
+    assert github.refs == {}
+
+
+def test_late_ready_does_not_hide_failed_manual_initial_candidate(github):
+    """Retry a real failed fallback even if its missing Ready run eventually appears."""
+    delayed = github.runs.pop(RUN)
+    initial_run = _label(github)
+    initial = controller.create_claim(github, PULL, 100)
+    assert controller.launch_claim(github, initial_run, 2, initial.publisher)
+    run = github.runs[initial_run]
+    run.update(status="completed", conclusion="failure", updated_at="2026-12-04T07:04:01Z")
+    github.jobs[(initial_run, 2)] = _jobs(
+        run, evidence.ADMISSION_STEP, (evidence.PREPARE_STEP, "success")
+    )
+    github.runs[RUN] = delayed
+    retry_run = _label(github, created_at="2026-12-04T07:07:04Z", run_id=RUN + 2)
+    retry = controller.create_claim(github, PULL, 101)
+    assert retry.run == retry_run and retry.retry_of == initial_run
+    assert controller.launch_claim(github, retry_run, 2, retry.publisher)
+    assert github.reruns == [initial_run, retry_run]
+
+
+def test_privileged_jobs_have_separate_write_scopes_and_only_run_trusted_main():
+    """Neither job may execute a PR artifact, forward a secret or borrow the other scope."""
+    root = Path(__file__).resolve().parents[2]
+    workflow = (root / ".github/workflows/deferred-candidate.yaml").read_text()
+    claim, launch = workflow.split("  launch:", 1)
+    assert "permissions: {}" in claim and "contents: write" in claim
+    assert "actions: write" not in claim and "contents: write" not in launch
+    assert "actions: write" in launch
+    assert workflow.count("ref: ${{ github.sha }}") == 2
+    assert workflow.count("github.run_attempt == '1'") == 2
+    assert "branches:" not in workflow
+    assert "secrets." not in workflow and "download-artifact" not in workflow
+    assert "python3 -I -S script/ci/candidate_controller.py claim" in claim
+    assert "python3 -I -S script/ci/candidate_controller.py launch" in launch
+    assert "types: [created]" in claim
+    assert "github.event.workflow_run.run_attempt == 1" in claim
+    assert "github.event.workflow_run.event == 'pull_request'" in claim
