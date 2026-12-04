@@ -2442,3 +2442,116 @@ def test_consumer_put_conflict_requires_current_version_and_explicit_reconciliat
     assert confirmed["selected"] == [
         {"entity_id": "sensor.synthetic_boiler_energy", "weather_sensitive": True}
     ]
+
+
+def _open_configured_washer_task(app_page):
+    """Configure one shiftable device through the real catalogue and app API."""
+    page, url = app_page
+    headers, source = _publish_refinement_washer_sources(page, url)
+    entity = source["entity_id"]
+    assert page.request.post(
+        url + "/v1/appliances/device",
+        headers=headers,
+        data={"entity_id": entity, "shiftable": True},
+    ).ok
+    status = page.request.get(url + "/v1/appliances", headers=headers).json()
+    assert page.request.post(
+        url + "/v1/appliances/manual_profile",
+        headers=headers,
+        data={
+            "entity_id": entity,
+            "duration_minutes": 60,
+            "energy_kwh": 0.8,
+            "expected_version": status["revision"],
+        },
+    ).ok
+    now = datetime.now(UTC)
+    page.clock.install(time=now)
+    open_appliance_view(page, url, "/appliances")
+    return page, url, headers, entity, now
+
+
+def test_poll_shows_task_saved_elsewhere_without_losing_deadline_draft(app_page):
+    """Refresh persisted readiness and keep this browser's independent deadline draft."""
+    page, url, headers, entity, now = _open_configured_washer_task(app_page)
+    card = page.locator("[data-appliance-entity]")
+    expect(card).to_contain_text("Task: None")
+    draft = (now + timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M")
+    deadline = card.get_by_label("Finish before (Home Assistant time)")
+    deadline.fill(draft)
+    submission = page.request.post(
+        url + "/v1/appliances/tasks",
+        headers=headers,
+        data={
+            "entity_id": entity,
+            "request_id": "independent-readiness",
+            "ready_at": now.isoformat(),
+            "deadline": (now + timedelta(hours=6)).isoformat(),
+        },
+    )
+    assert submission.ok, submission.text()
+    task = submission.json()["result"]
+    with page.expect_response(url + "/v1/appliances") as response:
+        page.clock.fast_forward(10000)
+    assert response.value.json()["devices"][0]["task"]["id"] == task["id"]
+    expect(card).to_contain_text("Task: pending")
+    submit = card.get_by_role("button", name="Appliance is ready", exact=True)
+    expect(submit).to_be_disabled()
+    expect(deadline).to_have_value(draft)
+    expect(deadline).to_be_focused()
+    page.screenshot(
+        path=f"results/ci/appliance-task-poll-{page.viewport_size['width']}.png",
+        full_page=True,
+    )
+
+    cancel = card.get_by_role("button", name="Cancel planning", exact=True)
+    cancel.click()
+    dialog = page.get_by_role("alertdialog", name="Cancel appliance planning?", exact=True)
+    assert page.request.post(
+        url + "/v1/appliances/cancel",
+        headers=headers,
+        data={"entity_id": entity, "task_id": task["id"]},
+    ).ok
+    with page.expect_response(url + "/v1/appliances"):
+        page.clock.fast_forward(10000)
+    expect(card).to_contain_text("Task: cancelled")
+    expect(cancel).to_have_count(0)
+    writes = []
+    page.on("request", lambda request: writes.append(request) if request.method == "POST" else None)
+    dialog.get_by_role("button", name="Cancel planning", exact=True).click()
+    expect(dialog).to_have_count(0)
+    assert not writes
+    expect(submit).to_be_enabled()
+    expect(deadline).to_have_value(draft)
+
+
+def test_lost_readiness_response_retries_same_durable_request(app_page):
+    """Retry a committed readiness response that never reached the browser."""
+    page, _, _, _, now = _open_configured_washer_task(app_page)
+    requests, accepted = [], []
+
+    def lose_first_response(route):
+        """Forward each real HTTP mutation and lose only the first committed response."""
+        requests.append(route.request.post_data_json)
+        committed = route.fetch()
+        if len(requests) == 1:
+            assert committed.ok, committed.text()
+            accepted.append(committed.json()["result"])
+            route.abort("connectionreset")
+        else:
+            route.fulfill(response=committed)
+
+    page.route("**/v1/appliances/tasks", lose_first_response)
+    deadline = page.get_by_label("Finish before (Home Assistant time)")
+    deadline.fill((now + timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M"))
+    submit = page.get_by_role("button", name="Appliance is ready", exact=True)
+    with page.expect_event("requestfailed", predicate=lambda failed: failed.url.endswith("/tasks")):
+        submit.click()
+    expect(submit).to_be_enabled()
+    page.clock.fast_forward(1000)
+    with page.expect_response("**/v1/appliances/tasks") as response:
+        submit.click()
+    assert requests[0] == requests[1]
+    assert response.value.ok
+    assert response.value.json()["result"] == accepted[0]
+    expect(page.locator("[data-appliance-entity]")).to_contain_text("Task: pending")
