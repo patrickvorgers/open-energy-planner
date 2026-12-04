@@ -156,8 +156,6 @@ def _plans_ready_to_retire(connection, rows, now, timezone):
         return []
     active = set(connection.scalars(select(STATE.c.plan_id).where(STATE.c.plan_id.is_not(None))))
     candidates = [row for row in rows if row["plan_id"] not in active]
-    if not candidates:
-        return []
     unmapped_by_plan = _unmapped_historical_activations(
         connection, [row["plan_id"] for row in candidates]
     )
@@ -176,8 +174,7 @@ def _plans_ready_to_retire(connection, rows, now, timezone):
         examined.append(identity)
         if unmapped_by_plan.get(identity) is False:
             deleted.append(identity)
-    if examined:
-        _verify_historical_contexts(connection, examined)
+    _verify_historical_contexts(connection, examined)
     return deleted
 
 
@@ -194,6 +191,8 @@ def _bucket_keeper(connection, bounds, deleted):
 
 def _unmapped_historical_activations(connection, identities):
     """Read which contexts exist and whether their physical activations have logical links."""
+    if not identities:
+        return {}
     unmapped = (
         select(ACTIVATIONS.c.activated_at)
         .where(
@@ -218,6 +217,8 @@ def _unmapped_historical_activations(connection, identities):
 
 def _verify_historical_contexts(connection, identities):
     """Stream small payload batches and verify them before deleting any original."""
+    if not identities:
+        return
     query = (
         select(PLAN_CONTEXTS.c.payload, PLAN_CONTEXTS.c.payload_hash)
         .where(PLAN_CONTEXTS.c.plan_id.in_(identities), PLAN_CONTEXTS.c.payload.is_not(None))
