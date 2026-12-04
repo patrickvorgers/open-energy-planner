@@ -202,7 +202,11 @@ def test_accuracy_cohort_cannot_use_measured_hours_before_the_learning_boundary(
     from types import SimpleNamespace
 
     from open_energy_planner.history.model import EnergyHistory, EnergyHour
-    from open_energy_planner.solar.source_selection import choose_sources
+    from open_energy_planner.solar.source_selection import (
+        SourceAlternatives,
+        SourceEvidence,
+        choose_sources,
+    )
     from tests.app.solar.test_source_selection import prediction
 
     configuration = plant()
@@ -219,13 +223,15 @@ def test_accuracy_cohort_cannot_use_measured_hours_before_the_learning_boundary(
         choose_sources(
             store,
             configuration,
-            prediction(now, 0.5, configuration=configuration),
-            prediction(now, 0.4, configuration=configuration, model="solar-xgboost-production-v2"),
-            fitted,
-            {},
-            {},
-            now,
-            ml_policies={"pv0": "a" * 64},
+            SourceAlternatives(
+                prediction(now, 0.5, configuration=configuration),
+                prediction(
+                    now, 0.4, configuration=configuration, model="solar-xgboost-production-v2"
+                ),
+                fitted,
+                {},
+            ),
+            SourceEvidence({}, now, ml_policies={"pv0": "a" * 64}),
         )
     now = START + timedelta(days=4, hours=1)
     history = EnergyHistory(
@@ -238,13 +244,13 @@ def test_accuracy_cohort_cannot_use_measured_hours_before_the_learning_boundary(
     chosen, status = choose_sources(
         store,
         configuration,
-        prediction(now, 0.5, configuration=configuration),
-        prediction(now, 0.4, configuration=configuration, model="solar-xgboost-production-v2"),
-        fitted,
-        {},
-        {"sensor.pv0": history},
-        now,
-        ml_policies={"pv0": "a" * 64},
+        SourceAlternatives(
+            prediction(now, 0.5, configuration=configuration),
+            prediction(now, 0.4, configuration=configuration, model="solar-xgboost-production-v2"),
+            fitted,
+            {},
+        ),
+        SourceEvidence({"sensor.pv0": history}, now, ml_policies={"pv0": "a" * 64}),
     )
     assert status["pv0"]["complete_days"] == 1
     assert status["pv0"]["mae_kwh"] == {}
