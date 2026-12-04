@@ -864,7 +864,7 @@ def _register_planning_endpoints(
     from .home_assistant import plan_api
 
     app.router.add_put("/v1/enabled", lifecycle.enabled)
-    plan_api.register_acknowledgement(app, repository, live, lock, save_state)
+    plan_api.register_acknowledgement(app, repository, live, lock)
     app.router.add_get("/v1/ha/requests", ha_requests)
 
     def command_context():
@@ -891,7 +891,10 @@ def _register_planning_endpoints(
             ],
         }
 
-    plan_api.register(app, repository, planner, live, lock, command_context)
+    plan_api.register_status(app, repository, planner, live)
+    app.router.add_get(
+        "/v1/ha/plan", plan_api.plan_handler(repository, live, lock, command_context)
+    )
 
     async def watch_plan_status(request):
         """Refresh expiry and then await only an advisory change in command authority."""

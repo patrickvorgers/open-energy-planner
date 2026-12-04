@@ -240,6 +240,10 @@ flowchart TD
 The integration checks local validity independently of the app. Expiry and
 pause withdraw virtual commands. A receipt proves delivery. Measurements,
 claims and execution feedback provide separate evidence of device behavior.
+The app validates the current plan under its state lock and records the receipt
+in its runtime checkpoint. This write leaves the immutable plan and its
+activation history intact. Repeated receipts for the same current plan are
+idempotent.
 The integration can reconcile a new command plan while Recorder or observation transfers wait.
 See [virtual devices](VIRTUAL-DEVICES.md).
 
