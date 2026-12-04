@@ -14,7 +14,13 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
     FORECAST_BLOCKS,
 )
 from tests.database.contracts.test_document_backends import archive  # noqa: F401
-from tests.database.support.forecast_blocks import CHANGED, EDGE, FULL, forecast
+from tests.database.support.forecast_blocks import (
+    CHANGED,
+    EDGE,
+    FULL,
+    change_stored_value,
+    forecast,
+)
 
 
 def _block_count(engine):
@@ -44,6 +50,38 @@ def test_forecast_slices_reuse_exact_blocks(archive):  # noqa: F811
     assert _block_count(engine) == 2
     documents.delete(EDGE)
     assert _block_count(engine) == 0
+
+
+@pytest.mark.parametrize("compressed", [False, True])
+def test_forecast_read_rejects_changed_values_under_original_identity(archive, compressed):  # noqa: F811
+    """Valid JSON with changed values is not valid evidence for its original block digest."""
+    engine, _ = archive
+    documents = SqlDocuments(engine, "demand")
+    document = forecast(0, 24 if compressed else 1)
+    documents.write(FULL, document)
+    assert documents.read(FULL) == document
+    with engine.begin() as connection:
+        block_id = connection.scalar(select(FORECAST_BLOCKS.c.id))
+        assert change_stored_value(connection, block_id, "kwh") is compressed
+    with pytest.raises(ValueError, match="Stored forecast blocks are invalid or missing"):
+        documents.read(FULL)
+    with pytest.raises(ValueError, match="Stored forecast blocks are invalid or missing"):
+        documents.read_many([FULL])
+
+
+def test_forecast_writer_rejects_changed_slice_candidate(archive):  # noqa: F811
+    """A changed existing block cannot provide rows for a new immutable forecast."""
+    engine, _ = archive
+    documents = SqlDocuments(engine, "demand")
+    document = forecast(0, 24)
+    documents.write(FULL, document)
+    with engine.begin() as connection:
+        block_id = connection.scalar(select(FORECAST_BLOCKS.c.id))
+        assert change_stored_value(connection, block_id, "kwh")
+    with pytest.raises(ValueError, match="Invalid stored forecast block"):
+        documents.write(EDGE, forecast(12, 24))
+    assert not documents.exists(EDGE)
+    assert _block_count(engine) == 1
 
 
 def test_forecast_writes_roll_back_and_do_not_repack_unchanged(archive):  # noqa: F811
