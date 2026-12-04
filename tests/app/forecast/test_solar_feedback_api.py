@@ -63,6 +63,7 @@ def historical_retarget_case(tmp_path, retarget, *, paired):
         assert repository.get_plan("synthetic-feedback-plan") == original
 
     async def scenario():
+        """Compare retained Forecast Quality with the replacement current catalogue."""
         token = "solar-historical-binding-test-0123456789"
         async with TestClient(
             TestServer(
@@ -72,30 +73,7 @@ def historical_retarget_case(tmp_path, retarget, *, paired):
             )
         ) as client:
             headers = {"Authorization": "Bearer " + token}
-            metadata = setup_metadata()
-            metadata["timezone"] = "UTC"
-            metadata["entities"].append(
-                {
-                    "entity_id": entity,
-                    "name": "Current PV",
-                    "unit": "kWh",
-                    "device_id": "synthetic-meter",
-                    "device_class": "energy",
-                    "state_class": "total_increasing",
-                }
-            )
-            metadata["suggestions"].update(
-                solar=True,
-                solar_sources=[entity],
-                terms=[{"entity_id": "sensor.import", "sign": 1}, {"entity_id": entity, "sign": 1}],
-                solar_configurations=[
-                    {
-                        "entity_id": entity,
-                        "providers": [],
-                        "issue": "solar_configuration_not_available",
-                    }
-                ],
-            )
+            metadata = solar_meter_catalogue(entity_id=entity, name="Current PV")
             submitted = await client.post("/v1/ha/catalogue", headers=headers, json=metadata)
             assert submitted.status == 200, await submitted.text()
             response = await client.get(

@@ -22,14 +22,14 @@ from tests.ha_contract.support.metadata import setup_metadata
 SOLAR_METER_ENTITY = "sensor.synthetic_pv"
 
 
-def solar_meter_catalogue():
-    """Return a fresh UTC Energy catalogue for the retained solar meter."""
+def solar_meter_catalogue(*, entity_id=SOLAR_METER_ENTITY, name="Synthetic roof"):
+    """Return a fresh UTC Energy catalogue for a configured Solar Recorder meter."""
     metadata = setup_metadata()
     metadata["timezone"] = "UTC"
     metadata["entities"].append(
         {
-            "entity_id": SOLAR_METER_ENTITY,
-            "name": "Synthetic roof",
+            "entity_id": entity_id,
+            "name": name,
             "unit": "kWh",
             "device_id": "synthetic-meter",
             "device_class": "energy",
@@ -38,14 +38,14 @@ def solar_meter_catalogue():
     )
     metadata["suggestions"].update(
         solar=True,
-        solar_sources=[SOLAR_METER_ENTITY],
+        solar_sources=[entity_id],
         terms=[
             {"entity_id": "sensor.import", "sign": 1},
-            {"entity_id": SOLAR_METER_ENTITY, "sign": 1},
+            {"entity_id": entity_id, "sign": 1},
         ],
         solar_configurations=[
             {
-                "entity_id": SOLAR_METER_ENTITY,
+                "entity_id": entity_id,
                 "providers": [],
                 "issue": "solar_configuration_not_available",
             }
