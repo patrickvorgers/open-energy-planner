@@ -3,9 +3,9 @@
 import asyncio
 from contextlib import closing
 from datetime import UTC, datetime, timedelta
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
-from open_energy_planner.activities.events import Events, Outcome
+from open_energy_planner.activities.events import Events, Health, Outcome
 from open_energy_planner.prices.adapters.home_assistant import AutomaticPublishedPrices
 from open_energy_planner.prices.service import PriceService
 from open_energy_planner.prices.storage.adapters.store import PriceStore
@@ -15,7 +15,7 @@ from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRep
 from tests.app.price.test_ha_prices import report, response
 
 
-def test_ha_price_rollover_closes_only_the_expired_delivery_request(tmp_path):
+def test_ha_price_rollover_closes_only_the_expired_delivery_request(tmp_path, monkeypatch):
     """Match live, replayed and durable outcomes across a market-local midnight."""
 
     async def scenario(repository):
@@ -31,10 +31,13 @@ def test_ha_price_rollover_closes_only_the_expired_delivery_request(tmp_path):
         prices = PriceStore(SqlDocuments(repository.engine, "prices"))
         service = PriceService("NL", source, None, prices)
         service.events = events
+        timeline = Mock(wraps=service.timeline)
+        monkeypatch.setattr(service, "timeline", timeline)
         owner = service.activity_owner(source)
         try:
             source.receive(report(source, before), before)
             await service.refresh(before)
+            pending_timeline_reads = timeline.call_count
             expired_id = service.activity_requests[owner, expired]
             current_id = service.activity_requests[owner, current]
             assert set(events.running) == {expired_id, current_id}
@@ -51,6 +54,8 @@ def test_ha_price_rollover_closes_only_the_expired_delivery_request(tmp_path):
             await service.refresh(after)
             assert set(events.running) == {current_id}
             assert service.activity_requests == {(owner, current): current_id}
+            # Baseline and final projection, plus one evidence read for each pending day.
+            assert pending_timeline_reads == 4
 
             clock[0] += timedelta(minutes=31)
             received_at = clock[0]
@@ -64,6 +69,7 @@ def test_ha_price_rollover_closes_only_the_expired_delivery_request(tmp_path):
             assert len(prices.load()) == 1
             assert prices.load()[0].received_at == received_at
             assert service.complete(current)
+            assert events.health[owner]["state"] == Health.AVAILABLE
 
             expected = [(expired_id, Outcome.CANCELLED), (current_id, Outcome.COMPLETED)]
             changes = events.changes(cursor)["events"]
