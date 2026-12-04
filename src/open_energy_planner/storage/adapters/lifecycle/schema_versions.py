@@ -7,7 +7,7 @@ from sqlalchemy.engine import Connection
 
 from .schema import META, SCHEMA
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 1
 SCHEMA_META_ID = 1
 
 # Keys are source versions. A function advances exactly one version.

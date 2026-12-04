@@ -334,7 +334,7 @@ data and verifies compatibility before releasing the target.
 #### Schema version changes
 
 [`schema_versions.py`](../../src/open_energy_planner/storage/adapters/lifecycle/schema_versions.py)
-owns the version and ordered conversion registry. Version 2 is the fresh
+owns the version and ordered conversion registry. Version 1 is the initial release
 installation baseline. It uses the existing tables with publication-time
 plan and reference indexes. The first open of an empty database builds the
 current schema directly. Startup checks the version before creating tables
@@ -354,8 +354,10 @@ across readers, writers or background jobs.
 The registry intentionally starts empty. Before bringing forward an unreleased
 development archive, stop all archive writers, keep a consistent backup and
 use separate maintenance to verify the current tables, plan and activation
-contexts, and the complete document reference index. Record version 2 only
-after those checks pass. Roll back with the previous matching app, integration
+contexts, and the complete document reference index. Record version 1 only
+after those checks pass. An already prepared development archive marked as
+version 2 only needs its marker reset to 1 after verification. Both markers
+refer to the same table layout in those development builds. Roll back with the previous matching app, integration
 and database. This operator work is separate from application packages.
 
 ### `oep_archive_values`
