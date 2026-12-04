@@ -193,6 +193,7 @@ def test_claim_checks_expiry_after_lock_and_worker_waits(tasks, monkeypatch, wai
         "invalidation",
         "disable",
         "replace_plan",
+        "plan_expiry",
         "expiry",
     ],
 )
@@ -215,6 +216,9 @@ def test_published_appliance_read_rechecks_changes_to_start_authority(tasks, mon
         scheduled_task, plan, before = scheduled(tasks)
         current_time = before
         attempt = scheduled_task["attempt"]
+        if change == "plan_expiry":
+            # Make the plan end before the already issued attempt would expire.
+            plan["valid_until"] = (before + timedelta(seconds=30)).isoformat()
         original_document = ApplianceView.document
         entered, release = threading.Event(), threading.Event()
 
@@ -274,6 +278,8 @@ def test_published_appliance_read_rechecks_changes_to_start_authority(tasks, mon
                     repository.state["enabled"] = False
                 elif change == "replace_plan":
                     repository.state["plan"] = dict(plan)
+                elif change == "plan_expiry":
+                    current_time = datetime.fromisoformat(plan["valid_until"])
                 else:
                     current_time = datetime.fromisoformat(attempt["expires_at"])
                 assert not pending.done()

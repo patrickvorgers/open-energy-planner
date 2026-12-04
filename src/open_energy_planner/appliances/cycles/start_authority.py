@@ -18,9 +18,27 @@ class StartAuthority:
         """Require the same plan that published this task's scheduled start."""
         return task["plan_id"] == self.plan["plan_id"]
 
+    @property
+    def valid_until(self):
+        """Read the exclusive end of the current plan in UTC."""
+        return instant(self.plan["valid_until"])
+
+    def due_window(self, task, start):
+        """Return the scheduled start and plan end only within the active window."""
+        if not self.owns(task):
+            return None
+        valid_until = self.valid_until
+        if start <= self.now < valid_until:
+            return start, valid_until
+        return None
+
     def expires(self, attempt):
         """Bound the effective lease by the attempt and its active plan."""
-        return min(instant(attempt["expires_at"]), instant(self.plan["valid_until"]))
+        return min(instant(attempt["expires_at"]), self.valid_until)
+
+    def allows_until(self, deadline):
+        """Check the worker response against the original lease and current plan end."""
+        return self.now < min(deadline, self.valid_until)
 
 
 def pending_attempt(task):
