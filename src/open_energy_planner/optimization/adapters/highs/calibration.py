@@ -54,6 +54,7 @@ def _hold_energy_bounds(context, battery, energy, options):
     elapsed = tuple(accumulate((step.duration_h for step in context.intervals), initial=0.0))
     charge_kw = battery.charge_limit_w / WATTS_PER_KW * battery.charge_efficiency
     discharge_kw = battery.discharge_limit_w / WATTS_PER_KW / battery.discharge_efficiency
+    stored_floor = min(battery.minimum_kwh, battery.initial_kwh)
     windows = [(elapsed[start], elapsed[end], choice) for start, end, choice, _ in options]
 
     # At most one hold can be selected. Its lower bounds can share one linear row per boundary.
@@ -61,11 +62,11 @@ def _hold_energy_bounds(context, battery, energy, options):
         terms = []
         for start, release, choice in windows:
             deficit = max(0.0, (start - boundary) * charge_kw, (boundary - release) * discharge_kw)
-            minimum = battery.capacity_kwh - deficit
-            if minimum > MIN_HOLD_ENERGY_COEFFICIENT_KWH:
-                terms.append(minimum * choice)
+            additional = battery.capacity_kwh - deficit - stored_floor
+            if additional > MIN_HOLD_ENERGY_COEFFICIENT_KWH:
+                terms.append(additional * choice)
         if terms:
-            context.native.addConstr(stored >= sum(terms))
+            context.native.addConstr(stored >= stored_floor + sum(terms))
 
 
 def _hold_discharge_limits(context, unit, discharge, options, scheduled):

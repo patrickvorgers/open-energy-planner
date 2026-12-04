@@ -776,7 +776,7 @@ def test_relaxed_calibration_preserves_reachable_charge_for_both_hold_choices():
     battery = replace(
         unit.battery,
         initial_kwh=0.25,
-        minimum_kwh=0,
+        minimum_kwh=0.25,
         charge_efficiency=0.95,
         discharge_limit_w=4000,
         discharge_efficiency=0.8,
@@ -797,11 +797,11 @@ def test_relaxed_calibration_preserves_reachable_charge_for_both_hold_choices():
         fraction = 0.5 if start in (2, 4) else 0
         assert native.changeColBounds(int(choice), fraction, fraction) == highspy.HighsStatus.kOk
 
-    # At 00:30 one choice needs 2 kWh and the other can still add 1.9 kWh.
+    # At 00:30 one choice needs 2 kWh and the other can still start from the 0.25 kWh floor.
     native.setObjective(binding.variables["energy"][1])
     assert native.run() == highspy.HighsStatus.kOk
     assert native.getModelStatus() == highspy.HighsModelStatus.kOptimal
-    assert native.getObjectiveValue() == pytest.approx(1.05)
+    assert native.getObjectiveValue() == pytest.approx(1.125)
 
     # Both holds cover the 01:00 boundary, so their combined floor is full capacity.
     native.setObjective(binding.variables["energy"][3])
