@@ -69,13 +69,69 @@ def forecast_hold_end(unit, intervals, flows):
     return None
 
 
-def calibration_hold_end(unit, intervals, flows):
-    """Return a usable hold end from measured progress or the proposed energy flows."""
-    if unit.calibration_due_at is not None:
-        return forecast_hold_end(unit, intervals, flows)
-    if unit.calibration_hold_hours is not None:
-        return unit.calibration_hold_until
-    return None
+def _scheduled_hold_end(unit, intervals, flows, start_index):
+    """Prove the selected full-charge stretch using the detached energy trajectory."""
+    if type(start_index) is not int or not 0 <= start_index < len(intervals):
+        raise ValueError("Invalid scheduled calibration start")
+    first = intervals[start_index]
+    if (
+        start_index
+        and first.control_group
+        and first.control_group == intervals[start_index - 1].control_group
+    ):
+        raise ValueError("Scheduled calibration must start at a control boundary")
+    end = first.start + timedelta(hours=unit.calibration_hold_hours)
+    if unit.calibration_earliest_at is not None and end < unit.calibration_earliest_at:
+        raise ValueError("Scheduled calibration ends before the allowed window")
+
+    stored = unit.battery.initial_kwh
+    if start_index:
+        prior = next(
+            (row for row in flows[start_index - 1].batteries if row.device_id == unit.device_id),
+            None,
+        )
+        if prior is None:
+            raise ValueError("Missing scheduled calibration battery flow")
+        stored = prior.end_kwh
+    if stored < unit.battery.capacity_kwh - CALIBRATION_FORECAST_TOLERANCE_KWH:
+        raise ValueError("Scheduled calibration does not start full")
+
+    for step, flow in zip(intervals[start_index:], flows[start_index:], strict=True):
+        battery = next((row for row in flow.batteries if row.device_id == unit.device_id), None)
+        if battery is None or battery.discharge_kwh > CALIBRATION_FORECAST_TOLERANCE_KWH:
+            raise ValueError("Scheduled calibration requires a continuous full-charge hold")
+        if step.start + timedelta(hours=step.duration_h) >= end:
+            return end
+    raise ValueError("Scheduled calibration extends beyond the forecast")
+
+
+def calibration_hold_ends(problem, plan):
+    """Keep the command mapper and validator on the same physically proven release."""
+    starts = plan.calibration_starts
+    units = {
+        unit.device_id: unit for unit in problem.batteries if unit.calibration_due_at is not None
+    }
+    scheduled = dict(starts or ())
+    if starts is not None and (len(scheduled) != len(starts) or scheduled.keys() - units.keys()):
+        raise ValueError("Invalid scheduled calibration batteries")
+    ends = {
+        unit.device_id: unit.calibration_hold_until
+        if unit.calibration_hold_hours is not None
+        else None
+        for unit in problem.batteries
+    }
+    if starts is None:
+        for device_id, unit in units.items():
+            ends[device_id] = forecast_hold_end(unit, problem.intervals, plan.flows)
+        return ends
+
+    for device_id, unit in units.items():
+        ends[device_id] = (
+            _scheduled_hold_end(unit, problem.intervals, plan.flows, scheduled[device_id])
+            if device_id in scheduled
+            else None
+        )
+    return ends
 
 
 def calibration_restricts(unit, hold_end, group_start, first_group):

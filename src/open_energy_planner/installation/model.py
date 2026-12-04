@@ -579,6 +579,7 @@ class InstallationPlan:
     export_bonus_results: tuple = ()
     appliance_starts: tuple[tuple[str, object], ...] = ()
     ere_timing: tuple[tuple[str, str], ...] = ()
+    calibration_starts: tuple[tuple[str, int], ...] | None = None
 
 
 def slice_interval(step, start, end):

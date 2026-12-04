@@ -92,6 +92,9 @@ def add_calibration_constraints(context, binding, unit, groups):
         options = _hold_options(context, unit, variables, group_starts)
         scheduled = context.native.addVariable(lb=0, ub=1)
         context.native.addConstr(scheduled == sum(flag for _, _, flag, _ in options))
+        binding.ports["calibration_starts"] = tuple(
+            (start, choice) for start, _, choice, _ in options
+        )
         releases = _hold_discharge_limits(context, unit, discharge, options, scheduled)
         remaining = context.native.addVariable(lb=0, ub=1)
         context.native.addConstr(
@@ -111,6 +114,17 @@ def add_calibration_constraints(context, binding, unit, groups):
         ):
             context.native.addConstr(discharge[interval_index] == 0)
     return (0,) * len(context.intervals)
+
+
+def extract_starts(context, batteries, values):
+    """Detach only selected group starts. The installation validator proves the holds."""
+    return tuple(
+        (unit.device_id, start)
+        for unit in batteries
+        if unit.calibration_due_at is not None
+        for start, choice in context.binding("bat:" + unit.device_id).ports["calibration_starts"]
+        if values[int(choice)] > 0.5
+    )
 
 
 def prioritize_calibration(model, deadline):

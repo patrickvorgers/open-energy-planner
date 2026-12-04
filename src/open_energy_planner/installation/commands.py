@@ -10,7 +10,7 @@ from open_energy_planner.core.units import FULL_SOC_PERCENT, WATTS_PER_KW
 
 from ..build_info import RELEASE
 from ..planning_policy import command_deadline
-from .calibration import calibration_hold_end, calibration_restricts
+from .calibration import calibration_hold_ends, calibration_restricts
 
 PLAN_SCHEMA_VERSION = 3
 WHOLE_WATT_TOLERANCE = 1e-05
@@ -346,10 +346,7 @@ def plan_document(snapshot, result, costs, now):
     plan = result.plan
     starts = dict(plan.appliance_starts)
     _validate_controlled_components(snapshot, starts)
-    hold_ends = {
-        unit.device_id: calibration_hold_end(unit, problem.intervals, plan.flows)
-        for unit in problem.batteries
-    }
+    hold_ends = calibration_hold_ends(problem, plan)
     steps = _plan_steps(problem, plan.flows, hold_ends)
     calibration = _calibration_forecast(problem, hold_ends)
     return {

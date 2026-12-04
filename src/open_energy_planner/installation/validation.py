@@ -9,7 +9,7 @@ from open_energy_planner.core.units import WATTS_PER_KW
 from ..appliances.ev.ere import credit_income
 from ..optimization.domain import Costs
 from ..optimization.export_bonus import settle
-from .calibration import calibration_hold_end, calibration_restricts
+from .calibration import calibration_hold_ends, calibration_restricts
 from .model import BatteryFlow, InstallationPlan, InverterFlow, PVFlow
 
 DEFAULT_VALIDATION_TOLERANCE = 1e-07
@@ -385,10 +385,7 @@ def validate(problem, plan, tolerance=DEFAULT_VALIDATION_TOLERANCE):
 
     validate_thermal(problem, plan, tolerance)
     starts = _validate_appliance_starts(problem, plan)
-    hold_ends = {
-        unit.device_id: calibration_hold_end(unit, problem.intervals, plan.flows)
-        for unit in problem.batteries
-    }
+    hold_ends = calibration_hold_ends(problem, plan)
     batteries = _BatteryTrajectories(problem.batteries, hold_ends, tolerance, close)
     purchase = sale = 0
     groups = {}

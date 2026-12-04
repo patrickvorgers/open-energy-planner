@@ -983,8 +983,12 @@ def test_release_waits_for_the_next_complete_control_group():
 
 
 @pytest.mark.planner_scenario
-def test_charge_after_calibration_release_requires_a_whole_watt():
-    """After a hold a sub-watt gap cannot be filled with a clipped 1 W request."""
+@pytest.mark.parametrize("choose_later_hold", [False, True])
+def test_charge_after_calibration_release_requires_a_whole_watt(choose_later_hold):
+    """Apply the whole-watt rule after the chosen hold, even if an earlier hold was possible."""
+    from open_energy_planner.installation.commands import plan_document
+    from open_energy_planner.synthetic import capture
+
     original = problem(interval_count=3)
     start, discharge, recharge = original.intervals
     intervals = (
@@ -992,19 +996,30 @@ def test_charge_after_calibration_release_requires_a_whole_watt():
         replace(discharge, duration_h=0.125, load_kwh=0.000125, buy_price=10),
         replace(recharge, start=NOW + timedelta(minutes=22.5), buy_price=-1),
     )
+    hold_start = NOW + timedelta(minutes=37.5)
+    hold_end = hold_start + timedelta(minutes=15)
+    if choose_later_hold:
+        intervals += (replace(start, start=hold_start, buy_price=1),)
     unit = replace(
         original.batteries[0],
         battery=replace(original.batteries[0].battery, initial_kwh=2, charge_limit_w=1),
         calibration_charge=True,
         calibration_hold_hours=0.25,
-        calibration_due_at=discharge.start,
+        calibration_due_at=hold_end if choose_later_hold else discharge.start,
     )
     inputs = replace(original, intervals=intervals, batteries=(unit,), grid_export_limit_w=0)
     result = HighsSolver().solve(inputs)
     assert result.status == Status.OPTIMAL, result
     assert result.plan.flows[1].batteries[0].discharge_kwh == pytest.approx(0.000125)
-    assert result.plan.flows[2].batteries[0].charge_kwh == 0
+    recharge = result.plan.flows[2].batteries[0].charge_kwh
+    assert recharge == pytest.approx(0.000125 if choose_later_hold else 0)
     validate(inputs, result.plan)
+    snapshot = replace(capture(now=NOW), problem=inputs)
+    document = plan_document(snapshot, result, result.plan.costs, NOW)
+    expected_end = hold_end if choose_later_hold else discharge.start
+    assert document["battery_calibration"]["battery"]["hold_until"] == expected_end.isoformat()
+    with pytest.raises(ValueError, match="continuous full-charge hold"):
+        validate(inputs, replace(result.plan, calibration_starts=(("battery", 1),)))
 
 
 @pytest.mark.planner_scenario
