@@ -1,6 +1,6 @@
 """Display frozen ERE timing evidence on actual charging in the original plan."""
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -79,6 +79,134 @@ def test_price_days_allocate_the_original_ere_estimate(app_page):
                 path=str(directory / f"price-day-ere-{page.viewport_size['width']}.png")
             )
     assert sum(earned) == pytest.approx(original["ere"]["expected_income"])
+
+
+@pytest.mark.parametrize("app_site", ["ere_planning"], indirect=True)
+def test_price_chart_explains_the_optional_ere_price_on_charging_quarters(app_page):
+    """Show the conditional rate as a dashed segment and keep it available in the tooltip."""
+    page, url = app_page
+    page.clock.set_fixed_time(START)
+    page.goto(url + "/overview")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    expect(page.locator("#overview-status")).to_contain_text("Connected")
+    page.locator('[data-hours="0"]').click()
+    wait_for_product_reads(page)
+    price_chart = page.locator("#price-chart")
+    tooltip = page.locator("#price-chart-tooltip")
+    legend = page.locator("#price-chart-legend")
+    series_menu = legend.get_by_text("Chart series", exact=True)
+    label = "Import rate incl. ERE"
+    series_menu.click()
+    conditional_price = legend.get_by_role("checkbox", name=label)
+    expect(conditional_price).not_to_be_checked()
+    series_menu.click()
+    selected = select_price_quarter(price_chart, active=True)
+    plan_id = page.locator("#plan-version").input_value()
+    response = page.request.get(
+        f"{url}/v1/plans/{plan_id}/comparison?view=plan",
+        headers={"Authorization": "Bearer " + TOKEN},
+    )
+    assert response.ok
+    original = response.json()["plan"]
+    credits = original["ere"]["interval_credits"]
+    assert sum(row["estimated_income"] for row in credits.values()) == pytest.approx(
+        original["ere"]["expected_income"]
+    )
+    credit = original_interval_credit(original, selected["time"])
+    estimated_rate = credit["estimated_income"] / credit["charging_kwh"]
+    expected = selected["buy"] - estimated_rate
+    rates = tooltip.locator(".chart-linked-rates")
+    expect(rates.get_by_role("rowheader")).to_have_text(
+        ["Spot market rate", "Import rate", label, "Export rate"]
+    )
+    expect(rates.get_by_role("row", name=label)).to_contain_text(f"{expected:.2f}")
+    expect(tooltip.get_by_role("row", name="Estimated ERE credit")).to_have_count(0)
+    expect(tooltip.locator(".chart-tooltip-explanation").filter(has_text="ERE")).to_have_count(0)
+
+    series_menu.click()
+    conditional_price.check()
+    color = "rgb(36, 82, 214)"
+    expect(conditional_price.locator("..").locator(".series-swatch")).to_have_css(
+        "background-color", color
+    )
+    series_menu.click()
+    swatch = legend.locator(".planning-series").filter(has_text=label).locator(".series-swatch")
+    expect(swatch).to_have_css("background-color", color)
+    expect(swatch).to_have_css("border-top-style", "none")
+    assert price_chart.evaluate(
+        """(canvas, label) => {
+        const chart = Chart.getChart(canvas);
+        const index = chart.data.datasets.findIndex(dataset => dataset.label === label);
+        const {borderColor, borderDash, data} = chart.data.datasets[index];
+        return chart.isDatasetVisible(index) && borderColor === "#2452d6" && borderDash.length === 2
+            && data.some(point => Number.isFinite(point.y));
+    }""",
+        label,
+    )
+    directory = Path("results/ci/ere-price")
+    directory.mkdir(parents=True, exist_ok=True)
+    width = page.viewport_size["width"]
+    page.keyboard.press("Escape")
+    price_chart.scroll_into_view_if_needed()
+    expect(tooltip).to_be_hidden()
+    page.screenshot(path=str(directory / f"ere-price-line-{width}.png"))
+
+    select_price_quarter(price_chart, active=True)
+    expect(tooltip.get_by_role("row", name=label)).to_contain_text(f"{expected:.2f}")
+    page.screenshot(path=str(directory / f"ere-price-{width}.png"))
+
+    quiet = select_price_quarter(price_chart, active=False)
+    expect(tooltip).to_be_visible()
+    expect(tooltip.get_by_role("row", name=label)).to_have_count(0)
+    assert price_chart.evaluate(
+        """(canvas, {label, time}) => {
+        const {data} = Chart.getChart(canvas).data.datasets.find(dataset => dataset.label === label);
+        return !data.some((point, index) => {
+            const next = data[index + 1];
+            return Number.isFinite(point.y) && Number.isFinite(next?.y)
+                && point.x <= time && time < next.x;
+        });
+    }""",
+        {"label": label, "time": quiet["time"]},
+    )
+
+
+def original_interval_credit(plan, time):
+    """Match the selected point to the original interval and its booked credit."""
+    intervals = plan["input_snapshot"]["problem"]["intervals"]
+    index = max(
+        index
+        for index, interval in enumerate(intervals)
+        if datetime.fromisoformat(interval["start"]).timestamp() * 1000 <= time
+    )
+    return plan["ere"]["interval_credits"][str(index)]
+
+
+def select_price_quarter(price_chart, *, active):
+    """Select a plotted charging or quiet quarter and return its frozen import price."""
+    price_chart.scroll_into_view_if_needed()
+    readout = price_chart.evaluate(
+        """(canvas, active) => {
+        const priceChart = Chart.getChart(canvas);
+        const plan = Chart.getChart(document.getElementById("plan-chart"));
+        const charging = plan.data.datasets.find(item => item.label === "Example car: Scheduled");
+        const quarter = charging.data.find(point =>
+            (Math.abs(point.y) > 0.01) === active && point.start >= priceChart.scales.x.min
+                && point.end <= priceChart.scales.x.max);
+        const time = (quarter.start + quarter.end) / 2;
+        const buy = priceChart.data.datasets.find(item => item.label === "Import rate");
+        const point = buy.data.findLast(point => point.x <= time);
+        return {
+            x: priceChart.scales.x.getPixelForValue(time),
+            y: (priceChart.chartArea.top + priceChart.chartArea.bottom) / 2,
+            buy: point.y, time,
+        };
+    }""",
+        active,
+    )
+    price_chart.click(position={"x": readout["x"], "y": readout["y"]})
+    return readout
 
 
 def pick_quarter(chart, *, active):

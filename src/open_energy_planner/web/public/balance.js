@@ -105,7 +105,11 @@ function socSeries(plan, intervals, units, labels) {
             points.push([start, percentage(previous)], [end, percentage(stored)]);
         });
         const identityIndex = plan.input_snapshot.problem.batteries.findIndex((battery) => battery.device_id === unit.device_id);
-        return {name: `${labels.get(unit.device_id) || "Battery"}: SoC`, points, color: SOC_COLORS[identityIndex % SOC_COLORS.length], axis: "soc", unit: "%", tooltipGroup: "Battery state"};
+        const calibration = plan.battery_calibration?.[unit.device_id]
+            ?? (plan.steps && (unit.calibration_charge || unit.calibration_hold_until)
+                ? {hold_until: unit.calibration_hold_until, estimated: unit.calibration_charge}
+                : null);
+        return {name: `${labels.get(unit.device_id) || "Battery"}: SoC`, points, color: SOC_COLORS[identityIndex % SOC_COLORS.length], axis: "soc", unit: "%", tooltipGroup: "Battery state", calibration};
     });
 }
 

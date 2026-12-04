@@ -68,8 +68,8 @@ for (const type of ["input", "change"]) $("wizard").addEventListener(type, event
 const priceSettings = new PriceSourceSettings(() => { saveState.update(); layout.sync(); });
 const help = {
     calibration_enabled: "Periodically reach 100.0% and hold without active discharge. Up to 2.0 percentage points of natural absorption drift is allowed. Your Home Assistant automation must execute the battery commands.",
-    calibration_interval_days: "Choose an interval from 1 to 180 days. The default is 14 days. Used only when periodic battery calibration is enabled. The first deadline is this many days after enabling, then follows each measured completion. Charging starts ahead of the deadline and takes priority over price optimization. Physical limits and missing measurements can delay completion.",
-    calibration_hold_hours: "Continuous hours after a measured 100.0%. Active discharge, a fall below 98.0% or a measurement gap longer than five minutes restarts the hold. A predicted charge does not count.",
+    calibration_interval_days: "Choose an interval from 1 to 180 days. The default is 14 days. The first due date follows this interval after enabling. Later dates are based on the last measured completion.",
+    calibration_hold_hours: "Continuous hours after a measured 100.0%. Discharge, a fall below 98.0% or a measurement gap longer than five minutes restarts the hold.",
     energy_entity: "The cumulative battery meter configured in the Energy dashboard. It identifies which battery these measurements and ratings belong to.",
     charge_energy_entity: "Cumulative energy entering the battery. Managed read-only in Home Assistant Settings > Dashboards > Energy.",
     entity_id:
@@ -434,11 +434,11 @@ function calibrationMessage(progress) {
     }
     const hold = progress.hold_until ? `Holding until ${when(progress.hold_until)}.` : "";
     if (progress.status === "overdue") {
-        return [`Calibration: Overdue since ${when(progress.due_at)}.`, hold, "Charging or valid measurements are still required."].filter(Boolean).join(" ");
+        return [`Calibration: Overdue since ${when(progress.window_end_at ?? progress.due_at)}.`, hold, "Charging or valid measurements are still required."].filter(Boolean).join(" ");
     }
     if (hold) return `Calibration: ${hold}`;
     const completion = progress.completed_at ? `Last completed ${when(progress.completed_at)}.` : "No completed calibration recorded yet.";
-    return `Calibration: Next deadline ${when(progress.due_at)}. ${completion}`;
+    return `Calibration: Due around ${when(progress.due_at)}. ${completion}`;
 }
 
 /** Bind optional calibration timing and show any accepted progress. */
@@ -454,7 +454,10 @@ function addBatteryCalibration(node, old) {
     field(calibrationFields, "Calibration interval (days)", "calibration_interval_days", calibrationDefaults.calibration_interval_days, {type: "number", min: "1", max: "180", required: true});
     calibrationFields.querySelector("input").step = "1";
     field(calibrationFields, "Calibration hold (hours)", "calibration_hold_hours", calibrationDefaults.calibration_hold_hours, {type: "number", min: "0.25", max: "24", required: true});
-    node.append(calibrationFields);
+    const windowNote = document.createElement("p");
+    windowNote.className = "installation-note";
+    windowNote.textContent = "Calibration can finish up to 24 hours before or after its due date. Short cycles can shorten the early window.";
+    node.append(calibrationFields, windowNote);
     toggle.closest("label").classList.add("calibration-toggle");
     const showCalibration = () => {
         if (!toggle.checked) {
@@ -463,6 +466,7 @@ function addBatteryCalibration(node, old) {
             }
         }
         calibrationFields.hidden = calibrationFields.disabled = !toggle.checked;
+        windowNote.hidden = !toggle.checked;
     };
     toggle.addEventListener("change", showCalibration);
     showCalibration();

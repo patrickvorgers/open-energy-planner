@@ -185,8 +185,10 @@ above its retained maximum while creating a new live-subscription epoch.
 Completed requires `usable` to be true. Writes and startup prune records whose
 start is over seven days old. Hourly housekeeping also prunes idle installations.
 Reads enforce the rolling boundary. Upsert
-and pruning share a transaction. Live replay, availability, schedules and
-notification projections remain process-local. See [activity events](ACTIVITY-EVENTS.md)
+and pruning share a transaction. Startup batches the interruption updates in
+the same recovery transaction as pruning and terminal-outcome reads. Each
+interrupted execution keeps its identity, original start, and existing context.
+Live replay, availability, schedules and notification projections remain process-local. See [activity events](ACTIVITY-EVENTS.md)
 for asynchronous-write limits and subscription recovery.
 
 ## Relationships with plans
@@ -270,7 +272,7 @@ Current calculations freeze an `InstallationProblem` under
 | --- | --- |
 | `intervals` | Contiguous absolute start/duration, buy/sell prices, household/PV energy, per-source PV quantities and optional original `control_group`. Billing splits retain each original control decision. |
 | `inverters` | Stable converter identities, AC ratings, efficiency and topology. |
-| `batteries` | Per-device `device_id`, `inverter_id`, nested battery capacity/initial stock/reserve/terminal limits/cell losses, `wear_cost_per_kwh` in contract currency per internal kWh discharged, recovery state, DC efficiency and grid-following permission. Optional `calibration_charge` boolean and `calibration_hold_until` aware ISO instant freeze the actual calibration restriction for independent validation and archived replay. |
+| `batteries` | Per-device `device_id`, `inverter_id`, nested battery capacity/initial stock/reserve/terminal limits/cell losses, `wear_cost_per_kwh` in contract currency per internal kWh discharged, recovery state, DC efficiency and grid-following permission. `calibration_charge` indicates an open charging window and `calibration_hold_until` records an observed hold's expected end as an aware ISO instant. Optional `calibration_hold_hours` freezes the configured hold duration in elapsed hours. `calibration_earliest_at` and `calibration_due_at` freeze the lower and upper completion bounds as aware ISO instants. Legacy plans can omit the bounds and duration. |
 | `pv_sources` | Source identity, converter connection and on/off curtailment capability. |
 | `grid_import_limit_w`, `grid_export_limit_w` | Aggregate installation connection limits. |
 | `export_bonuses` | Aligned compiled aggregate-grid-export rules with chronological counters and quotas. No inert singular `bonus` member or source-attribution bonus contract. |
@@ -285,6 +287,12 @@ and source-to-sink flow facades are not an alternate current JSON contract. Each
 `expected_flows` entry retains aggregate grid import/export and identified
 battery, inverter, solar, EV and thermal outcomes. Original `independent_costs`,
 bonus results, immutable input hash and version evidence remain auditable.
+
+When calibration affects a plan, `battery_calibration` maps its device IDs to
+`hold_hours`, the configured duration in elapsed hours, `hold_until`, an aware
+ISO instant or null, and `estimated`, which is true for a hold based on a
+forecasted full charge. This projection describes the original plan. It does
+not extend command validity or record measured completion.
 
 `independent_costs.ere_income` records the estimated incremental ERE proceeds
 in EUR for the selected plan, with zero when the round has no ERE proceeds.
@@ -309,8 +317,12 @@ context and thermal context retain their execution safeguards.
 The [one-time command format update](INSTALLATION-PLANNING.md#one-time-grid-command-format-update)
 replaces former boolean grid fields and rehashes the changed records and
 contexts. It preserves plan IDs, activation history, and measurement/configuration
-evidence. That command conversion leaves the SQL tables, columns and indexes intact. Read-only history reconstructs the stored documents directly.
-Executable advice requires the current plan wire schema.
+evidence. It updates plan record pointers with one statement per bounded page.
+Detached contexts retain one bound payload per row within each driver batch so
+the archive does not have to fit a page's entire payload in one SQL statement.
+A bounded read verifies the changed contexts before commit. The SQL tables,
+columns and indexes remain intact. Read-only history reconstructs the stored
+documents directly. Executable advice requires the current plan wire schema.
 
 ### `oep_archive_meta`
 

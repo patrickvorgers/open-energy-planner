@@ -43,11 +43,14 @@ VALIDATION_MESSAGES = (
     "Appliance start identities",
     "Appliance time window",
     "Aware appliance start",
+    "Battery calibration discharge requires a complete planned hold",
+    "Battery calibration forbids active discharge",
     "Battery identities",
     "Battery reserve",
     "Battery terminal bounds",
     "Bonus result shape",
     "Bonus settlement",
+    "Calibration charge must follow its whole-watt request until full",
     "Clipping requires saturated AC output",
     "Clipping requires saturated storage acceptance",
     "Committed appliance disappeared",
@@ -97,6 +100,7 @@ VALIDATION_MESSAGES = (
     "Thermal unmet draw before state admission",
     "Thermal unmet draw requires exhausted heat",
     "Undeclared PV clipping",
+    "Whole-watt calibration charge limit",
     "Whole-watt command",
 )
 

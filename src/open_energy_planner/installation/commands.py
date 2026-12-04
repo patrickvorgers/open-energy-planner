@@ -2,7 +2,7 @@
 
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from math import ceil
 from uuid import uuid4
 
@@ -10,6 +10,7 @@ from open_energy_planner.core.units import FULL_SOC_PERCENT, WATTS_PER_KW
 
 from ..build_info import RELEASE
 from ..planning_policy import command_deadline
+from .calibration import forecast_hold_end
 
 PLAN_SCHEMA_VERSION = 3
 WHOLE_WATT_TOLERANCE = 1e-05
@@ -64,6 +65,7 @@ def _battery_commands(units, batteries, duration_h, group):
         power = (battery.discharge_kwh - battery.charge_kwh) * WATTS_PER_KW / duration_h
         if (
             unit.calibration_charge
+            and power <= 0
             and abs(battery.end_kwh - unit.battery.capacity_kwh) <= CALIBRATION_ENERGY_ROUNDOFF_KWH
         ):
             power = -ceil(max(0, -power) - WHOLE_WATT_TOLERANCE)
@@ -284,6 +286,47 @@ def _ere_schedule(problem, plan):
     }
 
 
+def _calibration_forecast(problem, flows):
+    """Record the measured or predicted hold end independently of native decisions."""
+    forecast = {}
+    for unit in problem.batteries:
+        if not (unit.calibration_charge or unit.calibration_hold_until is not None):
+            continue
+        hold_hours = unit.calibration_hold_hours
+        hold_until = unit.calibration_hold_until
+        if unit.calibration_due_at is not None:
+            hold_until = forecast_hold_end(unit, problem.intervals, flows)
+        forecast[unit.device_id] = {
+            "hold_hours": hold_hours,
+            "hold_until": hold_until.isoformat() if hold_until is not None else None,
+            "estimated": unit.calibration_charge,
+        }
+    return forecast
+
+
+def _command_valid_until(snapshot, now, steps, calibration):
+    """Expire the whole command plan before any discharge that assumes completion."""
+    last = snapshot.problem.intervals[-1]
+    expiry = min(
+        last.start + timedelta(hours=last.duration_h),
+        command_deadline(now),
+        snapshot.future_valid_until or command_deadline(now),
+    )
+    conditional = {
+        identity: datetime.fromisoformat(record["hold_until"])
+        for identity, record in calibration.items()
+        if record["hold_until"] is not None
+    }
+    for step in steps:
+        start = datetime.fromisoformat(step["start"])
+        if any(
+            start >= end and step["devices"][identity]["power_w"] > 0
+            for identity, end in conditional.items()
+        ):
+            return min(expiry, start).isoformat()
+    return expiry.isoformat()
+
+
 def plan_document(snapshot, result, costs, now):
     """Build a complete compatible envelope with typed commands and immutable physical evidence.
 
@@ -300,17 +343,14 @@ def plan_document(snapshot, result, costs, now):
     starts = dict(plan.appliance_starts)
     _validate_controlled_components(snapshot, starts)
     steps = _plan_steps(problem, plan.flows)
+    calibration = _calibration_forecast(problem, plan.flows)
     return {
         "schema": PLAN_SCHEMA_VERSION,
         "release": RELEASE,
         "plan_id": str(uuid4()),
         "config_revision": snapshot.config_revision,
         "generated_at": now.isoformat(),
-        "valid_until": min(
-            problem.intervals[-1].start + timedelta(hours=problem.intervals[-1].duration_h),
-            command_deadline(now),
-            snapshot.future_valid_until or command_deadline(now),
-        ).isoformat(),
+        "valid_until": _command_valid_until(snapshot, now, steps, calibration),
         "strategy": snapshot.strategy,
         "solution_status": result.status.value,
         "input_snapshot_id": snapshot.snapshot_id,
@@ -328,6 +368,7 @@ def plan_document(snapshot, result, costs, now):
         "expected_flows": [asdict(flow_item) for flow_item in plan.flows],
         "expected_bonuses": [asdict(bonus_result) for bonus_result in plan.export_bonus_results],
         "steps": steps,
+        **({"battery_calibration": calibration} if calibration else {}),
         "appliance_schedule": _appliance_schedule(problem, starts),
         "ev_schedule": _ev_schedule(problem.ev_work, plan.flows),
         **({"ere": _ere_schedule(problem, plan)} if problem.ere_credits else {}),
