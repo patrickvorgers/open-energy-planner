@@ -6,6 +6,10 @@ from math import isfinite
 MIN_CALIBRATION_HOLD_HOURS = 0.25
 MAX_CALIBRATION_INTERVAL_DAYS = 180
 MAX_CALIBRATION_HOLD_HOURS = 24
+CALIBRATION_WINDOW_MARGIN_HOURS = 24
+CALIBRATION_DOCUMENT = "battery-calibration.json"
+RECOVERY_DOCUMENT = "battery-calibration-recovery.json"
+RECOVERY_STARTED_AT = "recovery_window_started_at"
 
 
 def instant(value):
@@ -33,7 +37,7 @@ def restore_ledger(body):
 
 def _validate_row(row):
     """Require the stored fields and validate the frozen policy before reading its evidence."""
-    if set(row) - {"recovery_window_started_at"} != {
+    if set(row) != {
         "definition",
         "enabled_at",
         "completed_at",
@@ -43,18 +47,62 @@ def _validate_row(row):
         raise ValueError("Invalid calibration progress")
     interval_days, hold_hours = _policy_durations(row["definition"])
     _validate_evidence(row, interval_days, hold_hours)
-    if "recovery_window_started_at" in row:
-        _validate_recovery_window(row, interval_days)
 
 
-def _validate_recovery_window(row, interval_days):
-    """Require a window anchored by a capture after the original completion deadline."""
-    start = instant(row["recovery_window_started_at"])
-    due = instant(row["completed_at"] or row["enabled_at"]) + timedelta(days=interval_days)
-    window = timedelta(hours=24)
-    if start < due + window:
-        raise ValueError("Calibration recovery predates the original window end")
-    _validate_transition(start, instant(row["observed_at"]), window)
+def read_recovery_progress(documents):
+    """Restore measured progress even when optional recovery evidence is stale or absent."""
+    snapshots = documents.read_many((CALIBRATION_DOCUMENT, RECOVERY_DOCUMENT))
+    if CALIBRATION_DOCUMENT not in snapshots:
+        return {}
+    rows = restore_ledger(snapshots[CALIBRATION_DOCUMENT])
+    recovery = snapshots.get(RECOVERY_DOCUMENT)
+    if not isinstance(recovery, dict) or type(recovery.get("schema")) is not int:
+        return rows
+    records = recovery.get("batteries")
+    if recovery["schema"] != 1 or not isinstance(records, dict):
+        return rows
+    for identity, row in rows.items():
+        started = _matching_recovery_start(row, records.get(identity))
+        if started is not None:
+            row[RECOVERY_STARTED_AT] = started
+    return rows
+
+
+def _matching_recovery_start(row, evidence):
+    """Restore only a representable start tied to the same policy and completion."""
+    keys = ("enabled_at", "completed_at")
+    if not isinstance(evidence, dict) or set(evidence) != {*keys, RECOVERY_STARTED_AT}:
+        return None
+    if any(evidence[key] != row[key] for key in keys):
+        return None
+    try:
+        started = instant(evidence[RECOVERY_STARTED_AT])
+        interval_days, _ = _policy_durations(row["definition"])
+        due = instant(row["completed_at"] or row["enabled_at"]) + timedelta(days=interval_days)
+        window = timedelta(hours=CALIBRATION_WINDOW_MARGIN_HOURS)
+        _validate_transition(started, instant(row["observed_at"]), window)
+        return evidence[RECOVERY_STARTED_AT] if started >= due + window else None
+    except (ValueError, TypeError, OverflowError):
+        return None
+
+
+def write_recovery_progress(documents, rows):
+    """Commit the legacy progress and optional recovery anchors together."""
+    active = {
+        identity: {field: value for field, value in row.items() if field != RECOVERY_STARTED_AT}
+        for identity, row in rows.items()
+    }
+    recovery = {
+        identity: {
+            field: row[field] for field in ("enabled_at", "completed_at", RECOVERY_STARTED_AT)
+        }
+        for identity, row in rows.items()
+        if RECOVERY_STARTED_AT in row
+    }
+    with documents.transaction():
+        documents.write(CALIBRATION_DOCUMENT, {"schema": 1, "batteries": active})
+        if recovery or documents.exists(RECOVERY_DOCUMENT):
+            documents.write(RECOVERY_DOCUMENT, {"schema": 1, "batteries": recovery})
 
 
 def _finite_number(value):

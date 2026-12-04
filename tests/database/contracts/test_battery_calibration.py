@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import create_engine
 
+from open_energy_planner.installation.calibration_ledger import restore_ledger
 from open_energy_planner.installation.model import Installation, InstalledBattery
 from open_energy_planner.installation.storage import InstallationStore
 from open_energy_planner.solar.calculation.model import SolarInverter
@@ -51,7 +52,9 @@ def test_installation_restore_rejects_bad_pointer_or_changed_receipt(documents, 
     assert documents.read(name) == stored
 
 
-def test_missed_calibration_window_is_anchored_across_restart_and_measured_completion(documents):
+def test_missed_calibration_window_is_anchored_across_restart_and_measured_completion(
+    documents, monkeypatch
+):
     """Retry a missed calibration for one full day and preserve its deadline across captures."""
     battery = InstalledBattery(
         "battery",
@@ -69,7 +72,26 @@ def test_missed_calibration_window_is_anchored_across_restart_and_measured_compl
     store.save(settings)
     nominal = store.calibration.due_at(battery)
     start = nominal + timedelta(days=2)
-    store.observe(SimpleNamespace(captured_at=start, readings=()))
+    missed = SimpleNamespace(captured_at=start, readings=())
+    write_document = documents.write
+
+    def refuse_recovery(name, body):
+        """Fail the secondary write after progress was written inside the transaction."""
+        if name == "battery-calibration-recovery.json":
+            raise OSError("Synthetic recovery write failure")
+        write_document(name, body)
+
+    with monkeypatch.context() as failures:
+        failures.setattr(documents, "write", refuse_recovery)
+        with pytest.raises(OSError, match="Synthetic recovery write failure"):
+            store.observe(missed)
+
+    assert documents.read("battery-calibration.json")["batteries"]["battery"]["observed_at"] is None
+    assert store.calibration.command_revision[0][-1] is None
+    store.observe(missed)
+    legacy_rows = restore_ledger(documents.read("battery-calibration.json"))
+    assert legacy_rows["battery"]["observed_at"] == start.isoformat()
+    assert "recovery_window_started_at" not in legacy_rows["battery"]
 
     restored = InstallationStore(documents)
     later = start + timedelta(hours=5)

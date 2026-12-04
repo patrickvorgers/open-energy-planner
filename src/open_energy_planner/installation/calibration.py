@@ -15,11 +15,13 @@ from open_energy_planner.core.units import (
 from open_energy_planner.planning_policy import PLANNING_HORIZON_HOURS
 
 from .calibration_ledger import (
+    CALIBRATION_WINDOW_MARGIN_HOURS,
     MAX_CALIBRATION_HOLD_HOURS,
     MAX_CALIBRATION_INTERVAL_DAYS,
     MIN_CALIBRATION_HOLD_HOURS,
     instant,
-    restore_ledger,
+    read_recovery_progress,
+    write_recovery_progress,
 )
 
 __all__ = [
@@ -38,9 +40,7 @@ DEFAULT_CALIBRATION_HOLD_HOURS = 3
 CALIBRATION_MINIMUM_HOLD_SOC = 98.0
 CALIBRATION_MAX_CAPTURE_GAP_SECONDS = 300
 CALIBRATION_CHECKPOINT_SECONDS = 60
-CALIBRATION_DOCUMENT = "battery-calibration.json"
 CALIBRATION_CHARGE_MARGIN_HOURS = 0.25
-CALIBRATION_WINDOW_MARGIN_HOURS = 24
 CALIBRATION_FORECAST_TOLERANCE_KWH = 1e-07
 
 
@@ -205,9 +205,8 @@ class BatteryCalibration:
         self.documents, self.state, self.issue = documents, {}, None
         self.persisted = {}
         try:
-            if documents.exists(CALIBRATION_DOCUMENT):
-                self.state = restore_ledger(documents.read(CALIBRATION_DOCUMENT))
-                self.persisted = deepcopy(self.state)
+            self.state = read_recovery_progress(documents)
+            self.persisted = deepcopy(self.state)
         except (ValueError, TypeError, KeyError, AttributeError, OverflowError, OSError):
             self.issue = "battery_calibration_unreadable"
 
@@ -232,7 +231,7 @@ class BatteryCalibration:
 
     def write(self, rows):
         """Write a finite replacement inside the caller's existing transaction when present."""
-        self.documents.write(CALIBRATION_DOCUMENT, {"schema": 1, "batteries": rows})
+        write_recovery_progress(self.documents, rows)
 
     def install(self, rows):
         """Publish progress only after the complete persistence transaction succeeds."""
