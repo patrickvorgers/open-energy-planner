@@ -129,6 +129,7 @@ def _record_hold(row, capture, can_start, hold_hours):
         return
     row["completed_at"] = capture.at.isoformat()
     row["hold_started_at"] = None
+    row.pop("recovery_window_started_at", None)
 
 
 class _CalibrationReading(Protocol):
@@ -162,6 +163,17 @@ def _window_end(row, interval_days):
     else:
         start = instant(row["completed_at"] or row["enabled_at"]) + timedelta(days=interval_days)
     return start + timedelta(hours=CALIBRATION_WINDOW_MARGIN_HOURS)
+
+
+def _renew_recovery_window(row, captured_at, interval_days):
+    """Anchor a missed window at the first subsequent capture without an active hold."""
+    if row["hold_started_at"] is None and captured_at >= _window_end(row, interval_days):
+        row["recovery_window_started_at"] = captured_at.isoformat()
+
+
+def _transitions(row):
+    """Read the progress fields that can invalidate a pending plan."""
+    return row["hold_started_at"], row["completed_at"], row.get("recovery_window_started_at")
 
 
 def _checkpoint_due(persisted, rows, captured_at):
@@ -259,15 +271,7 @@ class BatteryCalibration:
     @property
     def command_revision(self):
         """Expose transitions that can change the next command plan."""
-        return tuple(
-            (
-                identity,
-                row["hold_started_at"],
-                row["completed_at"],
-                row.get("recovery_window_started_at"),
-            )
-            for identity, row in sorted(self.state.items())
-        )
+        return tuple((identity, *_transitions(row)) for identity, row in sorted(self.state.items()))
 
     def directive(self, battery, now, available_charge_w):
         """Admit calibration once the window fits the forecast or preparation cannot wait."""
@@ -339,29 +343,16 @@ class BatteryCalibration:
         if previous is not None and capture.at <= previous:
             return False
 
-        previous_hold, previous_completion = row["hold_started_at"], row["completed_at"]
+        previous_transitions = _transitions(row)
         valid = _matching_capture_pair(battery, capture.soc, capture.power, capture.at)
         if not valid or _hold_interrupted(capture.soc, capture.power, previous, capture.at):
             row["hold_started_at"] = None
 
-        start_allowed = _start_allowed(row, previous_hold, needs_charge, battery)
+        start_allowed = _start_allowed(row, previous_transitions[0], needs_charge, battery)
         _record_hold(row, capture, valid and start_allowed, battery.calibration_hold_hours)
         row["observed_at"] = capture.at.isoformat()
-        return self._record_transitions(
-            battery, row, capture.at, previous_hold, previous_completion
-        )
-
-    def _record_transitions(self, battery, row, captured_at, previous_hold, previous_completion):
-        """Anchor each new in-window retry until the next expiry or measured completion."""
-        if row["completed_at"] != previous_completion:
-            row.pop("recovery_window_started_at", None)
-            return True
-        if row["hold_started_at"] is None and captured_at >= _window_end(
-            row, battery.calibration_interval_days
-        ):
-            row["recovery_window_started_at"] = captured_at.isoformat()
-            return True
-        return row["hold_started_at"] != previous_hold
+        _renew_recovery_window(row, capture.at, battery.calibration_interval_days)
+        return _transitions(row) != previous_transitions
 
     def document(self, battery, now):
         """Expose readable progress separately from editable installation definitions."""
