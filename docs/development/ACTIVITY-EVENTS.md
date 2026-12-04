@@ -145,7 +145,11 @@ Events contain a process-local sequence, topic and detached data. The latest
 512 changes are replayable. Snapshot/cursor capture and wakeup registration have
 no suspension point, preventing a subscription gap. Foreign, invalid, future or
 expired cursors return `reset: true` with a new snapshot. Consumers replace their
-live state and reload history instead of combining different process epochs.
+live state. A browser history response carries the activity cursor captured before
+draining pending writes. A snapshot reloads history if it includes newer activity,
+its process epoch changed, or the cursor is missing. In the same epoch a page that
+already covers the snapshot can be reused. Health and scheduling updates do not
+advance the activity cursor.
 Other modules can use this same subscription for structured health changes.
 They must not parse display strings or diagnostic logs.
 
@@ -169,7 +173,7 @@ sequenceDiagram
         Browser->>Browser: Apply the changes
     else Cursor expired or the process changed
         Events-->>Browser: Return reset and a fresh snapshot
-        Browser->>Browser: Replace live state and reload history
+        Browser->>Browser: Replace live state and reload uncovered history
     end
 ```
 
