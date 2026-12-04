@@ -43,18 +43,23 @@ def check(repository, number, head, base, client):
         or current.get("base", {}).get("repo", {}).get("full_name") != repository
     ):
         raise VerificationError("Review-state check requires the frozen open PR against main")
-    require_included_base(repository, head, base, client)
+    comparison = require_included_base(repository, head, base, client)
     checks = current_checks(repository, head, client)
     require_prerequisites(checks)
-    accepted_scan_id = None
+    accepted_scan = None
     if current.get("user", {}).get("login") != "dependabot[bot]":
         require_automated_review(checks, repository, number, head, client)
-        accepted_scan_id = require_repowise_disposition(
-            checks, review_comments(repository, number, client), current
+        accepted_scan = require_repowise_disposition(
+            checks,
+            review_comments(repository, number, client),
+            current,
+            comparison,
+            repository,
+            client,
         )
     require_resolved_threads(repository, number, client)
     require_clear_formal_reviews(repository, number, head, base, client)
-    require_unchanged_repowise_scan(repository, head, base, client, accepted_scan_id)
+    require_unchanged_repowise_scan(repository, head, base, client, accepted_scan)
 
 
 def main():

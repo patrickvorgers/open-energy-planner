@@ -12,7 +12,7 @@ from aiohttp import ClientSession
 
 from open_energy_planner.savings.forecast import comparison
 from open_energy_planner.savings.scenarios import scenarios
-from open_energy_planner.savings.windows import window_summary
+from open_energy_planner.savings.windows import plan_ere_interval_credits, window_summary
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 from tests.app.contract.test_contract_app import running
 from tests.app.savings.support.scenarios import START, problem
@@ -98,6 +98,16 @@ def test_partial_mixed_intervals_use_both_endpoint_stocks_and_add_up():
     assert sum(item["economic_cost"] for item in pieces) == pytest.approx(0.15)
 
 
+def test_archived_stock_after_the_window_is_still_validated():
+    """A clipped window only prices its own energy, but still requires archived stock continuity."""
+    plan = window_plan()
+    plan["expected_flows"][1]["batteries"][0]["end_kwh"] = None
+    result = window_summary(plan, {}, START, START + timedelta(minutes=30))
+    assert result["period"]["duration_h"] == pytest.approx(0.5)
+    assert "costs" not in result["scenarios"]["optimizer"]
+    assert "evidence is incomplete" in result["scenarios"]["optimizer"]["issue"]
+
+
 def test_window_rates_are_weighted_by_frozen_energy_and_clip_at_the_edges():
     """Charge 1 kWh at .30, then use half of .5 kWh at .50 and half of .5 kWh export at .10."""
     plan = window_plan()
@@ -159,6 +169,13 @@ def test_ere_uses_original_booking_and_prices_use_only_the_visible_window():
     assert [row["ere_income"] for row in costs] == pytest.approx([0, 0.2, 0.2, 0.1])
     assert costs[1]["electricity_cost"] == pytest.approx(0.25)
     assert costs[1]["net_cost_including_ere"] == pytest.approx(0.05)
+    credits = plan_ere_interval_credits(plan)
+    assert credits[0] == {"charging_kwh": 1, "estimated_income": 0}
+    assert credits[1] == pytest.approx({"charging_kwh": 1, "estimated_income": 0.2})
+    second["grid_import"] = 0.5
+    assert plan_ere_interval_credits(plan)[1] == pytest.approx(
+        {"charging_kwh": 1, "estimated_income": 0.1}
+    )
 
     original.pop("ere_credits")
     assert (
@@ -168,6 +185,7 @@ def test_ere_uses_original_booking_and_prices_use_only_the_visible_window():
     unavailable = window_summary(plan, {}, middle, end)["scenarios"]["optimizer"]["costs"]
     assert unavailable["ere_income"] is None
     assert unavailable["net_cost_including_ere"] is None
+    assert plan_ere_interval_credits(plan) == {}
 
 
 def test_inventory_keeps_reserve_useful_volume_and_original_rate():

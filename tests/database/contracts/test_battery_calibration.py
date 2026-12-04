@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import create_engine
 
+from open_energy_planner.installation.calibration_ledger import restore_ledger
 from open_energy_planner.installation.model import Installation, InstalledBattery
 from open_energy_planner.installation.storage import InstallationStore
 from open_energy_planner.solar.calculation.model import SolarInverter
@@ -49,6 +50,90 @@ def test_installation_restore_rejects_bad_pointer_or_changed_receipt(documents, 
     pointer = settings.version if foreign_pointer is None else foreign_pointer
     assert documents.read("current.json") == pointer
     assert documents.read(name) == stored
+
+
+def test_rolling_calibration_preserves_legacy_recovery_across_restart_until_measured_completion(
+    documents, monkeypatch
+):
+    """Retry a rolling calibration without letting an old recovery anchor change the target."""
+    battery = InstalledBattery(
+        "battery",
+        "inv",
+        "sensor.soc",
+        "sensor.power",
+        2,
+        4000,
+        4000,
+        calibration_enabled=True,
+        calibration_hold_hours=0.25,
+    )
+    settings = Installation("sensor.grid", 4000, 4000, (SolarInverter("inv", 4000, 1),), (battery,))
+    store = InstallationStore(documents)
+    store.save(settings)
+    nominal = store.calibration.due_at(battery)
+    start = nominal + timedelta(days=2)
+    previous = start - timedelta(minutes=5)
+    rows = {identity: dict(row) for identity, row in store.calibration.state.items()}
+    rows["battery"]["recovery_window_started_at"] = previous.isoformat()
+    rows["battery"]["observed_at"] = previous.isoformat()
+    store.calibration.write(rows)
+    store.calibration.install(rows)
+    missed = SimpleNamespace(captured_at=start, readings=())
+    write_document = documents.write
+
+    def refuse_recovery(name, body):
+        """Fail the secondary write after progress was written inside the transaction."""
+        if name == "battery-calibration-recovery.json":
+            raise OSError("Synthetic recovery write failure")
+        write_document(name, body)
+
+    with monkeypatch.context() as failures:
+        failures.setattr(documents, "write", refuse_recovery)
+        with pytest.raises(OSError, match="Synthetic recovery write failure"):
+            store.observe(missed)
+
+    assert (
+        documents.read("battery-calibration.json")["batteries"]["battery"]["observed_at"]
+        == previous.isoformat()
+    )
+    assert store.calibration.command_revision[0][-1] == previous.isoformat()
+    store.observe(missed)
+    legacy_rows = restore_ledger(documents.read("battery-calibration.json"))
+    assert legacy_rows["battery"]["observed_at"] == start.isoformat()
+    assert "recovery_window_started_at" not in legacy_rows["battery"]
+
+    restored = InstallationStore(documents)
+    later = start + timedelta(hours=5)
+    restored.observe(SimpleNamespace(captured_at=later, readings=()))
+    assert restored.calibration.due_at(battery) == nominal
+    assert restored.calibration.directive(battery, later) == (True, None)
+    assert restored.calibration.command_revision[0][-1] == previous.isoformat()
+
+    for minute in (0, 5, 10, 15):
+        captured_at = later + timedelta(minutes=minute + 1)
+        readings = tuple(
+            SimpleNamespace(
+                key=f"battery.battery.{suffix}",
+                entity_id=entity,
+                value=value,
+                unit=unit,
+                timestamp_kind="ha_state",
+                observed_at=captured_at,
+            )
+            for suffix, entity, value, unit in (
+                ("soc", "sensor.soc", 100, "%"),
+                ("power", "sensor.power", 0, "W"),
+            )
+        )
+        restored.observe(SimpleNamespace(captured_at=captured_at, readings=readings))
+
+    reopened = InstallationStore(documents)
+    assert (
+        reopened.calibration.document(battery, captured_at)["completed_at"]
+        == captured_at.isoformat()
+    )
+    assert reopened.calibration.command_revision[0][-1] is None
+    assert reopened.calibration.due_at(battery) == captured_at + timedelta(days=14)
 
 
 def test_configure_restart_and_failed_write_preserve_calibration(documents, monkeypatch):

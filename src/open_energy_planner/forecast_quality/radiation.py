@@ -140,8 +140,10 @@ class RadiationArchive:
     async def read_cached(self, location, start, end, _now):
         """Read the retained receipt without contacting the provider or mutating state."""
         key = _cache_key(location, start, end)
-        exists = await asyncio.to_thread(self.documents.exists, key)
-        receipt = await asyncio.to_thread(self.documents.read, key) if exists else {}
+        receipts = await asyncio.to_thread(self.documents.read_many, (key,))
+        receipt = receipts.get(key, {})
+        if not isinstance(receipt, dict):
+            raise TypeError("Invalid retained satellite receipt")
         issue = (
             None
             if receipt.get("hours")

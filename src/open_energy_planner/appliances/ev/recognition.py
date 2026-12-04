@@ -70,10 +70,11 @@ class VehicleEvidence:
 
 @dataclass(frozen=True)
 class SessionCandidates:
-    """Distinguish compatible vehicles from those positively identified by live signals."""
+    """Distinguish the eligible set, positive signals and a sole configured vehicle."""
 
     compatible: list[str]
     positive: list[str]
+    single_configured: bool
 
 
 def current_status(row, field, now):
@@ -103,7 +104,7 @@ def _candidate_signals(vehicle_ids, evidence, power_w, now):
         candidates.append(vehicle_id)
         if plugged is True or charging is True:
             positive.append(vehicle_id)
-    return SessionCandidates(candidates, positive)
+    return SessionCandidates(candidates, positive, single_configured=len(vehicle_ids) == 1)
 
 
 def _retained_session_owner(previous, reading, candidates):
@@ -123,10 +124,10 @@ def _planned_session_candidates(state, candidates, now):
     ]
 
 
-def _session_owner(state, point, reading, signals, now):
+def _session_owner(state, reading, signals, now):
     """Prefer a positive signal, then compatible session continuity and planned intent."""
     candidates, positive = signals.compatible, signals.positive
-    previous = state["assignments"].get(point["id"], {})
+    previous = state["assignments"].get(reading["id"], {})
     retained = _retained_session_owner(previous, reading, candidates)
     if len(positive) == 1:
         return positive[0], RecognitionReason.SIGNAL
@@ -134,9 +135,7 @@ def _session_owner(state, point, reading, signals, now):
         return retained, previous.get("origin", RecognitionReason.MANUAL)
     if len(candidates) == 1:
         reason = (
-            RecognitionReason.SINGLE
-            if len(point["vehicle_ids"]) == 1
-            else RecognitionReason.ELIMINATION
+            RecognitionReason.SINGLE if signals.single_configured else RecognitionReason.ELIMINATION
         )
         return candidates[0], reason
     return _remaining_owner(state, candidates, positive, now)
@@ -169,7 +168,7 @@ def recognize(state, report, now):
         if actual["connected"] is not True:
             continue
         signals = _candidate_signals(point["vehicle_ids"], evidence, actual["power_w"] or 0, now)
-        vehicle_id, reason = _session_owner(state, point, actual, signals, now)
+        vehicle_id, reason = _session_owner(state, actual, signals, now)
         recognized[point["id"]] = {
             "session_id": actual["session_id"],
             "vehicle_id": vehicle_id,

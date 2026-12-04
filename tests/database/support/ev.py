@@ -9,17 +9,18 @@ from open_energy_planner.appliances.ev.service import EVService
 from open_energy_planner.appliances.forecasting import ConsumerForecasts
 from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle.schema import SCHEMA
+from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 from tests.app.ev.support.devices import catalogue, settings
 from tests.database.support.backends import BACKENDS
 
 
 @pytest.fixture(params=BACKENDS, ids=[name for name, _url in BACKENDS])
-def ev_service(request):
+def ev_service(request, tmp_path):
     """Use the shared four-backend matrix while keeping each test's schema isolated."""
     backend, url = request.param
     engine = create_engine("sqlite://" if backend == "sqlite" else url)
     SCHEMA.drop_all(engine)
-    SCHEMA.create_all(engine)
+    SqlPlanRepository(tmp_path, engine=engine)
     consumers = ConsumerForecasts(SqlDocuments(engine, "demand"))
     consumers.sync(catalogue())
     service = EVService(

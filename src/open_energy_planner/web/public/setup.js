@@ -434,11 +434,11 @@ function calibrationMessage(progress) {
     }
     const hold = progress.hold_until ? `Holding until ${when(progress.hold_until)}.` : "";
     if (progress.status === "overdue") {
-        return [`Calibration: Overdue since ${when(progress.window_end_at ?? progress.due_at)}.`, hold, "Charging or valid measurements are still required."].filter(Boolean).join(" ");
+        return [`Calibration: Target passed at ${when(progress.due_at)}.`, hold, "Charging or valid measurements are still required."].filter(Boolean).join(" ");
     }
     if (hold) return `Calibration: ${hold}`;
     const completion = progress.completed_at ? `Last completed ${when(progress.completed_at)}.` : "No completed calibration recorded yet.";
-    return `Calibration: Due around ${when(progress.due_at)}. ${completion}`;
+    return `Calibration: Target ${when(progress.due_at)}. ${completion}`;
 }
 
 /** Bind optional calibration timing and show any accepted progress. */
@@ -456,7 +456,7 @@ function addBatteryCalibration(node, old) {
     field(calibrationFields, "Calibration hold (hours)", "calibration_hold_hours", calibrationDefaults.calibration_hold_hours, {type: "number", min: "0.25", max: "24", required: true});
     const windowNote = document.createElement("p");
     windowNote.className = "installation-note";
-    windowNote.textContent = "Calibration can finish up to 24 hours before or after its due date. Short cycles can shorten the early window.";
+    windowNote.textContent = "Planning starts 24 hours before the target. Each calculation looks 24 hours ahead.";
     node.append(calibrationFields, windowNote);
     toggle.closest("label").classList.add("calibration-toggle");
     const showCalibration = () => {
@@ -1016,7 +1016,7 @@ function applyInstallationCatalogue(catalogue, discard) {
 /** Explain why the Energy source catalogue cannot yet be used. */
 function waitingForCatalogue(catalogue) {
     if (!catalogue.data || catalogue.stale) {
-        return "Waiting for Home Assistant. Install the integration through HACS, then approve its matching connection request here. Check local discovery networking if no request appears.";
+        return "Waiting for Home Assistant. Install the Open Energy Planner integration from Home Assistant Marketplace. For a standalone installation, approve the matching connection request here. Check local discovery networking if no request appears.";
     }
     if (catalogue.refresh_pending) {
         return "Refreshing Home Assistant configuration. Waiting for the integration to upload current sensors and Energy settings.";

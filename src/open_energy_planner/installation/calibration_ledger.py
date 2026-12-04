@@ -6,7 +6,10 @@ from math import isfinite
 MIN_CALIBRATION_HOLD_HOURS = 0.25
 MAX_CALIBRATION_INTERVAL_DAYS = 180
 MAX_CALIBRATION_HOLD_HOURS = 24
+CALIBRATION_WINDOW_MARGIN_HOURS = 24
 CALIBRATION_DOCUMENT = "battery-calibration.json"
+RECOVERY_DOCUMENT = "battery-calibration-recovery.json"
+RECOVERY_STARTED_AT = "recovery_window_started_at"
 NATURAL_CALIBRATION_DOCUMENT = "battery-calibration-natural.json"
 NATURAL_HOLD_STARTED_AT = "natural_hold_started_at"
 
@@ -35,21 +38,31 @@ def restore_ledger(body):
 
 
 def read_progress(documents):
-    """Read both snapshots together. A stale passive snapshot cannot qualify a hold."""
-    snapshots = documents.read_many((CALIBRATION_DOCUMENT, NATURAL_CALIBRATION_DOCUMENT))
+    """Restore the core ledger and both optional companions from one snapshot."""
+    snapshots = documents.read_many(
+        (CALIBRATION_DOCUMENT, NATURAL_CALIBRATION_DOCUMENT, RECOVERY_DOCUMENT)
+    )
     if CALIBRATION_DOCUMENT not in snapshots:
         return {}
     rows = restore_ledger(snapshots[CALIBRATION_DOCUMENT])
-    passive = snapshots.get(NATURAL_CALIBRATION_DOCUMENT)
-    if not isinstance(passive, dict) or type(passive.get("schema")) is not int:
-        return rows
-    if passive["schema"] != 1 or not isinstance(passive.get("batteries"), dict):
-        return rows
+    passive = _companion_records(snapshots.get(NATURAL_CALIBRATION_DOCUMENT))
+    recovery = _companion_records(snapshots.get(RECOVERY_DOCUMENT))
     for identity, row in rows.items():
-        evidence = passive["batteries"].get(identity)
+        evidence = passive.get(identity)
         if _matching_natural_evidence(row, evidence):
             row[NATURAL_HOLD_STARTED_AT] = evidence[NATURAL_HOLD_STARTED_AT]
+        started = _matching_recovery_start(row, recovery.get(identity))
+        if started is not None:
+            row[RECOVERY_STARTED_AT] = started
     return rows
+
+
+def _companion_records(snapshot):
+    """Ignore missing or unreadable optional envelopes without losing measured completion."""
+    if not isinstance(snapshot, dict) or type(snapshot.get("schema")) is not int:
+        return {}
+    records = snapshot.get("batteries")
+    return records if snapshot["schema"] == 1 and isinstance(records, dict) else {}
 
 
 def _matching_natural_evidence(row, evidence):
@@ -71,23 +84,35 @@ def _matching_natural_evidence(row, evidence):
 
 
 def write_progress(documents, rows):
-    """Commit old-format completion and optional passive evidence in one transaction."""
-    active = {
-        identity: {field: value for field, value in row.items() if field != NATURAL_HOLD_STARTED_AT}
-        for identity, row in rows.items()
-    }
-    passive = {
+    """Commit old-format completion and the two optional companions atomically."""
+    core = {
         identity: {
-            field: row[field]
-            for field in ("enabled_at", "completed_at", "observed_at", NATURAL_HOLD_STARTED_AT)
+            field: value
+            for field, value in row.items()
+            if field not in (NATURAL_HOLD_STARTED_AT, RECOVERY_STARTED_AT)
         }
         for identity, row in rows.items()
-        if NATURAL_HOLD_STARTED_AT in row
     }
+    passive = _companion_snapshot(rows, NATURAL_HOLD_STARTED_AT, "observed_at")
+    recovery = _companion_snapshot(rows, RECOVERY_STARTED_AT)
     with documents.transaction():
-        documents.write(CALIBRATION_DOCUMENT, {"schema": 1, "batteries": active})
+        documents.write(CALIBRATION_DOCUMENT, {"schema": 1, "batteries": core})
+        if recovery or documents.exists(RECOVERY_DOCUMENT):
+            documents.write(RECOVERY_DOCUMENT, {"schema": 1, "batteries": recovery})
         if passive or documents.exists(NATURAL_CALIBRATION_DOCUMENT):
             documents.write(NATURAL_CALIBRATION_DOCUMENT, {"schema": 1, "batteries": passive})
+
+
+def _companion_snapshot(rows, progress_field, *checkpoint_fields):
+    """Retain the policy lifetime and checkpoint that identify optional progress."""
+    return {
+        identity: {
+            field: row[field]
+            for field in ("enabled_at", "completed_at", *checkpoint_fields, progress_field)
+        }
+        for identity, row in rows.items()
+        if progress_field in row
+    }
 
 
 def _validate_row(row):
@@ -102,6 +127,24 @@ def _validate_row(row):
         raise ValueError("Invalid calibration progress")
     interval_days, hold_hours = _policy_durations(row["definition"])
     _validate_evidence(row, interval_days, hold_hours)
+
+
+def _matching_recovery_start(row, evidence):
+    """Restore only a representable start tied to the same policy and completion."""
+    keys = ("enabled_at", "completed_at")
+    if not isinstance(evidence, dict) or set(evidence) != {*keys, RECOVERY_STARTED_AT}:
+        return None
+    if any(evidence[key] != row[key] for key in keys):
+        return None
+    try:
+        started = instant(evidence[RECOVERY_STARTED_AT])
+        interval_days, _ = _policy_durations(row["definition"])
+        due = instant(row["completed_at"] or row["enabled_at"]) + timedelta(days=interval_days)
+        window = timedelta(hours=CALIBRATION_WINDOW_MARGIN_HOURS)
+        _validate_transition(started, instant(row["observed_at"]), window)
+        return evidence[RECOVERY_STARTED_AT] if started >= due + window else None
+    except (ValueError, TypeError, OverflowError):
+        return None
 
 
 def _finite_number(value):

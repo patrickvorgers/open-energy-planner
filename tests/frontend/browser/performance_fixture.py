@@ -3,6 +3,7 @@
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from open_energy_planner.appliances.ev.fallback import EVFallbackAttempt
 from open_energy_planner.optimization.domain import SolveResult, SolveSample, Status
 from open_energy_planner.optimization.performance import CalculationHistory
 from open_energy_planner.planning import PlanningOutcome
@@ -41,12 +42,19 @@ def seed(directory):
             ),
             financial_started_seconds=1,
             first_candidate_seconds=first,
-            time_limit_seconds=120,
+            time_limit_seconds=30 if index == 2 else 120,
         )
         history.record(
             capture(started),
             PlanningOutcome(
-                {"plan_id": f"fixture-plan-{index}", "currency": "EUR"}, "validated", result
+                {"plan_id": f"fixture-plan-{index}", "currency": "EUR"},
+                "validated",
+                result,
+                ev_fallback_attempt=EVFallbackAttempt(
+                    "ev_service_unproven", 4, 120, "optimal", 2, 30, True
+                )
+                if index == 2
+                else None,
             ),
             started,
             started + timedelta(seconds=duration),

@@ -60,6 +60,12 @@ Hover over a date, focus it with the keyboard or tap it to see its energy totals
 
 The blue **Zero on the meter** strip above the Optimizer time labels marks when the selected plan schedules that mode. Gaps mean it is inactive. Point to a blue block, focus it with the keyboard or tap it to see the full planned time range. The strip follows the visible chart range. Its schedule describes planned control, while the bars show expected energy flows.
 
+During calibration, the battery uses fixed power. The Optimizer forecast returns
+to the usual battery rules at the first full control interval after the expected
+hold end. This can include **Zero on the meter** when the battery reserve and
+forecast grid exchange allow it. Actual discharge and local regulation still
+require measured completion and a fresh plan.
+
 ### Read the ERE note on a charging interval
 
 If a Dutch charge point includes ERE, inspect a charging interval in **Optimizer**.
@@ -70,9 +76,22 @@ historical rates of charging and import before the first measurement posts.
 A manual charging session uses the normal EV request and replanning controls.
 OEP keeps the ERE estimate separate from supplier costs and battery **Savings**.
 
+In **Price inputs**, selecting a quarter with planned ERE charging shows
+**Import rate incl. ERE** directly below **Import rate**, mirroring the
+placement of **Export rate incl. bonus**. It subtracts the portion of the
+booking-period estimate allocated to the charging interval per participating
+EV kWh. It can include a partial credit or zero credit.
+If a quarter contains more than one charging fragment, these rates are
+weighted by the planned participating EV energy.
+
+Enable **Import rate incl. ERE** under **Chart series** to show the estimate as
+a dashed line during scheduled charging. The line is off by default. Supplier
+import rates, price rankings and energy costs continue to use the original
+electricity rates.
+
 ### Read the battery plan
 
-Open **Battery plan** under **Optimizer** to compare the batteries in the selected plan. Bars below zero show charging and bars above zero show discharging at the battery terminals. The lines show each battery's planned state of charge on the 0 to 100% scale. Batteries charging and discharging at the same time remain visible on opposite sides of zero.
+Open **Battery plan** under **Optimizer** to compare the batteries in the selected plan. Bars below zero show charging and bars above zero show discharging at the battery terminals. The lines show each battery's planned state of charge on the 0 to 100% scale. Batteries charging and discharging at the same time remain visible on opposite sides of zero. Tap the chart on a touchscreen to inspect a time interval. Tap outside the chart or scroll to dismiss the tooltip.
 
 The chart starts collapsed and follows the Planning time selection. Matching flow colors stack together when multiple batteries charge or discharge. Use the legend to hide or show an individual battery. The tooltip shows each battery's power and its recorded state of charge at the start of the interval when available. Plans without batteries omit the chart.
 

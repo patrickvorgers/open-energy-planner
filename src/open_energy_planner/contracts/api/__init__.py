@@ -113,8 +113,9 @@ def _effective_price_fields(period):
     }
 
 
-def _negative_recorder_meters(seeds, active_periods):
+def _negative_recorder_meters(seeds, evidence):
     """Select the original Recorder members below their fixed active references."""
+    active_periods = {(item.rule_id, item.period_start) for item in evidence}
     names = {
         meter.statistic_id
         for seed in seeds
@@ -263,28 +264,22 @@ class ContractAPI:
         """Report active-rule meters below their references, retaining unknown evidence as unavailable."""
         if self.contracts.issue or self.bonus_counters.issue:
             return None
-        if not self.contracts.current:
+        contract = self.contracts.current
+        active_bonus = contract.bonus_at(now) if contract else None
+        if active_bonus is None:
             return ()
-        active_bonus = self.contracts.current.bonus_at(now)
-        if not active_bonus:
-            return ()
-        if not self.bonus_counters.current or not self.live or not self.live.configuration:
+        book = self.bonus_counters.current
+        configuration = getattr(self.live, "configuration", None)
+        if not book or not configuration:
             return None
         try:
             evidence = BonusCompiler().current_evidence(
-                self.contracts.current,
-                now,
-                self.bonus_counters.current,
-                self.live.configuration,
-                identities={active_bonus.rule_id},
+                contract, now, book, configuration, identities={active_bonus.rule_id}
             )
         except ValueError:
             # A separate blocker cannot confirm recovery of this statistics advisory.
             return None
-        periods = {
-            (budget_evidence.rule_id, budget_evidence.period_start) for budget_evidence in evidence
-        }
-        return _negative_recorder_meters(self.bonus_counters.current.seeds, periods)
+        return _negative_recorder_meters(book.seeds, evidence)
 
     async def read_saved_contract(self, at):
         """Read the effective contract and measured bonus budget without requesting history."""

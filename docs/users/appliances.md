@@ -97,6 +97,10 @@ and equipment protections active.
 
 *Cycle energy and duration explain the work being scheduled. The readiness action declares that this loaded appliance may be planned. The pictured values and device are synthetic.*
 
+Task status updates automatically while this page is open. The finish time you
+are editing stays in place. If the readiness response is interrupted, retry the
+same draft. The app will reuse the original request.
+
 The planned start is information. Physical execution needs the supported claim-and-feedback automation flow. Missing start confirmation remains uncertain execution rather than permission to retry. **Cancel planning** opens a confirmation before removing future planning authorization. It does not prove that the appliance stopped physically. See the [execution contract and blueprint](../development/SHIFTABLE-APPLIANCES.md#from-dashboard-intent-to-physical-execution) before wiring equipment.
 
 Removing a consumption appliance asks for confirmation and applies the removal

@@ -25,7 +25,12 @@ def export_sources(configuration):
 def required_export_sources(configuration):
     """Admit the complete export group only when every configured meter is required energy."""
     specs = export_sources(configuration)
-    return specs if all(spec.required and spec.quantity == "energy" for spec in specs) else ()
+    return specs if all(_required_energy_meter(spec) for spec in specs) else ()
+
+
+def _required_energy_meter(spec):
+    """Annual export evidence requires a physically configured cumulative energy role."""
+    return spec.required and spec.quantity == "energy"
 
 
 def export_identity(entities):
@@ -61,13 +66,9 @@ def seed_reading(seed, meters):
 
 def _validated_export_component(spec, reading, report, now):
     """Require the configured physical meter and its current capture window."""
-    if (
-        not spec.required
-        or spec.quantity != "energy"
-        or reading is None
-        or reading.unit != "kWh"
-        or reading.entity_id != spec.entity_id
-    ):
+    if not _required_energy_meter(spec):
+        raise ValueError("bonus_export_measurement_required")
+    if reading is None or reading.unit != "kWh" or reading.entity_id != spec.entity_id:
         raise ValueError("bonus_export_measurement_required")
     if not report.captured_at <= now < capture_deadline(spec, report):
         raise ValueError("bonus_export_measurement_expired")

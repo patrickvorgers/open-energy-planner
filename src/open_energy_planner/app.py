@@ -864,7 +864,7 @@ def _register_planning_endpoints(
     from .home_assistant import plan_api
 
     app.router.add_put("/v1/enabled", lifecycle.enabled)
-    plan_api.register_acknowledgement(app, repository, live, lock, save_state)
+    plan_api.register_acknowledgement(app, repository, live, lock)
     app.router.add_get("/v1/ha/requests", ha_requests)
 
     def command_context():
@@ -891,7 +891,10 @@ def _register_planning_endpoints(
             ],
         }
 
-    plan_api.register(app, repository, planner, live, lock, command_context)
+    plan_api.register_status(app, repository, planner, live)
+    app.router.add_get(
+        "/v1/ha/plan", plan_api.plan_handler(repository, live, lock, command_context)
+    )
 
     async def watch_plan_status(request):
         """Refresh expiry and then await only an advisory change in command authority."""
@@ -1311,6 +1314,7 @@ def create_app(
             has_published=planner.published is not None,
             block_text=planner.block_text,
             ev_fallback_active=bool(active_plan and active_plan.get("ev_control_deferred")),
+            ev_fallback_reason=active_plan.get("ev_fallback_reason") if active_plan else None,
         )
 
     def explain_live_problem(reason, _detail=None):

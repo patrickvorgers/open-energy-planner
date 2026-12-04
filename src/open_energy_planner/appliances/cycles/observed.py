@@ -1,7 +1,8 @@
 """Keep measured running evidence distinct from authenticated physical execution feedback."""
 
 from copy import deepcopy
-from datetime import timedelta
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 
 from open_energy_planner.demand.calculation.model import digest
 
@@ -9,6 +10,18 @@ from .learning import SAMPLE_SECONDS
 from .model import ApplianceWork, instant, restore_profile
 
 OBSERVATION_MAX_AGE_SECONDS = 2 * SAMPLE_SECONDS
+
+
+@dataclass(frozen=True)
+class HistoryObservation:
+    """One measured observation from the current Recorder energy and power pair."""
+
+    pair: tuple[str, str]
+    rows: list
+    cycles: list
+    activity: dict
+    observed_until: datetime | None = None
+    raw_power: tuple | list = ()
 
 
 def _new_recent_observation(previous, observed_until, now):
@@ -28,26 +41,30 @@ def _keep_running_observation(current, previous, power_entity, learned_profile):
     }
 
 
-def observe(settings, rows, cycles, activity, power_entity, now, *, observed_until=None):
+def observe(settings, evidence, now):
     """Persist recent evidence and return whether a new running observation was accepted.
 
     Historical batches never overwrite a newer observation. Unknown data never
     confirms completion. A learned profile is frozen when a new run is observed.
     This record cannot authorize starts or synthesize task feedback.
     """
-    if not rows and observed_until is None:
+    if not evidence.rows and evidence.observed_until is None:
         return False
-    observed_until = observed_until or instant(rows[-1]["at"]) + timedelta(seconds=SAMPLE_SECONDS)
+    observed_until = evidence.observed_until or instant(evidence.rows[-1]["at"]) + timedelta(
+        seconds=SAMPLE_SECONDS
+    )
     previous = settings.get("observed_run")
     if not _new_recent_observation(previous, observed_until, now):
         return False
-    if activity.get("running"):
+    if evidence.activity.get("running"):
         settings["observed_run"] = _keep_running_observation(
-            activity["running"], previous, power_entity, settings.get("profile")
+            evidence.activity["running"], previous, evidence.pair[1], settings.get("profile")
         )
         return True
     if previous and previous["status"] not in ("complete", "idle"):
-        settings["observed_run"] = _finish_observation(previous, cycles, activity, observed_until)
+        settings["observed_run"] = _finish_observation(
+            previous, evidence.cycles, evidence.activity, observed_until
+        )
     return False
 
 

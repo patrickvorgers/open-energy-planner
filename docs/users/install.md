@@ -6,7 +6,7 @@ Install both from the same release before configuring your installation.
 
 ## Requirements and availability
 
-- Home Assistant **2026.11.0 or newer**. The Marketplace is built in. Do not install HACS separately.
+- Home Assistant **2026.11.0 or newer**. Install the integration through the built-in Home Assistant Marketplace.
 - Administrator access to Home Assistant.
 - For the app-store route below, **Home Assistant OS on AMD64 hardware**.
   ARM systems, including Raspberry Pi and Home Assistant Green, are not supported

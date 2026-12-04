@@ -34,8 +34,11 @@ def snapshot(engine, area):
     return prices, events
 
 
-def test_mixed_publication_batches_keep_event_order_and_roll_back_late_failure(selection_store):
-    """130 intervals split writes across batches while a second event insert failure stays atomic."""
+@pytest.mark.parametrize("failure_stage", ["projection", "replay"])
+def test_mixed_publication_batches_keep_event_order_and_roll_back_late_failure(
+    selection_store, failure_stage
+):
+    """A failure after the first projection or replay batch rolls back the entire save."""
     adapter, area = selection_store
     engine = adapter.engine
     SCHEMA.create_all(engine)
@@ -66,10 +69,10 @@ def test_mixed_publication_batches_keep_event_order_and_roll_back_late_failure(s
     )
     store.save((original,))
     writes = Counter()
-    fail_event = False
+    fail_write = False
 
     def capture(_connection, _cursor, statement, _parameters, _context, many):
-        """Measure actual single-statement groups and stop the second replay INSERT on demand."""
+        """Measure single statements and fail the second batch at the selected stage."""
         verb = statement.split()[0].upper()
         if verb not in {"INSERT", "UPDATE"}:
             return
@@ -77,8 +80,12 @@ def test_mixed_publication_batches_keep_event_order_and_roll_back_late_failure(s
             if table in statement:
                 assert not many
                 writes[verb, table] += 1
-        if fail_event and writes["INSERT", PUBLISHED_EVENTS.name] == 2:
-            raise SQLAlchemyError("Synthetic failure after the first published event batch")
+        failed_write = {
+            "projection": ("UPDATE", PUBLISHED_PRICES.name),
+            "replay": ("INSERT", PUBLISHED_EVENTS.name),
+        }[failure_stage]
+        if fail_write and writes[failed_write] == 2:
+            raise SQLAlchemyError("Synthetic failure after the first published batch")
 
     event.listen(engine, "before_cursor_execute", capture)
     try:
@@ -97,15 +104,127 @@ def test_mixed_publication_batches_keep_event_order_and_roll_back_late_failure(s
             range(replay[0].sequence, replay[0].sequence + len(replay))
         )
         writes.clear()
-        fail_event = True
+        fail_write = True
         with pytest.raises(OSError, match="Document archive transaction failed"):
             store.save((failing,))
-        assert writes == {
-            ("UPDATE", PUBLISHED_PRICES.name): 2,
-            ("INSERT", PUBLISHED_EVENTS.name): 2,
-        }
+        expected = {("UPDATE", PUBLISHED_PRICES.name): 2}
+        if failure_stage == "replay":
+            expected["INSERT", PUBLISHED_EVENTS.name] = 2
+        assert writes == expected
     finally:
         event.remove(engine, "before_cursor_execute", capture)
     assert snapshot(engine, area) == (projected, replay)
     assert documents.read("current.json") == [mixed.version]
     assert not documents.exists(f"{failing.version}.json")
+
+
+def test_overlapping_sources_batch_projection_without_collapsing_replay(selection_store):
+    """Keep ordered price events while writing each market/currency projection only once."""
+    adapter, area = selection_store
+    engine = adapter.engine
+    SCHEMA.create_all(engine)
+    documents = SqlDocuments(engine, "prices")
+    store = PriceStore(documents)
+    start = datetime(2026, 11, 17, tzinfo=UTC)
+    quarter = timedelta(minutes=15)
+    point = PricePoint(start, start + quarter, -0.05, PriceKind.PUBLISHED, 15)
+    next_point = replace(point, start=point.end, end=point.end + quarter)
+    first = PriceSeries("first", area, "EUR", start, start, None, (point,))
+    next_source = replace(first, source_id="next", points=(next_point,))
+    equal_receipt = replace(
+        first,
+        source_id="second",
+        points=(replace(point, value=-0.08), replace(next_point, value=0.2)),
+    )
+    older = replace(first, source_id="older", received_at=start - quarter, issued_at=None)
+    other_currency = replace(first, currency="GBP", points=(point,))
+    provenance = replace(
+        equal_receipt,
+        source_id="confirmed",
+        received_at=start + quarter,
+        points=equal_receipt.points[:1],
+    )
+    later_repeat = replace(provenance, received_at=start + 3 * quarter)
+    delayed = replace(provenance, received_at=start + 2 * quarter, points=(point,))
+    fresh = replace(delayed, received_at=start + 4 * quarter)
+    observed = Counter()
+
+    def capture(_connection, _cursor, statement, _parameters, _context, many):
+        """Count executed index reads, projection writes and ordered event inserts."""
+        verb = statement.split()[0].upper()
+        for table in (PUBLISHED_PRICES.name, PUBLISHED_EVENTS.name):
+            if table in statement:
+                assert not many
+                observed[verb, table] += 1
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        store.save((first, next_source))
+        initial = observed.copy()
+        observed.clear()
+        store.save((equal_receipt, older, provenance, later_repeat, delayed, other_currency))
+        combined = observed.copy()
+        observed.clear()
+        store.save((later_repeat, delayed, other_currency))
+        repeated = observed.copy()
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+
+    prices, replay = snapshot(engine, area)
+    start_key, next_key = (value.isoformat(timespec="microseconds") for value in (start, point.end))
+    assert {
+        (row.currency, row.start): (row.price, row.version, row.received_at) for row in prices
+    } == {
+        ("EUR", start_key): (
+            -0.08,
+            provenance.version,
+            later_repeat.received_at.isoformat(timespec="microseconds"),
+        ),
+        ("EUR", next_key): (0.2, equal_receipt.version, start_key),
+        ("GBP", start_key): (-0.05, other_currency.version, start_key),
+    }
+    assert [(row.currency, row.start, row.version) for row in replay] == [
+        ("EUR", start_key, first.version),
+        ("EUR", next_key, next_source.version),
+        ("EUR", start_key, equal_receipt.version),
+        ("EUR", next_key, equal_receipt.version),
+        ("GBP", start_key, other_currency.version),
+    ]
+    assert [row.sequence for row in replay] == list(
+        range(replay[0].sequence, replay[0].sequence + 5)
+    )
+    assert initial == {
+        ("SELECT", PUBLISHED_EVENTS.name): 1,
+        ("SELECT", PUBLISHED_PRICES.name): 1,
+        ("INSERT", PUBLISHED_PRICES.name): 1,
+        ("INSERT", PUBLISHED_EVENTS.name): 1,
+    }
+    assert combined == {
+        ("SELECT", PUBLISHED_EVENTS.name): 1,
+        ("SELECT", PUBLISHED_PRICES.name): 2,
+        ("INSERT", PUBLISHED_PRICES.name): 1,
+        ("UPDATE", PUBLISHED_PRICES.name): 1,
+        ("INSERT", PUBLISHED_EVENTS.name): 1,
+    }
+    assert repeated == {("SELECT", PUBLISHED_PRICES.name): 2}
+
+    assert later_repeat.version == provenance.version
+    assert (
+        documents.read(f"{provenance.version}.json")["received_at"]
+        == provenance.received_at.isoformat()
+    )
+    assert PriceStore(documents).load() == (provenance, delayed, other_currency)
+    assert snapshot(engine, area) == (prices, replay)
+
+    store.save((fresh,))
+    corrected, recorded = snapshot(engine, area)
+    fresh_row = next(row for row in corrected if row.currency == "EUR" and row.start == start_key)
+    assert (fresh_row.price, fresh_row.version, fresh_row.received_at) == (
+        -0.05,
+        fresh.version,
+        fresh.received_at.isoformat(timespec="microseconds"),
+    )
+    assert recorded[:-1] == replay
+    assert (recorded[-1].version, recorded[-1].sequence) == (fresh.version, replay[-1].sequence + 1)
+    assert PriceStore(documents).load() == (delayed,)
+    assert snapshot(engine, area) == (corrected, recorded)
