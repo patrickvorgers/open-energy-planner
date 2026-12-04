@@ -547,6 +547,23 @@ def test_policy_opens_the_full_price_window_and_does_not_complete_from_a_plan(tr
     assert tracker.state["battery"]["completed_at"] is None
 
 
+def test_planning_admission_and_fresh_deadline_after_a_miss(tracker):
+    """Use a rolling forecast without starting or completing a measured hold."""
+    settings, battery = configured(tracker)
+    deadline = NOW + timedelta(days=15)
+    admission = deadline - timedelta(hours=24)
+    assert tracker.planning_directive(battery, admission - timedelta(seconds=1)) == (False, None)
+    assert tracker.planning_directive(battery, admission) == (True, None)
+    assert tracker.planning_deadline(battery, admission) == deadline
+    for now in (deadline, deadline + timedelta(hours=6)):
+        tracker.observe(settings, observation(now, soc=75))
+        restored = BatteryCalibration(tracker.documents)
+        assert restored.planning_directive(battery, now) == (True, None)
+        assert restored.planning_deadline(battery, now) == now + timedelta(hours=48)
+        assert restored.state["battery"]["hold_started_at"] is None
+        assert restored.state["battery"]["completed_at"] is None
+
+
 @pytest.mark.parametrize("shared_converter", [True, False])
 @pytest.mark.planner_scenario
 def test_start_time_shares_converter_capacity_between_connected_batteries(

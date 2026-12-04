@@ -8,11 +8,12 @@ from time import perf_counter
 
 import highspy
 
-from open_energy_planner.core.units import WATTS_PER_KW
+from open_energy_planner.core.units import SECONDS_PER_HOUR, WATTS_PER_KW
 
 from .recovery import set_time_budget
 
 CALIBRATION_PRIORITY_TOLERANCE = 1e-8
+CALIBRATION_PROBE_SECONDS = 1.0
 
 
 def _hold_options(context, unit, variables, group_starts):
@@ -30,8 +31,20 @@ def _hold_options(context, unit, variables, group_starts):
     deadline = max(unit.calibration_due_at, boundary_times[0])
     horizon_seconds = max(1, (boundary_times[-1] - boundary_times[0]).total_seconds())
     options = []
+    battery = unit.battery
+    minimum_charge_seconds = (
+        max(0, battery.capacity_kwh - battery.initial_kwh)
+        * WATTS_PER_KW
+        / (battery.charge_limit_w * battery.charge_efficiency)
+        * SECONDS_PER_HOUR
+        if battery.charge_limit_w
+        else (0 if battery.initial_kwh >= battery.capacity_kwh else float("inf"))
+    )
     for group_index, interval_index in enumerate(group_starts):
-        release = boundary_times[group_index] + hold
+        start = boundary_times[group_index]
+        if (start - boundary_times[0]).total_seconds() + 1e-6 < minimum_charge_seconds:
+            continue
+        release = start + hold
         if unit.calibration_earliest_at is not None and release < unit.calibration_earliest_at:
             continue
         release_index = bisect_left(boundary_times, release)
@@ -95,6 +108,7 @@ def add_calibration_constraints(context, binding, unit, groups):
         binding.ports["calibration_starts"] = tuple(
             (start, choice) for start, _, choice, _ in options
         )
+        binding.ports["calibration_probe"] = _probe_choices(context, unit, options)
         releases = _hold_discharge_limits(context, unit, discharge, options, scheduled)
         remaining = context.native.addVariable(lb=0, ub=1)
         context.native.addConstr(
@@ -114,6 +128,71 @@ def add_calibration_constraints(context, binding, unit, groups):
         ):
             context.native.addConstr(discharge[interval_index] == 0)
     return (0,) * len(context.intervals)
+
+
+def _probe_choices(context, unit, options):
+    """Rank on-time starts by prefill price and the value of battery use during the hold."""
+    intervals = context.intervals
+    demand = max(0, unit.battery.capacity_kwh - unit.battery.initial_kwh)
+    demand /= unit.battery.charge_efficiency
+    ranked = []
+    for start, end, choice, delay in options:
+        if delay:
+            continue
+        slots = sorted((step.buy_price, step.duration_h) for step in intervals[:start])
+        remaining, prefill = demand, 0.0
+        for price, duration in slots:
+            charge = min(remaining, duration * unit.battery.charge_limit_w / WATTS_PER_KW)
+            prefill += charge * price
+            remaining -= charge
+            if remaining <= 1e-9:
+                break
+        lost_use = sum(max(0, step.buy_price) * step.load_kwh for step in intervals[start:end])
+        ranked.append((prefill + lost_use, start, choice))
+    ranked.sort(key=lambda row: row[:2])
+    if not ranked:
+        return ()
+    best = [ranked[0]]
+    price_rises = [
+        row
+        for row in ranked
+        if row[1] and (intervals[row[1]].buy_price > intervals[row[1] - 1].buy_price)
+    ]
+    best.extend(price_rises[:2])
+    best.append(min(ranked, key=lambda row: row[1]))
+    return tuple(dict.fromkeys(int(row[2]) for row in best))
+
+
+def _zero_penalty_witness(model, bindings, deadline):
+    """Prove a zero calibration penalty with bounded fixed-start feasibility solves."""
+    if len(bindings) != 1:
+        return None
+    binding = bindings[0]
+    choices = tuple(int(choice) for _, choice in binding.ports["calibration_starts"])
+    native = model.context.native
+    probe_deadline = min(deadline, perf_counter() + CALIBRATION_PROBE_SECONDS)
+    for selected in binding.ports["calibration_probe"]:
+        remaining = probe_deadline - perf_counter()
+        if remaining <= 0:
+            break
+        try:
+            for choice in choices:
+                value = int(choice == selected)
+                if native.changeColBounds(choice, value, value) != highspy.HighsStatus.kOk:
+                    raise ValueError("Rejected calibration probe bounds")
+            set_time_budget(native, min(remaining, 0.35))
+            if native.run() != highspy.HighsStatus.kError:
+                candidate = native.getSolution()
+                if (
+                    candidate.value_valid
+                    and abs(native.getObjectiveValue()) <= CALIBRATION_PRIORITY_TOLERANCE
+                ):
+                    return list(candidate.col_value)
+        finally:
+            for choice in choices:
+                if native.changeColBounds(choice, 0, 1) != highspy.HighsStatus.kOk:
+                    raise ValueError("Rejected restored calibration bounds")
+    return None
 
 
 def extract_starts(context, batteries, values):
@@ -147,34 +226,42 @@ def prioritize_calibration(model, deadline):
         ValueError: HiGHS rejected the feasible calibration seed.
     """
     native = model.context.native
-    penalties = [
-        binding.ports["calibration"]
-        for binding in model.context.bindings.values()
-        if "calibration" in binding.ports
+    bindings = [
+        binding for binding in model.context.bindings.values() if "calibration" in binding.ports
     ]
-    if not penalties:
+    if not bindings:
         return None
     remaining = deadline - perf_counter()
     if remaining <= 0:
         return "battery_calibration_time_limit"
     objective, sense = native.getObjective()
-    penalty = sum(missed * (len(penalties) + 1) + timing for missed, timing in penalties)
+    penalty = sum(
+        missed * (len(bindings) + 1) + timing
+        for missed, timing in (binding.ports["calibration"] for binding in bindings)
+    )
     try:
-        set_time_budget(native, remaining)
         native.setObjective(penalty)
-        if native.run() == highspy.HighsStatus.kError:
-            return "battery_calibration_native_error"
-        status = native.getModelStatus()
-        if status != highspy.HighsModelStatus.kOptimal:
-            return (
-                "battery_calibration_time_limit"
-                if status == highspy.HighsModelStatus.kTimeLimit
-                else "battery_calibration_unproven"
-            )
-        optimum = native.getObjectiveValue()
-        if not isfinite(optimum):
-            return "battery_calibration_native_error"
-        columns = list(native.getSolution().col_value)
+        columns = _zero_penalty_witness(model, bindings, deadline)
+        if columns is None:
+            remaining = deadline - perf_counter()
+            if remaining <= 0:
+                return "battery_calibration_time_limit"
+            set_time_budget(native, remaining)
+            if native.run() == highspy.HighsStatus.kError:
+                return "battery_calibration_native_error"
+            status = native.getModelStatus()
+            if status != highspy.HighsModelStatus.kOptimal:
+                return (
+                    "battery_calibration_time_limit"
+                    if status == highspy.HighsModelStatus.kTimeLimit
+                    else "battery_calibration_unproven"
+                )
+            optimum = native.getObjectiveValue()
+            if not isfinite(optimum):
+                return "battery_calibration_native_error"
+            columns = list(native.getSolution().col_value)
+        else:
+            optimum = 0
         native.addConstr(penalty <= optimum + CALIBRATION_PRIORITY_TOLERANCE)
     finally:
         native.setObjective(objective, sense)

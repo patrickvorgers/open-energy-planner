@@ -357,7 +357,7 @@ class BatteryCalibration:
         return tuple((identity, *_transitions(row)) for identity, row in sorted(self.state.items()))
 
     def directive(self, battery, now, available_charge_w):
-        """Admit calibration once the window fits the forecast or preparation cannot wait."""
+        """Check whether a natural full-charge observation may start the next hold."""
         if not battery.calibration_enabled:
             return False, None
         if self.issue or battery.device_id not in self.state:
@@ -374,6 +374,22 @@ class BatteryCalibration:
             lead >= until_end or (lead >= until_start and until_end <= PLANNING_HORIZON_HOURS),
             None,
         )
+
+    def planning_directive(self, battery, now):
+        """Admit an unmeasured hold from one day before the original completion deadline."""
+        if self.issue or battery.device_id not in self.state:
+            raise ValueError("Battery calibration progress unavailable")
+        row = self.state[battery.device_id]
+        if row["hold_started_at"]:
+            return False, instant(row["hold_started_at"]) + timedelta(
+                hours=battery.calibration_hold_hours
+            )
+        return now >= self.due_at(battery), None
+
+    def planning_deadline(self, battery, now):
+        """Retain the original deadline, then permit a new hold in the rolling horizon."""
+        end = self.due_at(battery) + timedelta(hours=CALIBRATION_WINDOW_MARGIN_HOURS)
+        return end if now < end else now + timedelta(hours=PLANNING_HORIZON_HOURS)
 
     def observe(self, settings, report):
         """Advance only fresh SoC/power captures. Gaps, discharge and excessive sag restart the hold.
