@@ -41,7 +41,7 @@ def test_thinning_one_quarter_batches_writes_and_reuses_the_keeper(settlement):
 
     event.listen(engine, "before_cursor_execute", capture)
     try:
-        assert thin(plans, documents, now, "UTC") == 31
+        assert thin(documents, now, "UTC") == 31
     finally:
         event.remove(engine, "before_cursor_execute", capture)
 

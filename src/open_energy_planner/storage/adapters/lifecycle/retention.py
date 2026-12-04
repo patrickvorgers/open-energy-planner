@@ -4,31 +4,22 @@ import json
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import Text, func, select
+from sqlalchemy import select
 
 from open_energy_planner.core.calendar import day_window
 from open_energy_planner.planning_policy import FINE_INTERVAL_MINUTES
-from open_energy_planner.storage.adapters.forecast_blocks import FORECAST_PAYLOAD_PREFIX
-from open_energy_planner.storage.adapters.payloads import (
-    COMPRESSED_PREFIX,
-    COMPRESSION_MIN_BYTES,
-    MAX_COMPRESSED_JSON_BYTES,
-    decode_payload,
-    encode_payload,
-)
+from open_energy_planner.storage.adapters.payloads import decode_payload
 
 from .document_references import forget_value
 from .evidence import activation_history
 from .schema import (
     ACTIVATION_CONTEXTS,
     ACTIVATIONS,
-    DOCUMENTS,
     PARTS,
     PLAN_CONTEXTS,
     PLANS,
     RECORDS,
     SAVINGS_DAYS,
-    SCHEMA,
     SETTLEMENT_EVALUATIONS,
     SETTLEMENT_FRAMES,
     STATE,
@@ -40,7 +31,6 @@ ALL_PLANS_HOURS = 24
 QUARTER_PLANS_DAYS = 3
 HOURLY_PLANS_DAYS = 14
 RETENTION_BATCH_PLANS = 32
-COMPRESSION_BATCH_ROWS = 16
 GC_BATCH_ROWS = 128
 
 
@@ -96,14 +86,13 @@ def collect_blocks(connection):
     return removed + len(leaves)
 
 
-def thin(plans, documents, now, timezone):
+def thin(documents, now, timezone):
     """Retain the first plan in each age bucket and the active plan, with a durable bounded cursor.
 
     The caller serializes maintenance with financial work. A context and every
     logical activation must survive before their full original plan can expire.
     No raw financial evidence expires before its day has been finalized.
     """
-    plans.preserve_history(limit=RETENTION_BATCH_PLANS)
     progress = documents.read("retention.json") if documents.exists("retention.json") else {}
     with documents.transaction():
         connection = documents.pending.connection
@@ -280,100 +269,3 @@ def expire_evidence(connection, before):
             .where(PLAN_CONTEXTS.c.plan_id.in_(identities))
             .values(payload=None)
         )
-
-
-def recompress(documents):
-    """Losslessly rewrite a bounded existing JSON batch with a restartable table/primary-key cursor.
-
-    Plain archives remain readable throughout. Hashes refer to decoded originals.
-    Oversized or incompressible originals are skipped without starving later rows.
-    """
-    progress = documents.read("compression.json") if documents.exists("compression.json") else {}
-    completed = progress.get("completed", [])
-    table = _compression_table(completed, progress.get("table"))
-    if table is None:
-        return 0
-    keys = list(table.primary_key.columns)
-    with documents.transaction():
-        connection = documents.pending.connection
-        cursor = progress.get("after") if progress.get("table") == table.name else None
-        rows = _compression_rows(connection, table, keys, cursor)
-        changed = sum(
-            _recompress_row(connection, table, [key == row[key.name] for key in keys])
-            for row in rows
-        )
-        full_batch = len(rows) == COMPRESSION_BATCH_ROWS
-        documents.write(
-            "compression.json",
-            {
-                "table": table.name if full_batch else None,
-                "after": [rows[-1][key.name] for key in keys] if full_batch else None,
-                # New writes already use the codec. Finished tables need no repeated payload scan.
-                "completed": completed if full_batch else [*completed, table.name],
-            },
-        )
-    return changed
-
-
-def _compression_table(completed, current):
-    """Resume the recorded incomplete table before starting the next payload table."""
-    first = None
-    for table in SCHEMA.sorted_tables:
-        if (
-            "payload" not in table.c
-            or not isinstance(table.c.payload.type, Text)
-            or table.name in completed
-        ):
-            continue
-        if table.name == current:
-            return table
-        if first is None:
-            first = table
-    return first
-
-
-def _compression_rows(connection, table, keys, cursor):
-    """Select a bounded page of keys for eligible payloads after the saved cursor."""
-    from sqlalchemy import and_, or_
-
-    query = select(*keys).where(
-        table.c.payload.is_not(None),
-        ~table.c.payload.like(COMPRESSED_PREFIX + "%"),
-        func.length(table.c.payload) >= COMPRESSION_MIN_BYTES,
-        func.length(table.c.payload) <= MAX_COMPRESSED_JSON_BYTES,
-    )
-    if table is DOCUMENTS:
-        query = query.where(~table.c.payload.startswith(FORECAST_PAYLOAD_PREFIX, autoescape=True))
-    if cursor:
-        query = query.where(
-            or_(
-                *(
-                    and_(
-                        *(keys[prior] == cursor[prior] for prior in range(position)),
-                        key > cursor[position],
-                    )
-                    for position, key in enumerate(keys)
-                )
-            )
-        )
-    return connection.execute(query.order_by(*keys).limit(COMPRESSION_BATCH_ROWS)).mappings().all()
-
-
-def _recompress_row(connection, table, key_match):
-    """Replace one verified payload only while the stored text still matches the read."""
-    stored = connection.scalar(select(table.c.payload).where(*key_match))
-    if stored is None:
-        return 0
-    original = decode_payload(stored)
-    compressed = encode_payload(original)
-    if compressed == stored:
-        return 0
-    if decode_payload(compressed) != original:
-        raise ValueError("Lossless archive compression verification failed")
-    payload_column = table.c.payload
-    if connection.dialect.name in ("mysql", "mariadb"):
-        payload_column = payload_column.collate("utf8mb4_bin")
-    result = connection.execute(
-        table.update().where(*key_match, payload_column == stored).values(payload=compressed)
-    )
-    return result.rowcount

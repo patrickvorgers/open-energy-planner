@@ -6,8 +6,8 @@ from copy import deepcopy
 import pytest
 from sqlalchemy import create_engine, select
 
+from open_energy_planner.storage.adapters.lifecycle.schema import SCHEMA
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
-    SCHEMA,
     STATE,
     SqlPlanRepository,
     archive_engine,
@@ -22,7 +22,7 @@ URLS = dict(BACKENDS)
 @pytest.mark.parametrize("missing", ["metadata", "state"])
 def test_active_archive_missing_singleton_is_not_reinitialized(tmp_path, backend, missing):
     """A damaged owned archive fails closed on every backend without replacing pairing or paused intent."""
-    from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import META
+    from open_energy_planner.storage.adapters.lifecycle.schema import META
 
     database_url = URLS[backend]
     engine = archive_engine(tmp_path, database_url)
