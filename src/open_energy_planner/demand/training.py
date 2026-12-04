@@ -64,25 +64,34 @@ def _restore_baseline(body, configuration):
     quantity(model.annual_kwh)
     if model.annual_kwh != configuration.annual_kwh or len(model.cells) > MAX_PROFILE_CELLS:
         raise ValueError("Invalid demand profile archive")
-    identities = []
-    for weekday, hour, energy in model.cells:
-        if type(weekday) is not int or not 0 <= weekday < DAYS_PER_WEEK:
-            raise ValueError("Invalid demand profile weekday")
-        if type(hour) is not int or not 0 <= hour < HOURS_PER_DAY:
-            raise ValueError("Invalid demand profile hour")
-        quantity(energy)
-        identities.append((weekday, hour))
-    if (
-        identities != sorted(set(identities))
-        or model.cells
-        and {hour for _, hour in identities} != set(range(HOURS_PER_DAY))
-    ):
-        raise ValueError("Invalid demand profile cells")
+    _validate_profile_cells(model.cells)
     if model.fallback_kwh is not None:
         quantity(model.fallback_kwh)
     if bool(model.cells) != (model.fallback_kwh is not None):
         raise ValueError("Incomplete demand profile archive")
     return model
+
+
+def _validate_profile_cells(cells):
+    """Validate cell bounds before checking their order and the full hourly coverage."""
+    identities = [_profile_identity(cell) for cell in cells]
+    if (
+        identities != sorted(set(identities))
+        or cells
+        and {hour for _, hour in identities} != set(range(HOURS_PER_DAY))
+    ):
+        raise ValueError("Invalid demand profile cells")
+
+
+def _profile_identity(cell):
+    """Validate a stored weekday, local hour and energy value before using its key."""
+    weekday, hour, energy = cell
+    if type(weekday) is not int or not 0 <= weekday < DAYS_PER_WEEK:
+        raise ValueError("Invalid demand profile weekday")
+    if type(hour) is not int or not 0 <= hour < HOURS_PER_DAY:
+        raise ValueError("Invalid demand profile hour")
+    quantity(energy)
+    return weekday, hour
 
 
 def _restore_ridge(body, configuration, now):
@@ -98,14 +107,24 @@ def _restore_ridge(body, configuration, now):
             "trained_until": aware(datetime.fromisoformat(body["trained_until"])),
         }
     )
-    expected = len(
-        features(now, configuration.timezone, temperature=0 if model.temperature_enabled else None)
-    )
+    _validate_ridge_vectors(model, configuration.timezone, now)
+    _validate_ridge_boundary(model, now)
+    quantity(model.recent_kwh)
+    return model
+
+
+def _validate_ridge_vectors(model, timezone, now):
+    """Require each stored feature vector to match the active regression inputs."""
+    expected = len(features(now, timezone, temperature=0 if model.temperature_enabled else None))
     for values in (model.coefficients, model.means, model.scales):
         if len(values) != expected or any(
             type(value) not in (int, float) or not isfinite(value) for value in values
         ):
             raise ValueError("Invalid demand regression coefficients")
+
+
+def _validate_ridge_boundary(model, now):
+    """Require positive feature scales and a completed training hour."""
     if (
         any(value <= 0 for value in model.scales)
         or model.trained_until > now
@@ -114,8 +133,6 @@ def _restore_ridge(body, configuration, now):
         or model.trained_until.microsecond
     ):
         raise ValueError("Invalid demand regression training boundary")
-    quantity(model.recent_kwh)
-    return model
 
 
 def _has_training_document_header(state):
@@ -270,14 +287,16 @@ def daily_models(
     )
     if state.get("input_version") == input_version:
         return previous
+    baseline = _baseline_fit(configuration, training, previous)
     models, complete, failed = _fit_models(
-        documents,
-        binding,
+        partial(_training_log, documents, binding),
         previous,
-        WeekdayProfile.fit(configuration, training),
-        _learned_fits(configuration, training, weather, now, use_weather_model),
+        _learned_fits(
+            configuration, training, weather, weather_known_at=now if use_weather_model else None
+        ),
         raise_on_transient_failure=raise_on_transient_failure,
     )
+    models = {"baseline": baseline, **models}
     if failed:
         return {**previous, **models}
     if documents is not None:
@@ -293,30 +312,38 @@ def daily_models(
     return models
 
 
-def _learned_fits(configuration, training, weather, now, use_weather_model):
+def _learned_fits(configuration, training, weather, *, weather_known_at):
     """Schedule Ridge first and import the optional weather learner only when needed."""
     yield "ridge", partial(RidgeDemandModel.fit, configuration, training, temperatures=weather)
-    if use_weather_model:
+    if weather_known_at is not None:
         from open_energy_planner.appliances.weather_model import WeatherDemandModel
 
         yield (
             "weather",
             partial(
-                WeatherDemandModel.fit, configuration, training, temperatures=weather, known_at=now
+                WeatherDemandModel.fit,
+                configuration,
+                training,
+                temperatures=weather,
+                known_at=weather_known_at,
             ),
         )
 
 
-def _fit_models(
-    documents, binding, previous, baseline, learned_fits, *, raise_on_transient_failure
-):
-    """Fit available families and retain accepted models when a family has insufficient input."""
+def _baseline_fit(configuration, training, previous):
+    """Keep the accepted baseline until completed history can produce its replacement."""
+    baseline = WeekdayProfile.fit(configuration, training)
     if not baseline.residual_profile and previous.get("baseline") is not None:
-        baseline = previous["baseline"]
-    models = {"baseline": baseline}
+        return previous["baseline"]
+    return baseline
+
+
+def _fit_models(log_for, previous, learned_fits, *, raise_on_transient_failure):
+    """Fit available families and retain accepted models when a family has insufficient input."""
+    models = {}
     complete, failed = True, False
     for kind, fit in learned_fits:
-        log = _training_log(documents, binding, kind)
+        log = log_for(kind)
         try:
             models[kind] = fit()
             log.success("Updated coefficients are available for forecasts.")

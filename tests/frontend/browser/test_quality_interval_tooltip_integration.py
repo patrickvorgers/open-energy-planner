@@ -9,14 +9,8 @@ from playwright.sync_api import expect
 from tests.frontend.browser.helpers import TOKEN, discover
 
 
-@pytest.mark.parametrize(
-    "app_page", [{"width": 1280, "height": 1000}, {"width": 390, "height": 844}], indirect=True
-)
-def test_independent_intervals_keep_native_indices_and_select_matching_evidence(app_page):
-    """A one-hour hole, shifted alternative and independent radiation interval cannot borrow another hour."""
-    page, url = app_page
-    discover(page, url, timezone="UTC")
-    start = datetime(2026, 10, 26, tzinfo=UTC)
+def _independent_interval_source(start):
+    """Provide one original series, an offset alternative and distinct radiation intervals."""
 
     def row(hour, prediction, measured=None, error=None):
         """Provide independently specified interval values and original boundaries."""
@@ -58,7 +52,11 @@ def test_independent_intervals_keep_native_indices_and_select_matching_evidence(
             "source": "Synthetic independent reference",
         },
     }
-    original = deepcopy(source)
+    return source, row
+
+
+def _open_quality_fixture(page, url, start, source):
+    """Serve the frozen evidence and open the real quality interface."""
     body = {
         "day": "2026-10-26",
         "start": start.isoformat(),
@@ -77,8 +75,10 @@ def test_independent_intervals_keep_native_indices_and_select_matching_evidence(
     page.goto(url + "/quality")
     page.get_by_label("Installation API token").fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
-    canvas = page.locator("#quality-chart-0")
-    evidence = page.get_by_role("region", name="Hourly forecast evidence", exact=True)
+
+
+def _assert_keyboard_series_evidence(page, canvas, evidence):
+    """Keep keyboard intervals matched while actual legend controls hide and restore series."""
     page.get_by_role("checkbox", name="Forecast irradiance", exact=True).uncheck()
     page.get_by_role("checkbox", name="Actual irradiance (satellite)", exact=True).uncheck()
 
@@ -139,6 +139,10 @@ def test_independent_intervals_keep_native_indices_and_select_matching_evidence(
     canvas.press("Escape")
     expect(evidence).to_be_hidden()
 
+
+def _assert_pointer_interval_evidence(page, canvas, evidence):
+    """Match the visible interval to the pointer/touch selection and allow keyboard recovery."""
+
     def select_point(dataset, index):
         """Use actual mouse or touch input at an original dataset's rendered point."""
         point = canvas.evaluate(
@@ -179,6 +183,10 @@ def test_independent_intervals_keep_native_indices_and_select_matching_evidence(
     expect(evidence).to_contain_text("Original hourly forecast: Original choice: 3.000 kWh")
     expect(evidence).to_contain_text("Independent alternative: 4.000 kWh")
     expect(evidence).to_contain_text("Forecast irradiance: Unavailable W/m²")
+
+
+def _assert_original_series_geometry(canvas, original):
+    """Keep each rendered series' original independent time and values."""
     points = canvas.evaluate(
         "canvas => Chart.getChart(canvas).data.datasets.map(dataset => dataset.data)"
     )
@@ -205,6 +213,24 @@ def test_independent_intervals_keep_native_indices_and_select_matching_evidence(
             }
             for row in rows
         ]
+
+
+@pytest.mark.parametrize(
+    "app_page", [{"width": 1280, "height": 1000}, {"width": 390, "height": 844}], indirect=True
+)
+def test_independent_intervals_keep_native_indices_and_select_matching_evidence(app_page):
+    """A one-hour hole, shifted alternative and independent radiation interval cannot borrow another hour."""
+    page, url = app_page
+    discover(page, url, timezone="UTC")
+    start = datetime(2026, 10, 26, tzinfo=UTC)
+    source, row = _independent_interval_source(start)
+    original = deepcopy(source)
+    _open_quality_fixture(page, url, start, source)
+    canvas = page.locator("#quality-chart-0")
+    evidence = page.get_by_role("region", name="Hourly forecast evidence", exact=True)
+    _assert_keyboard_series_evidence(page, canvas, evidence)
+    _assert_pointer_interval_evidence(page, canvas, evidence)
+    _assert_original_series_geometry(canvas, original)
     evidence.get_by_role("button", name="Close hourly evidence", exact=True).click()
     unavailable = row(4, None)
     unavailable["evaluation_issue"] = "Original forecast does not cover this complete hour"

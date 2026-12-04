@@ -216,18 +216,25 @@ class Installation:
             map(_is_sensor_entity, self.additional_grid_export_entities)
         ):
             raise ValueError("Invalid additional grid export sensors")
-        if self.additional_grid_export_entities and self.grid_export_entity is None:
-            raise ValueError("Grid export requires its first cumulative meter")
+        export_meter = self._grid_export_meter()
         entities = [
             self.grid_power_entity,
             *self.additional_grid_power_entities,
             *self.additional_grid_export_entities,
         ]
-        if self.grid_export_entity is not None:
-            if not _is_sensor_entity(self.grid_export_entity):
-                raise ValueError("Grid export requires an energy sensor")
-            entities.append(self.grid_export_entity)
+        if export_meter is not None:
+            entities.append(export_meter)
         return entities
+
+    def _grid_export_meter(self):
+        """Require a primary cumulative energy sensor when export meters are configured."""
+        entity = self.grid_export_entity
+        if entity is None:
+            if self.additional_grid_export_entities:
+                raise ValueError("Grid export requires its first cumulative meter")
+        elif not _is_sensor_entity(entity):
+            raise ValueError("Grid export requires an energy sensor")
+        return entity
 
     @property
     def version(self):
@@ -275,6 +282,9 @@ class BatteryState:
     can_follow_grid: bool = False
     calibration_charge: bool = False
     calibration_hold_until: datetime | None = None
+    calibration_hold_hours: float | None = None
+    calibration_due_at: datetime | None = None
+    calibration_earliest_at: datetime | None = None
 
     def __post_init__(self):
         """Keep each battery's measured state typed and independently identified."""
@@ -285,6 +295,10 @@ class BatteryState:
         number(self.dc_efficiency, MIN_POSITIVE_BATTERY_SETTING, 1)
         if type(self.can_follow_grid) is not bool:
             raise TypeError("Grid-following permission must be boolean")
+        self._validate_calibration()
+
+    def _validate_calibration(self):
+        """Check frozen calibration state and keep both completion bounds aware."""
         if type(self.calibration_charge) is not bool:
             raise TypeError("Calibration charge must be boolean")
         if self.calibration_hold_until is not None and (
@@ -292,6 +306,24 @@ class BatteryState:
             or self.calibration_hold_until.utcoffset() is None
         ):
             raise ValueError("Calibration hold requires an aware deadline")
+        if self.calibration_hold_hours is not None:
+            number(
+                self.calibration_hold_hours, MIN_CALIBRATION_HOLD_HOURS, MAX_CALIBRATION_HOLD_HOURS
+            )
+        for bound in (self.calibration_due_at, self.calibration_earliest_at):
+            if bound is not None and (not isinstance(bound, datetime) or bound.utcoffset() is None):
+                raise ValueError("Calibration completion bounds require aware times")
+        if self.calibration_due_at is None:
+            if self.calibration_earliest_at is not None:
+                raise ValueError("Calibration requires an ordered completion window")
+            return
+        if not self.calibration_charge or self.calibration_hold_hours is None:
+            raise ValueError("Scheduled calibration requires a charging window and duration")
+        if (
+            self.calibration_earliest_at is not None
+            and self.calibration_earliest_at > self.calibration_due_at
+        ):
+            raise ValueError("Calibration requires an ordered completion window")
 
 
 def shared_inverter_ids(batteries, pv_sources):
@@ -408,25 +440,31 @@ class InstallationProblem:
 
     def _validate_terminal_valuations(self, battery_states):
         """Match optional terminal curves by battery identity, reserve and usable capacity."""
-        if not isinstance(self.terminal_valuations, tuple) or any(
-            not isinstance(curve, TerminalValuation) for curve in self.terminal_valuations
-        ):
-            raise TypeError("Immutable terminal valuations required")
-        if not self.terminal_valuations:
+        curves = self._immutable_terminal_valuations()
+        if not curves:
             return
         error_message = "Terminal valuations must match all batteries and reserves"
         if (
-            len(self.terminal_valuations) != len(battery_states)
-            or {curve.device_id for curve in self.terminal_valuations} != battery_states.keys()
+            len(curves) != len(battery_states)
+            or {curve.device_id for curve in curves} != battery_states.keys()
         ):
             raise ValueError(error_message)
-        for curve in self.terminal_valuations:
+        for curve in curves:
             battery = battery_states[curve.device_id].battery
             if (
                 curve.reserve_kwh != battery.minimum_kwh
                 or curve.usable_kwh > battery.capacity_kwh - battery.minimum_kwh
             ):
                 raise ValueError(error_message)
+
+    def _immutable_terminal_valuations(self):
+        """Admit only immutable terminal curve records before matching physical batteries."""
+        curves = self.terminal_valuations
+        if not isinstance(curves, tuple):
+            raise TypeError("Immutable terminal valuations required")
+        if not all(isinstance(curve, TerminalValuation) for curve in curves):
+            raise TypeError("Immutable terminal valuations required")
+        return curves
 
     def _validate_pv_sources(self, battery_ids):
         """Keep command identities distinct and require every declared PV quantity per interval."""

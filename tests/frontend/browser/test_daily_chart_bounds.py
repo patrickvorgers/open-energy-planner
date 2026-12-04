@@ -3,6 +3,7 @@
 from datetime import UTC, datetime, timedelta
 from math import ceil
 from pathlib import Path
+from typing import NamedTuple
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -11,32 +12,20 @@ from playwright.sync_api import expect
 from tests.frontend.browser.helpers import TOKEN, discover
 
 
-@pytest.mark.parametrize("app_site", ["planning_performance"], indirect=True)
-@pytest.mark.parametrize(
-    "day,hours,timezone,solar_reference",
-    [
-        ("2026-02-12", 24, "Europe/Amsterdam", False),
-        ("2026-03-29", 23, "Europe/Amsterdam", False),
-        ("2026-10-25", 25, "Europe/Amsterdam", False),
-        ("2026-09-05", 24, "America/Santiago", False),
-        ("2026-09-06", 23, "America/Santiago", False),
-        ("2026-04-05", 24.5, "Australia/Lord_Howe", False),
-        ("2026-04-05", 24.5, "Australia/Lord_Howe", True),
-    ],
-)
-def test_daily_bounds_and_optional_calculations(app_page, day, hours, timezone, solar_reference):
-    """Both plots fill an HA day across DST while optional runs preserve their values.
+class _ChartDay(NamedTuple):
+    """One installation-local chart day with known original UTC bounds."""
 
-    Discovery defaults to Europe/Amsterdam. Explicit overrides cover a missing
-    local midnight and half-hour DST. Three calculation rows and synthetic
-    UTC-hourly quality rows preserve their original timestamps and values.
-    """
-    page, url = app_page
-    errors = []
-    page.on("pageerror", lambda error: errors.append(str(error)))
+    day: str
+    timezone: str
+    hours: float
+    start: datetime
+    end: datetime
+
+
+def _stage_performance_day(page, url, window):
+    """Keep actual calculation timings and relocate their former fixture day."""
+    day, timezone, _, start, _ = window
     discover(page, url)
-    start = datetime.fromisoformat(day).replace(tzinfo=ZoneInfo(timezone)).astimezone(UTC)
-    end = start + timedelta(hours=hours)
     fixture_day = datetime.now(ZoneInfo("Europe/Amsterdam")).date().isoformat()
     evidence = page.request.get(
         url + f"/v1/planning-performance?day={fixture_day}",
@@ -57,6 +46,11 @@ def test_daily_bounds_and_optional_calculations(app_page, day, hours, timezone, 
     for row, minutes in zip(evidence["calculations"], (480, 485, 495), strict=True):
         row["started_at"] = (start + timedelta(minutes=minutes)).isoformat()
     page.route("**/v1/planning-performance**", lambda route: route.fulfill(json=evidence))
+
+
+def _assert_performance_day(page, url, window, capture):
+    """Check optional calculation visibility, unchanged quarter values and bar layout."""
+    day, _, _, start, end = window
     page.goto(url + "/planning-performance")
     page.get_by_label("Installation API token").fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
@@ -98,13 +92,15 @@ def test_daily_bounds_and_optional_calculations(app_page, day, hours, timezone, 
     page.get_by_label("First candidate observed", exact=True).uncheck()
     assert canvas.evaluate("canvas => Chart.getChart(canvas).isDatasetVisible(0)") is False
     assert_bounds(canvas, start, end)
-    capture = Path("results/ci/daily-charts")
-    capture.mkdir(parents=True, exist_ok=True)
     width = page.viewport_size["width"]
     page.screenshot(path=str(capture / f"performance-extra-{day}-{width}.png"), full_page=True)
     extra.uncheck()
     page.screenshot(path=str(capture / f"performance-default-{day}-{width}.png"), full_page=True)
 
+
+def _quality_source(window, solar_reference):
+    """Build frozen hourly demand or independently offset Solar and radiation evidence."""
+    _, _, hours, start, end = window
     rows = [
         {
             "start": (start + timedelta(hours=index)).isoformat(),
@@ -174,6 +170,12 @@ def test_daily_bounds_and_optional_calculations(app_page, day, hours, timezone, 
             "received_at": end.isoformat(),
             "issue": None,
         }
+    return source
+
+
+def _open_quality_day(page, url, window, source):
+    """Load the selected immutable quality day through the actual browser route."""
+    day, timezone, _, start, end = window
     body = {
         "day": day,
         "start": start.isoformat(),
@@ -197,18 +199,17 @@ def test_daily_bounds_and_optional_calculations(app_page, day, hours, timezone, 
     page.goto(url + "/quality")
     page.get_by_label("Installation API token").fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
-    if solar_reference:
-        page.get_by_role("button", name="Solar", exact=True).click()
-        page.get_by_label("Solar source", exact=True).select_option("roof")
-    expect(page.locator("#quality-chart-0")).to_be_visible()
-    canvas = page.locator("#quality-chart-0")
+
+
+def _assert_quality_values(canvas, window):
+    """Match original datasets to their own UTC hours, including the missing observation."""
+    _, _, hours, start, end = window
     assert_bounds(canvas, start, end)
     points = canvas.evaluate(
         "canvas => Chart.getChart(canvas).data.datasets.find(dataset => dataset.type === 'line' && dataset.label === 'Synthetic: Original choice').data"
     )
     assert points[0] == {"x": (start + timedelta(minutes=30)).timestamp() * 1000, "y": 1}
     last_start = start + timedelta(hours=ceil(hours) - 1)
-    last_end = last_start + timedelta(hours=1)
     assert points[-1]["x"] == (last_start + timedelta(minutes=30)).timestamp() * 1000
     assert len(points) == ceil(hours)
     assert [point["y"] for point in points] == [1] * ceil(hours)
@@ -222,104 +223,159 @@ def test_daily_bounds_and_optional_calculations(app_page, day, hours, timezone, 
         }
         for index in range(ceil(hours))
     ]
+
+
+def _assert_primary_bar_geometry(canvas, hours):
+    """Measure pixel widths and clipped centres independently of the data values."""
+    geometry = canvas.evaluate("""canvas => {
+        const chart=Chart.getChart(canvas);
+        const measured=chart.data.datasets.findIndex(dataset=>dataset.type==='bar' && dataset.label==='Measured');
+        const forecast=chart.data.datasets.findIndex(dataset=>dataset.type==='line' && dataset.label==='Synthetic: Original choice');
+        return chart.getDatasetMeta(measured).data.map((bar,index)=>({
+            left:bar.x-bar.width/2,right:bar.x+bar.width/2,width:bar.width,
+            centre:bar.x,forecastCentre:chart.getDatasetMeta(forecast).data[index].x,
+            minimum:chart.chartArea.left,maximum:chart.chartArea.right
+        }));
+    }""")
+    hourly_width = (geometry[0]["maximum"] - geometry[0]["minimum"]) / hours * 0.8 * 0.9
+    for index, bar in enumerate(geometry):
+        visible_hours = min(1, hours - index)
+        assert bar["width"] == pytest.approx(hourly_width * visible_hours)
+        assert bar["left"] >= bar["minimum"] - 0.01
+        assert bar["right"] <= bar["maximum"] + 0.01
+        expected_centre = (
+            bar["minimum"] + (bar["maximum"] - bar["minimum"]) * (index + visible_hours / 2) / hours
+        )
+        assert bar["centre"] == pytest.approx(expected_centre)
+        assert bar["forecastCentre"] == pytest.approx(expected_centre)
+    return geometry[0]["minimum"], geometry[0]["maximum"]
+
+
+def _value_at_reference_hour(label, index):
+    """Name each independently supplied reference's expected value at its own index."""
+    if label == "Alternative":
+        return 1.5
+    if label == "Forecast irradiance":
+        return 200 + index * 10
+    return None if index == 1 else 150 + index * 10
+
+
+def _assert_reference_geometry(canvas, window, plot):
+    """Require each alternative or irradiance source to use its original interval."""
+    _, _, hours, start, _ = window
+    left, right = plot
+    references = canvas.evaluate("""canvas => {
+        const chart=Chart.getChart(canvas);
+        return {unit:chart.options.scales.radiation.title.text,
+            series:chart.data.datasets.filter(dataset=>['Alternative','Forecast irradiance','Actual irradiance (satellite)'].includes(dataset.label)).map(dataset=>({
+                label:dataset.label, axis:dataset.yAxisID, points:dataset.data,
+                centres:chart.getDatasetMeta(chart.data.datasets.indexOf(dataset)).data.map(point=>point.x)
+            }))};
+    }""")
+    assert references["unit"] == "Global horizontal irradiance (W/m²)"
+    assert {reference["label"] for reference in references["series"]} == {
+        "Alternative",
+        "Forecast irradiance",
+        "Actual irradiance (satellite)",
+    }
+    for reference in references["series"]:
+        alternative = reference["label"] == "Alternative"
+        assert reference["axis"] == ("y" if alternative else "radiation")
+        assert len(reference["points"]) == (24 if alternative else 23)
+        offset_hours = 1 if alternative else 2
+        for index, point in enumerate(reference["points"]):
+            instant = start + timedelta(hours=index + offset_hours + 0.5)
+            assert point["x"] == instant.timestamp() * 1000
+            expected_value = _value_at_reference_hour(reference["label"], index)
+            assert point["y"] == expected_value
+            centre_hours = index + offset_hours + min(1, hours - index - offset_hours) / 2
+            expected_centre = left + (right - left) * centre_hours / hours
+            assert reference["centres"][index] == pytest.approx(expected_centre)
+
+
+def _assert_quality_intervals(canvas, window, solar_reference):
+    """Retain the primary and optional independent chart ownership during redraw."""
+    plot = _assert_primary_bar_geometry(canvas, window.hours)
+    if solar_reference:
+        _assert_reference_geometry(canvas, window, plot)
+
+
+def _assert_half_hour_day_retains_geometry(page, canvas, window, solar_reference):
+    """Resize the partial final interval, then recheck its actual time label and extent."""
+    start, end = window.start, window.end
+    measured_control = page.get_by_role("checkbox", name="Measured", exact=True)
+    measured_control.uncheck()
+    measured_control.check()
+    _assert_quality_intervals(canvas, window, solar_reference)
+    original_viewport = page.viewport_size
+    for viewport in (
+        {**original_viewport, "width": original_viewport["width"] - 24},
+        original_viewport,
+    ):
+        page.set_viewport_size(viewport)
+        page.wait_for_function(
+            "width => {const canvas=document.getElementById('quality-chart-0');return window.innerWidth===width && Math.abs(Chart.getChart(canvas).width-canvas.parentElement.clientWidth)<=1;}",
+            arg=viewport["width"],
+        )
+        assert_bounds(canvas, start, end)
+        _assert_quality_intervals(canvas, window, solar_reference)
+    canvas.evaluate("""canvas => {
+        const chart=Chart.getChart(canvas),datasetIndex=chart.data.datasets.findIndex(dataset=>dataset.type==='bar' && dataset.label==='Measured'),index=chart.data.datasets[datasetIndex].data.length-1;
+        chart.tooltip.setActiveElements([{datasetIndex,index}],{x:0,y:0});chart.update();
+    }""")
+    # The en-US browser sees the final Lord Howe interval start before midnight.
+    assert canvas.evaluate("canvas => Chart.getChart(canvas).tooltip.title") == [
+        "4/5/2026, 11:30 PM to 12:30 AM"
+    ]
+    _assert_quality_intervals(canvas, window, solar_reference)
+
+
+@pytest.mark.parametrize("app_site", ["planning_performance"], indirect=True)
+@pytest.mark.parametrize(
+    "day,hours,timezone,solar_reference",
+    [
+        ("2026-02-12", 24, "Europe/Amsterdam", False),
+        ("2026-03-29", 23, "Europe/Amsterdam", False),
+        ("2026-10-25", 25, "Europe/Amsterdam", False),
+        ("2026-09-05", 24, "America/Santiago", False),
+        ("2026-09-06", 23, "America/Santiago", False),
+        ("2026-04-05", 24.5, "Australia/Lord_Howe", False),
+        ("2026-04-05", 24.5, "Australia/Lord_Howe", True),
+    ],
+)
+def test_daily_bounds_and_optional_calculations(app_page, day, hours, timezone, solar_reference):
+    """Both plots fill an HA day across DST while optional runs preserve their values.
+
+    Discovery defaults to Europe/Amsterdam. Explicit overrides cover a missing
+    local midnight and half-hour DST. Three calculation rows and synthetic
+    UTC-hourly quality rows preserve their original timestamps and values.
+    """
+    page, url = app_page
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    start = datetime.fromisoformat(day).replace(tzinfo=ZoneInfo(timezone)).astimezone(UTC)
+    end = start + timedelta(hours=hours)
+    window = _ChartDay(day, timezone, hours, start, end)
+    capture = Path("results/ci/daily-charts")
+    capture.mkdir(parents=True, exist_ok=True)
+    width = page.viewport_size["width"]
+    _stage_performance_day(page, url, window)
+    _assert_performance_day(page, url, window, capture)
+
+    _open_quality_day(page, url, window, _quality_source(window, solar_reference))
+    if solar_reference:
+        page.get_by_role("button", name="Solar", exact=True).click()
+        page.get_by_label("Solar source", exact=True).select_option("roof")
+    expect(page.locator("#quality-chart-0")).to_be_visible()
+    canvas = page.locator("#quality-chart-0")
+    _assert_quality_values(canvas, window)
     if solar_reference:
         for label in ("Forecast irradiance", "Actual irradiance (satellite)"):
             control = page.get_by_role("checkbox", name=label, exact=True)
             expect(control).to_be_checked()
-
-    def check_intervals():
-        """Check independent single-bar widths and clipped centres without changing the original evidence."""
-        geometry = canvas.evaluate("""canvas => {
-            const chart=Chart.getChart(canvas);
-            const measured=chart.data.datasets.findIndex(dataset=>dataset.type==='bar' && dataset.label==='Measured');
-            const forecast=chart.data.datasets.findIndex(dataset=>dataset.type==='line' && dataset.label==='Synthetic: Original choice');
-            return chart.getDatasetMeta(measured).data.map((bar,index)=>({
-                left:bar.x-bar.width/2,right:bar.x+bar.width/2,width:bar.width,
-                centre:bar.x,forecastCentre:chart.getDatasetMeta(forecast).data[index].x,
-                minimum:chart.chartArea.left,maximum:chart.chartArea.right
-            }));
-        }""")
-        hourly_width = (geometry[0]["maximum"] - geometry[0]["minimum"]) / hours * 0.8 * 0.9
-        for index, bar in enumerate(geometry):
-            visible_hours = min(1, hours - index)
-            assert bar["width"] == pytest.approx(hourly_width * visible_hours)
-            assert bar["left"] >= bar["minimum"] - 0.01
-            assert bar["right"] <= bar["maximum"] + 0.01
-            expected_centre = (
-                bar["minimum"]
-                + (bar["maximum"] - bar["minimum"]) * (index + visible_hours / 2) / hours
-            )
-            assert bar["centre"] == pytest.approx(expected_centre)
-            assert bar["forecastCentre"] == pytest.approx(expected_centre)
-        if solar_reference:
-            references = canvas.evaluate("""canvas => {
-                const chart=Chart.getChart(canvas);
-                return {unit:chart.options.scales.radiation.title.text,
-                    series:chart.data.datasets.filter(dataset=>['Alternative','Forecast irradiance','Actual irradiance (satellite)'].includes(dataset.label)).map(dataset=>({
-                        label:dataset.label, axis:dataset.yAxisID, points:dataset.data,
-                        centres:chart.getDatasetMeta(chart.data.datasets.indexOf(dataset)).data.map(point=>point.x)
-                    }))};
-            }""")
-            assert references["unit"] == "Global horizontal irradiance (W/m²)"
-            assert {reference["label"] for reference in references["series"]} == {
-                "Alternative",
-                "Forecast irradiance",
-                "Actual irradiance (satellite)",
-            }
-            for reference in references["series"]:
-                alternative = reference["label"] == "Alternative"
-                assert reference["axis"] == ("y" if alternative else "radiation")
-                assert len(reference["points"]) == (24 if alternative else 23)
-                offset_hours = 1 if alternative else 2
-                for index, point in enumerate(reference["points"]):
-                    instant = start + timedelta(hours=index + offset_hours + 0.5)
-                    assert point["x"] == instant.timestamp() * 1000
-                    if alternative:
-                        expected_value = 1.5
-                    elif reference["label"] == "Forecast irradiance":
-                        expected_value = 200 + index * 10
-                    else:
-                        expected_value = None if index == 1 else 150 + index * 10
-                    assert point["y"] == expected_value
-                    centre_hours = index + offset_hours + min(1, hours - index - offset_hours) / 2
-                    expected_centre = (
-                        geometry[0]["minimum"]
-                        + (geometry[0]["maximum"] - geometry[0]["minimum"]) * centre_hours / hours
-                    )
-                    assert reference["centres"][index] == pytest.approx(expected_centre)
-
-    check_intervals()
+    _assert_quality_intervals(canvas, window, solar_reference)
     if hours != int(hours):
-        measured_control = page.get_by_role("checkbox", name="Measured", exact=True)
-        measured_control.uncheck()
-        measured_control.check()
-        check_intervals()
-        original_viewport = page.viewport_size
-        for viewport in (
-            {**original_viewport, "width": original_viewport["width"] - 24},
-            original_viewport,
-        ):
-            page.set_viewport_size(viewport)
-            page.wait_for_function(
-                "width => {const canvas=document.getElementById('quality-chart-0');return window.innerWidth===width && Math.abs(Chart.getChart(canvas).width-canvas.parentElement.clientWidth)<=1;}",
-                arg=viewport["width"],
-            )
-            assert_bounds(canvas, start, end)
-            check_intervals()
-        expected_title = page.evaluate(
-            """async ({start,end}) => {
-                const pageModule = document.querySelector('script[type="module"][src]').src;
-                const {when}=await import(new URL('./display.js', pageModule).href);
-                return `${when(start)} to ${when(end,{hour:'2-digit',minute:'2-digit'})}`;
-            }""",
-            {"start": last_start.isoformat(), "end": last_end.isoformat()},
-        )
-        canvas.evaluate("""canvas => {
-            const chart=Chart.getChart(canvas),datasetIndex=chart.data.datasets.findIndex(dataset=>dataset.type==='bar' && dataset.label==='Measured'),index=chart.data.datasets[datasetIndex].data.length-1;
-            chart.tooltip.setActiveElements([{datasetIndex,index}],{x:0,y:0});chart.update();
-        }""")
-        assert canvas.evaluate("canvas => Chart.getChart(canvas).tooltip.title") == [expected_title]
-        check_intervals()
+        _assert_half_hour_day_retains_geometry(page, canvas, window, solar_reference)
     assert not errors
     suffix = "-solar-reference" if solar_reference else ""
     page.evaluate("window.scrollTo(0, 0)")

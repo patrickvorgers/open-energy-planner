@@ -24,7 +24,7 @@ from tests.ha_contract.support.connection import TOKEN, server
 )
 def test_deployment_url_permits_local_http_or_verified_https(url):
     """Local checks and HTTPS ingress are accepted without weakening TLS verification."""
-    validate_url(url)
+    assert validate_url(url) is None
 
 
 @pytest.mark.parametrize(

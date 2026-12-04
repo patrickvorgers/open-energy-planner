@@ -2,6 +2,7 @@
 
 import json
 import re
+from collections import defaultdict
 from datetime import UTC, datetime
 from itertools import batched
 
@@ -87,7 +88,7 @@ def inline_native_weights(value):
     return False
 
 
-def _next_id(connection, table):
+def next_archive_id(connection, table):
     """Allocate above the greatest live ID under the shared writer guard.
 
     IDs are private and can be copied to any backend without resetting a sequence.
@@ -129,7 +130,7 @@ def _target_ids(connection, hashes):
         )
         missing = [target for target in batch if target not in found]
         if missing:
-            first = _next_id(connection, DOCUMENT_LINK_TARGETS)
+            first = next_archive_id(connection, DOCUMENT_LINK_TARGETS)
             additions = dict(zip(missing, range(first, first + len(missing)), strict=True))
             connection.execute(
                 DOCUMENT_LINK_TARGETS.insert(),
@@ -187,7 +188,7 @@ def _write_links(connection, kind, namespace, references, owners, old_targets):
     """Persist changed links and reclaim dictionary entries no longer in use."""
     missing = [name for name, hashes in references.items() if hashes and name not in owners]
     if missing:
-        first = _next_id(connection, DOCUMENT_LINK_OWNERS)
+        first = next_archive_id(connection, DOCUMENT_LINK_OWNERS)
         additions = dict(zip(missing, range(first, first + len(missing)), strict=True))
         connection.execute(
             DOCUMENT_LINK_OWNERS.insert(),
@@ -218,6 +219,33 @@ def _write_links(connection, kind, namespace, references, owners, old_targets):
     _forget_unused_targets(connection, old_targets.difference(targets.values()))
 
 
+def _document_metadata(namespace, name, value, now):
+    """Describe the age and family assigned to a document on its first index write."""
+    kind, identity = archive_family(namespace, name)
+    if namespace == "demand" and inline_native_weights(value):
+        kind, identity = None, None
+    return {
+        "namespace": namespace,
+        "name": name,
+        "created_at": utc_stamp(datetime.now(UTC) if now is None else now),
+        "identity": identity,
+        "kind": kind,
+    }
+
+
+def index_document_page(connection, documents, now):
+    """Index one already bounded page, retaining existing first-storage metadata."""
+    new_metadata, references = [], defaultdict(dict)
+    for namespace, name, value, metadata_exists in documents:
+        if not metadata_exists:
+            new_metadata.append(_document_metadata(namespace, name, value, now))
+        references[namespace][name] = reference_hashes(value)
+    if new_metadata:
+        connection.execute(DOCUMENT_METADATA.insert(), new_metadata)
+    for namespace, owners in references.items():
+        _replace_links(connection, DOCUMENT_OWNER, namespace, owners)
+
+
 def index_document(connection, namespace, name, value, now=None, *, metadata_exists=None):
     """Keep first-storage age and current outgoing links atomic with a document write.
 
@@ -230,17 +258,8 @@ def index_document(connection, namespace, name, value, now=None, *, metadata_exi
         key = (DOCUMENT_METADATA.c.namespace == namespace) & (DOCUMENT_METADATA.c.name == name)
         metadata_exists = connection.scalar(select(DOCUMENT_METADATA.c.name).where(key)) is not None
     if not metadata_exists:
-        kind, identity = archive_family(namespace, name)
-        if namespace == "demand" and inline_native_weights(value):
-            kind, identity = None, None
         connection.execute(
-            DOCUMENT_METADATA.insert().values(
-                namespace=namespace,
-                name=name,
-                created_at=utc_stamp(datetime.now(UTC) if now is None else now),
-                identity=identity,
-                kind=kind,
-            )
+            DOCUMENT_METADATA.insert(), _document_metadata(namespace, name, value, now)
         )
     _replace_links(connection, DOCUMENT_OWNER, namespace, {name: reference_hashes(value)})
 

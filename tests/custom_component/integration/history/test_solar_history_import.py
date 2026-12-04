@@ -116,6 +116,25 @@ def test_recorder_capture_failure_reports_request_effect_and_preserves_retry(
     asyncio.run(scenario())
 
 
+def _assert_app_admits_captured_history(prefix, available, annual, empty):
+    """Feed the exact native reply into the normal app parser for each history consumer."""
+    from open_energy_planner.history.importer import parse_report
+
+    discovery, batch, skipped = (
+        parse_report(
+            body, discovery_basis=f"{prefix}_history_range", chunk_basis=f"{prefix}_history_chunk"
+        )
+        for body in (available, annual, empty)
+    )
+    assert discovery.available_start == datetime(2023, 2, 1, tzinfo=UTC)
+    first, following = batch.history.hours
+    assert (first.start, first.total_kwh) == (datetime(2024, 12, 31, 23, tzinfo=UTC), 100)
+    assert (following.start, following.total_kwh) == (datetime(2025, 1, 1, 1, tzinfo=UTC), 102)
+    assert batch.raw_hours == tuple(tuple(row) for row in annual["hours"])
+    assert batch.statistics_identity == discovery.statistics_identity
+    assert skipped.history is None and skipped.raw_hours == ()
+
+
 @pytest.mark.parametrize("prefix", ["solar", "energy"])
 def test_solar_monthly_discovery_and_annual_capture_preserve_gaps_and_empty_years(
     monkeypatch, prefix
@@ -223,12 +242,21 @@ def test_solar_monthly_discovery_and_annual_capture_preserve_gaps_and_empty_year
             assert empty["basis"] == prefix + "_history_chunk"
             assert [call[2] for call in calls] == ["month", "hour", "hour"]
             assert all(call[3] == {"energy": "kWh"} for call in calls)
+            assert available["request_version"] == "availability"
+            assert annual["request_version"] == "year"
+            assert empty["request_version"] == "empty-year"
+            assert calls[0][:2] == (datetime(1970, 1, 1, tzinfo=UTC), chunk_end)
             assert calls[0][4] == {"sum"}
-            assert calls[1][4] == {"sum", "state"}
+            assert calls[1][4] == calls[2][4] == {"sum", "state"}
             assert calls[1][:2] == (
                 chunk_start - timedelta(hours=1),
                 chunk_end + timedelta(hours=1),
             )
+            assert calls[2][:2] == (
+                datetime(2023, 12, 31, 22, tzinfo=UTC),
+                datetime(2025, 1, 1, 1, tzinfo=UTC),
+            )
+            _assert_app_admits_captured_history(prefix, available, annual, empty)
 
     asyncio.run(scenario())
 

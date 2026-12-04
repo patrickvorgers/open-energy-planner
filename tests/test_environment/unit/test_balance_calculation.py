@@ -5,30 +5,11 @@ from datetime import datetime, timedelta
 import pytest
 
 
-def test_recorder_grid_repair_replays_live_fixture_counters_across_flow_directions():
-    """A damaged Recorder origin can be reconstructed from the same energy the live meter saw."""
-    from copy import deepcopy
-    from datetime import UTC
-
+def _record_live_grid(start, grid, solar, consumers, sample):
+    """Record both grid flow directions and preserve source and consumer counters."""
     from test_environment.oep_test_fixture.calculation.energy import quarter_energy
-    from test_environment.oep_test_fixture.calculation.recorder.balance import repair_documents
     from test_environment.oep_test_fixture.calculation.recorder.history import quarter_start
     from test_environment.oep_test_fixture.grid import LiveGridMeter
-
-    start = datetime(2026, 10, 24, 12, tzinfo=UTC)
-    grid = {
-        "import_a": "grid_import",
-        "import_b": "grid_import",
-        "export_a": "grid_export",
-        "export_b": "grid_export",
-    }
-    solar = {"solar_roof": "solar", "solar_garage": "solar"}
-    roles = {**grid, **solar}
-
-    def sample(instant):
-        """Use the fixture's balanced quarter schedule and split the baseline across both meters."""
-        baseline = quarter_energy(instant, include_dishwasher=False)
-        return {entity: baseline[role] / 2 for entity, role in grid.items()}
 
     counters = dict.fromkeys(grid, 100.0)
     meter = LiveGridMeter(
@@ -37,8 +18,7 @@ def test_recorder_grid_repair_replays_live_fixture_counters_across_flow_directio
         sample,
         {"at": start.isoformat(), "counters": counters, "dishwasher_kwh": 100.0},
     )
-    consumers = ["dish", "ev"]
-    states = dict.fromkeys((*roles, *consumers), 100.0)
+    states = dict.fromkeys((*grid, *solar, *consumers), 100.0)
     rows = {
         entity: [
             {"start": (start - timedelta(minutes=5)).timestamp(), "sum": state, "state": state}
@@ -60,9 +40,12 @@ def test_recorder_grid_repair_replays_live_fixture_counters_across_flow_directio
         )
         for entity, state in states.items():
             rows[entity].append({"start": interval.timestamp(), "sum": state, "state": state})
-    assert rows["import_a"][1]["sum"] > 100 and rows["export_a"][1]["sum"] == 100
-    assert rows["export_a"][-1]["sum"] > 100
-    assert rows["import_a"][-1]["sum"] == rows["import_a"][1]["sum"]
+    return rows
+
+
+def _inject_grid_origin_drops(start, rows, grid):
+    """Create both Recorder resolutions with independent 50-kWh sum-origin drops."""
+    from copy import deepcopy
 
     hourly = {
         entity: [
@@ -78,12 +61,11 @@ def test_recorder_grid_repair_replays_live_fixture_counters_across_flow_directio
                 recorded[entity][0],
                 *({**row, "sum": row["sum"] - 50} for row in recorded[entity][1:]),
             ]
-    before = deepcopy((hourly, fine))
-    repairs, writes = repair_documents(
-        hourly, fine, roles, consumers, set(consumers), sample=sample
-    )
-    assert (hourly, fine) == before
-    assert [row["reason"] for row in repairs] == ["grid_origin_discontinuity"]
+    return hourly, fine
+
+
+def _assert_live_repair_reconstruction(hourly, fine, writes, grid, rows):
+    """Apply each returned row and compare the reconstruction with untouched live totals."""
     for period, recorded in (("hour", hourly), ("5minute", fine)):
         assert writes[period].keys() == grid.keys()
         for entity, replacements in writes[period].items():
@@ -94,6 +76,45 @@ def test_recorder_grid_repair_replays_live_fixture_counters_across_flow_directio
                 [row["sum"] for row in expected], rel=0, abs=1e-10
             )
             assert [row["state"] for row in recorded[entity]] == [row["state"] for row in expected]
+
+
+def test_recorder_grid_repair_replays_live_fixture_counters_across_flow_directions():
+    """A damaged Recorder origin can be reconstructed from the same energy the live meter saw."""
+    from copy import deepcopy
+    from datetime import UTC
+
+    from test_environment.oep_test_fixture.calculation.energy import quarter_energy
+    from test_environment.oep_test_fixture.calculation.recorder.balance import repair_documents
+
+    start = datetime(2026, 10, 24, 12, tzinfo=UTC)
+    grid = {
+        "import_a": "grid_import",
+        "import_b": "grid_import",
+        "export_a": "grid_export",
+        "export_b": "grid_export",
+    }
+    solar = {"solar_roof": "solar", "solar_garage": "solar"}
+    roles = {**grid, **solar}
+
+    def sample(instant):
+        """Use the fixture's balanced quarter schedule and split the baseline across both meters."""
+        baseline = quarter_energy(instant, include_dishwasher=False)
+        return {entity: baseline[role] / 2 for entity, role in grid.items()}
+
+    consumers = ["dish", "ev"]
+    rows = _record_live_grid(start, grid, solar, consumers, sample)
+    assert rows["import_a"][1]["sum"] > 100 and rows["export_a"][1]["sum"] == 100
+    assert rows["export_a"][-1]["sum"] > 100
+    assert rows["import_a"][-1]["sum"] == rows["import_a"][1]["sum"]
+
+    hourly, fine = _inject_grid_origin_drops(start, rows, grid)
+    before = deepcopy((hourly, fine))
+    repairs, writes = repair_documents(
+        hourly, fine, roles, consumers, set(consumers), sample=sample
+    )
+    assert (hourly, fine) == before
+    assert [row["reason"] for row in repairs] == ["grid_origin_discontinuity"]
+    _assert_live_repair_reconstruction(hourly, fine, writes, grid, rows)
     assert repair_documents(hourly, fine, roles, consumers, set(consumers), sample=sample) == (
         [],
         {"hour": {}, "5minute": {}},
@@ -146,20 +167,54 @@ def test_simulated_balance_repair_rejects_reset_instead_of_rewriting_other_evide
         proposal(statistics, {"pv": "solar"}, [], set())
 
 
-@pytest.mark.parametrize("missing_point", [None, "constant", "constant_gap", "changing"])
-def test_fine_grid_repair_handles_two_connections_with_independent_origin_resets(missing_point):
-    """Repair 50-kWh origin drops with full or proven-constant evidence, but reject a changing gap untouched.
+def _meter_rows_with_origin_drops(start, roles, totals):
+    """Seed complete five-minute values before introducing a proven or unknown gap."""
+    hourly, fine = {}, {}
+    for entity, energy in totals.items():
+        reset = 50 if entity in roles and roles[entity].startswith("grid_") else 0
+        hourly[entity] = [
+            {"start": start - 3600, "sum": 100, "state": 100},
+            {"start": start, "sum": 100 + energy - reset, "state": 100 + energy},
+        ]
+        fine[entity] = [{"start": start - 300, "sum": 500, "state": 100}]
+        for part in range(1, 13):
+            amount = energy if entity == "dish" else energy * part / 12
+            fine[entity].append(
+                {
+                    "start": start + (part - 1) * 300,
+                    "sum": 500 + amount - reset,
+                    "state": 100 + amount,
+                }
+            )
+    return hourly, fine
 
-    Each meter takes .3304167 import and .9154167 export. A missing dishwasher
-    point or longer gap bounded by equal counters proves zero use. An unknown changing point
-    remains unavailable. States are preserved and repeating a repair is a no-op.
-    """
-    from copy import deepcopy
-    from datetime import UTC
 
-    from test_environment.oep_test_fixture.calculation.recorder.balance import repair_documents
+def _replace_recorded_sums(target, replacements_by_entity):
+    """Apply the proposed Recorder rows while leaving unreplaced points in place."""
+    for entity, rows in replacements_by_entity.items():
+        replacements = {row["start"]: row for row in rows}
+        target[entity] = [replacements.get(row["start"], row) for row in target[entity]]
 
-    start = datetime(2026, 10, 24, 13, tzinfo=UTC).timestamp()
+
+def _assert_repaired_grid_frames(hourly, fine, writes, roles, before):
+    """Prove both grid meters share repaired sums without changing measured states."""
+    for period, target in (("hour", hourly), ("5minute", fine)):
+        _replace_recorded_sums(target, writes[period])
+    for entity in roles:
+        assert [row["state"] for row in fine[entity]] == [row["state"] for row in before[entity]]
+    assert fine["import_a"][1]["sum"] - fine["import_a"][0]["sum"] == pytest.approx(
+        0.3304166666666667
+    )
+    assert fine["export_b"][-1]["sum"] - fine["export_b"][0]["sum"] == pytest.approx(
+        0.9154166666666666
+    )
+    assert fine["dish"] == before["dish"]
+    for entity in ("import_a", "import_b", "export_a", "export_b"):
+        assert fine[entity][-1]["sum"] == pytest.approx(hourly[entity][-1]["sum"])
+
+
+def _independent_grid_fixture(start, missing_point):
+    """Build two grid connections and introduce the requested measured or inferred gap."""
     roles = {
         "import_a": "grid_import",
         "import_b": "grid_import",
@@ -178,28 +233,30 @@ def test_fine_grid_repair_handles_two_connections_with_independent_origin_resets
         "heat": 0.04,
         "battery": 0,
     }
-    hourly, fine = {}, {}
-    for entity, energy in totals.items():
-        reset = 50 if entity in roles and roles[entity].startswith("grid_") else 0
-        hourly[entity] = [
-            {"start": start - 3600, "sum": 100, "state": 100},
-            {"start": start, "sum": 100 + energy - reset, "state": 100 + energy},
-        ]
-        fine[entity] = [{"start": start - 300, "sum": 500, "state": 100}]
-        for part in range(1, 13):
-            amount = energy if entity == "dish" else energy * part / 12
-            fine[entity].append(
-                {
-                    "start": start + (part - 1) * 300,
-                    "sum": 500 + amount - reset,
-                    "state": 100 + amount,
-                }
-            )
+    hourly, fine = _meter_rows_with_origin_drops(start, roles, totals)
     if missing_point == "constant_gap":
         del fine["dish"][2:8]
         del fine["battery"][2:8]
     elif missing_point:
         fine["dish"].pop(2 if missing_point == "constant" else 1)
+    return roles, hourly, fine
+
+
+@pytest.mark.parametrize("missing_point", [None, "constant", "constant_gap", "changing"])
+def test_fine_grid_repair_handles_two_connections_with_independent_origin_resets(missing_point):
+    """Repair 50-kWh origin drops with full or proven-constant evidence, but reject a changing gap untouched.
+
+    Each meter takes .3304167 import and .9154167 export. A missing dishwasher
+    point or longer gap bounded by equal counters proves zero use. An unknown changing point
+    remains unavailable. States are preserved and repeating a repair is a no-op.
+    """
+    from copy import deepcopy
+    from datetime import UTC
+
+    from test_environment.oep_test_fixture.calculation.recorder.balance import repair_documents
+
+    start = datetime(2026, 10, 24, 13, tzinfo=UTC).timestamp()
+    roles, hourly, fine = _independent_grid_fixture(start, missing_point)
     before = deepcopy(fine)
     if missing_point == "changing":
         with pytest.raises(ValueError, match="Complete five-minute evidence"):
@@ -219,21 +276,7 @@ def test_fine_grid_repair_handles_two_connections_with_independent_origin_resets
     assert len(repairs) == 1
     assert repairs[0]["adjustments"]["import_a"] == pytest.approx(50.33041666666667)
     assert repairs[0]["adjustments"]["export_b"] == pytest.approx(49.915416666666665)
-    for period, target in (("hour", hourly), ("5minute", fine)):
-        for entity, rows in writes[period].items():
-            replacements = {row["start"]: row for row in rows}
-            target[entity] = [replacements.get(row["start"], row) for row in target[entity]]
-    for entity in roles:
-        assert [row["state"] for row in fine[entity]] == [row["state"] for row in before[entity]]
-    assert fine["import_a"][1]["sum"] - fine["import_a"][0]["sum"] == pytest.approx(
-        0.3304166666666667
-    )
-    assert fine["export_b"][-1]["sum"] - fine["export_b"][0]["sum"] == pytest.approx(
-        0.9154166666666666
-    )
-    assert fine["dish"] == before["dish"]
-    for entity in ("import_a", "import_b", "export_a", "export_b"):
-        assert fine[entity][-1]["sum"] == pytest.approx(hourly[entity][-1]["sum"])
+    _assert_repaired_grid_frames(hourly, fine, writes, roles, before)
     assert (
         repair_documents(
             hourly,
@@ -245,6 +288,29 @@ def test_fine_grid_repair_handles_two_connections_with_independent_origin_resets
         )[0]
         == []
     )
+
+
+def _inject_pv_origin_change(hourly, fine, resolution):
+    """Record a 375-kWh origin drop or spike at the selected resolution."""
+    for period, target in (("hour", hourly), ("5minute", fine)):
+        if resolution not in (period, "both"):
+            continue
+        for row in target["pv"][1 if period == "hour" else 6 :]:
+            row["sum"] -= 375
+            row["state"] -= 375
+    if resolution == "spike":
+        fine["pv"][6]["sum"] += 375
+        fine["pv"][6]["state"] += 375
+
+
+def _assert_zero_pv_after_replay(hourly, fine, writes, original):
+    """The repaired PV starts at 100 kWh and adds no overnight generation."""
+    for period, target in (("hour", hourly), ("5minute", fine)):
+        _replace_recorded_sums(target, writes[period])
+        assert [row["state"] for row in target["pv"]] == [
+            row["state"] for row in original[period]["pv"]
+        ]
+        assert [row["sum"] for row in target["pv"]] == pytest.approx([100] * len(target["pv"]))
 
 
 @pytest.mark.parametrize("resolution", ["hour", "5minute", "both", "spike"])
@@ -278,15 +344,7 @@ def test_simulated_source_origin_drop_preserves_states_and_zero_night_production
         ]
         for entity, energy in (("import", 0.2), ("pv", 0), ("dish", 0))
     }
-    for period, target in (("hour", hourly), ("5minute", fine)):
-        if resolution not in (period, "both"):
-            continue
-        for row in target["pv"][1 if period == "hour" else 6 :]:
-            row["sum"] -= 375
-            row["state"] -= 375
-    if resolution == "spike":
-        fine["pv"][6]["sum"] += 375
-        fine["pv"][6]["state"] += 375
+    _inject_pv_origin_change(hourly, fine, resolution)
     original = deepcopy({"hour": hourly, "5minute": fine})
     repairs, writes = repair_documents(
         hourly,
@@ -301,14 +359,7 @@ def test_simulated_source_origin_drop_preserves_states_and_zero_night_production
         row["reason"] == "simulated_source_origin_discontinuity" and row["expected_kwh"] == 0
         for row in repairs
     )
-    for period, target in (("hour", hourly), ("5minute", fine)):
-        for entity, rows in writes[period].items():
-            replacements = {row["start"]: row for row in rows}
-            target[entity] = [replacements.get(row["start"], row) for row in target[entity]]
-        assert [row["state"] for row in target["pv"]] == [
-            row["state"] for row in original[period]["pv"]
-        ]
-        assert [row["sum"] for row in target["pv"]] == pytest.approx([100] * len(target["pv"]))
+    _assert_zero_pv_after_replay(hourly, fine, writes, original)
     assert (
         repair_documents(
             hourly,

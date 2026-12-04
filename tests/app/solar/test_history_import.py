@@ -133,6 +133,29 @@ def test_configuration_change_rejects_an_old_reply_without_discarding_cached_met
     assert runtime.request(NOW) is None
 
 
+def _accept_replacement_meter_history(runtime, now, new_identity):
+    """Accept the replacement meter only after discovery and its bounded first annual response."""
+    pending = runtime.request(now)
+    assert pending["basis"] == "solar_history_range"
+    assert pending["start"] == "1970-01-01T00:00:00+00:00"
+    report = parse_report(
+        {
+            "basis": "solar_history_range",
+            "request_version": pending["version"],
+            "entity_id": "sensor.pv0",
+            "statistics_identity": new_identity,
+            "available_start": "2023-01-01T00:00:00+00:00",
+        }
+    )
+    runtime.receive(pending["version"], None, now, report=report)
+    pending = runtime.request(now)
+    assert pending["basis"] == "solar_history_chunk"
+    assert pending["import_year"] == 2026
+    assert pending["start"] == "2026-01-04T23:00:00+00:00"
+    report = chunk_report(pending, identity=new_identity)
+    runtime.receive(pending["version"], report.history, now, report=report)
+
+
 def test_explicit_learning_date_opens_a_new_meter_cohort_and_preserves_original_quarantine(
     tmp_path,
     monkeypatch,
@@ -173,25 +196,7 @@ def test_explicit_learning_date_opens_a_new_meter_cohort_and_preserves_original_
     assert "sensor.pv0" not in runtime.histories
     assert "sensor.pv0" not in runtime.history_issues
     assert runtime.histories["sensor.pv1"] == original_histories["sensor.pv1"]
-    pending = runtime.request(next_day)
-    assert pending["basis"] == "solar_history_range"
-    assert pending["start"] == "1970-01-01T00:00:00+00:00"
-    report = parse_report(
-        {
-            "basis": "solar_history_range",
-            "request_version": pending["version"],
-            "entity_id": "sensor.pv0",
-            "statistics_identity": new_identity,
-            "available_start": "2023-01-01T00:00:00+00:00",
-        }
-    )
-    runtime.receive(pending["version"], None, next_day, report=report)
-    pending = runtime.request(next_day)
-    assert pending["basis"] == "solar_history_chunk"
-    assert pending["import_year"] == 2026
-    assert pending["start"] == "2026-01-04T23:00:00+00:00"
-    report = chunk_report(pending, identity=new_identity)
-    runtime.receive(pending["version"], report.history, next_day, report=report)
+    _accept_replacement_meter_history(runtime, next_day, new_identity)
     assert runtime.history_import.states["sensor.pv0"]["statistics_identity"] == new_identity
     assert (
         runtime.history_import.states["sensor.pv0"]["learning_start"]

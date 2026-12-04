@@ -54,14 +54,8 @@ def register(
             (installation.current, demand.configuration, solar.configuration, contracts.current)
         ):
             return []
-        if (
-            installation.issue
-            or demand.store.issue
-            or solar.store.issue
-            or contracts.issue
-            or counters.issue
-            or strategy.issue
-        ):
+        stores = (installation, demand.store, solar.store, contracts, counters, strategy)
+        if any(store.issue for store in stores):
             return []
         return [
             row
@@ -111,6 +105,16 @@ def register(
             ]
             return web.json_response(document)
 
+    def matches_current_sources(snapshot):
+        """Keep both current source revisions tied to the original forecast evidence."""
+        return all(
+            row["configuration_version"] == demand.configuration.version
+            for row in snapshot.get("demand_evidence", ())
+        ) and all(
+            row["configuration_version"] == solar.configuration.version
+            for row in snapshot.get("solar_evidence", ())
+        )
+
     def matches_current_plan(original):
         """Reject old physical/financial definitions while retaining their immutable historical evidence."""
         snapshot = original["input_snapshot"]
@@ -123,14 +127,7 @@ def register(
         return (
             snapshot.get("contract_version") == contracts.current.version
             and original["strategy"] == strategy.current
-            and all(
-                row["configuration_version"] == demand.configuration.version
-                for row in snapshot.get("demand_evidence", ())
-            )
-            and all(
-                row["configuration_version"] == solar.configuration.version
-                for row in snapshot.get("solar_evidence", ())
-            )
+            and matches_current_sources(snapshot)
             and problem["grid_import_limit_w"] == current.import_limit_w
             and problem["grid_export_limit_w"] == current.export_limit_w
             and {row["inverter_id"]: row for row in problem["inverters"]} == converters
@@ -142,33 +139,36 @@ def register(
             )
         )
 
+    async def process_comparison(comparison_logger):
+        """Capture a matching plan under the lock and settle it outside the lock."""
+        async with lock:
+            choices = apply_preferences()
+            original = deepcopy(plans.state["plan"]) if choices else None
+            matched = bool(original and matches_current_plan(original))
+        if not matched:
+            return
+        cancelled = await complete_write(runtime.process, original, choices, datetime.now(UTC))
+        if cancelled:
+            raise cancelled
+        async with lock:
+            apply_preferences()
+        if runtime.store.issue or runtime.issue:
+            comparison_logger.unavailable(
+                "Baseline models remain active. Check comparison archive storage before expecting learned-model decisions.",
+                reason="comparison archive unavailable",
+                retry_seconds=MODEL_WORKER_POLL_SECONDS,
+            )
+        else:
+            comparison_logger.success(
+                "Shadow comparison processing is running. Models change only after checked decision evidence."
+            )
+
     async def worker():
         """Coalesce numerical evidence work. Ordinary measurements never cancel a captured pair."""
         comparison_logger = BackgroundLog(logging.getLogger(__name__), "Forecast model comparison")
         while True:
             try:
-                async with lock:
-                    choices = apply_preferences()
-                    original = deepcopy(plans.state["plan"]) if choices else None
-                    matched = bool(original and matches_current_plan(original))
-                if matched:
-                    cancelled = await complete_write(
-                        runtime.process, original, choices, datetime.now(UTC)
-                    )
-                    if cancelled:
-                        raise cancelled
-                    async with lock:
-                        apply_preferences()
-                    if runtime.store.issue or runtime.issue:
-                        comparison_logger.unavailable(
-                            "Baseline models remain active. Check comparison archive storage before expecting learned-model decisions.",
-                            reason="comparison archive unavailable",
-                            retry_seconds=MODEL_WORKER_POLL_SECONDS,
-                        )
-                    else:
-                        comparison_logger.success(
-                            "Shadow comparison processing is running. Models change only after checked decision evidence."
-                        )
+                await process_comparison(comparison_logger)
             except Exception:
                 comparison_logger.exception(
                     "Baseline models are retained. Planning continues independently. Check comparison and storage diagnostics.",

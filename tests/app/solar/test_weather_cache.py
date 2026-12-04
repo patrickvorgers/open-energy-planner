@@ -123,23 +123,8 @@ def test_partial_month_extends_only_missing_dates_and_reuses_prior_value_blocks(
     """The next day fetches June13 only and retains May plus June1-12 with their original receipt time."""
     monkeypatch.setattr("open_energy_planner.weather.provider.ARCHIVE_LOOKBACK_DAYS", 50)
 
-    async def scenario():
-        """Extend durable coverage through one complete suffix without copying old value blocks."""
-        store = make_store(tmp_path, SolarStore)
-        await OpenMeteoWeatherSource(MonthlySession(), store).read_observed(SITE, NOW)
-        original = documents(store, tmp_path)
-        later_session = MonthlySession()
-        later = await OpenMeteoWeatherSource(
-            later_session, make_store(tmp_path, SolarStore)
-        ).read_observed(SITE, NOW + timedelta(days=1))
-        assert [
-            (call["start_date"], call["end_date"]) for call in archive_calls(later_session)
-        ] == [("2026-06-13", "2026-06-13")]
-        old = next(row for row in later if row.start == datetime(2026, 6, 11, tzinfo=UTC))
-        added = next(row for row in later if row.start == datetime(2026, 6, 13, 12, tzinfo=UTC))
-        assert old.received_at == NOW
-        assert added.received_at == NOW + timedelta(days=1)
-        retained = documents(store, tmp_path)
+    def assert_receipt_ranges(retained):
+        """Check the old and newly fetched date spans keep distinct knowledge times."""
         receipt = next(
             value
             for name, value in retained.items()
@@ -158,6 +143,9 @@ def test_partial_month_extends_only_missing_dates_and_reuses_prior_value_blocks(
             ("2026-06-01", "2026-06-12", NOW.isoformat()),
             ("2026-06-13", "2026-06-13", (NOW + timedelta(days=1)).isoformat()),
         ]
+
+    def assert_value_blocks_reused(original, retained):
+        """Require earlier immutable documents to remain byte-for-byte identical."""
         for name, value in original.items():
             if not name.startswith("weather-cache-index-"):
                 assert retained[name] == value
@@ -166,6 +154,26 @@ def test_partial_month_extends_only_missing_dates_and_reuses_prior_value_blocks(
             - len([name for name in original if name.startswith("block-")])
             == 2
         )
+
+    async def scenario():
+        """Extend durable coverage through one complete suffix without copying old value blocks."""
+        store = make_store(tmp_path, SolarStore)
+        await OpenMeteoWeatherSource(MonthlySession(), store).read_observed(SITE, NOW)
+        original = documents(store, tmp_path)
+        later_session = MonthlySession()
+        later = await OpenMeteoWeatherSource(
+            later_session, make_store(tmp_path, SolarStore)
+        ).read_observed(SITE, NOW + timedelta(days=1))
+        assert [
+            (call["start_date"], call["end_date"]) for call in archive_calls(later_session)
+        ] == [("2026-06-13", "2026-06-13")]
+        old = next(row for row in later if row.start == datetime(2026, 6, 11, tzinfo=UTC))
+        added = next(row for row in later if row.start == datetime(2026, 6, 13, 12, tzinfo=UTC))
+        assert old.received_at == NOW
+        assert added.received_at == NOW + timedelta(days=1)
+        retained = documents(store, tmp_path)
+        assert_receipt_ranges(retained)
+        assert_value_blocks_reused(original, retained)
 
     asyncio.run(scenario())
 

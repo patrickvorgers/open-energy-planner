@@ -88,6 +88,14 @@ The `src/open_energy_planner/appliances/` package contains:
 | `ev/` | Vehicles, charge points, explicit assignments, SoC, departures, charging limits and loss assumptions. |
 | `thermal/` | Electric-boiler heat stock, draw, losses, comfort and hard temperatures. |
 
+For complete cycles, `cycles/service.py` owns the durable state transition.
+`cycle_archive.py` preserves the sampled or Recorder document and its stable key
+before the service commits it alongside the revised model. `planning_load.py`
+validates the frozen forecast boundaries and replaces only the admitted device
+portion. `phase_grid.py` bounds physical phase refinement and retains each phase's
+original interval. `start_authority.py` checks the current plan and attempt lease
+for a published request. The service alone records a successful claim.
+
 Production demand and device admission belongs outside this package in
 `forecast_selection/accuracy.py`. It owns local-day comparison evidence and
 control-aware admission.

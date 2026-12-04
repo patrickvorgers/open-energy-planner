@@ -191,8 +191,9 @@ def test_request_archive_payload_growth_is_linear_and_history_survives_restart(
     counts = []
     expected = {}
     checkpoints = []
-    for index in range(16):
-        now = NOW + timedelta(minutes=index * 5)
+
+    def create_occurrence(now):
+        """Capture a connected car and retain the original independent request."""
         ev_service.receive(observations(ev_service, now, soc=50), now)
         ev_service.assign(POINT, CAR, SESSION, now)
         request_id = str(uuid4())
@@ -200,10 +201,10 @@ def test_request_archive_payload_growth_is_linear_and_history_survives_restart(
             {"request_id": request_id, "vehicle_id": CAR, "target_soc": 65}, now, "Europe/Amsterdam"
         )
         current = ev_service.document(now, "Europe/Amsterdam")["vehicles"][0]["charging_request"]
-        if index == 0:
-            checkpoints.append(
-                (ev_service.documents.read("ev-state.json"), {request_id: ("planned", 65)})
-            )
+        return request_id, current
+
+    def edit_and_finish(now, request_id, current, index):
+        """Apply one versioned edit and alternate independent cancellation and completion."""
         ev_service.save_request(
             {
                 "request_id": request_id,
@@ -227,6 +228,15 @@ def test_request_archive_payload_growth_is_linear_and_history_survives_restart(
                 now + timedelta(seconds=2),
             )
             expected[request_id] = "completed"
+
+    for index in range(16):
+        now = NOW + timedelta(minutes=index * 5)
+        request_id, current = create_occurrence(now)
+        if index == 0:
+            checkpoints.append(
+                (ev_service.documents.read("ev-state.json"), {request_id: ("planned", 65)})
+            )
+        edit_and_finish(now, request_id, current, index)
         if index in (7, 15):
             documents = list(ev_service.documents.iter_prefix("ev-"))
             counts.append(

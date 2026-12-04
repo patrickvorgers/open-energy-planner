@@ -53,6 +53,11 @@ def explain_measurement_problem(reason, configuration, report, now, names=None):
     if affected is None:
         return None
     spec, problem = affected
+    return _required_measurement_notice(spec, problem, names)
+
+
+def _required_measurement_notice(spec, problem, names):
+    """Render the identified sensor using the accepted optional display label."""
     name = (names or {}).get(spec.entity_id)
     identity = f"{name} ({spec.entity_id})" if name and name != spec.entity_id else spec.entity_id
     return NoticeText(

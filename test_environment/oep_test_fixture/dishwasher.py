@@ -1,5 +1,6 @@
 """Persistent synthetic appliance cycles for the two laboratories. Never dispatches physical equipment."""
 
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 import voluptuous as vol
@@ -32,14 +33,21 @@ def live_extra(hass):
     return value["data"]["total_kwh"] - value["initial_kwh"], value.get("power_w", 0)
 
 
-async def setup_appliance(hass, entry, identity, name, powers_w, *, seed_history=False):
-    """Register a durable simulated cycle. New laundry fixtures never backfill or rewrite meter history."""
+@dataclass(frozen=True)
+class _ApplianceProfile:
+    """Describe one synthetic appliance and its independent cycle policy."""
+
+    identity: str
+    name: str
+    powers_w: tuple
+    seed_history: bool = False
+
+
+def _register_appliance_meters(hass, entry, profile):
+    """Register the energy, power, and status sensors for this appliance."""
     from . import DOMAIN
 
-    data_key = "oep_test_" + identity
-    duration_seconds = len(powers_w) * PHASE_SECONDS
-    if data_key in hass.data:
-        return
+    identity, name = profile.identity, profile.name
     physical = dr.async_get(hass).async_get_or_create(
         config_entry_id=entry.entry_id,
         identifiers={(DOMAIN, identity)},
@@ -47,7 +55,7 @@ async def setup_appliance(hass, entry, identity, name, powers_w, *, seed_history
         manufacturer="Simulated laboratory",
     )
     registry = er.async_get(hass)
-    ids = {
+    return {
         key: registry.async_get_or_create(
             "sensor",
             DOMAIN,
@@ -58,6 +66,10 @@ async def setup_appliance(hass, entry, identity, name, powers_w, *, seed_history
         ).entity_id
         for key in ("energy", "power", "status")
     }
+
+
+async def _link_energy_meter(hass, ids, store):
+    """Preserve existing Energy preferences and fill the fixture's original power link."""
     manager = await async_get_manager(hass)
     consumers = list((manager.data or {}).get("device_consumption", []))
     if not any(item["stat_consumption"] == ids["energy"] for item in consumers):
@@ -69,9 +81,14 @@ async def setup_appliance(hass, entry, identity, name, powers_w, *, seed_history
                 ]
             }
         )
-    store = Store(hass, 1, "oep_test_" + identity + "." + entry.entry_id)
     data = await store.async_load()
-    if (not data or not data.get("energy_power_link_initialized")) and any(
+    await _upgrade_power_link(manager, ids, consumers, data)
+    return data
+
+
+async def _upgrade_power_link(manager, ids, consumers, data):
+    """Complete an old synthetic meter's missing rate reference once."""
+    if _needs_power_link(data) and any(
         item["stat_consumption"] == ids["energy"] and not item.get("stat_rate")
         for item in consumers
     ):
@@ -85,6 +102,16 @@ async def setup_appliance(hass, entry, identity, name, powers_w, *, seed_history
                 ]
             }
         )
+
+
+def _needs_power_link(data):
+    """Recognize legacy checkpoints that have never initialized the rate link."""
+    return not data or not data.get("energy_power_link_initialized")
+
+
+async def _load_appliance_history(hass, store, ids, profile, data):
+    """Initialize a fresh checkpoint or migrate a retained appliance without reseeding."""
+    name, seed_history = profile.name, profile.seed_history
     end = quarter_start(dt_util.utcnow())
     anchor = (
         datetime.fromisoformat(data["anchor"])
@@ -129,6 +156,38 @@ async def setup_appliance(hass, entry, identity, name, powers_w, *, seed_history
     if not data.get("energy_power_link_initialized"):
         data["energy_power_link_initialized"] = True
         await store.async_save(data)
+    return data
+
+
+def _advance_cycle(data, now, powers_w, duration_seconds):
+    """Advance the queued or running cycle and integrate only newly observed energy."""
+    if data["status"] not in ("queued", "running"):
+        return
+    elapsed = (now - datetime.fromisoformat(data["started_at"])).total_seconds() + data["offset"]
+    if data["status"] == "queued" and elapsed >= data["delay_seconds"]:
+        data["status"] = "cancelled" if data["fail"] else "running"
+    if data["status"] != "running":
+        return
+    progress = min(duration_seconds, max(0, elapsed - data["delay_seconds"]))
+    data["total_kwh"] += integral(progress, powers_w) - integral(data["progress"], powers_w)
+    data["progress"] = progress
+    if progress >= duration_seconds:
+        data["status"] = "completed"
+
+
+async def setup_appliance(hass, entry, profile):
+    """Register a durable simulated cycle with its own Recorder checkpoint."""
+    from . import DOMAIN
+
+    identity, name, powers_w = profile.identity, profile.name, profile.powers_w
+    data_key = "oep_test_" + identity
+    duration_seconds = len(powers_w) * PHASE_SECONDS
+    if data_key in hass.data:
+        return
+    ids = _register_appliance_meters(hass, entry, profile)
+    store = Store(hass, 1, data_key + "." + entry.entry_id)
+    data = await _link_energy_meter(hass, ids, store)
+    data = await _load_appliance_history(hass, store, ids, profile, data)
     state = {"data": data, "initial_kwh": data["total_kwh"], "power_w": 0, "ids": ids, "starts": 0}
     hass.data[data_key] = state
     entry.async_on_unload(lambda: hass.data.pop(data_key, None))
@@ -136,28 +195,7 @@ async def setup_appliance(hass, entry, identity, name, powers_w, *, seed_history
     def render(now):
         """Advance only an uncancelled simulated run and expose trustworthy state separately from power."""
         before = (data["progress"], data["status"])
-        if data["status"] in ("queued", "running"):
-            elapsed = max(
-                0,
-                (now - datetime.fromisoformat(data["started_at"])).total_seconds()
-                + data["offset"]
-                - data["delay_seconds"],
-            )
-            if (
-                data["status"] == "queued"
-                and (now - datetime.fromisoformat(data["started_at"])).total_seconds()
-                + data["offset"]
-                >= data["delay_seconds"]
-            ):
-                data["status"] = "cancelled" if data["fail"] else "running"
-            if data["status"] == "running":
-                progress = min(duration_seconds, elapsed)
-                data["total_kwh"] += integral(progress, powers_w) - integral(
-                    data["progress"], powers_w
-                )
-                data["progress"] = progress
-                if progress >= duration_seconds:
-                    data["status"] = "completed"
+        _advance_cycle(data, now, powers_w, duration_seconds)
         power = (
             powers_w[min(len(powers_w) - 1, int(data["progress"] // PHASE_SECONDS))]
             if data["status"] == "running"
@@ -191,7 +229,11 @@ async def setup_appliance(hass, entry, identity, name, powers_w, *, seed_history
                 "synthetic": True,
                 "elapsed_seconds": data["progress"],
                 "fixture_start_count": state["starts"],
-                **({"history_cycle_hour_utc": HISTORY_CYCLE_HOUR_UTC} if seed_history else {}),
+                **(
+                    {"history_cycle_hour_utc": HISTORY_CYCLE_HOUR_UTC}
+                    if profile.seed_history
+                    else {}
+                ),
             },
         )
         return before != (data["progress"], data["status"])
@@ -261,7 +303,9 @@ async def setup_appliance(hass, entry, identity, name, powers_w, *, seed_history
 
 async def setup_dishwasher(hass, entry):
     """Keep the original dishwasher identity, history and service contract unchanged."""
-    await setup_appliance(hass, entry, "dishwasher", "Test dishwasher", POWERS_W, seed_history=True)
+    await setup_appliance(
+        hass, entry, _ApplianceProfile("dishwasher", "Test dishwasher", POWERS_W, seed_history=True)
+    )
 
 
 LAUNDRY_PROFILES = {
@@ -273,7 +317,7 @@ LAUNDRY_PROFILES = {
 async def setup_laundry(hass, entry):
     """Add two independent simulated devices without manufacturing historical meter readings."""
     for identity, (name, powers_w) in LAUNDRY_PROFILES.items():
-        await setup_appliance(hass, entry, identity, name, powers_w)
+        await setup_appliance(hass, entry, _ApplianceProfile(identity, name, powers_w))
 
 
 def laundry_extra(hass):

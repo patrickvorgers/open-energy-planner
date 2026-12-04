@@ -81,6 +81,53 @@ def test_archived_plan_uses_current_energy_name_without_rewriting_archive(
     assert page.request.get(path, headers=headers).json() == original
 
 
+def _open_savings_with_cash_response(page):
+    """Confirm Savings has fetched its own daily report before switching back to Planning."""
+    open_primary_navigation(page)
+    with page.expect_response("**/v1/savings?*") as cash_read:
+        page.get_by_role("link", name="Savings", exact=True).click()
+    cash_read.value.finished()
+    wait_for_product_reads(page)
+
+
+def _pin_archive_chart_selection(page, entry_view):
+    """Start from either tab and retain the original plan and the user's hidden series."""
+    if entry_view == "planning":
+        expect(page.locator("#overview-status")).to_contain_text("Connected")
+        open_primary_navigation(page)
+        page.get_by_role("link", name="Savings", exact=True).click()
+    open_primary_navigation(page)
+    page.get_by_role("link", name="Planning", exact=True).click()
+    page.locator("#plan-version").select_option("browser-original-plan")
+    expect(page.locator("#overview-status")).to_contain_text("Connected")
+    expect(page.locator("#plan-chart-legend")).to_contain_text("Garage battery")
+    open_chart_series(page, "plan-chart")
+    page.locator("#plan-chart-legend").get_by_label("Grid import: AC", exact=True).uncheck()
+    page.locator("#plan-chart-legend").get_by_label("Garage battery: SoC", exact=True).uncheck()
+    for chart in ("reference-chart", "self-consumption-chart"):
+        open_chart_series(page, chart).get_by_label("Grid import: AC", exact=True).uncheck()
+    _open_savings_with_cash_response(page)
+
+
+def _restore_planning_view(page, failed_refresh, reads):
+    """Verify a rejected name refresh keeps the prior view and retry from Savings."""
+    before_return = len(reads)
+    if failed_refresh:
+        page.route("**/comparison?view=plan", lambda route: route.fulfill(status=503))
+    open_primary_navigation(page)
+    page.get_by_role("link", name="Planning", exact=True).click()
+    if failed_refresh:
+        expect(page.locator("#overview-status")).to_contain_text("503")
+        expect(page.locator("#plan-chart-legend")).to_contain_text("Garage battery")
+        assert len(reads) == before_return
+        page.unroute("**/comparison?view=plan")
+        _open_savings_with_cash_response(page)
+        before_return = len(reads)
+        open_primary_navigation(page)
+        page.get_by_role("link", name="Planning", exact=True).click()
+    return before_return
+
+
 @pytest.mark.parametrize("app_site", ["savings"], indirect=True)
 @pytest.mark.parametrize("failed_refresh", [False, True])
 @pytest.mark.parametrize("entry_view", ["planning", "savings"])
@@ -107,49 +154,14 @@ def test_source_rename_on_savings_refreshes_the_pinned_plan_when_reopened(
     page.goto(url + "/overview#" + entry_view)
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
-    if entry_view == "planning":
-        expect(page.locator("#overview-status")).to_contain_text("Connected")
-        open_primary_navigation(page)
-        page.get_by_role("link", name="Savings", exact=True).click()
-    open_primary_navigation(page)
-    page.get_by_role("link", name="Planning", exact=True).click()
-    page.locator("#plan-version").select_option("browser-original-plan")
-    expect(page.locator("#overview-status")).to_contain_text("Connected")
-    expect(page.locator("#plan-chart-legend")).to_contain_text("Garage battery")
-    open_chart_series(page, "plan-chart")
-    page.locator("#plan-chart-legend").get_by_label("Grid import: AC", exact=True).uncheck()
-    page.locator("#plan-chart-legend").get_by_label("Garage battery: SoC", exact=True).uncheck()
-    for chart in ("reference-chart", "self-consumption-chart"):
-        open_chart_series(page, chart).get_by_label("Grid import: AC", exact=True).uncheck()
-    open_primary_navigation(page)
-    with page.expect_response("**/v1/savings?*") as savings_read:
-        page.get_by_role("link", name="Savings", exact=True).click()
-    savings_read.value.finished()
-    wait_for_product_reads(page)
+    _pin_archive_chart_selection(page, entry_view)
     for row in metadata["entities"]:
         if row["entity_id"] == "sensor.discharge":
             row["energy_name"] = "Renamed archive battery"
     assert page.request.post(url + "/v1/ha/catalogue", headers=headers, data=metadata).ok
     page.clock.fast_forward(31000)
     wait_for_product_reads(page)
-    before_return = len(reads)
-    if failed_refresh:
-        page.route("**/comparison?view=plan", lambda route: route.fulfill(status=503))
-    open_primary_navigation(page)
-    page.get_by_role("link", name="Planning", exact=True).click()
-    if failed_refresh:
-        expect(page.locator("#overview-status")).to_contain_text("503")
-        expect(page.locator("#plan-chart-legend")).to_contain_text("Garage battery")
-        assert len(reads) == before_return
-        page.unroute("**/comparison?view=plan")
-        open_primary_navigation(page)
-        with page.expect_response("**/v1/savings?*") as retry_savings_read:
-            page.get_by_role("link", name="Savings", exact=True).click()
-        retry_savings_read.value.finished()
-        wait_for_product_reads(page)
-        before_return = len(reads)
-        open_primary_navigation(page)
-        page.get_by_role("link", name="Planning", exact=True).click()
+    before_return = _restore_planning_view(page, failed_refresh, reads)
     expect(page.locator("#plan-chart-legend")).to_contain_text("Renamed archive battery")
     wait_for_product_reads(page)
     expect(page.locator("#plan-version")).to_have_value("browser-original-plan")

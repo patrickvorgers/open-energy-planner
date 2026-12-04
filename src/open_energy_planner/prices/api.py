@@ -49,6 +49,38 @@ def _daily_price_period(query, now):
     return start, end
 
 
+def _current_price_document(now, contract, timeline, preview):
+    """Present accepted wholesale, effective rates and optional bonus evidence."""
+    return {
+        "as_of": now.isoformat(),
+        "contract_version": contract.version,
+        "currency": contract.currency,
+        "coverage": timeline.status,
+        "issue": "market_prices_unavailable" if not preview else None,
+        "has_bonus": any(
+            contract.bonus_at(item.tariff.start + (item.tariff.end - item.tariff.start) / 2)
+            is not None
+            for item in preview
+        ),
+        "intervals": [
+            {
+                "start": item.tariff.start.isoformat(),
+                "end": item.tariff.end.isoformat(),
+                "market_price": item.tariff.market_price,
+                "buy_price": item.tariff.buy_price,
+                "sell_price": item.tariff.sell_price,
+                "total_export_price": item.tariff.sell_price + item.bonus_rate
+                if item.bonus_rate is not None
+                else None,
+                "bonus_issue": item.issue,
+                "price_kind": item.tariff.price_kind,
+                "source_id": item.tariff.source_id,
+            }
+            for item in preview
+        ],
+    }
+
+
 def register(app, current_prices, contracts, live, lock, daily_prices, price_timezone):
     """Register cached price projections and the peer market-price input route.
 
@@ -130,34 +162,7 @@ def register(app, current_prices, contracts, live, lock, daily_prices, price_tim
                 preview = BonusCompiler().preview(contract, tariffs, location=location)
             except (ValueError, TypeError, KeyError, OverflowError):
                 return {"issue": "contract_or_market_prices_invalid", "intervals": []}
-            return {
-                "as_of": now.isoformat(),
-                "contract_version": contract.version,
-                "currency": contract.currency,
-                "coverage": timeline.status,
-                "issue": "market_prices_unavailable" if not preview else None,
-                "has_bonus": any(
-                    contract.bonus_at(item.tariff.start + (item.tariff.end - item.tariff.start) / 2)
-                    is not None
-                    for item in preview
-                ),
-                "intervals": [
-                    {
-                        "start": item.tariff.start.isoformat(),
-                        "end": item.tariff.end.isoformat(),
-                        "market_price": item.tariff.market_price,
-                        "buy_price": item.tariff.buy_price,
-                        "sell_price": item.tariff.sell_price,
-                        "total_export_price": item.tariff.sell_price + item.bonus_rate
-                        if item.bonus_rate is not None
-                        else None,
-                        "bonus_issue": item.issue,
-                        "price_kind": item.tariff.price_kind,
-                        "source_id": item.tariff.source_id,
-                    }
-                    for item in preview
-                ],
-            }
+            return _current_price_document(now, contract, timeline, preview)
 
     async def current_price_inputs(_request):
         """Serialize the current cached price document to the Planning browser."""

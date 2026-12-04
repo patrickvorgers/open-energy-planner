@@ -72,6 +72,15 @@ class SolarPanel:
             object.__setattr__(self, field, float(getattr(self, field)))
 
 
+def _has_distinct_panels(panels: tuple[SolarPanel, ...]) -> bool:
+    """Check a panel collection before reading any panel fields."""
+    return (
+        isinstance(panels, tuple)
+        and all(isinstance(panel, SolarPanel) for panel in panels)
+        and len({panel.panel_id for panel in panels}) == len(panels)
+    )
+
+
 @dataclass(frozen=True)
 class SolarImport:
     """Accepted read-only HA panel configuration retained in immutable OEP provenance."""
@@ -85,12 +94,7 @@ class SolarImport:
         """Validate bounded provider-neutral provenance without retaining any credentials."""
         identity(self.adapter)
         identity(self.entry_id)
-        if (
-            not isinstance(self.panels, tuple)
-            or not self.panels
-            or any(not isinstance(panel, SolarPanel) for panel in self.panels)
-            or len({panel.panel_id for panel in self.panels}) != len(self.panels)
-        ):
+        if not _has_distinct_panels(self.panels) or not self.panels:
             raise ValueError("Invalid imported solar panels")
         if self.inverter_limit_w is not None:
             number(self.inverter_limit_w, 1, MAX_SOLAR_POWER_W)
@@ -130,17 +134,7 @@ class SolarSource:
         """Validate minimum inputs and make default tilt and measurement boundary explicit."""
         identity(self.source_id)
         identity(self.inverter_id)
-        if self.curtailment_entity_id is not None and (
-            not isinstance(self.curtailment_entity_id, str)
-            or not re.fullmatch(
-                r"(?:binary_sensor|sensor)\.[a-z0-9_]{1,120}", self.curtailment_entity_id
-            )
-        ):
-            raise ValueError("Solar curtailment feedback requires a sensor")
-        if not isinstance(self.entity_id, str) or not re.fullmatch(
-            r"sensor\.[a-z0-9_]{1,120}", self.entity_id
-        ):
-            raise ValueError("Solar production requires a sensor")
+        self._validate_source_entities()
         number(self.capacity_w, 1, MAX_SOLAR_POWER_W)
         number(self.tilt, 0, MAX_PANEL_TILT_DEGREES)
         if self.orientation not in ("north", "east", "south", "west", "east-west"):
@@ -153,6 +147,20 @@ class SolarSource:
         object.__setattr__(self, "capacity_w", float(self.capacity_w))
         object.__setattr__(self, "tilt", float(self.tilt))
         self._validate_panel_configuration()
+
+    def _validate_source_entities(self):
+        """Check source and curtailment identities before admitting physical settings."""
+        if self.curtailment_entity_id is not None and (
+            not isinstance(self.curtailment_entity_id, str)
+            or not re.fullmatch(
+                r"(?:binary_sensor|sensor)\.[a-z0-9_]{1,120}", self.curtailment_entity_id
+            )
+        ):
+            raise ValueError("Solar curtailment feedback requires a sensor")
+        if not isinstance(self.entity_id, str) or not re.fullmatch(
+            r"sensor\.[a-z0-9_]{1,120}", self.entity_id
+        ):
+            raise ValueError("Solar production requires a sensor")
 
     def _normalize_history_period(self):
         """Require a complete positive interval for independently unrestricted production."""
@@ -180,11 +188,7 @@ class SolarSource:
 
     def _validate_panel_configuration(self):
         """Validate edited geometry and read-only provider evidence independently."""
-        if (
-            not isinstance(self.panels, tuple)
-            or any(not isinstance(panel, SolarPanel) for panel in self.panels)
-            or len({panel.panel_id for panel in self.panels}) != len(self.panels)
-        ):
+        if not _has_distinct_panels(self.panels):
             raise ValueError("Invalid solar panel geometry")
         if (
             self.panels
@@ -192,6 +196,10 @@ class SolarSource:
             > CAPACITY_TOLERANCE_W
         ):
             raise ValueError("Solar panel capacities must equal their metered group capacity")
+        self._validate_import_provenance()
+
+    def _validate_import_provenance(self):
+        """Keep provider identities unique inside one retained source."""
         if (
             not isinstance(self.ha_imports, tuple)
             or any(not isinstance(provider, SolarImport) for provider in self.ha_imports)
@@ -241,23 +249,31 @@ class SolarConfiguration:
 
     def __post_init__(self):
         """Require unique meters/IDs and referenced inverter instances."""
-        if not isinstance(self.sources, tuple) or not isinstance(self.inverters, tuple):
-            raise TypeError("Expected immutable solar configuration")
-        if any(not isinstance(source, SolarSource) for source in self.sources) or any(
-            not isinstance(inverter, SolarInverter) for inverter in self.inverters
-        ):
-            raise TypeError("Expected typed solar instances")
-        ids = {inverter.inverter_id for inverter in self.inverters}
-        if len(ids) != len(self.inverters) or ids != {
-            source.inverter_id for source in self.sources
-        }:
-            raise ValueError("Inverter references must match configured sources")
+        self._validate_members()
+        self._validate_inverter_references()
         for values in (
             [source.source_id for source in self.sources],
             [source.entity_id for source in self.sources],
         ):
             if len(set(values)) != len(values):
                 raise ValueError("Duplicated solar source or measurement")
+
+    def _validate_members(self):
+        """Require immutable, typed collections before validating the installation links."""
+        if not isinstance(self.sources, tuple) or not isinstance(self.inverters, tuple):
+            raise TypeError("Expected immutable solar configuration")
+        if any(not isinstance(source, SolarSource) for source in self.sources) or any(
+            not isinstance(inverter, SolarInverter) for inverter in self.inverters
+        ):
+            raise TypeError("Expected typed solar instances")
+
+    def _validate_inverter_references(self):
+        """Require one inverter definition for each distinct referenced converter."""
+        ids = {inverter.inverter_id for inverter in self.inverters}
+        if len(ids) != len(self.inverters) or ids != {
+            source.inverter_id for source in self.sources
+        }:
+            raise ValueError("Inverter references must match configured sources")
 
     @cached_property
     def version(self):

@@ -2,6 +2,7 @@
 
 import asyncio
 import multiprocessing
+from dataclasses import replace
 from os import environ
 from time import monotonic
 
@@ -43,7 +44,7 @@ def solve_in_child(problem, sender, solver_time_limit, strategy=Strategy.COST):
         sender.close()
 
 
-def solve_with_ev_fallback_in_child(problem, sender, solver_time_limit, strategy, fallback):
+def solve_with_ev_fallback_in_child(problem, sender, options, fallback):
     """Reserve time in the EV stage and keep both attempts within one worker deadline."""
     configure_worker_threads()
     from open_energy_planner.appliances.ev.fallback import (
@@ -53,14 +54,14 @@ def solve_with_ev_fallback_in_child(problem, sender, solver_time_limit, strategy
     from open_energy_planner.optimization.adapters.highs import HighsSolver
 
     try:
-        deadline = monotonic() + solver_time_limit
-        reserve = min(EV_FALLBACK_BUDGET_SECONDS, solver_time_limit / 2)
+        deadline = monotonic() + options.time_limit_s
+        reserve = min(EV_FALLBACK_BUDGET_SECONDS, options.time_limit_s / 2)
         solver = HighsSolver()
-        primary = solver.solve(problem, SolveOptions(solver_time_limit, strategy, reserve))
+        primary = solver.solve(problem, replace(options, ev_fallback_reserve_s=reserve))
         if primary.stop_reason in EV_FALLBACK_REASONS:
             remaining = deadline - monotonic()
             if remaining > 0:
-                alternative = solver.solve(fallback, SolveOptions(remaining, strategy))
+                alternative = solver.solve(fallback, SolveOptions(remaining, options.strategy))
                 if alternative.plan is not None:
                     sender.send((alternative, True))
                     return
@@ -94,8 +95,7 @@ class ProcessSolver:
                 solve_with_ev_fallback_in_child,
                 problem,
                 self.timeout_s,
-                self.solver_time_limit_s,
-                strategy,
+                SolveOptions(self.solver_time_limit_s, strategy),
                 fallback,
             )
             if not isinstance(result, SolveResult) or type(deferred) is not bool:
@@ -121,6 +121,38 @@ class ProcessSolver:
             return SolveResult(Status.ERROR, None, "worker_failed", 0, 0, None)
 
 
+def _receive_child_result(receiver, timeout_s, cancel):
+    """Wait for one child result within its deadline and optional cancellation polling interval."""
+    deadline = monotonic() + timeout_s
+    while True:
+        if cancel is not None and cancel.is_set():
+            raise RuntimeError("worker_cancelled")
+        remaining = deadline - monotonic()
+        if remaining <= 0:
+            raise TimeoutError("worker_timeout")
+        if receiver.poll(
+            min(remaining, WORKER_STOP_POLL_SECONDS) if cancel is not None else remaining
+        ):
+            break
+    try:
+        return receiver.recv()
+    except EOFError:
+        raise RuntimeError("worker_failed") from None
+
+
+def _join_or_stop_child(process):
+    """Start with graceful cleanup and reap any child that still owns native resources."""
+    if process.pid is not None:
+        process.join(timeout=GRACEFUL_JOIN_SECONDS)
+        if process.is_alive():
+            process.terminate()
+            process.join(timeout=TERMINATE_JOIN_SECONDS)
+        if process.is_alive():
+            process.kill()
+            process.join()
+        process.close()
+
+
 def run_child(target, payload, timeout_s, *options, cancel=None):
     """Run one trusted local numerical operation, receiving before bounded child cleanup.
 
@@ -136,30 +168,8 @@ def run_child(target, payload, timeout_s, *options, cancel=None):
     try:
         process.start()
         sender.close()
-        deadline = monotonic() + timeout_s
-        while True:
-            if cancel is not None and cancel.is_set():
-                raise RuntimeError("worker_cancelled")
-            remaining = deadline - monotonic()
-            if remaining <= 0:
-                raise TimeoutError("worker_timeout")
-            if receiver.poll(
-                min(remaining, WORKER_STOP_POLL_SECONDS) if cancel is not None else remaining
-            ):
-                break
-        try:
-            return receiver.recv()
-        except EOFError:
-            raise RuntimeError("worker_failed") from None
+        return _receive_child_result(receiver, timeout_s, cancel)
     finally:
         sender.close()
         receiver.close()
-        if process.pid is not None:
-            process.join(timeout=GRACEFUL_JOIN_SECONDS)
-            if process.is_alive():
-                process.terminate()
-                process.join(timeout=TERMINATE_JOIN_SECONDS)
-            if process.is_alive():
-                process.kill()
-                process.join()
-            process.close()
+        _join_or_stop_child(process)

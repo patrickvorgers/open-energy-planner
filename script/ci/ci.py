@@ -201,8 +201,9 @@ def run_ha_suites():
             suite="ha",
         )
         run("run", "--rm", "provision-tests", suite="provisioning")
+        return
     for suite in sorted(suites):
-        if suite.startswith("ha-") and suite != "ha-contracts" and "ha" not in suites:
+        if suite.startswith("ha-") and suite != "ha-contracts":
             run(
                 "run",
                 "--no-deps",
@@ -213,7 +214,7 @@ def run_ha_suites():
                 suite,
                 suite=suite,
             )
-    if "provisioning" in suites and "ha" not in suites:
+    if "provisioning" in suites:
         run("run", "--rm", "provision-tests", suite="provisioning")
 
 
@@ -342,33 +343,14 @@ try:
             if browser_checks is not None:
                 browser_checks.result()
         if "ha" in suites:
-            run(
-                "run",
-                "--no-deps",
-                "--rm",
-                "ha-tests",
-                "-m",
-                "script.ci.pytest_suites",
-                "ha-contracts",
-                suite="ha-contracts",
-            )
+            run_ha_contracts()
         if database_selected:
             run("up", "--detach", "--wait", "postgres-test", "mariadb-test", "mysql-test")
         # Database contracts and HA/browser fixtures use separate stores and report files.
         with ThreadPoolExecutor(max_workers=DATABASE_CHECK_WORKERS) as background:
             database_checks = background.submit(run_database_suites) if database_selected else None
             if "ha" in suites:
-                run("up", "--no-build", "--detach", "--wait", "app")
-                run(
-                    "run",
-                    "--rm",
-                    "ha-tests",
-                    "-m",
-                    "script.ci.check_ha",
-                    "--ignore=tests/custom_component/integration/contracts",
-                    suite="ha",
-                )
-                run("run", "--rm", "provision-tests", suite="provisioning")
+                run_ha_suites()
             if database_checks is not None:
                 database_checks.result()
 finally:

@@ -138,32 +138,51 @@ def test_value_axes_pad_data_and_keep_nice_ticks_time_and_soc(browser, width):
         if "baseline" in chart_case:
             plotted_y_values.append(chart_case["baseline"])
         for axis_snapshot in (chart_result["initial"], chart_result["resized"]):
-            assert math.isfinite(axis_snapshot["min"]) and math.isfinite(axis_snapshot["max"])
-            assert axis_snapshot["min"] < axis_snapshot["max"]
-            assert axis_snapshot["maxTicksLimit"] == 7
-            assert axis_snapshot["x"] == [0, 3]
-            assert axis_snapshot["soc"] == [0, 100]
-            if plotted_y_values:
-                margin = (axis_snapshot["max"] - axis_snapshot["min"]) * 0.1
-                assert axis_snapshot["min"] <= min(plotted_y_values) - margin + 1e-12
-                assert axis_snapshot["max"] >= max(plotted_y_values) + margin - 1e-12
-                if max(plotted_y_values) > min(plotted_y_values):
-                    assert min(plotted_y_values) - axis_snapshot["min"] == pytest.approx(margin)
-                    assert axis_snapshot["max"] - max(plotted_y_values) == pytest.approx(margin)
-            intervals = [
-                right - left
-                for left, right in zip(axis_snapshot["ticks"], axis_snapshot["ticks"][1:])
-            ]
-            assert len(intervals) >= 1
-            assert intervals == pytest.approx([intervals[0]] * len(intervals))
-            normalized = intervals[0] / 10 ** math.floor(math.log10(intervals[0]))
-            assert any(normalized == pytest.approx(step) for step in (1, 2, 2.5, 5, 10))
-            assert len(set(axis_snapshot["labels"])) == len(axis_snapshot["labels"])
+            assert_value_axis_snapshot(axis_snapshot, plotted_y_values)
         if "hidden" in chart_result:
-            assert chart_result["hidden"]["max"] < chart_result["initial"]["max"]
-            assert chart_result["hidden"]["min"] > chart_result["initial"]["min"]
-            assert chart_result["hidden"]["min"] == pytest.approx(-3.625)
-            assert chart_result["hidden"]["max"] == pytest.approx(2.625)
+            assert_hidden_stack_axis(chart_result)
+
+
+def assert_value_axis_snapshot(axis_snapshot, plotted_y_values):
+    """Keep finite value axes without moving the time or physical SoC bounds."""
+    assert math.isfinite(axis_snapshot["min"]) and math.isfinite(axis_snapshot["max"])
+    assert axis_snapshot["min"] < axis_snapshot["max"]
+    assert axis_snapshot["maxTicksLimit"] == 7
+    assert axis_snapshot["x"] == [0, 3]
+    assert axis_snapshot["soc"] == [0, 100]
+    if plotted_y_values:
+        assert_value_axis_headroom(axis_snapshot, plotted_y_values)
+    assert_evenly_spaced_ticks(axis_snapshot)
+
+
+def assert_value_axis_headroom(axis_snapshot, plotted_y_values):
+    """Require clearance on both sides, exactly ten percent for distinct values."""
+    margin = (axis_snapshot["max"] - axis_snapshot["min"]) * 0.1
+    assert axis_snapshot["min"] <= min(plotted_y_values) - margin + 1e-12
+    assert axis_snapshot["max"] >= max(plotted_y_values) + margin - 1e-12
+    if max(plotted_y_values) > min(plotted_y_values):
+        assert min(plotted_y_values) - axis_snapshot["min"] == pytest.approx(margin)
+        assert axis_snapshot["max"] - max(plotted_y_values) == pytest.approx(margin)
+
+
+def assert_evenly_spaced_ticks(axis_snapshot):
+    """Require equal intervals, ordinary decimal steps and distinct labels."""
+    intervals = [
+        right - left for left, right in zip(axis_snapshot["ticks"], axis_snapshot["ticks"][1:])
+    ]
+    assert len(intervals) >= 1
+    assert intervals == pytest.approx([intervals[0]] * len(intervals))
+    normalized = intervals[0] / 10 ** math.floor(math.log10(intervals[0]))
+    assert any(normalized == pytest.approx(step) for step in (1, 2, 2.5, 5, 10))
+    assert len(set(axis_snapshot["labels"])) == len(axis_snapshot["labels"])
+
+
+def assert_hidden_stack_axis(chart_result):
+    """Compare the narrowed range with the still visible component."""
+    assert chart_result["hidden"]["max"] < chart_result["initial"]["max"]
+    assert chart_result["hidden"]["min"] > chart_result["initial"]["min"]
+    assert chart_result["hidden"]["min"] == pytest.approx(-3.625)
+    assert chart_result["hidden"]["max"] == pytest.approx(2.625)
 
 
 def test_independent_scales_follow_windows_partial_bars_hidden_series_and_line_edges(browser):

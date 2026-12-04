@@ -57,8 +57,9 @@ def _row_instant(row, column_count, time_column, previous):
     return left
 
 
-def _forecast_points(rows, column_count, positions, start, end):
+def _forecast_points(rows, columns, start, end):
     """Keep eligible median forecasts with validated uncertainty bands."""
+    column_count, positions = columns
     points, previous = [], None
     for row in rows:
         left = _row_instant(row, column_count, positions["time_utc"], previous)
@@ -165,7 +166,7 @@ class JeroenPrices:
 
     def _forecast_series(self, data, now):
         """Check model freshness and decode native points within the planning horizon."""
-        column_count, positions = _forecast_columns(data)
+        columns = _forecast_columns(data)
         issued = stamp(data["forecast_made_at_utc"])
         expiry = issued + timedelta(hours=MAX_MODEL_AGE_HOURS)
         if issued > now or expiry <= now:
@@ -179,5 +180,5 @@ class JeroenPrices:
             microsecond=0,
         )
         end = start + timedelta(hours=self.HORIZON_HOURS)
-        points = _forecast_points(rows, column_count, positions, start, end)
+        points = _forecast_points(rows, columns, start, end)
         return PriceSeries(self.SOURCE_ID, "NL", "EUR", now, issued, expiry, points)

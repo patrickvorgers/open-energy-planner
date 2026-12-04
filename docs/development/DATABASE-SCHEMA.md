@@ -185,8 +185,10 @@ above its retained maximum while creating a new live-subscription epoch.
 Completed requires `usable` to be true. Writes and startup prune records whose
 start is over seven days old. Hourly housekeeping also prunes idle installations.
 Reads enforce the rolling boundary. Upsert
-and pruning share a transaction. Live replay, availability, schedules and
-notification projections remain process-local. See [activity events](ACTIVITY-EVENTS.md)
+and pruning share a transaction. Startup batches the interruption updates in
+the same recovery transaction as pruning and terminal-outcome reads. Each
+interrupted execution keeps its identity, original start, and existing context.
+Live replay, availability, schedules and notification projections remain process-local. See [activity events](ACTIVITY-EVENTS.md)
 for asynchronous-write limits and subscription recovery.
 
 ## Relationships with plans
@@ -270,7 +272,7 @@ Current calculations freeze an `InstallationProblem` under
 | --- | --- |
 | `intervals` | Contiguous absolute start/duration, buy/sell prices, household/PV energy, per-source PV quantities and optional original `control_group`. Billing splits retain each original control decision. |
 | `inverters` | Stable converter identities, AC ratings, efficiency and topology. |
-| `batteries` | Per-device `device_id`, `inverter_id`, nested battery capacity/initial stock/reserve/terminal limits/cell losses, `wear_cost_per_kwh` in contract currency per internal kWh discharged, recovery state, DC efficiency and grid-following permission. Optional `calibration_charge` boolean and `calibration_hold_until` aware ISO instant freeze the actual calibration restriction for independent validation and archived replay. |
+| `batteries` | Per-device `device_id`, `inverter_id`, nested battery capacity/initial stock/reserve/terminal limits/cell losses, `wear_cost_per_kwh` in contract currency per internal kWh discharged, recovery state, DC efficiency and grid-following permission. `calibration_charge` indicates an open charging window and `calibration_hold_until` records an observed hold's expected end as an aware ISO instant. Optional `calibration_hold_hours` freezes the configured hold duration in elapsed hours. `calibration_earliest_at` and `calibration_due_at` freeze the lower and upper completion bounds as aware ISO instants. Legacy plans can omit the bounds and duration. |
 | `pv_sources` | Source identity, converter connection and on/off curtailment capability. |
 | `grid_import_limit_w`, `grid_export_limit_w` | Aggregate installation connection limits. |
 | `export_bonuses` | Aligned compiled aggregate-grid-export rules with chronological counters and quotas. No inert singular `bonus` member or source-attribution bonus contract. |
@@ -285,6 +287,12 @@ and source-to-sink flow facades are not an alternate current JSON contract. Each
 `expected_flows` entry retains aggregate grid import/export and identified
 battery, inverter, solar, EV and thermal outcomes. Original `independent_costs`,
 bonus results, immutable input hash and version evidence remain auditable.
+
+When calibration affects a plan, `battery_calibration` maps its device IDs to
+`hold_hours`, the configured duration in elapsed hours, `hold_until`, an aware
+ISO instant or null, and `estimated`, which is true for a hold based on a
+forecasted full charge. This projection describes the original plan. It does
+not extend command validity or record measured completion.
 
 `independent_costs.ere_income` records the estimated incremental ERE proceeds
 in EUR for the selected plan, with zero when the round has no ERE proceeds.
@@ -309,8 +317,12 @@ context and thermal context retain their execution safeguards.
 The [one-time command format update](INSTALLATION-PLANNING.md#one-time-grid-command-format-update)
 replaces former boolean grid fields and rehashes the changed records and
 contexts. It preserves plan IDs, activation history, and measurement/configuration
-evidence. That command conversion leaves the SQL tables, columns and indexes intact. Read-only history reconstructs the stored documents directly.
-Executable advice requires the current plan wire schema.
+evidence. It updates plan record pointers with one statement per bounded page.
+Detached contexts retain one bound payload per row within each driver batch so
+the archive does not have to fit a page's entire payload in one SQL statement.
+A bounded read verifies the changed contexts before commit. The SQL tables,
+columns and indexes remain intact. Read-only history reconstructs the stored
+documents directly. Executable advice requires the current plan wire schema.
 
 ### `oep_archive_meta`
 
@@ -391,12 +403,13 @@ time and activation time serve different purposes. Settlement needs activation t
 | `enabled` | Integer, default 1 | Boolean flag encoded as 0/1. Whether execution was enabled. |
 | `context_hash` | String(64), default empty string | Hash of comparison bindings to detect installation/source changes. Empty when no plan. |
 
-Settlement's `context_plan()` skips null-plan rows and resolves the most recent
-non-null archived plan at or before the interval for its physical/evaluation
-context. Clearing commands therefore does not erase that historical context.
-This does not make the preceding advice active: `active_advice()` reads the full
-activation timeline, including null/disabled rows, and clips advice to plan validity.
-An interval without active advice can still be settled from its measurements.
+Settlement's `context_plan()` resolves the latest non-null logical plan ID at
+or before the interval start. Clearing advice leaves that historical physical
+and market context available. `activations(start, end)` reads the last
+activation at or before `start` and the changes strictly between `start` and
+`end`, including entries with a null plan ID and entries with execution disabled.
+Measured settlement can proceed when advice has been cleared or execution is
+disabled.
 
 ### `oep_plan_contexts`
 
@@ -485,6 +498,34 @@ transaction. Plan publication handles owner and link batches separately and chan
 only its shared value owners. Expiry removes document bodies in protection-check order
 and batches their link and metadata cleanup by namespace before committing.
 
+### `oep_forecast_blocks`
+
+| Field | Type / key | Meaning and use |
+| --- | --- | --- |
+| `id` | Signed BigInteger, PK | Private block identity allocated above the greatest live identity while holding the archive writer guard. |
+| `digest` | String(64), unique | SHA-256 of the canonical uncompressed interval array. Exact whole arrays reuse one row. |
+| `full_bucket` | Signed BigInteger, indexed, nullable | UTC epoch seconds divided by 21,600 for a contiguous complete six-hour block. A partial block has no bucket in the slice lookup index. |
+| `payload` | Binary | Ordered original interval rows encoded as UTF-8 JSON or one gzip member when smaller. Energy and duration units come from the owning forecast. |
+
+### `oep_forecast_manifests`
+
+| Field | Type / key | Meaning and use |
+| --- | --- | --- |
+| `id` | Signed BigInteger, PK | Private owner pointer for compact block relations. |
+| `namespace` | String(128), part of unique key and FK | Logical document namespace. The pair with `name` points to `oep_documents`. Document deletion cascades to its manifest. |
+| `name` | String(128), part of unique key and FK | Original document identity within the namespace. |
+
+### `oep_forecast_block_links`
+
+| Field | Type / key | Meaning and use |
+| --- | --- | --- |
+| `manifest_id` | Signed BigInteger, PK, FK | Owner in `oep_forecast_manifests`. Manifest deletion cascades to its links. |
+| `block_id` | Signed BigInteger, PK, FK, indexed | Shared block in `oep_forecast_blocks`. The reverse index protects blocks that still have an owner. |
+
+The link table records ownership once per document and block. The document
+payload retains the ordering and slice bounds. Retention and explicit deletion
+reclaim a block only after its last owner is removed.
+
 ### `oep_documents`
 
 | Field | Type / key | Meaning and use |
@@ -493,9 +534,16 @@ and batches their link and metadata cleanup by namespace before committing.
 | `name` | String(128), PK | Flat document key, such as `current.json`, a version or an evaluation pointer. |
 | `payload` | Text | Finite JSON object, array, scalar or null, decoded and validated by its typed owner. |
 
-Solar `forecast-<version>.json` retains the issued values and provenance for a source/model forecast. Live weather-derived issues retain native projected quarters through the available contiguous coverage. Successive plan snapshots can reference the same issue and retain their own planning intervals. Revalidation of unchanged inputs updates only in-memory freshness. The archive document and its content identity continue to use the original issue time. Older retained intervals are read through the same duration-aware representation. No table, index, or conversion is required.
+Solar `forecast-<version>.json` retains the issued values and provenance for a source/model forecast. Live weather-derived issues retain native projected quarters through the available contiguous coverage. Successive plan snapshots can reference the same issue and retain their own planning intervals. Revalidation of unchanged inputs updates only in-memory freshness. The archive document and its content identity continue to use the original issue time. Older retained intervals are read through the same duration-aware representation.
 
 The `weather` namespace owns the shared live IFS manifest and provider caches, including for demand-only installations. This includes `weather-*`, `weather-cache-*` and `forecast-weather-*` documents with their daily blocks. The next refresh populates this namespace on an existing installation. Older irradiance references stored in solar may show as unavailable in Forecast Quality. Stored energy forecast values remain readable. Demand projections that use temperature retain its weather reference. Demand and component forecast issues may contain more native quarters than one planning window. Their immutable issue time and identity are unchanged by live revalidation. Historical readers continue to consume duration-aware forecast steps.
+
+Forecast payloads for solar production, household demand and device demand can use
+the `oep:forecast-blocks:` envelope. It stores a JSON skeleton and ordered series
+paths with references. A whole-block reference is an integer. A slice is
+`[block_id, offset, count]` with zero-based row offsets. Readers reconstruct the
+original JSON before handing it to the typed owner. The document name, issue
+time, metadata and existing historical references keep their original meaning.
 
 Solar `training-current-<binding>.json` selects a durable daily training attempt
 and last usable same-binding report. Its fields are `binding`, HA-local `day`,

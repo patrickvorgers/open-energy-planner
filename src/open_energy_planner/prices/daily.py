@@ -1,7 +1,8 @@
 """Retain whole-calendar-day spot-price rankings independently of rolling plans."""
 
 import hashlib
-from datetime import UTC, datetime, time, timedelta
+from dataclasses import dataclass
+from datetime import UTC, date, datetime, time, timedelta
 from enum import StrEnum
 from zoneinfo import ZoneInfo
 
@@ -21,6 +22,16 @@ class DailyPriceStatus(StrEnum):
     INCOMPLETE = "incomplete"
     PROVISIONAL = "provisional"
     FINAL = "final"
+
+
+@dataclass(frozen=True)
+class _LocalPriceDay:
+    """Carry one archived local date and its exact UTC bounds together."""
+
+    local_date: date
+    timezone: str
+    start: datetime
+    end: datetime
 
 
 def _complete_timeline_quarter(timeline, start, end):
@@ -61,12 +72,12 @@ def _retained_quarter(current, retained, end, now):
     return current
 
 
-def _build_quarters(timeline, previous, start, end, now):
+def _build_quarters(timeline, previous, day, now):
     """Rebuild the entire local day on its actual UTC timeline, including elapsed quarters."""
     retained = {row["start"]: row for row in previous["quarters"]} if previous else {}
     quarters = []
-    cursor = start
-    while cursor < end:
+    cursor = day.start
+    while cursor < day.end:
         following = cursor + QUARTER
         old = retained.get(cursor.isoformat())
         current = _complete_timeline_quarter(timeline, cursor, following)
@@ -87,9 +98,9 @@ def _rank_extremes(quarters):
     return cheapest, [row["start"] for row in highest[:EXTREME_QUARTERS]]
 
 
-def _daily_document(day, start, end, timezone, area, quarters):
+def _daily_document(day, area, quarters):
     """Project the retained day's readiness and rank only complete local-day coverage."""
-    complete = len(quarters) * QUARTER == end - start
+    complete = len(quarters) * QUARTER == day.end - day.start
     status = DailyPriceStatus.INCOMPLETE
     cheapest, most_expensive = [], []
     if complete:
@@ -100,10 +111,10 @@ def _daily_document(day, start, end, timezone, area, quarters):
         )
         cheapest, most_expensive = _rank_extremes(quarters)
     return {
-        "day": day.isoformat(),
-        "start": start.isoformat(),
-        "end": end.isoformat(),
-        "timezone": timezone,
+        "day": day.local_date.isoformat(),
+        "start": day.start.isoformat(),
+        "end": day.end.isoformat(),
+        "timezone": day.timezone,
         "market_area": area,
         "currency": "EUR",
         "status": status,
@@ -163,14 +174,15 @@ class DailyPrices:
         while day <= last:
             start = datetime.combine(day, time(), zone).astimezone(UTC)
             end = datetime.combine(day + timedelta(days=1), time(), zone).astimezone(UTC)
-            name = self._name(area, timezone, day)
+            retained_day = _LocalPriceDay(day, timezone, start, end)
+            name = self._name(area, retained_day.timezone, retained_day.local_date)
             with self.documents.transaction():
                 previous = self.documents.read(name) if self.documents.exists(name) else None
                 if previous and previous["status"] == DailyPriceStatus.FINAL:
                     day += timedelta(days=1)
                     continue
-                quarters = _build_quarters(timeline, previous, start, end, now)
-                document = _daily_document(day, start, end, timezone, area, quarters)
+                quarters = _build_quarters(timeline, previous, retained_day, now)
+                document = _daily_document(retained_day, area, quarters)
                 if document != previous:
                     self.documents.write(name, document)
             day += timedelta(days=1)

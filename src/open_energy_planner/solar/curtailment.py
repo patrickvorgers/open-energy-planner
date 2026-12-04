@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from functools import cached_property
@@ -74,15 +74,23 @@ class CurtailmentHistory:
         first = self.first_valid
         if first is None or end <= first:
             return True
-        index = bisect_right(self.times, start)
-        state = self.readings[index - 1][1] if index and start >= first else False
-        for reading_index in range(index, len(self.readings)):
-            at, value = self.readings[reading_index]
+        return self._feedback_unrestricted(start, end, first)
+
+    def _feedback_unrestricted(self, start, end, first):
+        """Walk the observed transitions within the interval without revisiting older history."""
+        readings = self.readings
+        if start < first:
+            # Unknown states before the first valid reading do not override the configured default.
+            index = bisect_left(self.times, first)
+            state = False
+        else:
+            index = bisect_right(self.times, start)
+            state = readings[index - 1][1]
+        for reading_index in range(index, len(readings)):
+            at, value = readings[reading_index]
             if at >= end:
                 break
-            if at < first:
-                continue
-            if at > start and state is not False:
+            if state is not False:
                 return False
             state = value
         return state is False

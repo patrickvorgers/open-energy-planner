@@ -796,6 +796,51 @@ def test_changing_price_versions_coalesce_at_clock_boundaries(caplog):
     assert "Last submission" not in caplog.text
 
 
+def _start_clock_controller(calculate, publish, clock, price):
+    """Bind the real coordinator and live input receiver to the same simulated clock."""
+    config = configuration()
+    planner = PlanningCoordinator(SimpleNamespace(calculate=calculate), publish, clock=clock)
+    repository = SimpleNamespace(store_sources=lambda _: None, invalidate_plan=lambda: None)
+    future = SimpleNamespace(
+        current=lambda config, now, report: replace(basis(config, now=now), price_version=price[0])
+    )
+    live = LiveInputs(planner, repository, future, clock=clock)
+    live.configure(config)
+    return config, planner, live
+
+
+async def _assert_quarter_uses_the_latest_capture(tick, planner, starts, overrun):
+    """Start the scheduled quarter using the latest observation and accepted price version."""
+    await tick(900)
+    await planner.wait()
+    assert [start[0] for start in starts] == [
+        NOW + timedelta(seconds=2),
+        NOW + timedelta(minutes=10 if overrun else 5),
+        NOW + timedelta(minutes=15),
+    ]
+    assert starts[-1][2] == "quarter-update"
+
+
+async def _assert_delayed_tick_retains_the_retry(tick, planner, starts, retry_reason):
+    """Skip a missed quarter and retry the pending genuine reason at its next opportunity."""
+    await tick(1200)
+    assert len(starts) == 3
+    # A wake scheduled for 00:25 arrives after the missed 00:30 quarter.
+    await tick(1860, next_delay=240)
+    assert len(starts) == 3
+    await tick(2100)
+    await planner.wait()
+    assert starts[-1][0] == NOW + timedelta(minutes=35)
+    assert planner.reason == retry_reason
+    await tick(2400)
+    await planner.wait()
+    assert starts[-1] == (
+        NOW + timedelta(minutes=40),
+        NOW + timedelta(seconds=2399),
+        "quarter-update",
+    )
+
+
 @pytest.mark.parametrize("overrun", [False, True])
 @pytest.mark.parametrize(
     "retry_reason",
@@ -813,7 +858,6 @@ def test_live_clock_runs_quarters_and_keeps_pending_updates_through_busy_boundar
 
     async def scenario():
         clock = [NOW + timedelta(seconds=2)]
-        config = configuration()
         starts = []
         started, release = asyncio.Event(), asyncio.Event()
         sleeps, ticks = asyncio.Queue(), asyncio.Queue()
@@ -836,17 +880,7 @@ def test_live_clock_runs_quarters_and_keeps_pending_updates_through_busy_boundar
             await ticks.get()
 
         price = ["original"]
-        planner = PlanningCoordinator(
-            SimpleNamespace(calculate=calculate), publish, clock=lambda: clock[0]
-        )
-        repository = SimpleNamespace(store_sources=lambda _: None, invalidate_plan=lambda: None)
-        future = SimpleNamespace(
-            current=lambda config, now, report: replace(
-                basis(config, now=now), price_version=price[0]
-            )
-        )
-        live = LiveInputs(planner, repository, future, clock=lambda: clock[0])
-        live.configure(config)
+        config, planner, live = _start_clock_controller(calculate, publish, lambda: clock[0], price)
         schedule = asyncio.create_task(live.run(asyncio.Lock(), sleep=sleep))
 
         def receive(seconds):
@@ -854,8 +888,10 @@ def test_live_clock_runs_quarters_and_keeps_pending_updates_through_busy_boundar
             clock[0] = NOW + timedelta(seconds=seconds)
             live.receive(parse_report(report_body(now=clock[0]), config, clock[0]))
 
-        async def tick(seconds, next_delay=300):
+        async def tick(seconds, next_delay=300, *, capture=True):
             """Release one scheduled boundary and wait for the subsequent timer registration."""
+            if capture:
+                receive(seconds - 1)
             clock[0] = NOW + timedelta(seconds=seconds)
             await ticks.put(None)
             assert await asyncio.wait_for(sleeps.get(), 2) == next_delay
@@ -874,7 +910,7 @@ def test_live_clock_runs_quarters_and_keeps_pending_updates_through_busy_boundar
             if not overrun:
                 release.set()
                 await planner.wait()
-            await tick(300)
+            await tick(300, capture=False)
             if overrun:
                 assert len(starts) == 1
                 clock[0] = NOW + timedelta(seconds=301)
@@ -888,7 +924,6 @@ def test_live_clock_runs_quarters_and_keeps_pending_updates_through_busy_boundar
                     NOW + timedelta(seconds=299),
                     "latest-update",
                 )
-            receive(599)
             await tick(600)
             await planner.wait()
             assert len(starts) == 2
@@ -898,35 +933,8 @@ def test_live_clock_runs_quarters_and_keeps_pending_updates_through_busy_boundar
                 "latest-update",
             )
             price[0] = "quarter-update"
-            receive(899)
-            await tick(900)
-            await planner.wait()
-            assert [start[0] for start in starts] == [
-                NOW + timedelta(seconds=2),
-                NOW + timedelta(minutes=10 if overrun else 5),
-                NOW + timedelta(minutes=15),
-            ]
-            assert starts[-1][2] == "quarter-update"
-            receive(1199)
-            await tick(1200)
-            assert len(starts) == 3
-            # A wake scheduled for 00:25 arrives after the missed 00:30 quarter.
-            receive(1859)
-            await tick(1860, next_delay=240)
-            assert len(starts) == 3
-            receive(2099)
-            await tick(2100)
-            await planner.wait()
-            assert starts[-1][0] == NOW + timedelta(minutes=35)
-            assert planner.reason == retry_reason
-            receive(2399)
-            await tick(2400)
-            await planner.wait()
-            assert starts[-1] == (
-                NOW + timedelta(minutes=40),
-                NOW + timedelta(seconds=2399),
-                "quarter-update",
-            )
+            await _assert_quarter_uses_the_latest_capture(tick, planner, starts, overrun)
+            await _assert_delayed_tick_retains_the_retry(tick, planner, starts, retry_reason)
         finally:
             release.set()
             schedule.cancel()
