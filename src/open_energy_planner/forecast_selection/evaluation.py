@@ -2,6 +2,7 @@
 
 from dataclasses import replace
 from datetime import datetime
+from functools import partial
 from math import fsum
 
 from open_energy_planner.core.units import SECONDS_PER_HOUR, WATTS_PER_KW
@@ -140,18 +141,9 @@ def score(capture, original, records, market_rows, contract, replay, seeds=()):
     )
     location = original["input_snapshot"].get("site_location")
     location = SiteLocation(**location) if location else None
+    bill_frame = partial(bill, contract, seeds=seeds, market_rows=market_rows, location=location)
     result = {
-        scenario: _score_scenario(
-            problem,
-            actual,
-            opening,
-            capture[scenario]["steps"],
-            market_rows,
-            contract,
-            replay,
-            seeds,
-            location,
-        )
+        scenario: _score_scenario(problem, actual, capture[scenario]["steps"], bill_frame, replay)
         for scenario in COMPARISON_SCENARIOS
     }
     return {
@@ -162,13 +154,11 @@ def score(capture, original, records, market_rows, contract, replay, seeds=()):
     }
 
 
-def _score_scenario(
-    problem, actual, opening, commands, market_rows, contract, replay, seeds, location
-):
+def _score_scenario(problem, actual, commands, bill_frame, replay):
     """Replay one frozen sequence with independently owned counters and inventory."""
-    stored = dict(opening)
+    stored = dict(actual[0][0].battery_start)
     counters = {}
-    bill(contract, actual[0][0], 0, 0, counters, seeds, market_rows, location)
+    bill_frame(actual[0][0], 0, 0, counters)
     opening_value = inventory(problem, stored)
     purchase = sale = bonus = wear = 0.0
     flows, tariffs = [], []
@@ -176,16 +166,7 @@ def _score_scenario(
         command = frozen_commands(commands, frame.start, frame.end)
         flow, step_wear = replay(problem, step, stored, command)
         stored = {row.device_id: row.end_kwh for row in flow.batteries}
-        amounts = bill(
-            contract,
-            frame,
-            flow.grid_import,
-            flow.grid_export,
-            counters,
-            seeds,
-            market_rows,
-            location,
-        )
+        amounts = bill_frame(frame, flow.grid_import, flow.grid_export, counters)
         purchase += amounts["purchase"]
         sale += amounts["sale"]
         bonus += amounts["bonus"]

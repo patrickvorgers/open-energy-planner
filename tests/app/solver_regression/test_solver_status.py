@@ -7,6 +7,7 @@ import pytest
 
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.adapters.highs import HighsSolver
+from open_energy_planner.optimization.adapters.highs.context import HighsModelContext
 from open_energy_planner.optimization.adapters.highs.installation import InstallationModelFactory
 from open_energy_planner.optimization.adapters.highs.solver import SolveDisposition
 from open_energy_planner.optimization.domain import SolveOptions, Status
@@ -151,10 +152,9 @@ def test_real_unbounded_native_model_is_not_reported_as_profitable_plan():
 
         def build(self, problem):
             """Return a native negative-cost ray with no finite optimum."""
-            native = highspy.Highs()
-            native.setOptionValue("output_flag", False)
-            native.addVariable(obj=-1)
-            return SimpleNamespace(context=SimpleNamespace(native=native))
+            context = HighsModelContext(problem.intervals)
+            context.native.addVariable(obj=-1)
+            return SimpleNamespace(context=context)
 
     result = HighsSolver(factory=UnboundedFactory()).solve(CORE[0].problem)
     assert result.status == Status.UNBOUNDED

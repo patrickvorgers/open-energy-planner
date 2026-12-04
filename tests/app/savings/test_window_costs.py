@@ -12,7 +12,7 @@ from aiohttp import ClientSession
 
 from open_energy_planner.savings.forecast import comparison
 from open_energy_planner.savings.scenarios import scenarios
-from open_energy_planner.savings.windows import window_summary
+from open_energy_planner.savings.windows import plan_ere_interval_credits, window_summary
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 from tests.app.contract.test_contract_app import running
 from tests.app.savings.support.scenarios import START, problem
@@ -159,6 +159,13 @@ def test_ere_uses_original_booking_and_prices_use_only_the_visible_window():
     assert [row["ere_income"] for row in costs] == pytest.approx([0, 0.2, 0.2, 0.1])
     assert costs[1]["electricity_cost"] == pytest.approx(0.25)
     assert costs[1]["net_cost_including_ere"] == pytest.approx(0.05)
+    credits = plan_ere_interval_credits(plan)
+    assert credits[0] == {"charging_kwh": 1, "estimated_income": 0}
+    assert credits[1] == pytest.approx({"charging_kwh": 1, "estimated_income": 0.2})
+    second["grid_import"] = 0.5
+    assert plan_ere_interval_credits(plan)[1] == pytest.approx(
+        {"charging_kwh": 1, "estimated_income": 0.1}
+    )
 
     original.pop("ere_credits")
     assert (
@@ -168,6 +175,7 @@ def test_ere_uses_original_booking_and_prices_use_only_the_visible_window():
     unavailable = window_summary(plan, {}, middle, end)["scenarios"]["optimizer"]["costs"]
     assert unavailable["ere_income"] is None
     assert unavailable["net_cost_including_ere"] is None
+    assert plan_ere_interval_credits(plan) == {}
 
 
 def test_inventory_keeps_reserve_useful_volume_and_original_rate():

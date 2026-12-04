@@ -9,6 +9,7 @@ from open_energy_planner.core.units import WATTS_PER_KW
 from ..appliances.ev.ere import credit_income
 from ..optimization.domain import Costs
 from ..optimization.export_bonus import settle
+from .calibration import forecast_hold_end
 from .model import BatteryFlow, InstallationPlan, InverterFlow, PVFlow
 
 DEFAULT_VALIDATION_TOLERANCE = 1e-07
@@ -129,6 +130,7 @@ class _BatteryTrajectories:
         self.tolerance = tolerance
         self.close = close
         self.stored = {unit.device_id: unit.battery.initial_kwh for unit in batteries}
+        self.first_control_group = None
         self.calibration_commands = {}
         self.wear = 0
 
@@ -137,10 +139,6 @@ class _BatteryTrajectories:
         battery = unit.battery
         tolerance = self.tolerance
         previous = self.stored[unit.device_id]
-        if unit.calibration_charge or unit.calibration_hold_until is not None:
-            _require(
-                flow.discharge_kwh <= tolerance, "Battery calibration forbids active discharge"
-            )
         _require(
             all(
                 isfinite(value) and value >= -tolerance
@@ -178,7 +176,11 @@ class _BatteryTrajectories:
         """Check rounding before the calibration group commits to its whole-watt request."""
         battery = unit.battery
         power = (flow.discharge_kwh - flow.charge_kwh) * WATTS_PER_KW / duration_hours
-        if unit.calibration_charge and self.close(flow.end_kwh, battery.capacity_kwh):
+        if (
+            unit.calibration_charge
+            and power <= 0
+            and self.close(flow.end_kwh, battery.capacity_kwh)
+        ):
             power = -ceil(max(0, -power) - WHOLE_WATT_TOLERANCE)
             _require(
                 -power <= battery.charge_limit_w + self.tolerance,
@@ -188,24 +190,47 @@ class _BatteryTrajectories:
             _require(abs(power - round(power)) <= WHOLE_WATT_TOLERANCE, "Whole-watt command")
         return power
 
+    def _check_calibration(self, unit, step, interval_index, flow):
+        """Check release against detached full and hold evidence, without native flags."""
+        if unit.calibration_due_at is not None or not (
+            unit.calibration_charge or unit.calibration_hold_until is not None
+        ):
+            return
+        duration = unit.calibration_hold_hours
+        end = unit.calibration_hold_until
+        first_control_group = interval_index == 0 or (
+            step.control_group is not None and step.control_group == self.first_control_group
+        )
+        if duration is None or end is None or step.start < end or first_control_group:
+            _require(
+                flow.discharge_kwh <= self.tolerance, "Battery calibration forbids active discharge"
+            )
+
     def check_interval(self, step, interval_index, battery_flows):
         """Build this interval's commands while checking reserve and accumulating wear."""
         duration_hours = step.duration_h
+        if interval_index == 0:
+            self.first_control_group = step.control_group
         commands = []
         for unit in self.batteries:
             battery, flow = unit.battery, battery_flows[unit.device_id]
+            self._check_calibration(unit, step, interval_index, flow)
             remaining_charge = self._checked_remaining_charge(unit, flow, duration_hours)
             power = self._checked_power(unit, flow, duration_hours)
             if unit.calibration_charge:
                 group_key = (step.control_group or interval_index, unit.device_id)
                 power = self.calibration_commands.setdefault(group_key, round(power))
                 _require(
-                    -battery.charge_limit_w <= power <= 0, "Whole-watt calibration charge limit"
+                    -battery.charge_limit_w <= power <= battery.discharge_limit_w,
+                    "Whole-watt calibration charge limit",
                 )
                 _require(
                     self.close(
                         flow.charge_kwh,
-                        min(-power * duration_hours / WATTS_PER_KW, remaining_charge),
+                        min(max(0, -power) * duration_hours / WATTS_PER_KW, remaining_charge),
+                    )
+                    and self.close(
+                        flow.discharge_kwh, max(0, power) * duration_hours / WATTS_PER_KW
                     ),
                     "Calibration charge must follow its whole-watt request until full",
                 )
@@ -399,6 +424,16 @@ def validate(problem, plan, tolerance=DEFAULT_VALIDATION_TOLERANCE):
             )
         purchase += step.buy_price * flow.grid_import
         sale += step.sell_price * flow.grid_export
+    for unit in problem.batteries:
+        if unit.calibration_due_at is not None and any(
+            battery.device_id == unit.device_id and battery.discharge_kwh > tolerance
+            for flow in plan.flows
+            for battery in flow.batteries
+        ):
+            _require(
+                forecast_hold_end(unit, problem.intervals, plan.flows) is not None,
+                "Battery calibration discharge requires a complete planned hold",
+            )
     revenue = _validate_bonus_settlement(problem, plan, settled, close)
     wear = batteries.wear
     cash = purchase - sale - revenue + wear

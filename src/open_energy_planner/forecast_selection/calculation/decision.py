@@ -40,6 +40,12 @@ def learned_is_better(windows, strategy):
     if len(windows) < MIN_DECISION_EVALUATION_WINDOWS:
         return False
     chosen = windows[-MIN_DECISION_EVALUATION_WINDOWS:]
+    _validate_decision_windows(chosen)
+    return all(_window_improves(window, strategy) for window in chosen)
+
+
+def _validate_decision_windows(chosen):
+    """Check time awareness, ordering, nonoverlap and the minimum replay length."""
     bounds = [
         (datetime.fromisoformat(row["start"]), datetime.fromisoformat(row["end"])) for row in chosen
     ]
@@ -53,23 +59,24 @@ def learned_is_better(windows, strategy):
         for start, end in bounds
     ):
         raise ValueError("Decision window is shorter than the near-horizon minimum")
-    for window in chosen:
-        baseline, candidate = window["baseline"], window["candidate"]
-        if any(
-            type(score.get(key)) not in (int, float) or not isfinite(score[key])
-            for score in (baseline, candidate)
-            for key in ("economic_cost", "corrected_import_kwh")
-        ):
-            raise ValueError("Model decision evidence must be finite")
-        if baseline["economic_cost"] - candidate["economic_cost"] <= max(
-            MIN_ABSOLUTE_DECISION_BENEFIT_CURRENCY,
-            MIN_RELATIVE_DECISION_BENEFIT_FRACTION * abs(baseline["economic_cost"]),
-        ):
-            return False
-        if (
-            strategy == Strategy.CONSUMPTION
-            and candidate["corrected_import_kwh"]
-            > baseline["corrected_import_kwh"] + CONSUMPTION_PRIORITY_TOLERANCE_KWH
-        ):
-            return False
-    return True
+
+
+def _window_improves(window, strategy):
+    """Require finite evidence, material economic gain and preserved import priority."""
+    baseline, candidate = window["baseline"], window["candidate"]
+    if any(
+        type(score.get(key)) not in (int, float) or not isfinite(score[key])
+        for score in (baseline, candidate)
+        for key in ("economic_cost", "corrected_import_kwh")
+    ):
+        raise ValueError("Model decision evidence must be finite")
+    if baseline["economic_cost"] - candidate["economic_cost"] <= max(
+        MIN_ABSOLUTE_DECISION_BENEFIT_CURRENCY,
+        MIN_RELATIVE_DECISION_BENEFIT_FRACTION * abs(baseline["economic_cost"]),
+    ):
+        return False
+    return not (
+        strategy == Strategy.CONSUMPTION
+        and candidate["corrected_import_kwh"]
+        > baseline["corrected_import_kwh"] + CONSUMPTION_PRIORITY_TOLERANCE_KWH
+    )

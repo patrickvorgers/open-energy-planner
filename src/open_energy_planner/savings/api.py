@@ -34,7 +34,7 @@ from .repricing import PlanValuations
 from .runtime import SavingsRuntime, quarter
 from .scenarios import ScenarioViews
 from .storage.adapters.sqlalchemy import SettlementStore
-from .windows import window_summary
+from .windows import plan_ere_interval_credits, window_summary
 
 DAILY_SAVINGS = web.AppKey("daily_savings", Callable)
 PLAN_WINDOW = web.AppKey("plan_window", Callable)
@@ -89,6 +89,7 @@ PLAN_VIEW_FIELDS = (
     "consumption_objective",
     "steps",
     "expected_flows",
+    "battery_calibration",
     "independent_costs",
     "comparison_names",
     "appliance_schedule",
@@ -135,6 +136,26 @@ def _overview_bounds(query, now):
     return start, end
 
 
+def _initial_tariff_evidence(snapshot):
+    """Read only the original price fields needed for the initial chart."""
+    return [
+        {
+            field: tariff[field]
+            for field in (
+                "start",
+                "end",
+                "market_price",
+                "buy_price",
+                "sell_price",
+                "price_kind",
+                "native_resolution_minutes",
+            )
+            if field in tariff
+        }
+        for tariff in snapshot["tariff_evidence"]
+    ]
+
+
 def initial_plan_view(plan):
     """Project first-chart inputs without changing or retransmitting the full archived evidence."""
     result = {field: plan[field] for field in PLAN_VIEW_FIELDS if field in plan}
@@ -153,22 +174,9 @@ def initial_plan_view(plan):
                 snapshot["problem"], plan.get("expected_flows", ())
             )
         if snapshot.get("tariff_evidence") is not None:
-            result["input_snapshot"]["tariff_evidence"] = [
-                {
-                    field: tariff[field]
-                    for field in (
-                        "start",
-                        "end",
-                        "market_price",
-                        "buy_price",
-                        "sell_price",
-                        "price_kind",
-                        "native_resolution_minutes",
-                    )
-                    if field in tariff
-                }
-                for tariff in snapshot["tariff_evidence"]
-            ]
+            result["input_snapshot"]["tariff_evidence"] = _initial_tariff_evidence(snapshot)
+    if result.get("ere"):
+        result["ere"] = {**result["ere"], "interval_credits": plan_ere_interval_credits(plan)}
     return result
 
 

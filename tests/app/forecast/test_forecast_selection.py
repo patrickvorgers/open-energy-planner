@@ -655,7 +655,6 @@ def test_three_real_shadow_windows_promote_and_a_later_loss_restores_baseline(
     from open_energy_planner.contracts.storage import ContractStore
     from open_energy_planner.forecast_selection.runtime import ModelSelection
     from open_energy_planner.forecast_selection.storage import SelectionStore
-    from open_energy_planner.planning_policy import planning_grid
     from open_energy_planner.savings.context import physical_context
     from open_energy_planner.storage.adapters.documents import SqlDocuments
     from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
@@ -710,98 +709,18 @@ def test_three_real_shadow_windows_promote_and_a_later_loss_restores_baseline(
     try:
         for window_index in range(4):
             issued = START + timedelta(days=window_index * 2)
-            intervals = tuple(
-                Interval(
-                    start,
-                    duration,
-                    (1, 0.1, 0.5)[index] if index < 3 else 0.1,
-                    0,
-                    1 if index == 1 else 0,
-                )
-                for index, (start, duration) in enumerate(planning_grid(issued))
-            )
-            end = intervals[-1].start + timedelta(hours=intervals[-1].duration_h)
-            inputs = replace(
-                template,
-                intervals=intervals,
-                terminal_valuations=(
-                    replace(
-                        template.terminal_valuations[0],
-                        window_start=end,
-                        window_end=end + timedelta(hours=24),
-                    ),
-                ),
-            )
-            solved = HighsSolver().solve(inputs)
-            snapshot = InputSnapshot(
-                "original",
-                "settings",
-                issued,
-                "measurements",
-                "forecast",
-                "prices",
-                inputs,
-                contract_version=terms.version,
-            )
-            original = plan_document(snapshot, solved, validate(inputs, solved.plan), issued)
-            original.update(comparison_bindings=bindings, market_area="NL", currency="EUR")
+            original, intervals, end = _shadow_original(template, terms, bindings, issued)
             repository.state["plan"] = original
             repository.save()
-            baseline = DemandForecast(
-                "demand",
-                "history",
-                issued,
-                "baseline",
-                tuple(ForecastStep(row.start, row.duration_h, row.load_kwh) for row in intervals),
-                (),
-            )
-            candidate = replace(
-                baseline,
-                model="candidate",
-                steps=tuple(
-                    replace(row, kwh=1 if index == 2 else 0)
-                    for index, row in enumerate(baseline.steps)
-                ),
-            )
-            choice = {
-                "family_id": "family",
-                "scope": "demand",
-                "kind": "demand",
-                "label": "Consumption",
-                "eligibility_issue": None,
-                "baseline": baseline,
-                "candidate": candidate,
-            }
+            choice = _shadow_choice(issued, intervals)
             runtime.process(original, [choice], issued)
             assert runtime.store.state["families"]["family"]["pending"] is not None
             assert runtime.rows[0]["pending_until"] == end.isoformat()
             # Only after the pair is retained do its actual load and price evidence become available.
             evidence.end = end
-            evidence.records = []
-            for quarter_index in range(1, 192):
-                start = issued + timedelta(minutes=15 * quarter_index)
-                actual_load = 1 if quarter_index == (2 if window_index < 3 else 1) else 0
-                frame = Frame(
-                    start,
-                    start + timedelta(minutes=15),
-                    {"sensor.load": actual_load},
-                    {"battery": 0},
-                    {"battery": 0},
-                    {},
-                    "recorded",
-                )
-                evidence.records.append(
-                    {"frame": frame.record(), "context": {"bindings": bindings}}
-                )
-            evidence.markets = [
-                {
-                    "start": row.start.isoformat(),
-                    "end": (row.start + timedelta(hours=row.duration_h)).isoformat(),
-                    "price": row.buy_price,
-                    "version": "published",
-                }
-                for row in intervals
-            ]
+            actual_quarter = 2 if window_index < 3 else 1
+            evidence.records = _shadow_recorded_quarters(issued, actual_quarter, bindings)
+            evidence.markets = _shadow_published_prices(intervals)
             runtime.process(original, [choice], end)
             assert runtime.preferences["family"] is (window_index == 2)
             assert runtime.rows[0]["pending_until"] is None
@@ -824,6 +743,108 @@ def test_three_real_shadow_windows_promote_and_a_later_loss_restores_baseline(
         assert len(runtime.store.state["families"]["family"]["windows"]) == 3
     finally:
         repository.close()
+
+
+def _shadow_original(template, terms, bindings, issued):
+    """Solve one original retained window with the independent scenario tariffs and inventory curve."""
+    from open_energy_planner.planning_policy import planning_grid
+
+    intervals = tuple(
+        Interval(
+            start,
+            duration,
+            (1, 0.1, 0.5)[index] if index < 3 else 0.1,
+            0,
+            1 if index == 1 else 0,
+        )
+        for index, (start, duration) in enumerate(planning_grid(issued))
+    )
+    end = intervals[-1].start + timedelta(hours=intervals[-1].duration_h)
+    inputs = replace(
+        template,
+        intervals=intervals,
+        terminal_valuations=(
+            replace(
+                template.terminal_valuations[0],
+                window_start=end,
+                window_end=end + timedelta(hours=24),
+            ),
+        ),
+    )
+    solved = HighsSolver().solve(inputs)
+    snapshot = InputSnapshot(
+        "original",
+        "settings",
+        issued,
+        "measurements",
+        "forecast",
+        "prices",
+        inputs,
+        contract_version=terms.version,
+    )
+    original = plan_document(snapshot, solved, validate(inputs, solved.plan), issued)
+    original.update(comparison_bindings=bindings, market_area="NL", currency="EUR")
+    return original, intervals, end
+
+
+def _shadow_choice(issued, intervals):
+    """Move the candidate demand spike one quarter after the baseline's forecast spike."""
+    baseline = DemandForecast(
+        "demand",
+        "history",
+        issued,
+        "baseline",
+        tuple(ForecastStep(row.start, row.duration_h, row.load_kwh) for row in intervals),
+        (),
+    )
+    candidate = replace(
+        baseline,
+        model="candidate",
+        steps=tuple(
+            replace(row, kwh=1 if index == 2 else 0) for index, row in enumerate(baseline.steps)
+        ),
+    )
+    return {
+        "family_id": "family",
+        "scope": "demand",
+        "kind": "demand",
+        "label": "Consumption",
+        "eligibility_issue": None,
+        "baseline": baseline,
+        "candidate": candidate,
+    }
+
+
+def _shadow_recorded_quarters(issued, actual_quarter, bindings):
+    """Expose a literal measured load spike only after the comparison pair has been captured."""
+    records = []
+    for quarter_index in range(1, 192):
+        start = issued + timedelta(minutes=15 * quarter_index)
+        actual_load = 1 if quarter_index == actual_quarter else 0
+        frame = Frame(
+            start,
+            start + timedelta(minutes=15),
+            {"sensor.load": actual_load},
+            {"battery": 0},
+            {"battery": 0},
+            {},
+            "recorded",
+        )
+        records.append({"frame": frame.record(), "context": {"bindings": bindings}})
+    return records
+
+
+def _shadow_published_prices(intervals):
+    """Project the fixture's published prices independently of either shadow forecast."""
+    return [
+        {
+            "start": row.start.isoformat(),
+            "end": (row.start + timedelta(hours=row.duration_h)).isoformat(),
+            "price": row.buy_price,
+            "version": "published",
+        }
+        for row in intervals
+    ]
 
 
 def test_frozen_choices_use_independent_measured_bonus_budgets():

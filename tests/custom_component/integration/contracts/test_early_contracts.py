@@ -188,12 +188,118 @@ def test_optional_history_updates_only_its_admitted_diagnostic(
     asyncio.run(scenario())
 
 
-@asynccontextmanager
-async def _recorder_demand_forecast(monkeypatch, *, source_end=None):
-    """Import a real 169-endpoint Recorder source and retain its active HA/archive context for assertions."""
+async def _seed_demand_evidence(hass, entry, url, start):
+    """Configure the real Recorder series and the app-owned household source."""
     from homeassistant.components.recorder import get_instance
     from homeassistant.components.recorder.models import StatisticMeanType
     from homeassistant.components.recorder.statistics import async_import_statistics
+
+    async_import_statistics(
+        hass,
+        {
+            "statistic_id": "sensor.home_energy",
+            "source": "recorder",
+            "name": None,
+            "has_sum": True,
+            "mean_type": StatisticMeanType.NONE,
+            "unit_of_measurement": "kWh",
+            "unit_class": "energy",
+        },
+        [
+            {
+                "start": start + timedelta(hours=index_item),
+                "sum": 100 + index_item * 0.4,
+                "state": 100 + index_item * 0.4,
+            }
+            for index_item in range(7 * 24 + 1)
+        ],
+    )
+    await get_instance(hass).async_block_till_done()
+    hass.states.async_set("sensor.home_energy", "200", {"unit_of_measurement": "kWh"})
+    hass.states.async_set("sensor.grid", "0", {"unit_of_measurement": "W"})
+    await configure_energy(
+        hass,
+        entry,
+        [
+            {
+                "type": "grid",
+                "stat_energy_from": "sensor.home_energy",
+                "stat_rate": "sensor.grid",
+            }
+        ],
+    )
+    await app_write(
+        url,
+        "sources",
+        {"bindings": [{"key": "grid.power", "entity_id": "sensor.grid", "quantity": "power"}]},
+    )
+    await app_write(
+        url,
+        "demand",
+        {
+            "timezone": hass.config.time_zone,
+            "annual_kwh": 3650,
+            "terms": [{"entity_id": "sensor.home_energy", "sign": 1}],
+            "exclusions": [],
+        },
+    )
+
+
+def _assert_demand_history_transfer(history_reports, start, target, timezone):
+    """Verify each yearly receipt, overlapping boundary and original source measurement."""
+    segments = [
+        (
+            year,
+            datetime(year, 1, 1, tzinfo=timezone) - timedelta(hours=1),
+            min(datetime(year + 1, 1, 1, tzinfo=timezone), target),
+        )
+        for year in range(start.year, target.year + 1)
+    ]
+    assert [report["basis"] for _request, report in history_reports] == [
+        "energy_history_range",
+        *["energy_history_chunk"] * len(segments),
+    ]
+    assert (
+        history_reports[0][1]["available_start"]
+        == start.replace(day=1, hour=0, minute=0, second=0, microsecond=0).isoformat()
+    )
+    assert [
+        (request["import_year"], request["start"], request["end"])
+        for request, _report in history_reports[1:]
+    ] == [
+        (year, segment_start.isoformat(), segment_end.isoformat())
+        for year, segment_start, segment_end in segments
+    ]
+    expected_hours = {
+        (start + timedelta(hours=index)).timestamp(): (
+            100 + index * 0.4,
+            100 + index * 0.4,
+        )
+        for index in range(7 * 24 + 1)
+    }
+    received_hours = {}
+    for (_request, report), (_year, segment_start, segment_end) in zip(
+        history_reports[1:], segments, strict=True
+    ):
+        actual_hours = {stamp: (cumulative, meter) for stamp, cumulative, meter in report["hours"]}
+        assert actual_hours == {
+            stamp: values
+            for stamp, values in expected_hours.items()
+            if (segment_start - timedelta(hours=1)).timestamp()
+            <= stamp
+            < (segment_end + timedelta(hours=1)).timestamp()
+        }
+        assert all(
+            stamp not in received_hours or received_hours[stamp] == values
+            for stamp, values in actual_hours.items()
+        )
+        received_hours.update(actual_hours)
+    assert received_hours == expected_hours
+
+
+@asynccontextmanager
+async def _recorder_demand_forecast(monkeypatch, *, source_end=None):
+    """Import a real 169-endpoint Recorder source and retain its active HA/archive context for assertions."""
 
     from custom_components.open_energy_planner.history import HistoryBridge
 
@@ -218,55 +324,7 @@ async def _recorder_demand_forecast(monkeypatch, *, source_end=None):
         target = now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(hours=1)
         end = source_end if source_end is not None else target
         start = end - timedelta(days=7, hours=1)
-        async_import_statistics(
-            hass,
-            {
-                "statistic_id": "sensor.home_energy",
-                "source": "recorder",
-                "name": None,
-                "has_sum": True,
-                "mean_type": StatisticMeanType.NONE,
-                "unit_of_measurement": "kWh",
-                "unit_class": "energy",
-            },
-            [
-                {
-                    "start": start + timedelta(hours=index_item),
-                    "sum": 100 + index_item * 0.4,
-                    "state": 100 + index_item * 0.4,
-                }
-                for index_item in range(7 * 24 + 1)
-            ],
-        )
-        await get_instance(hass).async_block_till_done()
-        hass.states.async_set("sensor.home_energy", "200", {"unit_of_measurement": "kWh"})
-        hass.states.async_set("sensor.grid", "0", {"unit_of_measurement": "W"})
-        await configure_energy(
-            hass,
-            entry,
-            [
-                {
-                    "type": "grid",
-                    "stat_energy_from": "sensor.home_energy",
-                    "stat_rate": "sensor.grid",
-                }
-            ],
-        )
-        await app_write(
-            url,
-            "sources",
-            {"bindings": [{"key": "grid.power", "entity_id": "sensor.grid", "quantity": "power"}]},
-        )
-        await app_write(
-            url,
-            "demand",
-            {
-                "timezone": hass.config.time_zone,
-                "annual_kwh": 3650,
-                "terms": [{"entity_id": "sensor.home_energy", "sign": 1}],
-                "exclusions": [],
-            },
-        )
+        await _seed_demand_evidence(hass, entry, url, start)
         await entry.runtime_data.sync()
         async with ClientSession(headers={"Authorization": f"Bearer {TOKEN}"}) as session:
             for _ in range(120):
@@ -279,56 +337,7 @@ async def _recorder_demand_forecast(monkeypatch, *, source_end=None):
                 await asyncio.sleep(0.05)
             else:
                 raise AssertionError(demand)
-            segments = [
-                (
-                    year,
-                    datetime(year, 1, 1, tzinfo=now.tzinfo) - timedelta(hours=1),
-                    min(datetime(year + 1, 1, 1, tzinfo=now.tzinfo), target),
-                )
-                for year in range(start.year, target.year + 1)
-            ]
-            assert [report["basis"] for _request, report in history_reports] == [
-                "energy_history_range",
-                *["energy_history_chunk"] * len(segments),
-            ]
-            assert (
-                history_reports[0][1]["available_start"]
-                == start.replace(day=1, hour=0, minute=0, second=0, microsecond=0).isoformat()
-            )
-            assert [
-                (request["import_year"], request["start"], request["end"])
-                for request, _report in history_reports[1:]
-            ] == [
-                (year, segment_start.isoformat(), segment_end.isoformat())
-                for year, segment_start, segment_end in segments
-            ]
-            expected_hours = {
-                (start + timedelta(hours=index)).timestamp(): (
-                    100 + index * 0.4,
-                    100 + index * 0.4,
-                )
-                for index in range(7 * 24 + 1)
-            }
-            received_hours = {}
-            for (_request, report), (_year, segment_start, segment_end) in zip(
-                history_reports[1:], segments, strict=True
-            ):
-                actual_hours = {
-                    stamp: (cumulative, meter) for stamp, cumulative, meter in report["hours"]
-                }
-                assert actual_hours == {
-                    stamp: values
-                    for stamp, values in expected_hours.items()
-                    if (segment_start - timedelta(hours=1)).timestamp()
-                    <= stamp
-                    < (segment_end + timedelta(hours=1)).timestamp()
-                }
-                assert all(
-                    stamp not in received_hours or received_hours[stamp] == values
-                    for stamp, values in actual_hours.items()
-                )
-                received_hours.update(actual_hours)
-            assert received_hours == expected_hours
+            _assert_demand_history_transfer(history_reports, start, target, now.tzinfo)
             assert demand["history_quality"]["usable_hours"] == 168
             yield hass, entry, root, demand
 
@@ -387,17 +396,99 @@ def test_app_demand_history_preserves_utc_year_boundary_endpoints(monkeypatch):
     asyncio.run(scenario())
 
 
+async def _seed_solar_evidence(hass, entry):
+    """Attach the original two solar sources and a supported Recorder history for only the east meter."""
+    from homeassistant.components.energy.data import async_get_manager
+    from homeassistant.components.recorder import get_instance
+    from homeassistant.components.recorder.models import StatisticMeanType
+    from homeassistant.components.recorder.statistics import async_import_statistics
+
+    sources = [
+        {
+            "type": "solar",
+            "stat_energy_from": f"sensor.roof_{name}",
+            "config_entry_solar_forecast": None,
+        }
+        for name in ("east", "west")
+    ]
+    sources.insert(
+        0,
+        {
+            "type": "grid",
+            "stat_energy_from": "sensor.grid_import",
+            "stat_energy_to": "sensor.grid_export",
+            "stat_rate": "sensor.grid",
+        },
+    )
+    await configure_energy(hass, entry, sources)
+    manager = await async_get_manager(hass)
+    for name in ("east", "west"):
+        hass.states.async_set(f"sensor.roof_{name}", "12", {"unit_of_measurement": "kWh"})
+    hass.states.async_set("sensor.grid", "0", {"unit_of_measurement": "W"})
+    end = dt_util.utcnow().replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(hours=1)
+    async_import_statistics(
+        hass,
+        {
+            "statistic_id": "sensor.roof_east",
+            "source": "recorder",
+            "name": None,
+            "has_sum": True,
+            "mean_type": StatisticMeanType.NONE,
+            "unit_of_measurement": "kWh",
+            "unit_class": "energy",
+        },
+        [
+            {
+                "start": end - timedelta(hours=3 - index_item),
+                "sum": 100 + index_item,
+                "state": 100 + index_item,
+            }
+            for index_item in range(3)
+        ],
+    )
+    await get_instance(hass).async_block_till_done()
+    return sources, manager
+
+
+async def _save_solar_evidence(url, shared):
+    """Save the same site and distinct or shared inverter mapping through the public app routes."""
+    await app_write(
+        url,
+        "sources",
+        {"bindings": [{"key": "grid.power", "entity_id": "sensor.grid", "quantity": "power"}]},
+    )
+    await app_write(
+        url,
+        "solar",
+        {
+            "sources": [
+                {
+                    "source_id": name,
+                    "entity_id": f"sensor.roof_{name}",
+                    "inverter_id": "shared" if shared else name,
+                    "capacity_w": capacity,
+                    "orientation": name,
+                }
+                for name, capacity in (("east", 2000), ("west", 3000))
+            ],
+            "inverters": (
+                [{"inverter_id": "shared", "ac_limit_w": 5000, "efficiency": 0.96}]
+                if shared
+                else [
+                    {"inverter_id": name, "ac_limit_w": capacity, "efficiency": 0.96}
+                    for name, capacity in (("east", 2000), ("west", 3000))
+                ]
+            ),
+        },
+    )
+
+
 @pytest.mark.parametrize("shared", [False, True])
 @pytest.mark.parametrize("history_error", ["unsupported_statistics", "history_unavailable"])
 def test_app_solar_configuration_prefills_energy_sources_and_reads_independent_history(
     shared, history_error, monkeypatch
 ):
     """Configure two app-owned PV sources with separate or shared converters. Real Recorder flags unsupported history only for roof_west."""
-    from homeassistant.components.energy.data import async_get_manager
-    from homeassistant.components.recorder import get_instance
-    from homeassistant.components.recorder.models import StatisticMeanType
-    from homeassistant.components.recorder.statistics import async_import_statistics
-
     from custom_components.open_energy_planner.history import HistoryBridge
 
     original_capture = HistoryBridge.capture
@@ -414,85 +505,8 @@ def test_app_solar_configuration_prefills_energy_sources_and_reads_independent_h
     async def scenario():
         """Exercise actual Energy preferences, Recorder and authenticated app configuration in isolated HA."""
         async with running_chain(live=True, recorder=True) as (hass, entry, url, root):
-            sources = [
-                {
-                    "type": "solar",
-                    "stat_energy_from": f"sensor.roof_{name}",
-                    "config_entry_solar_forecast": None,
-                }
-                for name in ("east", "west")
-            ]
-            sources.insert(
-                0,
-                {
-                    "type": "grid",
-                    "stat_energy_from": "sensor.grid_import",
-                    "stat_energy_to": "sensor.grid_export",
-                    "stat_rate": "sensor.grid",
-                },
-            )
-            await configure_energy(hass, entry, sources)
-            manager = await async_get_manager(hass)
-            for name in ("east", "west"):
-                hass.states.async_set(f"sensor.roof_{name}", "12", {"unit_of_measurement": "kWh"})
-            hass.states.async_set("sensor.grid", "0", {"unit_of_measurement": "W"})
-            end = dt_util.utcnow().replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(
-                hours=1
-            )
-            async_import_statistics(
-                hass,
-                {
-                    "statistic_id": "sensor.roof_east",
-                    "source": "recorder",
-                    "name": None,
-                    "has_sum": True,
-                    "mean_type": StatisticMeanType.NONE,
-                    "unit_of_measurement": "kWh",
-                    "unit_class": "energy",
-                },
-                [
-                    {
-                        "start": end - timedelta(hours=3 - index_item),
-                        "sum": 100 + index_item,
-                        "state": 100 + index_item,
-                    }
-                    for index_item in range(3)
-                ],
-            )
-            await get_instance(hass).async_block_till_done()
-            await app_write(
-                url,
-                "sources",
-                {
-                    "bindings": [
-                        {"key": "grid.power", "entity_id": "sensor.grid", "quantity": "power"}
-                    ]
-                },
-            )
-            await app_write(
-                url,
-                "solar",
-                {
-                    "sources": [
-                        {
-                            "source_id": name,
-                            "entity_id": f"sensor.roof_{name}",
-                            "inverter_id": "shared" if shared else name,
-                            "capacity_w": capacity,
-                            "orientation": name,
-                        }
-                        for name, capacity in (("east", 2000), ("west", 3000))
-                    ],
-                    "inverters": (
-                        [{"inverter_id": "shared", "ac_limit_w": 5000, "efficiency": 0.96}]
-                        if shared
-                        else [
-                            {"inverter_id": name, "ac_limit_w": capacity, "efficiency": 0.96}
-                            for name, capacity in (("east", 2000), ("west", 3000))
-                        ]
-                    ),
-                },
-            )
+            sources, manager = await _seed_solar_evidence(hass, entry)
+            await _save_solar_evidence(url, shared)
             # East discovers monthly coverage, then imports its annual chunk.
             # The third independent request diagnoses unsupported west statistics.
             await entry.runtime_data.sync()
@@ -523,6 +537,84 @@ def test_app_solar_configuration_prefills_energy_sources_and_reads_independent_h
     asyncio.run(scenario())
 
 
+async def _prepare_installation_sources(hass, entry, batteries):
+    """Populate the original real HA Energy memberships and return the household terms."""
+    for entity, value, unit in (
+        ("sensor.grid", 0, "W"),
+        ("sensor.house", 1234, "kWh"),
+        ("sensor.export", 0, "kWh"),
+        *((f"sensor.soc{index_item}", 50, "%") for index_item in range(batteries)),
+        *((f"sensor.power{index_item}", 0, "W") for index_item in range(batteries)),
+    ):
+        hass.states.async_set(entity, str(value), {"unit_of_measurement": unit})
+    return await configure_energy(
+        hass,
+        entry,
+        [
+            {
+                "type": "grid",
+                "stat_energy_from": "sensor.house",
+                "stat_energy_to": "sensor.export",
+                "stat_rate": "sensor.grid",
+            },
+            *[
+                {
+                    "type": "battery",
+                    "stat_energy_from": f"sensor.discharge{index_item}",
+                    "stat_energy_to": f"sensor.charge{index_item}",
+                    "stat_soc": f"sensor.soc{index_item}",
+                    "stat_rate": f"sensor.power{index_item}",
+                    "capacity": 5,
+                }
+                for index_item in range(batteries)
+            ],
+        ],
+    )
+
+
+async def _save_installation_evidence(url, timezone, terms, batteries):
+    """Persist the requested battery count without creating HA helper entities."""
+    await app_write(
+        url,
+        "demand",
+        {
+            "timezone": timezone,
+            "annual_kwh": 3500,
+            "terms": terms,
+            "exclusions": [],
+        },
+    )
+    await app_write(url, "solar", {"sources": [], "inverters": []})
+    await app_write(
+        url,
+        "installation",
+        {
+            "grid_power_entity": "sensor.grid",
+            "import_limit_w": 5000,
+            "export_limit_w": 3000,
+            "grid_export_entity": "sensor.export",
+            "batteries": [
+                {
+                    "device_id": f"battery{index_item}",
+                    "inverter_id": f"inv{index_item}",
+                    "energy_entity": f"sensor.discharge{index_item}",
+                    "charge_energy_entity": f"sensor.charge{index_item}",
+                    "soc_entity": f"sensor.soc{index_item}",
+                    "power_entity": f"sensor.power{index_item}",
+                    "capacity_kwh": 5,
+                    "charge_limit_w": 2000,
+                    "discharge_limit_w": 2000,
+                }
+                for index_item in range(batteries)
+            ],
+            "inverters": [
+                {"inverter_id": f"inv{index_item}", "ac_limit_w": 2000, "efficiency": 0.96}
+                for index_item in range(batteries)
+            ],
+        },
+    )
+
+
 @pytest.mark.parametrize("batteries", [0, 2])
 def test_app_installation_saves_optional_batteries_without_helpers(batteries):
     """The app installation API persists zero/two independent batteries and grid limits, deriving only required roles and matching HA targets."""
@@ -530,76 +622,8 @@ def test_app_installation_saves_optional_batteries_without_helpers(batteries):
     async def scenario():
         """Exercise real HA sensor capture and entity reconciliation from app settings without production devices."""
         async with running_chain(live=True, recorder=True) as (hass, entry, url, root):
-            for entity, value, unit in (
-                ("sensor.grid", 0, "W"),
-                ("sensor.house", 1234, "kWh"),
-                ("sensor.export", 0, "kWh"),
-                *((f"sensor.soc{index_item}", 50, "%") for index_item in range(batteries)),
-                *((f"sensor.power{index_item}", 0, "W") for index_item in range(batteries)),
-            ):
-                hass.states.async_set(entity, str(value), {"unit_of_measurement": unit})
-            terms = await configure_energy(
-                hass,
-                entry,
-                [
-                    {
-                        "type": "grid",
-                        "stat_energy_from": "sensor.house",
-                        "stat_energy_to": "sensor.export",
-                        "stat_rate": "sensor.grid",
-                    },
-                    *[
-                        {
-                            "type": "battery",
-                            "stat_energy_from": f"sensor.discharge{index_item}",
-                            "stat_energy_to": f"sensor.charge{index_item}",
-                            "stat_soc": f"sensor.soc{index_item}",
-                            "stat_rate": f"sensor.power{index_item}",
-                            "capacity": 5,
-                        }
-                        for index_item in range(batteries)
-                    ],
-                ],
-            )
-            await app_write(
-                url,
-                "demand",
-                {
-                    "timezone": hass.config.time_zone,
-                    "annual_kwh": 3500,
-                    "terms": terms,
-                    "exclusions": [],
-                },
-            )
-            await app_write(url, "solar", {"sources": [], "inverters": []})
-            await app_write(
-                url,
-                "installation",
-                {
-                    "grid_power_entity": "sensor.grid",
-                    "import_limit_w": 5000,
-                    "export_limit_w": 3000,
-                    "grid_export_entity": "sensor.export",
-                    "batteries": [
-                        {
-                            "device_id": f"battery{index_item}",
-                            "inverter_id": f"inv{index_item}",
-                            "energy_entity": f"sensor.discharge{index_item}",
-                            "charge_energy_entity": f"sensor.charge{index_item}",
-                            "soc_entity": f"sensor.soc{index_item}",
-                            "power_entity": f"sensor.power{index_item}",
-                            "capacity_kwh": 5,
-                            "charge_limit_w": 2000,
-                            "discharge_limit_w": 2000,
-                        }
-                        for index_item in range(batteries)
-                    ],
-                    "inverters": [
-                        {"inverter_id": f"inv{index_item}", "ac_limit_w": 2000, "efficiency": 0.96}
-                        for index_item in range(batteries)
-                    ],
-                },
-            )
+            terms = await _prepare_installation_sources(hass, entry, batteries)
+            await _save_installation_evidence(url, hass.config.time_zone, terms, batteries)
             await entry.runtime_data.sync()
             await hass.async_block_till_done()
             async with (

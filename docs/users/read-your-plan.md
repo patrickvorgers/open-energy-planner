@@ -54,6 +54,8 @@ Above zero, the chart shows supply from solar production, grid import and batter
 
 The complete balance sums to zero before visual rounding or hiding series. Lines show SoC on the right axis. Bars show mean kW per quarter. Partial quarters identify their covered period in the tooltip.
 
+The Optimizer and Battery plan tooltips show calibration and its configured hold duration next to the battery name. The forecast assumes the planned charge and hold succeed. Home Assistant must provide measured completion before a new live plan can apply the post-calibration discharge.
+
 Hover over a date, focus it with the keyboard or tap it to see its energy totals. The **Optimizer** and **Battery self-consumption** day tooltips also show the expected benefit versus **Without battery** for the visible planned hours of that day. A negative amount means the scenario costs more than the baseline. The comparison uses the original plan's contract rates and displays **Unavailable** when comparable costs are missing.
 
 The blue **Zero on the meter** strip above the Optimizer time labels marks when the selected plan schedules that mode. Gaps mean it is inactive. Point to a blue block, focus it with the keyboard or tap it to see the full planned time range. The strip follows the visible chart range. Its schedule describes planned control, while the bars show expected energy flows.
@@ -67,6 +69,19 @@ additional bookable energy over the whole provider period. A new period can use
 historical rates of charging and import before the first measurement posts.
 A manual charging session uses the normal EV request and replanning controls.
 OEP keeps the ERE estimate separate from supplier costs and battery **Savings**.
+
+In **Price inputs**, selecting a quarter with planned ERE charging shows
+**Import rate incl. ERE** directly below **Import rate**, mirroring the
+placement of **Export rate incl. bonus**. It subtracts the portion of the
+booking-period estimate allocated to the charging interval per participating
+EV kWh. It can include a partial credit or zero credit.
+If a quarter contains more than one charging fragment, these rates are
+weighted by the planned participating EV energy.
+
+Enable **Import rate incl. ERE** under **Chart series** to show the estimate as
+a dashed line during scheduled charging. The line is off by default. Supplier
+import rates, price rankings and energy costs continue to use the original
+electricity rates.
 
 ### Read the battery plan
 

@@ -263,10 +263,16 @@ def test_a_batch_never_deletes_more_than_128_documents_across_companion_families
         deleted = maintain_documents(maintenance, NOW)
         assert 0 <= deleted <= 128
         removed.append(deleted)
-        for index in range(0, len(names), 2):
-            assert solar.exists(names[index]) == solar.exists(names[index + 1])
+        with engine.connect() as connection:
+            remaining = set(
+                connection.scalars(select(DOCUMENTS.c.name).where(DOCUMENTS.c.namespace == "solar"))
+            )
+        assert all(
+            (forecast in remaining) == (companion in remaining)
+            for forecast, companion in zip(names[::2], names[1::2], strict=True)
+        )
     assert removed[0] > 0 and sum(removed) == 260
-    assert all(not solar.exists(name) for name in names)
+    assert not remaining
 
 
 def test_cross_family_cycles_are_retained_and_old_assessment_chains_can_be_collected(settlement):
@@ -300,6 +306,22 @@ def test_removed_family_releases_the_next_family_in_the_same_batch(settlement):
     assert maintain_documents(maintenance, NOW) == 2
     assert not solar.exists(first)
     assert not solar.exists(second)
+
+
+def test_same_hash_in_other_namespace_remains_an_external_owner_until_removed(settlement):
+    """The solar document protects demand despite sharing its hash; the next page can remove demand."""
+    _runtime, _store, maintenance, engine, _plans = settlement
+    demand, solar = SqlDocuments(engine, "demand"), SqlDocuments(engine, "solar")
+    identity = "f" * 64
+    demand_name = archived(demand, "forecast", identity, {"kwh": 0.125})
+    solar_name = archived(solar, "forecast", identity, {"version": identity})
+    finish_index(maintenance)
+
+    assert maintain_documents(maintenance, NOW) == 1
+    assert demand.read(demand_name) == {"kwh": 0.125}
+    assert not solar.exists(solar_name)
+    assert maintain_documents(maintenance, NOW) == 1
+    assert not demand.exists(demand_name)
 
 
 def test_interrupted_family_deletion_rolls_back_documents_links_metadata_and_cursor(settlement):

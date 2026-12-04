@@ -1,6 +1,7 @@
 """Synthetic activity evidence through the same publishers used by real background work."""
 
 import asyncio
+from contextlib import suppress
 from datetime import UTC, datetime, timedelta
 from time import monotonic
 from uuid import uuid4
@@ -26,10 +27,9 @@ def register(app):
         await response.prepare(request)
         await response.write(b"PRIVATE_ACTIVITY_ERROR_BODY")
         await error_body_release.wait()
-        try:
+        # Browser cancellation intentionally closes the fixture response before release.
+        with suppress(ConnectionResetError):
             await response.write_eof()
-        except ConnectionResetError:
-            pass
         return response
 
     async def release_error_body(_request):
@@ -234,6 +234,41 @@ def register(app):
     app.router.add_post("/_test/activity-plan", plan_link)
 
 
+async def _seed_previous_activity_day(events, seed_time):
+    """Populate the preceding day for cursor and selection tests."""
+    for activity_index in range(32):
+        events.clock = lambda activity_index=activity_index: (
+            seed_time - timedelta(days=1, minutes=32 - activity_index)
+        )
+        identity = await events.start(
+            "prices:nord_pool", "prices", f"Earlier-day prices {activity_index}"
+        )
+        await events.finish(identity, Outcome.COMPLETED, "Synthetic prices accepted.", usable=True)
+
+
+async def _seed_current_price_activity(events, seed_time):
+    """Create the two current pages with distinct providers and one unfinished row."""
+    for activity_index in range(104):
+        events.clock = lambda activity_index=activity_index: (
+            seed_time - timedelta(minutes=110 - activity_index)
+        )
+        owner, title, provider = "prices:nord_pool", "Fetch published prices", "Nord Pool"
+        if activity_index == 103:
+            owner, title, provider = "prices:jeroen_nl:NL", "Fetch price forecast", "Jeroen.nl"
+        elif activity_index == 102:
+            owner, provider = "prices:epex_predictor:NL", "EpexPredictor"
+            title = "Fetch price forecast for the next planning horizon and retain previously accepted prices"
+        identity = await events.start(owner, "prices", title)
+        if activity_index == 50:
+            continue
+        await events.finish(
+            identity,
+            Outcome.COMPLETED,
+            f"Adapter: {provider}. Market: NL. Price data accepted.",
+            usable=True,
+        )
+
+
 async def seed(app):
     """Seed the Amsterdam scenario's pinned local day, recovery and upcoming work."""
     events = app[EVENTS]
@@ -245,35 +280,8 @@ async def seed(app):
         .astimezone(UTC)
     )
     try:
-        for activity_index in range(32):
-            events.clock = lambda activity_index=activity_index: (
-                seed_time - timedelta(days=1, minutes=32 - activity_index)
-            )
-            identity = await events.start(
-                "prices:nord_pool", "prices", f"Earlier-day prices {activity_index}"
-            )
-            await events.finish(
-                identity, Outcome.COMPLETED, "Synthetic prices accepted.", usable=True
-            )
-        for activity_index in range(104):
-            events.clock = lambda activity_index=activity_index: (
-                seed_time - timedelta(minutes=110 - activity_index)
-            )
-            owner, title, provider = "prices:nord_pool", "Fetch published prices", "Nord Pool"
-            if activity_index == 103:
-                owner, title, provider = "prices:jeroen_nl:NL", "Fetch price forecast", "Jeroen.nl"
-            elif activity_index == 102:
-                owner, provider = "prices:epex_predictor:NL", "EpexPredictor"
-                title = "Fetch price forecast for the next planning horizon and retain previously accepted prices"
-            identity = await events.start(owner, "prices", title)
-            if activity_index == 50:
-                continue
-            await events.finish(
-                identity,
-                Outcome.COMPLETED,
-                f"Adapter: {provider}. Market: NL. Price data accepted.",
-                usable=True,
-            )
+        await _seed_previous_activity_day(events, seed_time)
+        await _seed_current_price_activity(events, seed_time)
         events.clock = lambda: seed_time - timedelta(minutes=3)
         identity = await events.start("weather", "weather", "Fetch weather")
         await events.finish(
@@ -301,3 +309,5 @@ async def seed(app):
     events.availability("prices:jeroen_nl:NL", Health.AVAILABLE, "NL forecast is usable.")
     events.scheduled("weather", "weather", "Fetch weather", now + timedelta(minutes=55))
     events.scheduled("models", "training", "Later model training", now + timedelta(hours=7))
+    # The first browser read must see the prepared history, even on a slow test host.
+    await events.flush()

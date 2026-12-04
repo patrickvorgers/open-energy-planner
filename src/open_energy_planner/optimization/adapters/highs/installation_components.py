@@ -8,6 +8,8 @@ from open_energy_planner.core.units import WATTS_PER_KW
 from open_energy_planner.installation.model import BatteryState, InstallationProblem, PVUnit
 from open_energy_planner.solar.calculation.model import SolarInverter
 
+from .calibration import add_calibration_constraints
+
 
 def allocate(context, identity, names, binaries=()):
     """Allocate one model-owned binding. Native expressions never escape this solver adapter."""
@@ -143,11 +145,11 @@ class BusBattery:
         context.require_binding(binding, "bat:" + self.unit.device_id)
         variables = binding.variables
         clipping = context.binding("inv:" + self.unit.inverter_id).variables["clip"]
+        groups = controls(context.intervals)
         if self.unit.calibration_charge or self.unit.calibration_hold_until is not None:
-            for discharge in variables["discharge"]:
-                context.native.addConstr(discharge == 0)
+            add_calibration_constraints(context, binding, self.unit, groups)
         requested_powers = {}
-        for interval_index, first in enumerate(controls(context.intervals)):
+        for interval_index, first in enumerate(groups):
             self._add_storage_constraints(
                 context, variables, clipping[interval_index], interval_index
             )

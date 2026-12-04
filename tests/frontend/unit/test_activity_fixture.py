@@ -2,6 +2,7 @@
 
 import asyncio
 from datetime import datetime
+from threading import Event
 from types import SimpleNamespace
 
 import pytest
@@ -84,7 +85,6 @@ def test_activity_fixture_history_matches_installation_day(
         try:
             async with TestClient(TestServer(app)) as client:
                 await activity_fixture.seed(app)
-                await events.flush()
                 response = await client.get("/v1/activities", params={"day": day})
                 assert response.status == 200
                 first = await response.json()
@@ -159,5 +159,49 @@ def test_activity_fixture_new_work_precedes_seeds(tmp_path, monkeypatch, instant
                 assert any(row["context"].get("plan_id") == "fixture-plan" for row in rows)
         finally:
             repository.close()
+
+    asyncio.run(scenario())
+
+
+def test_browser_fixture_waits_for_the_first_real_history_write(tmp_path, monkeypatch):
+    """The test server cannot expose an incomplete Activity page while its archive writer is blocked."""
+
+    async def scenario():
+        """Release one native SQLite write explicitly and keep the original event loop responsive."""
+        repo = SqlPlanRepository(tmp_path)
+        app = web.Application()
+        events = register(
+            app,
+            repo.engine,
+            SimpleNamespace(document=lambda: {"notifications": []}),
+            lambda: "Europe/Amsterdam",
+        )
+        activity_fixture.register(app)
+        entered, release = Event(), Event()
+        write = events.store.write
+
+        def blocked_write(row, now):
+            """Delay real persistence until the test has observed the fixture startup state."""
+            entered.set()
+            if not release.wait(5):
+                raise TimeoutError("The synthetic Activity history writer was not released")
+            write(row, now)
+
+        monkeypatch.setattr(events.store, "write", blocked_write)
+        try:
+            async with TestClient(TestServer(app)) as client:
+                seeded = asyncio.create_task(activity_fixture.seed(app))
+                try:
+                    assert await asyncio.to_thread(entered.wait, 5)
+                    assert not seeded.done()
+                finally:
+                    release.set()
+                    await seeded
+                response = await client.get("/v1/activities", params={"limit": 25})
+                assert response.status == 200
+                page = await response.json()
+                assert len(page["activities"]) == 25 and page["next"] is not None
+        finally:
+            repo.close()
 
     asyncio.run(scenario())
