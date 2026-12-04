@@ -337,9 +337,21 @@ that database in the app backup. JSON model parameters avoid executable pickle.
 The shared backend transfer includes these documents. See the
 [database dictionary](DATABASE-SCHEMA.md) and [archive contract](PLAN-ARCHIVE.md).
 
-Production `--live` wiring enables the default temperature source only after
-demand configuration and an HA location report exist. Historical weather is cached
-daily, future weather is refreshed hourly, and failures retry after 30 minutes.
+Production `--live` wiring enables historical temperature requests once demand
+configuration and a Home Assistant location are available. While either is
+missing, the historical temperature worker checks eligibility every 30 seconds.
+After a provider response it normally waits an hour, including after an empty
+or discarded result. After a provider failure it waits 30 minutes before
+checking eligibility again. It installs temperatures only for the current
+eligible site, but it can report a failed historical temperature request after
+the site changes.
+
+Live weather normally refreshes hourly and retries failures after 30 minutes.
+A changed site or a re-enabled live weather consumer starts with a fresh
+deadline. The live weather and historical original-forecast workers discard
+superseded provider results and suppress errors from superseded requests. The
+live weather worker publishes availability and its next refresh only for the
+current eligible target.
 Calendar/startup forecasts remain available during provider outages. External
 data access terms remain applicable. This is not a promise of unrestricted hosted
 commercial API access. Tests use fixtures and make no external weather calls.

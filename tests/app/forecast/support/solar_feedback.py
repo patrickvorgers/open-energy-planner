@@ -4,6 +4,7 @@ from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from math import fsum
 
+from open_energy_planner.demand.calculation.model import digest
 from open_energy_planner.forecast_quality.daily import DailyForecastArchive
 from open_energy_planner.forecast_quality.history import HistoryArchive
 from open_energy_planner.solar.calculation.model import (
@@ -16,6 +17,41 @@ from open_energy_planner.solar.storage import SolarStore
 from open_energy_planner.solar.wire import configuration_document
 from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
+from tests.ha_contract.support.metadata import setup_metadata
+
+SOLAR_METER_ENTITY = "sensor.synthetic_pv"
+
+
+def solar_meter_catalogue(*, entity_id=SOLAR_METER_ENTITY, name="Synthetic roof"):
+    """Return a fresh UTC Energy catalogue for a configured Solar Recorder meter."""
+    metadata = setup_metadata()
+    metadata["timezone"] = "UTC"
+    metadata["entities"].append(
+        {
+            "entity_id": entity_id,
+            "name": name,
+            "unit": "kWh",
+            "device_id": "synthetic-meter",
+            "device_class": "energy",
+            "state_class": "total_increasing",
+        }
+    )
+    metadata["suggestions"].update(
+        solar=True,
+        solar_sources=[entity_id],
+        terms=[
+            {"entity_id": "sensor.import", "sign": 1},
+            {"entity_id": entity_id, "sign": 1},
+        ],
+        solar_configurations=[
+            {
+                "entity_id": entity_id,
+                "providers": [],
+                "issue": "solar_configuration_not_available",
+            }
+        ],
+    )
+    return metadata
 
 
 def _archive_forecasts(solar, start, configuration, actual):
@@ -150,11 +186,11 @@ def seed(path, *, active=False, hybrid=False, feedback=True):
     actual = (0,) * 6 + (0.1, 0.25, 0.5, 0.8, 1.1, 1.4, 1.5, 1.4, 1.1, 0.8, 0.5, 0.2) + (0,) * 6
     assert len(actual) == 24
     source = {
-        "entity_id": "sensor.synthetic_pv",
+        "entity_id": SOLAR_METER_ENTITY,
         "device_id": "synthetic-meter",
         "unit": "kWh",
-        "version": "c" * 64,
     }
+    source["version"] = digest(source)
     with closing(SqlPlanRepository(path)) as repository:
         documents = SqlDocuments(repository.engine, "demand")
         solar = SolarStore(SqlDocuments(repository.engine, "solar"))
