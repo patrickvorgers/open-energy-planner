@@ -8,23 +8,31 @@ import pytest
 
 from open_energy_planner.app import _prepare_live_appliances
 from open_energy_planner.appliances.ev.ere import (
+    CONFIGURATION_ERROR,
     BookingCredit,
     MeterEvidence,
     meter_evidence,
     period_bounds,
+    settings,
 )
 from open_energy_planner.appliances.ev.model import EVFlow, refine
+from open_energy_planner.demand.calculation.composition import LoadComponent, LoadStep
 from open_energy_planner.history.importer import CumulativeHistory, EnergyEndpoint
+from open_energy_planner.installation.commands import plan_document
 from open_energy_planner.installation.model import (
     InstallationFlow,
     InstallationPlan,
     InstallationProblem,
     PVUnit,
 )
+from open_energy_planner.installation.validation import validate
+from open_energy_planner.optimization.adapters.highs import HighsSolver
 from open_energy_planner.optimization.adapters.highs.ere import _timing
 from open_energy_planner.optimization.domain import Costs, Interval
 from open_energy_planner.planning import InputSnapshot
+from open_energy_planner.savings.windows import plan_ere_interval_credits, window_summary
 from open_energy_planner.solar.calculation.model import SolarInverter
+from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 from tests.app.ev.support.solver import START, solve, work
 
 ZONE = "Europe/Amsterdam"
@@ -32,6 +40,13 @@ YEAR_START = datetime(2025, 12, 31, 23, tzinfo=UTC)
 APRIL_START = datetime(2026, 3, 31, 22, tzinfo=UTC)
 JULY_START = datetime(2026, 6, 30, 22, tzinfo=UTC)
 HOUR = timedelta(hours=1)
+
+
+@pytest.mark.parametrize("rate", [True, -1, 0, 101, float("nan"), float("inf"), 10**400])
+def test_invalid_booking_rates_keep_the_owned_validation_message(rate):
+    """Reject every invalid rate before attempting a lossy numeric conversion."""
+    with pytest.raises(ValueError, match=CONFIGURATION_ERROR):
+        settings({"period": "year", "rate": rate})
 
 
 def endpoints(*rows):
@@ -254,3 +269,97 @@ def test_ineligible_work_cannot_unlock_another_chargers_credit():
     plan = solve(replace(inputs, ere_credits=(credit,)))
     assert plan.costs.ere_income == 0
     assert plan.flows[0].ev[0].ac_kwh == pytest.approx(1)
+
+
+def _capped_recorder_credit(inputs, policy):
+    """Admit independent charger and gross-import counters under the selected Energy roles."""
+    trailing = START - timedelta(days=28)
+    charger = CumulativeHistory(
+        "sensor.charger", endpoints((YEAR_START, 10), (trailing, 30), (START, 30))
+    )
+    imported = CumulativeHistory(
+        "sensor.import", endpoints((YEAR_START, 100), (trailing, 100), (START, 100))
+    )
+    catalogue = {
+        "country": "NL",
+        "timezone": ZONE,
+        "suggestions": {"settlement": {"imports": [imported.entity_id]}},
+    }
+    points = [{"id": "point-a", "energy_entity": charger.entity_id, "ere": settings(policy)}]
+    demand = SimpleNamespace(histories={imported.entity_id: imported})
+    consumers = SimpleNamespace(histories={charger.entity_id: charger}, options=())
+    evidence = meter_evidence(points, catalogue, demand, consumers)
+    (credit,) = evidence.project(inputs)
+    assert credit.base_import == 0
+    assert credit.base_charge == 20
+    return credit
+
+
+def _archive_ere_plan(problem, tmp_path):
+    """Solve, independently validate and persist the original booking and physical flows."""
+    (car,) = problem.ev_work
+    zeros = tuple(LoadStep(step.start, step.duration_h, 0) for step in problem.intervals)
+    snapshot = InputSnapshot(
+        "source",
+        "configuration",
+        START,
+        "meter",
+        "forecast",
+        "tariff",
+        problem,
+        ev_evidence=(
+            {
+                "work": {
+                    "point_id": car.point_id,
+                    "vehicle_id": car.vehicle_id,
+                    "session_id": car.session_id,
+                },
+                "energy_entity": "sensor.charger",
+            },
+        ),
+        load_components=(
+            LoadComponent(None, "household", zeros, zeros),
+            LoadComponent("sensor.charger", "meter", zeros, zeros),
+        ),
+    )
+    result = HighsSolver().solve(problem)
+    costs = validate(problem, result.plan)
+    assert costs.ere_income == pytest.approx(0.2)
+    document = plan_document(snapshot, result, costs, START)
+    repository = SqlPlanRepository(tmp_path)
+    try:
+        repository.state["plan"] = document
+        repository.save()
+    finally:
+        repository.close()
+    reopened = SqlPlanRepository(tmp_path)
+    try:
+        retained = reopened.get_plan(document["plan_id"])
+    finally:
+        reopened.close()
+    assert retained["input_sha256"] == snapshot.digest
+    return retained
+
+
+def test_selected_recorder_counters_keep_the_original_ere_in_saved_windows(tmp_path):
+    """A grid-backed quarter earns ERE, including the same retained amount in costs and detail."""
+    inputs = two_quarters()
+    policy = {"period": "year", "rate": 0.2}
+    credit = _capped_recorder_credit(inputs, policy)
+    retained = _archive_ere_plan(replace(inputs, ere_credits=(credit,)), tmp_path)
+    policy["rate"] = 0.8
+    (booking,) = retained["input_snapshot"]["problem"]["ere_credits"]
+    assert booking["rate"] == 0.2
+    first, halfway, end = (
+        START + timedelta(minutes=15),
+        START + timedelta(minutes=22, seconds=30),
+        START + timedelta(minutes=30),
+    )
+    costs = [
+        window_summary(retained, {}, left, right)["scenarios"]["optimizer"]["costs"]["ere_income"]
+        for left, right in ((START, first), (first, end), (START, end), (halfway, end))
+    ]
+    assert costs == pytest.approx([0, 0.2, 0.2, 0.1])
+    estimates = plan_ere_interval_credits(retained)
+    assert sum(row["charging_kwh"] for row in estimates.values()) == pytest.approx(1)
+    assert sum(row["estimated_income"] for row in estimates.values()) == pytest.approx(0.2)
