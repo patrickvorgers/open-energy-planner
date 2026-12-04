@@ -491,6 +491,64 @@ def test_failed_live_weather_refresh_retries_without_reissuing_unchanged_evidenc
     assert "Synthetic invalid provider data" not in caplog.text
 
 
+@pytest.mark.parametrize("fails", [False, True])
+def test_superseded_live_weather_does_not_publish_health_or_schedule(tmp_path, monkeypatch, fails):
+    """The live weather worker discards old-site success and failure alike."""
+    from open_energy_planner.activities.api import EVENTS
+    from open_energy_planner.activities.events import Events
+    from open_energy_planner.storage.adapters.activities import ActivityStore
+
+    runtime = SolarRuntime(make_store(tmp_path, SolarStore))
+    runtime.configure(plant())
+    current = replace(SITE, longitude=7)
+    live = SimpleNamespace(report=SimpleNamespace(location=SITE))
+    calls = []
+
+    async def read(location, now):
+        calls.append(location)
+        if location == SITE:
+            live.report = SimpleNamespace(location=current)
+            if fails:
+                raise ValueError("Invalid old-site forecast response")
+        return weather(now)
+
+    @asynccontextmanager
+    async def factory():
+        yield SimpleNamespace(read=read)
+
+    async def scenario():
+        clock, sleeps, resume = controlled_poll(monkeypatch)
+        app = solar_app(runtime, live=live, weather_factory=factory)
+        events = Events(ActivityStore(runtime.store.documents.engine), lambda: clock[0])
+        app[EVENTS] = events
+        lifecycle = app.cleanup_ctx[1](app)
+        await anext(lifecycle)
+        try:
+            assert await asyncio.wait_for(sleeps.get(), 3) == 5
+            assert calls == [SITE]
+            assert not runtime.weather
+            terminal = [
+                row["value"]["state"]
+                for row in events.replay
+                if row["topic"] == "activity" and row["value"]["state"] != "running"
+            ]
+            assert terminal == ["skipped"]
+            assert "solar-weather" not in events.health
+            assert "solar-weather:weather" not in events.schedules
+
+            clock[0] += timedelta(seconds=5)
+            resume.put_nowait(None)
+            assert await asyncio.wait_for(sleeps.get(), 3) == 5
+            assert calls == [SITE, current]
+            assert runtime.weather == weather(clock[0])
+            assert events.health["solar-weather"]["state"] == "available"
+        finally:
+            await lifecycle.aclose()
+            await events.close()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("refresh_trigger", ["utc_day", "site"])
 def test_empty_historical_weather_waits_for_original_cache_invalidation(refresh_trigger, caplog):
     """An empty archive remains cached for its day/site. A later genuine archive result announces recovery."""
