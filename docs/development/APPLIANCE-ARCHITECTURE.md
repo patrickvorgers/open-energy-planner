@@ -209,8 +209,11 @@ The demand namespace retains the historical `consumer-weather-model-*`,
 `consumer-weather-selection-*` documents. The retained `weather_learning.py`
 comparison helper can still write these research archives. Production component
 selection uses `forecast_selection/accuracy.py`, its `accuracy-pending-*` and
-`accuracy-day-*` evidence and derived `device-replay-*` history. Old weather pointers cannot authorize production
-selection. See the [database dictionary](DATABASE-SCHEMA.md) for retained contracts.
+`accuracy-day-*` evidence and derived `device-replay-*` history. A component forecast
+shares the same captured weather, time and grid across its candidate models.
+The daily comparison binds that forecast cohort to its measurements and control
+exclusions. Old weather pointers cannot authorize production selection.
+See the [database dictionary](DATABASE-SCHEMA.md) for retained contracts.
 
 Cycle start claims check expiry when the durable operation actually executes,
 after both the application-lock wait and any worker queue wait. An expired
