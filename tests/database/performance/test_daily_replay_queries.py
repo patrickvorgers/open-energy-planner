@@ -109,7 +109,7 @@ def test_full_day_replay_query_budget_preserves_independent_amounts(
 def test_published_price_save_and_reload_batch_projection_reads(
     settlement, quarters, record_testsuite_property
 ):
-    """Both archive entry points use two SELECTs for a normal day or the maximum-size source."""
+    """Read published rows twice on first save, once on repeat or reload."""
     _runtime, _store, _docs, engine, _plans = settlement
     start, _end = day_window("2026-10-22", "UTC")
     step = timedelta(minutes=15)
@@ -153,4 +153,4 @@ def test_published_price_save_and_reload_batch_projection_reads(
         event.remove(engine, "before_cursor_execute", capture)
     counts = (first_save, repeated_save, reload)
     record_testsuite_property(f"{engine.dialect.name}:{quarters}:published-selects", str(counts))
-    assert counts == (2, 2, 2)
+    assert counts == (2, 1, 1)
