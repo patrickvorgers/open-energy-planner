@@ -830,6 +830,38 @@ def test_ev_departure_precedes_overdue_calibration_after_reserve_recovery():
     assert forecast_hold_end(unit, inputs.intervals, result.plan.flows) > deadline
 
 
+@pytest.mark.parametrize("probe_enabled", [True, False])
+def test_on_time_hold_reuses_cheap_charging_with_or_without_probe(monkeypatch, probe_enabled):
+    """The native solver proves the same on-time hold through both calibration paths."""
+    from open_energy_planner.optimization.adapters.highs import calibration
+
+    if not probe_enabled:
+        monkeypatch.setattr(calibration, "CALIBRATION_PROBE_SECONDS", 0)
+    baseline = problem(interval_count=20)
+    deadline = NOW + timedelta(hours=4)
+    unit = replace(
+        baseline.batteries[0],
+        calibration_charge=True,
+        calibration_hold_hours=3,
+        calibration_due_at=deadline,
+    )
+    inputs = replace(
+        baseline,
+        batteries=(unit,),
+        intervals=tuple(
+            replace(step, buy_price=0.1 if index in (2, 3) else 1)
+            for index, step in enumerate(baseline.intervals)
+        ),
+    )
+    result = HighsSolver().solve(inputs)
+    assert result.status == Status.OPTIMAL, result.stop_reason
+    validate(inputs, result.plan)
+    assert result.plan.calibration_starts == (("battery", 4),)
+    assert [flow.batteries[0].charge_kwh for flow in result.plan.flows[:4]] == pytest.approx(
+        [0, 0, 1, 1]
+    )
+
+
 @pytest.mark.planner_scenario
 def test_scheduled_calibration_can_use_cheaper_hours_after_the_nominal_date():
     """The cheaper charge starts after the nominal date and the hold ends within the allowed window."""
