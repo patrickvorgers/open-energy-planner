@@ -310,25 +310,31 @@ export function createPlanningCosts({api, number, openOriginal, positionDayToolt
         positionDayTooltip(tooltip, button);
     }
 
+    /** Fetch and render the original prices without changing the open tooltip. */
+    async function readPriceDay(owner, start, end) {
+        try {
+            const selected = plan?.id === owner.id ? plan : owner;
+            const {scenarios, uses_forecast_prices: forecast} = await windowCosts(selected, start, end);
+            const costs = scenarios?.optimizer?.costs;
+            if (costs) {
+                const table = priceDayBreakdown(costs, owner.currency, number);
+                return forecast ? ["Estimate: Includes forecast prices.", table] : [table];
+            }
+        } catch {
+            // The archive or its price evidence could not be read.
+        }
+        return ["Expected electricity costs are unavailable."];
+    }
+
     /** Inspect this date without letting a closed or replaced tooltip accept a late response. */
     async function showPriceDay(tooltip, button, owner, start, end) {
         const content = document.createElement("div");
         content.setAttribute("aria-live", "polite");
         content.textContent = "Loading expected electricity costs…";
         tooltip.querySelector(".chart-tooltip-explanation").before(content);
-        try {
-            const {scenarios, uses_forecast_prices: forecast} = await windowCosts(
-                plan?.id === owner.id ? plan : owner, start, end
-            );
-            if (!content.isConnected || tooltip.hidden) return;
-            const costs = scenarios?.optimizer?.costs;
-            if (!costs) throw new Error("Missing electricity costs");
-            content.replaceChildren(priceDayBreakdown(costs, owner.currency, number));
-            if (forecast) content.prepend("Estimate: Includes forecast prices.");
-        } catch {
-            if (!content.isConnected || tooltip.hidden) return;
-            content.textContent = "Expected electricity costs are unavailable.";
-        }
+        const parts = await readPriceDay(owner, start, end);
+        if (!content.isConnected || tooltip.hidden) return;
+        content.replaceChildren(...parts);
         positionDayTooltip(tooltip, button);
     }
 

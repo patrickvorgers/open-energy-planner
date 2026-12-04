@@ -572,13 +572,20 @@ class InstallationFlow:
 
 @dataclass(frozen=True)
 class InstallationPlan:
-    """Retain physical outcomes and independently checkable financial totals."""
+    """Retain physical outcomes and independently checkable financial totals.
+
+    For scheduled batteries, calibration_starts=None lets legacy candidates infer
+    holds from their flows. An empty tuple means the solver selected no holds.
+    Otherwise each pair gives a battery ID and a zero-based control start
+    index into the problem's intervals.
+    """
 
     flows: tuple[InstallationFlow, ...]
     costs: Costs
     export_bonus_results: tuple = ()
     appliance_starts: tuple[tuple[str, object], ...] = ()
     ere_timing: tuple[tuple[str, str], ...] = ()
+    calibration_starts: tuple[tuple[str, int], ...] | None = None
 
 
 def slice_interval(step, start, end):

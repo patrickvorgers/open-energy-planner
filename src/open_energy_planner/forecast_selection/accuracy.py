@@ -1,6 +1,6 @@
 """Retain pre-midnight forecasts and select demand models from matched measured local days."""
 
-from collections.abc import Collection, Mapping
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import date, datetime
 from math import fsum, isclose
@@ -21,6 +21,19 @@ from open_energy_planner.forecast_selection.daily_capture import DailyCaptureArc
 DAILY_ACCURACY_POLICY = "matched-local-day-demand-v1"
 DEVICE_ACCURACY_POLICY = "matched-local-day-device-replay-v1"
 DEVICE_ERROR_TIE_TOLERANCE_KWH = 1e-9
+
+
+@dataclass(frozen=True)
+class DailyComparison:
+    """Bind the daily archive identity to the forecasts and measurements compared."""
+
+    identity: str
+    timezone: str
+    forecasts: Mapping[str, dict]
+    actual: Mapping[datetime, float]
+    now: datetime
+    excluded_dates: Collection[str] = ()
+    replays: Sequence[dict] | None = None
 
 
 @dataclass(frozen=True)
@@ -203,9 +216,7 @@ def _apply_household_scores(result, windows, forecasts):
         result["status"] = "no_consistent_accuracy_benefit"
 
 
-def choose_daily(
-    documents, identity, timezone, forecasts, actual, now, *, excluded_dates=(), replays=None
-):
+def choose_daily(documents, comparison: DailyComparison):
     """Rank device models from matched replay and live days, or apply the household gate.
 
     Forecasts map model roles to original forecast documents. Baseline is always
@@ -215,7 +226,8 @@ def choose_daily(
     local dates represent controlled use and cannot prove spontaneous behavior.
     Archive corruption keeps the baseline and remains untouched for diagnosis.
     """
-    device_selection = replays is not None
+    forecasts, timezone, now = comparison.forecasts, comparison.timezone, comparison.now
+    device_selection = comparison.replays is not None
     result = _base_selection(
         forecasts,
         timezone,
@@ -225,10 +237,12 @@ def choose_daily(
     if documents is None:
         return {**result, "status": "forward_archive_required"}
 
-    family = digest([DAILY_ACCURACY_POLICY, identity, timezone, sorted(forecasts)])
+    family = digest([DAILY_ACCURACY_POLICY, comparison.identity, timezone, sorted(forecasts)])
     archive = DailyCaptureArchive(documents, family, timezone)
     today = now.astimezone(ZoneInfo(timezone)).date()
-    evidence = _ComparisonDay(today, timezone, actual, forecasts.keys(), excluded_dates)
+    evidence = _ComparisonDay(
+        today, timezone, comparison.actual, forecasts.keys(), comparison.excluded_dates
+    )
     try:
         if pending_until := archive.update_pending(forecasts, now, today):
             result["pending_until"] = pending_until
@@ -239,7 +253,7 @@ def choose_daily(
             device_selection=device_selection,
         )
         if device_selection:
-            _apply_device_replay(result, windows, replays, evidence)
+            _apply_device_replay(result, windows, comparison.replays, evidence)
         else:
             _apply_household_scores(result, windows, forecasts)
     except (OSError, ValueError, TypeError, KeyError):

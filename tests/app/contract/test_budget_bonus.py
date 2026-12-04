@@ -9,7 +9,7 @@ import pytest
 
 from open_energy_planner.contracts.bonus import BonusRule
 from open_energy_planner.contracts.calculation.formula import Formula
-from open_energy_planner.contracts.compilation import BonusCompiler
+from open_energy_planner.contracts.compilation import BonusCompiler, BonusPlanningEvidence
 from open_energy_planner.contracts.windows import ClockWindow
 from open_energy_planner.contracts.wire import contract_document, parse_contract
 from open_energy_planner.installation.validation import validate
@@ -188,7 +188,9 @@ def test_future_first_bonus_ignores_earlier_export_without_requiring_an_old_seed
         )
         for index in range(2)
     )
-    rules, evidence = BonusCompiler().compile(contract, (None, None), prices, now, None, None, None)
+    rules, evidence = BonusCompiler().compile(
+        contract, (None, None), prices, BonusPlanningEvidence(now, None, None, None)
+    )
     assert evidence == ()
     assert rules[0].prevent_battery_export == (False, True)
     result = settle(rules[0], (10, 1))
