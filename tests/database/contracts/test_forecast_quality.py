@@ -1213,6 +1213,92 @@ def test_failed_daily_pointer_rolls_back_new_block_and_keeps_retry_pending(archi
     assert archive.request(now, [SOURCE]) == pending
 
 
+def _complete_history_body(pending, energy_per_hour):
+    """Build a bounded complete Recorder response with an independent hourly delta."""
+    start, end = (datetime.fromisoformat(pending[key]) for key in ("start", "end"))
+    count = int((end - start).total_seconds() // 3600)
+    return {
+        "request_version": pending["version"],
+        "entity_id": SOURCE["entity_id"],
+        "unit": "kWh",
+        "hours": [
+            [
+                (start + timedelta(hours=index)).timestamp(),
+                100 + energy_per_hour * index,
+                100 + energy_per_hour * index,
+            ]
+            for index in range(count)
+        ],
+    }
+
+
+def _quality_payloads(archive):
+    """Read the actual stored payload bytes without reserializing retained evidence."""
+    from sqlalchemy import select
+
+    from open_energy_planner.storage.adapters.lifecycle.schema import DOCUMENTS
+
+    with archive.documents.engine.connect() as connection:
+        return dict(
+            connection.execute(
+                select(DOCUMENTS.c.name, DOCUMENTS.c.payload).where(
+                    DOCUMENTS.c.namespace == "demand", DOCUMENTS.c.name.like("quality-%")
+                )
+            ).all()
+        )
+
+
+def test_replacing_history_batches_day_reads_and_rolls_back_every_pointer(archive, monkeypatch):
+    """A four-day correction reads bounded evidence and never partially changes the visible series."""
+    from tests.database.support.query_evidence import executed_sql
+
+    now = START + timedelta(minutes=10)
+    original = archive.request(now, [SOURCE])
+    archive.receive(original, _complete_history_body(original, 1), now)
+    retained = _quality_payloads(archive)
+    assert sum(name.startswith("quality-history-") for name in retained) == 4
+    next_now = now + timedelta(hours=1)
+    pending = archive.request(next_now, [SOURCE])
+    corrected = _complete_history_body(pending, 2)
+    assert len(corrected["hours"]) == 73
+    writes = []
+    write = archive.documents.write
+
+    def fail_after_two_pointers(name, value):
+        """Install two pointers inside the transaction before forcing its rollback."""
+        write(name, value)
+        if name.startswith("quality-history-"):
+            writes.append(name)
+            if len(writes) == 2:
+                raise OSError("fixture correction outage")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(archive.documents, "write", fail_after_two_pointers)
+        with pytest.raises(OSError, match="fixture correction outage"):
+            archive.receive(pending, corrected, next_now)
+    assert len(writes) == 2
+    assert _quality_payloads(archive) == retained
+    assert archive.request(next_now, [SOURCE]) == pending
+
+    with executed_sql(archive.documents.engine) as statements:
+        archive.receive(pending, corrected, next_now)
+    lookups = [
+        statement
+        for statement in statements
+        if statement.lower().startswith(
+            ("select oep_documents.name", "select oep_documents.payload")
+        )
+    ]
+    assert len(lookups) <= 6  # Prior pointers, prior blocks and at most one new block per day.
+    updated = _quality_payloads(archive)
+    assert all(
+        updated[name] == value
+        for name, value in retained.items()
+        if not name.startswith("quality-history-")
+    )
+    assert archive.read(SOURCE, START, START + timedelta(hours=1))[0] == {START: 2}
+
+
 def test_old_plans_without_frozen_source_bindings_are_explicitly_unavailable(archive):
     """Existing history is preserved. Newly configured sources must never be attached to an older plan retroactively."""
     result = evidence(
