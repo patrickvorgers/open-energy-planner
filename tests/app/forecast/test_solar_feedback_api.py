@@ -384,3 +384,188 @@ def test_midnight_forecast_and_alternative_score_the_same_frozen_day(tmp_path):
             assert candidate["daily"]["evaluation_issue"] is None
             assert candidate["coverage"]["paired_hours"] == 24
         assert daily.read(day, "UTC") == record
+
+
+def _meter_catalogue():
+    """Expose the current registered meter with the original retained fixture identity."""
+    metadata = setup_metadata()
+    metadata["timezone"] = "UTC"
+    entity = "sensor.synthetic_pv"
+    metadata["entities"].append(
+        {
+            "entity_id": entity,
+            "name": "Synthetic roof",
+            "unit": "kWh",
+            "device_id": "synthetic-meter",
+            "device_class": "energy",
+            "state_class": "total_increasing",
+        }
+    )
+    metadata["suggestions"].update(
+        solar=True,
+        solar_sources=[entity],
+        terms=[{"entity_id": "sensor.import", "sign": 1}, {"entity_id": entity, "sign": 1}],
+        solar_configurations=[
+            {"entity_id": entity, "providers": [], "issue": "solar_configuration_not_available"}
+        ],
+    )
+    return metadata
+
+
+def _corrected_recorder_hours(start, pending, *, decrease=False):
+    """Supply a complete day of 0.5 kWh/h except one optionally falling cumulative reading."""
+    hours = []
+    for index in range(25):
+        total = 100 + index * 0.5
+        if decrease and index == 8:
+            total = 102
+        hours.append([(start + timedelta(hours=index - 1)).timestamp(), total, total])
+    return {
+        "request_version": pending["version"],
+        "entity_id": pending["entity_id"],
+        "unit": "kWh",
+        "hours": hours,
+    }
+
+
+def _quality_storage(tmp_path):
+    """Read physical immutable blocks, receipts and the currently accepted daily pointers."""
+    from sqlalchemy import select
+
+    from open_energy_planner.storage.adapters.lifecycle.schema import DOCUMENTS
+    from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import archive_engine
+
+    engine = archive_engine(tmp_path)
+    try:
+        with engine.connect() as connection:
+            rows = connection.execute(
+                select(DOCUMENTS.c.name, DOCUMENTS.c.payload).where(
+                    DOCUMENTS.c.namespace == "demand",
+                    DOCUMENTS.c.name.like("quality-%"),
+                )
+            ).all()
+        return dict(rows)
+    finally:
+        engine.dispose()
+
+
+async def _quality_source_views(client, headers):
+    """Read the actual original-plan and midnight Forecast Quality endpoints in that order."""
+    views = []
+    for suffix in ("synthetic-feedback-plan", "days/2026-06-15"):
+        async with client.get("/v1/forecast-quality/" + suffix, headers=headers) as response:
+            assert response.status == 200, await response.text()
+            (source,) = (await response.json())["series"]
+            views.append(source)
+    return tuple(views)
+
+
+def _assert_shared_measurement_views(views, hours):
+    """Both read sides use the same frozen candidate and accepted per-hour measurements."""
+    plan, daily = views
+    assert plan["forecast_version"] == daily["forecast_version"] == "synthetic-solar-original"
+    for source in views:
+        assert source["coverage"]["measured_hours"] == hours
+    fields = ("start", "end", "predicted_kwh", "measured_kwh")
+    assert [tuple(row[key] for key in fields) for row in plan["rows"]] == [
+        tuple(row[key] for key in fields) for row in daily["rows"]
+    ]
+
+
+def _write_failure_after_two_quality_pointers(monkeypatch):
+    """Fail after two pointer flushes inside the same receipt transaction."""
+    from open_energy_planner.storage.adapters.documents import SqlDocuments
+
+    writes = []
+    write = SqlDocuments.write
+
+    def fail(documents, name, value):
+        """Simulate a storage failure without suppressing the actual preceding pointer writes."""
+        write(documents, name, value)
+        if name.startswith("quality-history-"):
+            writes.append(name)
+            if len(writes) == 2:
+                raise OSError("synthetic quality receipt outage")
+
+    monkeypatch.setattr(SqlDocuments, "write", fail)
+    return writes
+
+
+def test_new_recorder_receipt_is_shared_by_the_original_plan_and_day_routes(tmp_path, monkeypatch):
+    """A failed correction preserves both views. A cumulative decrease and subsequent recovery reach both views."""
+    from datetime import UTC
+
+    from open_energy_planner import app as app_module
+    from open_energy_planner.forecast_quality import api
+
+    start = datetime(2026, 6, 15, tzinfo=UTC)
+    current = start + timedelta(days=1, hours=1, minutes=15)
+    seed(tmp_path, active=True, feedback=False)
+
+    class FixtureClock(datetime):
+        """Keep the original day inside the normal completed-hour admission window."""
+
+        @classmethod
+        def now(cls, tz=None):
+            """Read the current synthetic receive time without altering any evidence timestamp."""
+            return current.astimezone(tz)
+
+    monkeypatch.setattr(api, "datetime", FixtureClock)
+    monkeypatch.setattr(app_module, "datetime", FixtureClock)
+
+    async def scenario():
+        """Submit and read the actual HTTP contracts for the same registered source."""
+        nonlocal current
+        token = "forecast-quality-receipt-test-0123456789"
+        headers = {"Authorization": "Bearer " + token}
+        async with TestClient(
+            TestServer(create_app(tmp_path, token, source="home_assistant"))
+        ) as client:
+            response = await client.post(
+                "/v1/ha/catalogue", headers=headers, json=_meter_catalogue()
+            )
+            assert response.status == 200, await response.text()
+            original = await _quality_source_views(client, headers)
+            _assert_shared_measurement_views(original, 24)
+            first_payloads = _quality_storage(tmp_path)
+            response = await client.get("/v1/ha/requests", headers=headers)
+            pending = (await response.json())["forecast_quality_request"]
+            assert pending["entity_id"] == "sensor.synthetic_pv"
+            body = _corrected_recorder_hours(start, pending, decrease=True)
+
+            async def submit(receipt):
+                """Use the authenticated HTTP path for every attempt."""
+                return await client.post(
+                    "/v1/forecast-quality/history", headers=headers, json=receipt
+                )
+
+            with monkeypatch.context() as patch:
+                failed = _write_failure_after_two_quality_pointers(patch)
+                response = await submit(body)
+                assert response.status == 500, await response.text()
+            assert len(failed) == 2
+            assert _quality_storage(tmp_path) == first_payloads
+            assert await _quality_source_views(client, headers) == original
+
+            assert (await submit(body)).status == 200
+            corrected = await _quality_source_views(client, headers)
+            _assert_shared_measurement_views(corrected, 23)
+            assert all(source["rows"][7]["measured_kwh"] is None for source in corrected)
+            assert corrected[1]["daily"]["error_kwh"] is None
+            after_decrease = _quality_storage(tmp_path)
+            current += timedelta(hours=1)
+            response = await client.get("/v1/ha/requests", headers=headers)
+            pending = (await response.json())["forecast_quality_request"]
+            assert (await submit(_corrected_recorder_hours(start, pending))).status == 200
+            restored = await _quality_source_views(client, headers)
+            _assert_shared_measurement_views(restored, 24)
+            assert all(row["measured_kwh"] == 0.5 for row in restored[1]["rows"])
+            assert restored[1]["daily"]["measured_kwh"] == 12
+            payloads = _quality_storage(tmp_path)
+            assert all(
+                payloads[name] == value
+                for name, value in (first_payloads | after_decrease).items()
+                if not name.startswith("quality-history-")
+            )
+
+    asyncio.run(scenario())

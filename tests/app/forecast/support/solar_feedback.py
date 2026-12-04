@@ -4,6 +4,7 @@ from contextlib import closing
 from datetime import UTC, datetime, timedelta
 from math import fsum
 
+from open_energy_planner.demand.calculation.model import digest
 from open_energy_planner.forecast_quality.daily import DailyForecastArchive
 from open_energy_planner.forecast_quality.history import HistoryArchive
 from open_energy_planner.solar.calculation.model import (
@@ -153,8 +154,8 @@ def seed(path, *, active=False, hybrid=False, feedback=True):
         "entity_id": "sensor.synthetic_pv",
         "device_id": "synthetic-meter",
         "unit": "kWh",
-        "version": "c" * 64,
     }
+    source["version"] = digest(source)
     with closing(SqlPlanRepository(path)) as repository:
         documents = SqlDocuments(repository.engine, "demand")
         solar = SolarStore(SqlDocuments(repository.engine, "solar"))
