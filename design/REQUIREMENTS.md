@@ -535,7 +535,7 @@ Solar forecasting, startup profiles, historic counter initialization, permanent 
 - DIST-10: Project app/integration/UI/tests use AGPL-3.0-only with dependency compatibility checks. Contributions use the same licence while authors retain copyright. Dependencies keep their terms. Include licence/copyright/contribution terms and release source. Apply actual distribution/network obligations, not a blanket demand to publish every private edit. Future dependencies still need review.
 - DIST-11: First-release UI is English only: wizard, plans, statuses, notices and default virtual names. User names and HA's own language follow user settings. Repository documentation/names are also entirely English by the user's 19 October instruction. No parallel second-language version is required.
 
-Distribution references checked 17 October: [HACS requirements](https://www.hacs.dev/docs/publish/integration/), [app repository](https://contributors.home-assistant.io/apps/guides/repository/). HACS does not install Supervisor apps.
+See [Home Assistant Marketplace](https://www.home-assistant.io/integrations/marketplace/) for integration distribution and the [app repository guide](https://contributors.home-assistant.io/apps/guides/repository/) for planner app distribution.
 
 References: [HA developer environment](https://contributors.home-assistant.io/core/development/environment/), [app testing](https://contributors.home-assistant.io/apps/guides/testing/).
 
