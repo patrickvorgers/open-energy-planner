@@ -358,6 +358,7 @@ async def _acknowledge_ere_plan(repository, document):
     statements = []
 
     def capture(_connection, _cursor, statement, _parameters, _context, _many):
+        """Collect every SQL statement issued by the real ERE plan receipt."""
         statements.append(statement)
 
     app = web.Application()

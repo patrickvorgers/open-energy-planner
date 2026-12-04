@@ -46,6 +46,7 @@ def test_waiting_acknowledgement_cannot_confirm_a_superseded_plan(tmp_path):
     from aiohttp.test_utils import TestClient, TestServer
 
     async def scenario(repository):
+        """Replace the active plan while the old receipt waits for the application lock."""
         original, replacement = command_plan(seconds=300), command_plan(seconds=300)
         repository.state["plan"] = original
         repository.save()
@@ -53,6 +54,7 @@ def test_waiting_acknowledgement_cannot_confirm_a_superseded_plan(tmp_path):
 
         @web.middleware
         async def signal_receipt(request, handler):
+            """Signal arrival before the request can claim the held lock."""
             receipt_arrived.set()
             return await handler(request)
 

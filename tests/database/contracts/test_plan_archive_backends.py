@@ -143,9 +143,11 @@ def test_plan_acknowledgement_updates_only_the_runtime_checkpoint(archive):
     statements = []
 
     def capture(_connection, _cursor, statement, _parameters, _context, _many):
+        """Collect SQL for the first acknowledgement and its idempotent retry."""
         statements.append(statement)
 
     async def record_and_retry():
+        """Submit the same plan receipt twice and inspect both attempts."""
         app = web.Application()
         register_acknowledgement(app, repository, None, asyncio.Lock())
         async with TestClient(TestServer(app)) as client:
@@ -178,6 +180,7 @@ def test_failed_plan_acknowledgement_rolls_back_checkpoint_and_can_retry(archive
     repository.save()
 
     def fail_checkpoint(_connection, _cursor, statement, _parameters, _context, _many):
+        """Raise after the write so rollback must undo the checkpoint update."""
         if statement.startswith("UPDATE oep_archive_state "):
             raise IntegrityError("synthetic receipt failure", {}, RuntimeError())
 
