@@ -363,13 +363,17 @@ def _quota_retry_time(wait, created):
 
 def quota_reply(body, created):
     """Recognize observed CodeRabbit availability sentences, never inferring quota from errors."""
+    if not body.startswith(CODERABBIT_PLAN_QUOTA_PREFIX):
+        return _legacy_quota_reply(body, created)
+    interval = body.removeprefix(CODERABBIT_PLAN_QUOTA_PREFIX)
+    observed = re.fullmatch(r"([1-9][0-9]{0,4}) (minutes)\.", interval)
+    if observed is None:
+        return "unknown", None
+    return "limited", _quota_retry_time(observed, created)
 
-    if body.startswith(CODERABBIT_PLAN_QUOTA_PREFIX):
-        interval = body.removeprefix(CODERABBIT_PLAN_QUOTA_PREFIX)
-        observed = re.fullmatch(r"([1-9][0-9]{0,4}) (minutes)\.", interval)
-        if observed is None:
-            return "unknown", None
-        return "limited", _quota_retry_time(observed, created)
+
+def _legacy_quota_reply(body, created):
+    """Classify the earlier CodeRabbit availability and rate-limit formats."""
     available = (
         "Reviews are available now." in body
         and "Your [plan](https://docs.coderabbit.ai/management/plans) includes PR reviews" in body
