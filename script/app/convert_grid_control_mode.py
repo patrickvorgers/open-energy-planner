@@ -2,16 +2,21 @@
 
 import argparse
 import json
+from itertools import batched
 from pathlib import Path
 
 from sqlalchemy import bindparam, case, inspect, select
 from sqlalchemy.exc import SQLAlchemyError
 
+from open_energy_planner.storage.adapters.lifecycle.document_references import index_plan_values
 from open_energy_planner.storage.adapters.lifecycle.schema import (
     META,
+    PARTS,
     PLAN_CONTEXTS,
     PLANS,
+    RECORDS,
     STATE,
+    VALUES,
 )
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
     SCHEMA_VERSION,
@@ -25,6 +30,8 @@ from open_energy_planner.storage.adapters.lifecycle.transactions import lifecycl
 from open_energy_planner.storage.adapters.payloads import decode_payload, encode_payload
 
 BATCH_SIZE = 32
+PLAN_BATCH_BYTES = 8 * 1024 * 1024
+LOOKUP_BATCH_SIZE = 128
 
 
 def _pages(connection, table, *columns):
@@ -88,30 +95,94 @@ def convert_archive(engine, *, apply=False):
         return plans, contexts
 
 
+def _converted_plans(connection, page):
+    """Check every original against its publication identity before converting its steps."""
+    for row in page:
+        plan = SqlPlanRepository._read_record(connection, row["record_ref"], {})
+        if plan.get("plan_id") != row["plan_id"]:
+            raise ValueError("Archived plan identity mismatch")
+        if _convert(plan):
+            yield plan
+
+
+def _plan_batches(plans):
+    """Bound retained plan bodies without rejecting a previously supported large plan."""
+    batch, total = [], 0
+    for plan in plans:
+        size = len(canonical(plan))
+        if batch and total + size > PLAN_BATCH_BYTES:
+            yield batch
+            batch, total = [], 0
+        batch.append(plan)
+        total += size
+    if batch:
+        yield batch
+
+
+def _missing_hashes(connection, table, hashes):
+    """Keep lookup bind counts bounded even when a plan has many fields."""
+    missing = set(hashes)
+    for keys in batched(sorted(missing), LOOKUP_BATCH_SIZE):
+        missing.difference_update(
+            connection.scalars(select(table.c.digest).where(table.c.digest.in_(keys)))
+        )
+    return missing
+
+
+def _store_plan_batch(connection, plans):
+    """Write shared canonical plan content and reference indexes before advancing any pointer."""
+    if len(plans) == 1:
+        return [SqlPlanRepository._store_plan_record(connection, plans[0])]
+    values, records, parts = {}, set(), []
+    references = [
+        SqlPlanRepository._pack(plan, values, records, parts, nested_field="input_snapshot")
+        for plan in plans
+    ]
+    new_values = _missing_hashes(connection, VALUES, values)
+    if new_values:
+        connection.execute(
+            VALUES.insert(),
+            [{"digest": key, "payload": encode_payload(values[key])} for key in sorted(new_values)],
+        )
+        index_plan_values(connection, ((key, values[key]) for key in sorted(new_values)))
+    new_records = _missing_hashes(connection, RECORDS, records)
+    if new_records:
+        connection.execute(RECORDS.insert(), [{"digest": key} for key in sorted(new_records)])
+        connection.execute(PARTS.insert(), [row for row in parts if row["owner"] in new_records])
+    return references
+
+
+def _verified_plan_batch(connection, plans):
+    """Re-read every stored record independently before moving its publication reference."""
+    replacements = {}
+    references = _store_plan_batch(connection, plans)
+    for plan, reference in zip(plans, references, strict=True):
+        if SqlPlanRepository._read_record(connection, reference, {}) != plan:
+            raise ValueError("Converted plan verification failed")
+        replacements[plan["plan_id"]] = reference
+    return replacements
+
+
+def _replace_plan_page(connection, plans):
+    """Publish the page's references together after all of its records have been read back."""
+    replacements = {}
+    for batch in _plan_batches(plans):
+        replacements.update(_verified_plan_batch(connection, batch))
+    if replacements:
+        connection.execute(
+            PLANS.update()
+            .where(PLANS.c.plan_id.in_(replacements))
+            .values(record_ref=case(replacements, value=PLANS.c.plan_id))
+        )
+    return len(replacements)
+
+
 def _convert_plan_records(connection, *, apply):
-    """Verify each original then replace the content references in bounded pages."""
+    """Count affected originals and apply their fully verified replacements page by page."""
     count = 0
     for page in _pages(connection, PLANS, PLANS.c.record_ref):
-        replacements = {}
-        for row in page:
-            plan = SqlPlanRepository._read_record(connection, row["record_ref"], {})
-            identity = row["plan_id"]
-            if plan.get("plan_id") != identity:
-                raise ValueError("Archived plan identity mismatch")
-            if not _convert(plan):
-                continue
-            count += 1
-            if apply:
-                reference = SqlPlanRepository._store_plan_record(connection, plan)
-                if SqlPlanRepository._read_record(connection, reference, {}) != plan:
-                    raise ValueError("Converted plan verification failed")
-                replacements[identity] = reference
-        if replacements:
-            connection.execute(
-                PLANS.update()
-                .where(PLANS.c.plan_id.in_(replacements))
-                .values(record_ref=case(replacements, value=PLANS.c.plan_id))
-            )
+        plans = _converted_plans(connection, page)
+        count += _replace_plan_page(connection, plans) if apply else sum(1 for _ in plans)
     return count
 
 

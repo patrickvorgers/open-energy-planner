@@ -78,12 +78,14 @@ def archives(request, tmp_path):
             engine.dispose()
 
 
+@pytest.mark.parametrize("plan_batch_bytes", [1, convert_grid_control_mode.PLAN_BATCH_BYTES])
 def test_conversion_preserves_active_plan_original_and_detached_context(
-    archives, tmp_path, monkeypatch
+    archives, tmp_path, monkeypatch, plan_batch_bytes
 ):
     """Migrate both boolean modes, preserving every other value and sharing the active plan ID."""
     engine, repository, original = archives
-    monkeypatch.setattr(convert_grid_control_mode, "BATCH_SIZE", 1)
+    monkeypatch.setattr(convert_grid_control_mode, "BATCH_SIZE", 2)
+    monkeypatch.setattr(convert_grid_control_mode, "PLAN_BATCH_BYTES", plan_batch_bytes)
     old_context = repository.get_context("detached")
     identities = archive_rows(engine, IDENTITY_TABLES)
     old_contents = archive_rows(engine, CONVERSION_TABLES)
@@ -116,10 +118,13 @@ def test_conversion_preserves_active_plan_original_and_detached_context(
     assert reopened.get_context("detached") == {**old_context, "steps": expected["steps"]}
 
 
-def test_invalid_context_rolls_back_plan_record_replacement(archives):
-    """A late context failure rolls back both replaced pointers and inserted archive content."""
+def test_invalid_context_rolls_back_plan_record_replacement(archives, monkeypatch):
+    """A late context failure rolls back both replaced pages and inserted archive content."""
     engine, repository, original = archives
+    monkeypatch.setattr(convert_grid_control_mode, "BATCH_SIZE", 2)
     with engine.begin() as connection:
+        repository._write_plan(connection, {**original, "plan_id": "extra-a"})
+        repository._write_plan(connection, {**original, "plan_id": "extra-b"})
         connection.execute(
             PLAN_CONTEXTS.update()
             .where(PLAN_CONTEXTS.c.plan_id == "historical")

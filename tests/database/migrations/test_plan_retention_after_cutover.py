@@ -10,6 +10,7 @@ from open_energy_planner.storage.adapters.lifecycle.evidence import activation_h
 from open_energy_planner.storage.adapters.lifecycle.migration import migrate_archive
 from open_energy_planner.storage.adapters.lifecycle.retention import thin
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
+from script.app import convert_grid_control_mode
 from script.app.convert_grid_control_mode import convert_archive
 from tests.database.migrations.test_archive_migration import route
 from tests.ha_contract.support.commands import command_plan
@@ -26,7 +27,9 @@ def _activations(engine):
         ).all()
 
 
-def test_migrated_archive_converts_and_retires_without_changing_activation_identity(route):
+def test_migrated_archive_converts_and_retires_without_changing_activation_identity(
+    route, monkeypatch
+):
     """Every migration route retains the source and originally published active and historical IDs."""
     (source, target), root = route
     start = datetime(2026, 11, 24, tzinfo=UTC)
@@ -52,6 +55,7 @@ def test_migrated_archive_converts_and_retires_without_changing_activation_ident
 
     migrate_archive(source, target, overwrite_target=True)
     source.dispose()
+    monkeypatch.setattr(convert_grid_control_mode, "BATCH_SIZE", 2)
     assert convert_archive(target, apply=True) == (3, 3)
     restored = SqlPlanRepository(root / "target", engine=target)
     assert restored.state["instance_id"] == source_plans.state["instance_id"]
