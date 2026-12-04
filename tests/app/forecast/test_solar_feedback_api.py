@@ -472,6 +472,53 @@ def _assert_shared_measurement_views(views, hours):
     ]
 
 
+def _seed_unusable_optional_satellite(tmp_path, start):
+    """Give this synthetic original a location and separately store an unusable satellite pointer."""
+    from open_energy_planner.forecast_quality.radiation import _cache_key
+    from open_energy_planner.storage.adapters.documents import SqlDocuments
+    from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
+
+    location = {"latitude": 52.0, "longitude": 5.0, "timezone": "UTC", "elevation": 0}
+    key = _cache_key(location, start, start + timedelta(days=1))
+    with closing(SqlPlanRepository(tmp_path)) as repository:
+        solar = SqlDocuments(repository.engine, "solar")
+        weather = SqlDocuments(repository.engine, "weather")
+        name = "forecast-synthetic-solar-original.json"
+        original = solar.read(name)
+        original["forecast"]["location"] = location
+        solar.write(name, original)
+        weather.write(key, ["synthetic unusable satellite pointer"])
+    return key
+
+
+async def _assert_mcp_receipt(client, read_token, daily):
+    """Compare the actual MCP read-only projection with its authenticated daily HTTP counterpart."""
+    async with client.post(
+        "/mcp",
+        headers={"Authorization": f"Bearer {read_token}"},
+        json={
+            "jsonrpc": "2.0",
+            "method": "tools/call",
+            "id": 1,
+            "params": {
+                "name": "get_forecast_quality",
+                "arguments": {"day": "2026-06-15", "source_id": "roof"},
+            },
+        },
+    ) as response:
+        assert response.status == 200
+        (source,) = (await response.json())["result"]["structuredContent"]["sources"]
+    assert source["coverage"] == daily["coverage"]
+    assert source["daily"] == daily["daily"]
+    assert source["model"] == daily["model"]
+    fields = ("start", "end", "predicted_kwh", "measured_kwh")
+    assert [tuple(row[key] for key in fields) for row in source["hours"]] == [
+        tuple(row[key] for key in fields) for row in daily["rows"]
+    ]
+    assert "Satellite archive unavailable" in source["irradiance"]["issue"]
+    assert all(row["satellite_w_m2"] is None for row in source["hours"])
+
+
 def _write_failure_after_two_quality_pointers(monkeypatch):
     """Fail after two pointer flushes inside the same receipt transaction."""
     from open_energy_planner.storage.adapters.documents import SqlDocuments
@@ -497,10 +544,13 @@ def test_new_recorder_receipt_is_shared_by_the_original_plan_and_day_routes(tmp_
 
     from open_energy_planner import app as app_module
     from open_energy_planner.forecast_quality import api
+    from tests.database.support.archive import read_document
 
     start = datetime(2026, 6, 15, tzinfo=UTC)
     current = start + timedelta(days=1, hours=1, minutes=15)
     seed(tmp_path, active=True, feedback=False)
+    satellite_key = _seed_unusable_optional_satellite(tmp_path, start)
+    satellite_payload = read_document(tmp_path, "weather", satellite_key)
 
     class FixtureClock(datetime):
         """Keep the original day inside the normal completed-hour admission window."""
@@ -525,6 +575,9 @@ def test_new_recorder_receipt_is_shared_by_the_original_plan_and_day_routes(tmp_
                 "/v1/ha/catalogue", headers=headers, json=_meter_catalogue()
             )
             assert response.status == 200, await response.text()
+            async with client.post("/v1/mcp-access", headers=headers, json={}) as response:
+                assert response.status == 200
+                read_token = (await response.json())["token"]
             original = await _quality_source_views(client, headers)
             _assert_shared_measurement_views(original, 24)
             first_payloads = _quality_storage(tmp_path)
@@ -552,6 +605,7 @@ def test_new_recorder_receipt_is_shared_by_the_original_plan_and_day_routes(tmp_
             _assert_shared_measurement_views(corrected, 23)
             assert all(source["rows"][7]["measured_kwh"] is None for source in corrected)
             assert corrected[1]["daily"]["error_kwh"] is None
+            await _assert_mcp_receipt(client, read_token, corrected[1])
             after_decrease = _quality_storage(tmp_path)
             current += timedelta(hours=1)
             response = await client.get("/v1/ha/requests", headers=headers)
@@ -561,6 +615,8 @@ def test_new_recorder_receipt_is_shared_by_the_original_plan_and_day_routes(tmp_
             _assert_shared_measurement_views(restored, 24)
             assert all(row["measured_kwh"] == 0.5 for row in restored[1]["rows"])
             assert restored[1]["daily"]["measured_kwh"] == 12
+            await _assert_mcp_receipt(client, read_token, restored[1])
+            assert read_document(tmp_path, "weather", satellite_key) == satellite_payload
             payloads = _quality_storage(tmp_path)
             assert all(
                 payloads[name] == value
