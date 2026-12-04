@@ -506,6 +506,7 @@ def test_superseded_live_weather_does_not_publish_health_or_schedule(tmp_path, m
     source = SimpleNamespace(service={})
 
     async def read(location, now):
+        """Return site-specific evidence and switch sites during the first provider response."""
         calls.append(location)
         source.service = {
             "model": "ecmwf_ifs",
@@ -522,10 +523,12 @@ def test_superseded_live_weather_does_not_publish_health_or_schedule(tmp_path, m
 
     @asynccontextmanager
     async def factory():
+        """Provide the retargeting weather double to the real refresh worker."""
         source.read = read
         yield source
 
     async def scenario():
+        """Check discarded-site health and deadlines before the current-site refresh."""
         clock, sleeps, resume = controlled_poll(monkeypatch)
         app = solar_app(runtime, live=live, weather_factory=factory)
         events = Events(ActivityStore(runtime.store.documents.engine), lambda: clock[0])

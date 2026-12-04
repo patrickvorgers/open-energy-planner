@@ -792,6 +792,7 @@ def test_original_run_worker_rechecks_site_and_retries_before_publication(caplog
             """Complete an old-site read, fail one current attempt, then recover."""
 
             async def import_runs(self, location, now):
+                """Switch sites during the old import and fail the first current-site attempt."""
                 attempts.append(location)
                 if location == SITE:
                     async with lock:

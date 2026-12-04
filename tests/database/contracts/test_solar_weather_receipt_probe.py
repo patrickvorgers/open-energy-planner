@@ -30,15 +30,14 @@ from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
 from open_energy_planner.storage.series import SeriesArchive
 from open_energy_planner.weather import service
 from open_energy_planner.weather.provider import OpenMeteoWeatherSource
+from tests.app.forecast.support.solar_feedback import SOLAR_METER_ENTITY, solar_meter_catalogue
 from tests.app.solar.test_forecast_weather import INITIALIZED, LatestRunSession
 from tests.database.support.backends import BACKENDS
 from tests.database.support.query_evidence import executed_sql
-from tests.ha_contract.support.metadata import setup_metadata
 
 DAY = INITIALIZED.replace(hour=0) + timedelta(days=1)
 SITE = SiteLocation(52, 5, "UTC")
 PLAN_ID = "retargeted-solar-original"
-ENTITY = "sensor.synthetic_pv"
 TOKEN = "synthetic-receipt-test-0123456789"
 
 
@@ -56,31 +55,6 @@ def archive(request, tmp_path):
         engine.dispose()
 
 
-def _catalogue():
-    """Set up the same production binding that the Recorder will later supply."""
-    metadata = setup_metadata()
-    metadata["timezone"] = "UTC"
-    metadata["entities"].append(
-        {
-            "entity_id": ENTITY,
-            "name": "Synthetic roof",
-            "unit": "kWh",
-            "device_id": "synthetic-meter",
-            "device_class": "energy",
-            "state_class": "total_increasing",
-        }
-    )
-    metadata["suggestions"].update(
-        solar=True,
-        solar_sources=[ENTITY],
-        terms=[{"entity_id": "sensor.import", "sign": 1}, {"entity_id": ENTITY, "sign": 1}],
-        solar_configurations=[
-            {"entity_id": ENTITY, "providers": [], "issue": "solar_configuration_not_available"}
-        ],
-    )
-    return metadata
-
-
 async def _publish_second_run(runtime, session, clock, monkeypatch):
     """Disable and re-enable the Solar consumer before the original site deadline."""
     enabled, polls, advance = [True], asyncio.Queue(), asyncio.Queue()
@@ -88,9 +62,11 @@ async def _publish_second_run(runtime, session, clock, monkeypatch):
 
     @asynccontextmanager
     async def factory():
+        """Supply the fixture provider through the production worker context."""
         yield source
 
     async def wait_for_next_poll(_seconds):
+        """Pause live refresh between steps and keep history polling idle."""
         if asyncio.current_task().get_coro().__name__ == "update_weather":
             polls.put_nowait(None)
             await advance.get()
@@ -98,9 +74,11 @@ async def _publish_second_run(runtime, session, clock, monkeypatch):
             await asyncio.Event().wait()
 
     def receive(location, rows, evidence, _reference, _until, received_at):
+        """Accept the weather worker callback and preserve the admitted provider evidence."""
         runtime.set_weather(location, rows, service=evidence, received_at=received_at)
 
     async def step(offset):
+        """Advance the fixture clock and wait for the next live poll boundary."""
         clock[0] += offset
         advance.put_nowait(None)
         await asyncio.wait_for(polls.get(), 15)
@@ -161,7 +139,7 @@ def _freeze_publication(repository, runtime, now):
     demand = SimpleNamespace(
         configuration=None, forecast=None, consumers=SimpleNamespace(selected=[])
     )
-    context = forecast_context(demand, runtime, _catalogue(), None)
+    context = forecast_context(demand, runtime, solar_meter_catalogue(), None)
     original = {
         **context,
         "plan_id": PLAN_ID,
@@ -189,7 +167,7 @@ def _receipt(pending, rate):
     start, end = [datetime.fromisoformat(pending[key]) for key in ("start", "end")]
     return {
         "request_version": pending["version"],
-        "entity_id": ENTITY,
+        "entity_id": SOLAR_METER_ENTITY,
         "unit": "kWh",
         "hours": [
             [(start + timedelta(hours=index)).timestamp(), 100 + index * rate, 100 + index * rate]
@@ -199,6 +177,7 @@ def _receipt(pending, rate):
 
 
 def _history_bytes(engine):
+    """Read exact persisted Recorder pointers and retained blocks for rollback comparison."""
     with engine.connect() as connection:
         return dict(
             connection.execute(
@@ -211,6 +190,7 @@ def _history_bytes(engine):
 
 
 async def _json(client, method, path, *, status=200, token=TOKEN, **kwargs):
+    """Send an authenticated app request and require its expected response status."""
     async with client.request(
         method, path, headers={"Authorization": "Bearer " + token}, **kwargs
     ) as response:
@@ -229,10 +209,12 @@ async def _views(client, read_token):
 
 
 def _fail_after_second_pointer(monkeypatch):
+    """Inject a failure after two real pointer writes in the Recorder transaction."""
     pointers = []
     write = SqlDocuments.write
 
     def fail(documents, name, value):
+        """Write the document before injecting the second-pointer failure."""
         write(documents, name, value)
         if name.startswith("quality-history-"):
             pointers.append(name)
@@ -246,7 +228,7 @@ def _fail_after_second_pointer(monkeypatch):
 async def _replace_receipt(client, repository, clock, monkeypatch):
     """Prove rollback and bound the read work of the accepted retry."""
     pending = (await _json(client, "GET", "/v1/ha/requests"))["forecast_quality_request"]
-    assert pending["entity_id"] == ENTITY
+    assert pending["entity_id"] == SOLAR_METER_ENTITY
     await _json(client, "POST", "/v1/forecast-quality/history", json=_receipt(pending, 0.25))
     scoped = await _json(client, "POST", "/v1/mcp-access", json={})
     read_token = scoped["token"]
@@ -275,6 +257,7 @@ async def _replace_receipt(client, repository, clock, monkeypatch):
 
 
 async def _mcp_quality(client, token, arguments):
+    """Read the projected Solar source over the scoped MCP endpoint."""
     compared = await _json(
         client,
         "POST",
@@ -325,8 +308,11 @@ def test_reenabled_weather_original_survives_recorder_rollback(
     clock = [DAY - timedelta(minutes=45)]
 
     class Clock(datetime):
+        """Share one controlled clock across weather, app and Forecast Quality."""
+
         @classmethod
         def now(cls, tz=None):
+            """Return the current fixture time in the caller's timezone."""
             return clock[0].astimezone(tz)
 
     for module in (service, api, app_module):
@@ -334,7 +320,7 @@ def test_reenabled_weather_original_survives_recorder_rollback(
     store = SolarStore(SqlDocuments(archive.engine, "solar"))
     store.save(
         SolarConfiguration(
-            (SolarSource("roof", ENTITY, "inverter", 5000, "south"),),
+            (SolarSource("roof", SOLAR_METER_ENTITY, "inverter", 5000, "south"),),
             (SolarInverter("inverter", 5000),),
         )
     )
@@ -342,6 +328,7 @@ def test_reenabled_weather_original_survives_recorder_rollback(
     runtime.weather_archive = SeriesArchive(SqlDocuments(archive.engine, "weather"))
 
     async def scenario():
+        """Freeze the refreshed Solar forecast and check the Recorder correction end to end."""
         await _publish_second_run(runtime, LatestRunSession(), clock, monkeypatch)
         forecast = _freeze_publication(archive, runtime, clock[0])
         name = f"forecast-{forecast.version}.json"
@@ -361,7 +348,7 @@ def test_reenabled_weather_original_survives_recorder_rollback(
                 )
             )
         ) as client:
-            await _json(client, "POST", "/v1/ha/catalogue", json=_catalogue())
+            await _json(client, "POST", "/v1/ha/catalogue", json=solar_meter_catalogue())
             receipt = await _replace_receipt(client, archive, clock, monkeypatch)
             _verify_projections(receipt, forecast)
             record_property("recorder_lookups", receipt[2])

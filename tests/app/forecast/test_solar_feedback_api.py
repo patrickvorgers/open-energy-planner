@@ -9,7 +9,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from open_energy_planner.app import create_app
-from tests.app.forecast.support.solar_feedback import seed
+from tests.app.forecast.support.solar_feedback import seed, solar_meter_catalogue
 from tests.ha_contract.support.metadata import setup_metadata
 
 
@@ -386,32 +386,6 @@ def test_midnight_forecast_and_alternative_score_the_same_frozen_day(tmp_path):
         assert daily.read(day, "UTC") == record
 
 
-def _meter_catalogue():
-    """Expose the current registered meter with the original retained fixture identity."""
-    metadata = setup_metadata()
-    metadata["timezone"] = "UTC"
-    entity = "sensor.synthetic_pv"
-    metadata["entities"].append(
-        {
-            "entity_id": entity,
-            "name": "Synthetic roof",
-            "unit": "kWh",
-            "device_id": "synthetic-meter",
-            "device_class": "energy",
-            "state_class": "total_increasing",
-        }
-    )
-    metadata["suggestions"].update(
-        solar=True,
-        solar_sources=[entity],
-        terms=[{"entity_id": "sensor.import", "sign": 1}, {"entity_id": entity, "sign": 1}],
-        solar_configurations=[
-            {"entity_id": entity, "providers": [], "issue": "solar_configuration_not_available"}
-        ],
-    )
-    return metadata
-
-
 def _corrected_recorder_hours(start, pending, *, decrease=False):
     """Supply a complete day of 0.5 kWh/h except one optionally falling cumulative reading."""
     hours = []
@@ -572,7 +546,7 @@ def test_new_recorder_receipt_is_shared_by_the_original_plan_and_day_routes(tmp_
             TestServer(create_app(tmp_path, token, source="home_assistant"))
         ) as client:
             response = await client.post(
-                "/v1/ha/catalogue", headers=headers, json=_meter_catalogue()
+                "/v1/ha/catalogue", headers=headers, json=solar_meter_catalogue()
             )
             assert response.status == 200, await response.text()
             async with client.post("/v1/mcp-access", headers=headers, json={}) as response:
