@@ -47,6 +47,7 @@ class CalculationHistory:
         """Detach bounded observation data without retaining a snapshot, plan or native solver."""
         result = outcome.result if outcome else None
         document = outcome.document if outcome else None
+        attempt = outcome.ev_fallback_attempt if outcome else None
         return {
             "id": uuid4().hex,
             "started_at": started.isoformat(),
@@ -59,17 +60,23 @@ class CalculationHistory:
             "plan_id": document["plan_id"] if document and reason == "published" else None,
             "currency": document.get("currency") if document else None,
             **_solver_measurements(result, started),
+            **({"ev_fallback_attempt": asdict(attempt)} if attempt is not None else {}),
         }
 
     def write(self, observation):
         """Atomically persist one detached observation and its lightweight daily summary."""
         row = dict(observation)
         samples = row.pop("progress")
+        attempt = row.pop("ev_fallback_attempt", None)
         started = datetime.fromisoformat(row["started_at"])
         key = "calculations-" + started.astimezone(UTC).date().isoformat() + ".json"
         with self.documents.transaction():
             rows = self.documents.read(key) if self.documents.exists(key) else []
-            self.documents.write("calculation-" + row["id"] + ".json", {**row, "progress": samples})
+            detail = {**row, "progress": samples}
+            if attempt is not None:
+                detail["ev_fallback_attempt"] = attempt
+                row["time_limit_seconds"] = attempt["primary_budget_seconds"]
+            self.documents.write("calculation-" + row["id"] + ".json", detail)
             self.documents.write(key, [*rows, row])
 
     def detail(self, identity):

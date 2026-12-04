@@ -18,7 +18,6 @@ from open_energy_planner.optimization.adapters.process import worker
 from open_energy_planner.optimization.domain import (
     Battery,
     Interval,
-    SolveOptions,
     SolveResult,
     Status,
     Strategy,
@@ -153,14 +152,14 @@ def test_verified_fallback_publishes_and_has_no_ev_permissions(monkeypatch, reje
     def solve(solver, inputs, options):
         """Only inject the proof failure on the controlled attempt."""
         if inputs.ev_work:
-            assert options.ev_fallback_reserve_s == 20
+            assert options.time_limit_s == 120
             return SolveResult(Status.NO_CANDIDATE, None, stop_reason, 0, 0, None)
-        assert 0 < options.time_limit_s <= 120
+        assert options.time_limit_s == 30
         return original_solve(solver, inputs, options)
 
     def run_child(target, primary, timeout, *options):
         """Run both sides of the worker contract without crossing a process boundary."""
-        assert timeout == 125
+        assert timeout == (125 if primary.ev_work else 35)
         received = []
 
         class Sender:
@@ -207,6 +206,7 @@ def test_verified_fallback_publishes_and_has_no_ev_permissions(monkeypatch, reje
         assert coordinator.reason == "ev_control_deferred"
         (document,) = documents
         assert document["ev_control_deferred"] is True
+        assert document["ev_fallback_reason"] == stop_reason
         assert [flow["grid_import"] for flow in document["expected_flows"]] == pytest.approx([3, 4])
         assert document["ev_context"]["work"] == []
         assert document["ev_schedule"] == []
@@ -225,34 +225,48 @@ def test_unrelated_solver_failure_does_not_remove_charging(monkeypatch):
     """Restrict the fallback to the EV priority proof failure."""
     inputs = snapshot().problem
     result = SolveResult(Status.NO_CANDIDATE, None, "reserve_recovery_time_limit", 0, 0, None)
-    sent = []
 
-    def solve(_solver, problem, _options):
+    def solve(problem, _strategy):
         """Reject every second attempt for this unrelated stop."""
         assert problem is inputs
         return result
 
-    class Sender:
-        """Check the response that would cross the worker boundary."""
+    solver = worker.ProcessSolver()
+    monkeypatch.setattr(solver, "_run", solve)
+    assert asyncio.run(solver.solve_with_ev_fallback(inputs, replace(inputs))) == (result, None)
 
-        def send(self, value):
-            """Require the original failure rather than a candidate."""
-            sent.append(value)
 
-        def close(self):
-            """Complete the in-memory worker channel."""
+def test_failed_fallback_preserves_primary_stop_and_records_both_attempts(monkeypatch):
+    """The fallback gets its full separate window after a 120-second primary attempt."""
+    primary = snapshot().problem
+    fallback = uncontrolled_snapshot(snapshot()).problem
+    primary_result = SolveResult(Status.NO_CANDIDATE, None, "ev_service_time_limit", 0, 0, None)
+    alternative = SolveResult(Status.ERROR, None, "worker_timeout", 0, 0, None)
+    clock = [0]
 
-    monkeypatch.setattr(HighsSolver, "solve", solve)
-    worker.solve_with_ev_fallback_in_child(
-        inputs, Sender(), SolveOptions(120, Strategy.COST), replace(inputs)
-    )
-    assert sent == [(result, False)]
+    def run_child(_target, inputs, timeout, budget, strategy):
+        assert strategy == Strategy.COST
+        if inputs is primary:
+            assert (timeout, budget) == (125, 120)
+            clock[0] += 120
+            return primary_result
+        assert inputs is fallback and (timeout, budget) == (35, 30)
+        clock[0] += 35
+        return alternative
+
+    monkeypatch.setattr(worker, "run_child", run_child)
+    monkeypatch.setattr(worker, "monotonic", lambda: clock[0])
+    result, attempt = asyncio.run(worker.ProcessSolver().solve_with_ev_fallback(primary, fallback))
+    assert result is primary_result
+    assert (attempt.primary_seconds, attempt.fallback_seconds) == (120, 35)
+    assert attempt.fallback_reason == "worker_timeout"
+    assert not attempt.used
 
 
 def test_ev_worker_preserves_strategy_through_spawn():
     """Pass the solver options through the real child process and retain the controlled result."""
     solver = worker.ProcessSolver(timeout_s=30, solver_time_limit_s=20)
-    result, deferred = asyncio.run(
+    result, attempt = asyncio.run(
         solver.solve_with_ev_fallback(
             problem((work(),)), problem(()), strategy=Strategy.CONSUMPTION
         )
@@ -260,16 +274,27 @@ def test_ev_worker_preserves_strategy_through_spawn():
     assert result.plan is not None
     assert result.consumption_optimum_kwh is not None
     assert result.time_limit_seconds == 20
-    assert deferred is False
+    assert attempt is None
 
 
 def test_wait_notice_distinguishes_an_active_plan_from_a_blocker():
     """Keep automatic retry visible while clearly describing whether commands are available."""
-    active = PlanningStatus("calculating", None, None, ev_fallback_active=True)
+    active = PlanningStatus(
+        "calculating",
+        None,
+        None,
+        ev_fallback_active=True,
+        ev_fallback_reason="ev_service_time_limit",
+    )
     (notice,) = planning_notifications(active, lambda _reason: None)
     assert notice.blocks == ()
     assert "plan active" in notice.text.title
     assert "next planning round" in notice.text.message
+    assert "reached its time limit" in notice.text.message
+    (legacy,) = planning_notifications(
+        replace(active, ev_fallback_reason=None), lambda _reason: None
+    )
+    assert "A verified EV charging schedule was unavailable" in legacy.text.message
     blocked = PlanningStatus("failed", "ev_service_unproven", START)
     (notice,) = planning_notifications(blocked, lambda _reason: None)
     assert notice.blocks == ("planning",)

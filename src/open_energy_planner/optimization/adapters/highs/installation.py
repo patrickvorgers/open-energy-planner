@@ -97,8 +97,17 @@ class BuiltInstallationModel:
             for identity in self.bonus_ids
         )
         from .appliances import extract
+        from .calibration import extract_starts
 
-        return InstallationPlan(flows, costs, bonuses, extract(model_context, installation_problem))
+        return InstallationPlan(
+            flows,
+            costs,
+            bonuses,
+            extract(model_context, installation_problem),
+            calibration_starts=extract_starts(
+                model_context, installation_problem.batteries, values
+            ),
+        )
 
 
 def _candidate_costs(problem, flows, native, financial):
