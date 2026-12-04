@@ -1127,6 +1127,8 @@ is no EV work at capture. Older plan JSON may omit the field.
 
 The optional top-level boolean `ev_control_deferred` is present and `true`
 only when the independently validated fallback produced the archived plan.
+New fallback plans also retain the primary stop as `ev_fallback_reason`,
+either `ev_service_time_limit` or `ev_service_unproven`. Older plans can omit it.
 Its inputs retain the original power bounds, restore charger forecasts in
 `load_components[].steps` exactly once and use conservative effective
 `problem.grid_import_limit_w` and `problem.grid_export_limit_w` in AC watts.
@@ -2100,7 +2102,14 @@ The functional migration suite remains responsible for transfer of every table.
 
 `CalculationHistory` in `optimization/performance.py` owns `planning` keys `calculations-YYYY-MM-DD.json` in `oep_documents`. The date is the UTC start date. Each atomically appended array row stores opaque `id`, aware `started_at` and `finished_at`, whole-round `duration_seconds`, nullable actual `time_limit_seconds`, original `snapshot_id`, `strategy`, `intervals` count, publication `reason`, nullable native `stop_reason`, published `plan_id` and contract `currency`. No credentials or raw provider failures enter the document.
 
-`calculations-<UTC-date>.json` arrays retain summary rows without `progress`. Each separate `calculation-<id>.json` document retains the full observation, including its bounded `progress` curve. Both writes share one transaction. The authenticated daily endpoint returns summaries. The detail endpoint loads one record by validated opaque ID when requested.
+`calculations-<UTC-date>.json` arrays retain summary rows without `progress`. Each separate `calculation-<id>.json` document retains the full observation, including its bounded `progress` curve. When a separate EV fallback was attempted, the detail also stores
+`ev_fallback_attempt` with `primary_reason` and `fallback_reason` stop codes,
+elapsed worker seconds (`primary_seconds` and `fallback_seconds`), solver
+budgets in seconds (`primary_budget_seconds` and `fallback_budget_seconds`),
+and `used` indicating whether the solver selected the fallback candidate before
+publication checks. The summary keeps the primary solver budget and omits the
+attempt detail. Legacy rows may omit the field. Both writes share one
+transaction. The authenticated daily endpoint returns summaries. The detail endpoint loads one record by validated opaque ID when requested.
 
 Nullable `build_seconds`, `solve_seconds` and `financial_started_seconds` are worker-relative durations. Nullable `worker_start_seconds` aligns the worker with the coordinator. Nullable `first_candidate_seconds` is whole-round elapsed time and requires an observed finite incumbent during final financial search, including a retained service-stage seed. `progress` contains up to 256 observations with whole-round `elapsed_seconds`, finite currency-valued `objective` and nullable finite `best_bound`. Service priorities are already fixed. Native feasibility is distinct from publication. No old archives are rewritten or backfilled.
 

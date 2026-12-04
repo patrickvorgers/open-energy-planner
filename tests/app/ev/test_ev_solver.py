@@ -232,25 +232,45 @@ def test_model_construction_consumes_the_same_bounded_time_budget(monkeypatch):
     assert result.plan is None
 
 
-def test_ev_stage_cannot_consume_the_reserved_fallback_budget(monkeypatch):
-    """Keep 15 remaining seconds for fallback after an earlier stage used 105 seconds."""
+def test_ev_stage_can_use_the_full_primary_budget(monkeypatch):
+    """Use the final 15 seconds of the primary budget even when reserve priority used 105."""
     from open_energy_planner.optimization.adapters.highs import ev as ev_module
     from open_energy_planner.optimization.adapters.highs import solver as solver_module
 
     clock = [0.0]
 
     def finish_reserve(*_arguments):
-        """Model earlier priorities finishing after the original EV cutoff."""
+        """Model earlier priorities finishing with 15 seconds still available."""
         clock[0] = 105
 
     monkeypatch.setattr(solver_module, "perf_counter", lambda: clock[0])
     monkeypatch.setattr(ev_module, "perf_counter", lambda: clock[0])
     monkeypatch.setattr(solver_module, "prioritize_reserve", finish_reserve)
-    options = SolveOptions(time_limit_s=120, ev_fallback_reserve_s=20)
+    options = SolveOptions(time_limit_s=120)
     result = HighsSolver().solve(problem((work(),)), options)
-    assert result.status == Status.NO_CANDIDATE
-    assert result.stop_reason == "ev_service_time_limit"
-    assert result.plan is None
+    assert result.status == Status.OPTIMAL
+    assert result.plan is not None
+
+
+@pytest.mark.parametrize("native_status", ["kTimeLimit", "kInfeasible"])
+def test_unproved_ev_priority_reports_the_native_time_limit(native_status, monkeypatch):
+    """Distinguish a native timeout from other failures to reach the EV priority target."""
+    from unittest.mock import Mock
+
+    import highspy
+
+    from open_energy_planner.optimization.adapters.highs import ev as ev_module
+
+    native = Mock()
+    native.setOptionValue.return_value = highspy.HighsStatus.kOk
+    native.run.return_value = highspy.HighsStatus.kOk
+    native.getSolution.return_value = highspy.HighsSolution()
+    native.getModelStatus.return_value = getattr(highspy.HighsModelStatus, native_status)
+    monkeypatch.setattr(ev_module, "perf_counter", lambda: 10)
+    reason = ev_module._lock_ev_priority(native, 0, 1, 120)
+    assert reason == (
+        "ev_service_time_limit" if native_status == "kTimeLimit" else "ev_service_unproven"
+    )
 
 
 def test_ev_pv_stationary_battery_and_running_appliance_share_one_bus():

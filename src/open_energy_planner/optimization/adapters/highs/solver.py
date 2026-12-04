@@ -100,7 +100,7 @@ def _prioritize_service(model, problem, deadline, options):
 
     from .ev import prioritize_service as prioritize_ev
 
-    ev_issue = prioritize_ev(model, problem, deadline - options.ev_fallback_reserve_s)
+    ev_issue = prioritize_ev(model, problem, deadline)
     if ev_issue:
         return Status.NO_CANDIDATE, ev_issue
     if calibration_issue := prioritize_calibration(model, deadline):

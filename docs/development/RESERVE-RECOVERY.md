@@ -65,7 +65,8 @@ The automatic shared native budget is 120 seconds. It starts before model
 construction and is shared by every priority stage and the financial solve.
 The parent-worker deadline is 125 seconds, allowing five additional seconds for
 process startup and result transport. EV work reserves another five seconds for
-HA handover, giving a 130-second dispatch lead.
+HA handover, giving a 130-second dispatch lead. A separately bounded EV fallback
+can use another 30 solver seconds and five worker seconds. It carries no EV dispatch.
 
 The HA OS test installation intermittently exhausted the previous 30-second
 budget. The larger ceiling gives difficult inputs and slower machines more time.

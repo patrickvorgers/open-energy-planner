@@ -1,7 +1,7 @@
 import {createPeriodSelector} from "./period-selector.js";
 /** Read-only measured calculation history. Missing progress never becomes a fictional first plan. */
 import "./chart_theme.js";
-import {when, dateLabel, money, percentage, localDate, nextDate, useHomeAssistantTimezone} from "./display.js";
+import {when, dateLabel, optionLabel, money, percentage, localDate, nextDate, useHomeAssistantTimezone} from "./display.js";
 import {calendarDayStart} from "./chart_days.js";
 import {bindSettingsActions} from "./settings-actions.js";
 bindSettingsActions();
@@ -120,7 +120,7 @@ function renderCalculationFacts(row) {
   ["Service priorities", priorities],
   ["Strategy", strategy],
   ["Calculation intervals", row.intervals],
-  ["Solver time budget", seconds(row.time_limit_seconds)],
+  ...solverAttemptFacts(row),
   ["Result", outcome(row)],
  ];
  const facts = find("calculation-facts");
@@ -132,6 +132,22 @@ function renderCalculationFacts(row) {
   group.append(term, description);
   facts.append(group);
  }
+}
+
+/** Give both attempts their own elapsed duration, solver budget and final reason. */
+function solverAttemptFacts(row) {
+ const attempt = row.ev_fallback_attempt;
+ if (!attempt) return [["Solver time budget", seconds(row.time_limit_seconds)]];
+ const reason = {
+  ev_service_time_limit: "EV charging time limit reached",
+  ev_service_unproven: "EV charging schedule could not be verified",
+ };
+ return [
+  ["Primary attempt", `${seconds(attempt.primary_seconds)} elapsed · ${seconds(attempt.primary_budget_seconds)} solver budget`],
+  ["Primary stop reason", reason[attempt.primary_reason] || "Unavailable"],
+  ["Fallback attempt", `${seconds(attempt.fallback_seconds)} elapsed · ${seconds(attempt.fallback_budget_seconds)} solver budget`],
+  ["Fallback stop reason", optionLabel(attempt.fallback_reason)],
+ ];
 }
 
 /** Report the model's bound only when the last sample supplies one. */

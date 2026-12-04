@@ -36,6 +36,22 @@ def test_daily_calculation_chart_dialog_and_day_navigation(app_page):
     page.locator("#performance-chart").press("End")
     page.locator("#performance-chart").press("Enter")
     expect(dialog.locator("#calculation-summary")).to_contain_text("not recorded")
+    expect(dialog.locator("#calculation-facts")).to_contain_text(
+        "4 s elapsed · 120 s solver budget"
+    )
+    expect(dialog.locator("#calculation-facts")).to_contain_text(
+        "EV charging schedule could not be verified"
+    )
+    expect(dialog.locator("#calculation-facts")).to_contain_text("2 s elapsed · 30 s solver budget")
+    expect(dialog.locator("#calculation-facts")).to_contain_text("Optimal")
+    dialog.get_by_text("Calculation details", exact=True).click()
+    facts = dialog.locator("#calculation-facts")
+    expect(facts).to_be_visible()
+    facts.scroll_into_view_if_needed()
+    page.screenshot(
+        path=f"results/ci/planning-performance/ev-retry-{page.viewport_size['width']}.png"
+    )
+
     page.get_by_role("button", name="Close", exact=True).click()
     choose_day(page, (today - timedelta(days=1)).isoformat())
     expect(page.locator("#performance-chart")).to_have_attribute("aria-valuemax", "0")
@@ -81,7 +97,8 @@ def _assert_deep_link_and_read_failure(page, url, today, dialog):
         url + "/v1/planning-performance", headers={"Authorization": f"Bearer {TOKEN}"}
     )
     summaries = response.json()["calculations"]
-    assert all("progress" not in row for row in summaries)
+    assert all("progress" not in row and "ev_fallback_attempt" not in row for row in summaries)
+    assert summaries[-1]["time_limit_seconds"] == 120
     identity = summaries[0]["id"]
     assert page.request.get(url + "/v1/planning-performance/" + identity).status == 401
     page.goto(
