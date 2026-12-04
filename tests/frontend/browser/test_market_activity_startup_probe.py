@@ -3,8 +3,8 @@
 import pytest
 from playwright.sync_api import expect
 
-from tests.frontend.browser.activity_fixture import (
-    ACTIVITY_SCENARIO_TIME,
+from tests.frontend.browser.activity_fixture import ACTIVITY_SCENARIO_TIME
+from tests.frontend.browser.activity_helpers import (
     open_activity_with_held_snapshot,
     release_activity_snapshot,
 )
