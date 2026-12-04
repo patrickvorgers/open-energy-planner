@@ -532,6 +532,7 @@ class PriceService:
         """Request expected delivery days and retire their obsolete diagnostics."""
         local = now.astimezone(ZoneInfo(self.schedule.timezone))
         today = local.date()
+        await self._retire_expired_publications(today)
         self.issues = _today_diagnostics(self.issues, today)
         self.refresh_logs = _today_diagnostics(self.refresh_logs, today)
         days = [today]
@@ -544,6 +545,25 @@ class PriceService:
                 and day not in self.corrections
             )
             await self._refresh_published_day(now, day, correction)
+
+    async def _retire_expired_publications(self, today):
+        """Close pending activities for delivery days no longer polled by this service."""
+        if self.events is None:
+            return
+
+        from ..activities.events import Outcome
+
+        for request_key, identity in self.activity_requests.copy().items():
+            _, day = request_key
+            if day is None or day >= today:
+                continue
+            if identity in self.events.running:
+                await self.events.finish(
+                    identity,
+                    Outcome.CANCELLED,
+                    f"The {day.isoformat()} delivery day ended before the requested market prices arrived.",
+                )
+            self.activity_requests.pop(request_key, None)
 
     def _publication_retry_due(self, day, now, correction):
         """Admit a scheduled correction even when an earlier missing-day retry was recent."""

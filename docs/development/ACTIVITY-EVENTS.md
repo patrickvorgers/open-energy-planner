@@ -26,7 +26,10 @@ also Skipped with Unknown availability. Earlier successful financial results
 remain visible. Invalid evidence and missing original plans remain failures.
 A comparison becomes Completed only after its capture or evaluation is committed.
 Price details name the actual adapter, market and usable coverage. Original
-source expiry remains authoritative. Failure details explain whether retained input or a baseline remains usable and its impact.
+source expiry remains authoritative. Failure details explain whether retained
+input or a baseline remains usable and its impact. A pending delivery-day
+request is Cancelled when that market day ends. Requests for the new market
+day keep their existing execution identities.
 
 Availability is separate. **Unknown** means the producer has not established its
 current state. **Available**, **Degraded** and **Unavailable** are source-owned
