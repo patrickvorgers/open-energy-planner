@@ -198,7 +198,8 @@ App report for the exact head, base and run, with the no-files-in-scope result,
 no open findings, and the same human disposition. GitHub's exact comparison and
 both immutable root trees must confirm that only the regular README blob changed.
 This result means RepoWise skipped its scan. Document the scope evidence in the
-disposition. Both gates reject a replacement result while other checks run.
+disposition. Both gates reject a replacement result or a change to the reviewed
+report content while other checks run.
 The operator remains responsible for the reasoning and for resolving discussions.
 The existing Dependabot exception applies. The change takes effect in trusted-main
 review checks once it is on main.

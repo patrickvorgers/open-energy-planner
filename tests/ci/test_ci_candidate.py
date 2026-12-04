@@ -304,7 +304,9 @@ def test_readme_scope_skip_is_exact_and_fail_closed(candidate, gate, fault):
 
 
 @pytest.mark.parametrize("gate", ["candidate", "review-state"])
-@pytest.mark.parametrize("replacement", ["new-check", "same-id-success", "pending"])
+@pytest.mark.parametrize(
+    "replacement", ["new-check", "same-id-success", "same-id-content", "formatting", "pending"]
+)
 def test_readme_scope_rechecks_the_exact_app_result(candidate, gate, replacement):
     """The final gate reread rejects a replacement or altered outcome on the same revision."""
     event, _, checks = candidate
@@ -322,6 +324,14 @@ def test_readme_scope_rechecks_the_exact_app_result(candidate, gate, replacement
         new.update(id=9002, output=report({**state, "run": 9002}))
     elif replacement == "same-id-success":
         new.update(conclusion="success", output=report({**state, "status": "clean"}))
+    elif replacement == "same-id-content":
+        new["output"]["text"] = (
+            "The app report now contains another finding.\n\n" + base_output["text"]
+        )
+    elif replacement == "formatting":
+        reformatted = json.dumps(state, sort_keys=True, indent=2)
+        new["output"]["text"] = f"\r\n{fence}json\r\n{reformatted}\r\n{fence}\r\n"
+        new["updated_at"] = "2026-12-04T10:00:00Z"
     else:
         new.update(id=9002, status="in_progress", conclusion=None)
     read = client.get
@@ -337,11 +347,18 @@ def test_readme_scope_rechecks_the_exact_app_result(candidate, gate, replacement
         return read(path)
 
     client.get = with_rescan
-    with pytest.raises(VerificationError, match="RepoWise"):
+
+    def run_gate():
+        """Enter each gate through its public flow."""
         if gate == "candidate":
-            check(event, REPOSITORY, client)
-        else:
-            review_state.check(REPOSITORY, 12, HEAD, BASE, client)
+            return check(event, REPOSITORY, client)
+        return review_state.check(REPOSITORY, 12, HEAD, BASE, client)
+
+    if replacement == "formatting":
+        assert run_gate() == (HEAD if gate == "candidate" else None)
+    else:
+        with pytest.raises(VerificationError, match="RepoWise"):
+            run_gate()
 
 
 def test_reviewed_candidate_is_bound_to_current_head_twice(candidate):

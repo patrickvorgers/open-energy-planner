@@ -242,24 +242,24 @@ def provider_comment(comment, login, bot_id, app_id):
     )
 
 
-def _repowise_report_state(check_run):
-    """Parse only the trailing bounded state block from the check body."""
+def _repowise_report(check_run):
+    """Read the human report and its trailing bounded machine state."""
     output = check_run.get("output")
     report = output.get("text") if isinstance(output, dict) else None
     if not isinstance(report, str):
-        return None
+        return None, None
     # A report with no findings can begin with the metadata fence.
     normalized = "\n" + report.replace("\r\n", "\n").rstrip()
-    _, fence, state_block = normalized.rpartition("\n```json\n")
+    findings, fence, state_block = normalized.rpartition("\n```json\n")
     if not fence or not state_block.endswith("\n```"):
-        return None
+        return None, None
     state_json = state_block.removesuffix("\n```")
     if len(state_json) > MAX_REPOWISE_STATE_CHARACTERS:
-        return None
+        return None, None
     try:
-        return json.loads(state_json)
+        return json.loads(state_json), findings.strip()
     except ValueError:
-        return None
+        return None, None
 
 
 def recorded_repowise_disposition(comment, marker, author_ids):
@@ -289,25 +289,36 @@ def _repowise_readme_skip(output, state):
     )
 
 
+def _repowise_report_evidence(output, state, findings):
+    """Compare the reviewed content independently of JSON layout and line endings."""
+    summary = (output.get("title"), output.get("summary"))
+    if any(value is not None and not isinstance(value, str) for value in summary):
+        raise VerificationError("Invalid RepoWise report title or summary")
+    visible = tuple((value or "").replace("\r\n", "\n").strip() for value in summary)
+    return visible, findings, json.dumps(state, sort_keys=True, separators=(",", ":"))
+
+
 def _repowise_scan(checks, head, base):
-    """Return the latest matching scan identity and whether it needs README scope proof."""
+    """Return the latest matching scan, its README scope requirement and report evidence."""
     latest = latest_check(checks, "Repowise review", REPOWISE_APP_ID)
     if not latest or latest.get("status") != "completed":
         raise VerificationError("Wait for the current-head RepoWise scan to finish successfully")
     conclusion = latest.get("conclusion")
     if conclusion not in {"success", "neutral"}:
         raise VerificationError("Wait for the current-head RepoWise scan to finish successfully")
-    state = _repowise_report_state(latest)
+    state, findings = _repowise_report(latest)
     if (
         not isinstance(state, dict)
         or type(state.get("run")) is not int
         or (state.get("head"), state.get("base"), state.get("run")) != (head, base, latest["id"])
     ):
         raise VerificationError("Missing or invalid RepoWise check output for this head and base")
+    output = latest["output"]
+    report = _repowise_report_evidence(output, state, findings)
     if conclusion == "success" and state.get("status") != "skipped":
-        return latest["id"], False
-    if conclusion == "neutral" and _repowise_readme_skip(latest["output"], state):
-        return latest["id"], True
+        return latest["id"], False, report
+    if conclusion == "neutral" and _repowise_readme_skip(output, state):
+        return latest["id"], True, report
     raise VerificationError("Wait for the current-head RepoWise scan to finish successfully")
 
 
@@ -367,7 +378,8 @@ def repowise_disposition_author_ids(current):
 def require_repowise_disposition(checks, comments, current, comparison, repository, client):
     """Return the exact scan identity and scope after checking the author or owner disposition."""
     head, base = current["head"]["sha"], current["base"]["sha"]
-    check_id, needs_scope = _repowise_scan(checks, head, base)
+    accepted_scan = _repowise_scan(checks, head, base)
+    check_id, needs_scope, _ = accepted_scan
     if needs_scope:
         _require_readme_scope(current, comparison, repository, client)
     author_ids = repowise_disposition_author_ids(current)
@@ -376,16 +388,16 @@ def require_repowise_disposition(checks, comments, current, comparison, reposito
         raise VerificationError(
             "Record the RepoWise disposition for the current head, base and scan"
         )
-    return check_id, needs_scope
+    return accepted_scan
 
 
 def require_unchanged_repowise_scan(repository, head, base, client, accepted_scan):
-    """Reject a newer or invalid app result published while other gate checks ran."""
+    """Reject new or changed report evidence published during the other gate checks."""
     if accepted_scan is None:
         return
     latest_scan = _repowise_scan(current_checks(repository, head, client), head, base)
     if latest_scan != accepted_scan:
-        raise VerificationError("RepoWise scanned this revision again. Review the replacement scan")
+        raise VerificationError("RepoWise report changed. Review the current scan output")
 
 
 def _require_codex_completion_fields(state):
