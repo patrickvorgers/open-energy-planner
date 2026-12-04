@@ -6,6 +6,11 @@ from datetime import datetime
 from open_energy_planner.appliances.ev.fallback import EV_CONTROL_DEFERRED, EV_FALLBACK_REASONS
 from open_energy_planner.notifications.model import Lifecycle, NoticeText, Notification
 
+_EV_STOP_EXPLANATIONS = {
+    "ev_service_time_limit": "The EV charging calculation reached its time limit.",
+    "ev_service_unproven": "The solver could not verify the EV charging schedule.",
+}
+
 
 @dataclass(frozen=True)
 class PlanningStatus:
@@ -24,6 +29,7 @@ class PlanningStatus:
     has_published: bool = False
     block_text: NoticeText | None = None
     ev_fallback_active: bool = False
+    ev_fallback_reason: str | None = None
 
     @property
     def unknown(self):
@@ -79,14 +85,18 @@ def planning_notice(state: PlanningStatus, text: NoticeText) -> Notification:
 def planning_notifications(state: PlanningStatus, explain):
     """Project coordinator evidence with module advice as a fallback to authoritative domain notices."""
     if state.ev_fallback_active:
+        explanation = _EV_STOP_EXPLANATIONS.get(
+            state.ev_fallback_reason, "A verified EV charging schedule was unavailable."
+        )
         return (
             Notification(
                 "planning:ev_control_deferred",
                 EV_CONTROL_DEFERRED,
                 NoticeText(
                     "Energy plan active without EV charging control",
-                    "The plan includes expected charging consumption. Charging optimization "
-                    "retries at the next planning round. You don't need to do anything now.",
+                    f"{explanation} The current plan includes expected charging consumption "
+                    "but sends no new charging commands. Charging optimization retries "
+                    "at the next planning round.",
                     "View EV charging",
                     "/ev",
                     "info",
@@ -102,17 +112,17 @@ def planning_notifications(state: PlanningStatus, explain):
 
 
 _PLANNING_NOTICES = {
-    **dict.fromkeys(
-        EV_FALLBACK_REASONS,
-        NoticeText(
+    **{
+        reason: NoticeText(
             "Waiting for a new energy plan",
-            "The charging schedule could not be confirmed, and no checked fallback plan was available. "
-            "The next planning round retries automatically. You don't need to do anything now.",
+            f"{_EV_STOP_EXPLANATIONS[reason]} No verified fallback plan was available. "
+            "The next planning round retries automatically.",
             "View planning",
             "/overview",
             "info",
-        ),
-    ),
+        )
+        for reason in EV_FALLBACK_REASONS
+    },
     "configuration_changed": NoticeText(
         "Waiting for inputs for the updated settings",
         "The installation configuration or planning strategy changed during calculation. "

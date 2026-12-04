@@ -392,6 +392,51 @@ def test_setup_and_edit_reject_the_same_physical_link_conflicts(tmp_path, fault)
     asyncio.run(scenario())
 
 
+def _two_meter_statistics_seed(seed, now):
+    """Keep the original 10-kWh and 40.1-kWh Recorder openings in the planning proof."""
+    from open_energy_planner.contracts.bonus_statistics import StatisticReference, StatisticsBasis
+
+    endpoint = now.replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)
+    basis = StatisticsBasis(
+        endpoint - timedelta(hours=1),
+        endpoint,
+        (
+            StatisticReference("sensor.export", 1, "recorder", "kWh", 10, 10.1),
+            StatisticReference("sensor.export2", 2, "recorder", "kWh", 40.1, 40.3),
+        ),
+        99.6,
+        now,
+        "a" * 64,
+        True,
+    )
+    return replace(
+        seed,
+        observed_at=endpoint,
+        used_kwh=99.9,
+        meter_kwh=50.4,
+        component_meters=(("sensor.export", 10.1), ("sensor.export2", 40.3)),
+        statistics=basis,
+    )
+
+
+def _measured_export_plan(report, now):
+    """Keep the captured meter provenance used to detect a historical reset."""
+    return {
+        "input_snapshot": {
+            "problem": {"intervals": [{"start": now.isoformat()}]},
+            "measurement_evidence": [
+                {
+                    "key": reading.key,
+                    "entity_id": reading.entity_id,
+                    "value": reading.value,
+                    "observed_at": reading.observed_at.isoformat(),
+                }
+                for reading in report.readings
+            ],
+        }
+    }
+
+
 @pytest.mark.parametrize("second_value,expected", [(40.3, 99.9), (39.9, None)])
 def test_multi_export_bonus_sum_preserves_quota_and_detects_individual_reset(
     tmp_path, second_value, expected
@@ -426,44 +471,9 @@ def test_multi_export_bonus_sum_preserves_quota_and_detects_individual_reset(
     )
     book = CounterBook(NOW, (seed,))
     source = input_source(tmp_path, rules=replace(contract(), bonuses=(rule(),)))
-    from open_energy_planner.contracts.bonus_statistics import StatisticReference, StatisticsBasis
-
-    endpoint = NOW.replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)
-    basis = StatisticsBasis(
-        endpoint - timedelta(hours=1),
-        endpoint,
-        (
-            StatisticReference("sensor.export", 1, "recorder", "kWh", 10, 10.1),
-            StatisticReference("sensor.export2", 2, "recorder", "kWh", 40.1, 40.3),
-        ),
-        99.6,
-        NOW,
-        "a" * 64,
-        True,
-    )
-    stats_seed = replace(
-        seed,
-        observed_at=endpoint,
-        used_kwh=99.9,
-        meter_kwh=50.4,
-        component_meters=(("sensor.export", 10.1), ("sensor.export2", 40.3)),
-        statistics=basis,
-    )
+    stats_seed = _two_meter_statistics_seed(seed, NOW)
     source.counters = lambda: CounterBook(NOW, (stats_seed,))
-    plan = {
-        "input_snapshot": {
-            "problem": {"intervals": [{"start": NOW.isoformat()}]},
-            "measurement_evidence": [
-                {
-                    "key": reading.key,
-                    "entity_id": reading.entity_id,
-                    "value": reading.value,
-                    "observed_at": reading.observed_at.isoformat(),
-                }
-                for reading in report.readings
-            ],
-        }
-    }
+    plan = _measured_export_plan(report, NOW)
     rules = replace(contract(), bonuses=(rule(),))
     if expected is None:
         assert source.current(configuration, NOW, report=report).problem.export_bonuses[

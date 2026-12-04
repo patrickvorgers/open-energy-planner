@@ -5,7 +5,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from math import isfinite
 from time import monotonic
@@ -14,6 +14,7 @@ from typing import Protocol
 from open_energy_planner.appliances.ev.fallback import (
     EV_CONTROL_DEFERRED,
     EV_SERVICE_UNPROVEN,
+    EVFallbackAttempt,
     uncontrolled_snapshot,
 )
 from open_energy_planner.core.units import FULL_SOC_PERCENT, SECONDS_PER_MINUTE
@@ -226,6 +227,7 @@ class PlanningOutcome:
     reason: str
     result: SolveResult | None = None
     fallback_snapshot: InputSnapshot | None = None
+    ev_fallback_attempt: EVFallbackAttempt | None = None
 
 
 class CommandMapper:
@@ -287,13 +289,13 @@ class PlanningService:
         if solve_with_fallback and snapshot.ev_power_bounds:
             fallback = await asyncio.to_thread(uncontrolled_snapshot, snapshot)
             if fallback is not None:
-                result, deferred = await solve_with_fallback(
+                result, attempt = await solve_with_fallback(
                     snapshot.problem, fallback.problem, strategy=snapshot.strategy
                 )
-                return result, fallback if deferred else None
+                return result, fallback if attempt and attempt.used else None, attempt
         if snapshot.strategy == Strategy.COST:
-            return await self.solver.solve(snapshot.problem), None
-        return await self.solver.solve(snapshot.problem, strategy=Strategy.CONSUMPTION), None
+            return await self.solver.solve(snapshot.problem), None, None
+        return await self.solver.solve(snapshot.problem, strategy=Strategy.CONSUMPTION), None, None
 
     async def calculate(self, snapshot: InputSnapshot) -> PlanningOutcome:
         """Reject stale/unsupported input and invalid candidates before returning a full document.
@@ -306,10 +308,13 @@ class PlanningService:
         if not snapshot.current_at(self.clock()):
             return PlanningOutcome(None, "stale_input")
         result = None
-        fallback = None
+        fallback = attempt = None
         try:
-            result, fallback = await self._solve(snapshot)
-            return await self._validate_and_map(fallback or snapshot, result, fallback)
+            result, fallback, attempt = await self._solve(snapshot)
+            outcome = await self._validate_and_map(fallback or snapshot, result, fallback)
+            if outcome.document is not None and fallback is not None:
+                outcome.document["ev_fallback_reason"] = attempt.primary_reason
+            return replace(outcome, ev_fallback_attempt=attempt)
         except ValueError as error:
             _LOGGER.warning(
                 "Calculated plan failed validation (%s). No partial plan will be published. Check the input and solver diagnostics.",
@@ -326,7 +331,10 @@ class PlanningService:
                 "Plan calculation failed unexpectedly. No partial plan will be published. Check the solver diagnostics."
             )
         return PlanningOutcome(
-            None, EV_SERVICE_UNPROVEN if fallback is not None else "candidate_rejected", result
+            None,
+            EV_SERVICE_UNPROVEN if fallback is not None else "candidate_rejected",
+            result,
+            ev_fallback_attempt=attempt,
         )
 
     async def _validate_and_map(self, snapshot, result, fallback):

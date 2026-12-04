@@ -13,7 +13,13 @@ from open_energy_planner.contracts.calculation.condition import (
 )
 from open_energy_planner.contracts.calculation.formula import Formula
 from open_energy_planner.contracts.export_meter import export_identity, seed_reading
-from open_energy_planner.savings.accounting import bill, bonus_payment, measured_cash_flows
+from open_energy_planner.savings.accounting import (
+    BonusBillingSegment,
+    BonusUsage,
+    bill,
+    bonus_payment,
+    measured_cash_flows,
+)
 from tests.app.savings.support.scenarios import START, bindings, contract, frame, prices
 
 
@@ -34,11 +40,19 @@ def test_savings_ignores_only_the_volume_cap_at_real_bonus_edges(market, uncappe
     )
     schedule = replace(schedule, bonuses=(rule,))
     published = [{**prices()[0], "price": market}]
-    report = bill(schedule, frame(), 0, 3, None, (), published, None, uncapped=True)
+    measured = frame()
+    report = bill(schedule, measured, (0, 3), published, None, bonus_usage=None)
     assert report["bonus"] == pytest.approx(uncapped)
     assert len(report["tariffs"]) == 2
     usage = {rule.rule_id + "|" + rule.period_start(START).isoformat(): 0.0}
-    original = bill(schedule, frame(), 0, 3, usage, (), published, None)
+    original = bill(
+        schedule,
+        measured,
+        (0, 3),
+        published,
+        None,
+        bonus_usage=BonusUsage(usage, (), measured.meter_start),
+    )
     assert original["bonus"] == pytest.approx(capped)
 
 
@@ -58,13 +72,10 @@ def test_capped_billing_uses_all_confirmed_export_meter_members():
     counters = {}
     paid = bonus_payment(
         schedule,
-        START,
-        START + timedelta(minutes=15),
-        0.1,
-        1,
-        counters,
-        (seed,),
-        {sources[0]: 100.2, sources[1]: 200.1, "sensor.import": 99999},
+        BonusBillingSegment(START, START + timedelta(minutes=15), 0.1, 1),
+        BonusUsage(
+            counters, (seed,), {sources[0]: 100.2, sources[1]: 200.1, "sensor.import": 99999}
+        ),
         None,
     )
     assert paid == pytest.approx(0.07)
@@ -78,10 +89,8 @@ def test_discharge_reconstructs_without_battery_from_measured_flows_without_soc(
     measured = replace(frame(discharged_kwh=2), battery_start={}, battery_end={})
     flows = measured_cash_flows(measured, bindings())
     assert flows == {"actual": (1, 0), "without_battery": (3, 0)}
-    actual = bill(contract(), measured, *flows["actual"], None, (), prices(), None, uncapped=True)
-    without = bill(
-        contract(), measured, *flows["without_battery"], None, (), prices(), None, uncapped=True
-    )
+    actual = bill(contract(), measured, flows["actual"], prices(), None, bonus_usage=None)
+    without = bill(contract(), measured, flows["without_battery"], prices(), None, bonus_usage=None)
     assert actual["grid_cash"] == pytest.approx(0.30)
     assert without["grid_cash"] - actual["grid_cash"] == pytest.approx(0.60)
 
@@ -94,10 +103,8 @@ def test_charging_counts_when_bought_and_can_make_a_negative_daily_saving():
     selected["terms"].append({"entity_id": "sensor.charge", "sign": -1})
     flows = measured_cash_flows(measured, selected)
     assert flows["without_battery"] == (1, 0)
-    actual = bill(contract(), measured, *flows["actual"], None, (), prices(), None, uncapped=True)
-    without = bill(
-        contract(), measured, *flows["without_battery"], None, (), prices(), None, uncapped=True
-    )
+    actual = bill(contract(), measured, flows["actual"], prices(), None, bonus_usage=None)
+    without = bill(contract(), measured, flows["without_battery"], prices(), None, bonus_usage=None)
     assert without["grid_cash"] - actual["grid_cash"] == pytest.approx(-0.60)
 
 
@@ -133,18 +140,14 @@ def test_signed_and_zero_prices_keep_independent_cash_oracles(price, expected):
     """Two discharged kWh avoid buying at the signed rate. Negative buying prices reverse the saving."""
     measured = frame(discharged_kwh=2)
     flows = measured_cash_flows(measured, bindings())
-    actual = bill(
-        contract(buy=price), measured, *flows["actual"], None, (), prices(), None, uncapped=True
-    )
+    actual = bill(contract(buy=price), measured, flows["actual"], prices(), None, bonus_usage=None)
     without = bill(
         contract(buy=price),
         measured,
-        *flows["without_battery"],
-        None,
-        (),
+        flows["without_battery"],
         prices(),
         None,
-        uncapped=True,
+        bonus_usage=None,
     )
     assert without["grid_cash"] - actual["grid_cash"] == pytest.approx(expected)
 

@@ -48,13 +48,14 @@ def _hold_options(context, unit, variables, group_starts):
 
 
 def _hold_discharge_limits(context, unit, discharge, options, scheduled):
-    """Block discharge only during the selected hold, or when no hold can be scheduled."""
+    """Block discharge during the hold and return the per-segment release expressions."""
     starts = defaultdict(list)
     ends = defaultdict(list)
     for start, end, choice, _ in options:
         starts[start].append(choice)
         ends[end].append(choice)
-    holding = 0
+    holding = released = 0
+    releases = []
     for interval_index, step in enumerate(context.intervals):
         if interval_index in starts or interval_index in ends:
             following = context.native.addVariable(lb=0, ub=1)
@@ -63,6 +64,11 @@ def _hold_discharge_limits(context, unit, discharge, options, scheduled):
                 == holding + sum(starts.get(interval_index, ())) - sum(ends.get(interval_index, ()))
             )
             holding = following
+        if interval_index in ends:
+            following_release = context.native.addVariable(lb=0, ub=1)
+            context.native.addConstr(following_release == released + sum(ends[interval_index]))
+            released = following_release
+        releases.append(released)
         context.native.addConstr(
             discharge[interval_index]
             <= unit.battery.discharge_limit_w
@@ -70,10 +76,11 @@ def _hold_discharge_limits(context, unit, discharge, options, scheduled):
             / WATTS_PER_KW
             * (scheduled - holding)
         )
+    return releases
 
 
 def add_calibration_constraints(context, binding, unit, groups):
-    """Add calibration constraints and permit forecast discharge after a complete hold.
+    """Add calibration constraints and return per-segment release expressions.
 
     For a scheduled calibration, register its missed-hold and timing penalties
     on the calibration port consumed by prioritize_calibration.
@@ -85,7 +92,10 @@ def add_calibration_constraints(context, binding, unit, groups):
         options = _hold_options(context, unit, variables, group_starts)
         scheduled = context.native.addVariable(lb=0, ub=1)
         context.native.addConstr(scheduled == sum(flag for _, _, flag, _ in options))
-        _hold_discharge_limits(context, unit, discharge, options, scheduled)
+        binding.ports["calibration_starts"] = tuple(
+            (start, choice) for start, _, choice, _ in options
+        )
+        releases = _hold_discharge_limits(context, unit, discharge, options, scheduled)
         remaining = context.native.addVariable(lb=0, ub=1)
         context.native.addConstr(
             remaining >= 1 - variables["energy"][-1] / unit.battery.capacity_kwh - scheduled
@@ -94,7 +104,7 @@ def add_calibration_constraints(context, binding, unit, groups):
             1 - scheduled,
             sum(flag * delay for _, _, flag, delay in options) + remaining,
         )
-        return
+        return releases
     for interval_index, step in enumerate(context.intervals):
         if (
             unit.calibration_hold_hours is None
@@ -103,6 +113,18 @@ def add_calibration_constraints(context, binding, unit, groups):
             or step.start < unit.calibration_hold_until
         ):
             context.native.addConstr(discharge[interval_index] == 0)
+    return (0,) * len(context.intervals)
+
+
+def extract_starts(context, batteries, values):
+    """Detach only selected group starts. The installation validator proves the holds."""
+    return tuple(
+        (unit.device_id, start)
+        for unit in batteries
+        if unit.calibration_due_at is not None
+        for start, choice in context.binding("bat:" + unit.device_id).ports["calibration_starts"]
+        if values[int(choice)] > 0.5
+    )
 
 
 def prioritize_calibration(model, deadline):

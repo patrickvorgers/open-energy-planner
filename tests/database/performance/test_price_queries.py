@@ -272,10 +272,11 @@ def test_evidence_ingestion_batches_truth_and_first_receipts(selection_store, id
         _, retry = update((changed_pair, *pairs[1:]), (), receipt)
         decision, truth = update((), (altered_actual, *actuals), END)
         repeated, correction = update((late_pair,), (corrected_actual, different_actual), END)
+        duplicate, unchanged = update((), (corrected_actual, different_actual), END)
     finally:
         event.remove(adapter.engine, "before_cursor_execute", capture)
 
-    assert repeated == decision
+    assert duplicate == repeated == decision
     assert decision["streak"] == 1
     assert decision["matched_hours"] == 168
     assert decision["settled_days"] == 7
@@ -306,4 +307,4 @@ def test_evidence_ingestion_batches_truth_and_first_receipts(selection_store, id
         ).all()
         assert recorded_actuals == [(0.0, "f" * 64), (0.005, "g" * 64)]
 
-    assert (intake, retry, truth, correction) == (6, 4, 4, 3)
+    assert (intake, retry, truth, correction, unchanged) == (4, 2, 4, 3, 1)
