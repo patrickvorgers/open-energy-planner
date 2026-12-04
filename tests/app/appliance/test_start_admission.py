@@ -84,3 +84,26 @@ def test_current_attempt_requires_authority_at_read_and_claim(service, fence):
     assert service.document(now, enabled, plan)["devices"][0]["request"] is None
     with pytest.raises(ValueError, match="expired, superseded, paused or already claimed"):
         service.claim(ENTITY, task["id"], attempt_id, now, enabled, plan)
+
+
+@pytest.mark.parametrize(("offset", "can_start"), [(-1, False), (0, True), (59, True), (60, False)])
+def test_start_issuance_uses_the_exact_plan_window(service, offset, can_start):
+    """The first planned second can issue a lease. The exact plan end cannot."""
+    service.learn_history(ENTITY, POWER, readings(cycles=1), False, NOW)
+    service.configure(ENTITY, True)
+    ready = NOW - timedelta(minutes=5)
+    task = service.submit(ENTITY, "ready", ready, NOW + timedelta(hours=4), ready)
+    end = NOW + timedelta(minutes=1)
+    plan = {
+        "plan_id": "original",
+        "valid_until": end.isoformat(),
+        "appliance_schedule": [{"task_id": task["id"], "start": NOW.isoformat()}],
+    }
+    service.accept_plan(plan)
+    service.tick(NOW + timedelta(seconds=offset), True, plan)
+    attempt = service.state["tasks"][ENTITY]["attempt"]
+    if can_start:
+        assert attempt["status"] == "requested"
+        assert attempt["expires_at"] == end.isoformat()
+    else:
+        assert attempt is None

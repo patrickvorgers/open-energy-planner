@@ -133,20 +133,33 @@ function changedManualProfiles() {
     });
 }
 
-/** Carry each confirmed appliance revision into the next write. */
-async function writeApplianceSettings(operation, fields) {
-    const response = await api("v1/appliances/" + operation, {...fields, expected_version: applianceVersion});
-    applianceVersion = response.appliances.revision;
+function permissionChanges(shiftable) {
+    return [...pending].filter(([, enabled]) => enabled === shiftable).map(([entity_id]) => ({
+        operation: "device",
+        fields: {entity_id, shiftable},
+        confirm: () => {
+            const inputs = consumerChoices.get(entity_id);
+            inputs.appliance = {...inputs.appliance, shiftable};
+            pending.delete(entity_id);
+        },
+    }));
 }
 
-async function savePermissions({revokingOnly = false} = {}) {
-    for (const [entity_id, shiftable] of pending) {
-        if (revokingOnly && shiftable) continue;
-        await writeApplianceSettings("device", {entity_id, shiftable});
-        const inputs = consumerChoices.get(entity_id);
-        inputs.appliance = {...inputs.appliance, shiftable};
-        pending.delete(entity_id);
+/** Apply only acknowledged edits to the comparison baseline. */
+async function saveApplianceChanges(changes) {
+    if (!changes.length) return;
+    if (changes.length === 1) {
+        const [{operation, fields, confirm}] = changes;
+        const response = await api("v1/appliances/" + operation, {...fields, expected_version: applianceVersion});
+        applianceVersion = response.appliances.revision;
+        confirm();
+        return;
     }
+    const edits = changes.map(({operation, fields}) => ({operation, fields}));
+    const result = await api("v1/appliances/settings", {expected_version: applianceVersion, edits});
+    applianceVersion = result.revision;
+    for (const change of changes.slice(0, result.applied)) change.confirm();
+    if (result.error) throw new Error(result.error);
 }
 
 async function saveConsumers(selected) {
@@ -157,21 +170,27 @@ async function saveConsumers(selected) {
     savedConsumers = serialized;
 }
 
-async function saveAdditionalProfiles() {
-    for (const [entity_id, inputs] of consumerChoices) {
+function additionalProfileChanges() {
+    return [...consumerChoices].flatMap(([entity_id, inputs]) => {
         const learnAdditional = inputs.additional.checked;
-        if (!inputs.enabled.checked || learnAdditional === Boolean(inputs.appliance?.learn_additional_profile)) continue;
-        await writeApplianceSettings("profile_options", {entity_id, learn_additional_profile: learnAdditional});
-        inputs.appliance = {...inputs.appliance, learn_additional_profile: learnAdditional};
-    }
+        if (!inputs.enabled.checked || learnAdditional === Boolean(inputs.appliance?.learn_additional_profile)) return [];
+        return [{
+            operation: "profile_options",
+            fields: {entity_id, learn_additional_profile: learnAdditional},
+            confirm: () => { inputs.appliance = {...inputs.appliance, learn_additional_profile: learnAdditional}; },
+        }];
+    });
 }
 
-async function saveManualProfiles(manualChanges) {
-    for (const [entity_id, inputs] of manualChanges) {
+function manualProfileChanges(manualChanges) {
+    return manualChanges.map(([entity_id, inputs]) => {
         const manual = {duration_minutes: Number(inputs.duration.value), energy_kwh: Number(inputs.energy.value)};
-        await writeApplianceSettings("manual_profile", {entity_id, ...manual});
-        inputs.appliance = {...inputs.appliance, manual_profile: manual};
-    }
+        return {
+            operation: "manual_profile",
+            fields: {entity_id, ...manual},
+            confirm: () => { inputs.appliance = {...inputs.appliance, manual_profile: manual}; },
+        };
+    });
 }
 
 /** Revoke shifting before removal and only clear confirmed edits on a partial failure. */
@@ -193,12 +212,14 @@ find("appliance-settings").onsubmit = async (event) => {
     saveState.begin();
     syncEditor();
     try {
-        // Each acknowledged write supplies the next revision. Revoke before changing membership.
-        await savePermissions({revokingOnly: true});
+        // Revoke before changing membership. A grant requires acknowledged membership.
+        await saveApplianceChanges(permissionChanges(false));
         await saveConsumers(selected);
-        await savePermissions();
-        await saveAdditionalProfiles();
-        await saveManualProfiles(manualChanges);
+        await saveApplianceChanges([
+            ...permissionChanges(true),
+            ...additionalProfileChanges(),
+            ...manualProfileChanges(manualChanges),
+        ]);
         if (!await load()) throw new Error("Settings were saved but could not be reloaded.");
     } catch (error) {
         saveState.loaded(true, confirmedApplianceSettings());
