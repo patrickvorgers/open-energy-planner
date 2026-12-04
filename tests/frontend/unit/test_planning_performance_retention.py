@@ -108,18 +108,21 @@ def test_reading_retained_day_survives_neighbor_partition_cleanup(tmp_path, monk
     applied = False
 
     def retire_partition():
+        """Remove the expired UTC partition exactly once at the simulated race."""
         nonlocal applied
         assert not applied
         applied = prune(deadline)
         assert applied and not exists(key)
 
     def exists_after_cleanup(name):
+        """Report the partition present, then prune it before a separate read."""
         present = exists(name)
         if present and name == key:
             retire_partition()
         return present
 
     def batch_after_cleanup(names):
+        """Prune the expired neighbor before the single snapshot read."""
         assert key in names
         retire_partition()
         return read_many(names)
@@ -129,6 +132,7 @@ def test_reading_retained_day_survives_neighbor_partition_cleanup(tmp_path, monk
     monkeypatch.setattr(documents, "read_many", batch_after_cleanup)
 
     async def scenario():
+        """Request the first retained local day and verify both repeated hours."""
         app = web.Application()
         performance.register(app, documents, lambda: "Europe/Amsterdam")
         async with TestClient(TestServer(app)) as client:
