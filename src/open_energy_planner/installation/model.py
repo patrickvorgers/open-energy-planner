@@ -572,7 +572,13 @@ class InstallationFlow:
 
 @dataclass(frozen=True)
 class InstallationPlan:
-    """Retain physical outcomes and independently checkable financial totals."""
+    """Retain physical outcomes and independently checkable financial totals.
+
+    For scheduled batteries, calibration_starts=None lets legacy candidates infer
+    holds from their flows. An empty tuple means the solver selected no holds.
+    Otherwise each pair gives a battery ID and a zero-based control start
+    index into the problem's intervals.
+    """
 
     flows: tuple[InstallationFlow, ...]
     costs: Costs
