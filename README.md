@@ -24,7 +24,7 @@ Open Energy Planner (OEP) is a local **home energy management system (HEMS) for 
 
 ## Install in Home Assistant
 
-Open Energy Planner has two parts. The **app** calculates the plan and provides the planning interface. The **Home Assistant integration** reads measurements from your installation and automatically manages the virtual devices and entities for your configured equipment. These devices are how the app publishes its plan to Home Assistant. Install both using the steps below. You do not need HACS, Python, a source checkout or a manually created Home Assistant access token.
+Open Energy Planner has two parts. The **app** calculates the plan and provides the planning interface. The **Home Assistant integration** reads measurements from your installation and automatically manages the virtual devices and entities for your configured equipment. These devices are how the app publishes its plan to Home Assistant. Install the integration through Home Assistant Marketplace and the app through the Home Assistant app store using the steps below. The setup uses your existing Home Assistant login.
 
 ### Before you start
 
