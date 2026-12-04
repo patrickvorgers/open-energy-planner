@@ -270,6 +270,9 @@ boundaries. It shares identical whole arrays and can address a contiguous
 matching range within an already stored complete block. If an edge range has
 different values or no matching full block, it stores the exact partial block.
 The forecast window, interval precision and model provenance are unchanged.
+Readers verify the SHA-256 digest of each decoded block before restoring its
+values or using them for a new slice. A changed block is rejected even when
+its JSON is still valid.
 Both the block payload and its forecast manifest use their own compression path.
 Background text recompression skips them. Mutable pointers, prices and weather
 snapshots retain their own storage paths.

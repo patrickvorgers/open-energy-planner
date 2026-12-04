@@ -112,9 +112,11 @@ def _binary(raw):
     return min(raw, compressed, key=len)
 
 
-def _rows(payload):
-    """Decode and validate a block's JSON array."""
+def _rows(digest, payload):
+    """Verify the original uncompressed contents before restoring their JSON array."""
     raw = _inflate_single_member(payload) if payload.startswith(b"\x1f\x8b") else payload
+    if sha256(raw).hexdigest() != digest:
+        raise ValueError("Invalid stored forecast block")
     rows = json.loads(raw)
     if not isinstance(rows, list) or not rows:
         raise ValueError("Invalid stored forecast block")
@@ -141,12 +143,12 @@ def _full_candidates(connection, buckets):
     candidates = defaultdict(list)
     for batch in batched(sorted(buckets), BATCH_IDS):
         rows = connection.execute(
-            select(table.c.full_bucket, table.c.id, table.c.payload)
+            select(table.c.full_bucket, table.c.id, table.c.digest, table.c.payload)
             .where(table.c.full_bucket.in_(batch))
             .order_by(table.c.id)
         )
-        for bucket, block_id, payload in rows:
-            candidates[bucket].append((block_id, tuple(map(_json, _rows(payload)))))
+        for bucket, block_id, digest, payload in rows:
+            candidates[bucket].append((block_id, tuple(map(_json, _rows(digest, payload)))))
     return candidates
 
 
@@ -300,8 +302,10 @@ def _load_blocks(connection, block_ids):
     table = FORECAST_BLOCKS
     blocks = {}
     for batch in batched(sorted(block_ids), BATCH_IDS):
-        rows = connection.execute(select(table.c.id, table.c.payload).where(table.c.id.in_(batch)))
-        blocks.update((block_id, _rows(block_payload)) for block_id, block_payload in rows)
+        rows = connection.execute(
+            select(table.c.id, table.c.digest, table.c.payload).where(table.c.id.in_(batch))
+        )
+        blocks.update((block_id, _rows(digest, payload)) for block_id, digest, payload in rows)
     return blocks
 
 
