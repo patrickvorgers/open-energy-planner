@@ -826,6 +826,9 @@ capability requires an ownership decision and regression coverage. Keep process
 execution in its reviewed owner rather than widening the proof boundary. This
 static architecture guard complements review. It is not an adversarial Python
 security sandbox.
+The ownership and import-boundary tests share reads of checked-out Python sources
+within one test process. A bounded syntax cache uses exact source text as its key,
+so generated fixtures are read fresh and their edits are visible to both guards.
 
 Quick checks already run CI regressions without app dependencies or Docker.
 The candidate's native CI service has no network, database services or Docker
