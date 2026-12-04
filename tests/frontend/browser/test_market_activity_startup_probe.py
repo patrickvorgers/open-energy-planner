@@ -48,3 +48,7 @@ def test_price_expiry_refreshes_only_the_startup_page_that_missed_its_outcome(ap
     wait_for_product_reads(page)
     expect(state).to_have_text("Cancelled" if rollover else "Running", timeout=5000)
     assert len(history) == (2 if rollover else 1)
+    state.locator("..").screenshot(
+        path=f"results/ci/market-activity-{'expired' if rollover else 'pending'}-"
+        f"{page.viewport_size['width']}.png",
+    )
