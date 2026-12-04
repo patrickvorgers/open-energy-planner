@@ -207,6 +207,16 @@ versioned consumer selection. EV selections remain intact. HA sources and
 historical evidence are not deleted. Re-adding a source does not automatically
 restore shifting permission. Review its configuration before saving again.
 
+The editor groups multiple appliance edits into a single request before and
+after the independently versioned consumer update. Appliance edits still
+commit in order under the application mutation lock. The app refreshes
+planning inputs once for the committed edits in each request. When validation
+fails partway through, the response identifies the committed prefix and its
+current appliance revision so the editor retains the remaining draft changes.
+If the response is lost, the previous revision prevents duplicate application
+of committed settings. Cancel reloads the stored settings so they can be
+reviewed before any remaining changes are entered again.
+
 Cycle evidence and setup instructions sit beside configuration. Daily readiness,
 deadlines and task cancellation remain on Energy: Appliance planning. They are immediate
 operational actions rather than staged settings.
