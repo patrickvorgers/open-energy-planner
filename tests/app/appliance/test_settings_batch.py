@@ -12,7 +12,6 @@ from aiohttp.test_utils import TestClient, TestServer
 from open_energy_planner.appliances.cycles import api
 from open_energy_planner.appliances.cycles.model import restore_profile
 from open_energy_planner.appliances.cycles.service import ApplianceView
-from open_energy_planner.runtime.settings_reads import ApplicationStateLock, mark_command_free
 from tests.app.appliance.support import ENTITY, NOW, register_appliance_routes
 
 
@@ -80,6 +79,43 @@ def test_settings_batch_preserves_committed_prefix_and_retries_with_latest_revis
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize(
+    "invalid_edit",
+    [
+        "device",
+        {"operation": "claim", "fields": {}},
+        {"operation": "device", "fields": None},
+        {"operation": "device", "fields": {"entity_id": ENTITY, "expected_version": "other"}},
+    ],
+)
+def test_settings_batch_validates_every_envelope_before_the_first_write(service, invalid_edit):
+    """Malformed or task operations cannot leave an accepted appliance edit behind."""
+
+    async def scenario():
+        """Use the production HTTP owner and verify no revision or planning refresh changes."""
+        app = web.Application()
+        refresh = AsyncMock()
+        register_appliance_routes(app, service, live=SimpleNamespace(refresh_async=refresh))
+        async with TestClient(TestServer(app)) as client:
+            start = service.revision
+            result = await client.post(
+                "/v1/appliances/settings",
+                json={
+                    "expected_version": start,
+                    "edits": [
+                        {"operation": "device", "fields": {"entity_id": ENTITY, "shiftable": True}},
+                        invalid_edit,
+                    ],
+                },
+            )
+            assert result.status == 400
+            assert await result.text() == "Unsupported appliance operation or fields"
+            assert service.revision == start
+            refresh.assert_not_awaited()
+
+    asyncio.run(scenario())
+
+
 @pytest.mark.parametrize("at_plan_expiry", [False, True])
 def test_saved_settings_enable_only_an_unexpired_start_for_the_frozen_profile(
     service, monkeypatch, at_plan_expiry
@@ -104,7 +140,8 @@ def test_saved_settings_enable_only_an_unexpired_start_for_the_frozen_profile(
         repository = SimpleNamespace(
             state={"enabled": True, "plan": None}, pending_invalidation=False
         )
-        app, lock = _register_with_plan_owner(service, repository)
+        app = web.Application()
+        lock = register_appliance_routes(app, service, repository=repository)
         async with TestClient(TestServer(app)) as client:
             task = await _save_then_submit(client, service)
             plan = {
@@ -154,21 +191,6 @@ def test_saved_settings_enable_only_an_unexpired_start_for_the_frozen_profile(
                 assert service.state["tasks"][ENTITY]["attempt"]["status"] == "claimed"
 
     asyncio.run(scenario())
-
-
-def _register_with_plan_owner(service, repository):
-    """Expose the real app-side routes with an independently controlled plan owner."""
-    app = web.Application()
-    lock = ApplicationStateLock()
-    ev = SimpleNamespace(state={"points": []})
-    thermal = SimpleNamespace(meters=frozenset())
-    lock.bind_settings(
-        service, SimpleNamespace(consumers=service.consumers, forecast=None), ev, thermal
-    )
-    api.register(
-        app, service, repository, None, lock, ev, thermal, mark_command_free=mark_command_free
-    )
-    return app, lock
 
 
 async def _save_then_submit(client, service):

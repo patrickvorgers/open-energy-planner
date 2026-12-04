@@ -157,21 +157,27 @@ def _configuration_action(mutation, service, ev, thermal):
 
 def _settings_edits(body):
     """Validate the entire transport envelope before any change can be applied."""
-    if set(body) != {"expected_version", "edits"}:
+    if not isinstance(body, dict) or set(body) != {"expected_version", "edits"}:
         raise ValueError("Unsupported appliance operation or fields")
     edits = body["edits"]
     if not isinstance(edits, list) or not edits:
         raise ValueError("Unsupported appliance operation or fields")
     for edit in edits:
-        if (
-            not isinstance(edit, dict)
-            or set(edit) != {"operation", "fields"}
-            or edit["operation"] not in SETTINGS_OPERATIONS
-            or not isinstance(edit["fields"], dict)
-            or "expected_version" in edit["fields"]
-        ):
-            raise ValueError("Unsupported appliance operation or fields")
+        _validate_settings_edit(edit)
     return edits
+
+
+def _validate_settings_edit(edit):
+    """Accept only existing settings operations and keep the revision at request level."""
+    if not isinstance(edit, dict) or set(edit) != {"operation", "fields"}:
+        raise ValueError("Unsupported appliance operation or fields")
+    fields = edit["fields"]
+    if (
+        edit["operation"] not in SETTINGS_OPERATIONS
+        or not isinstance(fields, dict)
+        or "expected_version" in fields
+    ):
+        raise ValueError("Unsupported appliance operation or fields")
 
 
 def _public_operation_error(error):
@@ -532,21 +538,27 @@ def register(app, service, repository, live, lock, ev, thermal, *, mark_command_
                 return
             result["applied"] += 1
 
-    async def save_settings(mutation):
-        """Apply and acknowledge settings within the caller's mutation lock."""
-        edits = _settings_edits(mutation.body)
-        previous_revision = service.revision
-        if previous_revision != mutation.body["expected_version"]:
-            raise ValueError("Appliance settings changed. Reload before saving")
-        result = {"applied": 0, "error": None}
+    async def save_settings(request):
+        """Apply and acknowledge settings within a single appliance mutation lock."""
         try:
-            cancelled = await complete_write(apply_settings, mutation, edits, result)
-        finally:
-            if live and service.revision != previous_revision:
-                await live.refresh_async(force=True)
-        if cancelled:
-            raise cancelled
-        return web.json_response({**result, "revision": service.revision})
+            body = await request.json()
+            edits = _settings_edits(body)
+            async with lock:
+                mutation = ApplianceMutation("settings", body, datetime.now(UTC), monotonic())
+                previous_revision = service.revision
+                if previous_revision != body["expected_version"]:
+                    raise ValueError("Appliance settings changed. Reload before saving")
+                result = {"applied": 0, "error": None}
+                try:
+                    cancelled = await complete_write(apply_settings, mutation, edits, result)
+                finally:
+                    if live and service.revision != previous_revision:
+                        await live.refresh_async(force=True)
+                if cancelled:
+                    raise cancelled
+                return web.json_response({**result, "revision": service.revision})
+        except (ValueError, TypeError, KeyError, OverflowError) as error:
+            raise web.HTTPBadRequest(text=_public_operation_error(error)) from None
 
     async def mutate(request):
         """Validate exact operation schemas and finish each durable mutation before refreshing planning."""
@@ -562,8 +574,6 @@ def register(app, service, repository, live, lock, ev, thermal, *, mark_command_
                 raise TypeError("An appliance operation must be an object")
             async with lock:
                 mutation = ApplianceMutation(operation, body, datetime.now(UTC), monotonic())
-                if operation == "settings":
-                    return await save_settings(mutation)
                 previous_revision = service.revision
                 action = action_for(mutation)
                 result = []
@@ -594,4 +604,5 @@ def register(app, service, repository, live, lock, ev, thermal, *, mark_command_
 
     app[CYCLE_STATUS] = read_status
     app.router.add_get("/v1/appliances", state)
+    app.router.add_post("/v1/appliances/settings", save_settings)
     app.router.add_post("/v1/appliances/{operation}", mutate)
