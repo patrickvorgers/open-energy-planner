@@ -1364,14 +1364,16 @@ def test_calculation_retention_is_bounded_and_resumes_after_restart(archive):
     """A batch removes 128 of 130 observations, then a reopened owner finishes the remaining pair."""
     from datetime import UTC, datetime
 
-    from open_energy_planner.optimization.performance import CalculationHistory
+    from open_energy_planner.optimization.performance import CalculationHistory, CalculationTiming
     from open_energy_planner.synthetic import capture
 
     engine, _root = archive
     documents = SqlDocuments(engine, "planning")
     history = CalculationHistory(documents)
     started = datetime(2026, 1, 1, tzinfo=UTC)
-    observation = history.capture(capture(started), None, started, started, "planning_error")
+    observation = history.capture(
+        capture(started), None, CalculationTiming(started, started, "planning_error")
+    )
     with documents.transaction():
         for index in range(130):
             history.write({**observation, "id": f"{index + 1:032x}"})
