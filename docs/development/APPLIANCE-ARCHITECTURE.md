@@ -96,6 +96,13 @@ portion. `phase_grid.py` bounds physical phase refinement and retains each phase
 original interval. `start_authority.py` checks the current plan and attempt lease
 for a published request. The service alone records a successful claim.
 
+The Home Assistant adapter binds a Recorder query to the selected energy and
+power pair, its bounds and its resolution. The app verifies the original scan
+bounds before it advances progress, then commits the learned evidence and
+checkpoint together. Raw capture keeps run boundaries, verified profiles and
+report freshness separate. A bracketed run can remain visible even when the
+counter evidence is insufficient to learn a profile.
+
 Production demand and device admission belongs outside this package in
 `forecast_selection/accuracy.py`. It owns local-day comparison evidence and
 control-aware admission.

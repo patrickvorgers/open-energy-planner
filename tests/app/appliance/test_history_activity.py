@@ -115,6 +115,23 @@ def _assert_sampled_detail(terminal, replay, usable):
         assert "no usable paired measurements" in terminal["detail"]
 
 
+def _history_request(service, now, operation, quality):
+    """Prepare a bounded or recent request with the original quality fixture."""
+    resolution, cadence_seconds, bounded = OPERATIONS[operation]
+    step = timedelta(seconds=cadence_seconds)
+    start, pending = _history_start(service, now, resolution, bounded)
+    body = {
+        "entity_id": ENTITY,
+        "power_entity": POWER,
+        "rows": _rows_with_quality(start, step, quality),
+        "synthetic": False,
+        **pending,
+    }
+    if not bounded:
+        body["resolution"] = resolution
+    return body, (operation if bounded else "history"), start
+
+
 @pytest.mark.parametrize("operation,quality", CASES)
 def test_history_activity_recovers_only_for_real_usable_intervals(service, operation, quality):
     """Fresh empty/faulty reads and batch replays cannot clear a failure episode. Real paired deltas can."""
@@ -123,18 +140,7 @@ def test_history_activity_recovers_only_for_real_usable_intervals(service, opera
         """Exercise actual HTTP admission, durable progress, domain evidence and ActivityStore events."""
         now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
         resolution, cadence_seconds, bounded = OPERATIONS[operation]
-        step = timedelta(seconds=cadence_seconds)
-        start, pending = _history_start(service, now, resolution, bounded)
-        body = {
-            "entity_id": ENTITY,
-            "power_entity": POWER,
-            "rows": _rows_with_quality(start, step, quality),
-            "synthetic": False,
-            **pending,
-        }
-        if not bounded:
-            body["resolution"] = resolution
-        endpoint = operation if bounded else "history"
+        body, endpoint, start = _history_request(service, now, operation, quality)
 
         events = Events(ActivityStore(service.documents.engine))
         app = web.Application()
@@ -161,7 +167,7 @@ def test_history_activity_recovers_only_for_real_usable_intervals(service, opera
                             history.request(service.state["devices"][ENTITY], resolution=resolution)
                         )
                         start = instant(recovery["start"])
-                    recovery["rows"] = _paired_rows(start, step)
+                    recovery["rows"] = _paired_rows(start, timedelta(seconds=cadence_seconds))
                     terminal = await _submit_history(client, endpoint, recovery, events)
                     _assert_activity(terminal, True)
                     assert ("appliances", "history") not in events.failed

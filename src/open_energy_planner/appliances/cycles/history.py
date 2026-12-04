@@ -29,6 +29,16 @@ class HistoryPhase(StrEnum):
 
 
 @dataclass(frozen=True)
+class SampledRead:
+    """Carry one source-bound Recorder batch and its original app-issued bounds."""
+
+    pair: tuple[str, str]
+    rows: list
+    synthetic: bool
+    bounds: dict[str, str]
+
+
+@dataclass(frozen=True)
 class SampledBatch:
     """Hold admitted scan bounds, checkpoint owner and sampling resolution."""
 
@@ -233,20 +243,7 @@ def _admit_sampled_batch(settings, power_entity, bounds, resolution):
     )
 
 
-def batch(
-    service,
-    entity,
-    power_entity,
-    rows,
-    synthetic,
-    start,
-    end,
-    read_start,
-    read_end,
-    now,
-    *,
-    resolution="hour",
-):
+def batch(service, reading, now, *, resolution="hour"):
     """Admit one requested hourly or fine batch and advance its checkpoint atomically.
 
     Candidate cycles retain their full occupied-hour duration and measured kWh,
@@ -263,14 +260,15 @@ def batch(
         ValueError: Source ownership, requested bounds or samples are invalid.
         OSError: The batch transaction fails without advancing live state.
     """
+    entity, power_entity = reading.pair
     member(service, entity, power_entity)
-    if type(synthetic) is not bool:
+    if type(reading.synthetic) is not bool:
         raise ValueError("Invalid history provenance")
     settings = service.state["devices"].get(entity, {})
-    bounds = {"start": start, "end": end, "read_start": read_start, "read_end": read_end}
-    admitted = _admit_sampled_batch(settings, power_entity, bounds, resolution)
+    admitted = _admit_sampled_batch(settings, power_entity, reading.bounds, resolution)
     if admitted is None:
         return
+    rows = reading.rows
     cycles = _checked_batch_cycles(rows, now, admitted)
     from .evidence import refine
 
@@ -282,7 +280,7 @@ def batch(
             for started, completed, points in cycles
             if admitted.first < completed <= admitted.last
         ],
-        synthetic,
+        reading.synthetic,
         hourly=not admitted.fine,
         rows=rows if admitted.fine else None,
     )

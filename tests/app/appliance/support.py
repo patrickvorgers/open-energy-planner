@@ -97,7 +97,10 @@ def next_batch(service, rows, now, *, resolution="5minute"):
         if instant(pending["read_start"]) <= instant(row["at"]) < instant(pending["read_end"])
     ]
     history.batch(
-        service, ENTITY, POWER, selected, False, **pending, now=now, resolution=resolution
+        service,
+        history.SampledRead((ENTITY, POWER), selected, False, pending),
+        now=now,
+        resolution=resolution,
     )
     return pending
 
@@ -141,5 +144,5 @@ def upload(service, rows):
         for row in rows
         if first - timedelta(hours=13) <= instant(row["at"]) < last + timedelta(hours=1)
     ]
-    history.batch(service, ENTITY, POWER, bounded, False, **pending, now=NOW)
+    history.batch(service, history.SampledRead((ENTITY, POWER), bounded, False, pending), now=NOW)
     return pending

@@ -226,17 +226,16 @@ def _scan_action(operation, body, service, now):
         "read_start",
         "read_end",
     }:
+        reading = historical.SampledRead(
+            (body["entity_id"], body["power_entity"]),
+            body["rows"],
+            body["synthetic"],
+            {field: body[field] for field in ("start", "end", "read_start", "read_end")},
+        )
         return partial(
             historical.batch,
             service,
-            body["entity_id"],
-            body["power_entity"],
-            body["rows"],
-            body["synthetic"],
-            body["start"],
-            body["end"],
-            body["read_start"],
-            body["read_end"],
+            reading,
             now=now,
             resolution="5minute" if operation == "fine_history" else "hour",
         )

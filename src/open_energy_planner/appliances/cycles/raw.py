@@ -105,38 +105,70 @@ def _run_document(started, last_active, profile):
     }
 
 
+@dataclass
+class _RunBoundary:
+    """Track one run between quiet periods without attributing unknown samples."""
+
+    quiet_seconds: float = 0.0
+    active_seconds: float = 0.0
+    started: datetime | None = None
+    last_active: datetime | None = None
+
+    def is_quiet(self, quiet_minimum):
+        """Require observed quiet and no still-open run."""
+        return self.quiet_seconds >= quiet_minimum and self.started is None
+
+    def add_activity(self, start, finish, quiet_minimum):
+        """Start only after enough observed quiet and otherwise extend an open run."""
+        if self.started is None and self.quiet_seconds >= quiet_minimum:
+            self.started = start
+        if self.started is not None:
+            self.active_seconds += (finish - start).total_seconds()
+            self.last_active = finish
+        self.quiet_seconds = 0.0
+
+    def add_quiet(self, seconds, quiet_minimum):
+        """Return a bracketed run and retain its observed quiet tail for the next run."""
+        self.quiet_seconds += seconds
+        if self.started is None or self.quiet_seconds < quiet_minimum:
+            return None
+        run = self.started, self.last_active, self.active_seconds
+        self.started, self.last_active, self.active_seconds = None, None, 0.0
+        return run
+
+
+def _activity_threshold(segments):
+    """Raise the minimum activity threshold above the observed standby floor."""
+    finite = (power for _, _, power in segments if power is not None)
+    return max(MIN_ACTIVITY_W, min(finite, default=0) + 5)
+
+
 def _detect_completed_cycles(segments, conserved, *, synthetic):
     """Detect quiet-bracketed runs and learn only profiles with conserved energy."""
-    quiet_seconds = QUIET_SAMPLES * SAMPLE_SECONDS
+    quiet_minimum = QUIET_SAMPLES * SAMPLE_SECONDS
     active_minimum = MIN_ACTIVE_SAMPLES * SAMPLE_SECONDS
-    quiet, active, started, last_active = 0.0, 0.0, None, None
+    threshold = _activity_threshold(segments)
+    boundary = _RunBoundary()
     cycles, runs = [], []
-    finite = [value for _, _, value in segments if value is not None]
-    threshold = max(MIN_ACTIVITY_W, min(finite, default=0) + 5)
     for start, finish, power in segments:
-        seconds = (finish - start).total_seconds()
         if power is None:
-            quiet, active, started, last_active = 0.0, 0.0, None, None
-            continue
-        if power > threshold:
-            if started is None and quiet >= quiet_seconds:
-                started, active = start, 0.0
-            if started is not None:
-                active += seconds
-                last_active = finish
-            quiet = 0.0
-            continue
-        quiet += seconds
-        if started is None or quiet < quiet_seconds:
-            continue
-        if _usable_run(started, last_active, active, active_minimum):
-            profile = None
-            if conserved(started, last_active):
-                profile = _completed_profile(segments, started, last_active, synthetic)
-                cycles.append(_run_document(started, last_active, profile))
-            runs.append(_run_document(started, last_active, profile))
-        started, active, last_active = None, 0.0, None
-    return CycleScan(cycles, runs, started, active, quiet >= quiet_seconds and started is None)
+            boundary = _RunBoundary()
+        elif power > threshold:
+            boundary.add_activity(start, finish, quiet_minimum)
+        elif run := boundary.add_quiet((finish - start).total_seconds(), quiet_minimum):
+            first, last, active = run
+            if _usable_run(first, last, active, active_minimum):
+                profile = (
+                    _completed_profile(segments, first, last, synthetic)
+                    if conserved(first, last)
+                    else None
+                )
+                if profile is not None:
+                    cycles.append(_run_document(first, last, profile))
+                runs.append(_run_document(first, last, profile))
+    return CycleScan(
+        cycles, runs, boundary.started, boundary.active_seconds, boundary.is_quiet(quiet_minimum)
+    )
 
 
 def _fresh_report(body, field, end):
@@ -147,19 +179,25 @@ def _fresh_report(body, field, end):
     )
 
 
-def _running_observation(body, scan, timeline, window):
-    """Admit current activity only with fresh reports and independent conserved energy."""
+def _current_energy_end(body, timeline, window):
+    """Require fresh power and energy reports and a recent counter anchor."""
     first, end = window
-    started = scan.started
-    active_minimum = MIN_ACTIVE_SAMPLES * SAMPLE_SECONDS
-    if started is None or scan.active_seconds < active_minimum:
-        return None
     if not all(
         _fresh_report(body, field, end) for field in ("power_reported_at", "energy_reported_at")
     ):
         return None
     energy_until = timeline.counters[-1][0] if timeline.counters else first
-    if energy_until < started or end - energy_until > timedelta(seconds=2 * SAMPLE_SECONDS):
+    return energy_until if end - energy_until <= timedelta(seconds=2 * SAMPLE_SECONDS) else None
+
+
+def _running_observation(body, scan, timeline, window):
+    """Admit current activity only with fresh reports and independent conserved energy."""
+    started = scan.started
+    active_minimum = MIN_ACTIVE_SAMPLES * SAMPLE_SECONDS
+    if started is None or scan.active_seconds < active_minimum:
+        return None
+    energy_until = _current_energy_end(body, timeline, window)
+    if energy_until is None or energy_until < started:
         return None
     measured = timeline.integrate(started, energy_until)
     if measured is None or not timeline.conserved(started, energy_until):

@@ -289,7 +289,7 @@ def test_checkpoint_restart_overlap_and_empty_hours_never_duplicate_coverage(ser
     assert service.document()["devices"][0]["hourly_profile"]["samples"] == 1
     assert service.document()["devices"][0]["profile"]["samples"] == 1
     assert service.revision != revision
-    history.batch(service, ENTITY, POWER, [], False, **pending, now=NOW)
+    history.batch(service, history.SampledRead((ENTITY, POWER), [], False, pending), now=NOW)
     assert service.state == first
     restored = ApplianceService(service.documents, service.consumers)
     upload(restored, rows)
@@ -354,7 +354,7 @@ def test_failed_scan_resumes_without_restarting_and_source_change_withdraws_esti
     restored.sync_sources()
     assert "history_import" not in restored.document()["devices"][0]
     with pytest.raises(ValueError, match="current Home Assistant"):
-        history.batch(restored, ENTITY, POWER, [], False, **pending, now=NOW)
+        history.batch(restored, history.SampledRead((ENTITY, POWER), [], False, pending), now=NOW)
 
 
 def test_legacy_automatic_evidence_reconstructs_weights_before_next_run(service):

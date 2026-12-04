@@ -181,10 +181,18 @@ def test_fine_backfill_crosses_empty_weeks_and_resumes_after_restart(service):
             if instant(pending["read_start"]) <= instant(row["at"]) < instant(pending["read_end"])
         ]
         history.batch(
-            service, ENTITY, POWER, selected, False, **pending, now=NOW, resolution="5minute"
+            service,
+            history.SampledRead((ENTITY, POWER), selected, False, pending),
+            now=NOW,
+            resolution="5minute",
         )
         previous = service.state
-        history.batch(service, ENTITY, POWER, [], False, **pending, now=NOW, resolution="5minute")
+        history.batch(
+            service,
+            history.SampledRead((ENTITY, POWER), [], False, pending),
+            now=NOW,
+            resolution="5minute",
+        )
         assert service.state == previous
         service = ApplianceService(service.documents, service.consumers)
         visited += 1

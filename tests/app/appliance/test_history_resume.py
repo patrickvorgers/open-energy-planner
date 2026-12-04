@@ -48,7 +48,12 @@ def test_fine_extension_after_twenty_day_outage_visits_gap_and_retains_old_curso
     while history.request(service.state["devices"][ENTITY], resolution="5minute"):
         pending = next_batch(service, rows, later)
         previous = deepcopy(service.state)
-        history.batch(service, ENTITY, POWER, [], False, **pending, now=later, resolution="5minute")
+        history.batch(
+            service,
+            history.SampledRead((ENTITY, POWER), [], False, pending),
+            now=later,
+            resolution="5minute",
+        )
         assert service.state == previous
         service = ApplianceService(service.documents, service.consumers)
         visited += 1
@@ -157,11 +162,12 @@ def test_fine_extension_and_batch_failures_keep_both_frontiers_and_real_coverage
     with pytest.raises(ValueError, match="current Home Assistant"):
         history.batch(
             service,
-            ENTITY,
-            "sensor.wrong_power",
-            [],
-            False,
-            **history.request(service.state["devices"][ENTITY], resolution="5minute"),
+            history.SampledRead(
+                (ENTITY, "sensor.wrong_power"),
+                [],
+                False,
+                history.request(service.state["devices"][ENTITY], resolution="5minute"),
+            ),
             now=later,
             resolution="5minute",
         )
@@ -182,7 +188,12 @@ def test_out_of_range_fine_samples_leave_the_current_request_unexamined(service)
     unexpected = instant(pending["read_start"]) - timedelta(minutes=5)
     rows = [{"at": unexpected.isoformat(), "power_w": 0, "kwh": 5}]
     with pytest.raises(ValueError, match="samples exceed the requested batch"):
-        history.batch(service, ENTITY, POWER, rows, False, **pending, now=NOW, resolution="5minute")
+        history.batch(
+            service,
+            history.SampledRead((ENTITY, POWER), rows, False, pending),
+            now=NOW,
+            resolution="5minute",
+        )
     assert service.state == before
     assert history.request(service.state["devices"][ENTITY], resolution="5minute") == pending
     assert not list(service.documents.iter_prefix("appliance-detected-"))
