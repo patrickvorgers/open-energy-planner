@@ -1,13 +1,19 @@
 """Exercise batched appliance settings through real HTTP handlers and SQLite state."""
 
 import asyncio
+from datetime import timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from tests.app.appliance.support import ENTITY, register_appliance_routes
+from open_energy_planner.appliances.cycles import api
+from open_energy_planner.appliances.cycles.model import restore_profile
+from open_energy_planner.appliances.cycles.service import ApplianceView
+from open_energy_planner.runtime.settings_reads import ApplicationStateLock, mark_command_free
+from tests.app.appliance.support import ENTITY, NOW, register_appliance_routes
 
 
 async def _batch(client, revision, edits):
@@ -72,3 +78,124 @@ def test_settings_batch_preserves_committed_prefix_and_retries_with_latest_revis
             assert saved["manual_profile"] == {"duration_minutes": 90, "energy_kwh": 0.4}
 
     asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("at_plan_expiry", [False, True])
+def test_saved_settings_enable_only_an_unexpired_start_for_the_frozen_profile(
+    service, monkeypatch, at_plan_expiry
+):
+    """Plan publication and claim consume the exact manually saved profile and shift permission."""
+    current_time = NOW
+
+    class Clock:
+        """Advance wall time at the exclusive lease boundary without waiting."""
+
+        @staticmethod
+        def now(_zone):
+            """Return the time seen by the production HTTP owner."""
+            return current_time
+
+    monkeypatch.setattr(api, "datetime", Clock)
+
+    async def scenario():
+        """Exercise save, readiness, committed plan publication and HTTP start authority."""
+        nonlocal current_time
+        plan_end = NOW + timedelta(seconds=30)
+        repository = SimpleNamespace(
+            state={"enabled": True, "plan": None}, pending_invalidation=False
+        )
+        app, lock = _register_with_plan_owner(service, repository)
+        async with TestClient(TestServer(app)) as client:
+            task = await _save_then_submit(client, service)
+            plan = {
+                "plan_id": "manual-profile-plan",
+                "valid_until": plan_end.isoformat(),
+                "appliance_schedule": [{"task_id": task["id"], "start": NOW.isoformat()}],
+            }
+            async with lock:
+                repository.state["plan"] = plan
+                service.accept_plan(plan)
+                service.tick(NOW, True, plan)
+            current_time = plan_end - timedelta(seconds=1)
+            [device] = (await (await client.get("/v1/appliances")).json())["devices"]
+            request = device["request"]
+            assert request["task_id"] == task["id"]
+            assert request["expires_at"] == plan_end.isoformat()
+            claim = {
+                "entity_id": ENTITY,
+                "task_id": task["id"],
+                "attempt_id": request["attempt_id"],
+            }
+            if at_plan_expiry:
+                original_document = ApplianceView.document
+
+                def cross_lease_end(view, *arguments, **keywords):
+                    """Advance past authority only after a worker built a command-bearing read."""
+                    nonlocal current_time
+                    projection = original_document(view, *arguments, **keywords)
+                    if projection["devices"][0]["request"]:
+                        current_time = plan_end
+                    return projection
+
+                monkeypatch.setattr(ApplianceView, "document", cross_lease_end)
+                [expired] = (await (await client.get("/v1/appliances")).json())["devices"]
+                assert current_time == plan_end
+                assert expired["request"] is None
+            result = await client.post("/v1/appliances/claim", json=claim)
+            if at_plan_expiry:
+                assert result.status == 400
+                assert "Start request expired" in await result.text()
+                assert service.state["tasks"][ENTITY]["attempt"]["status"] == "requested"
+            else:
+                assert result.status == 200
+                assert (await result.json())["result"] == {"authorized": True, **request}
+                replay = await client.post("/v1/appliances/claim", json=claim)
+                assert replay.status == 400
+                assert service.state["tasks"][ENTITY]["attempt"]["status"] == "claimed"
+
+    asyncio.run(scenario())
+
+
+def _register_with_plan_owner(service, repository):
+    """Expose the real app-side routes with an independently controlled plan owner."""
+    app = web.Application()
+    lock = ApplicationStateLock()
+    ev = SimpleNamespace(state={"points": []})
+    thermal = SimpleNamespace(meters=frozenset())
+    lock.bind_settings(
+        service, SimpleNamespace(consumers=service.consumers, forecast=None), ev, thermal
+    )
+    api.register(
+        app, service, repository, None, lock, ev, thermal, mark_command_free=mark_command_free
+    )
+    return app, lock
+
+
+async def _save_then_submit(client, service):
+    """Show the same readiness is rejected before granting permission and saving its profile."""
+    readiness = {
+        "entity_id": ENTITY,
+        "request_id": "manual-program-ready",
+        "ready_at": NOW.isoformat(),
+        "deadline": (NOW + timedelta(hours=4)).isoformat(),
+    }
+    rejected = await client.post("/v1/appliances/tasks", json=readiness)
+    assert rejected.status == 400
+    assert "Enable shifting" in await rejected.text()
+    response = await _batch(
+        client,
+        service.revision,
+        [
+            ("device", {"shiftable": True}),
+            ("manual_profile", {"duration_minutes": 90, "energy_kwh": 0.6}),
+        ],
+    )
+    assert response.status == 200
+    assert await response.json() == {"revision": service.revision, "applied": 2, "error": None}
+    accepted = await client.post("/v1/appliances/tasks", json=readiness)
+    assert accepted.status == 200
+    task = (await accepted.json())["result"]
+    profile = restore_profile(task["profile"])
+    assert profile.duration_seconds == 5400
+    assert profile.energy_kwh == pytest.approx(0.6)
+    return task

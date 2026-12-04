@@ -3,7 +3,7 @@
 import asyncio
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import partial
 from time import monotonic
@@ -14,6 +14,7 @@ from open_energy_planner.appliances.cycles import history as historical
 from open_energy_planner.appliances.cycles.learning import HOURLY_SAMPLE_SECONDS, SAMPLE_SECONDS
 from open_energy_planner.appliances.cycles.model import instant
 from open_energy_planner.appliances.cycles.raw import MAX_RAW_BODY_BYTES
+from open_energy_planner.appliances.cycles.start_authority import StartAuthority
 from open_energy_planner.appliances.sources import SOURCE_ALREADY_ASSIGNED
 from open_energy_planner.runtime.diagnostics.logging import request_error_message
 from open_energy_planner.storage.writes import complete_write
@@ -100,8 +101,19 @@ PUBLIC_VALIDATION_MESSAGES = (
 )
 
 
-def _configuration_action(operation, body, service, ev, thermal):
+@dataclass(frozen=True)
+class ApplianceMutation:
+    """One HTTP mutation and the two clocks captured after acquiring the write lock."""
+
+    operation: str
+    body: dict
+    now: datetime
+    started: float
+
+
+def _configuration_action(mutation, service, ev, thermal):
     """Decode settings edits and enforce exclusive ownership of shiftable sources."""
+    operation, body = mutation.operation, mutation.body
     if operation == "device" and set(body) in (
         {"entity_id", "shiftable"},
         {"entity_id", "shiftable", "expected_version"},
@@ -173,8 +185,9 @@ def _public_operation_error(error):
     )
 
 
-def _learning_action(operation, body, service, now, processing_started):
+def _learning_action(mutation, service):
     """Decode current or explicit completed-cycle evidence at its original timing."""
+    operation, body, now = mutation.operation, mutation.body, mutation.now
     if operation == "raw_history" and set(body) - {"observer_session"} == {
         "entity_id",
         "power_entity",
@@ -187,7 +200,7 @@ def _learning_action(operation, body, service, now, processing_started):
         "limited",
         "synthetic",
     }:
-        return partial(service.learn_raw_history, body, now, processing_started=processing_started)
+        return partial(service.learn_raw_history, body, now, processing_started=mutation.started)
     if operation == "history" and set(body) - {"resolution"} == {
         "entity_id",
         "power_entity",
@@ -204,7 +217,7 @@ def _learning_action(operation, body, service, now, processing_started):
             sample_seconds={"hour": HOURLY_SAMPLE_SECONDS, "5minute": SAMPLE_SECONDS}[
                 body.get("resolution", "5minute")
             ],
-            processing_started=processing_started,
+            processing_started=mutation.started,
         )
     if operation == "cycles" and set(body) == {
         "entity_id",
@@ -228,8 +241,9 @@ def _learning_action(operation, body, service, now, processing_started):
     return None
 
 
-def _scan_action(operation, body, service, now):
+def _scan_action(mutation, service):
     """Decode resumable Recorder scan and historical batch operations."""
+    operation, body, now = mutation.operation, mutation.body, mutation.now
     if operation == "history_scan" and set(body) - {"resolution"} == {
         "entity_id",
         "power_entity",
@@ -270,8 +284,9 @@ def _scan_action(operation, body, service, now):
     return None
 
 
-def _task_action(operation, body, service, now, repository):
+def _task_action(mutation, service, repository):
     """Decode readiness, deadline and execution events with their original authority."""
+    operation, body, now = mutation.operation, mutation.body, mutation.now
     if operation == "deadline" and set(body) == {"entity_id", "deadline"}:
         return partial(service.set_deadline, body["entity_id"], instant(body["deadline"]), now)
     if operation == "deadline_field" and set(body) == {
@@ -431,17 +446,6 @@ def _learning_outcome(devices, learning, previous_checkpoint):
     return True, evidence["last_batch"]["usable_intervals"] > 0
 
 
-def _start_authority_is_current(repository, lock, view, plan, first_expiry):
-    """Recheck mutable command authority after the response leaves the worker thread."""
-    if lock.locked() or not repository.state["enabled"]:
-        return False
-    if repository.state["plan"] is not plan or repository.pending_invalidation:
-        return False
-    return view.same_inputs(lock.settings.appliances) and datetime.now(UTC) < min(
-        first_expiry, instant(plan["valid_until"])
-    )
-
-
 def register(app, service, repository, live, lock, ev, thermal, *, mark_command_free):
     """Serialize readiness, measurements and execution events with plan admission."""
 
@@ -449,6 +453,17 @@ def register(app, service, repository, live, lock, ev, thermal, *, mark_command_
         """Read committed evidence without exporting current start authorization."""
         view = lock.settings.appliances
         return await asyncio.to_thread(view.document, datetime.now(UTC))
+
+    def start_authority_is_current(view, plan, first_expiry):
+        """Recheck mutable authority after the response leaves the worker thread."""
+        if lock.locked() or not repository.state["enabled"]:
+            return False
+        if repository.state["plan"] is not plan or repository.pending_invalidation:
+            return False
+        if not view.same_inputs(lock.settings.appliances):
+            return False
+        authority = StartAuthority(datetime.now(UTC), True, plan)
+        return authority.allows_until(first_expiry)
 
     async def state(request):
         """Project committed evidence and only still-current start requests."""
@@ -484,32 +499,31 @@ def register(app, service, repository, live, lock, ev, thermal, *, mark_command_
             return web.json_response(document), first_expiry
 
         response, first_expiry = await asyncio.to_thread(respond, plan)
-        if first_expiry is not None and not _start_authority_is_current(
-            repository, lock, view, plan, first_expiry
-        ):
+        if first_expiry is not None and not start_authority_is_current(view, plan, first_expiry):
             response, first_expiry = await asyncio.to_thread(respond, None)
         if first_expiry is None:
             mark_command_free(request)
         return response
 
-    def action_for(operation, body, now, processing_started):
+    def action_for(mutation):
         """Keep validation in the owner of the selected operation group."""
         action = (
-            _configuration_action(operation, body, service, ev, thermal)
-            or _learning_action(operation, body, service, now, processing_started)
-            or _scan_action(operation, body, service, now)
-            or _task_action(operation, body, service, now, repository)
+            _configuration_action(mutation, service, ev, thermal)
+            or _learning_action(mutation, service)
+            or _scan_action(mutation, service)
+            or _task_action(mutation, service, repository)
         )
         if action is None:
             raise ValueError("Unsupported appliance operation or fields")
         return action
 
-    def apply_settings(edits, result):
+    def apply_settings(mutation, edits, result):
         """Apply existing durable operations in order and acknowledge their committed prefix."""
         for edit in edits:
             try:
                 fields = {**edit["fields"], "expected_version": service.revision}
-                action = _configuration_action(edit["operation"], fields, service, ev, thermal)
+                change = replace(mutation, operation=edit["operation"], body=fields)
+                action = _configuration_action(change, service, ev, thermal)
                 if action is None:
                     raise ValueError("Unsupported appliance operation or fields")
                 action()
@@ -518,22 +532,21 @@ def register(app, service, repository, live, lock, ev, thermal, *, mark_command_
                 return
             result["applied"] += 1
 
-    async def save_settings(body):
-        """Keep validation and publication under the existing appliance mutation lock."""
-        edits = _settings_edits(body)
-        async with lock:
-            previous_revision = service.revision
-            if previous_revision != body["expected_version"]:
-                raise ValueError("Appliance settings changed. Reload before saving")
-            result = {"applied": 0, "error": None}
-            try:
-                cancelled = await complete_write(apply_settings, edits, result)
-            finally:
-                if live and service.revision != previous_revision:
-                    await live.refresh_async(force=True)
-            if cancelled:
-                raise cancelled
-            return web.json_response({**result, "revision": service.revision})
+    async def save_settings(mutation):
+        """Apply and acknowledge settings within the caller's mutation lock."""
+        edits = _settings_edits(mutation.body)
+        previous_revision = service.revision
+        if previous_revision != mutation.body["expected_version"]:
+            raise ValueError("Appliance settings changed. Reload before saving")
+        result = {"applied": 0, "error": None}
+        try:
+            cancelled = await complete_write(apply_settings, mutation, edits, result)
+        finally:
+            if live and service.revision != previous_revision:
+                await live.refresh_async(force=True)
+        if cancelled:
+            raise cancelled
+        return web.json_response({**result, "revision": service.revision})
 
     async def mutate(request):
         """Validate exact operation schemas and finish each durable mutation before refreshing planning."""
@@ -547,13 +560,12 @@ def register(app, service, repository, live, lock, ev, thermal, *, mark_command_
             body = await reader.json()
             if not isinstance(body, dict):
                 raise TypeError("An appliance operation must be an object")
-            if operation == "settings":
-                return await save_settings(body)
             async with lock:
-                now = datetime.now(UTC)
-                processing_started = monotonic()
+                mutation = ApplianceMutation(operation, body, datetime.now(UTC), monotonic())
+                if operation == "settings":
+                    return await save_settings(mutation)
                 previous_revision = service.revision
-                action = action_for(operation, body, now, processing_started)
+                action = action_for(mutation)
                 result = []
 
                 def apply():
@@ -573,7 +585,7 @@ def register(app, service, repository, live, lock, ev, thermal, *, mark_command_
                 response = {
                     "result": result[0],
                     "appliances": service.document(
-                        now, repository.state["enabled"], repository.state["plan"]
+                        mutation.now, repository.state["enabled"], repository.state["plan"]
                     ),
                 }
                 return web.json_response(response)

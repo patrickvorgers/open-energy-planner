@@ -1178,13 +1178,7 @@ class ApplianceService:
             return None
         if not self._planning_member(entity):
             return None
-        start = instant(task["scheduled_start"])
-        if not authority.owns(task):
-            return None
-        valid_until = instant(authority.plan["valid_until"])
-        if not start <= authority.now < valid_until:
-            return None
-        return start, valid_until
+        return authority.due_window(task, instant(task["scheduled_start"]))
 
     @staticmethod
     def _issue_start_attempt(task, now, start, plan_valid_until):
