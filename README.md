@@ -24,7 +24,7 @@ Open Energy Planner (OEP) is a local **home energy management system (HEMS) for 
 
 ## Install in Home Assistant
 
-OEP needs two parts: the **integration** connects to Home Assistant, and the **app** runs the planner and its interface. Install both using the steps below. You do not need HACS, Python, a source checkout or a manually created Home Assistant access token.
+Open Energy Planner has two parts. The **app** calculates the plan and provides the planning interface. The **Home Assistant integration** reads measurements from your installation and automatically manages the virtual devices and entities for your configured equipment. These devices are how the app publishes its plan to Home Assistant. Install both using the steps below. You do not need HACS, Python, a source checkout or a manually created Home Assistant access token.
 
 ### Before you start
 
@@ -131,7 +131,9 @@ Worked Dutch examples cover Zonneplan, NextEnergy and Budget Energie bonus struc
 
 The target horizon is 48 hours in quarter-hour decisions when inputs cover it. Planning compares the optimizer with ordinary battery self-consumption and a without-battery baseline under the same original inputs. It accounts for configured losses, wear and remaining stored-energy value. Separate **Savings** and **Forecast quality** views answer different questions using retained evidence.
 
-The calculation app runs separately from Home Assistant. The integration exchanges measurements and publishes virtual advice. Your automation/controller implements physical actions. An accepted command proves receipt, not execution. Missing measurements remain unknown and expired commands become unavailable.
+The app sends the current plan to the integration, which publishes targets, modes and permissions on its virtual devices. For example, your automation can read the planned battery power from the virtual battery’s **Power target** sensor. The integration creates these entities and updates them as your configuration changes, so you can select them directly in Home Assistant without creating template sensors. See the [virtual device and sensor guide](docs/users/virtual-device-sensors.md).
+
+Your own Home Assistant automations or local controllers translate the plan into physical actions and enforce equipment safety. An accepted command confirms receipt. Missing measurements remain unknown and expired commands become unavailable.
 
 ## Get your first plan
 
