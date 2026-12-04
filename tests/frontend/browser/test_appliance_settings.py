@@ -1621,6 +1621,82 @@ def test_appliance_settings_releases_removal_after_a_learned_task_is_cancelled(a
     assert writes == ["/v1/appliances/device", "/v1/consumers"]
 
 
+@pytest.mark.parametrize("lose_acknowledgement", [False, True])
+def test_saves_appliance_edits_after_the_consumer_update_in_one_request(
+    app_page, lose_acknowledgement
+):
+    """Use two ordered requests and safely reconcile an interrupted appliance acknowledgement."""
+    page, url = app_page
+    headers, entity, _ = _admit_removable_learning_sources(page, url)
+    open_appliance_view(page, url, "/appliance-settings")
+    page.get_by_role("button", name="Edit appliance settings", exact=True).click()
+    weather = page.get_by_label("Consumption depends on outdoor temperature", exact=True)
+    shifting = page.get_by_label("Allow shifting complete cycles", exact=True)
+    additional = page.get_by_label("Learn one additional cycle profile", exact=True)
+    duration = page.get_by_label("Duration (minutes)", exact=True)
+    weather.check()
+    shifting.check()
+    additional.check()
+    duration.fill("90")
+    page.get_by_label("Energy consumption (kWh)", exact=True).fill("0.4")
+    writes = _track_appliance_settings_writes(page, url)
+
+    if lose_acknowledgement:
+
+        def drop_reply(route):
+            """Commit on the production app before losing the response at the browser."""
+            assert route.fetch().ok
+            route.abort()
+
+        page.route("**/v1/appliances/settings", drop_reply, times=1)
+
+    save = page.get_by_role("button", name="Save appliance settings", exact=True)
+    status = page.locator("#save-state")
+    save.click()
+    if lose_acknowledgement:
+        expect(status).to_contain_text("Save could not be confirmed")
+        assert writes == ["/v1/consumers", "/v1/appliances/settings"]
+        committed = page.request.get(url + "/v1/appliances", headers=headers).json()
+        save.click()
+        expect(status).to_contain_text("Settings were rejected")
+        assert writes == ["/v1/consumers", "/v1/appliances/settings", "/v1/appliances/settings"]
+        assert page.request.get(url + "/v1/appliances", headers=headers).json() == committed
+        page.get_by_role("button", name="Cancel", exact=True).click()
+    else:
+        expect(status).to_have_text("All changes saved.")
+        assert writes == ["/v1/consumers", "/v1/appliances/settings"]
+
+    expect(status).to_have_text("All changes saved.")
+    expect(duration).to_have_value("90")
+    expect(weather).to_be_checked()
+    expect(shifting).to_be_checked()
+    expect(additional).to_be_checked()
+    _assert_appliance_settings_save(page, url, headers, entity)
+
+
+def _track_appliance_settings_writes(page, url):
+    """Keep save traffic separate from evidence reads and fixture setup."""
+    writes = []
+
+    def track(request):
+        """Include only mutations from the settings page."""
+        if request.method in {"POST", "PUT"}:
+            writes.append(request.url.removeprefix(url))
+
+    page.on("request", track)
+    return writes
+
+
+def _assert_appliance_settings_save(page, url, headers, entity):
+    """Read the selected member and its new settings back from the real API."""
+    consumers = page.request.get(url + "/v1/consumers", headers=headers).json()
+    assert consumers["selected"] == [{"entity_id": entity, "weather_sensitive": True}]
+    [saved] = page.request.get(url + "/v1/appliances", headers=headers).json()["devices"]
+    assert saved["shiftable"] is True
+    assert saved["learn_additional_profile"] is True
+    assert saved["manual_profile"] == {"duration_minutes": 90, "energy_kwh": 0.4}
+
+
 def test_removing_appliance_revokes_shifting_before_source_removal(app_page):
     """Explicit removal revokes cycle permission first and a later re-add keeps permission off."""
     page, url = app_page
@@ -1920,8 +1996,31 @@ def test_partial_profile_save_keeps_reversal_pending(app_page):
         state["revision"] = f"option-{len(writes)}"
         route.fulfill(json={"appliances": state})
 
+    def save_batch(route):
+        """Acknowledge the first edit and reject the invalid manual profile in one request."""
+        body = route.request.post_data_json
+        assert body == {
+            "expected_version": "initial",
+            "edits": [
+                {
+                    "operation": "profile_options",
+                    "fields": {"entity_id": entity, "learn_additional_profile": True},
+                },
+                {
+                    "operation": "manual_profile",
+                    "fields": {"entity_id": entity, "duration_minutes": 90, "energy_kwh": 0.4},
+                },
+            ],
+        }
+        writes.append(body)
+        device["learn_additional_profile"] = True
+        state["revision"] = "option-1"
+        route.fulfill(
+            json={"revision": "option-1", "applied": 1, "error": "Manual profile rejected"}
+        )
+
+    page.route("**/v1/appliances/settings", save_batch)
     page.route("**/v1/appliances/profile_options", save_option)
-    page.route("**/v1/appliances/manual_profile", lambda route: route.fulfill(status=503))
     page.goto(url + "/appliance-settings")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
@@ -1933,6 +2032,7 @@ def test_partial_profile_save_keeps_reversal_pending(app_page):
     duration.fill("90")
     submit.click()
     expect(page.locator("#save-state")).to_contain_text("Remaining changes are retained")
+    expect(page.locator("#save-state")).to_contain_text("Manual profile rejected")
 
     assert len(writes) == 1
     assert device["learn_additional_profile"] is True
@@ -1941,10 +2041,12 @@ def test_partial_profile_save_keeps_reversal_pending(app_page):
     expect(page.locator("#save-state")).to_contain_text("Unsaved changes")
     submit.click()
     expect(page.locator("#save-state")).to_have_text("All changes saved.")
-    assert writes == [
-        {"entity_id": entity, "learn_additional_profile": True, "expected_version": "initial"},
-        {"entity_id": entity, "learn_additional_profile": False, "expected_version": "option-1"},
-    ]
+    assert len(writes) == 2
+    assert writes[1] == {
+        "entity_id": entity,
+        "learn_additional_profile": False,
+        "expected_version": "option-1",
+    }
     expect(additional).not_to_be_checked()
 
 
@@ -2033,6 +2135,10 @@ def test_appliance_learning_manual_save_failure_and_retained_evidence(app_page):
     )
     page.get_by_role("button", name="Edit appliance settings", exact=True).click()
     page.get_by_label("Allow shifting complete cycles", exact=True).check()
+    save = page.get_by_role("button", name="Save appliance settings", exact=True)
+    save.click()
+    expect(page.locator("#save-state")).to_have_text("All changes saved.")
+    page.get_by_role("button", name="Edit appliance settings", exact=True).click()
     duration.fill("90")
     energy.fill("0.6")
     page.get_by_role("button", name="Save appliance settings", exact=True).click()

@@ -19,6 +19,7 @@ from open_energy_planner.runtime.diagnostics.logging import request_error_messag
 from open_energy_planner.storage.writes import complete_write
 
 CYCLE_STATUS = web.AppKey("cycle_status", Callable)
+SETTINGS_OPERATIONS = ("device", "profile_options", "manual_profile")
 
 # Only these reviewed owned literals may cross the public error boundary.
 PUBLIC_VALIDATION_MESSAGES = (
@@ -140,6 +141,36 @@ def _configuration_action(operation, body, service, ev, thermal):
             body["expected_version"],
         )
     return None
+
+
+def _settings_edits(body):
+    """Validate the entire transport envelope before any change can be applied."""
+    if set(body) != {"expected_version", "edits"}:
+        raise ValueError("Unsupported appliance operation or fields")
+    edits = body["edits"]
+    if not isinstance(edits, list) or not edits:
+        raise ValueError("Unsupported appliance operation or fields")
+    for edit in edits:
+        if (
+            not isinstance(edit, dict)
+            or set(edit) != {"operation", "fields"}
+            or edit["operation"] not in SETTINGS_OPERATIONS
+            or not isinstance(edit["fields"], dict)
+            or "expected_version" in edit["fields"]
+        ):
+            raise ValueError("Unsupported appliance operation or fields")
+    return edits
+
+
+def _public_operation_error(error):
+    """Report only approved validation details, including in partial acknowledgements."""
+    return request_error_message(
+        error,
+        logger=logging.getLogger(__name__),
+        operation="Appliance request",
+        safe_messages=PUBLIC_VALIDATION_MESSAGES,
+        fallback="Appliance request could not be completed. Refresh appliance status before retrying.",
+    )
 
 
 def _learning_action(operation, body, service, now, processing_started):
@@ -473,6 +504,37 @@ def register(app, service, repository, live, lock, ev, thermal, *, mark_command_
             raise ValueError("Unsupported appliance operation or fields")
         return action
 
+    def apply_settings(edits, result):
+        """Apply existing durable operations in order and acknowledge their committed prefix."""
+        for edit in edits:
+            try:
+                fields = {**edit["fields"], "expected_version": service.revision}
+                action = _configuration_action(edit["operation"], fields, service, ev, thermal)
+                if action is None:
+                    raise ValueError("Unsupported appliance operation or fields")
+                action()
+            except (ValueError, TypeError, KeyError, OverflowError) as error:
+                result["error"] = _public_operation_error(error)
+                return
+            result["applied"] += 1
+
+    async def save_settings(body):
+        """Keep validation and publication under the existing appliance mutation lock."""
+        edits = _settings_edits(body)
+        async with lock:
+            previous_revision = service.revision
+            if previous_revision != body["expected_version"]:
+                raise ValueError("Appliance settings changed. Reload before saving")
+            result = {"applied": 0, "error": None}
+            try:
+                cancelled = await complete_write(apply_settings, edits, result)
+            finally:
+                if live and service.revision != previous_revision:
+                    await live.refresh_async(force=True)
+            if cancelled:
+                raise cancelled
+            return web.json_response({**result, "revision": service.revision})
+
     async def mutate(request):
         """Validate exact operation schemas and finish each durable mutation before refreshing planning."""
         try:
@@ -485,6 +547,8 @@ def register(app, service, repository, live, lock, ev, thermal, *, mark_command_
             body = await reader.json()
             if not isinstance(body, dict):
                 raise TypeError("An appliance operation must be an object")
+            if operation == "settings":
+                return await save_settings(body)
             async with lock:
                 now = datetime.now(UTC)
                 processing_started = monotonic()
@@ -503,9 +567,7 @@ def register(app, service, repository, live, lock, ev, thermal, *, mark_command_
                     and service.revision != previous_revision
                     and operation not in ("claim", "deadline", "deadline_field")
                 ):
-                    await live.refresh_async(
-                        force=operation in ("device", "profile_options", "manual_profile")
-                    )
+                    await live.refresh_async(force=operation in SETTINGS_OPERATIONS)
                 if cancellation:
                     raise cancellation
                 response = {
@@ -516,15 +578,7 @@ def register(app, service, repository, live, lock, ev, thermal, *, mark_command_
                 }
                 return web.json_response(response)
         except (ValueError, TypeError, KeyError, OverflowError) as error:
-            raise web.HTTPBadRequest(
-                text=request_error_message(
-                    error,
-                    logger=logging.getLogger(__name__),
-                    operation="Appliance request",
-                    safe_messages=PUBLIC_VALIDATION_MESSAGES,
-                    fallback="Appliance request could not be completed. Refresh appliance status before retrying.",
-                )
-            ) from None
+            raise web.HTTPBadRequest(text=_public_operation_error(error)) from None
 
     app[CYCLE_STATUS] = read_status
     app.router.add_get("/v1/appliances", state)
