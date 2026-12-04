@@ -209,15 +209,18 @@ async def _configure_signed_grid(hass):
     """Register signed Energy channels with a real Home Assistant Energy manager."""
     hass.auth = await auth_manager_from_config(hass, [], [])
     assert await setup_energy(hass)
-    for entity in (IMPORT_ENERGY, EXPORT_ENERGY, GRID_POWER):
-        power = entity == GRID_POWER
+    for entity, unit, device_class, state_class in (
+        (IMPORT_ENERGY, "kWh", "energy", "total_increasing"),
+        (EXPORT_ENERGY, "kWh", "energy", "total_increasing"),
+        (GRID_POWER, "W", "power", "measurement"),
+    ):
         hass.states.async_set(
             entity,
             "100",
             {
-                "unit_of_measurement": "W" if power else "kWh",
-                "device_class": "power" if power else "energy",
-                "state_class": "measurement" if power else "total_increasing",
+                "unit_of_measurement": unit,
+                "device_class": device_class,
+                "state_class": state_class,
             },
         )
     manager = await async_get_manager(hass)
