@@ -4,7 +4,7 @@ import re
 from dataclasses import dataclass
 
 from script.ci import check_ci_candidate as admission
-from script.ci.candidate_claim import REPOSITORY, instant, number
+from script.ci.candidate_claim import REPOSITORY, instant, number, report_sha256
 from script.ci.check_main_ci_reuse import (
     NATIVE_RUN_TITLE,
     PREPARE_STEP,
@@ -222,6 +222,7 @@ class RepoWiseEvidence:
     """The latest authenticated scan and one fresh, matching human disposition."""
 
     scan: int
+    report_sha256: str
     disposition: int
     created_at: str
     post_ready: bool
@@ -231,8 +232,13 @@ def matching_disposition(client, current, ready):
     """Authenticate the latest scan and a disposition posted after both scan and Ready."""
     pull = current["number"]
     head, base = current["head"]["sha"], current["base"]["sha"]
+    comparison = admission.require_included_base(REPOSITORY, head, base, client)
     checks = admission.current_checks(REPOSITORY, head, client)
-    scan_id = admission.require_repowise_scan(checks, head, base)
+    comments = admission.review_comments(REPOSITORY, pull, client)
+    accepted_scan = admission.require_repowise_disposition(
+        checks, comments, current, comparison, REPOSITORY, client
+    )
+    scan_id, _, _ = accepted_scan
     scan = admission.latest_check(checks, "Repowise review", admission.REPOWISE_APP_ID)
     ready_at = instant(ready["created_at"])
     started_at = instant(scan["started_at"])
@@ -240,7 +246,6 @@ def matching_disposition(client, current, ready):
     require(started_at <= completed_at, "RepoWise scan timestamps are inconsistent")
     marker = f"<!-- oep-repowise-disposition:{head}:{base}:{scan_id} -->"
     authors = admission.repowise_disposition_author_ids(current)
-    comments = admission.review_comments(REPOSITORY, pull, client)
     matches = [
         comment
         for comment in comments
@@ -250,6 +255,11 @@ def matching_disposition(client, current, ready):
     ]
     require(bool(matches), "Waiting for a human disposition posted after Ready for the latest scan")
     disposition = min(matches, key=lambda comment: number(comment["id"]))
+    admission.require_unchanged_repowise_scan(REPOSITORY, head, base, client, accepted_scan)
     return RepoWiseEvidence(
-        scan_id, number(disposition["id"]), disposition["created_at"], ready_at < started_at
+        scan=scan_id,
+        report_sha256=report_sha256(accepted_scan),
+        disposition=number(disposition["id"]),
+        created_at=disposition["created_at"],
+        post_ready=ready_at < started_at,
     )

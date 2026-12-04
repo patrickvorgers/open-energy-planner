@@ -3,6 +3,7 @@
 from bisect import bisect_left
 from collections import defaultdict
 from datetime import timedelta
+from itertools import accumulate
 from math import isfinite
 from time import perf_counter
 
@@ -13,6 +14,7 @@ from open_energy_planner.core.units import WATTS_PER_KW
 from .recovery import set_time_budget
 
 CALIBRATION_PRIORITY_TOLERANCE = 1e-8
+MIN_HOLD_ENERGY_COEFFICIENT_KWH = 1e-9
 
 
 def _hold_options(context, unit, variables, group_starts):
@@ -45,6 +47,26 @@ def _hold_options(context, unit, variables, group_starts):
         delay = max(0, (release - deadline).total_seconds()) / horizon_seconds
         options.append((interval_index, boundaries[release_index], full, delay))
     return options
+
+
+def _hold_energy_bounds(context, battery, energy, options):
+    """Tighten the relaxation with the reachable stored energy for every hold choice."""
+    elapsed = tuple(accumulate((step.duration_h for step in context.intervals), initial=0.0))
+    charge_kw = battery.charge_limit_w / WATTS_PER_KW * battery.charge_efficiency
+    discharge_kw = battery.discharge_limit_w / WATTS_PER_KW / battery.discharge_efficiency
+    stored_floor = min(battery.minimum_kwh, battery.initial_kwh)
+    windows = [(elapsed[start], elapsed[end], choice) for start, end, choice, _ in options]
+
+    # At most one hold can be selected. Its lower bounds can share one linear row per boundary.
+    for boundary, stored in zip(elapsed[1:], energy, strict=True):
+        terms = []
+        for start, release, choice in windows:
+            deficit = max(0.0, (start - boundary) * charge_kw, (boundary - release) * discharge_kw)
+            additional = battery.capacity_kwh - deficit - stored_floor
+            if additional > MIN_HOLD_ENERGY_COEFFICIENT_KWH:
+                terms.append(additional * choice)
+        if terms:
+            context.native.addConstr(stored >= stored_floor + sum(terms))
 
 
 def _hold_discharge_limits(context, unit, discharge, options, scheduled):
@@ -95,6 +117,7 @@ def add_calibration_constraints(context, binding, unit, groups):
         binding.ports["calibration_starts"] = tuple(
             (start, choice) for start, _, choice, _ in options
         )
+        _hold_energy_bounds(context, unit.battery, variables["energy"], options)
         releases = _hold_discharge_limits(context, unit, discharge, options, scheduled)
         remaining = context.native.addVariable(lb=0, ub=1)
         context.native.addConstr(

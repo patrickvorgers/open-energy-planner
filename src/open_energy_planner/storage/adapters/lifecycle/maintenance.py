@@ -9,12 +9,10 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from .files import atomic_json
 from .migration import _distinct_databases
+from .schema import META, SCHEMA, STATE
+from .schema_versions import SCHEMA_VERSION, read_schema_version
 from .sqlalchemy import (
-    META,
     PRIVATE_DATABASE_MODE,
-    SCHEMA,
-    SCHEMA_VERSION,
-    STATE,
     STATE_KEY,
     SqlPlanRepository,
     archive_engine,
@@ -160,8 +158,7 @@ def check_candidate(root, url):
             raise ValueError("Candidate schema is incomplete")
         with engine.connect() as connection:
             if (
-                connection.scalar(select(META.c.version).where(META.c.id == STATE_KEY))
-                != SCHEMA_VERSION
+                read_schema_version(connection) != SCHEMA_VERSION
                 or connection.scalar(select(STATE.c.id).where(STATE.c.id == STATE_KEY)) is None
             ):
                 raise ValueError("Candidate metadata or application state is invalid")

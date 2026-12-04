@@ -19,6 +19,8 @@ from script.ci.proof_git import VerificationError
 HEAD = "a" * 40
 BASE = "b" * 40
 MERGE = "d" * 40
+BASE_TREE = "e" * 40
+HEAD_TREE = "f" * 40
 WORKFLOW_ID = 405520375
 PULL = 502
 READY_TIME = "2026-12-04T06:37:43Z"
@@ -40,6 +42,7 @@ PR = {
     "number": PULL,
     "state": "open",
     "draft": False,
+    "changed_files": 1,
     "updated_at": READY_TIME,
     "base": {
         "ref": "main",
@@ -138,6 +141,15 @@ class GitHubFake:
         self.scans = [deepcopy(SCAN)]
         self.comments = [deepcopy(DISPOSITION)]
         self.main = BASE
+        self.comparison = {
+            "status": "ahead",
+            "merge_base_commit": {"sha": BASE},
+            "files": [{"filename": "README.md", "status": "modified"}],
+        }
+        self.readme_trees = {
+            BASE: [{"path": "README.md", "type": "blob", "mode": "100644", "sha": "1" * 40}],
+            HEAD: [{"path": "README.md", "type": "blob", "mode": "100644", "sha": "2" * 40}],
+        }
         self.runs = {RUN: deepcopy(NATIVE)}
         self.jobs = {(RUN, 1): _jobs(NATIVE, PARKED_STEP)}
         self.objects = {}
@@ -160,6 +172,16 @@ class GitHubFake:
                 "parents": [{"sha": BASE}, {"sha": HEAD}],
                 "verification": {"verified": True, "reason": "valid"},
             }
+        if route == f"compare/{BASE}...{HEAD}?per_page=1":
+            return deepcopy(self.comparison)
+        if route == f"git/commits/{BASE}":
+            return {"sha": BASE, "tree": {"sha": BASE_TREE}}
+        if route == f"git/commits/{HEAD}":
+            return {"sha": HEAD, "tree": {"sha": HEAD_TREE}}
+        if route == f"git/trees/{BASE_TREE}":
+            return {"sha": BASE_TREE, "truncated": False, "tree": deepcopy(self.readme_trees[BASE])}
+        if route == f"git/trees/{HEAD_TREE}":
+            return {"sha": HEAD_TREE, "truncated": False, "tree": deepcopy(self.readme_trees[HEAD])}
         if route == "git/ref/heads/main":
             return {"object": {"sha": self.main}}
         if route == "actions/workflows/checks.yaml":
@@ -478,7 +500,7 @@ def test_native_run_must_wait_for_changed_scan_resolution_even_after_cas(github)
     newer["id"] += 1
     newer["output"]["text"] = newer["output"]["text"].replace(str(claim.scan), str(newer["id"]))
     github.scans.append(newer)
-    with pytest.raises(VerificationError, match="latest scan"):
+    with pytest.raises(VerificationError, match="disposition"):
         controller.launch_claim(github, RUN, 2, claim.publisher)
     github.comments[0]["body"] = github.comments[0]["body"].replace(
         str(claim.scan), str(newer["id"])
@@ -722,3 +744,141 @@ def test_claim_requires_the_reusable_workflows_exact_signed_merge(github, monkey
         controller.create_claim(github, PULL, 100)
     assert github.refs == {}
     assert github.reruns == []
+
+
+def _use_readme_neutral_scan(github):
+    """Model the authenticated neutral result actually published on README-only #508."""
+    state = {
+        "head": HEAD,
+        "base": BASE,
+        "tier": None,
+        "status": "skipped",
+        "open": {"p0": 0, "p1": 0, "p2": 0, "p3": 0},
+        "threads": [],
+        "run": SCAN["id"],
+        "setup_state": "ok",
+        "next_action": "",
+        "action_url": None,
+        "actor": None,
+        "ai": "none",
+        "effort": {"depth": None, "source": "default", "label": None, "ignored": None},
+    }
+    fence = chr(96) * 3
+    github.scans[0].update(
+        conclusion="neutral",
+        output={
+            "title": "Not reviewed: no changed files in scope",
+            "summary": "Every changed file is ignored or not code.",
+            "text": f"{fence}json\n{json.dumps(state, indent=2)}\n{fence}",
+        },
+    )
+    return state
+
+
+def test_readme_neutral_scan_can_admit_one_claim_and_one_native_rerun(github, monkeypatch):
+    """Both the launcher and native continuation use the exact README proof."""
+    _use_readme_neutral_scan(github)
+    claim = controller.create_claim(github, PULL, 100)
+    assert claim is not None and claim.scan == SCAN["id"]
+    assert controller.launch_claim(github, RUN, 2, claim.publisher)
+    calls = []
+    monkeypatch.setattr(controller.admission, "check", lambda *args: calls.append(args))
+    assert not controller.native_candidate(_event(), github, RUN, 2)
+    assert len(calls) == 1
+    assert github.reruns == [RUN]
+
+
+@pytest.mark.parametrize("fault", ["mixed", "other-file", "same-blob"])
+def test_neutral_scan_without_exact_readme_scope_cannot_reserve(github, fault):
+    """A provider scope-skip marker cannot establish an unrelated source change."""
+    _use_readme_neutral_scan(github)
+    if fault == "mixed":
+        github.pr["changed_files"] = 2
+    elif fault == "other-file":
+        github.comparison["files"][0]["filename"] = "docs/README.md"
+    else:
+        github.readme_trees[HEAD][0]["sha"] = github.readme_trees[BASE][0]["sha"]
+    with pytest.raises(VerificationError, match="README"):
+        controller.create_claim(github, PULL, 100)
+    assert github.refs == {}
+    assert github.reruns == []
+
+
+@pytest.mark.parametrize("phase", ["launch", "native"])
+def test_same_id_report_drift_invalidates_reserved_evidence(github, monkeypatch, phase):
+    """The durable claim binds the accepted normalized report across GitHub jobs."""
+    _use_readme_neutral_scan(github)
+    claim = controller.create_claim(github, PULL, 100)
+    if phase == "native":
+        assert controller.launch_claim(github, RUN, 2, claim.publisher)
+
+    row = github.scans[0]
+    row["output"]["text"] = "A new substantive observation.\n\n" + row["output"]["text"]
+    with pytest.raises(VerificationError, match="RepoWise evidence changed"):
+        if phase == "launch":
+            controller.launch_claim(github, RUN, 2, claim.publisher)
+        else:
+            monkeypatch.setattr(
+                controller.admission, "check", lambda *args: pytest.fail("stale claim admitted")
+            )
+            controller.native_candidate(_event(), github, RUN, 2)
+    assert github.reruns == ([RUN] if phase == "native" else [])
+
+
+def test_same_id_report_drift_during_validation_does_not_create_claim(github, monkeypatch):
+    """The scope-aware final reread must succeed before the claim can be saved."""
+    _use_readme_neutral_scan(github)
+    original = github.get
+    reads = 0
+
+    def change_report(path):
+        """Return different authenticated output on the final read with the same app ID."""
+        nonlocal reads
+        data = original(path)
+        if "/check-runs?" in path:
+            reads += 1
+            if reads == 2:
+                data = deepcopy(data)
+                row = data["check_runs"][0]
+                row["output"]["text"] = "Changed observations.\n\n" + row["output"]["text"]
+        return data
+
+    monkeypatch.setattr(github, "get", change_report)
+    with pytest.raises(VerificationError, match="RepoWise report changed"):
+        controller.create_claim(github, PULL, 100)
+    assert reads == 2
+    assert github.refs == {}
+
+
+def test_equivalent_report_formatting_keeps_reserved_evidence_valid(github):
+    """The shared snapshot ignores JSON layout and line endings across the handoff."""
+    state = _use_readme_neutral_scan(github)
+    claim = controller.create_claim(github, PULL, 100)
+    rendered = json.dumps(state, sort_keys=True, separators=(",", ":"))
+    fence = chr(96) * 3
+    github.scans[0]["output"]["text"] = f"\r\n{fence}json\r\n{rendered}\r\n{fence}\r\n"
+    assert controller.launch_claim(github, RUN, 2, claim.publisher)
+
+
+def test_replacement_neutral_scan_needs_its_own_human_disposition(github):
+    """An old same-revision marker does not authorize the newly completed scan."""
+    state = _use_readme_neutral_scan(github)
+    newer = deepcopy(github.scans[0])
+    newer["id"] += 1
+    newer["started_at"] = "2026-12-04T06:42:00Z"
+    newer["completed_at"] = "2026-12-04T06:43:01Z"
+    newer["output"]["text"] = newer["output"]["text"].replace(str(state["run"]), str(newer["id"]))
+    github.scans.append(newer)
+    with pytest.raises(VerificationError, match="disposition"):
+        controller.create_claim(github, PULL, 100)
+    github.comments.append(
+        {
+            **DISPOSITION,
+            "id": DISPOSITION["id"] + 1,
+            "created_at": "2026-12-04T06:43:02Z",
+            "body": DISPOSITION["body"].replace(str(state["run"]), str(newer["id"])),
+        }
+    )
+    claim = controller.create_claim(github, PULL, 100)
+    assert claim is not None and claim.scan == newer["id"]
+    assert claim.disposition == DISPOSITION["id"] + 1

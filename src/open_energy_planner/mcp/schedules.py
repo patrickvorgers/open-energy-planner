@@ -225,6 +225,20 @@ def _select(rows, device_id, key="id"):
     return rows if device_id is None else [row for row in rows if row.get(key) == device_id]
 
 
+def _ev_selection(document, device_id):
+    """Match the exact charge point first, or select the requested vehicle and its points."""
+    points = _select(document["points"], device_id)
+    if device_id is None:
+        return points, document["vehicles"], None
+    if points:
+        vehicle_id = points[0]["vehicle_id"]
+        vehicles = [] if vehicle_id is None else _select(document["vehicles"], vehicle_id)
+    else:
+        vehicles = _select(document["vehicles"], device_id)
+        points = _select(document["points"], device_id, "vehicle_id")
+    return points, vehicles, points[0] if len(points) == 1 else None
+
+
 def _plan_intervals(plan, window):
     """Use compact offsets so one ordinary calendar day fits one MCP reply."""
     left, right = window
@@ -321,16 +335,7 @@ class ScheduleTools:
 
     def _ev_status(self, document, device_id, lower):
         """Return EV intent and connect a requested charge point with its matched advice."""
-        points = _select(document["points"], device_id)
-        vehicle_id = points[0]["vehicle_id"] if device_id is not None and points else device_id
-        vehicles = (
-            []
-            if device_id is not None and vehicle_id is None
-            else _select(document["vehicles"], vehicle_id)
-        )
-        if device_id is not None and not points:
-            points = _select(document["points"], device_id, "vehicle_id")
-        requested = points[0] if device_id is not None and len(points) == 1 else None
+        points, vehicles, requested = _ev_selection(document, device_id)
         _, _, plan = command_mode(self.planning.repository, self.planning.live)
         return {
             "kind": "ev",

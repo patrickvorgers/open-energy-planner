@@ -194,13 +194,17 @@ async function loadHistory(cursor = null, requested = generation) {
     if (requested !== generation || historyPages.has(key)) return;
     historyPages.add(key); find("more-history").disabled = true;
     try {
-        const result = await api("v1/ev/requests" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""));
-        if (requested !== generation) return;
-        showHistoryPage(result, cursor, requested);
+        await readHistoryPage(cursor, requested);
     } catch (error) {
         if (requested !== generation) return;
         historyPages.delete(key); throw error;
     } finally { if (requested === generation) find("more-history").disabled = false; }
+}
+/** Publish the fetched page only while its evidence generation still owns the view. */
+async function readHistoryPage(cursor, requested) {
+    const query = cursor ? "?cursor=" + encodeURIComponent(cursor) : "";
+    const result = await api("v1/ev/requests" + query);
+    if (requested === generation) showHistoryPage(result, cursor, requested);
 }
 /** Append only the selected evidence cohort and keep the next cursor bound to it. */
 function showHistoryPage(result, cursor, requested) {

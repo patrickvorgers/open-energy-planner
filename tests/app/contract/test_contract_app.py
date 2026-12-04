@@ -555,6 +555,23 @@ async def _establish_wakeup_input(session, url):
         assert response.status == 200
 
 
+async def _save_wakeup_tariffs(session, url, solved, solved_import_rates, wait_published):
+    """Prove each accepted tariff wakes a real solve and finishes publication."""
+    body = settings()
+    for formula, expected_rate in (("market + 0.10", 0.20), ("market + 0.20", 0.30)):
+        solved.clear()
+        body["periods"][0]["import_formula"] = formula
+        async with session.put(url + "/v1/contracts", json=body) as response:
+            assert response.status == 200
+            saved = await response.json()
+        # No GET snapshot, new observation or explicit replan between saving and solving.
+        await asyncio.wait_for(solved.wait(), 5)
+        assert solved_import_rates[-1] == pytest.approx(expected_rate)
+        # Publication and its bookkeeping still own the active round after solve returns.
+        await asyncio.wait_for(wait_published(), 5)
+        body["expected_version"] = saved["version"]
+
+
 @pytest.mark.parametrize("late_prices", [False, True])
 @pytest.mark.parametrize("readiness_failures", [0, 2])
 def test_first_contract_wakes_price_setup_and_solves_without_poll_or_snapshot(
@@ -647,19 +664,9 @@ def test_first_contract_wakes_price_setup_and_solves_without_poll_or_snapshot(
             async with ClientSession(headers={"Authorization": f"Bearer {TOKEN}"}) as session:
                 await _establish_wakeup_input(session, url)
                 assert opened_areas == [] and not solved.is_set()
-                body = settings()
-                for formula, expected_rate in (("market + 0.10", 0.20), ("market + 0.20", 0.30)):
-                    solved.clear()
-                    body["periods"][0]["import_formula"] = formula
-                    async with session.put(url + "/v1/contracts", json=body) as response:
-                        assert response.status == 200
-                        saved = await response.json()
-                    # No GET snapshot, new observation or explicit replan between saving and solving.
-                    await asyncio.wait_for(solved.wait(), 5)
-                    assert solved_import_rates[-1] == pytest.approx(expected_rate)
-                    # Publication and its bookkeeping still own the active round after solve returns.
-                    await asyncio.wait_for(live_planner.wait(), 5)
-                    body["expected_version"] = saved["version"]
+                await _save_wakeup_tariffs(
+                    session, url, solved, solved_import_rates, lambda: live_planner.wait()
+                )
                 assert opened_areas == ["NL"]
                 assert failures_remaining == 0
                 if readiness_failures:

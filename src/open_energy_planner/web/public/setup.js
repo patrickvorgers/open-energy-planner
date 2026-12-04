@@ -1016,7 +1016,7 @@ function applyInstallationCatalogue(catalogue, discard) {
 /** Explain why the Energy source catalogue cannot yet be used. */
 function waitingForCatalogue(catalogue) {
     if (!catalogue.data || catalogue.stale) {
-        return "Waiting for Home Assistant. Install the integration through HACS, then approve its matching connection request here. Check local discovery networking if no request appears.";
+        return "Waiting for Home Assistant. Install the Open Energy Planner integration from Home Assistant Marketplace. For a standalone installation, approve the matching connection request here. Check local discovery networking if no request appears.";
     }
     if (catalogue.refresh_pending) {
         return "Refreshing Home Assistant configuration. Waiting for the integration to upload current sensors and Energy settings.";

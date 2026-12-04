@@ -1,9 +1,12 @@
 """Independent measured billing and chronological reference accounting. No optimization."""
 
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 from itertools import pairwise
 from math import fsum
 
+from ..contracts.bonus import CounterSeed
 from ..contracts.compilation import BonusCompiler
 from ..contracts.export_meter import seed_reading
 from .model import ENERGY_TOLERANCE_KWH, PendingSettlement
@@ -16,18 +19,46 @@ def inventory(problem, stored):
     return fsum(curve.value(stored[curve.device_id]) for curve in problem.terminal_valuations)
 
 
-def bonus_payment(contract, start, end, market, exported, counters, seeds, meter_start, location):
-    """Pay dated bonuses over exact rule/window edges, advancing all-export counters even at zero rate."""
+@dataclass(frozen=True)
+class BonusBillingSegment:
+    """Associate an export quantity with its exact priced subinterval."""
+
+    start: datetime
+    end: datetime
+    market_price: float
+    exported_kwh: float
+
+    @property
+    def rate_time(self):
+        """Use the middle of the exact interval for the applicable rate."""
+        return self.start + (self.end - self.start) / 2
+
+
+@dataclass(frozen=True)
+class BonusUsage:
+    """Advance one scenario's usage from its established seeds and physical opening meters."""
+
+    counters: dict[str, float]
+    seeds: Sequence[CounterSeed]
+    meter_start: Mapping[str, float]
+
+
+def bonus_payment(contract, segment: BonusBillingSegment, usage: BonusUsage, location):
+    """Pay dated bonuses and advance all-export counters even at zero rate."""
     amount = 0.0
-    chosen = contract.bonus_at(start)
-    rate_time = start + (end - start) / 2
-    for identity, policy in _applicable_bonus_policies(contract, start):
+    chosen = contract.bonus_at(segment.start)
+    rate_time = segment.rate_time
+    for identity, policy in _applicable_bonus_policies(contract, segment.start):
         payable = chosen is not None and chosen.rule_id == identity
-        rate = chosen.extra_rate(market, rate_time, location=location) if payable else 0.0
+        rate = (
+            chosen.extra_rate(segment.market_price, rate_time, location=location)
+            if payable
+            else 0.0
+        )
         cap = chosen.cap_kwh if payable else None
-        period = policy.period_start(start)
+        period = policy.period_start(segment.start)
         amount += _consume_export(
-            (identity, period), start, (exported, rate, cap), (counters, seeds, meter_start)
+            (identity, period), segment.start, (segment.exported_kwh, rate, cap), usage
         )
     return amount
 
@@ -36,7 +67,7 @@ def _consume_export(family, start, payment, usage):
     """Advance established gross usage even when a family earns no payment."""
     identity, period = family
     exported, rate, cap = payment
-    counters, _seeds, _meter_start = usage
+    counters = usage.counters
     counter_key = identity + "|" + period.isoformat()
     try:
         _open_counter(counter_key, family, start, usage)
@@ -73,10 +104,10 @@ def find_counter_seed(seeds, identity, period):
 def _open_counter(key, family, start, usage):
     """Initialize established usage once. Unknown mid-period usage is never silently zero."""
     identity, period = family
-    counters, seeds, meter_start = usage
+    counters = usage.counters
     if key in counters:
         return
-    seed = find_counter_seed(seeds, identity, period)
+    seed = find_counter_seed(usage.seeds, identity, period)
     if seed is None:
         if period != start:
             raise ValueError("Bonus comparison baseline is missing")
@@ -84,7 +115,7 @@ def _open_counter(key, family, start, usage):
         return
     if seed.observed_at > start:
         raise ValueError("Bonus seed cannot establish initial comparison budget")
-    counters[key] = seed.used_kwh + seed_reading(seed, meter_start) - seed.meter_kwh
+    counters[key] = seed.used_kwh + seed_reading(seed, usage.meter_start) - seed.meter_kwh
     if counters[key] < -ENERGY_TOLERANCE_KWH:
         raise ValueError("Export meter reset invalidates bonus seed")
 
@@ -140,14 +171,15 @@ def _covered_tariff(contract, market_rows, left, right):
     return price, period
 
 
-def bill(
-    contract, frame, imported, exported, counters, seeds, market_rows, location, *, uncapped=False
-):
+def bill(contract, frame, flows, market_rows, location, *, bonus_usage: BonusUsage | None):
     """Split at price, contract, annual reset and daylight edges. Preserve every used rule/price version.
 
     Quarter totals imply a uniform rate inside the recorded interval. Sub-quarter
-    splits are labelled estimated by the caller, never claimed as sub-minute measurements.
+    splits are labelled estimated by the caller. A missing bonus usage explicitly
+    selects the uncapped comparison. Capped billing advances the supplied usage.
     """
+    imported, exported = flows
+    uncapped = bonus_usage is None
     purchase = sale = bonus = 0.0
     evidence = []
     ordered = _billing_edges(contract, frame, market_rows, location, uncapped=uncapped)
@@ -171,13 +203,8 @@ def bill(
         else:
             bonus += bonus_payment(
                 contract,
-                left,
-                right,
-                price["price"],
-                exported * fraction,
-                counters,
-                seeds,
-                frame.meter_start,
+                BonusBillingSegment(left, right, price["price"], exported * fraction),
+                bonus_usage,
                 location,
             )
         evidence.append(

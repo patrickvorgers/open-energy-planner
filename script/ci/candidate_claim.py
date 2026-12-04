@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import re
 from dataclasses import asdict, dataclass
 from datetime import datetime
 
@@ -46,6 +47,12 @@ def instant(value):
     return parsed
 
 
+def report_sha256(accepted_scan):
+    """Fingerprint the shared validator's canonical scan evidence without reparsing the report."""
+    encoded = json.dumps(accepted_scan, separators=(",", ":"), ensure_ascii=True).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
 @dataclass(frozen=True)
 class CandidateClaim:
     """Bind the Ready generation, exact provider evidence and native workflow attempt."""
@@ -55,6 +62,7 @@ class CandidateClaim:
     head: str
     base: str
     scan: int
+    report_sha256: str
     disposition: int
     run: int
     attempt: int
@@ -80,6 +88,10 @@ class CandidateClaim:
             raise VerificationError("Invalid candidate intent kind")
         if not isinstance(self.generation, str) or not 1 <= len(self.generation) <= 128:
             raise VerificationError("Invalid Ready generation")
+        if not isinstance(self.report_sha256, str) or not re.fullmatch(
+            r"[a-f0-9]{64}", self.report_sha256
+        ):
+            raise VerificationError("Invalid RepoWise report fingerprint")
         sha(self.head)
         sha(self.base)
         instant(self.published_at)

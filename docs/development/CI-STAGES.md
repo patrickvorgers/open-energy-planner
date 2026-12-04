@@ -191,10 +191,18 @@ evidence. If there are no findings, say so explicitly after reviewing the report
 Every new head, base, or replacement scan requires a matching disposition.
 
 The formal review-state and candidate admission checks require one authentic
-successful RepoWise report and a matching human disposition. They reject a scan
-that changed while the other gates ran. The operator remains responsible for the
-reasoning and for resolving discussions. The existing Dependabot exception applies.
-The change takes effect in trusted-main review checks once it is on main.
+successful RepoWise report and a matching human disposition. A terminal neutral
+RepoWise result can supply scope evidence for a content edit limited to the
+existing root `README.md`. Both gates require the latest authentic RepoWise
+App report for the exact head, base and run, with the no-files-in-scope result,
+no open findings, and the same human disposition. GitHub's exact comparison and
+both immutable root trees must confirm that only the regular README blob changed.
+This result means RepoWise skipped its scan. Document the scope evidence in the
+disposition. Both gates reject a replacement result or a change to the reviewed
+report content while other checks run.
+The operator remains responsible for the reasoning and for resolving discussions.
+The existing Dependabot exception applies. The change takes effect in trusted-main
+review checks once it is on main.
 
 For upstream, same-repository PRs, **Ready for review** records the candidate
 intent. Its short Checks admission job stops before Quick, image preparation
@@ -245,8 +253,11 @@ candidate, return the PR to Draft and Ready and review the current report again.
 
 The upstream trusted workflow atomically creates two annotated Git references
 under `refs/tags/oep-ci-claim/v1` and `refs/tags/oep-ci-run/v1`. They bind Ready's
-timeline event, the two full source SHAs, the authentic scan and disposition,
-and the exact native Checks run and attempt. These are operational evidence
+timeline event, both source SHAs, the authenticated scan and disposition,
+the SHA-256 of the reviewed report evidence, and the exact native Checks
+run and attempt. The continuation uses the same RepoWise validator as formal
+review and candidate admission, including the proven README-only neutral result.
+A changed report with the same scan ID invalidates a reservation. These are operational evidence
 references. The metadata-only claim job needs `contents: write`, and the separate
 job invoking the native rerun needs `actions: write`. Both check out the immutable
 default-branch revision of the controller and neither executes PR files or uses

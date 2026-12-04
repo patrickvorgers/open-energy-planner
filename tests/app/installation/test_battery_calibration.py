@@ -5,6 +5,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
+import highspy
 import pytest
 from sqlalchemy import create_engine
 
@@ -766,6 +767,51 @@ def test_scheduled_calibration_uses_cheap_quarters_then_forecasts_discharge(
         [0] * (release_index - 1)
     )
     assert battery[release_index].discharge_kwh == pytest.approx(1)
+
+
+def test_relaxed_calibration_preserves_reachable_charge_for_both_hold_choices():
+    """Two fractional hold choices retain the combined energy needed before and during the hold."""
+    baseline = problem(interval_count=10)
+    unit = baseline.batteries[0]
+    battery = replace(
+        unit.battery,
+        initial_kwh=0.25,
+        minimum_kwh=0.25,
+        charge_efficiency=0.95,
+        discharge_limit_w=4000,
+        discharge_efficiency=0.8,
+    )
+    unit = replace(
+        unit,
+        battery=battery,
+        calibration_charge=True,
+        calibration_hold_hours=0.75,
+        calibration_due_at=NOW + timedelta(hours=2),
+    )
+    inputs = replace(baseline, batteries=(unit,))
+    model = HighsSolver().factory.build(inputs)
+    native = model.context.native
+    binding = model.context.binding("bat:battery")
+    assert native.setOptionValue("solve_relaxation", True) == highspy.HighsStatus.kOk
+    for start, choice in binding.ports["calibration_starts"]:
+        fraction = 0.5 if start in (2, 4) else 0
+        assert native.changeColBounds(int(choice), fraction, fraction) == highspy.HighsStatus.kOk
+
+    # At 00:30 one choice needs 2 kWh and the other can still start from the 0.25 kWh floor.
+    native.setObjective(binding.variables["energy"][1])
+    assert native.run() == highspy.HighsStatus.kOk
+    assert native.getModelStatus() == highspy.HighsModelStatus.kOptimal
+    assert native.getObjectiveValue() == pytest.approx(1.125)
+
+    # Both holds cover the 01:00 boundary, so their combined floor is full capacity.
+    native.setObjective(binding.variables["energy"][3])
+    assert native.run() == highspy.HighsStatus.kOk
+    assert native.getObjectiveValue() == pytest.approx(2)
+
+    # At 01:30 the earlier hold can have spent 1.25 kWh and the later one is still full.
+    native.setObjective(binding.variables["energy"][5])
+    assert native.run() == highspy.HighsStatus.kOk
+    assert native.getObjectiveValue() == pytest.approx(1.375)
 
 
 @pytest.mark.planner_scenario

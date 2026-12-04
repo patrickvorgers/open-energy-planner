@@ -6,12 +6,15 @@ import pytest
 from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.exc import IntegrityError
 
-from open_energy_planner.storage.adapters.lifecycle.schema import DOCUMENT_LINKS, STATE
-from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
+from open_energy_planner.storage.adapters.lifecycle.schema import (
+    DOCUMENT_LINKS,
     META,
+    SCHEMA,
+    STATE,
+)
+from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
     PARTS,
     PLANS,
-    SCHEMA,
     VALUES,
     SqlPlanRepository,
     archive_engine,

@@ -213,6 +213,7 @@ def create_claim(client, pull, publisher):
         head=context.head,
         base=context.base,
         scan=proof.scan,
+        report_sha256=proof.report_sha256,
         disposition=proof.disposition,
         run=number(run["id"]),
         attempt=2,
@@ -238,7 +239,8 @@ def _confirm_claim(client, claim):
     )
     proof = matching_disposition(client, context.current, context.ready)
     require(
-        (proof.scan, proof.disposition) == (claim.scan, claim.disposition)
+        (proof.scan, proof.report_sha256, proof.disposition)
+        == (claim.scan, claim.report_sha256, claim.disposition)
         and (proof.post_ready or claim.manual),
         "The authenticated RepoWise evidence changed",
     )

@@ -29,6 +29,26 @@ class HistoryPhase(StrEnum):
 
 
 @dataclass(frozen=True)
+class ScanUpdate:
+    """One phase update for the selected Recorder pair and its requested scan window."""
+
+    pair: tuple[str, str]
+    phase: str
+    bounds: tuple[str | None, str | None]
+    resolution: str = "hour"
+
+
+@dataclass(frozen=True)
+class SampledRead:
+    """Carry one source-bound Recorder batch and its original app-issued bounds."""
+
+    pair: tuple[str, str]
+    rows: list
+    synthetic: bool
+    bounds: dict[str, str]
+
+
+@dataclass(frozen=True)
 class SampledBatch:
     """Hold admitted scan bounds, checkpoint owner and sampling resolution."""
 
@@ -54,7 +74,7 @@ def member(service, entity, power_entity):
         raise ValueError("History must use the current Home Assistant Energy power sensor")
 
 
-def scan(service, entity, power_entity, phase, start, end, now, *, resolution="hour"):
+def scan(service, update, now):
     """Persist discovery, resumable processing or failure without inventing available coverage.
 
     Processing bounds are aware, UTC-hour-aligned and exclusive at the end.
@@ -66,9 +86,11 @@ def scan(service, entity, power_entity, phase, start, end, now, *, resolution="h
         ValueError: The source, phase or chronological bounds are invalid.
         OSError: Persistence fails, retaining the previous checkpoint.
     """
+    entity, power_entity = update.pair
+    start, end = update.bounds
     member(service, entity, power_entity)
-    field, sample_seconds = scan_settings(resolution)
-    phase = HistoryPhase(phase)
+    field, sample_seconds = scan_settings(update.resolution)
+    phase = HistoryPhase(update.phase)
     if phase == HistoryPhase.COMPLETE:
         raise ValueError("Invalid history scan phase")
     service.sync_sources()
@@ -78,7 +100,7 @@ def scan(service, entity, power_entity, phase, start, end, now, *, resolution="h
     current = {**previous, "phase": phase, "power_entity": power_entity}
     if phase == HistoryPhase.PROCESSING:
         bounds = _checked_scan_bounds(start, end, now, sample_seconds)
-        _processing_checkpoint(previous, current, bounds, resolution)
+        _processing_checkpoint(previous, current, bounds, update.resolution)
     elif start is not None or end is not None:
         raise ValueError("Only processing accepts history bounds")
     settings[field] = current
@@ -233,20 +255,7 @@ def _admit_sampled_batch(settings, power_entity, bounds, resolution):
     )
 
 
-def batch(
-    service,
-    entity,
-    power_entity,
-    rows,
-    synthetic,
-    start,
-    end,
-    read_start,
-    read_end,
-    now,
-    *,
-    resolution="hour",
-):
+def batch(service, reading, now, *, resolution="hour"):
     """Admit one requested hourly or fine batch and advance its checkpoint atomically.
 
     Candidate cycles retain their full occupied-hour duration and measured kWh,
@@ -263,14 +272,15 @@ def batch(
         ValueError: Source ownership, requested bounds or samples are invalid.
         OSError: The batch transaction fails without advancing live state.
     """
+    entity, power_entity = reading.pair
     member(service, entity, power_entity)
-    if type(synthetic) is not bool:
+    if type(reading.synthetic) is not bool:
         raise ValueError("Invalid history provenance")
     settings = service.state["devices"].get(entity, {})
-    bounds = {"start": start, "end": end, "read_start": read_start, "read_end": read_end}
-    admitted = _admit_sampled_batch(settings, power_entity, bounds, resolution)
+    admitted = _admit_sampled_batch(settings, power_entity, reading.bounds, resolution)
     if admitted is None:
         return
+    rows = reading.rows
     cycles = _checked_batch_cycles(rows, now, admitted)
     from .evidence import refine
 
@@ -282,7 +292,7 @@ def batch(
             for started, completed, points in cycles
             if admitted.first < completed <= admitted.last
         ],
-        synthetic,
+        reading.synthetic,
         hourly=not admitted.fine,
         rows=rows if admitted.fine else None,
     )
