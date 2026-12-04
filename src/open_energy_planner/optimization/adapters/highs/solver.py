@@ -176,7 +176,6 @@ def _financial_evidence(native):
 
 def _financial_result(
     model,
-    native,
     build_seconds,
     solve_seconds,
     consumption_optimum,
@@ -185,6 +184,7 @@ def _financial_result(
     observer,
 ):
     """Extract a proven or feasible candidate and the native bound without assuming optimality."""
+    native = model.context.native
     disposition, candidate, bound = _financial_evidence(native)
     _report_progress(observer, SolvePhase.RESULT_ASSEMBLY, candidate)
     plan = model.extract() if disposition.use_candidate else None
@@ -299,7 +299,6 @@ class HighsSolver:
                 )
             result = _financial_result(
                 model,
-                native,
                 build_seconds,
                 solve_seconds,
                 consumption_optimum,

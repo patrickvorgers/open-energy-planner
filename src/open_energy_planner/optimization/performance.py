@@ -45,9 +45,11 @@ class CalculationHistory:
 
     def capture(self, snapshot, outcome, started, finished, reason):
         """Detach bounded observation data without retaining a snapshot, plan or native solver."""
-        result = outcome.result if outcome else None
-        document = outcome.document if outcome else None
-        attempt = outcome.ev_fallback_attempt if outcome else None
+        result, document, attempt = (
+            (outcome.result, outcome.document, outcome.ev_fallback_attempt)
+            if outcome
+            else (None, None, None)
+        )
         attempt_evidence = asdict(attempt) if attempt is not None else {}
         if attempt_evidence.get("fallback_timeout_progress") is None:
             attempt_evidence.pop("fallback_timeout_progress", None)
