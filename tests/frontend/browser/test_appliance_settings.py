@@ -1965,89 +1965,77 @@ def test_ev_unchanged_fold_departures_keep_exact_latest_saved_instant(app_page):
 def test_partial_profile_save_keeps_reversal_pending(app_page):
     """Use the accepted option as the baseline even when the later manual profile fails."""
     page, url = app_page
-    entity = "sensor.washer_energy"
-    device = {
-        "entity_id": entity,
-        "name": "Washer",
-        "learn_additional_profile": False,
-        "manual_profile": {"duration_minutes": 60, "energy_kwh": 0.4},
-    }
-    state = {"revision": "initial", "devices": [device]}
-    page.route("**/v1/appliances", lambda route: route.fulfill(json=state))
-    page.route(
-        "**/v1/consumers?view=settings",
-        lambda route: route.fulfill(
-            json={
-                "version": "selection",
-                "thermal_meters": [],
-                "charging_meters": [],
-                "selected": [{"entity_id": entity, "weather_sensitive": False}],
-                "options": [{"entity_id": entity, "name": "Washer"}],
-            }
-        ),
-    )
-    writes = []
-
-    def save_option(route):
-        """Acknowledge the first write and then the user's compensating write."""
-        body = route.request.post_data_json
-        writes.append(body)
-        device["learn_additional_profile"] = body["learn_additional_profile"]
-        state["revision"] = f"option-{len(writes)}"
-        route.fulfill(json={"appliances": state})
-
-    def save_batch(route):
-        """Acknowledge the first edit and reject the invalid manual profile in one request."""
-        body = route.request.post_data_json
-        assert body == {
-            "expected_version": "initial",
-            "edits": [
-                {
-                    "operation": "profile_options",
-                    "fields": {"entity_id": entity, "learn_additional_profile": True},
-                },
-                {
-                    "operation": "manual_profile",
-                    "fields": {"entity_id": entity, "duration_minutes": 90, "energy_kwh": 0.4},
-                },
-            ],
-        }
-        writes.append(body)
-        device["learn_additional_profile"] = True
-        state["revision"] = "option-1"
-        route.fulfill(
-            json={"revision": "option-1", "applied": 1, "error": "Manual profile rejected"}
-        )
-
-    page.route("**/v1/appliances/settings", save_batch)
-    page.route("**/v1/appliances/profile_options", save_option)
-    page.goto(url + "/appliance-settings")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    headers, source = _publish_refinement_washer_sources(page, url)
+    entity = source["entity_id"]
+    appliances = url + "/v1/appliances"
+    initial = page.request.get(appliances, headers=headers).json()["revision"]
+    original = {"duration_minutes": 60, "energy_kwh": 0.4}
+    assert page.request.post(
+        appliances + "/manual_profile",
+        headers=headers,
+        data={"entity_id": entity, "expected_version": initial, **original},
+    ).ok
+    revision = page.request.get(appliances, headers=headers).json()["revision"]
+    open_appliance_view(page, url, "/appliance-settings")
     page.get_by_role("button", name="Edit appliance settings", exact=True).click()
     additional = page.get_by_label("Learn one additional cycle profile", exact=True)
     duration = page.get_by_label("Duration (minutes)", exact=True)
+    energy = page.get_by_label("Energy consumption (kWh)", exact=True)
     submit = page.get_by_role("button", name="Save appliance settings", exact=True)
+    writes = _track_appliance_settings_writes(page, url)
     additional.check()
-    duration.fill("90")
-    submit.click()
-    expect(page.locator("#save-state")).to_contain_text("Remaining changes are retained")
-    expect(page.locator("#save-state")).to_contain_text("Manual profile rejected")
-
-    assert len(writes) == 1
+    duration.fill("15")
+    energy.fill("6")
+    with page.expect_response(appliances + "/settings") as batch:
+        submit.click()
+    assert batch.value.request.post_data_json == {
+        "expected_version": revision,
+        "edits": [
+            {
+                "operation": "profile_options",
+                "fields": {"entity_id": entity, "learn_additional_profile": True},
+            },
+            {
+                "operation": "manual_profile",
+                "fields": {"entity_id": entity, "duration_minutes": 15, "energy_kwh": 6},
+            },
+        ],
+    }
+    committed = page.request.get(appliances, headers=headers).json()
+    assert batch.value.json() == {
+        "revision": committed["revision"],
+        "applied": 1,
+        "error": "Manual average power exceeds 20000 W",
+    }
+    [device] = committed["devices"]
     assert device["learn_additional_profile"] is True
+    assert device["manual_profile"] == original
+    expect(page.locator("#save-state")).to_contain_text("Remaining changes are retained")
+    expect(page.locator("#save-state")).to_contain_text("Manual average power exceeds 20000 W")
+    expect(additional).to_be_checked()
+    expect(duration).to_have_value("15")
+    expect(energy).to_have_value("6")
+    page.screenshot(
+        path=f"results/ci/appliance-partial-save-{page.viewport_size['width']}.png",
+        full_page=True,
+    )
     additional.uncheck()
     duration.fill("60")
+    energy.fill("0.4")
     expect(page.locator("#save-state")).to_contain_text("Unsaved changes")
-    submit.click()
+    with page.expect_response(appliances + "/profile_options") as compensation:
+        submit.click()
     expect(page.locator("#save-state")).to_have_text("All changes saved.")
-    assert len(writes) == 2
-    assert writes[1] == {
+    assert writes == ["/v1/appliances/settings", "/v1/appliances/profile_options"]
+    assert compensation.value.request.post_data_json == {
         "entity_id": entity,
         "learn_additional_profile": False,
-        "expected_version": "option-1",
+        "expected_version": committed["revision"],
     }
     expect(additional).not_to_be_checked()
+    [device] = page.request.get(appliances, headers=headers).json()["devices"]
+    assert device["learn_additional_profile"] is False
+    assert device["manual_profile"] == original
 
 
 def test_appliance_learning_manual_save_failure_and_retained_evidence(app_page):
@@ -2661,6 +2649,111 @@ def test_lost_readiness_response_retries_same_durable_request(app_page):
     assert response.value.ok
     assert response.value.json()["result"] == accepted[0]
     expect(page.locator("[data-appliance-entity]")).to_contain_text("Task: pending")
+
+
+def _submit_external_washer_task(page, url, headers, entity, now, request_id, *, hours=6):
+    """Create a replacement through the same durable API used by a second browser."""
+    response = page.request.post(
+        url + "/v1/appliances/tasks",
+        headers=headers,
+        data={
+            "entity_id": entity,
+            "request_id": request_id,
+            "ready_at": now.isoformat(),
+            "deadline": (now + timedelta(hours=hours)).isoformat(),
+        },
+    )
+    assert response.ok, response.text()
+    return response.json()["result"]["id"]
+
+
+def _hold_read_before_ready_and_fail_reload(page, appliances):
+    """Hold a pre-submit snapshot and fail only the forced read after acceptance."""
+    deferred = []
+
+    def intercept(route):
+        if not deferred:
+            response = route.fetch()
+            deferred.append((route, response))
+            page.evaluate("document.documentElement.dataset.taskRead = 'held'")
+        else:
+            route.fulfill(status=503)
+
+    page.route(appliances, intercept)
+    page.clock.fast_forward(10000)
+    expect(page.locator("html")).to_have_attribute("data-task-read", "held")
+    return deferred[0]
+
+
+def test_readiness_recovers_when_another_browser_replaces_acknowledged_task(app_page):
+    """Keep admission blocked until fresh task evidence proves the accepted task was replaced."""
+    page, url, headers, entity, now = _open_configured_washer_task(app_page)
+    appliances = url + "/v1/appliances"
+    card = page.locator("[data-appliance-entity]")
+    expect(card).to_contain_text("Task: None")
+    draft = (now + timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M")
+    deadline = card.get_by_label("Finish before (Home Assistant time)")
+    deadline.fill(draft)
+    submit = card.get_by_role("button", name="Appliance is ready", exact=True)
+    older = _submit_external_washer_task(page, url, headers, entity, now, "older-readiness")
+    assert page.request.post(
+        appliances + "/cancel", headers=headers, data={"entity_id": entity, "task_id": older}
+    ).ok
+    known = page.request.get(appliances, headers=headers).json()
+    page.clock.fast_forward(10000)
+    expect(card).to_contain_text("Task: cancelled")
+    task_times = card.get_by_text("Finish before:", exact=False)
+    known_times = task_times.inner_text()
+
+    unseen = _submit_external_washer_task(page, url, headers, entity, now, "unseen", hours=7)
+    assert page.request.post(
+        appliances + "/cancel", headers=headers, data={"entity_id": entity, "task_id": unseen}
+    ).ok
+    writes = _track_appliance_settings_writes(page, url)
+    delayed, previous = _hold_read_before_ready_and_fail_reload(page, appliances)
+    with page.expect_response(appliances + "/tasks") as accepted:
+        submit.click()
+    own_task = accepted.value.json()["result"]["id"]
+    expect(page.locator("#status")).to_contain_text("Appliance information could not be loaded")
+    delayed.fulfill(response=previous)
+    page.unroute(appliances)
+    expect(task_times).not_to_have_text(known_times)
+    expect(submit).to_be_disabled()
+    page.route(appliances, lambda route: route.fulfill(json=known))
+    page.clock.fast_forward(10000)
+    expect(task_times).to_have_text(known_times)
+    expect(submit).to_be_disabled()
+    known["devices"][0]["task"] = None
+    page.clock.fast_forward(10000)
+    expect(card).to_contain_text("Task: None")
+    expect(submit).to_be_disabled()
+    page.unroute(appliances)
+
+    assert page.request.post(
+        appliances + "/cancel", headers=headers, data={"entity_id": entity, "task_id": own_task}
+    ).ok
+    replacement = _submit_external_washer_task(page, url, headers, entity, now, "replacement")
+    page.clock.fast_forward(10000)
+    expect(card).to_contain_text("Task: pending")
+    expect(submit).to_be_disabled()
+    card.get_by_role("button", name="Cancel planning", exact=True).click()
+    dialog = page.get_by_role("alertdialog", name="Cancel appliance planning?", exact=True)
+    page.route(appliances, lambda route: route.fulfill(status=503))
+    with (
+        page.expect_response(appliances + "/cancel") as cancelled,
+        page.expect_response(appliances) as failed_reload,
+    ):
+        dialog.get_by_role("button", name="Cancel planning", exact=True).click()
+    assert cancelled.value.request.post_data_json["task_id"] == replacement
+    assert cancelled.value.json()["result"]["status"] == "cancelled"
+    assert failed_reload.value.status == 503
+    expect(page.locator("#status")).to_contain_text("Appliance information could not be loaded")
+    page.unroute(appliances)
+    page.clock.fast_forward(10000)
+    expect(card).to_contain_text("Task: cancelled")
+    expect(submit).to_be_enabled()
+    expect(deadline).to_have_value(draft)
+    assert writes == ["/v1/appliances/tasks", "/v1/appliances/cancel"]
 
 
 def test_grouped_settings_admit_readiness_then_poll_and_cancel(app_page):

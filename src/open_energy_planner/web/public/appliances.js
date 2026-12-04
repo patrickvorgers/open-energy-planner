@@ -12,6 +12,7 @@ const CONNECTED = "Connected: A schedule never proves physical execution.";
 const EVIDENCE_UNAVAILABLE = "Learning evidence refresh unavailable. Retained evidence is shown.";
 let token = "", current;
 let evidenceRefreshing = false;
+let pollVersion = 0;
 const taskViews = new WeakMap();
 const api = (path, body, method) => applianceApi(token, path, body, method);
 const readEvidence = () => readApplianceEvidence(token);
@@ -22,7 +23,7 @@ function rememberEvidence(data, sources, session) {
 }
 
 /** Reconcile the current task projection without replacing a user's scheduling form. */
-function refreshRetainedEvidence([data, sources, session]) {
+function refreshRetainedEvidence([data, sources, session], version) {
     rememberEvidence(data, sources, session);
     const devices = new Map(current.devices.map(device => [device.entity_id, device]));
     const options = new Map(sources.options.map(source => [source.entity_id, source]));
@@ -30,7 +31,7 @@ function refreshRetainedEvidence([data, sources, session]) {
         const entityId = card.dataset.applianceEntity;
         const source = options.get(entityId);
         if (source) card.querySelector("h2").textContent = source.name;
-        taskViews.get(card)(devices.get(entityId));
+        taskViews.get(card)(devices.get(entityId), version);
     }
     if (find("status").textContent === EVIDENCE_UNAVAILABLE) find("status").textContent = data.issue || CONNECTED;
 }
@@ -39,6 +40,7 @@ function refreshRetainedEvidence([data, sources, session]) {
 async function refreshEvidence() {
     if (!current || evidenceRefreshing || document.hidden) return;
     evidenceRefreshing = true;
+    const version = ++pollVersion;
     const previous = current;
     try {
         const evidence = await readEvidence().catch(() => null);
@@ -47,7 +49,7 @@ async function refreshEvidence() {
             find("status").textContent = EVIDENCE_UNAVAILABLE;
             return;
         }
-        refreshRetainedEvidence(evidence);
+        refreshRetainedEvidence(evidence, version);
     } catch { find("status").textContent = EVIDENCE_UNAVAILABLE; }
     finally { evidenceRefreshing = false; }
 }
@@ -96,12 +98,13 @@ function readinessRequest(previous, entityId, deadline, program) {
 
 /** Keep admission and the status of an acknowledged write with the existing form. */
 function readinessSubmission(entityId, deadline, program, submit) {
-    let device, attempt, pending = false, acknowledged = false;
-    function update(currentDevice) {
+    let device, attempt, acknowledged, pending = false, observedVersion = 0;
+    function update(currentDevice, version = observedVersion) {
         device = currentDevice;
-        if (!pending && attempt && device?.task?.request_id === attempt.request_id) {
+        observedVersion = version;
+        if (!pending && attempt && confirmsReadiness(device?.task, attempt, acknowledged, version)) {
             attempt = null;
-            acknowledged = false;
+            acknowledged = null;
         }
         submit.disabled = pending || acknowledged || !device?.shiftable ||
             !device?.profile || hasActiveTask(device.task);
@@ -109,12 +112,13 @@ function readinessSubmission(entityId, deadline, program, submit) {
     async function send(event) {
         event.preventDefault();
         if (submit.disabled) return;
+        const previousTaskId = device?.task?.id;
         pending = true;
         update(device);
         try {
             attempt = readinessRequest(attempt, entityId, localInstant(deadline.value), program.value);
             await api("v1/appliances/tasks", attempt);
-            acknowledged = true;
+            acknowledged = {previousTaskId, throughPoll: pollVersion};
             await load();
         } catch (error) {
             find("status").textContent = error.message;
@@ -124,6 +128,13 @@ function readinessSubmission(entityId, deadline, program, submit) {
         }
     }
     return {update, send};
+}
+
+/** A different task only supersedes the write when it was read after acknowledgement. */
+function confirmsReadiness(task, attempt, acknowledged, version) {
+    if (task?.request_id === attempt.request_id) return true;
+    return Boolean(task?.id && acknowledged && version > acknowledged.throughPoll &&
+        task.id !== acknowledged.previousTaskId);
 }
 
 /** Submit an explicitly ready appliance while preserving its in-page draft. */
@@ -187,9 +198,9 @@ function attachTaskView(card, option, scheduling) {
     const status = node("div"), actions = node("div"), evidence = node("div");
     let previousTask, cancelId;
     card.append(status, scheduling.form, actions, evidence);
-    taskViews.set(card, device => {
+    taskViews.set(card, (device, version) => {
         const task = device?.task;
-        scheduling.update(device);
+        scheduling.update(device, version);
         const snapshot = JSON.stringify(task ?? null);
         if (snapshot === previousTask) return;
         previousTask = snapshot;
