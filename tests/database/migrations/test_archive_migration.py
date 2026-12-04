@@ -178,13 +178,13 @@ def test_cycle_refinement_and_running_evidence_transfer_without_source(route):
     attempt = service.state["tasks"][ENTITY]["attempt"]
     history.scan(
         service,
-        ENTITY,
-        POWER,
-        "processing",
-        (NOW - timedelta(days=40)).isoformat(),
-        (NOW - timedelta(hours=1)).isoformat(),
+        history.ScanUpdate(
+            (ENTITY, POWER),
+            "processing",
+            ((NOW - timedelta(days=40)).isoformat(), (NOW - timedelta(hours=1)).isoformat()),
+            resolution="5minute",
+        ),
         NOW,
-        resolution="5minute",
     )
     service.learn_history(ENTITY, POWER, running_readings(), False, NOW)
     later = NOW + timedelta(minutes=90)
