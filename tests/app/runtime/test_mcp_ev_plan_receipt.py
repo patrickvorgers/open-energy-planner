@@ -32,6 +32,7 @@ async def _json(client, method, url, *, status=200, **options):
 async def _assigned_session(client, url, service, future):
     """Admit an owned session, with both a competing request and fresh meter evidence."""
     discovery, charging = setup_metadata(), catalogue()
+    discovery["country"] = "NL"
     discovery["entities"].extend(
         {"state_class": "", "device_id": "", **entity} for entity in charging["entities"]
     )
@@ -114,6 +115,26 @@ async def _published_commands(client, url):
     assert any(step["devices"][POINT]["power_w"] > 0 for step in commands)
     assert all(step["devices"][POINT]["session_id"] == SESSION for step in commands)
     return plan_id, commands
+
+
+async def _reject_unusable_ere_rate(client, url, configured, plan_id):
+    """Reject an invalid rate while retaining the settings and active commands the HA client fetched."""
+    configuration = settings()
+    configuration["vehicles"][0]["target_soc"] = 51
+    configuration["points"][0]["ere"] = {"period": "year", "rate": 10**400}
+    error = await _json(
+        client,
+        "POST",
+        url + "/v1/ev/configuration",
+        status=400,
+        json={"expected_version": configured.configuration_version, "configuration": configuration},
+    )
+    assert error == "Choose a booking period and enter a positive ERE rate in EUR per kWh"
+    current = await _json(client, "GET", url + "/v1/ev")
+    assert current["configuration_version"] == configured.configuration_version
+    status = await _json(client, "GET", url + "/v1/ha/plan-status")
+    assert status["plan_id"] == plan_id
+    assert status["acknowledged_plan"] != plan_id
 
 
 async def _check_acknowledgement(client, url, tool, plan_id, commands):
@@ -222,6 +243,7 @@ def test_ev_owner_and_receipt_report_the_same_original_session(tmp_path, monkeyp
                 return document["result"]["structuredContent"]
 
             plan_id, commands = await _published_commands(client, url)
+            await _reject_unusable_ere_rate(client, url, configured, plan_id)
             valid_until = await _check_acknowledgement(client, url, tool, plan_id, commands)
             await _check_expiration(client, url, tool, plan_id, valid_until, monkeypatch)
             await _check_reconnect(client, url, tool, configured)

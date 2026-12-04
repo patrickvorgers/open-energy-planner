@@ -1,6 +1,12 @@
 """Synthetic forecast archives shared by storage and backend-transfer tests."""
 
+import gzip
+import json
 from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import select
+
+from open_energy_planner.storage.adapters.lifecycle.schema import FORECAST_BLOCKS
 
 DAY = datetime(2026, 1, 1, tzinfo=UTC)
 FULL = "forecast-" + "a" * 64 + ".json"
@@ -23,3 +29,19 @@ def forecast(start, stop, *, changed=False):
             ],
         }
     }
+
+
+def change_stored_value(connection, block_id, field):
+    """Simulate a valid JSON change without replacing the original block identity."""
+    key = FORECAST_BLOCKS.c.id == block_id
+    payload = connection.scalar(select(FORECAST_BLOCKS.c.payload).where(key))
+    compressed = payload.startswith(b"\x1f\x8b")
+    rows = json.loads(gzip.decompress(payload) if compressed else payload)
+    rows[0][field] += 1
+    changed = json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()
+    connection.execute(
+        FORECAST_BLOCKS.update()
+        .where(key)
+        .values(payload=gzip.compress(changed) if compressed else changed)
+    )
+    return compressed

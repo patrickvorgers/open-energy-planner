@@ -290,7 +290,11 @@ are inspection attributes. Users do not copy them into helpers. Labels are Engli
 with separate enum translations rather than changing internal values.
 
 Appliances shows readiness, learned profile, deadline, schedule and timestamped
-execution evidence. The planning balance adds a separately colored scheduled-load
+execution evidence. Its read-only poll reconciles the displayed task and control
+availability in place, preserving the deadline draft. Cancellation confirmation
+remains bound to the task it opened for. Explicitly resubmitting an unchanged
+readiness draft after an unclear response reuses the same request ID and ready
+instant for the existing idempotent API. The planning balance adds a separately colored scheduled-load
 series. Interval inspection includes the corresponding cycle timing and energy.
 Expected reference comparisons start an acknowledged unstarted cycle immediately,
 using the same profile. Already running work retains its actual start. An unserved

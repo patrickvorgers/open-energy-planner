@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from aiohttp import web
 from aiohttp.test_utils import TestServer
 
+from open_energy_planner.installation.location import SiteLocation
 from open_energy_planner.savings import api as savings_api
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 
@@ -18,14 +19,14 @@ PRIVATE_EVIDENCE = (
 def test_archive_maintenance_failure_does_not_report_a_financial_failure(
     tmp_path, monkeypatch, caplog
 ):
-    """An isolated compression failure retains usable financial status and logs locations without secret exception values."""
+    """An isolated retention failure retains usable financial status and logs locations without secret exception values."""
     repository = SqlPlanRepository(tmp_path)
 
-    def failed_compression(_documents):
+    def failed_retention(_documents, _now, _timezone):
         """Exercise the actual worker's unexpected maintenance-error boundary with private-value sentinels."""
         raise RuntimeError(PRIVATE_EVIDENCE)
 
-    monkeypatch.setattr(savings_api, "recompress", failed_compression)
+    monkeypatch.setattr(savings_api, "thin", failed_retention)
 
     async def observe_worker():
         """Wait for the real maintenance attempt rather than substituting financial execution."""
@@ -40,7 +41,7 @@ def test_archive_maintenance_failure_does_not_report_a_financial_failure(
             SimpleNamespace(configuration=None),
             asyncio.Lock(),
             SimpleNamespace(value=None),
-            lambda: None,
+            lambda: SiteLocation(52, 6, "UTC"),
             mutation_lock=asyncio.Lock(),
         )
         async with TestServer(app):
@@ -57,7 +58,7 @@ def test_archive_maintenance_failure_does_not_report_a_financial_failure(
     try:
         with caplog.at_level(logging.INFO, logger=savings_api.__name__):
             asyncio.run(observe_worker())
-        assert "failed_compression" in caplog.text
+        assert "failed_retention" in caplog.text
         assert "SECRET_PASSWORD" not in caplog.text
         assert "SECRET_TOKEN" not in caplog.text
     finally:

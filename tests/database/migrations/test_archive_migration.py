@@ -6,14 +6,16 @@ from dataclasses import replace
 from datetime import timedelta
 
 import pytest
-from sqlalchemy import create_engine, event, func, select
+from sqlalchemy import create_engine, event, literal, select, union_all
 
+from open_energy_planner.forecast_selection.storage import SelectionStore
 from open_energy_planner.prices.selection import ForecastSelection
 from open_energy_planner.prices.storage.adapters.selection_store import SqlAlchemySelectionStore
+from open_energy_planner.solar.calculation.model import version
 from open_energy_planner.storage.adapters.documents import DOCUMENT_NAMESPACES, SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle.migration import migrate_archive
+from open_energy_planner.storage.adapters.lifecycle.schema import SCHEMA
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
-    SCHEMA,
     SqlPlanRepository,
     archive_engine,
 )
@@ -28,6 +30,29 @@ ROUTES = [
     for right, _ in BACKENDS
     if left != right or left == "sqlite"
 ]
+
+
+def test_legacy_plan_receipt_survives_transfer_and_new_receipt(route):
+    """Retain the original receipt and archive after a new command is published on the target."""
+    (source, target), root = route
+    original = SqlPlanRepository(root / "source", engine=source)
+    first = plan()
+    original.state.update(plan=first, acknowledged_plan=first["plan_id"])
+    original.save()
+    migrate_archive(source, target, overwrite_target=True)
+    source.dispose()
+
+    restored = SqlPlanRepository(root / "target", engine=target)
+    assert restored.committed_control_state()["acknowledged_plan"] == first["plan_id"]
+    second = plan("plan-b", minute="15")
+    restored.state["plan"] = second
+    restored.save()
+    restored.record_plan_acknowledgement(second["plan_id"])
+
+    restarted = SqlPlanRepository(root / "target", engine=target)
+    assert restarted.committed_control_state()["acknowledged_plan"] == second["plan_id"]
+    assert restarted.get_plan(first["plan_id"]) == first
+    assert restarted.get_plan(second["plan_id"]) == second
 
 
 def test_shared_forecast_blocks_transfer_without_source(route):
@@ -444,6 +469,7 @@ def test_final_daily_results_and_controls_survive_every_transfer_route_without_s
     from open_energy_planner.savings.storage.adapters.sqlalchemy import SettlementStore, stamp
     from open_energy_planner.storage.adapters.lifecycle.retention import collect_blocks, thin
     from open_energy_planner.storage.adapters.lifecycle.schema import (
+        ACTIVATION_CONTEXTS,
         ACTIVATIONS,
         PLAN_CONTEXTS,
         PLANS,
@@ -471,7 +497,9 @@ def test_final_daily_results_and_controls_survive_every_transfer_route_without_s
     original.save()
     store, documents = SettlementStore(source), SqlDocuments(source, "savings")
     with source.begin() as connection:
-        connection.execute(ACTIVATIONS.insert().values(activated_at=stamp(START), plan_id=identity))
+        activation = {"activated_at": stamp(START), "plan_id": identity}
+        connection.execute(ACTIVATIONS.insert(), activation)
+        connection.execute(ACTIVATION_CONTEXTS.insert(), activation)
         retain(
             connection,
             (
@@ -504,9 +532,8 @@ def test_final_daily_results_and_controls_survive_every_transfer_route_without_s
     )
     report["finalized_at"] = (END + timedelta(days=4)).isoformat()
     store.put_day(report, documents, "2026-10-23")
-    thin(original, documents, END + timedelta(days=5), "UTC")
+    thin(documents, END + timedelta(days=5), "UTC")
     assert store.frames() == []
-    original.preserve_history()
     original.state["plan"] = None
     original.save()
     with source.begin() as connection:
@@ -743,42 +770,20 @@ def route(request, tmp_path):
             engine.dispose()
 
 
-def test_migration_rebuilds_target_and_preserves_exact_source(route, monkeypatch):
-    """Every supported route replaces target history, retains pause/identity/state and preserves all original plans exactly."""
-    from open_energy_planner.storage.adapters.lifecycle import migration
-
-    monkeypatch.setattr(migration, "MIGRATION_BATCH_ROWS", 1)
-    (source, target), root = route
-    original = SqlPlanRepository(root / "source", engine=source)
-    first = plan("a")
-    second = plan("B", minute="15", changed_measurement=True)
-    for document in (first, second):
-        original.state["plan"] = document
-        original.save()
-    original.state["enabled"] = False
-    original.state["measurement_config"] = {"revision": "retained-bindings"}
-    original.save()
-    state = deepcopy(original.state)
+def _prepare_retained_price_selection(source):
+    """Store identified price comparisons and subsequent actuals before copying an archive."""
     selection = SqlAlchemySelectionStore(source)
     selector = ForecastSelection(selection, "NL", "primary", "alternative")
     pairs, actuals = evidence()
     selection.update(
         "NL", pairs, (), NOW - timedelta(days=8), NOW - timedelta(days=38), selector.decide
     )
-    expected_selection = selection.update(
-        "NL", (), actuals, NOW, NOW - timedelta(days=30), selector.decide
-    )
-    for namespace in DOCUMENT_NAMESPACES:
-        documents = SqlDocuments(source, namespace)
-        with documents.transaction():
-            documents.write(
-                "retained-version.json", {"namespace": namespace, "value": 0.12345678912345678}
-            )
-            documents.write("current.json", "retained-version.json")
-    from open_energy_planner.forecast_selection.storage import SelectionStore
-    from open_energy_planner.solar.calculation.model import version
+    return selection.update("NL", (), actuals, NOW, NOW - timedelta(days=30), selector.decide)
 
-    model_store = SelectionStore(SqlDocuments(source, "planning"))
+
+def _prepare_model_archive(source):
+    """Freeze one completed forecast comparison and an independent pending capture."""
+    store = SelectionStore(SqlDocuments(source, "planning"))
     capture = {
         "original_plan_id": "a",
         "start": "2026-10-20T00:00:00+00:00",
@@ -797,48 +802,96 @@ def test_migration_rebuilds_target_and_preserves_exact_source(route, monkeypatch
         "start": "2026-10-22T00:00:00+00:00",
         "end": "2026-10-24T00:00:00+00:00",
     }
-    model_store.commit("family", {"windows": [], "pending": version(capture)}, capture=capture)
-    model_store.commit(
+    store.commit("family", {"windows": [], "pending": version(capture)}, capture=capture)
+    store.commit(
         "family", {"windows": [version(evaluation)], "pending": None}, evaluation=evaluation
     )
-    model_store.commit(
-        "family",
-        {"windows": [version(evaluation)], "pending": version(pending_capture)},
-        capture=pending_capture,
-    )
+    expected_state = {"windows": [version(evaluation)], "pending": version(pending_capture)}
+    store.commit("family", expected_state, capture=pending_capture)
+    return store.state, capture, pending_capture, evaluation
+
+
+def _prepare_retained_settings(source):
+    """Keep a settings pointer and its precise immutable target in every namespace."""
+    expected = {}
+    for namespace in DOCUMENT_NAMESPACES:
+        values = {
+            "current.json": "retained-version.json",
+            "retained-version.json": {"namespace": namespace, "value": 0.12345678912345678},
+        }
+        expected[namespace] = values
+        documents = SqlDocuments(source, namespace)
+        with documents.transaction():
+            documents.write("retained-version.json", values["retained-version.json"])
+            documents.write("current.json", values["current.json"])
+    return expected
+
+
+def _assert_target_evidence(target, settings, model_archive, selection):
+    """Verify each settings target and both completed and pending evidence after reopening."""
+    for namespace, values in settings.items():
+        documents = SqlDocuments(target, namespace)
+        assert documents.read_many(tuple(values)) == values
+    expected_state, capture, pending_capture, evaluation = model_archive
+    restored = SelectionStore(SqlDocuments(target, "planning"))
+    assert restored.state == expected_state
+    assert restored.read("capture", version(capture)) == capture
+    assert restored.read("capture", version(pending_capture)) == pending_capture
+    assert restored.read("evaluation", version(evaluation)) == evaluation
+    assert SqlAlchemySelectionStore(target).load("NL") == selection
+
+
+def test_migration_rebuilds_target_and_preserves_exact_source(route, monkeypatch):
+    """Replace only with permission and retain planned, paused and historical inputs on both backends."""
+    from open_energy_planner.storage.adapters.lifecycle import migration
+
+    monkeypatch.setattr(migration, "MIGRATION_BATCH_ROWS", 1)
+    (source, target), root = route
+    original = SqlPlanRepository(root / "source", engine=source)
+    first, second = plan("a"), plan("B", minute="15", changed_measurement=True)
+    for document in (first, second):
+        original.state["plan"] = document
+        original.save()
+    original.state["enabled"] = False
+    original.state["measurement_config"] = {"revision": "retained-bindings"}
+    original.save()
+    original_state = deepcopy(original.state)
+    selection = _prepare_retained_price_selection(source)
+    settings = _prepare_retained_settings(source)
+    models = _prepare_model_archive(source)
+
     obsolete = SqlPlanRepository(root / "target", engine=target)
     obsolete.state["plan"] = plan("target-history-to-overwrite")
     obsolete.save()
     with pytest.raises(ValueError, match="permission"):
         migrate_archive(source, target)
     assert obsolete.get_plan("target-history-to-overwrite") is not None
+
     counts = migrate_archive(source, target, overwrite_target=True)
     # A settings/archive pair per namespace plus two model captures, an evaluation and their index.
     assert counts["oep_documents"] == 2 * len(DOCUMENT_NAMESPACES) + 4
-    for namespace in DOCUMENT_NAMESPACES:
-        documents = SqlDocuments(target, namespace)
-        assert documents.read("current.json") == "retained-version.json"
-        assert documents.read("retained-version.json") == {
-            "namespace": namespace,
-            "value": 0.12345678912345678,
-        }
-    restored_models = SelectionStore(SqlDocuments(target, "planning"))
-    assert restored_models.state == model_store.state
-    assert restored_models.read("capture", version(capture)) == capture
-    assert restored_models.read("capture", version(pending_capture)) == pending_capture
-    assert restored_models.read("evaluation", version(evaluation)) == evaluation
     assert counts["oep_archive_plans"] == 2
-    assert (
-        counts["oep_price_pairs"] == 168
-        and counts["oep_price_actuals"] == 168
-        and counts["oep_price_decisions"] == 6
-    )
-    assert SqlAlchemySelectionStore(target).load("NL") == expected_selection
+    assert counts["oep_price_pairs"] == 168
+    assert counts["oep_price_actuals"] == 168
+    assert counts["oep_price_decisions"] == 6
+    _assert_target_evidence(target, settings, models, selection)
     restored = SqlPlanRepository(root / "target", engine=target)
-    assert restored.state == state
+    assert restored.state == original_state
     assert restored.get_plan("a") == first and restored.get_plan("B") == second
     assert restored.get_plan("target-history-to-overwrite") is None
-    assert original.get_plan("a") == first and original.state == state
+    assert original.state == original_state
+    assert original.get_plan("a") == first and original.get_plan("B") == second
+
+
+def _assert_rebuilt_archive_empty(engine):
+    """Report every copied table left populated after the transaction should have rolled back."""
+    checks = [
+        select(literal(table.name)).where(select(1).select_from(table).exists())
+        for table in SCHEMA.sorted_tables
+    ]
+    with engine.connect() as connection:
+        populated = connection.scalars(union_all(*checks)).all()
+    assert not populated, f"Tables still populated after migration rollback: {', '.join(populated)}"
 
 
 def test_migration_failure_leaves_source_available_and_target_unactivated(route):
@@ -860,9 +913,7 @@ def test_migration_failure_leaves_source_available_and_target_unactivated(route)
     finally:
         event.remove(target, "before_cursor_execute", fail)
     assert original.get_plan("plan-a") == plan()
-    with target.connect() as connection:
-        for table in SCHEMA.sorted_tables:
-            assert connection.scalar(select(func.count()).select_from(table)) == 0, table.name
+    _assert_rebuilt_archive_empty(target)
 
 
 def test_migration_rejects_database_alias_before_dropping_source(tmp_path):
@@ -959,9 +1010,7 @@ def test_migration_verification_rejects_altered_or_extra_rows(route, tamper):
     finally:
         event.remove(target, "after_cursor_execute", corrupt)
     assert original.get_plan("plan-a") == plan()
-    with target.connect() as connection:
-        for table in SCHEMA.sorted_tables:
-            assert connection.scalar(select(func.count()).select_from(table)) == 0, table.name
+    _assert_rebuilt_archive_empty(target)
 
 
 def test_migration_preserves_unrelated_generic_table_names(route):
