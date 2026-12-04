@@ -69,8 +69,8 @@ def forecast_hold_end(unit, intervals, flows):
     return None
 
 
-def _scheduled_hold_end(unit, intervals, flows, start_index):
-    """Prove the selected full-charge stretch using the detached energy trajectory."""
+def _scheduled_window_end(unit, intervals, start_index):
+    """Check that the requested hold aligns with the control grid and allowed window."""
     if type(start_index) is not int or not 0 <= start_index < len(intervals):
         raise ValueError("Invalid scheduled calibration start")
     first = intervals[start_index]
@@ -83,7 +83,12 @@ def _scheduled_hold_end(unit, intervals, flows, start_index):
     end = first.start + timedelta(hours=unit.calibration_hold_hours)
     if unit.calibration_earliest_at is not None and end < unit.calibration_earliest_at:
         raise ValueError("Scheduled calibration ends before the allowed window")
+    return end
 
+
+def _scheduled_hold_end(unit, intervals, flows, start_index):
+    """Prove the selected window using the detached battery energy trajectory."""
+    end = _scheduled_window_end(unit, intervals, start_index)
     stored = unit.battery.initial_kwh
     if start_index:
         prior = next(
@@ -105,32 +110,33 @@ def _scheduled_hold_end(unit, intervals, flows, start_index):
     raise ValueError("Scheduled calibration extends beyond the forecast")
 
 
+def _calibration_starts(units, starts):
+    """Reject duplicate batteries or instructions for batteries without scheduled calibration."""
+    scheduled = dict(starts)
+    allowed = {unit.device_id for unit in units if unit.calibration_due_at is not None}
+    if len(scheduled) != len(starts) or scheduled.keys() - allowed:
+        raise ValueError("Invalid scheduled calibration batteries")
+    return scheduled
+
+
 def calibration_hold_ends(problem, plan):
     """Keep the command mapper and validator on the same physically proven release."""
     starts = plan.calibration_starts
-    units = {
-        unit.device_id: unit for unit in problem.batteries if unit.calibration_due_at is not None
-    }
-    scheduled = dict(starts or ())
-    if starts is not None and (len(scheduled) != len(starts) or scheduled.keys() - units.keys()):
-        raise ValueError("Invalid scheduled calibration batteries")
-    ends = {
-        unit.device_id: unit.calibration_hold_until
-        if unit.calibration_hold_hours is not None
-        else None
-        for unit in problem.batteries
-    }
-    if starts is None:
-        for device_id, unit in units.items():
-            ends[device_id] = forecast_hold_end(unit, problem.intervals, plan.flows)
-        return ends
-
-    for device_id, unit in units.items():
-        ends[device_id] = (
-            _scheduled_hold_end(unit, problem.intervals, plan.flows, scheduled[device_id])
-            if device_id in scheduled
-            else None
-        )
+    scheduled = _calibration_starts(problem.batteries, starts) if starts is not None else {}
+    intervals, flows = problem.intervals, plan.flows
+    ends = {}
+    for unit in problem.batteries:
+        device_id = unit.device_id
+        if unit.calibration_due_at is None:
+            ends[device_id] = (
+                unit.calibration_hold_until if unit.calibration_hold_hours is not None else None
+            )
+        elif starts is None:
+            ends[device_id] = forecast_hold_end(unit, intervals, flows)
+        elif device_id in scheduled:
+            ends[device_id] = _scheduled_hold_end(unit, intervals, flows, scheduled[device_id])
+        else:
+            ends[device_id] = None
     return ends
 
 
