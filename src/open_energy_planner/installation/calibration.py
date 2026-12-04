@@ -154,6 +154,16 @@ class _MeasuredCapture:
         return self.power.value <= 0 and self.soc.value >= FULL_SOC_PERCENT
 
 
+def _window_end(row, interval_days):
+    """Compute the booked end of the current scheduled or recovery window."""
+    recovery_start = row.get("recovery_window_started_at")
+    if recovery_start:
+        start = instant(recovery_start)
+    else:
+        start = instant(row["completed_at"] or row["enabled_at"]) + timedelta(days=interval_days)
+    return start + timedelta(hours=CALIBRATION_WINDOW_MARGIN_HOURS)
+
+
 def _checkpoint_due(persisted, rows, captured_at):
     """Persist routine evidence only after the configured checkpoint interval."""
     for key in rows:
@@ -225,7 +235,7 @@ class BatteryCalibration:
 
     def window_end(self, battery):
         """Return the last permitted completion time relative to the nominal date."""
-        return self.due_at(battery) + timedelta(hours=CALIBRATION_WINDOW_MARGIN_HOURS)
+        return _window_end(self.state[battery.device_id], battery.calibration_interval_days)
 
     def completion_window(self, battery, available_charge_w):
         """Return both completion bounds and the rated preparation time in hours."""
@@ -238,13 +248,24 @@ class BatteryCalibration:
         lead = ceil(charge_hours) + battery.calibration_hold_hours + CALIBRATION_CHARGE_MARGIN_HOURS
         free_hours = max(0, battery.calibration_interval_days * HOURS_PER_DAY - lead)
         early_margin = min(CALIBRATION_WINDOW_MARGIN_HOURS, free_hours / 2)
-        return self.due_at(battery) - timedelta(hours=early_margin), self.window_end(battery), lead
+        recovery_start = self.state[battery.device_id].get("recovery_window_started_at")
+        start = (
+            instant(recovery_start)
+            if recovery_start
+            else self.due_at(battery) - timedelta(hours=early_margin)
+        )
+        return start, self.window_end(battery), lead
 
     @property
     def command_revision(self):
-        """Identify hold/completion transitions, excluding routine capture checkpoints."""
+        """Expose transitions that can change the next command plan."""
         return tuple(
-            (identity, row["hold_started_at"], row["completed_at"])
+            (
+                identity,
+                row["hold_started_at"],
+                row["completed_at"],
+                row.get("recovery_window_started_at"),
+            )
             for identity, row in sorted(self.state.items())
         )
 
@@ -326,7 +347,21 @@ class BatteryCalibration:
         start_allowed = _start_allowed(row, previous_hold, needs_charge, battery)
         _record_hold(row, capture, valid and start_allowed, battery.calibration_hold_hours)
         row["observed_at"] = capture.at.isoformat()
-        return (row["hold_started_at"], row["completed_at"]) != (previous_hold, previous_completion)
+        return self._record_transitions(
+            battery, row, capture.at, previous_hold, previous_completion
+        )
+
+    def _record_transitions(self, battery, row, captured_at, previous_hold, previous_completion):
+        """Anchor each new in-window retry until the next expiry or measured completion."""
+        if row["completed_at"] != previous_completion:
+            row.pop("recovery_window_started_at", None)
+            return True
+        if row["hold_started_at"] is None and captured_at >= _window_end(
+            row, battery.calibration_interval_days
+        ):
+            row["recovery_window_started_at"] = captured_at.isoformat()
+            return True
+        return row["hold_started_at"] != previous_hold
 
     def document(self, battery, now):
         """Expose readable progress separately from editable installation definitions."""

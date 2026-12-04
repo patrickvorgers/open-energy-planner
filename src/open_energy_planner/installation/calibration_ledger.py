@@ -33,7 +33,7 @@ def restore_ledger(body):
 
 def _validate_row(row):
     """Require the stored fields and validate the frozen policy before reading its evidence."""
-    if set(row) != {
+    if set(row) - {"recovery_window_started_at"} != {
         "definition",
         "enabled_at",
         "completed_at",
@@ -43,6 +43,18 @@ def _validate_row(row):
         raise ValueError("Invalid calibration progress")
     interval_days, hold_hours = _policy_durations(row["definition"])
     _validate_evidence(row, interval_days, hold_hours)
+    if "recovery_window_started_at" in row:
+        _validate_recovery_window(row, interval_days)
+
+
+def _validate_recovery_window(row, interval_days):
+    """Require a window anchored by a capture after the original completion deadline."""
+    start = instant(row["recovery_window_started_at"])
+    due = instant(row["completed_at"] or row["enabled_at"]) + timedelta(days=interval_days)
+    window = timedelta(hours=24)
+    if start < due + window:
+        raise ValueError("Calibration recovery predates the original window end")
+    _validate_transition(start, instant(row["observed_at"]), window)
 
 
 def _finite_number(value):

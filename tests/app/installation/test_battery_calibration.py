@@ -8,7 +8,12 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy import create_engine
 
-from open_energy_planner.installation.calibration import BatteryCalibration, available_charge_w
+from open_energy_planner.appliances.ev.model import EVWork, refine
+from open_energy_planner.installation.calibration import (
+    BatteryCalibration,
+    available_charge_w,
+    forecast_hold_end,
+)
 from open_energy_planner.installation.model import (
     BatteryState,
     Installation,
@@ -764,10 +769,50 @@ def test_scheduled_calibration_uses_cheap_quarters_then_forecasts_discharge(
 
 
 @pytest.mark.planner_scenario
+def test_ev_departure_precedes_overdue_calibration_after_reserve_recovery():
+    """Recover the reserve in the first quarter and schedule the hold around the EV deadline."""
+    original = problem(mandatory=True, interval_count=12)
+    unit = replace(
+        original.batteries[0],
+        calibration_charge=True,
+        calibration_hold_hours=0.75,
+        calibration_due_at=NOW - timedelta(days=1),
+    )
+    deadline = NOW + timedelta(hours=1)
+    request = EVWork(
+        "session",
+        "point",
+        "vehicle",
+        NOW,
+        deadline,
+        10,
+        0,
+        20,
+        0,
+        4000,
+        "on_off",
+    )
+    inputs = refine(replace(original, batteries=(unit,)), (request,))
+
+    result = HighsSolver().solve(inputs)
+    assert result.status == Status.OPTIMAL, result.stop_reason
+    validate(inputs, result.plan)
+    first_quarter_end = NOW + timedelta(minutes=15)
+    reserve_at_boundary = next(
+        flow.batteries[0].end_kwh
+        for step, flow in zip(inputs.intervals, result.plan.flows, strict=True)
+        if step.start + timedelta(hours=step.duration_h) == first_quarter_end
+    )
+    assert reserve_at_boundary == pytest.approx(1)
+    assert sum(flow.stored_kwh for row in result.plan.flows for flow in row.ev) == pytest.approx(
+        2.0
+    )
+    assert forecast_hold_end(unit, inputs.intervals, result.plan.flows) > deadline
+
+
+@pytest.mark.planner_scenario
 def test_scheduled_calibration_can_use_cheaper_hours_after_the_nominal_date():
     """The cheaper charge starts after the nominal date and the hold ends within the allowed window."""
-    from open_energy_planner.installation.calibration import forecast_hold_end
-
     original = problem(interval_count=8)
     nominal = NOW + timedelta(minutes=45)
     latest = NOW + timedelta(minutes=90)
@@ -799,8 +844,6 @@ def test_scheduled_calibration_can_use_cheaper_hours_after_the_nominal_date():
 @pytest.mark.parametrize("hold_minutes", [20, 30])
 def test_scheduled_hold_can_finish_in_the_final_interval(hold_minutes):
     """Complete a provable hold even when no further command interval follows."""
-    from open_energy_planner.installation.calibration import forecast_hold_end
-
     original = problem(interval_count=4)
     horizon_end = NOW + timedelta(hours=1)
     unit = replace(

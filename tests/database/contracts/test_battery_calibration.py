@@ -51,6 +51,63 @@ def test_installation_restore_rejects_bad_pointer_or_changed_receipt(documents, 
     assert documents.read(name) == stored
 
 
+def test_missed_calibration_window_is_anchored_across_restart_and_measured_completion(documents):
+    """Retry a missed calibration for one full day and preserve its deadline across captures."""
+    battery = InstalledBattery(
+        "battery",
+        "inv",
+        "sensor.soc",
+        "sensor.power",
+        2,
+        4000,
+        4000,
+        calibration_enabled=True,
+        calibration_hold_hours=0.25,
+    )
+    settings = Installation("sensor.grid", 4000, 4000, (SolarInverter("inv", 4000, 1),), (battery,))
+    store = InstallationStore(documents)
+    store.save(settings)
+    nominal = store.calibration.due_at(battery)
+    start = nominal + timedelta(days=2)
+    store.observe(SimpleNamespace(captured_at=start, readings=()))
+
+    restored = InstallationStore(documents)
+    later = start + timedelta(hours=5)
+    restored.observe(SimpleNamespace(captured_at=later, readings=()))
+    assert restored.calibration.due_at(battery) == nominal
+    assert restored.calibration.completion_window(battery, 4000)[:2] == (
+        start,
+        start + timedelta(hours=24),
+    )
+    assert restored.calibration.command_revision[0][-1] == start.isoformat()
+
+    for minute in (0, 5, 10, 15):
+        captured_at = later + timedelta(minutes=minute + 1)
+        readings = tuple(
+            SimpleNamespace(
+                key=f"battery.battery.{suffix}",
+                entity_id=entity,
+                value=value,
+                unit=unit,
+                timestamp_kind="ha_state",
+                observed_at=captured_at,
+            )
+            for suffix, entity, value, unit in (
+                ("soc", "sensor.soc", 100, "%"),
+                ("power", "sensor.power", 0, "W"),
+            )
+        )
+        restored.observe(SimpleNamespace(captured_at=captured_at, readings=readings))
+
+    reopened = InstallationStore(documents)
+    assert (
+        reopened.calibration.document(battery, captured_at)["completed_at"]
+        == captured_at.isoformat()
+    )
+    assert reopened.calibration.command_revision[0][-1] is None
+    assert reopened.calibration.due_at(battery) == captured_at + timedelta(days=14)
+
+
 def test_configure_restart_and_failed_write_preserve_calibration(documents, monkeypatch):
     """An enabled policy survives reopen. A failed replacement must preserve its prior settings and progress."""
     battery = InstalledBattery(
