@@ -86,9 +86,6 @@ def _prioritize_service(model, problem, deadline, options):
             "reserve_recovery_invalid_objective": Status.ERROR,
         }.get(recovery_issue, Status.NO_CANDIDATE)
         return status, recovery_issue
-    if calibration_issue := prioritize_calibration(model, deadline):
-        return Status.NO_CANDIDATE, calibration_issue
-
     from .thermal import prioritize_service as prioritize_thermal
 
     thermal_issue = prioritize_thermal(model, problem, deadline)
@@ -106,6 +103,8 @@ def _prioritize_service(model, problem, deadline, options):
     ev_issue = prioritize_ev(model, problem, deadline - options.ev_fallback_reserve_s)
     if ev_issue:
         return Status.NO_CANDIDATE, ev_issue
+    if calibration_issue := prioritize_calibration(model, deadline):
+        return Status.NO_CANDIDATE, calibration_issue
     return None
 
 
@@ -224,7 +223,7 @@ class HighsSolver:
         Extracted candidates still require independent physical and financial validation.
         The deadline starts on entry and includes model construction. Reserve
         recovery precedes thermal comfort and ending-stock service, appliance
-        service, then EV service by earliest departure.
+        service, EV service by earliest departure, then scheduled calibration.
         An unproved service stage returns NO_CANDIDATE with its stop reason,
         including ev_service_time_limit, ev_service_error or ev_service_unproven.
         Consumption first proves corrected minimum grid-side kWh after reserve
