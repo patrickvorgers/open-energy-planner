@@ -77,6 +77,7 @@ OEP brings the following energy management system (EMS) capabilities together in
 | What you already have or need | How OEP uses it | What you can do with it |
 |---|---|---|
 | A configured Home Assistant Energy dashboard | Reuses selected grid, solar, battery and individual-consumer sources and supported panel metadata | Confirm detected sources and add planning limits instead of entering every meter again |
+| Home Assistant automations or local controllers | The integration automatically creates and updates virtual devices and entities that expose the plan's targets, modes and permissions | Select the provided sensors directly in your automations without creating template sensors |
 | Energy-sensor history | Reconstructs household use, builds weekday/hour demand patterns, learns supported appliance cycles and evaluates weather-sensitive candidates | Start with an annual estimate, then inspect predictions and their measured evidence as history becomes usable |
 | A dynamic electricity contract | Applies dated import/export formulas, negative prices and separate conditional export bonuses | Model the marginal rates and bonus restrictions that actually influence your plan |
 | Batteries and solar on different inverters | Models separate batteries, shared hybrid converters, AC/DC routes, losses, reserves and connection limits | Plan with your installation topology rather than treating every battery as an ideal energy bucket |
