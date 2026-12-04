@@ -132,6 +132,27 @@ async def _confirm_limited_bonus(session, url, now):
     return seed, saved
 
 
+async def _assert_original_window_bonus(session, url, plan):
+    """The day-cost endpoint settles the published plan's remaining quota across adjacent visible periods."""
+    intervals = plan["input_snapshot"]["problem"]["intervals"]
+    start = datetime.fromisoformat(intervals[0]["start"])
+    last = intervals[-1]
+    end = datetime.fromisoformat(last["start"]) + timedelta(hours=last["duration_h"])
+    split = start + (end - start) / 2
+    benefits = []
+    for left, right in ((start, split), (split, end), (start, end)):
+        async with session.get(
+            url + f"/v1/plans/{plan['plan_id']}/comparison",
+            params={"start": left.isoformat(), "end": right.isoformat()},
+        ) as response:
+            assert response.status == 200, await response.text()
+            window = await response.json()
+            assert window["valuation_basis"] == "original_plan"
+            benefits.append(window["scenarios"]["optimizer"]["costs"]["bonus"])
+    assert benefits[0] + benefits[1] == pytest.approx(0.016)
+    assert benefits[2] == pytest.approx(0.016)
+
+
 def test_bonus_settings_counter_seed_and_plan_over_http(tmp_path):
     """Require confirmed budget, publish 0.4*0.04=0.016 bonus, and preserve counters across replans/restart."""
 
@@ -164,6 +185,7 @@ def test_bonus_settings_counter_seed_and_plan_over_http(tmp_path):
             assert sum(plan["expected_bonuses"][0]["quota_kwh"]) == pytest.approx(0.4)
             archive = plan["plan_id"]
             original = read_plan(tmp_path, archive)
+            await _assert_original_window_bonus(session, url, plan)
             async with session.put(url + "/v1/bonus-counters", json=seed) as response:
                 assert response.status == 409
             for _ in range(2):
