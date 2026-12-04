@@ -434,11 +434,11 @@ function calibrationMessage(progress) {
     }
     const hold = progress.hold_until ? `Holding until ${when(progress.hold_until)}.` : "";
     if (progress.status === "overdue") {
-        return [`Calibration: Overdue since ${when(progress.window_end_at ?? progress.due_at)}.`, hold, "Charging or valid measurements are still required."].filter(Boolean).join(" ");
+        return [`Calibration: Target passed at ${when(progress.due_at)}.`, hold, "Charging or valid measurements are still required."].filter(Boolean).join(" ");
     }
     if (hold) return `Calibration: ${hold}`;
     const completion = progress.completed_at ? `Last completed ${when(progress.completed_at)}.` : "No completed calibration recorded yet.";
-    return `Calibration: Due around ${when(progress.due_at)}. ${completion}`;
+    return `Calibration: Target ${when(progress.due_at)}. ${completion}`;
 }
 
 /** Bind optional calibration timing and show any accepted progress. */
@@ -456,7 +456,7 @@ function addBatteryCalibration(node, old) {
     field(calibrationFields, "Calibration hold (hours)", "calibration_hold_hours", calibrationDefaults.calibration_hold_hours, {type: "number", min: "0.25", max: "24", required: true});
     const windowNote = document.createElement("p");
     windowNote.className = "installation-note";
-    windowNote.textContent = "Calibration can finish up to 24 hours before or after its due date. Short cycles can shorten the early window.";
+    windowNote.textContent = "Planning starts 24 hours before the target. Each calculation looks 24 hours ahead.";
     node.append(calibrationFields, windowNote);
     toggle.closest("label").classList.add("calibration-toggle");
     const showCalibration = () => {

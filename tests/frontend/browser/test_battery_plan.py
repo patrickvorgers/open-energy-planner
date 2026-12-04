@@ -203,6 +203,12 @@ def _inspect_battery_sources(page, canvas, images, pv_color):
         page.mouse.move(point["x"], point["y"])
     tooltip = page.locator("#battery-plan-chart-tooltip")
     expect(tooltip).to_contain_text("Example home battery: PV DC")
+    if width < 500:
+        expect(tooltip).to_be_visible()
+        canvas.dispatch_event("mouseout")
+        page.evaluate(
+            "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))"
+        )
     expect(tooltip.get_by_text("Example garage battery", exact=True)).to_be_visible()
     expect(tooltip).not_to_contain_text("SoC at start")
     source_color = tooltip.get_by_text("Example home battery: PV DC", exact=True).locator(
@@ -236,6 +242,10 @@ def _inspect_battery_sources(page, canvas, images, pv_color):
         expect(tooltip).to_contain_text("Grid export")
         expect(tooltip).to_contain_text("Own use")
         tooltip.screenshot(path=str(images / "discharge-destinations.png"))
+    elif width < 500:
+        tooltip.screenshot(path=str(images / "charging-sources-mobile.png"))
+        page.touchscreen.tap(1, point["y"])
+        expect(tooltip).to_be_hidden()
     return point
 
 
