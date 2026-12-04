@@ -1583,9 +1583,12 @@ new query shape or materially larger payload is introduced.
   a 30-second statement timeout and five-second lock timeout. MariaDB/MySQL use
   30-second socket read/write timeouts. Runtime and backend migration share these
   limits per operation, rather than a timeout for the entire migration.
-- Plan thinning follows the fixed age policy. Temporary financial frames,
-  interval evaluations and detailed contexts expire only behind a verified final
-  day. Referenced shared content, active state and permanent daily reports remain
+- Plan thinning follows the fixed age policy. Each bounded page looks up earlier
+  originals outside that page in one statement using the plan chronology index.
+  The page then selects keepers in order, accounting for removals in overlapping
+  quarter, hour and local-day buckets. Temporary financial frames, interval
+  evaluations and detailed contexts expire only behind a verified final day.
+  Referenced shared content, active state and permanent daily reports remain
   protected. Historical plan reconstruction and revaluation are distinct operations.
 - Cross-backend transfer rebuilds the target's OEP tables only after explicit
   consent, copies **every registered table** in dependency order, and verifies
