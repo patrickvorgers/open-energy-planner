@@ -204,73 +204,10 @@ The operator remains responsible for the reasoning and for resolving discussions
 The existing Dependabot exception applies. The change takes effect in trusted-main
 review checks once it is on main.
 
-For upstream, same-repository PRs, **Ready for review** records the candidate
-intent. Its short Checks admission job stops before Quick, image preparation
-or the test matrix. When RepoWise starts a replacement after Ready, review the
-new report and post the matching disposition. The trusted continuation reserves
-one attempt and resumes the original Checks run automatically. The candidate runs
-all ordinary current-review and test gates. A disposition arriving while the
-original run is still ending is also handled by the run-completion event.
-No runner waits for a decision, and failed test jobs are never retried automatically.
-
-```mermaid
-sequenceDiagram
-    actor Operator
-    participant Checks as Native Checks
-    participant RW as RepoWise
-    participant Resume as Trusted continuation
-    participant GitHub
-    Operator->>Checks: Mark the reviewed PR Ready
-    par Original run parks
-        Checks-->>Resume: Native attempt finishes before preparation
-    and RepoWise replaces the report
-        RW-->>Operator: Publish the current scan
-        Operator->>Resume: Post the exact finding disposition
-    end
-    Resume->>GitHub: Atomically reserve the original attempt
-    alt Exclusive reservation and current evidence
-        Resume->>GitHub: Rerun the same native Checks run once
-        GitHub->>Checks: Start the reserved attempt
-        Checks->>Checks: Recheck admission, then start the matrix
-    else Existing reservation, stale evidence, or uncertain rerun
-        Resume-->>Operator: Check the recorded run and current evidence
-    end
-```
-
-If the Ready run is missing, use a fresh `ci: run` label after the matching
-post-Ready disposition. If RepoWise does not start a replacement, reassess
-the latest authentic exact-revision scan, post its matching disposition again
-after Ready and explicitly reapply `ci: run`. Do this only after checking that
-RepoWise has no newer pending or failed scan. The two requests share one initial
-reservation. PRs changing the Checks or reusable admission workflow require the
-repository owner to make this explicit label request, with the same reservation
-and gates. Dependabot and fork PRs retain their existing direct admission.
-
-Before starting a new Ready transition for recovery, check the exact existing
-run and attempt in Actions. If the continuation reserved an attempt but GitHub
-cannot confirm the rerun, it will not resend the request. With no active
-candidate, return the PR to Draft and Ready and review the current report again.
-
-The upstream trusted workflow atomically creates two annotated Git references
-under `refs/tags/oep-ci-claim/v1` and `refs/tags/oep-ci-run/v1`. They bind Ready's
-timeline event, both source SHAs, the authenticated scan and disposition,
-the SHA-256 of the reviewed report evidence, and the exact native Checks
-run and attempt. The continuation uses the same RepoWise validator as formal
-review and candidate admission, including the proven README-only neutral result.
-A changed report with the same scan ID or a replaced retry label invalidates
-its reservation. A Ready or label intent must carry the active timeline event
-time in its original webhook. These are operational evidence
-references. The metadata-only claim job needs `contents: write`, and the separate
-job invoking the native rerun needs `actions: write`. Both check out the immutable
-default-branch revision of the controller and neither executes PR files or uses
-a separate secret. The read-only native admission job extracts its policy from
-the event's frozen base, so the first rollout PR can still use the existing
-candidate gate on an older base. A same-repository rollout candidate on that
-older base can require explicit cancellation if it returns to Draft while
-tests are running. It still needs an exact current revision to merge. After an activation rollback advances main, any reserved run for the old
-base must pass the usual freshness and merge checks. Leave evidence references
-in place during recovery. Partial UI reruns cannot reuse admission from an
-earlier attempt.
+If Ready starts a replacement scan and admission stops before the build,
+wait for that scan, read its report and record the new disposition. Use the
+documented `ci: run` retry on the same ready PR if the reviewed head and base
+still match.
 
 ## Choose the reviewer before requesting a review
 
@@ -650,7 +587,7 @@ A successful check does not prove that all findings have been addressed.
 
 ## Request candidate CI
 
-Ready for review requests candidate CI after the current RepoWise evidence is complete. Native
+Ready for review starts candidate CI, not another CodeRabbit review. Native
 automatic review routes stay disabled, while the explicit manual command remains
 available. Admission reuses substantive review evidence for the exact same head,
 even if a later automatic metadata check is skipped. It reads the complete check
@@ -771,9 +708,8 @@ resumption schedule only handles existing explicit review requests and never
 starts candidate CI. The ordinary matrix still selects suites.
 Ready does not force the full suite or add query performance tests by itself.
 
-Use `ci: run` only for documented recovery or a deliberate retry after a confirmed
-terminal candidate on the same reviewed, non-Draft revision. It uses exactly the
-same admission gates as Ready. Wait until Quick
+Use `ci: run` only for a deliberate retry on an already reviewed, non-Draft
+candidate. It uses exactly the same admission gates as Ready. Wait until Quick
 checks and signature verification finish. Request another run by removing and reapplying it:
 
 ```console
@@ -899,7 +835,7 @@ current-head review, suite completion and exact-tree reuse gates still apply.
 
 ### Request and informational labels
 
-Ready for review requests a candidate. `ci: run` requests documented recovery or retry.
+Ready for review requests a candidate. `ci: run` requests a deliberate retry.
 Neither requires every suite. Advisory
 `ci-scope: *` labels show the planned test selection for the current PR revision,
 never execution status or success. Independent selections receive one label per

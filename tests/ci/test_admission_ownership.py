@@ -5,13 +5,9 @@ from pathlib import Path
 
 import pytest
 
-ADMISSION_PROTOCOL = r"""on:
+ADMISSION_PROTOCOL = """on:
   workflow_call:
     outputs:
-      admitted_attempt:
-        value: ${{ jobs.candidate.outputs.admitted_attempt }}
-      deferred:
-        value: ${{ jobs.candidate.outputs.deferred }}
       reuse:
         value: ${{ jobs.candidate.outputs.reuse }}
 jobs:
@@ -22,8 +18,6 @@ jobs:
     runs-on: ubuntu-24.04
     outputs:
       reuse: ${{ steps.reuse.outputs.reuse }}
-      deferred: ${{ steps.intent.outputs.deferred }}
-      admitted_attempt: ${{ steps.intent.outputs.admitted_attempt }}
     permissions:
       contents: read
       actions: read
@@ -34,33 +28,11 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-        id: intent
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
-        run: |
-          if [[ "$GITHUB_EVENT_NAME" != pull_request ]]; then
-            exit 0
-          fi
-          [[ "$PR_BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          git cat-file -e "$PR_BASE_SHA^{commit}"
-          if ! git cat-file -e "$PR_BASE_SHA:script/ci/candidate_controller.py" 2>/dev/null; then
-            python3 -m script.ci.check_ci_candidate
-            echo "admitted_attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          policy_root="$(mktemp -d "$RUNNER_TEMP/oep-ready-policy.XXXXXX")"
-          trap 'rm -rf -- "$policy_root"' EXIT
-          git archive "$PR_BASE_SHA" script > "$policy_root/policy.tar"
-          python3 -I -S -c 'import sys, tarfile; tarfile.open(sys.argv[1]).extractall(sys.argv[2], filter="data")' \
-            "$policy_root/policy.tar" "$policy_root"
-          python3 -I -S "$policy_root/script/ci/candidate_controller.py" native
-        if: steps.intent.outputs.deferred == 'true'
-        run: echo "The original candidate can continue after its current post-Ready RepoWise disposition."
+        run: python3 -m script.ci.check_ci_candidate
       - uses: ./.github/actions/quick-checks
-        if: steps.intent.outputs.deferred != 'true'
         id: reuse
-        if: steps.intent.outputs.deferred != 'true'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -m script.ci.check_main_ci_reuse"""
@@ -295,21 +267,18 @@ def test_admission_guard_rejects_workload_and_evidence_bypasses(change):
             "        env:\n          GITHUB_TOKEN: ${{ github.token }}\n        run: python3 -m script.ci.check_main_ci_reuse",
             "        env:\n          GITHUB_TOKEN: ${{ secrets.UNEXPECTED_CREDENTIAL }}\n        run: python3 -m script.ci.check_main_ci_reuse",
         ),
-        "docker": (
-            'python3 -I -S "$policy_root/script/ci/candidate_controller.py" native',
-            "run: docker compose up",
-        ),
+        "docker": ("run: python3 -m script.ci.check_ci_candidate", "run: docker compose up"),
         "shell": (
-            'python3 -I -S "$policy_root/script/ci/candidate_controller.py" native',
+            "run: python3 -m script.ci.check_ci_candidate",
             "run: |\n          bash arbitrary.sh",
         ),
         "custom-shell": (
-            '        python3 -I -S "$policy_root/script/ci/candidate_controller.py" native',
-            "        shell: bash -c 'docker compose up; bash {0}'\n        python3 -I -S \"$policy_root/script/ci/candidate_controller.py\" native",
+            "        run: python3 -m script.ci.check_ci_candidate",
+            "        shell: bash -c 'docker compose up; bash {0}'\n        run: python3 -m script.ci.check_ci_candidate",
         ),
         "continue-on-error": (
-            '        python3 -I -S "$policy_root/script/ci/candidate_controller.py" native',
-            '        continue-on-error: true\n        python3 -I -S "$policy_root/script/ci/candidate_controller.py" native',
+            "        run: python3 -m script.ci.check_ci_candidate",
+            "        continue-on-error: true\n        run: python3 -m script.ci.check_ci_candidate",
         ),
         "flow-permissions": (
             "    permissions:\n      contents: read\n      # Read candidate identities and original artifacts only in the admission job.\n      actions: read\n      checks: read\n      pull-requests: read",
@@ -332,8 +301,8 @@ def test_admission_guard_rejects_workload_and_evidence_bypasses(change):
             "        value: ${{ jobs.candidate.outputs.reuse }}\n        value: 'true'",
         ),
         "candidate-step-condition": (
-            '        python3 -I -S "$policy_root/script/ci/candidate_controller.py" native',
-            '        if: ${{ false }}\n        python3 -I -S "$policy_root/script/ci/candidate_controller.py" native',
+            "        run: python3 -m script.ci.check_ci_candidate",
+            "        if: ${{ false }}\n        run: python3 -m script.ci.check_ci_candidate",
         ),
         "quick-step-condition": (
             "      - uses: ./.github/actions/quick-checks",
@@ -360,8 +329,8 @@ def test_admission_guard_rejects_workload_and_evidence_bypasses(change):
             "        env:\n          'BASH_ENV': malicious.sh",
         ),
         "noncomment-hash": (
-            'python3 -I -S "$policy_root/script/ci/candidate_controller.py" native',
-            'python3 -I -S "$policy_root/script/ci/candidate_controller.py" native#suffix; docker compose up',
+            "run: python3 -m script.ci.check_ci_candidate",
+            "run: python3 -m script.ci.check_ci_candidate#suffix; docker compose up",
         ),
         "runner": ("runs-on: ubuntu-24.04", "runs-on: self-hosted"),
         "action": ("uses: ./.github/actions/quick-checks", "uses: docker://database-image"),
