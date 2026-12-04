@@ -7,6 +7,7 @@ import pytest
 
 from open_energy_planner.appliances.cycles.model import ApplianceWork, CycleProfile, learn_cycle
 from open_energy_planner.appliances.cycles.service import ApplianceService
+from open_energy_planner.appliances.cycles.start_authority import StartAuthority
 from open_energy_planner.appliances.forecasting import ConsumerForecasts, parse_selection
 from open_energy_planner.installation.model import InstallationProblem
 from open_energy_planner.installation.validation import validate
@@ -309,7 +310,9 @@ def test_claim_returns_effective_deadline_even_after_delayed_persistence(
         clock[0] = before + timedelta(minutes=10)
 
     monkeypatch.setattr(tasks, "commit", delayed_commit)
-    result = tasks.claim(ENTITY, current["id"], current["attempt"]["id"], before, True, plan)
+    result = tasks.claim(
+        ENTITY, current["id"], current["attempt"]["id"], StartAuthority(before, True, plan)
+    )
     assert result == {
         "authorized": True,
         "task_id": current["id"],
@@ -409,9 +412,9 @@ def test_claim_expiry_restart_and_late_feedback_never_duplicate_start(tasks):
     """A claimed start with missing feedback becomes unknown across restart. True late start reconciles without a new command."""
     current, plan, now = scheduled(tasks)
     attempt_id = current["attempt"]["id"]
-    tasks.claim(ENTITY, current["id"], attempt_id, now, True, plan)
+    tasks.claim(ENTITY, current["id"], attempt_id, StartAuthority(now, True, plan))
     with pytest.raises(ValueError, match="claimed"):
-        tasks.claim(ENTITY, current["id"], attempt_id, now, True, plan)
+        tasks.claim(ENTITY, current["id"], attempt_id, StartAuthority(now, True, plan))
     tasks.tick(now + timedelta(minutes=3), True, plan)
     restored = ApplianceService(tasks.documents, tasks.consumers)
     assert restored.state["tasks"][ENTITY]["status"] == "start_not_confirmed"
@@ -608,7 +611,7 @@ def test_task_cancellation_withdraws_planning_without_inventing_physical_stop(ta
     current, plan, now = scheduled(tasks)
     attempt_id = current["attempt"]["id"]
     if execution in ("claimed", "started"):
-        tasks.claim(ENTITY, current["id"], attempt_id, now, True, plan)
+        tasks.claim(ENTITY, current["id"], attempt_id, StartAuthority(now, True, plan))
     if execution == "started":
         tasks.feedback(ENTITY, current["id"], attempt_id, "started", now, now)
     if execution == "unknown":
@@ -621,7 +624,7 @@ def test_task_cancellation_withdraws_planning_without_inventing_physical_stop(ta
     assert tasks.state["tasks"][ENTITY]["status"] == "cancelled"
     assert tasks.document(now, True, plan)["devices"][0]["request"] is None
     with pytest.raises(ValueError):
-        tasks.claim(ENTITY, current["id"], attempt_id, now, True, plan)
+        tasks.claim(ENTITY, current["id"], attempt_id, StartAuthority(now, True, plan))
     event = "completed" if execution == "started" else "started"
     tasks.feedback(
         ENTITY,
@@ -717,7 +720,7 @@ def test_cancelled_task_feedback_is_archived_after_a_new_explicit_submission(tas
         restored.feedback(ENTITY, old["id"], attempt_id, "completed", observed, observed) == result
     )
     with pytest.raises(ValueError):
-        restored.claim(ENTITY, old["id"], attempt_id, observed, True, plan)
+        restored.claim(ENTITY, old["id"], attempt_id, StartAuthority(observed, True, plan))
     with pytest.raises(ValueError):
         restored.feedback("sensor.other", old["id"], attempt_id, "completed", observed, observed)
 
