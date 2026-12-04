@@ -294,15 +294,12 @@ def controlled_consumer_days(plans, days, timezone):
 
 def daily_evidence(
     record,
-    archive,
-    demand_documents,
-    solar_documents,
+    archives,
     now,
     controlled=(),
     *,
     names=None,
     solar_feedback=None,
-    weather_documents=None,
 ):
     """Score a frozen whole day only after all measurements arrive. Partial totals never imply a daily score."""
     from .evidence import evidence
@@ -326,14 +323,11 @@ def daily_evidence(
     )
     original = evidence(
         context,
-        archive,
-        demand_documents,
-        solar_documents,
+        archives,
         now,
         window=(start, end),
         names=names,
         solar_feedback=solar_feedback,
-        weather_documents=weather_documents,
     )
     result.update(series=original["series"], issues=original["issues"])
     resolved = {source["id"] for source in result["series"]}
