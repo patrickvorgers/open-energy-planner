@@ -21,7 +21,10 @@ concurrency:
     ${{ github.event_name == 'pull_request' && github.event.action == 'labeled' && github.event.label.name != 'ci: run'
         && format('ignored-label-{0}', github.run_id)
         || format('pr-ci-{0}', github.event.pull_request.number || github.ref) }}
-  cancel-in-progress: true
+  # A delayed ordinary Ready event must not cancel an active explicit candidate.
+  cancel-in-progress: >-
+    ${{ github.event_name != 'pull_request' || github.event.action != 'ready_for_review' ||
+        github.event.pull_request.user.login == 'dependabot[bot]' }}
 
 jobs:
   candidate:
@@ -38,7 +41,7 @@ jobs:
       pull-requests: read
   prepare:
     needs: candidate
-    if: needs.candidate.outputs.reuse != 'true'
+    if: needs.candidate.outputs.reuse != 'true' && needs.candidate.outputs.parked != 'true'
     name: Prepare selected test images and inventories
     runs-on: ubuntu-24.04
     timeout-minutes: 90

@@ -242,7 +242,11 @@ def test_ready_and_manual_retry_use_the_same_current_head_gate(action):
         "action": action,
         "label": {"name": "ci: run"},
         "repository": {"full_name": "owner/planner"},
-        "pull_request": {"head": {"sha": "2" * 40}, "base": {"sha": "1" * 40}},
+        "pull_request": {
+            "head": {"sha": "2" * 40},
+            "base": {"sha": "1" * 40},
+            "updated_at": "2026-12-04T00:55:57Z",
+        },
     }
     current = {
         "state": "open",
@@ -280,7 +284,11 @@ def test_ready_and_manual_retry_use_the_same_current_head_gate(action):
             "| Publish review results | Completed | 1s |\n"
         ),
     }
-    checks[-1]["output"] = repowise_output(9001)
+    checks[-1].update(
+        output=repowise_output(9001),
+        started_at="2026-12-04T00:56:00Z",
+        completed_at="2026-12-04T00:57:00Z",
+    )
     checks.append(
         {**checks[2], "id": 5, "conclusion": "skipped", "output": {"title": "Review skipped"}}
     )
@@ -320,8 +328,11 @@ def test_native_concurrency_cancels_candidates_without_cancelling_quick():
     assert "format('pr-ci-{0}', github.event.pull_request.number)" in readiness
     assert "format('pr-ci-{0}', github.event.pull_request.number || github.ref)" in candidate
     assert "format('pr-quick-{0}', github.event.pull_request.number)" in quick
-    for workflow in (readiness, candidate, quick):
+    for workflow in (readiness, quick):
         assert "cancel-in-progress: true" in workflow
+    assert "github.event.action != 'ready_for_review' ||" in candidate
+    assert "github.event.pull_request.user.login == 'dependabot[bot]'" in candidate
+    assert "needs.candidate.outputs.parked != 'true'" in candidate
     assert "readiness-metadata-{0}" in readiness
     assert "github.event.changes.base.ref.from == null" in readiness
     assert "types: [ready_for_review, converted_to_draft, labeled]" in candidate
