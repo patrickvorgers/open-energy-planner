@@ -14,7 +14,7 @@ from open_energy_planner.runtime.diagnostics.logging import BackgroundLog
 
 from ..storage.adapters.documents import SqlDocuments
 from ..storage.writes import complete_write
-from .runtime import ModelSelection, variants
+from .runtime import FamilyRevisions, ModelSelection, variants
 from .storage import SelectionStore
 
 MODEL_WORKER_POLL_SECONDS = 30
@@ -60,12 +60,14 @@ def register(
         return [
             row
             for row in variants(
-                installation.current,
                 demand,
                 solar,
-                contracts.current,
-                strategy.current,
-                counters.current.version if counters.current else None,
+                FamilyRevisions(
+                    installation.current.version,
+                    contracts.current.version,
+                    strategy.current,
+                    counters.current.version if counters.current else None,
+                ),
             )
             if row["kind"] == "demand"
         ]
@@ -115,9 +117,8 @@ def register(
             for row in snapshot.get("solar_evidence", ())
         )
 
-    def matches_current_plan(original):
-        """Reject old physical/financial definitions while retaining their immutable historical evidence."""
-        snapshot = original["input_snapshot"]
+    def matches_physical_definition(snapshot, original):
+        """Keep the original grid, inverter and battery definitions on the current installation."""
         problem = snapshot["problem"]
         current = installation.current
         converters = {
@@ -125,16 +126,24 @@ def register(
             for row in (*current.inverters, *solar.configuration.inverters)
         }
         return (
-            snapshot.get("contract_version") == contracts.current.version
-            and original["strategy"] == strategy.current
-            and matches_current_sources(snapshot)
-            and problem["grid_import_limit_w"] == current.import_limit_w
+            problem["grid_import_limit_w"] == current.import_limit_w
             and problem["grid_export_limit_w"] == current.export_limit_w
             and {row["inverter_id"]: row for row in problem["inverters"]} == converters
             and original["comparison_bindings"]["batteries"]
             == [asdict(row) for row in current.batteries]
+        )
+
+    def matches_current_plan(original):
+        """Reject old definitions while retaining their immutable historical evidence."""
+        snapshot = original["input_snapshot"]
+        counter_version = counters.current.version if counters.current else None
+        return (
+            snapshot.get("contract_version") == contracts.current.version
+            and original["strategy"] == strategy.current
+            and matches_current_sources(snapshot)
+            and matches_physical_definition(snapshot, original)
             and all(
-                row["counter_version"] == (counters.current.version if counters.current else None)
+                row["counter_version"] == counter_version
                 for row in snapshot.get("bonus_evidence", ())
             )
         )
@@ -143,10 +152,10 @@ def register(
         """Capture a matching plan under the lock and settle it outside the lock."""
         async with lock:
             choices = apply_preferences()
-            original = deepcopy(plans.state["plan"]) if choices else None
-            matched = bool(original and matches_current_plan(original))
-        if not matched:
-            return
+            plan = plans.state["plan"] if choices else None
+            if not plan or not matches_current_plan(plan):
+                return
+            original = deepcopy(plan)
         cancelled = await complete_write(runtime.process, original, choices, datetime.now(UTC))
         if cancelled:
             raise cancelled
