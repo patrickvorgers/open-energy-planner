@@ -1,9 +1,11 @@
 """Forecast Energy-owned consumers separately, retaining the total-household safety baseline."""
 
+from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from functools import partial
+from typing import TYPE_CHECKING
 from zoneinfo import ZoneInfo
 
 from open_energy_planner.appliances.sources import SOURCE_OWNERSHIP_UNAVAILABLE, validate_membership
@@ -16,6 +18,7 @@ from open_energy_planner.demand.calculation.forecasting import (
 from open_energy_planner.demand.calculation.model import (
     DemandConfiguration,
     DemandForecast,
+    DemandHour,
     EnergyTerm,
     ExcludedLoad,
     ForecastStep,
@@ -25,9 +28,16 @@ from open_energy_planner.demand.reconstruction import DemandReconstructor
 from open_energy_planner.demand.training import daily_models
 from open_energy_planner.demand.wire import forecast_document, forecast_window
 from open_energy_planner.history.importer import HistoryImport
+from open_energy_planner.history.model import EnergyHistory
 from open_energy_planner.history.storage import HistoryArchive
 from open_energy_planner.home_assistant.names import source_name
 from open_energy_planner.installation.forecast_policy import FORECAST_MAX_AGE_MINUTES
+from open_energy_planner.weather.model import TemperatureHour
+from open_energy_planner.weather.run import ForecastWeatherRun
+
+if TYPE_CHECKING:
+    from open_energy_planner.storage.adapters.documents import SqlDocuments
+
 
 CONSUMER_SETTINGS_POINTER = "consumer-settings.json"
 COMPOSITE_MODEL_ID = "consumer-composite-v1"
@@ -349,21 +359,46 @@ class ConsumerView:
                 result[key] = self._live_document(result[key], now)
 
 
+@dataclass(frozen=True)
+class ForecastIssue:
+    """Share one cutoff, forecast horizon and archive among the fitted variants."""
+
+    temperatures: Sequence[TemperatureHour]
+    now: datetime
+    documents: "SqlDocuments | None" = None
+    grid: Sequence[tuple[datetime, float]] | None = None
+    weather_version: str | None = None
+
+
+@dataclass(frozen=True)
+class ComponentPolicy:
+    """Describe the meter's model family and days that cannot authorize selection."""
+
+    weather_sensitive: bool
+    include_weather: bool = True
+    boundary: str | None = None
+    learner: str = "component"
+    excluded_dates: Collection[str] = ()
+
+
+@dataclass(frozen=True)
+class ReplayCohorts:
+    """Keep replay days, matching retained scores and optional queue for this issue."""
+
+    windows: Sequence[tuple[date, datetime, ForecastWeatherRun | None]] = ()
+    calendar_windows: Sequence[tuple[date, datetime, ForecastWeatherRun | None]] = ()
+    jobs: list[tuple[str, str, Callable[[], tuple]]] | None = None
+    evidence: Mapping[str, tuple] | None = None
+
+
 def build_components(
-    configuration,
-    household_histories,
-    temperatures,
-    now,
-    inputs,
+    configuration: DemandConfiguration,
+    household_histories: Sequence[EnergyHistory],
+    issue: ForecastIssue,
+    inputs: tuple,
     *,
-    documents=None,
-    controlled_days=None,
-    grid=None,
-    weather_version=None,
-    replay_windows=(),
-    calendar_windows=(),
-    replay_jobs=None,
-    replay_evidence=None,
+    controlled_days: Mapping[str, Collection[str]] | None = None,
+    replay: ReplayCohorts | None = None,
 ):
     """Build household demand from its remainder and ready disjoint consumers exactly once.
 
@@ -381,41 +416,38 @@ def build_components(
     settings_version, selected, histories, options = inputs[:4]
     if not selected:
         return None, None
-    if issue := _component_admission_issue(configuration, selected, options):
-        return None, {"status": issue, "devices": []}
+    if admission_issue := _component_admission_issue(configuration, selected, options):
+        return None, {"status": admission_issue, "devices": []}
 
+    replay = ReplayCohorts() if replay is None else replay
     controlled_days = controlled_days or {}
     control_history_unavailable = any("*" in days for days in controlled_days.values())
-    forecast_component = partial(
-        component,
-        temperatures=temperatures,
-        now=now,
-        documents=documents,
-        grid=grid,
-        weather_version=weather_version,
-    )
 
     def forecast_selected(single, samples, item):
         """Apply the selected meter's replay and control-history policy."""
         weather_sensitive = item["weather_sensitive"]
-        return forecast_component(
+        component_replay = (
+            replay if weather_sensitive else replace(replay, windows=replay.calendar_windows)
+        )
+        return component(
             single,
             samples,
-            weather_sensitive=weather_sensitive,
-            learner=item["entity_id"],
-            replay_windows=replay_windows if weather_sensitive else calendar_windows,
-            replay_jobs=replay_jobs,
-            replay_evidence=replay_evidence,
-            excluded_dates=("*",)
-            if control_history_unavailable
-            else controlled_days.get(item["entity_id"], ()),
+            issue,
+            ComponentPolicy(
+                weather_sensitive=weather_sensitive,
+                learner=item["entity_id"],
+                excluded_dates=("*",)
+                if control_history_unavailable
+                else controlled_days.get(item["entity_id"], ()),
+            ),
+            replay_cohorts=component_replay,
         )
 
     reconstruct = DemandReconstructor().reconstruct
     records, forecasts = _separate_ready_consumers(
         configuration.timezone,
         selected,
-        partial(reconstruct, histories=histories, before=now),
+        partial(reconstruct, histories=histories, before=issue.now),
         forecast_selected,
     )
     separated = [item["entity_id"] for item in records]
@@ -426,17 +458,20 @@ def build_components(
         ),
     )
     try:
-        residual = reconstruct(configuration, (*household_histories, *histories), before=now)
+        residual = reconstruct(configuration, (*household_histories, *histories), before=issue.now)
         residual_configuration = replace(configuration, exclusions=())
-        _, remaining, residual_selection, baseline_forecast = forecast_component(
+        _, remaining, residual_selection, baseline_forecast = component(
             residual_configuration,
             residual,
-            weather_sensitive=True,
-            boundary=configuration.version,
-            learner="residual",
-            excluded_dates=("*",)
-            if control_history_unavailable
-            else _residual_controlled_dates(controlled_days, separated),
+            issue,
+            ComponentPolicy(
+                weather_sensitive=True,
+                boundary=configuration.version,
+                learner="residual",
+                excluded_dates=("*",)
+                if control_history_unavailable
+                else _residual_controlled_dates(controlled_days, separated),
+            ),
         )
         baseline = forecast_document(baseline_forecast)
     except ValueError:
@@ -444,7 +479,7 @@ def build_components(
     return _combine_ready_consumers(
         remaining,
         forecasts,
-        weather_version,
+        issue.weather_version,
         {
             "devices": records,
             "residual_baseline": baseline,
@@ -668,36 +703,21 @@ def _needs_component_replay(jobs, documents, windows, models):
 
 
 def component(
-    configuration,
-    samples,
-    temperatures,
-    now,
-    weather_sensitive,
+    configuration: DemandConfiguration,
+    samples: Sequence[DemandHour],
+    issue: ForecastIssue,
+    policy: ComponentPolicy,
     *,
-    documents=None,
-    include_weather=True,
-    boundary=None,
-    learner="component",
-    excluded_dates=(),
-    grid=None,
-    weather_version=None,
-    replay_windows=None,
-    replay_jobs=None,
-    replay_evidence=None,
+    replay_cohorts: ReplayCohorts | None = None,
 ):
     """Select suitable models by preserved daily accuracy, retaining a measured weekday baseline.
 
     Args:
         configuration: Demand configuration with the HA timezone and measurement boundary.
         samples: Completed hourly samples containing nonnegative residual AC kWh.
-        temperatures: Available temperature evidence for optional weather features.
-        now: Aware prediction time and knowledge cutoff.
-        weather_sensitive: Whether temperature features and a weather candidate apply.
-        documents: Optional demand archive used for original daily comparisons.
-        include_weather: Whether weather sensitivity also fits a separate weather candidate.
-        boundary: Version of the separated measurement boundary.
-        learner: Stable household or consumer identity for the saved fit.
-        excluded_dates: Local ISO dates of controlled use, or '*' to exclude all days.
+        issue: Original projection parameters and optional retained demand archive.
+        policy: Meter-specific model family and controlled-use exclusions.
+        replay_cohorts: Optional historical dates, retained comparisons and replay queue.
 
     Returns:
         Four values: the selected fitted model, its forecast in AC kWh, daily
@@ -714,51 +734,58 @@ def component(
         provide promotion evidence. Unreadable comparison evidence keeps the baseline.
     """
     from open_energy_planner.forecast_selection import device_history as replay
-    from open_energy_planner.forecast_selection.accuracy import choose_daily
+    from open_energy_planner.forecast_selection.accuracy import DailyComparison, choose_daily
 
     if not component_history_ready(configuration, samples):
         raise ValueError("At least seven complete days covering every hour are required")
     fitted = daily_models(
-        documents,
+        issue.documents,
         configuration,
         samples,
-        now,
-        temperatures=temperatures,
-        weather_sensitive=weather_sensitive,
-        include_weather=include_weather,
-        boundary=boundary,
-        learner=learner,
+        issue.now,
+        temperatures=issue.temperatures,
+        weather_sensitive=policy.weather_sensitive,
+        include_weather=policy.include_weather,
+        boundary=policy.boundary,
+        learner=policy.learner,
     )
-    weather = temperatures if weather_sensitive else ()
+    weather = issue.temperatures if policy.weather_sensitive else ()
     predict_model = prepare_prediction(
-        configuration, samples, now, grid=grid, weather_version=weather_version
+        configuration, samples, issue.now, grid=issue.grid, weather_version=issue.weather_version
     )
+    replay_windows = replay_cohorts.windows if replay_cohorts is not None else None
     models, forecasts = _predict_component_candidates(
-        predict_model, fitted, weather, _recent_component_kwh(samples, now, replay_windows)
+        predict_model, fitted, weather, _recent_component_kwh(samples, issue.now, replay_windows)
     )
     replays = None
-    if replay_windows is not None:
+    if replay_cohorts is not None:
         family = replay.replay_family(configuration, models)
-        replays = replay.current_replays(replay_evidence, family, replay_windows)
+        replays = replay.current_replays(replay_cohorts.evidence, family, replay_cohorts.windows)
     selection = choose_daily(
-        documents,
-        _component_selection_identity(configuration, boundary, models),
-        configuration.timezone,
-        {name: forecast_document(forecast) for name, forecast in forecasts.items()},
-        {sample.start: sample.residual_kwh for sample in samples},
-        now,
-        excluded_dates=excluded_dates,
-        replays=replays,
+        issue.documents,
+        DailyComparison(
+            _component_selection_identity(configuration, policy.boundary, models),
+            configuration.timezone,
+            {name: forecast_document(forecast) for name, forecast in forecasts.items()},
+            {sample.start: sample.residual_kwh for sample in samples},
+            issue.now,
+            excluded_dates=policy.excluded_dates,
+            replays=replays,
+        ),
     )
-    if _needs_component_replay(replay_jobs, documents, replay_windows, models):
+    if replay_cohorts is not None and _needs_component_replay(
+        replay_cohorts.jobs, issue.documents, replay_cohorts.windows, models
+    ):
         replay_inputs = replay.DeviceReplayInputs(
             configuration,
             samples,
             weather,
-            replay_windows,
+            replay_cohorts.windows,
             models,
-            _replay_exclusions(excluded_dates, selection["windows"]),
-            now,
+            _replay_exclusions(policy.excluded_dates, selection["windows"]),
+            issue.now,
         )
-        replay_jobs.append((family, learner, partial(replay.evaluate, documents, replay_inputs)))
+        replay_cohorts.jobs.append(
+            (family, policy.learner, partial(replay.evaluate, issue.documents, replay_inputs))
+        )
     return _component_selection_result(models, forecasts, selection)
