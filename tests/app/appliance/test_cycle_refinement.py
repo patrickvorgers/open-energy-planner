@@ -13,11 +13,11 @@ from tests.app.appliance.support import (
     POWER,
     begin,
     complete_running_readings,
-    five_minute_rows,
     hourly_rows,
     readings,
     running_readings,
     upload,
+    upload_sampled_window,
 )
 
 
@@ -176,17 +176,7 @@ def test_fine_backfill_crosses_empty_weeks_and_resumes_after_restart(service):
     )
     visited = 0
     while pending := history.request(service.state["devices"][ENTITY], resolution="5minute"):
-        selected = [
-            row
-            for row in rows
-            if instant(pending["read_start"]) <= instant(row["at"]) < instant(pending["read_end"])
-        ]
-        history.batch(
-            service,
-            history.SampledRead((ENTITY, POWER), selected, False, pending),
-            now=NOW,
-            resolution="5minute",
-        )
+        upload_sampled_window(service, rows, pending, NOW, resolution="5minute")
         previous = service.state
         history.batch(
             service,
@@ -383,7 +373,18 @@ def test_equal_hourly_and_fine_bounds_keep_both_archives_and_count_once_after_re
     rows = readings(cycles=1)
     # A full hour at 500 W has .5 kWh and the exact same coarse/fine boundaries.
     start = instant(rows[0]["at"])
-    fine = five_minute_rows(start, [0] * 12 + [500] * 12 + [0] * 12, total=0)
+    total = 0
+    fine = []
+    for index in range(36):
+        power = 500 if 12 <= index < 24 else 0
+        total += power / 12000
+        fine.append(
+            {
+                "at": (start + timedelta(minutes=5 * index)).isoformat(),
+                "power_w": power,
+                "kwh": total,
+            }
+        )
     service.learn_history(
         ENTITY,
         POWER,
