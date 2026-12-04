@@ -251,6 +251,18 @@ conversion, battery energy transition, rating, reserve, control group, clipping
 condition and whole-watt target. It independently settles chronological bonus
 quota/counters and all financial totals before publication.
 
+## Solver worker timeout evidence
+
+The live solver worker reports phase changes before it returns the final result.
+If the parent reaches its existing deadline first, calculation details retain
+the last report and whether HiGHS reported a feasible candidate during financial
+search after service priorities. This distinguishes a worker still proving
+service from one already searching for costs, building a result, or returning
+it. A report during result assembly and result return also carries a candidate
+observation if the native result or completed plan supplied that evidence.
+The parent waits under one absolute deadline and treats these reports as
+diagnostics. Only a final plan that passes the independent checks can publish.
+
 ## Forecasts, provenance and commands
 
 The basis compiler uses the existing cached demand and physical PV predictions,

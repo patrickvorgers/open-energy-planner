@@ -149,6 +149,31 @@ class SolveSample:
     best_bound: float | None
 
 
+class SolvePhase(StrEnum):
+    """Identify the last reported phase of one solver worker without retaining a plan."""
+
+    WORKER_STARTUP = "worker_startup"
+    MODEL_BUILD = "model_build"
+    RESERVE = "reserve"
+    THERMAL = "thermal"
+    APPLIANCES = "appliances"
+    EV = "ev"
+    CALIBRATION = "calibration"
+    CONSUMPTION = "consumption"
+    FINANCIAL = "financial"
+    RESULT_ASSEMBLY = "result_assembly"
+    ERE_COMPARISON = "ere_comparison"
+    RESULT_RETURN = "result_return"
+
+
+@dataclass(frozen=True, slots=True)
+class SolveProgress:
+    """Report a reached phase and whether a native financial candidate was observed."""
+
+    phase: SolvePhase
+    financial_candidate_seen: bool = False
+
+
 @dataclass(frozen=True, slots=True)
 class SolveResult:
     """Return an optional candidate, termination reason, timings and objective bound.
@@ -181,6 +206,7 @@ class SolveResult:
     first_candidate_seconds: float | None = None
     time_limit_seconds: float | None = None
     started_at: datetime | None = None
+    timeout_progress: SolveProgress | None = None
 
 
 @dataclass(frozen=True, slots=True)
