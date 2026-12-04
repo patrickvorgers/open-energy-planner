@@ -33,6 +33,11 @@ MAX_DEVICE_POWER_W = 10000000.0
 MAX_EXPORT_BONUSES = 8
 
 
+def _aware_datetime(value):
+    """Recognize timestamps that can be compared on the installation timeline."""
+    return isinstance(value, datetime) and value.utcoffset() is not None
+
+
 def _is_sensor_entity(entity):
     """Recognize the exact sensor ID form used for explicit measurement bindings."""
     return isinstance(entity, str) and re.fullmatch(r"sensor\.[a-z0-9_]+", entity) is not None
@@ -301,9 +306,8 @@ class BatteryState:
         """Check frozen calibration state and keep both completion bounds aware."""
         if type(self.calibration_charge) is not bool:
             raise TypeError("Calibration charge must be boolean")
-        if self.calibration_hold_until is not None and (
-            not isinstance(self.calibration_hold_until, datetime)
-            or self.calibration_hold_until.utcoffset() is None
+        if self.calibration_hold_until is not None and not _aware_datetime(
+            self.calibration_hold_until
         ):
             raise ValueError("Calibration hold requires an aware deadline")
         if self.calibration_hold_hours is not None:
@@ -311,18 +315,17 @@ class BatteryState:
                 self.calibration_hold_hours, MIN_CALIBRATION_HOLD_HOURS, MAX_CALIBRATION_HOLD_HOURS
             )
         for bound in (self.calibration_due_at, self.calibration_earliest_at):
-            if bound is not None and (not isinstance(bound, datetime) or bound.utcoffset() is None):
+            if bound is not None and not _aware_datetime(bound):
                 raise ValueError("Calibration completion bounds require aware times")
-        if self.calibration_due_at is None:
-            if self.calibration_earliest_at is not None:
-                raise ValueError("Calibration requires an ordered completion window")
-            return
-        if not self.calibration_charge or self.calibration_hold_hours is None:
+        self._validate_calibration_window()
+
+    def _validate_calibration_window(self):
+        """Check that the configured charging window can complete in chronological order."""
+        due = self.calibration_due_at
+        earliest = self.calibration_earliest_at
+        if due is not None and (not self.calibration_charge or self.calibration_hold_hours is None):
             raise ValueError("Scheduled calibration requires a charging window and duration")
-        if (
-            self.calibration_earliest_at is not None
-            and self.calibration_earliest_at > self.calibration_due_at
-        ):
+        if earliest is not None and (due is None or earliest > due):
             raise ValueError("Calibration requires an ordered completion window")
 
 
@@ -518,9 +521,7 @@ class InstallationProblem:
         """Keep only unique ordered aware reserve checkpoints at interval ends."""
         error_message = "Invalid original reserve checkpoints"
         if not isinstance(self.reserve_checkpoints, tuple) or any(
-            not isinstance(checkpoint, datetime)
-            or checkpoint.utcoffset() is None
-            or checkpoint not in interval_ends
+            not _aware_datetime(checkpoint) or checkpoint not in interval_ends
             for checkpoint in self.reserve_checkpoints
         ):
             raise ValueError(error_message)
