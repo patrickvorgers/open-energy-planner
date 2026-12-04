@@ -2275,6 +2275,7 @@ def test_mixed_consumer_history_keeps_the_ready_devices_forecast(tmp_path, monke
     from custom_components.open_energy_planner.consumer_sensors import ConsumerSensor, validate
     from open_energy_planner.appliances.forecasting import (
         ConsumerForecasts,
+        ForecastIssue,
         build_components,
         parse_selection,
     )
@@ -2303,7 +2304,10 @@ def test_mixed_consumer_history_keeps_the_ready_devices_forecast(tmp_path, monke
     now = START + timedelta(hours=hours)
     monkeypatch.setattr(dt_util, "utcnow", lambda: now)
     _, consumers.result = build_components(
-        config(), (channel("sensor.house", [0.5] * hours),), (), now, consumers.inputs()
+        config(),
+        (channel("sensor.house", [0.5] * hours),),
+        ForecastIssue((), now),
+        consumers.inputs(),
     )
     document = consumers.document()
     assert document["result"]["status"] == "partial_history"

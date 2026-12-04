@@ -10,6 +10,7 @@ from sqlalchemy import create_engine, event, select
 from open_energy_planner.appliances.ev.service import EVService
 from open_energy_planner.appliances.forecasting import (
     ConsumerForecasts,
+    ForecastIssue,
     build_components,
     parse_selection,
 )
@@ -267,7 +268,9 @@ def cache_consumer_history(consumers):
         ),
     )
     configuration = DemandConfiguration("Europe/Amsterdam", 3650, (EnergyTerm("sensor.house", 1),))
-    _, consumers.result = build_components(configuration, (household,), (), NOW, consumers.inputs())
+    _, consumers.result = build_components(
+        configuration, (household,), ForecastIssue((), NOW), consumers.inputs()
+    )
     assert consumers.result is not None
     return consumers.histories, consumers.history_import._chunks, consumers.result
 

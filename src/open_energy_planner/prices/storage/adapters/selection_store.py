@@ -3,7 +3,7 @@
 from itertools import batched
 from pathlib import Path
 
-from sqlalchemy import case, create_engine, func, inspect, select, tuple_
+from sqlalchemy import case, create_engine, func, inspect, null, select, tuple_, union_all
 from sqlalchemy.engine import URL, Engine
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -114,7 +114,14 @@ class SqlAlchemySelectionStore:
         scope = ACTUALS.c.area == area
         target = ACTUALS.c.target
         for keys in batched(latest, EVIDENCE_BATCH_ROWS):
-            existing = set(connection.scalars(select(target).where(scope, target.in_(keys))))
+            existing = {
+                row.target: (row.price, row.version)
+                for row in connection.execute(
+                    select(target, ACTUALS.c.price, ACTUALS.c.version).where(
+                        scope, target.in_(keys)
+                    )
+                )
+            }
             inserts = [
                 {
                     "area": area,
@@ -127,7 +134,11 @@ class SqlAlchemySelectionStore:
             ]
             if inserts:
                 connection.execute(ACTUALS.insert().values(inserts))
-            if replacements := {key: latest[key] for key in existing}:
+            if replacements := {
+                key: latest[key]
+                for key, evidence in existing.items()
+                if evidence != (latest[key].price, latest[key].version)
+            }:
                 self._replace_actuals(connection, scope, replacements)
 
     @staticmethod
@@ -172,27 +183,23 @@ class SqlAlchemySelectionStore:
                 connection.execute(self.pairs.insert().values(inserts))
 
     def _unseen_pair_keys(self, connection, area, keys):
-        """Read truth and existing receipts before inserting this bounded group."""
+        """Read truth and existing receipts in one bounded preflight."""
         target = ACTUALS.c.target
-        known = set(
-            connection.scalars(
-                select(target).where(ACTUALS.c.area == area, target.in_({key[2] for key in keys}))
-            )
-        )
-        candidates = tuple(key for key in keys if key[2] not in known)
-        if not candidates:
-            return ()
         table = self.pairs
         identity = table.c.bucket, table.c.cohort, table.c.target
-        retained = {
-            tuple(row)
-            for row in connection.execute(
-                select(*identity).where(
-                    table.c.area == area, tuple_(*identity).in_(candidates), *self._scope(table)
-                )
-            )
-        }
-        return tuple(key for key in candidates if key not in retained)
+        receipts = select(*identity).where(
+            table.c.area == area, tuple_(*identity).in_(keys), *self._scope(table)
+        )
+        truth = select(null(), null(), target).where(
+            ACTUALS.c.area == area, target.in_({key[2] for key in keys})
+        )
+        published, retained = set(), set()
+        for bucket, cohort, start in connection.execute(union_all(receipts, truth)):
+            if bucket is None:
+                published.add(start)
+            else:
+                retained.add((bucket, cohort, start))
+        return tuple(key for key in keys if key[2] not in published and key not in retained)
 
     def _assess_pending_buckets(self, connection, area, day, window_start, decide):
         """Append at most one daily assessment for each lead-time bucket."""

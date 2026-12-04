@@ -63,7 +63,7 @@ async def capture(hass, entity, power_entity, now):
     """Return paired fine statistics in kWh/W, keeping missing readings explicitly null."""
     end = now.replace(minute=now.minute // SAMPLE_MINUTES * SAMPLE_MINUTES, second=0, microsecond=0)
     start = end - timedelta(days=HISTORY_DAYS)
-    return await capture_range(hass, entity, power_entity, start, end, "5minute")
+    return await capture_range(hass, (entity, power_entity), RecorderWindow(start, end, "5minute"))
 
 
 def _paired_metadata(metadata, entity, power_entity):
@@ -110,14 +110,13 @@ def _paired_rows(energy_rows, power_rows, end, sample_seconds):
     ]
 
 
-async def capture_range(
-    hass, entity, power_entity, start, end, period, *, timeout_seconds=HISTORY_TIMEOUT_SECONDS
-):
+async def capture_range(hass, pair, window, *, timeout_seconds=HISTORY_TIMEOUT_SECONDS):
     """Read one bounded range through Recorder, keeping missing and signed-power faults unknown."""
     if "recorder" not in hass.config.components:
         return []
+    entity, power_entity = pair
     # Daily discovery retains the Recorder bucket that starts before its target.
-    sample_seconds = {"5minute": SAMPLE_SECONDS, "hour": HOUR_SECONDS, "day": 0}[period]
+    sample_seconds = {"5minute": SAMPLE_SECONDS, "hour": HOUR_SECONDS, "day": 0}[window.period]
 
     def read():
         """Query Recorder's public statistics API with its own unit conversion."""
@@ -126,17 +125,17 @@ async def capture_range(
             return []
         history = statistics_during_period(
             hass,
-            start,
-            end,
+            window.start,
+            window.end,
             {entity, power_entity},
-            period,
+            window.period,
             {"energy": "kWh", "power": "W"},
             {"mean", "sum"},
         )
         return _paired_rows(
             history.get(entity, []),
             history.get(power_entity, []),
-            end.timestamp(),
+            window.end.timestamp(),
             sample_seconds,
         )
 
@@ -217,7 +216,8 @@ async def _refresh_source(coordinator, key, device, now):
     try:
         await _refresh_recent_statistics(coordinator, key, synthetic, now)
         await _refresh_raw_states(coordinator, key, synthetic, now)
-        pending = await historical(coordinator, device, entity, power, synthetic, now)
+        source = HistorySource(key, synthetic, _hourly_end(now))
+        pending = await historical(coordinator, device, source)
         attempts[key] = now + timedelta(seconds=RETRY_SECONDS if pending else REFRESH_SECONDS)
     except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
         raise
@@ -242,7 +242,7 @@ async def _refresh_recent_statistics(coordinator, key, synthetic, now):
         if recent_key in attempts and now < attempts[recent_key]:
             continue
         try:
-            rows = await capture_range(coordinator.hass, entity, power, start, end, period)
+            rows = await capture_range(coordinator.hass, key, RecorderWindow(start, end, period))
             await coordinator.client.request(
                 "POST",
                 "/v1/appliances/history",
@@ -311,55 +311,86 @@ async def _report_scan_failure(coordinator, entity, power):
         _LOGGER.debug("Unable to report appliance history failure for %s", entity)
 
 
-async def historical(coordinator, device, entity, power, synthetic, now):
+def _hourly_end(now):
+    """Align the Recorder ceiling to the last completed hour."""
+    return now.replace(minute=0, second=0, microsecond=0)
+
+
+async def historical(coordinator, device, source):
     """Discover paired coverage and scan hourly forward and fine backward without assuming retention."""
-    client, hass = coordinator.client, coordinator.hass
     progress = device.get("history_import") or {}
-    available_end = now.replace(minute=0, second=0, microsecond=0)
-    target = available_end - timedelta(hours=HOURLY_COMPILATION_DELAY_HOURS)
-
-    async def status(phase, start=None, end=None, *, resolution="hour"):
-        """Report source-bound checkpoints through the authenticated appliance API."""
-        return await client.request(
-            "POST",
-            "/v1/appliances/history_scan",
-            {
-                "entity_id": entity,
-                "power_entity": power,
-                "phase": phase,
-                "start": start,
-                "end": end,
-                "resolution": resolution,
-            },
-        )
-
+    entity, power = source.pair
+    target = source.available_end - timedelta(hours=HOURLY_COMPILATION_DELAY_HOURS)
     first = progress.get("start")
     if not first:
-        await status("discovering")
-        first = await _first_paired_hour(hass, entity, power, target)
+        await _report_history_scan(coordinator.client, source.pair, "discovering")
+        first = await _first_paired_hour(coordinator.hass, entity, power, target)
         if first is None:
-            await status("unavailable")
+            await _report_history_scan(coordinator.client, source.pair, "unavailable")
             return False
-    source = HistorySource((entity, power), synthetic, available_end)
     pending_work = False
     for scan in HISTORY_SCAN_PASSES:
         if coordinator.closed:
-            return pending_work
-        response = await status("processing", first, target.isoformat(), resolution=scan.resolution)
-        pending = _device_pending_request(response, entity, scan)
-        if not pending:
-            continue
-        start, end = (datetime.fromisoformat(pending[name]) for name in ("read_start", "read_end"))
-        window = RecorderWindow(start, min(end, source.available_end), scan.resolution)
-        try:
-            response = await _send_history_batch(coordinator, source, scan, pending, window)
-            pending_work |= bool(_device_pending_request(response, entity, scan))
-        except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
-            raise
-        except (ClientError, OSError, ValueError, RuntimeError):
-            await status("failed", resolution=scan.resolution)
-            pending_work = True
+            break
+        response = await _report_history_scan(
+            coordinator.client,
+            source.pair,
+            "processing",
+            start=first,
+            end=target.isoformat(),
+            resolution=scan.resolution,
+        )
+        pending_work |= await _scan_pending_range(coordinator, source, scan, response)
     return pending_work
+
+
+async def _report_history_scan(client, pair, phase, **progress):
+    """Report one source-bound checkpoint through the authenticated appliance API."""
+    entity, power = pair
+    return await client.request(
+        "POST",
+        "/v1/appliances/history_scan",
+        {
+            "entity_id": entity,
+            "power_entity": power,
+            "phase": phase,
+            "start": None,
+            "end": None,
+            "resolution": "hour",
+            **progress,
+        },
+    )
+
+
+async def _scan_pending_range(coordinator, source, scan, response):
+    """Submit one valid pending range and mark a transient Recorder or upload failure."""
+    entity, power = source.pair
+    pending = _device_pending_request(response, entity, scan)
+    if not pending:
+        return False
+    start, end = (datetime.fromisoformat(pending[name]) for name in ("read_start", "read_end"))
+    window = RecorderWindow(start, min(end, source.available_end), scan.resolution)
+    try:
+        rows = await capture_range(coordinator.hass, source.pair, window)
+        updated = await coordinator.client.request(
+            "POST",
+            "/v1/appliances/" + scan.operation,
+            {
+                "entity_id": entity,
+                "power_entity": power,
+                "rows": rows,
+                "synthetic": source.synthetic,
+                **pending,
+            },
+        )
+        return bool(_device_pending_request(updated, entity, scan))
+    except (AuthenticationError, InstallationMismatchError, ReleaseMismatchError):
+        raise
+    except (ClientError, OSError, ValueError, RuntimeError):
+        await _report_history_scan(
+            coordinator.client, source.pair, "failed", resolution=scan.resolution
+        )
+        return True
 
 
 def _device_pending_request(response, entity, scan):
@@ -370,34 +401,12 @@ def _device_pending_request(response, entity, scan):
     return device.get(scan.request_field)
 
 
-async def _send_history_batch(coordinator, source, scan, pending, window):
-    """Read through Recorder availability and echo the original app-issued bounds."""
-    entity, power = source.pair
-    rows = await capture_range(
-        coordinator.hass, entity, power, window.start, window.end, window.period
-    )
-    return await coordinator.client.request(
-        "POST",
-        "/v1/appliances/" + scan.operation,
-        {
-            "entity_id": entity,
-            "power_entity": power,
-            "rows": rows,
-            "synthetic": source.synthetic,
-            **pending,
-        },
-    )
-
-
 async def _first_paired_hour(hass, entity, power, target):
     """Find the first paired Recorder coverage hour strictly before the scan target."""
     available = await capture_range(
         hass,
-        entity,
-        power,
-        HISTORY_EPOCH,
-        target,
-        "day",
+        (entity, power),
+        RecorderWindow(HISTORY_EPOCH, target, "day"),
         timeout_seconds=HISTORY_DISCOVERY_TIMEOUT_SECONDS,
     )
     paired = [row for row in available if row["power_w"] is not None and row["kwh"] is not None]

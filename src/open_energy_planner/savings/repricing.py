@@ -16,7 +16,7 @@ from ..contracts.export_meter import export_identity
 from ..contracts.model import TariffEvidence
 from ..installation.model import slice_interval
 from ..installation.valuation import derive
-from .accounting import bill, find_counter_seed, inventory
+from .accounting import BonusUsage, bill, find_counter_seed, inventory
 from .context import physical_context
 from .forecast import comparison
 
@@ -65,11 +65,10 @@ def _activity_horizon(snapshot):
 
 @dataclass(frozen=True)
 class BillingWindow:
-    """Temporal and initial-meter evidence shared by expected billing and measured interval billing."""
+    """Exact bounds of one archived flow interval."""
 
     start: datetime
     end: datetime
-    meter_start: dict
 
 
 def key(value):
@@ -276,17 +275,18 @@ def _reprice_flow_costs(expected_intervals, bill_interval, original_reference, c
         name: {"purchase": 0.0, "sale": 0.0, "bonus": 0.0, "grid_cash": 0.0}
         for name in ("ems", "reference")
     }
+    usage = {name: BonusUsage(state, (), {}) for name, state in counters.items()}
     for index, (step, flow) in enumerate(expected_intervals):
-        window = BillingWindow(step.start, step.start + timedelta(hours=step.duration_h), {})
+        window = BillingWindow(step.start, step.start + timedelta(hours=step.duration_h))
         actual = bill_interval(
-            window, flow["grid_import"], flow["grid_export"], counters["ems"], ()
+            window, (flow["grid_import"], flow["grid_export"]), bonus_usage=usage["ems"]
         )
         for name in totals["ems"]:
             totals["ems"][name] += actual[name]
         if original_reference:
             ref = original_reference["reference"][index]
             result = bill_interval(
-                window, ref["import_kwh"], ref["export_kwh"], counters["reference"], ()
+                window, (ref["import_kwh"], ref["export_kwh"]), bonus_usage=usage["reference"]
             )
             for name in totals["reference"]:
                 totals["reference"][name] += result[name]

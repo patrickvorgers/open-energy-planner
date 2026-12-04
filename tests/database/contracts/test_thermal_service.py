@@ -12,7 +12,11 @@ from sqlalchemy import create_engine
 
 from open_energy_planner.appliances.cycles.service import ApplianceService
 from open_energy_planner.appliances.ev.service import EVService
-from open_energy_planner.appliances.forecasting import ConsumerForecasts, build_components
+from open_energy_planner.appliances.forecasting import (
+    ConsumerForecasts,
+    ForecastIssue,
+    build_components,
+)
 from open_energy_planner.appliances.thermal.service import ThermalService
 from open_energy_planner.demand.calculation.model import DemandConfiguration, EnergyTerm
 from open_energy_planner.history.model import EnergyHistory, EnergyHour
@@ -553,8 +557,7 @@ def test_unrelated_short_history_keeps_ready_boiler_and_unmodelled_household_loa
     candidate, result = build_components(
         DemandConfiguration("Europe/Amsterdam", 8760, (EnergyTerm("sensor.house", 1),)),
         (history("sensor.house", 1, 35 * 24),),
-        (),
-        NOW,
+        ForecastIssue((), NOW),
         consumers.inputs(),
     )
     assert candidate.model == "consumer-composite-v1"
