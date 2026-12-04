@@ -714,7 +714,7 @@ def component(
         provide promotion evidence. Unreadable comparison evidence keeps the baseline.
     """
     from open_energy_planner.forecast_selection import device_history as replay
-    from open_energy_planner.forecast_selection.accuracy import choose_daily
+    from open_energy_planner.forecast_selection.accuracy import DailyComparison, choose_daily
 
     if not component_history_ready(configuration, samples):
         raise ValueError("At least seven complete days covering every hour are required")
@@ -742,13 +742,15 @@ def component(
         replays = replay.current_replays(replay_evidence, family, replay_windows)
     selection = choose_daily(
         documents,
-        _component_selection_identity(configuration, boundary, models),
-        configuration.timezone,
-        {name: forecast_document(forecast) for name, forecast in forecasts.items()},
-        {sample.start: sample.residual_kwh for sample in samples},
-        now,
-        excluded_dates=excluded_dates,
-        replays=replays,
+        DailyComparison(
+            _component_selection_identity(configuration, boundary, models),
+            configuration.timezone,
+            {name: forecast_document(forecast) for name, forecast in forecasts.items()},
+            {sample.start: sample.residual_kwh for sample in samples},
+            now,
+            excluded_dates=excluded_dates,
+            replays=replays,
+        ),
     )
     if _needs_component_replay(replay_jobs, documents, replay_windows, models):
         replay_inputs = replay.DeviceReplayInputs(
