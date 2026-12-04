@@ -24,6 +24,7 @@ from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
     archive_engine,
 )
 from tests.database.support.backends import BACKENDS
+from tests.database.support.query_evidence import executed_sql
 from tests.database.support.reference_links import LINK_ROWS
 from tests.ha_contract.support.commands import command_plan
 
@@ -140,13 +141,8 @@ def test_plan_acknowledgement_updates_only_the_runtime_checkpoint(archive):
     plan_id = document["plan_id"]
     repository.state["plan"] = document
     repository.save()
-    statements = []
 
-    def capture(_connection, _cursor, statement, _parameters, _context, _many):
-        """Collect SQL for the first acknowledgement and its idempotent retry."""
-        statements.append(statement)
-
-    async def record_and_retry():
+    async def record_and_retry(statements):
         """Submit the same plan receipt twice and inspect both attempts."""
         app = web.Application()
         register_acknowledgement(app, repository, None, asyncio.Lock())
@@ -159,11 +155,8 @@ def test_plan_acknowledgement_updates_only_the_runtime_checkpoint(archive):
                 assert len(statements) == expected_writes, statements
                 assert all(query.startswith("UPDATE oep_archive_state ") for query in statements)
 
-    event.listen(engine, "before_cursor_execute", capture)
-    try:
-        asyncio.run(record_and_retry())
-    finally:
-        event.remove(engine, "before_cursor_execute", capture)
+    with executed_sql(engine) as statements:
+        asyncio.run(record_and_retry(statements))
 
     restored = SqlPlanRepository(root, engine=engine)
     assert restored.committed_control_state()["acknowledged_plan"] == plan_id
@@ -179,12 +172,12 @@ def test_failed_plan_acknowledgement_rolls_back_checkpoint_and_can_retry(archive
     repository.state["plan"] = active
     repository.save()
 
-    def fail_checkpoint(_connection, _cursor, statement, _parameters, _context, _many):
+    def fail_checkpoint(*, statement, **_context):
         """Raise after the write so rollback must undo the checkpoint update."""
         if statement.startswith("UPDATE oep_archive_state "):
             raise IntegrityError("synthetic receipt failure", {}, RuntimeError())
 
-    event.listen(engine, "after_cursor_execute", fail_checkpoint)
+    event.listen(engine, "after_cursor_execute", fail_checkpoint, named=True)
     try:
         with pytest.raises(OSError, match="receipt was not recorded"):
             repository.record_plan_acknowledgement(active["plan_id"])

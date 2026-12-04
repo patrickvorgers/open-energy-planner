@@ -9,7 +9,6 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
-from sqlalchemy import event
 
 from open_energy_planner.app import _prepare_live_appliances
 from open_energy_planner.appliances.ev.ere import (
@@ -41,6 +40,7 @@ from open_energy_planner.savings.windows import plan_ere_interval_credits, windo
 from open_energy_planner.solar.calculation.model import SolarInverter
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 from tests.app.ev.support.solver import START, solve, work
+from tests.database.support.query_evidence import executed_sql
 
 ZONE = "Europe/Amsterdam"
 YEAR_START = datetime(2025, 12, 31, 23, tzinfo=UTC)
@@ -355,23 +355,15 @@ async def _acknowledge_ere_plan(repository, document):
     configuration = SimpleNamespace(revision=document["config_revision"])
     live = SimpleNamespace(configuration=configuration)
     clock = SimpleNamespace(now=lambda _zone: START, fromisoformat=datetime.fromisoformat)
-    statements = []
-
-    def capture(_connection, _cursor, statement, _parameters, _context, _many):
-        """Collect every SQL statement issued by the real ERE plan receipt."""
-        statements.append(statement)
 
     app = web.Application()
     plan_api.register_acknowledgement(app, repository, live, asyncio.Lock())
-    event.listen(repository.engine, "before_cursor_execute", capture)
-    try:
+    with executed_sql(repository.engine) as statements:
         async with TestClient(TestServer(app)) as client:
             with patch.object(plan_api, "datetime", clock):
                 async with client.post("/v1/ack", json={"plan_id": document["plan_id"]}) as receipt:
                     assert receipt.status == 200
                     assert await receipt.json() == {"accepted": True}
-    finally:
-        event.remove(repository.engine, "before_cursor_execute", capture)
     assert len(statements) == 1, statements
     assert statements[0].startswith("UPDATE oep_archive_state ")
 

@@ -1020,18 +1020,22 @@ def test_predicted_hold_release_expires_the_live_command_plan(release_source, fo
     document = plan_document(replace(snapshot, problem=inputs), result, costs, NOW)
     assert document["steps"][0]["devices"]["battery"]["power_w"] == 0
     assert document["steps"][0]["grid_control_mode"] == "inactive"
-    released_step = document["steps"][1]
-    assert released_step["grid_control_mode"] == ("zero_grid" if follow_grid else "inactive")
-    assert released_step["devices"]["battery"] == {
-        "kind": "battery",
-        "mode": "follow_grid_target" if follow_grid else "fixed_power",
-        "power_w": None if follow_grid else 4000,
-    }
+    _assert_released_battery_commands(document["steps"][1], follow_grid)
     assert document["valid_until"] == deadline.isoformat()
     assert document["battery_calibration"]["battery"] == {
         "hold_hours": 0.25 if scheduled else 3,
         "hold_until": deadline.isoformat(),
         "estimated": scheduled,
+    }
+
+
+def _assert_released_battery_commands(step, follow_grid):
+    """Check that the released battery returns to its configured command mode."""
+    assert step["grid_control_mode"] == ("zero_grid" if follow_grid else "inactive")
+    assert step["devices"]["battery"] == {
+        "kind": "battery",
+        "mode": "follow_grid_target" if follow_grid else "fixed_power",
+        "power_w": None if follow_grid else 4000,
     }
 
 
