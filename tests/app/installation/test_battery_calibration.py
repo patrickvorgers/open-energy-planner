@@ -977,16 +977,17 @@ def test_frozen_calibration_window_requires_valid_bounds(changes, message):
 
 
 @pytest.mark.planner_scenario
-@pytest.mark.parametrize("scheduled", [False, True])
+@pytest.mark.parametrize("release_source", ["measured", "scheduled", "legacy"])
 @pytest.mark.parametrize("follow_grid", [False, True])
-def test_predicted_hold_release_expires_the_live_command_plan(scheduled, follow_grid):
-    """Expire before fixed discharge or local regulation despite zero forecast flow."""
+def test_predicted_hold_release_expires_the_live_command_plan(release_source, follow_grid):
+    """Expire before discharge or grid following for measured and both predicted hold formats."""
     from open_energy_planner.installation.commands import plan_document
     from open_energy_planner.synthetic import capture
 
     original = problem(interval_count=4)
     original_unit = original.batteries[0]
     deadline = NOW + timedelta(minutes=15)
+    scheduled = release_source != "measured"
     calibration = (
         {
             "calibration_charge": True,
@@ -1013,6 +1014,8 @@ def test_predicted_hold_release_expires_the_live_command_plan(scheduled, follow_
     )
     result = HighsSolver().solve(inputs)
     assert result.status == Status.OPTIMAL, result
+    if release_source == "legacy":
+        result = replace(result, plan=replace(result.plan, calibration_starts=None))
     costs = validate(inputs, result.plan)
     document = plan_document(replace(snapshot, problem=inputs), result, costs, NOW)
     assert document["steps"][0]["devices"]["battery"]["power_w"] == 0

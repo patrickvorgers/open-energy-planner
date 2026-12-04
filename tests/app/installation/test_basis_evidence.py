@@ -130,18 +130,24 @@ def test_measured_hold_and_completion_change_the_real_planning_directive():
         assert released.problem.batteries[0].calibration_hold_until is None
         assert released.forecast_version == uncalibrated.forecast_version
         assert calibration.document(battery, hold_until)["completed_at"] == hold_until.isoformat()
+        assert "battery_calibration" not in _publish_first_interval(released, hold_until)
     finally:
         engine.dispose()
 
 
-def _assert_published_hold(basis, start, hold_until):
-    """Solve the first quarter, validate executable watts and restore the archived deadline."""
+def _publish_first_interval(basis, start):
+    """Run the real solver and validator before projecting current battery commands."""
     problem = replace(basis.problem, intervals=basis.problem.intervals[:1])
     result = HighsSolver().solve(problem)
     assert result.status == Status.OPTIMAL, result
     validate(problem, result.plan)
     snapshot = replace(capture(now=start), problem=problem)
-    document = plan_document(snapshot, result, result.plan.costs, start)
+    return plan_document(snapshot, result, result.plan.costs, start)
+
+
+def _assert_published_hold(basis, start, hold_until):
+    """Keep fixed watts and the archived deadline throughout the observed hold."""
+    document = _publish_first_interval(basis, start)
     (step,) = document["steps"]
     assert step["devices"]["battery"] == {"kind": "battery", "mode": "fixed_power", "power_w": 0}
     assert physical_context(document).batteries[0].calibration_hold_until == hold_until
