@@ -8,7 +8,11 @@ from pathlib import Path
 import pytest
 from playwright.sync_api import expect
 
-from tests.frontend.browser.activity_fixture import ACTIVITY_SCENARIO_TIME
+from tests.frontend.browser.activity_fixture import (
+    ACTIVITY_SCENARIO_TIME,
+    open_activity_with_held_snapshot,
+    release_activity_snapshot,
+)
 from tests.frontend.browser.helpers import (
     TOKEN,
     choose_day,
@@ -1405,18 +1409,7 @@ def test_initial_snapshot_reuses_the_history_page_until_activity_changes(app_pag
     """A held initial snapshot needs a second history read only when unseen work was recorded."""
     page, url = app_page
     discover(page, url)
-    page.goto(url + "/activity")
-    initial_events = []
-    history = []
-
-    def record_history(request):
-        if "/v1/activities?" in request.url:
-            history.append(request)
-
-    page.route("**/v1/events", lambda route: initial_events.append(route))
-    page.on("request", record_history)
-    page.get_by_label("Installation API token").fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    initial_events, history = open_activity_with_held_snapshot(page, url)
     expect(page.locator("#activity-list .activity-row")).to_have_count(25)
     wait_for_product_reads(page)
     assert len(history) == 1
@@ -1425,12 +1418,7 @@ def test_initial_snapshot_reuses_the_history_page_until_activity_changes(app_pag
             url + "/_test/activity", headers={"Authorization": f"Bearer {TOKEN}"}
         )
         assert response.ok
-    snapshot = page.request.get(url + "/v1/events", headers={"Authorization": f"Bearer {TOKEN}"})
-    assert snapshot.ok
-    (route,) = initial_events
-    route.fulfill(json=snapshot.json())
-    expect(page.locator("#activity-health")).to_contain_text("Jeroen.nl")
-    wait_for_product_reads(page)
+    release_activity_snapshot(page, url, initial_events)
     assert len(history) == (2 if new_activity else 1)
     if new_activity:
         expect(page.locator("#activity-list")).to_contain_text("Live weather refresh")

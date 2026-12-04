@@ -3,7 +3,11 @@
 import pytest
 from playwright.sync_api import expect
 
-from tests.frontend.browser.activity_fixture import ACTIVITY_SCENARIO_TIME
+from tests.frontend.browser.activity_fixture import (
+    ACTIVITY_SCENARIO_TIME,
+    open_activity_with_held_snapshot,
+    release_activity_snapshot,
+)
 from tests.frontend.browser.helpers import TOKEN, discover, wait_for_product_reads
 
 
@@ -19,17 +23,7 @@ def test_price_expiry_refreshes_only_the_startup_page_that_missed_its_outcome(ap
     assert started.ok, started.text()
     identity = started.json()["activity_id"]
 
-    page.goto(url + "/activity")
-    initial_events, history = [], []
-
-    def record_history(request):
-        if "/v1/activities?" in request.url:
-            history.append(request)
-
-    page.route("**/v1/events", lambda route: initial_events.append(route))
-    page.on("request", record_history)
-    page.get_by_label("Installation API token").fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
+    initial_events, history = open_activity_with_held_snapshot(page, url)
     state = page.locator(f'[data-activity-id="{identity}"] .activity-state')
     expect(state).to_have_text("Running")
     wait_for_product_reads(page)
@@ -40,12 +34,7 @@ def test_price_expiry_refreshes_only_the_startup_page_that_missed_its_outcome(ap
             url + "/_test/market-price-activity/rollover", headers=headers
         )
         assert corrected.ok, corrected.text()
-    snapshot = page.request.get(url + "/v1/events", headers=headers)
-    assert snapshot.ok
-    (route,) = initial_events
-    route.fulfill(json=snapshot.json())
-    expect(page.locator("#activity-health")).to_contain_text("Jeroen.nl")
-    wait_for_product_reads(page)
+    release_activity_snapshot(page, url, initial_events)
     expect(state).to_have_text("Cancelled" if rollover else "Running", timeout=5000)
     assert len(history) == (2 if rollover else 1)
     state.locator("..").screenshot(

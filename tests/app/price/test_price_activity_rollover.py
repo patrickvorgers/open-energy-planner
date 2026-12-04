@@ -90,6 +90,18 @@ def test_ha_price_rollover_closes_only_the_expired_delivery_request(tmp_path, mo
         asyncio.run(scenario(repository))
 
 
+async def _accept_initial_market_prices(source, service, clock, days):
+    """Seed complete tariffs through the original HA request identities before correction."""
+    opening = clock[0]
+    source.receive(report(source, opening), opening)
+    await service.refresh(opening)
+    original_responses = [response(source, day, opening) for day in days]
+    clock[0] += timedelta(minutes=31)
+    received_at = clock[0]
+    source.receive({**report(source, received_at), "responses": original_responses}, received_at)
+    await service.refresh(received_at)
+
+
 def test_ha_price_rollover_closes_an_unfinished_optional_correction(tmp_path):
     """Stop waiting once the correction window ends and keep the already accepted current tariffs."""
 
@@ -109,15 +121,7 @@ def test_ha_price_rollover_closes_an_unfinished_optional_correction(tmp_path):
         service.events = events
         owner = service.activity_owner(source)
         try:
-            source.receive(report(source, opening), opening)
-            await service.refresh(opening)
-            original_responses = [response(source, day, opening) for day in (yesterday, today)]
-            clock[0] += timedelta(minutes=31)
-            received_at = clock[0]
-            source.receive(
-                {**report(source, received_at), "responses": original_responses}, received_at
-            )
-            await service.refresh(received_at)
+            await _accept_initial_market_prices(source, service, clock, (yesterday, today))
             assert service.complete(yesterday) and service.complete(today)
             accepted = prices.load()
             assert not events.running

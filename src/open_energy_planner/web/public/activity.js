@@ -263,6 +263,11 @@ function historyCovers(snapshot) {
     return historyCursor && cursor && historyCursor.epoch === cursor.epoch && historyCursor.sequence >= cursor.sequence;
 }
 
+/** Only the current navigation can recover evidence missed while its page was loading. */
+function historyNeedsReplay(version) {
+    return version === generation && pendingSnapshot && !historyCovers(pendingSnapshot);
+}
+
 /** Restore focus only when disabling a pagination button caused it to move to the document body. */
 function restorePaginationFocus(focusedPageControl) {
     if (!focusedPageControl || document.activeElement !== document.body) return;
@@ -290,7 +295,7 @@ async function load(page = 0) {
                 if (version !== generation) return;
                 applyHistoryPage(result, page);
             } catch {if (version === generation) loadProblem = historyFailure;}
-        } while (version === generation && pendingSnapshot && !historyCovers(pendingSnapshot));
+        } while (historyNeedsReplay(version));
     } finally {
         if (version === generation) {
             loading = false; requestedPage = pageIndex; render();
