@@ -123,7 +123,8 @@ def test_overlapping_sources_batch_projection_without_collapsing_replay(selectio
     adapter, area = selection_store
     engine = adapter.engine
     SCHEMA.create_all(engine)
-    store = PriceStore(SqlDocuments(engine, "prices"))
+    documents = SqlDocuments(engine, "prices")
+    store = PriceStore(documents)
     start = datetime(2026, 11, 17, tzinfo=UTC)
     quarter = timedelta(minutes=15)
     point = PricePoint(start, start + quarter, -0.05, PriceKind.PUBLISHED, 15)
@@ -144,7 +145,8 @@ def test_overlapping_sources_batch_projection_without_collapsing_replay(selectio
         points=equal_receipt.points[:1],
     )
     later_repeat = replace(provenance, received_at=start + 3 * quarter)
-    corrected = replace(provenance, received_at=start + 2 * quarter, points=(point,))
+    delayed = replace(provenance, received_at=start + 2 * quarter, points=(point,))
+    fresh = replace(delayed, received_at=start + 4 * quarter)
     observed = Counter()
 
     def capture(_connection, _cursor, statement, _parameters, _context, many):
@@ -160,10 +162,10 @@ def test_overlapping_sources_batch_projection_without_collapsing_replay(selectio
         store.save((first, next_source))
         initial = observed.copy()
         observed.clear()
-        store.save((equal_receipt, older, provenance, later_repeat, corrected, other_currency))
+        store.save((equal_receipt, older, provenance, later_repeat, delayed, other_currency))
         combined = observed.copy()
         observed.clear()
-        store.save((corrected, other_currency))
+        store.save((later_repeat, delayed, other_currency))
         repeated = observed.copy()
     finally:
         event.remove(engine, "before_cursor_execute", capture)
@@ -174,9 +176,9 @@ def test_overlapping_sources_batch_projection_without_collapsing_replay(selectio
         (row.currency, row.start): (row.price, row.version, row.received_at) for row in prices
     } == {
         ("EUR", start_key): (
-            -0.05,
-            corrected.version,
-            corrected.received_at.isoformat(timespec="microseconds"),
+            -0.08,
+            provenance.version,
+            later_repeat.received_at.isoformat(timespec="microseconds"),
         ),
         ("EUR", next_key): (0.2, equal_receipt.version, start_key),
         ("GBP", start_key): (-0.05, other_currency.version, start_key),
@@ -186,11 +188,10 @@ def test_overlapping_sources_batch_projection_without_collapsing_replay(selectio
         ("EUR", next_key, next_source.version),
         ("EUR", start_key, equal_receipt.version),
         ("EUR", next_key, equal_receipt.version),
-        ("EUR", start_key, corrected.version),
         ("GBP", start_key, other_currency.version),
     ]
     assert [row.sequence for row in replay] == list(
-        range(replay[0].sequence, replay[0].sequence + 6)
+        range(replay[0].sequence, replay[0].sequence + 5)
     )
     assert initial == {
         ("SELECT", PUBLISHED_EVENTS.name): 1,
@@ -206,3 +207,24 @@ def test_overlapping_sources_batch_projection_without_collapsing_replay(selectio
         ("INSERT", PUBLISHED_EVENTS.name): 1,
     }
     assert repeated == {("SELECT", PUBLISHED_PRICES.name): 2}
+
+    assert later_repeat.version == provenance.version
+    assert (
+        documents.read(f"{provenance.version}.json")["received_at"]
+        == provenance.received_at.isoformat()
+    )
+    assert PriceStore(documents).load() == (provenance, delayed, other_currency)
+    assert snapshot(engine, area) == (prices, replay)
+
+    store.save((fresh,))
+    corrected, recorded = snapshot(engine, area)
+    fresh_row = next(row for row in corrected if row.currency == "EUR" and row.start == start_key)
+    assert (fresh_row.price, fresh_row.version, fresh_row.received_at) == (
+        -0.05,
+        fresh.version,
+        fresh.received_at.isoformat(timespec="microseconds"),
+    )
+    assert recorded[:-1] == replay
+    assert (recorded[-1].version, recorded[-1].sequence) == (fresh.version, replay[-1].sequence + 1)
+    assert PriceStore(documents).load() == (delayed,)
+    assert snapshot(engine, area) == (corrected, recorded)

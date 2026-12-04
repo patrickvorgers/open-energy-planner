@@ -1224,10 +1224,12 @@ Saving or reloading the SQL-backed normalized price cache reads existing
 published points in batches by area, currency and interval start. Sources are
 applied in their supplied order inside the owning transaction. Adjacent sources
 with the same market and currency share a read of their distinct interval starts.
-A later source wins when receipt times match. Only the final projection for each
-interval in that group is written. Each change to price or interval end still
-records its own ordered event. Reload can repair missing or outdated projection
-rows and records a new event for each missing point.
+A later source wins when receipt times match. A newer observation of the same
+source version advances the projection receipt and preserves the version's
+original archived receipt. Only the final projection for each interval in that
+group is written. Each change to price or interval end still records its own
+ordered event. Reload can repair missing or outdated projection rows and records
+a new event for each missing point.
 
 ### `oep_published_price_events`
 

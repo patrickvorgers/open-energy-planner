@@ -16,8 +16,9 @@ def retain(connection, series):
     """Apply published corrections and ordered replay events in the caller's transaction.
 
     Ignore strictly older receipts. At equal receipt times, later sources in
-    the supplied order take precedence. Emit a replay event for a new point or
-    a change in price or end time. A provenance-only change updates the projection.
+    the supplied order take precedence. A newer receipt updates the projection
+    even when its source version and quote match. Emit a replay event for a new
+    point or a change in price or end time.
 
     Original versions remain in the price archive. Historical settlement reads
     the current projection and retains its exact source version.
@@ -76,8 +77,7 @@ def _apply_publications(publications, final, events):
         if previous is not None and previous["received_at"] > values["received_at"]:
             continue
         changed_quote = not _same_quote(previous, values)
-        if changed_quote or previous["version"] != values["version"]:
-            final[start] = values
+        final[start] = values
         if changed_quote:
             events.append({key: values[key] for key in ("area", "currency", "start", "version")})
 
