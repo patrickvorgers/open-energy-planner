@@ -550,22 +550,25 @@ class PriceService:
 
     async def _retire_expired_publications(self, today):
         """Close pending activities for delivery days no longer polled by this service."""
+        for request_key in tuple(self.activity_requests):
+            _, day = request_key
+            if day is not None and day < today:
+                await self._cancel_publication_activity(
+                    request_key,
+                    f"The {day.isoformat()} delivery day ended before the requested market prices arrived.",
+                )
+
+    async def _cancel_publication_activity(self, request_key, detail):
+        """Finish one waiting publication without changing source availability."""
         if self.events is None:
             return
 
         from ..activities.events import Outcome
 
-        for request_key, identity in self.activity_requests.copy().items():
-            _, day = request_key
-            if day is None or day >= today:
-                continue
-            if identity in self.events.running:
-                await self.events.finish(
-                    identity,
-                    Outcome.CANCELLED,
-                    f"The {day.isoformat()} delivery day ended before the requested market prices arrived.",
-                )
-            self.activity_requests.pop(request_key, None)
+        identity = self.activity_requests.get(request_key)
+        if identity in self.events.running:
+            await self.events.finish(identity, Outcome.CANCELLED, detail)
+        self.activity_requests.pop(request_key, None)
 
     def _publication_retry_due(self, day, now, correction):
         """Admit a scheduled correction even when an earlier missing-day retry was recent."""
@@ -581,6 +584,10 @@ class PriceService:
         """Keep published-day completeness, retry and correction rules together."""
         issue_key = f"published:{day.isoformat()}"
         if self.complete(day) and not correction:
+            await self._cancel_publication_activity(
+                (self.activity_owner(self.published), day),
+                f"Waiting ended. Complete market prices for {day.isoformat()} are already available.",
+            )
             self.issues.pop(issue_key, None)
             return
         if not self._publication_retry_due(day, now, correction):

@@ -28,8 +28,9 @@ A comparison becomes Completed only after its capture or evaluation is committed
 Price details name the actual adapter, market and usable coverage. Original
 source expiry remains authoritative. Failure details explain whether retained
 input or a baseline remains usable and its impact. A pending delivery-day
-request is Cancelled when that market day ends. Requests for the new market
-day keep their existing execution identities.
+request is Cancelled when that market day ends. If a day already has complete
+prices, its pending correction is Cancelled when the correction window ends.
+Still-needed requests for the new market day keep their execution identities.
 
 Availability is separate. **Unknown** means the producer has not established its
 current state. **Available**, **Degraded** and **Unavailable** are source-owned
