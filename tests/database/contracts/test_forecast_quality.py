@@ -1927,14 +1927,16 @@ def test_solar_day_api_combines_original_weather_and_independent_satellite_cache
         assert len(result["sources"]) == 1
         return result["sources"][0]
 
+    def energy_hours(rows):
+        """Project the compared hour boundaries and energy independently of radiation."""
+        fields = ("start", "end", "predicted_kwh", "measured_kwh")
+        return [tuple(row[field] for field in fields) for row in rows]
+
     def assert_hourly_forecast(hourly, roof):
         """Match every production hour while preserving real zeroes and irradiance gaps."""
         assert [row["satellite_w_m2"] for row in hourly["hours"][:3]] == [0, None, 300]
         assert hourly["hours"][0]["forecast_w_m2"] == 100
-        assert len(hourly["hours"]) == len(roof["rows"])
-        for actual, expected in zip(hourly["hours"], roof["rows"], strict=True):
-            for key in ("start", "end", "predicted_kwh", "measured_kwh"):
-                assert actual[key] == expected[key]
+        assert energy_hours(hourly["hours"]) == energy_hours(roof["rows"])
         assert hourly["irradiance"]["observed_hours"] == 2
         assert "weather_location" not in hourly
 
@@ -1974,6 +1976,24 @@ def test_solar_day_api_combines_original_weather_and_independent_satellite_cache
         assert recovered["daily"] == roof["daily"]
         assert source.calls == 2
         return documents, key, saved
+
+    async def verify_optional_mcp_radiation(client, read_token, roof, storage):
+        """Malformed retained JSON cannot hide accepted energy evidence or contact the provider."""
+        documents, key, _saved = storage
+        retained = documents.read(key)
+        calls = source.calls
+        expected = energy_hours(roof["rows"])
+        assert any(pv is not None and actual is not None for _, _, pv, actual in expected)
+        try:
+            for malformed in (["damaged"], 7, None):
+                documents.write(key, malformed)
+                result = await mcp_hourly(client, read_token)
+                assert "Satellite archive unavailable" in result["irradiance"]["issue"]
+                assert all(row["satellite_w_m2"] is None for row in result["hours"])
+                assert energy_hours(result["hours"]) == expected
+            assert source.calls == calls
+        finally:
+            documents.write(key, retained)
 
     async def verify_empty_satellite_receipt(client, path, headers, roof, reference, storage):
         """Cache an empty receipt and restore coverage without changing forecast scores."""
@@ -2051,6 +2071,7 @@ def test_solar_day_api_combines_original_weather_and_independent_satellite_cache
                     storage = await verify_satellite_recovery(
                         client, path, headers, roof, reference
                     )
+                    await verify_optional_mcp_radiation(client, read_token, roof, storage)
                     await verify_empty_satellite_receipt(
                         client, path, headers, roof, reference, storage
                     )
