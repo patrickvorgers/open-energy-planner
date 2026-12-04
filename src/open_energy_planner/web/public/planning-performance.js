@@ -143,9 +143,9 @@ function solverAttemptFacts(row) {
   ev_service_unproven: "EV charging schedule could not be verified",
  };
  return [
-  ["Primary attempt", `${seconds(attempt.primary_seconds)} elapsed · ${seconds(attempt.primary_budget_seconds)} solver budget`],
+  ["Primary attempt", `${seconds(attempt.primary_seconds)} elapsed: Solver budget ${seconds(attempt.primary_budget_seconds)}`],
   ["Primary stop reason", reason[attempt.primary_reason] || "Unavailable"],
-  ["Fallback attempt", `${seconds(attempt.fallback_seconds)} elapsed · ${seconds(attempt.fallback_budget_seconds)} solver budget`],
+  ["Fallback attempt", `${seconds(attempt.fallback_seconds)} elapsed: Solver budget ${seconds(attempt.fallback_budget_seconds)}`],
   ["Fallback stop reason", optionLabel(attempt.fallback_reason)],
  ];
 }

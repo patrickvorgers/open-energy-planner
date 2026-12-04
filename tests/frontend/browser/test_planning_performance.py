@@ -36,13 +36,11 @@ def test_daily_calculation_chart_dialog_and_day_navigation(app_page):
     page.locator("#performance-chart").press("End")
     page.locator("#performance-chart").press("Enter")
     expect(dialog.locator("#calculation-summary")).to_contain_text("not recorded")
-    expect(dialog.locator("#calculation-facts")).to_contain_text(
-        "4 s elapsed · 120 s solver budget"
-    )
+    expect(dialog.locator("#calculation-facts")).to_contain_text("4 s elapsed: Solver budget 120 s")
     expect(dialog.locator("#calculation-facts")).to_contain_text(
         "EV charging schedule could not be verified"
     )
-    expect(dialog.locator("#calculation-facts")).to_contain_text("2 s elapsed · 30 s solver budget")
+    expect(dialog.locator("#calculation-facts")).to_contain_text("2 s elapsed: Solver budget 30 s")
     expect(dialog.locator("#calculation-facts")).to_contain_text("Optimal")
     dialog.get_by_text("Calculation details", exact=True).click()
     facts = dialog.locator("#calculation-facts")
