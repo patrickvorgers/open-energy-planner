@@ -14,6 +14,7 @@ from .recovery import set_time_budget
 
 CALIBRATION_PRIORITY_TOLERANCE = 1e-8
 CALIBRATION_PROBE_SECONDS = 1.0
+CALIBRATION_COST_SEED_SECONDS = 0.6
 
 
 def _hold_options(context, unit, variables, group_starts):
@@ -163,7 +164,7 @@ def _probe_choices(context, unit, options):
     return tuple(dict.fromkeys(int(row[2]) for row in best))
 
 
-def _zero_penalty_witness(model, bindings, deadline):
+def _zero_penalty_witness(model, bindings, penalty, financial, deadline):
     """Prove a zero calibration penalty with bounded fixed-start feasibility solves."""
     if len(bindings) != 1:
         return None
@@ -187,12 +188,28 @@ def _zero_penalty_witness(model, bindings, deadline):
                     candidate.value_valid
                     and abs(native.getObjectiveValue()) <= CALIBRATION_PRIORITY_TOLERANCE
                 ):
-                    return list(candidate.col_value)
+                    native.addConstr(penalty <= CALIBRATION_PRIORITY_TOLERANCE)
+                    return _cost_seed(native, financial, candidate, deadline)
         finally:
             for choice in choices:
                 if native.changeColBounds(choice, 0, 1) != highspy.HighsStatus.kOk:
                     raise ValueError("Rejected restored calibration bounds")
     return None
+
+
+def _cost_seed(native, financial, witness, deadline):
+    """Use spare time to improve the feasible incumbent while its hold is fixed."""
+    columns = list(witness.col_value)
+    remaining = min(CALIBRATION_COST_SEED_SECONDS, (deadline - perf_counter()) / 10)
+    if remaining <= 0:
+        return columns
+    native.setObjective(*financial)
+    set_time_budget(native, remaining)
+    if native.run() != highspy.HighsStatus.kError:
+        candidate = native.getSolution()
+        if candidate.value_valid:
+            return list(candidate.col_value)
+    return columns
 
 
 def extract_starts(context, batteries, values):
@@ -241,7 +258,7 @@ def prioritize_calibration(model, deadline):
     )
     try:
         native.setObjective(penalty)
-        columns = _zero_penalty_witness(model, bindings, deadline)
+        columns = _zero_penalty_witness(model, bindings, penalty, (objective, sense), deadline)
         if columns is None:
             remaining = deadline - perf_counter()
             if remaining <= 0:
@@ -260,9 +277,7 @@ def prioritize_calibration(model, deadline):
             if not isfinite(optimum):
                 return "battery_calibration_native_error"
             columns = list(native.getSolution().col_value)
-        else:
-            optimum = 0
-        native.addConstr(penalty <= optimum + CALIBRATION_PRIORITY_TOLERANCE)
+            native.addConstr(penalty <= optimum + CALIBRATION_PRIORITY_TOLERANCE)
     finally:
         native.setObjective(objective, sense)
     seed = highspy.HighsSolution()
