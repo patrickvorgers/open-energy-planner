@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from script.ci import review_state
 from script.ci.check_ci_candidate import check, main
 from script.ci.check_commit_signatures import VerificationError
 
@@ -111,6 +112,9 @@ class Evidence:
         self.changed = changed
         self.pr_reads = 0
         self.requests = []
+        self.comparison_files = []
+        self.git_objects = {}
+        self.readme_files = None
 
     def get(self, path):
         """Return PR metadata or one independently paginated hundred-record check page."""
@@ -119,7 +123,13 @@ class Evidence:
             self.pr_reads += 1
             return deepcopy(self.changed if self.changed and self.pr_reads > 1 else self.current)
         if path == f"repos/{REPOSITORY}/compare/{BASE}...{HEAD}?per_page=1":
-            return {"merge_base_commit": {"sha": BASE}, "status": "ahead"}
+            return {
+                "merge_base_commit": {"sha": BASE},
+                "status": "ahead",
+                "files": self.comparison_files,
+            }
+        if path in self.git_objects:
+            return deepcopy(self.git_objects[path])
         assert path.startswith(
             f"repos/owner/planner/commits/{HEAD}/check-runs?filter=all&per_page=100&page="
         )
@@ -170,7 +180,185 @@ class Evidence:
             comments = self.repowise + self.comments
             return deepcopy(comments[(page - 1) * 100 : page * 100])
         assert path == "repos/owner/planner/pulls/12/files?per_page=100&page=1"
+        if self.readme_files is not None:
+            return deepcopy(self.readme_files)
         return [{"filename": f"file-{index}.py"} for index in range(3)]
+
+
+def _readme_scope_evidence(candidate):
+    """Provide the app result and both immutable root trees as returned by GitHub."""
+    _, current, checks = candidate
+    current["base"].update(ref="main", repo={"full_name": REPOSITORY})
+    current["changed_files"] = 1
+    state = {
+        "head": HEAD,
+        "base": BASE,
+        "run": 9001,
+        "status": "skipped",
+        "setup_state": "ok",
+        "open": {key: 0 for key in ("p0", "p1", "p2", "p3")},
+        "threads": [],
+    }
+    output = {
+        "title": "Not reviewed: no changed files in scope",
+        "summary": "Every changed file is ignored or not code.",
+    }
+    checks[-1].update(conclusion="neutral", output=output)
+    client = Evidence(current, checks)
+    client.comparison_files = [{"filename": "README.md", "status": "modified"}]
+    client.readme_files = client.comparison_files
+    for commit, tree, blob in ((BASE, "3" * 40, "5" * 40), (HEAD, "4" * 40, "6" * 40)):
+        client.git_objects[f"repos/{REPOSITORY}/git/commits/{commit}"] = {
+            "sha": commit,
+            "tree": {"sha": tree},
+        }
+        client.git_objects[f"repos/{REPOSITORY}/git/trees/{tree}"] = {
+            "sha": tree,
+            "truncated": False,
+            "tree": [{"path": "README.md", "type": "blob", "mode": "100644", "sha": blob}],
+        }
+    return client, state
+
+
+@pytest.mark.parametrize("gate", ["candidate", "review-state"])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "pending",
+        "failed",
+        "wrong-app",
+        "stale-base",
+        "wrong-run",
+        "needs-setup",
+        "unknown-scope",
+        "open-finding",
+        "success-skip",
+        "wrong-path",
+        "rename",
+        "delete",
+        "mixed-diff",
+        "wrong-mode",
+        "truncated",
+        "wrong-tree",
+        "same-blob",
+        "missing-disposition",
+    ],
+)
+def test_readme_scope_skip_is_exact_and_fail_closed(candidate, gate, fault):
+    """Only both pinned trees and the authorized disposition can admit an authentic scope skip."""
+    event, current, checks = candidate
+    client, state = _readme_scope_evidence(candidate)
+    scan = checks[-1]
+    result = scan["output"]
+    tree = client.git_objects[f"repos/{REPOSITORY}/git/trees/{'4' * 40}"]
+    file = client.comparison_files[0]
+    if fault == "pending":
+        scan.update(status="in_progress", conclusion=None)
+    elif fault in {"failed", "success-skip"}:
+        scan["conclusion"] = "failure" if fault == "failed" else "success"
+    elif fault == "wrong-app":
+        scan["app"]["id"] = 99
+    elif fault == "stale-base":
+        state["base"] = "7" * 40
+    elif fault == "wrong-run":
+        state["run"] = 8999
+    elif fault == "needs-setup":
+        state["setup_state"] = "not_paid"
+    elif fault == "unknown-scope":
+        result["title"] = "Not reviewed"
+    elif fault == "open-finding":
+        state["open"]["p1"] = 1
+    elif fault == "wrong-path":
+        file["filename"] = "docs/README.md"
+    elif fault == "rename":
+        file.update(status="renamed", previous_filename="AGENTS.md")
+    elif fault == "delete":
+        file["status"] = "removed"
+    elif fault == "mixed-diff":
+        client.comparison_files.append({"filename": "src/app.py", "status": "modified"})
+        current["changed_files"] = 2
+    elif fault == "wrong-mode":
+        tree["tree"][0]["mode"] = "120000"
+    elif fault == "truncated":
+        tree["truncated"] = True
+    elif fault == "wrong-tree":
+        tree["sha"] = "7" * 40
+    elif fault == "same-blob":
+        tree["tree"][0]["sha"] = "5" * 40
+    elif fault == "missing-disposition":
+        client.repowise.clear()
+    result["text"] = "```json\n" + json.dumps(state) + "\n```"
+
+    def run_gate():
+        """Enter each gate through its public flow."""
+        if gate == "candidate":
+            return check(event, REPOSITORY, client)
+        return review_state.check(REPOSITORY, 12, HEAD, BASE, client)
+
+    if fault:
+        with pytest.raises(VerificationError, match="RepoWise"):
+            run_gate()
+    else:
+        assert run_gate() == (HEAD if gate == "candidate" else None)
+
+
+@pytest.mark.parametrize("gate", ["candidate", "review-state"])
+@pytest.mark.parametrize(
+    "replacement", ["new-check", "same-id-success", "same-id-content", "formatting", "pending"]
+)
+def test_readme_scope_rechecks_the_exact_app_result(candidate, gate, replacement):
+    """The final gate reread rejects a replacement or altered outcome on the same revision."""
+    event, _, checks = candidate
+    client, state = _readme_scope_evidence(candidate)
+    base_output = checks[-1]["output"]
+    fence = chr(96) * 3
+
+    def report(payload):
+        """Keep the original output reason and replace only the machine state."""
+        return {**base_output, "text": f"{fence}json\n{json.dumps(payload)}\n{fence}"}
+
+    base_output.update(report(state))
+    new = deepcopy(checks[-1])
+    if replacement == "new-check":
+        new.update(id=9002, output=report({**state, "run": 9002}))
+    elif replacement == "same-id-success":
+        new.update(conclusion="success", output=report({**state, "status": "clean"}))
+    elif replacement == "same-id-content":
+        new["output"]["text"] = (
+            "The app report now contains another finding.\n\n" + base_output["text"]
+        )
+    elif replacement == "formatting":
+        reformatted = json.dumps(state, sort_keys=True, indent=2)
+        new["output"]["text"] = f"\r\n{fence}json\r\n{reformatted}\r\n{fence}\r\n"
+        new["updated_at"] = "2026-12-04T10:00:00Z"
+    else:
+        new.update(id=9002, status="in_progress", conclusion=None)
+    read = client.get
+    checks_read = False
+
+    def with_rescan(path):
+        """Return a stable first read followed by a changed result from the same app."""
+        nonlocal checks_read
+        if "/check-runs?" in path:
+            if checks_read:
+                client.checks = [*checks[:-1], new]
+            checks_read = True
+        return read(path)
+
+    client.get = with_rescan
+
+    def run_gate():
+        """Enter each gate through its public flow."""
+        if gate == "candidate":
+            return check(event, REPOSITORY, client)
+        return review_state.check(REPOSITORY, 12, HEAD, BASE, client)
+
+    if replacement == "formatting":
+        assert run_gate() == (HEAD if gate == "candidate" else None)
+    else:
+        with pytest.raises(VerificationError, match="RepoWise"):
+            run_gate()
 
 
 def test_reviewed_candidate_is_bound_to_current_head_twice(candidate):
