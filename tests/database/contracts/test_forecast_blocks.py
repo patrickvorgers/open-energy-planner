@@ -1,6 +1,5 @@
 """Exercise exact block sharing and retention through every archive backend."""
 
-import gzip
 import json
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -21,7 +20,13 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
 from open_energy_planner.storage.adapters.payloads import encode_payload
 from tests.database.contracts.test_document_backends import archive  # noqa: F401
 from tests.database.support.document_retention import finish_index
-from tests.database.support.forecast_blocks import CHANGED, EDGE, FULL, forecast
+from tests.database.support.forecast_blocks import (
+    CHANGED,
+    EDGE,
+    FULL,
+    change_stored_value,
+    forecast,
+)
 
 
 def _block_count(engine):
@@ -62,16 +67,8 @@ def test_forecast_read_rejects_changed_values_under_original_identity(archive, c
     documents.write(FULL, document)
     assert documents.read(FULL) == document
     with engine.begin() as connection:
-        payload = connection.scalar(select(FORECAST_BLOCKS.c.payload))
-        assert payload.startswith(b"\x1f\x8b") is compressed
-        rows = json.loads(gzip.decompress(payload) if compressed else payload)
-        rows[0]["kwh"] += 1
-        changed = json.dumps(rows, sort_keys=True, separators=(",", ":")).encode()
-        connection.execute(
-            FORECAST_BLOCKS.update().values(
-                payload=gzip.compress(changed) if compressed else changed
-            )
-        )
+        block_id = connection.scalar(select(FORECAST_BLOCKS.c.id))
+        assert change_stored_value(connection, block_id, "kwh") is compressed
     with pytest.raises(ValueError, match="Stored forecast blocks are invalid or missing"):
         documents.read(FULL)
     with pytest.raises(ValueError, match="Stored forecast blocks are invalid or missing"):
@@ -85,11 +82,8 @@ def test_forecast_writer_rejects_changed_slice_candidate(archive):  # noqa: F811
     document = forecast(0, 24)
     documents.write(FULL, document)
     with engine.begin() as connection:
-        payload = connection.scalar(select(FORECAST_BLOCKS.c.payload))
-        rows = json.loads(gzip.decompress(payload))
-        rows[0]["kwh"] += 1
-        changed = gzip.compress(json.dumps(rows, sort_keys=True, separators=(",", ":")).encode())
-        connection.execute(FORECAST_BLOCKS.update().values(payload=changed))
+        block_id = connection.scalar(select(FORECAST_BLOCKS.c.id))
+        assert change_stored_value(connection, block_id, "kwh")
     with pytest.raises(ValueError, match="Invalid stored forecast block"):
         documents.write(EDGE, forecast(12, 24))
     assert not documents.exists(EDGE)
