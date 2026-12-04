@@ -1,8 +1,10 @@
 """Check Dutch booking evidence and the planner's marginal reward on real HiGHS flows."""
 
+import asyncio
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -11,6 +13,7 @@ from open_energy_planner.appliances.ev.ere import (
     CONFIGURATION_ERROR,
     BookingCredit,
     MeterEvidence,
+    credit_income,
     meter_evidence,
     period_bounds,
     settings,
@@ -18,7 +21,7 @@ from open_energy_planner.appliances.ev.ere import (
 from open_energy_planner.appliances.ev.model import EVFlow, refine
 from open_energy_planner.demand.calculation.composition import LoadComponent, LoadStep
 from open_energy_planner.history.importer import CumulativeHistory, EnergyEndpoint
-from open_energy_planner.installation.commands import plan_document
+from open_energy_planner.installation import validation
 from open_energy_planner.installation.model import (
     InstallationFlow,
     InstallationPlan,
@@ -29,7 +32,7 @@ from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.adapters.highs import HighsSolver
 from open_energy_planner.optimization.adapters.highs.ere import _timing
 from open_energy_planner.optimization.domain import Costs, Interval
-from open_energy_planner.planning import InputSnapshot
+from open_energy_planner.planning import InputSnapshot, PlanningCoordinator, PlanningService
 from open_energy_planner.savings.windows import plan_ere_interval_credits, window_summary
 from open_energy_planner.solar.calculation.model import SolarInverter
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
@@ -295,6 +298,53 @@ def _capped_recorder_credit(inputs, policy):
     return credit
 
 
+def _invalid_converter_candidate(problem, result):
+    """Keep the AC equation balanced while adding simultaneous converter import and export."""
+    flows = list(result.plan.flows)
+    index = next(index for index, flow in enumerate(flows) if flow.ev[0].ac_kwh > 0.9)
+    flow = flows[index]
+    (inverter,) = flow.inverters
+    invalid = replace(
+        inverter, import_kwh=inverter.import_kwh + 0.125, export_kwh=inverter.export_kwh + 0.125
+    )
+    flows[index] = replace(flow, inverters=(invalid,))
+    rejected = replace(result.plan, flows=tuple(flows))
+    assert credit_income(problem, rejected.flows) == pytest.approx(0.175)
+    with pytest.raises(ValueError, match="Converter bounds"):
+        validate(problem, rejected)
+    return replace(result, plan=rejected)
+
+
+async def _publish_valid_ere_and_reject_invalid_converter(repository, snapshot, result):
+    """Publish the native plan, then reject an independently invalid candidate without a new write."""
+    published = []
+
+    async def persist(document):
+        """Record only candidates admitted by the normal publication callback."""
+        repository.state["plan"] = document
+        repository.save()
+        published.append(document["plan_id"])
+
+    solver = SimpleNamespace(solve=AsyncMock(return_value=result))
+    coordinator = PlanningCoordinator(PlanningService(solver, clock=lambda: START), persist)
+    coordinator.submit(snapshot)
+    await coordinator.wait()
+    assert coordinator.status == "ready", coordinator.reason
+    accepted = repository.state["plan"]
+    assert accepted["independent_costs"]["ere_income"] == pytest.approx(0.2)
+
+    solver.solve.return_value = _invalid_converter_candidate(snapshot.problem, result)
+    with patch.object(validation, "credit_income", wraps=validation.credit_income) as settlement:
+        coordinator.submit(snapshot)
+        await coordinator.wait()
+        settlement.assert_not_called()
+    assert coordinator.status == "failed"
+    assert coordinator.reason == "candidate_rejected"
+    assert published == [accepted["plan_id"]]
+    assert repository.state["plan"] == accepted
+    return accepted
+
+
 def _archive_ere_plan(problem, tmp_path):
     """Solve, independently validate and persist the original booking and physical flows."""
     (car,) = problem.ev_work
@@ -325,11 +375,11 @@ def _archive_ere_plan(problem, tmp_path):
     result = HighsSolver().solve(problem)
     costs = validate(problem, result.plan)
     assert costs.ere_income == pytest.approx(0.2)
-    document = plan_document(snapshot, result, costs, START)
     repository = SqlPlanRepository(tmp_path)
     try:
-        repository.state["plan"] = document
-        repository.save()
+        document = asyncio.run(
+            _publish_valid_ere_and_reject_invalid_converter(repository, snapshot, result)
+        )
     finally:
         repository.close()
     reopened = SqlPlanRepository(tmp_path)
