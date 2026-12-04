@@ -228,6 +228,7 @@ def test_input_expiring_during_solve_is_rejected_after_validation(monkeypatch):
     """Reject the otherwise feasible result before building commands from expired inputs."""
 
     def unexpected_mapping(*_args):
+        """Fail if projection tries to use expired inputs."""
         pytest.fail("Expired inputs reached the command mapper")
 
     monkeypatch.setattr(CommandMapper, "build", unexpected_mapping)
