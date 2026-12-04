@@ -31,21 +31,32 @@ def process_memory():
     platforms or unexpected counter formats fail rather than inventing measurements.
     """
     if sys.platform == "linux":
-        values = {}
-        for line in Path("/proc/self/status").read_text().splitlines():
-            parts = line.split()
-            if parts and parts[0] in {"VmRSS:", "VmHWM:"}:
-                if len(parts) != 3 or parts[2] != "kB":
-                    raise RuntimeError("Unexpected Linux process-memory units")
-                values[parts[0]] = int(parts[1]) * 1024
-        return {
-            "working_set_bytes": values["VmRSS:"],
-            "peak_working_set_bytes": values["VmHWM:"],
-            "private_commit_bytes": None,
-            "peak_private_commit_bytes": None,
-        }
-    if sys.platform != "win32":
-        raise RuntimeError("This memory collector supports Windows and Linux only")
+        return _linux_process_memory()
+    if sys.platform == "win32":
+        return _windows_process_memory()
+    raise RuntimeError("This memory collector supports Windows and Linux only")
+
+
+def _linux_process_memory():
+    """Read resident and peak usage from the kernel's process status."""
+    values = {}
+    for line in Path("/proc/self/status").read_text().splitlines():
+        parts = line.split()
+        if not parts or parts[0] not in {"VmRSS:", "VmHWM:"}:
+            continue
+        if len(parts) != 3 or parts[2] != "kB":
+            raise RuntimeError("Unexpected Linux process-memory units")
+        values[parts[0]] = int(parts[1]) * 1024
+    return {
+        "working_set_bytes": values["VmRSS:"],
+        "peak_working_set_bytes": values["VmHWM:"],
+        "private_commit_bytes": None,
+        "peak_private_commit_bytes": None,
+    }
+
+
+def _windows_process_memory():
+    """Read resident and private commit usage through the Windows process ABI."""
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
     kernel.GetCurrentProcess.restype = wintypes.HANDLE
     kernel.GetCurrentProcess.argtypes = []
