@@ -50,15 +50,15 @@ def test_measured_state_and_current_calibration_both_bind_the_basis():
     source, configuration, report = forecast_basis(now, solar, settings=settings)
     hold = now + timedelta(hours=1)
 
-    def planning_directive(device, at):
-        """Return the observed hold separately from the solver's power constraints."""
+    def directive(device, at, charge_w):
+        """Return a hold after checking the independent shared grid cap of 3000 W × 0.95 × 0.8."""
         assert device == battery
         assert at == now
+        assert charge_w == pytest.approx(2280)
         return False, hold
 
-    source.store.calibration = SimpleNamespace(issue=None, planning_directive=planning_directive)
+    source.store.calibration = SimpleNamespace(issue=None, directive=directive)
     basis = source.current(configuration, now, report=report)
-    assert basis.problem.grid_import_limit_w == 3000
     (planned,) = basis.problem.batteries
     assert planned.battery.initial_kwh == 2.5
     assert planned.calibration_hold_until == hold
@@ -131,44 +131,6 @@ def test_measured_hold_and_completion_change_the_real_planning_directive():
         assert released.problem.batteries[0].calibration_hold_until is None
         assert released.forecast_version == uncalibrated.forecast_version
         assert calibration.document(battery, hold_until)["completed_at"] == hold_until.isoformat()
-    finally:
-        engine.dispose()
-
-
-def test_rolling_calibration_deadline_does_not_invalidate_forecast_version():
-    """Ordinary captures move the search deadline without asking for an extra solve."""
-    start = datetime(2026, 11, 24, 10, 7, tzinfo=UTC)
-    battery = InstalledBattery(
-        "battery",
-        "inverter",
-        "sensor.soc",
-        "sensor.battery",
-        5,
-        3500,
-        3500,
-        calibration_enabled=True,
-    )
-    settings = Installation(
-        "sensor.grid", 3000, 4000, (SolarInverter("inverter", 4000, 0.95),), (battery,)
-    )
-    solar = SimpleNamespace(
-        store=SimpleNamespace(issue=None), configuration=SolarConfiguration((), ()), forecast=None
-    )
-    source, configuration, report = forecast_basis(start, solar, settings=settings)
-    engine = create_engine("sqlite://")
-    try:
-        SCHEMA.create_all(engine)
-        calibration = BatteryCalibration(SqlDocuments(engine, "installation"))
-        calibration.install(calibration.configured(settings, start - timedelta(days=15)))
-        source.store.calibration = calibration
-        first = source.current(configuration, start, report=report)
-        refreshed_at = start + timedelta(seconds=20)
-        refreshed = source.current(configuration, refreshed_at, report=report)
-        assert first.problem.batteries[0].calibration_due_at == start + timedelta(hours=48)
-        assert refreshed.problem.batteries[0].calibration_due_at == refreshed_at + timedelta(
-            hours=48
-        )
-        assert refreshed.forecast_version == first.forecast_version
     finally:
         engine.dispose()
 

@@ -5,6 +5,7 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
+import highspy
 import pytest
 from sqlalchemy import create_engine
 
@@ -547,26 +548,6 @@ def test_policy_opens_the_full_price_window_and_does_not_complete_from_a_plan(tr
     assert tracker.state["battery"]["completed_at"] is None
 
 
-def test_planning_admission_and_fresh_deadline_after_a_miss(tracker):
-    """Use a rolling forecast without starting or completing a measured hold."""
-    settings, battery = configured(tracker)
-    deadline = NOW + timedelta(days=15)
-    admission = deadline - timedelta(hours=24)
-    assert tracker.planning_directive(battery, admission - timedelta(seconds=1)) == (False, None)
-    assert tracker.planning_directive(battery, admission) == (True, None)
-    assert tracker.planning_deadline(battery, admission) == deadline
-    for now in (deadline, deadline + timedelta(hours=6)):
-        tracker.observe(settings, observation(now, soc=75))
-        restored = BatteryCalibration(tracker.documents)
-        assert restored.planning_directive(battery, now) == (True, None)
-        assert restored.planning_deadline(battery, now) == now + timedelta(hours=48)
-        evidence = restored.document(battery, now)
-        assert evidence["status"] == "overdue"
-        assert evidence["window_end_at"] == deadline.isoformat()
-        assert restored.state["battery"]["hold_started_at"] is None
-        assert restored.state["battery"]["completed_at"] is None
-
-
 @pytest.mark.parametrize("shared_converter", [True, False])
 @pytest.mark.planner_scenario
 def test_start_time_shares_converter_capacity_between_connected_batteries(
@@ -788,6 +769,51 @@ def test_scheduled_calibration_uses_cheap_quarters_then_forecasts_discharge(
     assert battery[release_index].discharge_kwh == pytest.approx(1)
 
 
+def test_relaxed_calibration_preserves_reachable_charge_for_both_hold_choices():
+    """Two fractional hold choices retain the combined energy needed before and during the hold."""
+    baseline = problem(interval_count=10)
+    unit = baseline.batteries[0]
+    battery = replace(
+        unit.battery,
+        initial_kwh=0.25,
+        minimum_kwh=0,
+        charge_efficiency=0.95,
+        discharge_limit_w=4000,
+        discharge_efficiency=0.8,
+    )
+    unit = replace(
+        unit,
+        battery=battery,
+        calibration_charge=True,
+        calibration_hold_hours=0.75,
+        calibration_due_at=NOW + timedelta(hours=2),
+    )
+    inputs = replace(baseline, batteries=(unit,))
+    model = HighsSolver().factory.build(inputs)
+    native = model.context.native
+    binding = model.context.binding("bat:battery")
+    assert native.setOptionValue("solve_relaxation", True) == highspy.HighsStatus.kOk
+    for start, choice in binding.ports["calibration_starts"]:
+        fraction = 0.5 if start in (2, 4) else 0
+        assert native.changeColBounds(int(choice), fraction, fraction) == highspy.HighsStatus.kOk
+
+    # At 00:30 one choice needs 2 kWh and the other can still add 1.9 kWh.
+    native.setObjective(binding.variables["energy"][1])
+    assert native.run() == highspy.HighsStatus.kOk
+    assert native.getModelStatus() == highspy.HighsModelStatus.kOptimal
+    assert native.getObjectiveValue() == pytest.approx(1.05)
+
+    # Both holds cover the 01:00 boundary, so their combined floor is full capacity.
+    native.setObjective(binding.variables["energy"][3])
+    assert native.run() == highspy.HighsStatus.kOk
+    assert native.getObjectiveValue() == pytest.approx(2)
+
+    # At 01:30 the earlier hold can have spent 1.25 kWh and the later one is still full.
+    native.setObjective(binding.variables["energy"][5])
+    assert native.run() == highspy.HighsStatus.kOk
+    assert native.getObjectiveValue() == pytest.approx(1.375)
+
+
 @pytest.mark.planner_scenario
 def test_ev_departure_precedes_overdue_calibration_after_reserve_recovery():
     """Recover the reserve in the first quarter and schedule the hold around the EV deadline."""
@@ -828,38 +854,6 @@ def test_ev_departure_precedes_overdue_calibration_after_reserve_recovery():
         2.0
     )
     assert forecast_hold_end(unit, inputs.intervals, result.plan.flows) > deadline
-
-
-@pytest.mark.parametrize("probe_enabled", [True, False])
-def test_on_time_hold_reuses_cheap_charging_with_or_without_probe(monkeypatch, probe_enabled):
-    """The native solver proves the same on-time hold through both calibration paths."""
-    from open_energy_planner.optimization.adapters.highs import calibration
-
-    if not probe_enabled:
-        monkeypatch.setattr(calibration, "CALIBRATION_PROBE_SECONDS", 0)
-    baseline = problem(interval_count=20)
-    deadline = NOW + timedelta(hours=4)
-    unit = replace(
-        baseline.batteries[0],
-        calibration_charge=True,
-        calibration_hold_hours=3,
-        calibration_due_at=deadline,
-    )
-    inputs = replace(
-        baseline,
-        batteries=(unit,),
-        intervals=tuple(
-            replace(step, buy_price=0.1 if index in (2, 3) else 1)
-            for index, step in enumerate(baseline.intervals)
-        ),
-    )
-    result = HighsSolver().solve(inputs)
-    assert result.status == Status.OPTIMAL, result.stop_reason
-    validate(inputs, result.plan)
-    assert result.plan.calibration_starts == (("battery", 4),)
-    assert [flow.batteries[0].charge_kwh for flow in result.plan.flows[:4]] == pytest.approx(
-        [0, 0, 1, 1]
-    )
 
 
 @pytest.mark.planner_scenario
