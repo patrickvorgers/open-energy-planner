@@ -45,6 +45,8 @@ def release_cli(tmp_path, monkeypatch):
         "assets": {},
         "uploads": [],
         "downloads": [],
+        "staged_downloads": [],
+        "missing_staged_asset": None,
         "fail_after": None,
         "is_draft": True,
         "is_prerelease": False,
@@ -83,8 +85,16 @@ def release_cli(tmp_path, monkeypatch):
             state["downloads"].append(name)
             shutil.copytree(bundles[name.rsplit("-", 1)[1]], arguments[-1])
         elif arguments[:3] == ["gh", "release", "download"]:
-            name = arguments[arguments.index("--pattern") + 1]
-            (Path(arguments[-1]) / name).write_bytes(state["assets"][name])
+            directory = Path(arguments[arguments.index("--dir") + 1])
+            names = tuple(
+                arguments[index + 1]
+                for index, value in enumerate(arguments)
+                if value == "--pattern"
+            )
+            state["staged_downloads"].append(names)
+            for name in names:
+                if name != state["missing_staged_asset"]:
+                    (directory / name).write_bytes(state["assets"][name])
         elif arguments[:3] == ["gh", "release", "edit"]:
             assert arguments == ["gh", "release", "edit", state["tag"], "--draft=false"]
             state["events"].append("publish-release")
@@ -298,6 +308,22 @@ def test_final_release_publication_retry_preserves_original_assets(release_cli, 
     assert len(state["uploads"]) == 4
     assert state["is_draft"] is False
     assert state["events"].count("publish-release") == (2 if failure == "before" else 1)
+
+
+def test_missing_staged_asset_after_batch_download_stops_before_bundle_fetch(release_cli):
+    """A partially successful CLI download cannot publish or recover from a different bundle."""
+    state, bundles = release_cli
+    names = ("SHA256SUMS", "release-manifest.json")
+    state["assets"] = {name: (bundles["1"] / name).read_bytes() for name in names}
+    state["missing_staged_asset"] = "SHA256SUMS"
+
+    with pytest.raises(ValueError, match="Staged release asset download is incomplete"):
+        publish_release.publish("v1.2.3", "1001", "42", "2")
+
+    assert state["staged_downloads"] == [names]
+    assert not state["downloads"]
+    assert not state["uploads"]
+    assert not state["events"]
 
 
 def test_public_release_without_staged_assets_fails_before_writes(release_cli):
