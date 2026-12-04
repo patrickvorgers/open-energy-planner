@@ -7,6 +7,9 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+from sqlalchemy import event
 
 from open_energy_planner.app import _prepare_live_appliances
 from open_energy_planner.appliances.ev.ere import (
@@ -21,6 +24,7 @@ from open_energy_planner.appliances.ev.ere import (
 from open_energy_planner.appliances.ev.model import EVFlow, refine
 from open_energy_planner.demand.calculation.composition import LoadComponent, LoadStep
 from open_energy_planner.history.importer import CumulativeHistory, EnergyEndpoint
+from open_energy_planner.home_assistant import plan_api
 from open_energy_planner.installation import validation
 from open_energy_planner.installation.model import (
     InstallationFlow,
@@ -342,7 +346,33 @@ async def _publish_valid_ere_and_reject_invalid_converter(repository, snapshot, 
     assert coordinator.reason == "candidate_rejected"
     assert published == [accepted["plan_id"]]
     assert repository.state["plan"] == accepted
+    await _acknowledge_ere_plan(repository, accepted)
     return accepted
+
+
+async def _acknowledge_ere_plan(repository, document):
+    """Record the validated ERE plan receipt without rereading its independently checked inputs."""
+    configuration = SimpleNamespace(revision=document["config_revision"])
+    live = SimpleNamespace(configuration=configuration)
+    clock = SimpleNamespace(now=lambda _zone: START, fromisoformat=datetime.fromisoformat)
+    statements = []
+
+    def capture(_connection, _cursor, statement, _parameters, _context, _many):
+        statements.append(statement)
+
+    app = web.Application()
+    plan_api.register_acknowledgement(app, repository, live, asyncio.Lock())
+    event.listen(repository.engine, "before_cursor_execute", capture)
+    try:
+        async with TestClient(TestServer(app)) as client:
+            with patch.object(plan_api, "datetime", clock):
+                async with client.post("/v1/ack", json={"plan_id": document["plan_id"]}) as receipt:
+                    assert receipt.status == 200
+                    assert await receipt.json() == {"accepted": True}
+    finally:
+        event.remove(repository.engine, "before_cursor_execute", capture)
+    assert len(statements) == 1, statements
+    assert statements[0].startswith("UPDATE oep_archive_state ")
 
 
 def _archive_ere_plan(problem, tmp_path):
@@ -385,6 +415,7 @@ def _archive_ere_plan(problem, tmp_path):
     reopened = SqlPlanRepository(tmp_path)
     try:
         retained = reopened.get_plan(document["plan_id"])
+        assert reopened.committed_control_state()["acknowledged_plan"] == document["plan_id"]
     finally:
         reopened.close()
     assert retained["input_sha256"] == snapshot.digest
