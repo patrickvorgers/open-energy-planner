@@ -24,16 +24,21 @@ def _sample_price_rows(targets, window_start, area, identities):
         actuals.append(
             {"area": area, "target": target.isoformat(), "price": 0.0, "version": "c" * 64}
         )
-        recent = target >= window_start
+        cohort_errors = (
+            ((0.01, -0.005), (0.03, -0.015))
+            if target >= window_start
+            else ((999.0, 888.0), (999.0, 888.0))
+        )
         for bucket, cohort in product(range(3), range(2)):
+            primary_error, alternative_error = cohort_errors[cohort]
             pairs.append(
                 {
                     "area": area,
                     "bucket": bucket,
                     "cohort": (target - timedelta(hours=6 + 24 * bucket + cohort)).isoformat(),
                     "target": target.isoformat(),
-                    "primary_price": (0.01 if cohort == 0 else 0.03) if recent else 999.0,
-                    "alternative_price": (-0.005 if cohort == 0 else -0.015) if recent else 888.0,
+                    "primary_price": primary_error,
+                    "alternative_price": alternative_error,
                     "primary_version": "a" * 64,
                     "alternative_version": "b" * 64,
                     **identities,
