@@ -144,7 +144,7 @@ def test_quality_feedback_snapshot_binding_and_fail_closed_admission(
     from dataclasses import replace
     from datetime import UTC, datetime, timedelta
 
-    from open_energy_planner.forecast_quality.evidence import evidence
+    from open_energy_planner.forecast_quality.evidence import ForecastEvidenceArchives, evidence
     from open_energy_planner.forecast_quality.history import HistoryArchive
     from open_energy_planner.solar.curtailment import load_feedback
     from open_energy_planner.storage.adapters.documents import SqlDocuments
@@ -190,9 +190,7 @@ def test_quality_feedback_snapshot_binding_and_fail_closed_admission(
         monkeypatch.setattr(solar, "read_many", counted_segments)
         result = evidence(
             repository.get_plan("synthetic-feedback-plan"),
-            HistoryArchive(demand),
-            demand,
-            solar,
+            ForecastEvidenceArchives(HistoryArchive(demand), demand, solar),
             now,
             solar_feedback=snapshots,
         )
@@ -321,7 +319,16 @@ def test_plan_feedback_partial_hours_and_complete_day_rule_over_http(tmp_path):
             response = await client.get("/v1/forecast-quality/days/2026-06-15", headers=headers)
             assert response.status == 200
             daily = (await response.json())["series"][0]
-            for candidate in (daily, *daily["alternatives"]):
+            retained_fields = ("start", "end", "predicted_kwh", "measured_kwh")
+            for candidate, plan_candidate in zip(
+                (daily, *daily["alternatives"]), (source, *source["alternatives"]), strict=True
+            ):
+                assert candidate["forecast_version"] == plan_candidate["forecast_version"]
+                assert [
+                    tuple(row[field] for field in retained_fields) for row in candidate["rows"]
+                ] == [
+                    tuple(row[field] for field in retained_fields) for row in plan_candidate["rows"]
+                ]
                 assert candidate["daily"]["measured_kwh"] == pytest.approx(9.65)
                 assert candidate["daily"]["error_kwh"] is None
                 assert all(value is None for value in candidate["metrics"].values())
@@ -335,6 +342,7 @@ def test_plan_feedback_partial_hours_and_complete_day_rule_over_http(tmp_path):
 def test_midnight_forecast_and_alternative_score_the_same_frozen_day(tmp_path):
     """Reload the frozen receipt and compare both original candidates after Recorder coverage."""
     from open_energy_planner.forecast_quality.daily import DailyForecastArchive, daily_evidence
+    from open_energy_planner.forecast_quality.evidence import ForecastEvidenceArchives
     from open_energy_planner.forecast_quality.history import HistoryArchive
     from open_energy_planner.storage.adapters.documents import SqlDocuments
     from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
@@ -344,7 +352,7 @@ def test_midnight_forecast_and_alternative_score_the_same_frozen_day(tmp_path):
     with closing(SqlPlanRepository(tmp_path)) as repository:
         demand = SqlDocuments(repository.engine, "demand")
         solar = SqlDocuments(repository.engine, "solar")
-        archive = HistoryArchive(demand)
+        archives = ForecastEvidenceArchives(HistoryArchive(demand), demand, solar)
         daily = DailyForecastArchive(demand)
         record = daily.read(day, "UTC")
         start, end = (datetime.fromisoformat(record[field]) for field in ("start", "end"))
@@ -356,14 +364,14 @@ def test_midnight_forecast_and_alternative_score_the_same_frozen_day(tmp_path):
         daily.observe(start + timedelta(hours=12), "UTC", intraday)
         assert daily.read(day, "UTC") == record
 
-        waiting = daily_evidence(record, archive, demand, solar, end + timedelta(minutes=9))
+        waiting = daily_evidence(record, archives, end + timedelta(minutes=9))
         (original,) = waiting["series"]
         for candidate in (original, *original["alternatives"]):
             assert candidate["daily"]["error_kwh"] is None
             assert "Recorder delay" in candidate["daily"]["evaluation_issue"]
             assert all(value is None for value in candidate["metrics"].values())
 
-        settled = daily_evidence(record, archive, demand, solar, end + timedelta(minutes=16))
+        settled = daily_evidence(record, archives, end + timedelta(minutes=16))
         (original,) = settled["series"]
         (alternative,) = original["alternatives"]
         for candidate, version, error in (

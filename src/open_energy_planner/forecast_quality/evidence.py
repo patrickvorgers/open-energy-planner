@@ -24,6 +24,16 @@ MAX_VIEW_HOURS = 168
 
 
 @dataclass(frozen=True)
+class ForecastEvidenceArchives:
+    """Bind the independent archive readers shared by both frozen forecast views."""
+
+    measurements: HistoryArchive
+    demand: SqlDocuments
+    solar: SqlDocuments
+    weather: SqlDocuments | None = None
+
+
+@dataclass(frozen=True)
 class _ComparisonRead:
     """One view's frozen meter bindings, effective window and display names."""
 
@@ -455,24 +465,19 @@ def _unavailable_feedback_sensors(feedback_by_source, now):
 
 def evidence(
     plan,
-    archive,
-    demand_documents,
-    solar_documents,
+    archives: ForecastEvidenceArchives,
     now,
     *,
     window=None,
     names=None,
     solar_feedback=None,
-    weather_documents=None,
 ):
     """Resolve frozen forecasts and HA evidence without rerunning models or inferring historic knowledge.
 
     Args:
         plan: Original plan or frozen daily context with retained source bindings.
-        archive: Independent cumulative hourly measurement archive in kWh.
-        demand_documents: Original demand forecast and configuration documents.
-        solar_documents: Original PV forecast and configuration documents.
-        weather_documents: Original normalized weather evidence for irradiance.
+        archives: Independent completed-hour meter, demand, solar and optional
+            weather archives used by plan and daily comparisons.
         now: Aware evaluation time, reduced by the Recorder completion delay.
         window: Optional aware UTC (start, end) datetimes replacing interval-derived
             bounds and MAX_VIEW_HOURS. Callers must bound this window. Whole UTC
@@ -503,10 +508,12 @@ def evidence(
             **result,
             "issues": ["This original plan predates retained forecast-quality source bindings"],
         }
-    read = _ComparisonRead(plan, archive, sources, _evidence_window(intervals, window), now, names)
-    _append_demand_evidence(result, snapshot.get("demand_evidence", []), demand_documents, read)
+    read = _ComparisonRead(
+        plan, archives.measurements, sources, _evidence_window(intervals, window), now, names
+    )
+    _append_demand_evidence(result, snapshot.get("demand_evidence", []), archives.demand, read)
     solar = _SolarEvidenceSources(
-        solar_documents, weather_documents, feedback_by_source, unavailable_sensors
+        archives.solar, archives.weather, feedback_by_source, unavailable_sensors
     )
     _append_solar_evidence(result, snapshot.get("solar_evidence", []), read, solar)
     result["evidence_version"] = digest(result["series"])

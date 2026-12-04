@@ -15,7 +15,11 @@ from open_energy_planner.forecast_quality.daily import (
     day_window,
     forecast_context,
 )
-from open_energy_planner.forecast_quality.evidence import evidence, measured
+from open_energy_planner.forecast_quality.evidence import (
+    ForecastEvidenceArchives,
+    evidence,
+    measured,
+)
 from open_energy_planner.forecast_quality.history import HistoryArchive
 from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle.schema import SCHEMA
@@ -106,6 +110,15 @@ def test_midnight_context_uses_current_archived_refs_without_mutating_original_p
     assert original == retained
 
 
+def _evidence_archives(archive, solar=None, *, measurements=None):
+    """Reuse the test's retained sources while allowing an explicitly reopened measurement reader."""
+    return ForecastEvidenceArchives(
+        measurements if measurements is not None else archive,
+        archive.documents,
+        solar if solar is not None else SqlDocuments(archive.documents.engine, "solar"),
+    )
+
+
 def daily_fixture(archive, day="2026-10-26", timezone="Europe/Amsterdam", *, missing=False):
     """Freeze .25-kWh quarters before midnight and retain independent 1.25-kWh hourly actuals over the local day."""
     start, end = day_window(day, timezone)
@@ -175,7 +188,9 @@ def test_daily_baseline_uses_complete_local_calendar_day_and_independent_totals(
     """A 1-kWh/h prediction versus 1.25-kWh/h actual gives 20 percent daily error over 23, 25 or 24 hours."""
     daily, record, now, _context = daily_fixture(archive, day)
     result = daily_evidence(
-        record, archive, archive.documents, SqlDocuments(archive.documents.engine, "solar"), now
+        record,
+        _evidence_archives(archive),
+        now,
     )
     (source,) = result["series"]
     assert source["coverage"] == {"hours": hours, "measured_hours": hours, "paired_hours": hours}
@@ -196,9 +211,7 @@ def test_daily_quality_waits_for_whole_day_and_recorder_delay(archive):
     _daily, record, now, _context = daily_fixture(archive)
     result = daily_evidence(
         record,
-        archive,
-        archive.documents,
-        SqlDocuments(archive.documents.engine, "solar"),
+        _evidence_archives(archive),
         now - timedelta(seconds=1),
     )
     (source,) = result["series"]
@@ -212,7 +225,9 @@ def test_daily_missing_actuals_do_not_become_zero_or_a_partial_day_score(archive
     """Removing one cumulative endpoint leaves two unavailable hours and prevents a fabricated full-day total."""
     _daily, record, now, _context = daily_fixture(archive, missing=True)
     (source,) = daily_evidence(
-        record, archive, archive.documents, SqlDocuments(archive.documents.engine, "solar"), now
+        record,
+        _evidence_archives(archive),
+        now,
     )["series"]
     assert source["daily"]["predicted_kwh"] == 24
     assert source["daily"]["measured_kwh"] is None
@@ -231,9 +246,7 @@ def test_intraday_forecasts_and_plans_do_not_replace_midnight_baseline(archive):
     assert daily.read(record["day"], record["timezone"]) == record
     (source,) = daily_evidence(
         record,
-        archive,
-        archive.documents,
-        SqlDocuments(archive.documents.engine, "solar"),
+        _evidence_archives(archive),
         now,
         ["sensor.house"],
     )["series"]
@@ -347,7 +360,9 @@ def test_configured_source_without_midnight_forecast_remains_explicit(archive):
         {"id": "roof", "title": "South roof"},
     ]
     result = daily_evidence(
-        record, archive, archive.documents, SqlDocuments(archive.documents.engine, "solar"), now
+        record,
+        _evidence_archives(archive),
+        now,
     )
     assert [source["id"] for source in result["series"]] == ["household"]
     assert result["issues"] == ["Midnight forecast unavailable for South roof"]
@@ -436,7 +451,9 @@ def test_daily_zero_actual_energy_has_no_relative_percentage_error(archive):
         now,
     )
     (source,) = daily_evidence(
-        record, corrected, archive.documents, SqlDocuments(archive.documents.engine, "solar"), now
+        record,
+        _evidence_archives(archive, measurements=corrected),
+        now,
     )["series"]
     assert source["daily"]["measured_kwh"] == 0
     assert source["daily"]["absolute_error_kwh"] == 24
@@ -771,9 +788,7 @@ def test_solar_feedback_excludes_only_affected_plan_hours_and_alternatives(archi
     unavailable = {("roof", "sensor.pv", "binary_sensor.roof"): None}
     result = evidence(
         plan,
-        archive,
-        archive.documents,
-        solar,
+        _evidence_archives(archive, solar),
         START + timedelta(hours=6),
         solar_feedback=unavailable if guard == "unavailable" else None,
     )
@@ -806,9 +821,11 @@ def test_frozen_household_device_and_pv_evidence_survives_restart_without_hindsi
     old_plan = deepcopy(plan)
     result = evidence(
         plan,
-        HistoryArchive(SqlDocuments(archive.documents.engine, "demand")),
-        archive.documents,
-        solar,
+        _evidence_archives(
+            archive,
+            solar,
+            measurements=HistoryArchive(SqlDocuments(archive.documents.engine, "demand")),
+        ),
         START + timedelta(hours=4),
     )
     assert result["issues"] == []
@@ -830,9 +847,7 @@ def test_frozen_household_device_and_pv_evidence_survives_restart_without_hindsi
     assert plan == old_plan
     renamed = evidence(
         plan,
-        archive,
-        archive.documents,
-        solar,
+        _evidence_archives(archive, solar),
         START + timedelta(hours=4),
         names={"sensor.pv": "Garden extension", "sensor.heat": "Living room heat pump"},
     )
@@ -850,14 +865,18 @@ def test_frozen_household_device_and_pv_evidence_survives_restart_without_hindsi
     missing_solar_plan = deepcopy(plan)
     missing_solar_plan["input_snapshot"]["solar_evidence"][0]["forecast_version"] = "absent"
     missing_solar = evidence(
-        missing_solar_plan, archive, archive.documents, solar, START + timedelta(hours=4)
+        missing_solar_plan,
+        _evidence_archives(archive, solar),
+        START + timedelta(hours=4),
     )
     assert missing_solar["series"] == [household, heat]
     assert missing_solar["issues"] == ["Original solar forecast evidence unavailable"]
 
     archive.documents.write("quality-components-original.json", {"selected": False})
     missing_components = evidence(
-        plan, archive, archive.documents, solar, START + timedelta(hours=4)
+        plan,
+        _evidence_archives(archive, solar),
+        START + timedelta(hours=4),
     )
     assert missing_components["series"] == [household, pv]
     assert missing_components["issues"] == [
@@ -985,9 +1004,7 @@ def test_refinement_retains_original_household_and_component_archives(archive, s
     }
     result = evidence(
         plan,
-        archive,
-        archive.documents,
-        SqlDocuments(archive.documents.engine, "solar"),
+        _evidence_archives(archive),
         START + timedelta(hours=7),
     )
     assert result["issues"] == []
@@ -1042,7 +1059,11 @@ def test_pv_meter_scores_ignore_topology_and_preserve_actual_limitations(archive
     else:
         definition["inverters"][0]["ac_limit_w"] = 1000
     solar.write("configuration-solar-definition.json", definition)
-    result = evidence(plan, archive, archive.documents, solar, START + timedelta(hours=4))
+    result = evidence(
+        plan,
+        _evidence_archives(archive, solar),
+        START + timedelta(hours=4),
+    )
     pv = next(row for row in result["series"] if row["id"] == "roof")
     assert pv["rows"][0]["measured_kwh"] == 1
     comparable = boundary in ("hybrid", "shared")
@@ -1089,7 +1110,11 @@ def test_shared_ac_clipping_limits_original_and_alternative_accuracy(archive, ca
     alternative = {**original, "version": "pv-alternative", "model": "solar-xgboost-production-v2"}
     solar.write("forecast-pv-alternative.json", {"forecast": alternative})
     solar.write("quality-candidates-pv-original.json", {"forecasts": ["pv-alternative"]})
-    result = evidence(plan, archive, archive.documents, solar, START + timedelta(hours=4))
+    result = evidence(
+        plan,
+        _evidence_archives(archive, solar),
+        START + timedelta(hours=4),
+    )
     source_view = next(row for row in result["series"] if row["id"] == "roof")
     for candidate in (source_view, source_view["alternatives"][0]):
         assert candidate["coverage"]["paired_hours"] == expected_pairs
@@ -1153,7 +1178,11 @@ def test_solar_candidate_archive_is_shared_and_bound_to_its_reference(archive, w
 
     event.listen(solar.engine, "before_cursor_execute", capture)
     try:
-        result = evidence(plan, archive, archive.documents, solar, START + timedelta(hours=4))
+        result = evidence(
+            plan,
+            _evidence_archives(archive, solar),
+            START + timedelta(hours=4),
+        )
     finally:
         event.remove(solar.engine, "before_cursor_execute", capture)
 
@@ -1176,7 +1205,11 @@ def test_controlled_load_timing_never_claims_forecast_error_or_measured_savings(
     """EMS-controlled heat-pump timing cannot score a historical behaviour forecast. Independent PV accuracy remains valid."""
     plan, solar = frozen_plan(archive)
     plan["forecast_quality_controlled"] = ["sensor.heat"]
-    result = evidence(plan, archive, archive.documents, solar, START + timedelta(hours=4))
+    result = evidence(
+        plan,
+        _evidence_archives(archive, solar),
+        START + timedelta(hours=4),
+    )
     assert [row["coverage"]["paired_hours"] for row in result["series"]] == [0, 0, 1]
     assert "savings" not in result
 
@@ -1217,9 +1250,7 @@ def test_old_plans_without_frozen_source_bindings_are_explicitly_unavailable(arc
     """Existing history is preserved. Newly configured sources must never be attached to an older plan retroactively."""
     result = evidence(
         {"plan_id": "old", "generated_at": START.isoformat()},
-        archive,
-        archive.documents,
-        SqlDocuments(archive.documents.engine, "solar"),
+        _evidence_archives(archive),
         START,
     )
     assert result["series"] == []
@@ -1678,7 +1709,9 @@ def test_daily_candidates_keep_cutoff_configuration_and_complete_day_eligibility
         },
     )
     result = daily_evidence(
-        record, archive, documents, SqlDocuments(documents.engine, "solar"), now
+        record,
+        _evidence_archives(archive),
+        now,
     )
     household = result["series"][0]
     assert household["daily"]["error_kwh"] == -6
@@ -1690,9 +1723,7 @@ def test_daily_candidates_keep_cutoff_configuration_and_complete_day_eligibility
     assert retained["metrics"]["mae_kwh"] == 0.75
     incomplete = daily_evidence(
         record,
-        archive,
-        documents,
-        SqlDocuments(documents.engine, "solar"),
+        _evidence_archives(archive),
         now - timedelta(hours=1),
     )
     assert incomplete["series"][0]["alternatives"][0]["daily"]["error_kwh"] is None
