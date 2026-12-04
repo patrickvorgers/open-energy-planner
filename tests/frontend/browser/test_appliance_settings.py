@@ -2661,3 +2661,63 @@ def test_lost_readiness_response_retries_same_durable_request(app_page):
     assert response.value.ok
     assert response.value.json()["result"] == accepted[0]
     expect(page.locator("[data-appliance-entity]")).to_contain_text("Task: pending")
+
+
+def test_grouped_settings_admit_readiness_then_poll_and_cancel(app_page):
+    """Follow one persisted profile and task from Settings to the open Planning card."""
+    page, url = app_page
+    headers, source = _publish_refinement_washer_sources(page, url)
+    entity = source["entity_id"]
+    open_appliance_view(page, url, "/appliance-settings")
+    page.get_by_role("button", name="Edit appliance settings", exact=True).click()
+    page.get_by_label("Allow shifting complete cycles", exact=True).check()
+    page.get_by_label("Duration (minutes)", exact=True).fill("90")
+    page.get_by_label("Energy consumption (kWh)", exact=True).fill("0.4")
+    writes = _track_appliance_settings_writes(page, url)
+    page.get_by_role("button", name="Save appliance settings", exact=True).click()
+    expect(page.locator("#save-state")).to_have_text("All changes saved.")
+    assert writes == ["/v1/appliances/settings"]
+    [saved] = page.request.get(url + "/v1/appliances", headers=headers).json()["devices"]
+    assert saved["shiftable"] is True
+    assert saved["manual_profile"] == {"duration_minutes": 90, "energy_kwh": 0.4}
+
+    now = datetime.now(UTC)
+    page.clock.install(time=now)
+    open_appliance_view(page, url, "/appliances")
+    card = page.locator("[data-appliance-entity]")
+    expect(card).to_contain_text("Average cycle: 0.40 kWh, 90 minutes.")
+    submit = card.get_by_role("button", name="Appliance is ready", exact=True)
+    expect(submit).to_be_enabled()
+    draft = (now + timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M")
+    deadline = card.get_by_label("Finish before (Home Assistant time)")
+    deadline.fill(draft)
+    submission = page.request.post(
+        url + "/v1/appliances/tasks",
+        headers=headers,
+        data={
+            "entity_id": entity,
+            "request_id": "readiness-from-grouped-authority",
+            "ready_at": now.isoformat(),
+            "deadline": (now + timedelta(hours=6)).isoformat(),
+        },
+    )
+    assert submission.ok, submission.text()
+    task = submission.json()["result"]
+    assert task["profile"] == saved["profile"]
+    with page.expect_response(url + "/v1/appliances") as response:
+        page.clock.fast_forward(10000)
+    assert response.value.json()["devices"][0]["task"]["id"] == task["id"]
+    expect(card).to_contain_text("Task: pending")
+    expect(submit).to_be_disabled()
+    expect(deadline).to_have_value(draft)
+    assert writes == ["/v1/appliances/settings"]
+    card.screenshot(path=f"results/ci/grouped-appliance-task-{page.viewport_size['width']}.png")
+
+    card.get_by_role("button", name="Cancel planning", exact=True).click()
+    dialog = page.get_by_role("alertdialog", name="Cancel appliance planning?", exact=True)
+    with page.expect_response("**/v1/appliances/cancel") as cancellation:
+        dialog.get_by_role("button", name="Cancel planning", exact=True).click()
+    assert cancellation.value.json()["result"]["id"] == task["id"]
+    assert cancellation.value.json()["result"]["status"] == "cancelled"
+    expect(card).to_contain_text("Task: cancelled")
+    assert writes == ["/v1/appliances/settings", "/v1/appliances/cancel"]
