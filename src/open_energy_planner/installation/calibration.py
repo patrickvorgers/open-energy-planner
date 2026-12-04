@@ -336,6 +336,7 @@ class BatteryCalibration:
         readings = {reading.key: reading for reading in report.readings}
 
         def needs_charge(battery):
+            """Check whether charging is eligible at the observation capture time."""
             return self.directive(battery, report.captured_at)[0]
 
         force = rows != self.state
