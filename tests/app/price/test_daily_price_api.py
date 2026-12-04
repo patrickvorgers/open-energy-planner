@@ -36,6 +36,18 @@ from tests.ha_contract.test_observation_inputs import configuration
 TOKEN = "local-daily-price-test-0123456789abcdef"
 
 
+def _series_period(series):
+    """Request exactly the native delivery window of one accepted response."""
+    return {"start": series.points[0].start.isoformat(), "end": series.points[-1].end.isoformat()}
+
+
+async def _read_daily_prices(session, url, params, headers):
+    """Decode a successful authenticated whole-day response."""
+    async with session.get(url + "/v1/prices/daily", params=params, headers=headers) as response:
+        assert response.status == 200
+        return await response.json()
+
+
 async def _read_final_delivery_day(session, url, evidence, headers):
     """Check authenticated admission and keep the original final-day reference."""
     async with session.get(url + "/v1/prices/daily") as response:
@@ -46,13 +58,8 @@ async def _read_final_delivery_day(session, url, evidence, headers):
         headers=headers,
     ) as response:
         assert response.status == 200
-    params = {
-        "start": evidence.points[0].start.isoformat(),
-        "end": evidence.points[-1].end.isoformat(),
-    }
-    async with session.get(url + "/v1/prices/daily", params=params, headers=headers) as response:
-        assert response.status == 200
-        document = await response.json()
+    params = _series_period(evidence)
+    document = await _read_daily_prices(session, url, params, headers)
     assert document["days"][0]["status"] == "final"
     assert document["days"][0]["cheapest"] == [
         point.start.isoformat() for point in evidence.points[:12]
@@ -69,6 +76,17 @@ async def _read_final_delivery_day(session, url, evidence, headers):
             assert response.status == 400
             assert "private-query-sentinel" not in await response.text()
     return params, document
+
+
+async def _assert_future_prices_withdrawn(session, url, params, headers):
+    """Wait for the refresh owner to remove provisional rankings when coverage disappears."""
+    async with asyncio.timeout(5):
+        while True:
+            day = (await _read_daily_prices(session, url, params, headers))["days"][0]
+            if day["status"] == "incomplete":
+                break
+            await asyncio.sleep(0.01)
+    assert day["quarters"] == day["cheapest"] == day["most_expensive"] == []
 
 
 def test_daily_price_api_requires_authentication_and_bounded_aware_periods(tmp_path, monkeypatch):
@@ -129,43 +147,22 @@ def test_daily_price_api_requires_authentication_and_bounded_aware_periods(tmp_p
             async with ClientSession() as session:
                 headers = {"Authorization": "Bearer " + TOKEN}
                 params, document = await _read_final_delivery_day(session, url, evidence, headers)
-                future_params = {
-                    "start": forecast.points[0].start.isoformat(),
-                    "end": forecast.points[-1].end.isoformat(),
-                }
-                async with session.get(
-                    url + "/v1/prices/daily", params=future_params, headers=headers
-                ) as response:
-                    assert (await response.json())["days"][0]["status"] == "provisional"
+                future_params = _series_period(forecast)
+                future = await _read_daily_prices(session, url, future_params, headers)
+                assert future["days"][0]["status"] == "provisional"
                 configured_prices.service.series = ()
-                async with asyncio.timeout(5):
-                    while True:
-                        async with session.get(
-                            url + "/v1/prices/daily", params=future_params, headers=headers
-                        ) as response:
-                            future = (await response.json())["days"][0]
-                        if future["status"] == "incomplete":
-                            break
-                        await asyncio.sleep(0.01)
-                assert future["quarters"] == future["cheapest"] == future["most_expensive"] == []
-                async with session.get(
-                    url + "/v1/prices/daily", params=params, headers=headers
-                ) as response:
-                    assert response.status == 200
-                    assert (await response.json())["days"] == document["days"]
+                await _assert_future_prices_withdrawn(session, url, future_params, headers)
+                retained = await _read_daily_prices(session, url, params, headers)
+                assert retained["days"] == document["days"]
                 configuration_issue = "contract_cache_unreadable"
                 await configured_prices.configure()
                 assert (
                     configured_prices.market_area == "NL" and configured_prices.service is not None
                 )
-                async with session.get(
-                    url + "/v1/prices/daily", params=params, headers=headers
-                ) as response:
-                    assert response.status == 200
-                    assert await response.json() == {
-                        "days": [],
-                        "issue": "daily_prices_unavailable",
-                    }
+                assert await _read_daily_prices(session, url, params, headers) == {
+                    "days": [],
+                    "issue": "daily_prices_unavailable",
+                }
         finally:
             await runner.cleanup()
 
