@@ -50,15 +50,15 @@ def test_measured_state_and_current_calibration_both_bind_the_basis():
     source, configuration, report = forecast_basis(now, solar, settings=settings)
     hold = now + timedelta(hours=1)
 
-    def directive(device, at, charge_w):
-        """Return a hold after checking the independent shared grid cap of 3000 W × 0.95 × 0.8."""
+    def planning_directive(device, at):
+        """Return the observed hold separately from the solver's power constraints."""
         assert device == battery
         assert at == now
-        assert charge_w == pytest.approx(2280)
         return False, hold
 
-    source.store.calibration = SimpleNamespace(issue=None, directive=directive)
+    source.store.calibration = SimpleNamespace(issue=None, planning_directive=planning_directive)
     basis = source.current(configuration, now, report=report)
+    assert basis.problem.grid_import_limit_w == 3000
     (planned,) = basis.problem.batteries
     assert planned.battery.initial_kwh == 2.5
     assert planned.calibration_hold_until == hold

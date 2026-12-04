@@ -388,8 +388,12 @@ class BatteryCalibration:
 
     def planning_deadline(self, battery, now):
         """Retain the original deadline, then permit a new hold in the rolling horizon."""
-        end = self.due_at(battery) + timedelta(hours=CALIBRATION_WINDOW_MARGIN_HOURS)
+        end = self._scheduled_deadline(battery)
         return end if now < end else now + timedelta(hours=PLANNING_HORIZON_HOURS)
+
+    def _scheduled_deadline(self, battery):
+        """Keep the displayed deadline independent of the rolling forecast horizon."""
+        return self.due_at(battery) + timedelta(hours=CALIBRATION_WINDOW_MARGIN_HOURS)
 
     def observe(self, settings, report):
         """Advance only fresh SoC/power captures. Gaps, discharge and excessive sag restart the hold.
@@ -465,7 +469,7 @@ class BatteryCalibration:
             if row["hold_started_at"]
             else None
         )
-        window_end = self.window_end(battery)
+        window_end = self._scheduled_deadline(battery)
         return {
             "status": "overdue" if now >= window_end else "holding" if hold_end else "scheduled",
             "due_at": self.due_at(battery).isoformat(),

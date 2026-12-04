@@ -560,6 +560,9 @@ def test_planning_admission_and_fresh_deadline_after_a_miss(tracker):
         restored = BatteryCalibration(tracker.documents)
         assert restored.planning_directive(battery, now) == (True, None)
         assert restored.planning_deadline(battery, now) == now + timedelta(hours=48)
+        evidence = restored.document(battery, now)
+        assert evidence["status"] == "overdue"
+        assert evidence["window_end_at"] == deadline.isoformat()
         assert restored.state["battery"]["hold_started_at"] is None
         assert restored.state["battery"]["completed_at"] is None
 
