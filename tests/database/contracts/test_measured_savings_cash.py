@@ -12,8 +12,9 @@ from open_energy_planner.prices.storage.adapters.published import retain
 from open_energy_planner.savings.daily import DailySavings
 from open_energy_planner.savings.storage.adapters.sqlalchemy import stamp
 from open_energy_planner.storage.adapters.lifecycle.schema import (
+    ACTIVATION_CONTEXTS,
+    ACTIVATIONS,
     SAVINGS_CASH_DAYS,
-    SAVINGS_UNCAPPED_DAYS,
     SETTLEMENT_FRAMES,
 )
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
@@ -130,7 +131,6 @@ def test_provisional_old_day_replays_without_migrating_its_existing_archive(sett
                 **older["cash"],
             )
         )
-        SAVINGS_UNCAPPED_DAYS.drop(connection)
     SqlPlanRepository(".", engine=engine)
     old = daily.overview(start, end)
     assert old["days"] == []
@@ -476,7 +476,6 @@ def test_capture_splits_market_changes_but_batches_unchanged_markets(settlement,
     from types import SimpleNamespace
 
     from open_energy_planner.savings.storage.adapters.sqlalchemy import stamp
-    from open_energy_planner.storage.adapters.lifecycle.schema import ACTIVATIONS
     from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import digest
 
     runtime, _store, _documents, engine, plans = settlement
@@ -493,12 +492,20 @@ def test_capture_splits_market_changes_but_batches_unchanged_markets(settlement,
         plans.save()
         with engine.begin() as connection:
             connection.execute(
+                ACTIVATION_CONTEXTS.delete().where(
+                    ACTIVATION_CONTEXTS.c.activated_at == stamp(moment)
+                )
+            )
+            connection.execute(
                 ACTIVATIONS.delete().where(ACTIVATIONS.c.activated_at == stamp(moment))
             )
             connection.execute(
                 ACTIVATIONS.insert().values(
                     activated_at=stamp(moment), plan_id=identity, context_hash=digest(bindings())
                 )
+            )
+            connection.execute(
+                ACTIVATION_CONTEXTS.insert().values(activated_at=stamp(moment), plan_id=identity)
             )
     request = runtime.request(
         START + timedelta(hours=2),
@@ -516,7 +523,6 @@ def test_capture_splits_market_changes_but_batches_unchanged_markets(settlement,
 def test_legacy_market_lookup_respects_activation_changes_while_disabled(settlement, monkeypatch):
     """A disabled predecessor still owns the first old quarter, and the next market owns only the following quarter."""
     from open_energy_planner.savings.storage.adapters.sqlalchemy import stamp
-    from open_energy_planner.storage.adapters.lifecycle.schema import ACTIVATIONS
 
     runtime, store, _documents, engine, plans = settlement
     midnight, _ = day_window("2026-10-22", "UTC")
@@ -531,6 +537,9 @@ def test_legacy_market_lookup_respects_activation_changes_while_disabled(settlem
     }
     plans.save()
     with engine.begin() as connection:
+        connection.execute(
+            ACTIVATION_CONTEXTS.delete().where(ACTIVATION_CONTEXTS.c.activated_at == stamp(START))
+        )
         connection.execute(ACTIVATIONS.delete().where(ACTIVATIONS.c.activated_at == stamp(START)))
         connection.execute(
             ACTIVATIONS.insert(),

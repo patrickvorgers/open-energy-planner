@@ -14,8 +14,8 @@ from open_energy_planner.prices.storage.adapters.selection_store import SqlAlche
 from open_energy_planner.solar.calculation.model import version
 from open_energy_planner.storage.adapters.documents import DOCUMENT_NAMESPACES, SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle.migration import migrate_archive
+from open_energy_planner.storage.adapters.lifecycle.schema import SCHEMA
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
-    SCHEMA,
     SqlPlanRepository,
     archive_engine,
 )
@@ -446,6 +446,7 @@ def test_final_daily_results_and_controls_survive_every_transfer_route_without_s
     from open_energy_planner.savings.storage.adapters.sqlalchemy import SettlementStore, stamp
     from open_energy_planner.storage.adapters.lifecycle.retention import collect_blocks, thin
     from open_energy_planner.storage.adapters.lifecycle.schema import (
+        ACTIVATION_CONTEXTS,
         ACTIVATIONS,
         PLAN_CONTEXTS,
         PLANS,
@@ -473,7 +474,9 @@ def test_final_daily_results_and_controls_survive_every_transfer_route_without_s
     original.save()
     store, documents = SettlementStore(source), SqlDocuments(source, "savings")
     with source.begin() as connection:
-        connection.execute(ACTIVATIONS.insert().values(activated_at=stamp(START), plan_id=identity))
+        activation = {"activated_at": stamp(START), "plan_id": identity}
+        connection.execute(ACTIVATIONS.insert(), activation)
+        connection.execute(ACTIVATION_CONTEXTS.insert(), activation)
         retain(
             connection,
             (
@@ -506,9 +509,8 @@ def test_final_daily_results_and_controls_survive_every_transfer_route_without_s
     )
     report["finalized_at"] = (END + timedelta(days=4)).isoformat()
     store.put_day(report, documents, "2026-10-23")
-    thin(original, documents, END + timedelta(days=5), "UTC")
+    thin(documents, END + timedelta(days=5), "UTC")
     assert store.frames() == []
-    original.preserve_history()
     original.state["plan"] = None
     original.save()
     with source.begin() as connection:

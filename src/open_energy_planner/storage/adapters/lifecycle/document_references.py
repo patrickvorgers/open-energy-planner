@@ -2,7 +2,6 @@
 
 import json
 import re
-from collections import defaultdict
 from datetime import UTC, datetime
 from itertools import batched, filterfalse
 
@@ -232,24 +231,10 @@ def _document_metadata(namespace, name, value, now):
     }
 
 
-def index_document_page(connection, documents, now):
-    """Index one already bounded page, retaining existing first-storage metadata."""
-    new_metadata, references = [], defaultdict(dict)
-    for namespace, name, value, metadata_exists in documents:
-        if not metadata_exists:
-            new_metadata.append(_document_metadata(namespace, name, value, now))
-        references[namespace][name] = reference_hashes(value)
-    if new_metadata:
-        connection.execute(DOCUMENT_METADATA.insert(), new_metadata)
-    for namespace, owners in references.items():
-        _replace_links(connection, DOCUMENT_OWNER, namespace, owners)
-
-
 def index_document(connection, namespace, name, value, now=None, *, metadata_exists=None):
     """Keep first-storage age and current outgoing links atomic with a document write.
 
-    Old databases acquire their age when first indexed. Embedded model or
-    provider timestamps cannot establish when that particular archive was saved.
+    Embedded model timestamps cannot establish when the archive was saved.
     Mutable pointers retain their first-storage age but are never expiry candidates.
     A caller may supply a presence check from the same serialized writer transaction.
     """

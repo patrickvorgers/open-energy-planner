@@ -1,6 +1,5 @@
 """Forecast detail expiry preserves live evidence and commits its reference graph atomically."""
 
-import json
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
@@ -9,7 +8,6 @@ import pytest
 from sqlalchemy import event, select
 
 from open_energy_planner.storage.adapters.documents import SqlDocuments
-from open_energy_planner.storage.adapters.lifecycle import document_retention
 from open_energy_planner.storage.adapters.lifecycle.document_retention import maintain_documents
 from open_energy_planner.storage.adapters.lifecycle.retention import collect_blocks, thin
 from open_energy_planner.storage.adapters.lifecycle.schema import (
@@ -21,7 +19,6 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
 )
 from tests.database.support.document_retention import (
     archived,
-    finish_index,
     seed_orphan_plan_values,
 )
 from tests.database.support.reference_links import LINK_ROWS
@@ -37,7 +34,7 @@ def finish_collection(documents, now=NOW):
 
 def test_rewriting_a_pointer_preserves_first_storage_age_and_replaces_its_links(settlement):
     """A mutable pointer retains its age while only its new target remains protected after restart."""
-    _runtime, _store, maintenance, engine, _plans = settlement
+    _runtime, _store, _maintenance, engine, _plans = settlement
     demand = SqlDocuments(engine, "demand")
     first, second = "a" * 64, "b" * 64
     first_name = archived(demand, "forecast", first, {"version": first})
@@ -61,96 +58,10 @@ def test_rewriting_a_pointer_preserves_first_storage_age_and_replaces_its_links(
             )
             == original_age
         )
-    finish_index(maintenance)
     reopened = SqlDocuments(engine, "savings")
     finish_collection(reopened)
     assert not demand.exists(first_name)
     assert demand.read(second_name) == {"version": second}
-
-
-def test_legacy_age_starts_at_indexing_and_exactly_thirty_days_is_not_expired(settlement):
-    """An old embedded model date cannot shorten the full grace period of a newly indexed archive."""
-    _runtime, _store, maintenance, engine, _plans = settlement
-    identity = "c" * 64
-    name = f"forecast-{identity}.json"
-    value = {"version": identity, "issued_at": "2001-01-01T00:00:00+00:00"}
-    with engine.begin() as connection:
-        connection.execute(
-            DOCUMENTS.insert().values(namespace="solar", name=name, payload=json.dumps(value))
-        )
-    finish_index(maintenance)
-    solar = SqlDocuments(engine, "solar")
-    with engine.connect() as connection:
-        assert (
-            connection.scalar(
-                select(DOCUMENT_METADATA.c.created_at).where(
-                    DOCUMENT_METADATA.c.namespace == "solar", DOCUMENT_METADATA.c.name == name
-                )
-            )
-            == "2026-05-01T12:00:00.000000+00:00"
-        )
-    assert maintain_documents(maintenance, NOW + timedelta(days=30)) == 0
-    assert solar.read(name) == value
-    assert maintain_documents(maintenance, NOW + timedelta(days=30, microseconds=1)) == 1
-    assert not solar.exists(name)
-
-
-def test_incomplete_index_never_expires_a_target_whose_legacy_root_is_not_indexed(
-    settlement, monkeypatch
-):
-    """Small resumable batches cannot delete a forecast before discovering a later daily-quality root."""
-    _runtime, _store, maintenance, engine, _plans = settlement
-    solar = SqlDocuments(engine, "solar")
-    identity = "d" * 64
-    name = archived(solar, "forecast", identity, {"version": identity})
-    with engine.begin() as connection:
-        connection.execute(
-            DOCUMENTS.insert(),
-            [
-                {"namespace": "solar", "name": f"older-root-{index}.json", "payload": "{}"}
-                for index in range(8)
-            ]
-            + [
-                {
-                    "namespace": "solar",
-                    "name": "quality-day-2026-04-01.json",
-                    "payload": json.dumps({"solar_evidence": {"version": identity}}),
-                }
-            ],
-        )
-    monkeypatch.setattr(document_retention, "REFERENCE_BACKFILL_BATCH_ROWS", 2)
-    assert maintain_documents(maintenance, NOW) == 0
-    assert maintenance.read("archive-retention.json")["stage"] == "documents"
-    assert solar.exists(name)
-    finish_index(maintenance)
-    finish_collection(maintenance)
-    assert solar.read(name) == {"version": identity}
-
-
-def test_corrupt_legacy_document_rolls_back_the_whole_backfill_batch(settlement):
-    """A valid earlier row cannot leave a partial index or advanced cursor when the next JSON is corrupt."""
-    _runtime, _store, maintenance, engine, _plans = settlement
-    with engine.begin() as connection:
-        connection.execute(
-            DOCUMENTS.insert(),
-            [
-                {"namespace": "solar", "name": "a-legacy.json", "payload": "{}"},
-                {"namespace": "solar", "name": "b-legacy.json", "payload": "broken-json"},
-            ],
-        )
-    with pytest.raises(ValueError):
-        maintain_documents(maintenance, NOW)
-    with engine.connect() as connection:
-        assert (
-            connection.scalar(
-                select(DOCUMENT_METADATA.c.name).where(
-                    DOCUMENT_METADATA.c.namespace == "solar",
-                    DOCUMENT_METADATA.c.name == "a-legacy.json",
-                )
-            )
-            is None
-        )
-    assert not maintenance.exists("archive-retention.json")
 
 
 @pytest.mark.parametrize(
@@ -159,8 +70,8 @@ def test_corrupt_legacy_document_rolls_back_the_whole_backfill_batch(settlement)
         "not-a-progress-record",
         {"stage": "unknown", "after": None},
         {"stage": "complete", "after": "bad"},
-        {"stage": "documents", "after": ["solar", ""]},
-        {"stage": "values", "after": "g" * 64},
+        {"stage": "documents", "after": ["solar", "root.json"]},
+        {"stage": "values", "after": "a" * 64},
         {
             "stage": "complete",
             "after": ["not-expiring", "2026-03-30T12:00:00.000000+00:00", "solar", "future.json"],
@@ -208,7 +119,6 @@ def test_daily_model_quality_and_original_plan_roots_protect_their_recursive_evi
     plan["input_snapshot"]["solar_evidence"] = {"version": plan_forecast}
     plans.state["plan"] = plan
     plans.save()
-    finish_index(maintenance)
     assert maintain_documents(maintenance, NOW) == 1
     assert not solar.exists(orphan_name)
     assert plans.get_plan(plan["plan_id"]) == plan
@@ -245,7 +155,6 @@ def test_a_new_companion_protects_the_whole_old_forecast_family(settlement):
     companion = archived(
         solar, "quality-candidates", identity, {"forecasts": [identity]}, age_days=29
     )
-    finish_index(maintenance)
     assert maintain_documents(maintenance, NOW) == 0
     assert maintain_documents(maintenance, NOW + timedelta(days=1)) == 0
     assert solar.exists(forecast) and solar.exists(companion)
@@ -262,7 +171,6 @@ def test_a_batch_never_deletes_more_than_128_documents_across_companion_families
         identity = f"{index:064x}"
         names.append(archived(solar, "forecast", identity, {"version": identity}))
         names.append(archived(solar, "quality-candidates", identity, {"forecasts": [identity]}))
-    finish_index(maintenance)
     removed = []
     for _round in range(8):
         deleted = maintain_documents(maintenance, NOW)
@@ -292,7 +200,6 @@ def test_cross_family_cycles_are_retained_and_old_assessment_chains_can_be_colle
         archived(solar, "historical-assessment", assessment, {"training_reference": fit}),
         archived(solar, "historical-fit", fit, {"mae_kwh": 0.125}),
     ]
-    finish_index(maintenance)
     finish_collection(maintenance)
     assert solar.read(first_name) == {"other": second}
     assert solar.read(second_name) == {"other": first}
@@ -306,7 +213,6 @@ def test_removed_family_releases_the_next_family_in_the_same_batch(settlement):
     first_identity, second_identity = "a" * 64, "b" * 64
     first = archived(solar, "forecast", first_identity, {"input": second_identity})
     second = archived(solar, "forecast", second_identity, {"estimate": 0.5})
-    finish_index(maintenance)
 
     assert maintain_documents(maintenance, NOW) == 2
     assert not solar.exists(first)
@@ -320,7 +226,6 @@ def test_same_hash_in_other_namespace_remains_an_external_owner_until_removed(se
     identity = "f" * 64
     demand_name = archived(demand, "forecast", identity, {"kwh": 0.125})
     solar_name = archived(solar, "forecast", identity, {"version": identity})
-    finish_index(maintenance)
 
     assert maintain_documents(maintenance, NOW) == 1
     assert demand.read(demand_name) == {"kwh": 0.125}
@@ -335,8 +240,8 @@ def test_interrupted_family_deletion_rolls_back_documents_links_metadata_and_cur
     solar = SqlDocuments(engine, "solar")
     identity = "f" * 64
     name = archived(solar, "forecast", identity, {"version": identity, "kwh": 0.375})
-    finish_index(maintenance)
-    before = maintenance.read("archive-retention.json")
+    before = {"stage": "complete", "after": None}
+    maintenance.write("archive-retention.json", before)
 
     def interrupt_metadata_delete(_connection, _cursor, statement, _parameters, _context, _many):
         """Interrupt the actual family transaction after body/link deletion but before metadata commits."""
@@ -389,7 +294,6 @@ def test_expiry_cursor_resumes_across_kinds_ages_and_namespaces(settlement):
     solar_name = archived(solar, "forecast", "c" * 64, {"kwh": 0.25}, age_days=32)
     other_kind = archived(demand, "model-parameters", "d" * 64, {"coefficient": 0.375})
     young = archived(demand, "forecast", "e" * 64, {"kwh": 0.5}, age_days=29)
-    finish_index(maintenance)
     assert maintain_documents(maintenance, NOW) == 0
     cursor = maintenance.read("archive-retention.json")["after"]
     assert cursor[0] == "forecast" and len(cursor) == 4
@@ -419,23 +323,21 @@ def test_exact_thirty_elapsed_days_survives_both_dst_transitions(settlement, loc
                 .where(DOCUMENT_METADATA.c.namespace == "solar", DOCUMENT_METADATA.c.name == name)
                 .values(created_at=age.isoformat(timespec="microseconds"))
             )
-    finish_index(maintenance, now)
     assert maintain_documents(maintenance, now) == 1
     assert solar.exists(boundary) and not solar.exists(older)
     assert maintain_documents(maintenance, now + timedelta(microseconds=1)) == 1
     assert not solar.exists(boundary)
 
 
-def test_new_original_plan_after_finished_backfill_immediately_protects_forecast(settlement):
-    """The ordinary plan save hook publishes new reference links after one-time backfill is complete."""
+def test_new_original_plan_immediately_protects_forecast(settlement):
+    """The ordinary plan save hook publishes reference links in the same transaction."""
     _runtime, _store, maintenance, engine, plans = settlement
     solar = SqlDocuments(engine, "solar")
     protected, orphan = "c" * 64, "d" * 64
     protected_name = archived(solar, "forecast", protected, {"version": protected})
     orphan_name = archived(solar, "forecast", orphan, {"version": orphan})
-    finish_index(maintenance)
     original = plans.get_plan("original-plan")
-    plan = {**deepcopy(original), "plan_id": "saved-after-reference-backfill"}
+    plan = {**deepcopy(original), "plan_id": "saved-in-current-schema"}
     plan["input_snapshot"]["solar_evidence"] = {"version": protected}
     plans.state["plan"] = plan
     plans.save()
@@ -473,10 +375,9 @@ def test_plan_thinning_releases_only_superseded_forecast_roots(settlement):
     before = {
         identity: plans.get_plan(identity) for identity in ("hourly-anchor", "hourly-replaced")
     }
-    finish_index(maintenance)
     assert maintain_documents(maintenance, now) == 0
 
-    assert thin(plans, maintenance, now, "UTC") == 1
+    assert thin(maintenance, now, "UTC") == 1
     finish_collection(SqlDocuments(engine, "savings"), now)
 
     assert plans.get_plan("hourly-anchor") == before["hourly-anchor"]

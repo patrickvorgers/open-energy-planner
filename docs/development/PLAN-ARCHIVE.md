@@ -37,11 +37,9 @@ Every plan ID is immutable. Repeating the same save is idempotent. Changing cont
 under the same ID fails. Numeric JSON values, timestamp strings, nulls, commands,
 strategy, original inputs, independently checked economics and expected flows are
 preserved without rounding. Reconstruction verifies hashes and bounds record depth.
-Retention follows the age policy below. Schema version 1 identifies the content-addressed graph.
-An unsupported version fails startup instead of clearing or guessing at history.
-The [one-time wire schema 3 update](INSTALLATION-PLANNING.md#one-time-grid-command-format-update)
-re-encodes the stored grid command and rehashes the affected content while
-preserving each plan's identity and evidence.
+Retention follows the age policy below. The [shared archive schema version](DATABASE-SCHEMA.md#schema-version-changes)
+identifies the database layout and is separate from the plan wire version.
+Startup rejects an incompatible archive with its retained history intact.
 
 Planning's `view=plan` and `view=simulations` reads select their required top-level
 and snapshot fields in SQL before decoding payloads. Omitted model/training and
@@ -77,15 +75,13 @@ for removal. The page detaches activations and removes eligible originals in two
 bounded writes in the same transaction. Each retained context payload is read and
 verified individually before its original becomes eligible.
 
-Publication also stores an independently hash-checked calculation context in `oep_plan_contexts` and a logical activation link in `oep_activation_contexts`. Existing plans are verified and backfilled in bounded batches before deletion is eligible. Thinning clears the old activation foreign key only after its logical identity is durable. Permanent compact control lists preserve Forecast Quality attribution. Original-plan API reads never return a calculation projection as though it were a complete original.
+Publication also stores an independently hash-checked calculation context in `oep_plan_contexts` and a logical activation link in `oep_activation_contexts`. Thinning verifies the stored context and keeps any original with a missing context or activation link. Thinning clears the old activation foreign key only after its logical identity is durable. Permanent compact control lists preserve Forecast Quality attribution. Original-plan API reads never return a calculation projection as though it were a complete original.
 
 Unreachable shared record/leaf blocks are collected in bounded parent-before-child batches. A block referenced by any retained plan survives. Old detail payloads and captured quarters expire only behind a verified finalized daily Savings checkpoint. The context already active at that boundary, subsequent activations and active plan remain protected. See [daily settlement](SAVINGS.md).
 
-`adapters/payloads.py` encodes profitable JSON of at least 4096 UTF-8 bytes using gzip level 1 and base64 in the existing text column, prefixed `oep:gzip:1:`. Content hashes always cover decoded canonical JSON. The bounded decoder checks the version, base64, gzip checksum/end marker, trailing data and expanded size of at most 64 MiB. Larger existing plain records remain readable and are not compressed. All new readers accept existing plain JSON. Existing records are recompressed with a durable primary-key cursor, at most 16 rows in one table per round. Incompressible records cannot starve later rows.
+`adapters/payloads.py` encodes profitable JSON of at least 4096 UTF-8 bytes using gzip level 1 and base64 in the existing text column, prefixed `oep:gzip:1:`. Content hashes always cover decoded canonical JSON. The bounded decoder checks the version, base64, gzip checksum/end marker, trailing data and expanded size of at most 64 MiB. Existing plain JSON remains readable and retains its exact stored bytes.
 
 No background `VACUUM` or backend-wide compaction is performed. Deleted SQLite pages become reusable space. Other archive owners are not subjected to plan retention. Before rollback, restore a consistent matching backup. Old binaries do not understand the compression envelope. Restore is also the only way to recover intentionally expired originals. Cross-backend migration transfers and verifies the compressed records, compact contexts and finalized days through the complete shared schema.
-
-Finished-table identities prevent repeated payload scans because new writes already use the codec. A compare-and-swap update preserves concurrent document writes, including case-only differences on MySQL and MariaDB.
 
 ## Deployment
 
@@ -271,8 +267,7 @@ matching range within an already stored complete block. If an edge range has
 different values or no matching full block, it stores the exact partial block.
 The forecast window, interval precision and model provenance are unchanged.
 Both the block payload and its forecast manifest use their own compression path.
-Background text recompression skips them. Mutable pointers, prices and weather
-snapshots retain their own storage paths.
+Mutable pointers, prices and weather snapshots retain their own storage paths.
 
 New writes use the shared schema. An existing development SQLite archive can
 be rewritten through external maintenance while the app is stopped. The
