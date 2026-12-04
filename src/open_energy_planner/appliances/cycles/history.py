@@ -29,6 +29,16 @@ class HistoryPhase(StrEnum):
 
 
 @dataclass(frozen=True)
+class ScanUpdate:
+    """One phase update for the selected Recorder pair and its requested scan window."""
+
+    pair: tuple[str, str]
+    phase: str
+    bounds: tuple[str | None, str | None]
+    resolution: str = "hour"
+
+
+@dataclass(frozen=True)
 class SampledRead:
     """Carry one source-bound Recorder batch and its original app-issued bounds."""
 
@@ -64,7 +74,7 @@ def member(service, entity, power_entity):
         raise ValueError("History must use the current Home Assistant Energy power sensor")
 
 
-def scan(service, entity, power_entity, phase, start, end, now, *, resolution="hour"):
+def scan(service, update, now):
     """Persist discovery, resumable processing or failure without inventing available coverage.
 
     Processing bounds are aware, UTC-hour-aligned and exclusive at the end.
@@ -76,9 +86,11 @@ def scan(service, entity, power_entity, phase, start, end, now, *, resolution="h
         ValueError: The source, phase or chronological bounds are invalid.
         OSError: Persistence fails, retaining the previous checkpoint.
     """
+    entity, power_entity = update.pair
+    start, end = update.bounds
     member(service, entity, power_entity)
-    field, sample_seconds = scan_settings(resolution)
-    phase = HistoryPhase(phase)
+    field, sample_seconds = scan_settings(update.resolution)
+    phase = HistoryPhase(update.phase)
     if phase == HistoryPhase.COMPLETE:
         raise ValueError("Invalid history scan phase")
     service.sync_sources()
@@ -88,7 +100,7 @@ def scan(service, entity, power_entity, phase, start, end, now, *, resolution="h
     current = {**previous, "phase": phase, "power_entity": power_entity}
     if phase == HistoryPhase.PROCESSING:
         bounds = _checked_scan_bounds(start, end, now, sample_seconds)
-        _processing_checkpoint(previous, current, bounds, resolution)
+        _processing_checkpoint(previous, current, bounds, update.resolution)
     elif start is not None or end is not None:
         raise ValueError("Only processing accepts history bounds")
     settings[field] = current

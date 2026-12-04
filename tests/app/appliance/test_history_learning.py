@@ -343,7 +343,7 @@ def test_failed_scan_resumes_without_restarting_and_source_change_withdraws_esti
     begin(service, start, end)
     upload(service, [])
     pending = service.document()["devices"][0]["history_request"]
-    history.scan(service, ENTITY, POWER, "failed", None, None, NOW)
+    history.scan(service, history.ScanUpdate((ENTITY, POWER), "failed", (None, None)), NOW)
     restored = ApplianceService(service.documents, service.consumers)
     assert restored.document()["devices"][0]["history_request"] is None
     begin(restored, start, end)

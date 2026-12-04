@@ -166,13 +166,13 @@ def test_fine_backfill_crosses_empty_weeks_and_resumes_after_restart(service):
     first, end = NOW - timedelta(days=40), NOW - timedelta(hours=1)
     history.scan(
         service,
-        ENTITY,
-        POWER,
-        "processing",
-        first.isoformat(),
-        end.isoformat(),
+        history.ScanUpdate(
+            (ENTITY, POWER),
+            "processing",
+            (first.isoformat(), end.isoformat()),
+            resolution="5minute",
+        ),
         NOW,
-        resolution="5minute",
     )
     visited = 0
     while pending := history.request(service.state["devices"][ENTITY], resolution="5minute"):

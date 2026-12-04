@@ -36,13 +36,13 @@ def _history_start(service, now, resolution, bounded):
     for end in (old_end, now):
         history.scan(
             service,
-            ENTITY,
-            POWER,
-            "processing",
-            first.isoformat(),
-            end.isoformat(),
+            history.ScanUpdate(
+                (ENTITY, POWER),
+                "processing",
+                (first.isoformat(), end.isoformat()),
+                resolution=resolution,
+            ),
             now,
-            resolution=resolution,
         )
     pending = history.request(service.state["devices"][ENTITY], resolution=resolution)
     return instant(pending["start"]), pending
@@ -190,52 +190,47 @@ def test_history_activity_skips_replayed_checkpoint_without_batch_metadata(
     """A retained scan checkpoint can recognize a replay without per-batch evidence metadata."""
 
     async def scenario():
-        """Persist a checkpoint shaped like older archives and submit its completed range."""
+        """Open a scan through HTTP and replay a migrated checkpoint without batch metadata."""
         now = datetime.now(UTC).replace(minute=0, second=0, microsecond=0)
-        history.scan(
-            service,
-            ENTITY,
-            POWER,
-            "processing",
-            (now - timedelta(days=14)).isoformat(),
-            now.isoformat(),
-            now,
-            resolution=resolution,
-        )
-        pending = history.request(service.state["devices"][ENTITY], resolution=resolution)
-        saved = deepcopy(service.state)
-        progress = saved["devices"][ENTITY][progress_field]
-        progress["cursor"] = pending[advanced_edge]
-        assert "last_batch" not in progress
-        service.commit(saved)
-
         events = Events(ActivityStore(service.documents.engine))
         app = web.Application()
         app[EVENTS] = events
         register_appliance_routes(app, service)
-        cursor = events.cursor
         try:
             async with TestClient(TestServer(app)) as client:
-                response = await client.post(
-                    "/v1/appliances/" + operation,
+                async with client.post(
+                    "/v1/appliances/history_scan",
                     json={
+                        "entity_id": ENTITY,
+                        "power_entity": POWER,
+                        "phase": "processing",
+                        "start": (now - timedelta(days=14)).isoformat(),
+                        "end": now.isoformat(),
+                        "resolution": resolution,
+                    },
+                ) as response:
+                    assert response.status == 200
+                pending = history.request(service.state["devices"][ENTITY], resolution=resolution)
+                saved = deepcopy(service.state)
+                progress = saved["devices"][ENTITY][progress_field]
+                progress["cursor"] = pending[advanced_edge]
+                assert "last_batch" not in progress
+                service.commit(saved)
+
+                terminal = await _submit_history(
+                    client,
+                    operation,
+                    {
                         "entity_id": ENTITY,
                         "power_entity": POWER,
                         "rows": [],
                         "synthetic": False,
                         **pending,
                     },
+                    events,
                 )
-                assert response.status == 200
-            terminal = [
-                row["value"]
-                for row in events.changes(cursor)["events"]
-                if row["topic"] == "activity" and row["value"]["state"] != "running"
-            ]
-            assert len(terminal) == 1
-            assert terminal[0]["state"] == "skipped"
-            assert terminal[0]["detail"] == "This appliance history batch was already processed."
-            assert terminal[0]["usable"] is False
+            _assert_activity(terminal, False)
+            _assert_sampled_detail(terminal, replay=True, usable=False)
             assert service.state["devices"][ENTITY][progress_field] == progress
         finally:
             await events.close()

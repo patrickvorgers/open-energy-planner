@@ -102,13 +102,13 @@ def test_empty_batches_advance_without_rebuilding_unchanged_archives(
     calls = trace_refinement(monkeypatch)
     history.scan(
         service,
-        ENTITY,
-        POWER,
-        "processing",
-        (NOW - timedelta(days=20)).isoformat(),
-        NOW.isoformat(),
+        history.ScanUpdate(
+            (ENTITY, POWER),
+            "processing",
+            ((NOW - timedelta(days=20)).isoformat(), NOW.isoformat()),
+            resolution=resolution,
+        ),
         NOW,
-        resolution=resolution,
     )
     next_batch(service, [], NOW, resolution=resolution)
     next_batch(service, [], NOW, resolution=resolution)

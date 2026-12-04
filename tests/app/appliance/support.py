@@ -76,13 +76,13 @@ def start_fine(service, start, end, now):
     """Use the real source-bound scan admission contract."""
     history.scan(
         service,
-        ENTITY,
-        POWER,
-        "processing",
-        start.isoformat(),
-        end.isoformat(),
+        history.ScanUpdate(
+            (ENTITY, POWER),
+            "processing",
+            (start.isoformat(), end.isoformat()),
+            resolution="5minute",
+        ),
         now,
-        resolution="5minute",
     )
 
 
@@ -137,7 +137,11 @@ def hourly_rows(start, powers):
 
 def begin(service, start, end):
     """Initialize the same source-bound range used by the Recorder transport."""
-    history.scan(service, ENTITY, POWER, "processing", start.isoformat(), end.isoformat(), NOW)
+    history.scan(
+        service,
+        history.ScanUpdate((ENTITY, POWER), "processing", (start.isoformat(), end.isoformat())),
+        NOW,
+    )
 
 
 def upload(service, rows):
