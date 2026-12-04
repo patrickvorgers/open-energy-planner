@@ -768,13 +768,16 @@ def test_live_response_from_previous_location_is_never_admitted():
     asyncio.run(scenario())
 
 
-def test_original_run_worker_rechecks_site_and_retries_before_publication(caplog):
+@pytest.mark.parametrize("old_site_fails", [False, True])
+def test_original_run_worker_rechecks_site_and_retries_before_publication(caplog, old_site_fails):
     """Discard old-site results and recover an independent original-run import failure."""
     from types import SimpleNamespace
 
     from aiohttp import web
 
     from open_energy_planner.weather.service import register
+
+    old_site_warnings = []
 
     async def scenario():
         """Observe the history worker without enabling live forecast fetches."""
@@ -793,8 +796,15 @@ def test_original_run_worker_rechecks_site_and_retries_before_publication(caplog
                 if location == SITE:
                     async with lock:
                         live.report.location = current
+                    if old_site_fails:
+                        raise ValueError("Invalid old-site original forecast")
                     return old_runs
                 if len(attempts) == 2:
+                    old_site_warnings.extend(
+                        record.message
+                        for record in caplog.records
+                        if "Historical weather run import failed" in record.message
+                    )
                     raise ValueError("Invalid fixture original weather")
                 return current_runs
 
@@ -831,6 +841,7 @@ def test_original_run_worker_rechecks_site_and_retries_before_publication(caplog
             await runner.cleanup()
 
     asyncio.run(scenario())
+    assert old_site_warnings == []
     assert "invalid original forecast data" in caplog.text
 
 
