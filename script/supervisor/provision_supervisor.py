@@ -420,10 +420,10 @@ async def finish_setup():
         app_url=app_url, token=token
     ) as example_request:
         await provision_ha.provision(examples_journal=journal, example_request=example_request)
-    setup = read_app(app_url, token)
-    if not setup.get("annual_estimate", {}).get("days"):
+    estimate = read_app(app_url, token).get("annual_estimate")
+    if not isinstance(estimate, dict) or not estimate.get("days"):
         raise RuntimeError("Historical training inputs are not ready")
-    print(f"Simulated training history: {setup['annual_estimate']['days']} complete days.")
+    print(f"Simulated training history: {estimate['days']} complete days.")
 
 
 def _start_platform():

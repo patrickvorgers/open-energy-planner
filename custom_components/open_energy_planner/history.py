@@ -4,13 +4,12 @@ import asyncio
 import logging
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from math import isfinite
 
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.statistics import get_metadata, statistics_during_period
 from homeassistant.util import dt as dt_util
 
-from .recorder_batches import channel_batches
+from .recorder_batches import channel_batches, finite_recorder_number
 
 HISTORY_TIMEOUT_SECONDS = 15
 HISTORY_RETRY_MINUTES = 15
@@ -112,11 +111,6 @@ def _statistics_identity(record):
     }
 
 
-def _finite_number(value):
-    """Require an actual finite Recorder number, excluding booleans."""
-    return type(value) in (int, float) and isfinite(value)
-
-
 def _first_available_hour(monthly, start, end):
     """Take the earliest finite monthly sum, allowing the Recorder's edge month."""
     lower = (start - timedelta(days=MAX_CALENDAR_MONTH_DAYS)).timestamp()
@@ -124,9 +118,9 @@ def _first_available_hour(monthly, start, end):
     stamps = []
     for row in monthly:
         stamp, cumulative = row.get("start"), row.get("sum")
-        if not _finite_number(stamp) or not lower <= stamp < upper:
+        if not finite_recorder_number(stamp) or not lower <= stamp < upper:
             continue
-        if _finite_number(cumulative):
+        if finite_recorder_number(cumulative):
             stamps.append(stamp)
     if not stamps:
         return None
@@ -198,7 +192,7 @@ def _finite_chunk_rows(rows):
     """Forward every finite source value and leave alignment and admission to the app."""
     return [
         {
-            field: row.get(field) if _finite_number(row.get(field)) else None
+            field: row.get(field) if finite_recorder_number(row.get(field)) else None
             for field in ("start", "sum", "state")
         }
         for row in rows
@@ -211,7 +205,7 @@ def _combined_meter_rows(channels, entities, rows):
     if any([row["start"] for row in channels.get(item, [])] != starts for item in entities):
         return None
     if any(
-        not _finite_number(row.get(field))
+        not finite_recorder_number(row.get(field))
         for item in entities
         for row in channels[item]
         for field in ("sum", "state")

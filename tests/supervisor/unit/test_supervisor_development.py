@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from script.supervisor import dev, provision_supervisor
+from tests.provisioning.support.device_examples import ProductBoundary
 
 
 def test_development_provisioning_rejects_an_ordinary_host_before_docker(monkeypatch):
@@ -384,19 +385,28 @@ def test_recreated_developer_namespace_replaces_only_supervisor_owned_containers
 
 @pytest.fixture
 def isolated_product_endpoint(monkeypatch):
-    """Provide private app metadata and the successful setup response for a local fixture."""
+    """Provide private app metadata without reaching the Supervisor or Docker."""
     monkeypatch.setattr(provision_supervisor, "ha", lambda *args: {"ip_address": "172.30.33.0"})
     monkeypatch.setattr(provision_supervisor, "run", lambda *args: "private-test-token")
-    monkeypatch.setattr(
-        provision_supervisor, "read_app", lambda *args: {"annual_estimate": {"days": 32}}
-    )
 
 
+@pytest.mark.parametrize(
+    ("setup", "ready"),
+    [
+        ({"annual_estimate": {"days": 32}}, True),
+        ({"annual_estimate": None}, False),
+        ({}, False),
+    ],
+    ids=["ready", "null-history", "absent-history"],
+)
 def test_sample_configuration_precedes_operational_connection_readiness(
-    monkeypatch, capsys, isolated_product_endpoint
+    monkeypatch, capsys, isolated_product_endpoint, setup, ready
 ):
-    """Initial sample settings clear an operational not-ready issue before the strict Supervisor check runs."""
+    """Confirm real fixture source choices and report only admitted completed history as ready."""
     monkeypatch.setattr(provision_supervisor.os, "environ", dict(provision_supervisor.os.environ))
+    product = ProductBoundary()
+    responses = iter(({"starting": True}, setup))
+    monkeypatch.setattr(provision_supervisor, "read_app", lambda *_arguments: next(responses))
     events = []
 
     async def sample(*, app_url, token):
@@ -409,6 +419,9 @@ def test_sample_configuration_precedes_operational_connection_readiness(
         """Initialize device scenarios after the foundation without exposing private authority."""
         assert app_url == "http://172.30.33.0:8099" and token == "private-test-token"
         assert journal_path.name == "example-provisioning.json"
+        await provision_supervisor.provision_device_examples.ensure_source_choices(
+            product.request, "ev", {"sensor.oep_test_car_a_soc"}
+        )
         events.append("examples")
 
     async def current_product(method, path):
@@ -439,9 +452,19 @@ def test_sample_configuration_precedes_operational_connection_readiness(
         provision_supervisor.provision_device_examples, "product_requests", product_requests
     )
     monkeypatch.setattr(provision_supervisor.provision_ha, "provision", confirmed)
-    asyncio.run(provision_supervisor.finish_setup())
+    outcome = (
+        nullcontext()
+        if ready
+        else pytest.raises(RuntimeError, match="Historical training inputs are not ready")
+    )
+    with outcome:
+        asyncio.run(provision_supervisor.finish_setup())
     assert events == ["sample", "examples", "app session", "confirmed", "app closed"]
-    assert "private-test-token" not in capsys.readouterr().out
+    choice = "/v1/ha/source-choices/ev"
+    assert product.calls == [("GET", choice, None), ("POST", choice, {}), ("GET", choice, None)]
+    output = capsys.readouterr().out
+    assert ("Simulated training history: 32 complete days." in output) is ready
+    assert "private-test-token" not in output
 
 
 def test_permanent_isolation_failure_does_not_enter_readiness_retry(monkeypatch):
