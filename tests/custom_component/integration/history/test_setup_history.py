@@ -1,25 +1,35 @@
 """Setup history retains only real energy sums shared across all selected meters."""
 
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 from datetime import timedelta
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
 pytest.importorskip("homeassistant")
 
-from aiohttp import ClientSession
+from aiohttp import ClientSession, web
 from homeassistant.auth import auth_manager_from_config
 from homeassistant.components.energy.data import async_get_manager
 from homeassistant.util import dt as dt_util
 
 from custom_components.open_energy_planner import setup_history
-from custom_components.open_energy_planner.catalogue import setup_catalogue
-from custom_components.open_energy_planner.catalogue_transfer import catalogue_pages
+from custom_components.open_energy_planner.const import DOMAIN
+from custom_components.open_energy_planner.supervisor import supervisor_link
+from open_energy_planner import supervisor
 from open_energy_planner.installation.calculation.annual_estimate import annual_estimate
+from open_energy_planner.pairing import Pairing
 from script.supervisor import provision_supervisor
+from tests.custom_component.integration.connection.pairing_test_support import (
+    pinned_gateway,
+    unload_paired_entries,
+)
 from tests.custom_component.support.chain import TOKEN, running_chain, setup_energy
+from tests.ha_contract.support.connection import server
+from tests.ha_contract.support.supervisor import supervisor_session
 
 IMPORT_ENERGY = "sensor.setup_import"
 EXPORT_ENERGY = "sensor.setup_export"
@@ -239,16 +249,96 @@ async def _configure_signed_grid(hass):
     )
 
 
-async def _publish_setup(hass, url):
-    """Publish genuine catalogue pages and read the accepted setup through authenticated HTTP."""
-    body = await setup_catalogue(hass)
-    async with ClientSession(headers={"Authorization": f"Bearer {TOKEN}"}) as client:
-        for page in catalogue_pages(body):
-            async with client.post(url + "/v1/ha/catalogue", json=page) as response:
-                assert response.status == 200
-        async with client.get(url + "/v1/setup") as response:
-            assert response.status == 200
-            return body["history"], (await response.json())["annual_estimate"]
+async def _publish_setup(coordinator, url):
+    """Publish through the newly paired client and read the accepted setup as the provisioner."""
+    async with coordinator.services_lock:
+        membership = await coordinator._publish_catalogue(dt_util.utcnow(), force=True)
+    assert membership["accepted"] is True
+    async with (
+        ClientSession(headers={"Authorization": f"Bearer {TOKEN}"}) as client,
+        client.get(url + "/v1/setup") as response,
+    ):
+        assert response.status == 200
+        setup = await response.json()
+        return setup["catalogue"]["data"]["history"], setup["annual_estimate"]
+
+
+async def _send_to_real_ha_handler(hass, websocket):
+    """Forward the actual authenticated client command to Home Assistant's admin handler."""
+    command = await websocket.receive_json()
+    result = asyncio.get_running_loop().create_future()
+    admin = SimpleNamespace(
+        user=SimpleNamespace(is_admin=True),
+        send_result=lambda identity, body: result.set_result(
+            {"id": identity, "type": "result", "success": True, "result": body}
+        ),
+        send_error=lambda identity, code, message: result.set_result(
+            {
+                "id": identity,
+                "type": "result",
+                "success": False,
+                "error": {"code": code, "message": message},
+            }
+        ),
+    )
+    supervisor_link(hass, admin, command)
+    response = await asyncio.wait_for(result, 10)
+    assert response["success"]
+    await websocket.send_json(response)
+
+
+@asynccontextmanager
+async def _retry_supervisor_link(hass, root, url, monkeypatch):
+    """Stall one challenge, then let the actual paired entry claim its TLS credentials."""
+    [entry] = hass.config_entries.async_entries(DOMAIN)
+    pairing = Pairing(root, entry.unique_id)
+    token = "local-supervisor-fixture"
+    connections = []
+    linked = asyncio.Event()
+
+    async def proxy(request):
+        connection = web.WebSocketResponse()
+        await connection.prepare(request)
+        connections.append(connection)
+        if len(connections) > 1:
+            await connection.send_json({"type": "auth_required"})
+            assert await connection.receive_json() == {"type": "auth", "access_token": token}
+            await connection.send_json({"type": "auth_ok"})
+            await _send_to_real_ha_handler(hass, connection)
+            linked.set()
+        await connection.receive()
+        return connection
+
+    async def info(request):
+        assert request.headers["Authorization"] == f"Bearer {token}"
+        return web.json_response({"data": {"slug": "readiness_fixture"}})
+
+    application = web.Application()
+    application.router.add_get("/core/websocket", proxy)
+    application.router.add_get("/addons/self/info", info)
+    async with (
+        pinned_gateway(pairing, root, url, "/app/readiness_fixture") as gateway,
+        unload_paired_entries(hass),
+        server(application) as proxy_url,
+    ):
+        monkeypatch.setattr(supervisor, "ClientSession", supervisor_session(proxy_url))
+        monkeypatch.setattr(supervisor, "SUPERVISOR_TIMEOUT_SECONDS", 2)
+        monkeypatch.setattr(supervisor, "PAIRING_RETRY_SECONDS", 0)
+        endpoint = supervisor.SupervisorEndpoint("127.0.0.1", gateway.port, gateway.pin)
+        task = asyncio.create_task(supervisor.connect(pairing, token, endpoint))
+        try:
+            await asyncio.wait_for(linked.wait(), 10)
+            paired = entry.runtime_data
+            assert entry.data.get("supervisor") is True
+            assert len(connections) == 2
+            assert pairing.authorized("Bearer " + entry.data["token"])
+            assert entry.data["fingerprint"] == endpoint.fingerprint
+            assert paired.client.url == f"https://127.0.0.1:{endpoint.port}"
+            yield paired
+        finally:
+            task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task
 
 
 def _bind_supervisor_to_fixture(monkeypatch, url):
@@ -272,8 +362,9 @@ def _bind_supervisor_to_fixture(monkeypatch, url):
     )
 
 
-def test_accepted_annual_history_controls_supervisor_readiness(monkeypatch, capsys):
-    """Exercise Recorder capture, app catalogue admission and Supervisor's real readiness gate."""
+def test_accepted_annual_history_controls_supervisor_readiness(monkeypatch, capsys, caplog):
+    """Exercise Supervisor retry, actual HA pairing, Recorder publication and readiness."""
+    caplog.set_level(logging.INFO, logger=supervisor.__name__)
 
     async def scenario():
         """Check both an admitted alternative period and a subsequent genuinely incomplete result."""
@@ -281,22 +372,26 @@ def test_accepted_annual_history_controls_supervisor_readiness(monkeypatch, caps
             hass,
             _,
             url,
-            _,
+            root,
         ):
             await _configure_signed_grid(hass)
             rows, _, (_, shared, _) = _recorder_setup_period(monkeypatch, float("inf"))
             _bind_supervisor_to_fixture(monkeypatch, url)
 
-            history, estimate = await _publish_setup(hass, url)
-            assert history and all(row["points"][0][0] == shared.timestamp() for row in history)
-            assert (estimate["days"], estimate["annual_kwh"]) == (7, 260.7)
-            await asyncio.to_thread(asyncio.run, provision_supervisor.finish_setup())
-            assert "Simulated training history: 7 complete days." in capsys.readouterr().out
-
-            del rows[EXPORT_ENERGY][shared]
-            assert await _publish_setup(hass, url) == ([], None)
-            with pytest.raises(RuntimeError, match="Historical training inputs are not ready"):
+            async with _retry_supervisor_link(hass, root, url, monkeypatch) as coordinator:
+                history, estimate = await _publish_setup(coordinator, url)
+                assert history and all(row["points"][0][0] == shared.timestamp() for row in history)
+                assert (estimate["days"], estimate["annual_kwh"]) == (7, 260.7)
                 await asyncio.to_thread(asyncio.run, provision_supervisor.finish_setup())
-            assert "Simulated training history" not in capsys.readouterr().out
+                assert "Simulated training history: 7 complete days." in capsys.readouterr().out
+
+                del rows[EXPORT_ENERGY][shared]
+                assert await _publish_setup(coordinator, url) == ([], None)
+                with pytest.raises(RuntimeError, match="Historical training inputs are not ready"):
+                    await asyncio.to_thread(asyncio.run, provision_supervisor.finish_setup())
+                assert "Simulated training history" not in capsys.readouterr().out
+
+            assert "Supervisor connection unavailable (request timed out)" in caplog.text
+            assert "The automatic connection request was accepted" in caplog.text
 
     asyncio.run(scenario())

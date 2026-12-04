@@ -4,11 +4,12 @@ import asyncio
 import logging
 
 import pytest
-from aiohttp import ClientSession, web
+from aiohttp import web
 
 from open_energy_planner import supervisor
 from open_energy_planner.pairing import Pairing
 from tests.ha_contract.support.connection import server
+from tests.ha_contract.support.supervisor import supervisor_session
 
 
 async def _authenticate_test_connection(connection, active_failure, token, private_error):
@@ -109,7 +110,6 @@ def test_supervisor_diagnostics_identify_the_failed_boundary_and_retry(
         requests = []
         connections = []
         pairing = Pairing(tmp_path, "test-installation")
-        real_session = ClientSession
 
         async def info(request):
             """Require the normal app identity request to retain its authenticated transport."""
@@ -153,34 +153,7 @@ def test_supervisor_diagnostics_identify_the_failed_boundary_and_retry(
         app.router.add_get("/addons/self/info", info)
         app.router.add_get("/core/websocket", websocket)
         async with server(app) as url:
-
-            class LocalSupervisorSession:
-                """Keep real HTTP and WebSocket behavior while routing the fixed hostname locally."""
-
-                def __init__(self, **options):
-                    """Preserve the production session timeout and own its actual socket resources."""
-                    self.session = real_session(**options)
-
-                async def __aenter__(self):
-                    """Open the real client before bootstrap starts."""
-                    await self.session.__aenter__()
-                    return self
-
-                async def __aexit__(self, *errors):
-                    """Close actual sockets on normal completion, failure or cancellation."""
-                    return await self.session.__aexit__(*errors)
-
-                def get(self, address, **options):
-                    """Redirect the identity request without changing headers or response decoding."""
-                    return self.session.get(address.replace("http://supervisor", url), **options)
-
-                def ws_connect(self, address, **options):
-                    """Redirect only the hostname, retaining the real protocol and heartbeat settings."""
-                    return self.session.ws_connect(
-                        address.replace("http://supervisor", url), **options
-                    )
-
-            monkeypatch.setattr(supervisor, "ClientSession", LocalSupervisorSession)
+            monkeypatch.setattr(supervisor, "ClientSession", supervisor_session(url))
             if recovery:
                 monkeypatch.setattr(supervisor, "PAIRING_RETRY_SECONDS", 0)
             if failure in {"challenge_timeout", "auth_timeout"}:
