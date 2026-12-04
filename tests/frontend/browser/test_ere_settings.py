@@ -1,5 +1,6 @@
 """Exercise the Dutch charge point ERE opt-in through the real EV settings and API."""
 
+import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -34,16 +35,18 @@ def test_dutch_ere_settings_use_the_existing_save_flow_and_hide_for_other_countr
     expect(section.get_by_role("spinbutton", name="Net compensation (EUR/kWh)")).to_have_value("")
     section.get_by_role("combobox", name="Booking period").select_option("year")
     section.get_by_role("spinbutton", name="Net compensation (EUR/kWh)").fill("0.083")
-    page.get_by_role("button", name="Save settings", exact=True).click()
+    with page.expect_request("**/v1/ev/configuration") as save_request:
+        page.get_by_role("button", name="Save settings", exact=True).click()
     expect(page.locator("#dirty")).to_have_text("All changes saved.")
     expect(status.get_by_text("Calendar year", exact=True)).to_be_visible()
     expect(status.get_by_text("0.08 EUR/kWh", exact=True)).to_be_visible()
     expect(status.get_by_text("Waiting for matching Home Assistant meter history")).to_be_visible()
     headers = {"Authorization": f"Bearer {TOKEN}"}
-    assert page.request.get(url + "/v1/ev", headers=headers).json()["points"][0]["ere"] == {
-        "period": "year",
-        "rate": 0.083,
-    }
+    configured = page.request.get(url + "/v1/ev", headers=headers).json()
+    assert configured["points"][0]["ere"] == {"period": "year", "rate": 0.083}
+    _assert_oversized_rate_preserves_booking(
+        app_page, headers, save_request.value.post_data_json, configured
+    )
     capture_meter_totals(page, saved["points"][0]["id"])
     discover_charging_sources(page, url, country="BE")
     page.reload()
@@ -63,6 +66,24 @@ def test_dutch_ere_settings_use_the_existing_save_flow_and_hide_for_other_countr
         },
     )
     assert invalid.status == 400
+
+
+def _assert_oversized_rate_preserves_booking(app_page, headers, payload, configured):
+    """Keep the stored rate and show the ERE-specific message for oversized JSON integers."""
+    page, url = app_page
+    payload["expected_version"] = configured["configuration_version"]
+    payload["configuration"]["points"][0]["ere"]["rate"] = 10**400
+    # Send the JSON integer as text. JavaScript numbers cannot represent it exactly.
+    rejected = page.request.post(
+        url + "/v1/ev/configuration",
+        headers={**headers, "Content-Type": "application/json"},
+        data=json.dumps(payload),
+    )
+    assert rejected.status == 400
+    assert rejected.text() == "Choose a booking period and enter a positive ERE rate in EUR per kWh"
+    unchanged = page.request.get(url + "/v1/ev", headers=headers).json()
+    assert unchanged["configuration_version"] == configured["configuration_version"]
+    assert unchanged["points"][0]["ere"] == configured["points"][0]["ere"]
 
 
 def capture_meter_totals(page, point_id):

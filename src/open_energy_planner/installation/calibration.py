@@ -39,25 +39,40 @@ def forecast_hold_end(unit, intervals, flows):
     """Find a continuous forecasted full-charge hold using only detached energy evidence."""
     hold = timedelta(hours=unit.calibration_hold_hours)
     capacity = unit.battery.capacity_kwh - CALIBRATION_FORECAST_TOLERANCE_KWH
-    full_since = intervals[0].start if unit.battery.initial_kwh >= capacity else None
+    duration_complete_at = (
+        intervals[0].start + hold if unit.battery.initial_kwh >= capacity else None
+    )
     for step, flow in zip(intervals, flows, strict=True):
-        battery = next((row for row in flow.batteries if row.device_id == unit.device_id), None)
+        battery = _calibration_flow(flow, unit.device_id)
         if battery is None:
             return None
-        end = step.start + timedelta(hours=step.duration_h)
-        if full_since is not None:
-            completion = full_since + hold
-            if unit.calibration_earliest_at is not None:
-                completion = max(completion, unit.calibration_earliest_at)
-            if step.start >= completion or (
-                end >= completion and battery.discharge_kwh <= CALIBRATION_FORECAST_TOLERANCE_KWH
-            ):
-                return completion
+        completion = _forecast_completion(unit, duration_complete_at, step, battery)
+        if completion is not None:
+            return completion
         if battery.end_kwh < capacity:
-            full_since = None
-        elif full_since is None:
-            full_since = end
+            duration_complete_at = None
+        elif duration_complete_at is None:
+            duration_complete_at = step.start + timedelta(hours=step.duration_h) + hold
     return None
+
+
+def _forecast_completion(unit, completion, step, battery):
+    """Release at the first elapsed hold compatible with the frozen completion window."""
+    if completion is None:
+        return None
+    if unit.calibration_earliest_at is not None:
+        completion = max(completion, unit.calibration_earliest_at)
+    if step.start >= completion:
+        return completion
+    end = step.start + timedelta(hours=step.duration_h)
+    if end >= completion and battery.discharge_kwh <= CALIBRATION_FORECAST_TOLERANCE_KWH:
+        return completion
+    return None
+
+
+def _calibration_flow(flow, device_id):
+    """Find the battery's detached energy observation for one candidate interval."""
+    return next((row for row in flow.batteries if row.device_id == device_id), None)
 
 
 def _scheduled_window_end(unit, intervals, start_index):
@@ -84,10 +99,7 @@ def _scheduled_hold_end(unit, intervals, flows, start_index):
     end = _scheduled_window_end(unit, intervals, start_index)
     stored = unit.battery.initial_kwh
     if start_index:
-        prior = next(
-            (row for row in flows[start_index - 1].batteries if row.device_id == unit.device_id),
-            None,
-        )
+        prior = _calibration_flow(flows[start_index - 1], unit.device_id)
         if prior is None:
             raise ValueError("Missing scheduled calibration battery flow")
         stored = prior.end_kwh
@@ -95,7 +107,7 @@ def _scheduled_hold_end(unit, intervals, flows, start_index):
         raise ValueError("Scheduled calibration does not start full")
 
     for step, flow in zip(intervals[start_index:], flows[start_index:], strict=True):
-        battery = next((row for row in flow.batteries if row.device_id == unit.device_id), None)
+        battery = _calibration_flow(flow, unit.device_id)
         if battery is None or battery.discharge_kwh > CALIBRATION_FORECAST_TOLERANCE_KWH:
             raise ValueError("Scheduled calibration requires a continuous full-charge hold")
         if step.start + timedelta(hours=step.duration_h) >= end:

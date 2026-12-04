@@ -977,16 +977,17 @@ def test_frozen_calibration_window_requires_valid_bounds(changes, message):
 
 
 @pytest.mark.planner_scenario
-@pytest.mark.parametrize("scheduled", [False, True])
+@pytest.mark.parametrize("release_source", ["measured", "scheduled", "legacy"])
 @pytest.mark.parametrize("follow_grid", [False, True])
-def test_predicted_hold_release_expires_the_live_command_plan(scheduled, follow_grid):
-    """Expire before fixed discharge or local regulation despite zero forecast flow."""
+def test_predicted_hold_release_expires_the_live_command_plan(release_source, follow_grid):
+    """Expire before discharge or grid following for measured and both predicted hold formats."""
     from open_energy_planner.installation.commands import plan_document
     from open_energy_planner.synthetic import capture
 
     original = problem(interval_count=4)
     original_unit = original.batteries[0]
     deadline = NOW + timedelta(minutes=15)
+    scheduled = release_source != "measured"
     calibration = (
         {
             "calibration_charge": True,
@@ -1013,22 +1014,28 @@ def test_predicted_hold_release_expires_the_live_command_plan(scheduled, follow_
     )
     result = HighsSolver().solve(inputs)
     assert result.status == Status.OPTIMAL, result
+    if release_source == "legacy":
+        result = replace(result, plan=replace(result.plan, calibration_starts=None))
     costs = validate(inputs, result.plan)
     document = plan_document(replace(snapshot, problem=inputs), result, costs, NOW)
     assert document["steps"][0]["devices"]["battery"]["power_w"] == 0
     assert document["steps"][0]["grid_control_mode"] == "inactive"
-    released_step = document["steps"][1]
-    assert released_step["grid_control_mode"] == ("zero_grid" if follow_grid else "inactive")
-    assert released_step["devices"]["battery"] == {
-        "kind": "battery",
-        "mode": "follow_grid_target" if follow_grid else "fixed_power",
-        "power_w": None if follow_grid else 4000,
-    }
+    _assert_released_battery_commands(document["steps"][1], follow_grid)
     assert document["valid_until"] == deadline.isoformat()
     assert document["battery_calibration"]["battery"] == {
         "hold_hours": 0.25 if scheduled else 3,
         "hold_until": deadline.isoformat(),
         "estimated": scheduled,
+    }
+
+
+def _assert_released_battery_commands(step, follow_grid):
+    """Check that the released battery returns to its configured command mode."""
+    assert step["grid_control_mode"] == ("zero_grid" if follow_grid else "inactive")
+    assert step["devices"]["battery"] == {
+        "kind": "battery",
+        "mode": "follow_grid_target" if follow_grid else "fixed_power",
+        "power_w": None if follow_grid else 4000,
     }
 
 

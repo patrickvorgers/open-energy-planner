@@ -415,6 +415,11 @@ Mutable singleton runtime checkpoint. It is not an additional historical plan.
 | `payload` | Text | Canonical runtime state excluding the plan object: `instance_id`, boolean `enabled`, `last_control_id`, `acknowledged_plan`, and `measurement_config` once sources are stored. Invalidation clears the separate `plan_id` and records an activation, rather than adding a payload flag. |
 | `plan_id` | String(128), nullable, FK → oep_archive_plans.plan_id | Current retained plan, or null when no plan is retained. Its presence alone does not establish current command validity. |
 
+Recording a Home Assistant receipt updates only `payload` and requires the
+stored `plan_id` to match the receipt. The app commits the write before exposing
+the new receipt. Existing checkpoints preserve their receipt on reload and
+cross-backend migration.
+
 ### `oep_plan_activations`
 
 Append-only chronology of changes in the retained plan or enabled state. Generation

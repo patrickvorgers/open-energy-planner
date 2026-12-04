@@ -402,6 +402,25 @@ class SqlPlanRepository:
                 raise OSError("Archive transaction failed. No new plan was published") from None
             raise
 
+    def record_plan_acknowledgement(self, plan_id):
+        """Record receipt of the active plan under the app lock without rewriting plan evidence."""
+        committed = {**self._committed, "acknowledged_plan": plan_id}
+        state = {key: value for key, value in committed.items() if key != "plan"}
+        payload = encode_payload(canonical(state))
+        try:
+            with lifecycle_transaction(self.engine) as connection:
+                result = connection.execute(
+                    STATE.update()
+                    .where(STATE.c.id == STATE_KEY, STATE.c.plan_id == plan_id)
+                    .values(payload=payload)
+                )
+                if result.rowcount != 1:
+                    raise OSError("Archive no longer retains the acknowledged plan")
+        except SQLAlchemyError:
+            raise OSError("Archive transaction failed. The plan receipt was not recorded") from None
+        self._committed = committed
+        self.state["acknowledged_plan"] = plan_id
+
     def _record_activation(self, connection, plan, plan_id):
         """Append the durable command transition and its historical context before moving the pointer."""
         previous = connection.execute(
