@@ -57,28 +57,35 @@ class _BatteryGroup:
     calibration_commands: dict[str, int] = field(default_factory=dict)
 
 
+def _battery_power_w(unit, battery, duration_h, calibration_charge):
+    """Round only the bounded final calibration charge before validating whole watts."""
+    power = (battery.discharge_kwh - battery.charge_kwh) * WATTS_PER_KW / duration_h
+    if (
+        calibration_charge
+        and power <= 0
+        and abs(battery.end_kwh - unit.battery.capacity_kwh) <= CALIBRATION_ENERGY_ROUNDOFF_KWH
+    ):
+        power = -ceil(max(0, -power) - WHOLE_WATT_TOLERANCE)
+    rounded = round(power)
+    if abs(power - rounded) > WHOLE_WATT_TOLERANCE:
+        raise ValueError("Fractional device command")
+    return rounded
+
+
 def _battery_commands(units, batteries, duration_h, group):
     """Map terminal DC energy to signed whole watts, keeping one calibration target per group."""
     commands = {}
     for battery in batteries:
         unit = units[battery.device_id]
-        power = (battery.discharge_kwh - battery.charge_kwh) * WATTS_PER_KW / duration_h
         calibration_charge = unit.calibration_charge and battery.device_id in group.restricted
-        if (
-            calibration_charge
-            and power <= 0
-            and abs(battery.end_kwh - unit.battery.capacity_kwh) <= CALIBRATION_ENERGY_ROUNDOFF_KWH
-        ):
-            power = -ceil(max(0, -power) - WHOLE_WATT_TOLERANCE)
-        if abs(power - round(power)) > WHOLE_WATT_TOLERANCE:
-            raise ValueError("Fractional device command")
+        power = _battery_power_w(unit, battery, duration_h, calibration_charge)
         if calibration_charge:
-            power = group.calibration_commands.setdefault(battery.device_id, round(power))
+            power = group.calibration_commands.setdefault(battery.device_id, power)
         following = battery.device_id in group.followers
         commands[battery.device_id] = {
             "kind": "battery",
             "mode": "follow_grid_target" if following else "fixed_power",
-            "power_w": None if following else round(power),
+            "power_w": None if following else power,
         }
     return commands
 

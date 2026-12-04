@@ -1070,6 +1070,28 @@ function overviewChartInspection({id, balance, axisTime, tooltip, hideTooltip}) 
     return {onHover, readout: {enabled: false, external, callbacks}};
 }
 
+/** Keep a Battery plan touch reading until another input takes ownership. */
+function batteryPlanTouchInspection(canvas, hideTooltip, signal) {
+    let touchReading = false;
+    const dismissOutside = (event) => {
+        if (touchReading && event.target !== canvas) hideTooltip();
+        touchReading = false;
+    };
+    document.addEventListener("pointerdown", (event) => {
+        dismissOutside(event);
+        touchReading = event.target === canvas && event.pointerType === "touch";
+    }, {signal});
+    document.addEventListener("pointermove", (event) => {
+        if (touchReading && event.pointerType === "mouse") dismissOutside(event);
+    }, {signal});
+    return {
+        id: "batteryPlanTouchInspection",
+        beforeEvent(_chart, {event}) {
+            if (touchReading && event.type === "mouseout") return false;
+        }
+    };
+}
+
 /** Install chart overlays in drawing order and dispose every listener with its owner. */
 function overviewPlugins({canvas, id, calendarDates, gridSteps, linked, syncLegend, tooltip, tooltipEvents, hideTooltip}) {
     const plugins = [intervalWidths];
@@ -1077,6 +1099,7 @@ function overviewPlugins({canvas, id, calendarDates, gridSteps, linked, syncLege
     if (!calendarDates) plugins.push(calendarDays);
     if (gridSteps) plugins.push(gridModeStrip(gridSteps, positionDayTooltip));
     if (linked) plugins.push(linkedChartInteraction(canvas, tooltip, hideTooltip, tooltipEvents.signal));
+    if (id === "battery-plan-chart") plugins.push(batteryPlanTouchInspection(canvas, hideTooltip, tooltipEvents.signal));
     plugins.push(
         {id: "deviceLegend", beforeUpdate: syncLegend},
         {id: "ownedTooltip", afterDestroy() { hideTooltip(); tooltipEvents.abort(); tooltip.remove(); }}

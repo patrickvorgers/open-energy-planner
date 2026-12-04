@@ -91,7 +91,7 @@ electricity rates.
 
 ### Read the battery plan
 
-Open **Battery plan** under **Optimizer** to compare the batteries in the selected plan. Bars below zero show charging and bars above zero show discharging at the battery terminals. The lines show each battery's planned state of charge on the 0 to 100% scale. Batteries charging and discharging at the same time remain visible on opposite sides of zero.
+Open **Battery plan** under **Optimizer** to compare the batteries in the selected plan. Bars below zero show charging and bars above zero show discharging at the battery terminals. The lines show each battery's planned state of charge on the 0 to 100% scale. Batteries charging and discharging at the same time remain visible on opposite sides of zero. Tap the chart on a touchscreen to inspect a time interval. Tap outside the chart or scroll to dismiss the tooltip.
 
 The chart starts collapsed and follows the Planning time selection. Matching flow colors stack together when multiple batteries charge or discharge. Use the legend to hide or show an individual battery. The tooltip shows each battery's power and its recorded state of charge at the start of the interval when available. Plans without batteries omit the chart.
 

@@ -161,7 +161,7 @@ def test_calculation_capture_preserves_zero_seconds_and_worker_relative_progress
     from dataclasses import replace
 
     from open_energy_planner.optimization.domain import SolveResult, SolveSample, Status
-    from open_energy_planner.optimization.performance import CalculationHistory
+    from open_energy_planner.optimization.performance import CalculationHistory, CalculationTiming
     from open_energy_planner.planning import PlanningOutcome
 
     history = CalculationHistory(None)
@@ -181,7 +181,8 @@ def test_calculation_capture_preserves_zero_seconds_and_worker_relative_progress
     finished = NOW + timedelta(seconds=5)
     outcome = PlanningOutcome(document, "candidate_rejected", result)
 
-    row = history.capture(snapshot, outcome, NOW, finished, outcome.reason)
+    timing = CalculationTiming(NOW, finished, outcome.reason)
+    row = history.capture(snapshot, outcome, timing)
 
     assert row["build_seconds"] == 0
     assert row["duration_seconds"] == 5
@@ -191,7 +192,7 @@ def test_calculation_capture_preserves_zero_seconds_and_worker_relative_progress
     assert row["currency"] == "EUR"
 
     without_worker_start = replace(outcome, result=replace(result, started_at=None))
-    row = history.capture(snapshot, without_worker_start, NOW, finished, outcome.reason)
+    row = history.capture(snapshot, without_worker_start, timing)
 
     assert row["worker_start_seconds"] is None
     assert row["first_candidate_seconds"] == 0

@@ -10,6 +10,7 @@ from open_energy_planner.build_info import RELEASE
 from open_energy_planner.home_assistant.observation_wire import configuration_document
 from open_energy_planner.installation.commands import execution_document
 from open_energy_planner.runtime.diagnostics.http import phase, timed_lock
+from open_energy_planner.storage.writes import complete_write
 
 NO_STORE = {"Cache-Control": "no-store"}
 
@@ -40,8 +41,8 @@ def _require_current_plan(repository, live, plan_id, conflict_text):
     return state, current
 
 
-def register(app, repository, planner, live, lock, command_context):
-    """Register the app-owned read side of Home Assistant's command protocol."""
+def register_status(app, repository, planner, live):
+    """Expose current command status and active measurement bindings without reading the plan archive."""
 
     async def status(_request):
         """Return a small durable identity without a plan archive read or refresh."""
@@ -76,6 +77,13 @@ def register(app, repository, planner, live, lock, command_context):
             headers=NO_STORE,
         )
 
+    app.router.add_get("/v1/ha/plan-status", status)
+    app.router.add_get("/v1/ha/measurement-config", measurement_config)
+
+
+def plan_handler(repository, live, lock, command_context):
+    """Build the immutable command read with current authority checked before and after rendering."""
+
     async def plan(request):
         """Project one immutable command revision and reject a superseded read."""
         requested_id = request.query.get("plan_id")
@@ -102,12 +110,10 @@ def register(app, repository, planner, live, lock, command_context):
         )
         return web.Response(text=document, content_type="application/json", headers=NO_STORE)
 
-    app.router.add_get("/v1/ha/plan-status", status)
-    app.router.add_get("/v1/ha/plan", plan)
-    app.router.add_get("/v1/ha/measurement-config", measurement_config)
+    return plan
 
 
-def register_acknowledgement(app, repository, live, lock, save_state):
+def register_acknowledgement(app, repository, live, lock):
     """Register the durable acceptance receipt under the shared app state lock."""
 
     async def acknowledge(request):
@@ -121,8 +127,9 @@ def register_acknowledgement(app, repository, live, lock, save_state):
                 repository, live, plan_id, "Acknowledgement refers to an inactive plan"
             )
             if state["acknowledged_plan"] != plan_id:
-                repository.state["acknowledged_plan"] = plan_id
-                await save_state()
+                cancellation = await complete_write(repository.record_plan_acknowledgement, plan_id)
+                if cancellation is not None:
+                    raise cancellation
         return web.json_response({"accepted": True})
 
     app.router.add_post("/v1/ack", acknowledge)

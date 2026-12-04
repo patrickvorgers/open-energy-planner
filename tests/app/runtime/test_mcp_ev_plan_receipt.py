@@ -1,6 +1,7 @@
 """Exercise an assigned EV session through real planning and MCP execution status."""
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
@@ -32,6 +33,7 @@ async def _json(client, method, url, *, status=200, **options):
 async def _assigned_session(client, url, service, future):
     """Admit an owned session, with both a competing request and fresh meter evidence."""
     discovery, charging = setup_metadata(), catalogue()
+    discovery["country"] = "NL"
     discovery["entities"].extend(
         {"state_class": "", "device_id": "", **entity} for entity in charging["entities"]
     )
@@ -116,6 +118,26 @@ async def _published_commands(client, url):
     return plan_id, commands
 
 
+async def _reject_unusable_ere_rate(client, url, configured, plan_id):
+    """Reject an invalid rate while retaining the settings and active commands the HA client fetched."""
+    configuration = settings()
+    configuration["vehicles"][0]["target_soc"] = 51
+    configuration["points"][0]["ere"] = {"period": "year", "rate": 10**400}
+    error = await _json(
+        client,
+        "POST",
+        url + "/v1/ev/configuration",
+        status=400,
+        json={"expected_version": configured.configuration_version, "configuration": configuration},
+    )
+    assert error == "Choose a booking period and enter a positive ERE rate in EUR per kWh"
+    current = await _json(client, "GET", url + "/v1/ev")
+    assert current["configuration_version"] == configured.configuration_version
+    status = await _json(client, "GET", url + "/v1/ha/plan-status")
+    assert status["plan_id"] == plan_id
+    assert status["acknowledged_plan"] != plan_id
+
+
 async def _check_acknowledgement(client, url, tool, plan_id, commands):
     """Check that the MCP views agree with the exact published sequence and receipt."""
     before = await tool("get_execution_status", device_id=POINT)
@@ -192,7 +214,10 @@ def test_ev_owner_and_receipt_report_the_same_original_session(tmp_path, monkeyp
 
     monkeypatch.setattr(EVService, "__init__", observe_init)
     future = FutureSource()
-    future.future = basis(now=datetime.now(UTC))
+    fixture_basis = basis(now=datetime.now(UTC))
+    # Keep a real EV charge opportunity in a small request and receipt scenario.
+    problem = replace(fixture_basis.problem, intervals=fixture_basis.problem.intervals[:8])
+    future.future = replace(fixture_basis, problem=problem)
 
     async def verify():
         """Trace the same connection through the live HTTP application and both MCP tools."""
@@ -222,6 +247,7 @@ def test_ev_owner_and_receipt_report_the_same_original_session(tmp_path, monkeyp
                 return document["result"]["structuredContent"]
 
             plan_id, commands = await _published_commands(client, url)
+            await _reject_unusable_ere_rate(client, url, configured, plan_id)
             valid_until = await _check_acknowledgement(client, url, tool, plan_id, commands)
             await _check_expiration(client, url, tool, plan_id, valid_until, monkeypatch)
             await _check_reconnect(client, url, tool, configured)

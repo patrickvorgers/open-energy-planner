@@ -32,6 +32,29 @@ ROUTES = [
 ]
 
 
+def test_legacy_plan_receipt_survives_transfer_and_new_receipt(route):
+    """Retain the original receipt and archive after a new command is published on the target."""
+    (source, target), root = route
+    original = SqlPlanRepository(root / "source", engine=source)
+    first = plan()
+    original.state.update(plan=first, acknowledged_plan=first["plan_id"])
+    original.save()
+    migrate_archive(source, target, overwrite_target=True)
+    source.dispose()
+
+    restored = SqlPlanRepository(root / "target", engine=target)
+    assert restored.committed_control_state()["acknowledged_plan"] == first["plan_id"]
+    second = plan("plan-b", minute="15")
+    restored.state["plan"] = second
+    restored.save()
+    restored.record_plan_acknowledgement(second["plan_id"])
+
+    restarted = SqlPlanRepository(root / "target", engine=target)
+    assert restarted.committed_control_state()["acknowledged_plan"] == second["plan_id"]
+    assert restarted.get_plan(first["plan_id"]) == first
+    assert restarted.get_plan(second["plan_id"]) == second
+
+
 def test_shared_forecast_blocks_transfer_without_source(route):
     """Both block owners survive transfer and the new database can allocate fresh numeric IDs."""
     from tests.database.support.forecast_blocks import CHANGED, EDGE, FULL, forecast

@@ -54,11 +54,9 @@ class ExportBonus:
 
     def _validate_protection(self):
         """Require one Boolean per billing segment whenever a protection mask is present."""
-        if (
-            not isinstance(self.prevent_battery_export, tuple)
-            or (self.prevent_battery_export and len(self.prevent_battery_export) != len(self.rates))
-            or any(type(value) is not bool for value in self.prevent_battery_export)
-        ):
+        mask = self.prevent_battery_export
+        aligned = isinstance(mask, tuple) and len(mask) in (0, len(self.rates))
+        if not aligned or any(type(value) is not bool for value in mask):
             raise ValueError("Battery export protection requires aligned booleans")
 
 
