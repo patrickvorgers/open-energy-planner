@@ -1,11 +1,15 @@
 """Identical immutable plan, reference and transaction contracts on real supported databases."""
 
+import asyncio
 import json
 
 import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
 from sqlalchemy import create_engine, event, func, select
 from sqlalchemy.exc import IntegrityError
 
+from open_energy_planner.home_assistant.plan_api import register_acknowledgement
 from open_energy_planner.storage.adapters.lifecycle.schema import (
     DOCUMENT_LINKS,
     META,
@@ -21,6 +25,7 @@ from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
 )
 from tests.database.support.backends import BACKENDS
 from tests.database.support.reference_links import LINK_ROWS
+from tests.ha_contract.support.commands import command_plan
 
 
 @pytest.fixture(params=BACKENDS, ids=[item[0] for item in BACKENDS])
@@ -126,6 +131,69 @@ def test_backend_exact_reconstruction_reuse_and_restart(archive):
         assert before_values <= after_values
         assert len(after_values - before_values) == 3  # ID, generated time, measured evidence only.
         assert connection.scalar(select(func.count()).select_from(PLANS)) == 2
+
+
+def test_plan_acknowledgement_updates_only_the_runtime_checkpoint(archive):
+    """Record and retry a real receipt without revisiting the immutable plan or its activation."""
+    repository, engine, root = archive
+    document = command_plan(seconds=300)
+    plan_id = document["plan_id"]
+    repository.state["plan"] = document
+    repository.save()
+    statements = []
+
+    def capture(_connection, _cursor, statement, _parameters, _context, _many):
+        statements.append(statement)
+
+    async def record_and_retry():
+        app = web.Application()
+        register_acknowledgement(app, repository, None, asyncio.Lock())
+        async with TestClient(TestServer(app)) as client:
+            for expected_writes in (1, 0):
+                statements.clear()
+                async with client.post("/v1/ack", json={"plan_id": plan_id}) as response:
+                    assert response.status == 200
+                    assert await response.json() == {"accepted": True}
+                assert len(statements) == expected_writes, statements
+                assert all(query.startswith("UPDATE oep_archive_state ") for query in statements)
+
+    event.listen(engine, "before_cursor_execute", capture)
+    try:
+        asyncio.run(record_and_retry())
+    finally:
+        event.remove(engine, "before_cursor_execute", capture)
+
+    restored = SqlPlanRepository(root, engine=engine)
+    assert restored.committed_control_state()["acknowledged_plan"] == plan_id
+    assert restored.get_plan(plan_id) == document
+
+
+def test_failed_plan_acknowledgement_rolls_back_checkpoint_and_can_retry(archive):
+    """Keep the old receipt in memory and on disk when the final update fails."""
+    repository, engine, root = archive
+    original, active = plan(), plan("plan-b", minute="15")
+    repository.state.update(plan=original, acknowledged_plan=original["plan_id"])
+    repository.save()
+    repository.state["plan"] = active
+    repository.save()
+
+    def fail_checkpoint(_connection, _cursor, statement, _parameters, _context, _many):
+        if statement.startswith("UPDATE oep_archive_state "):
+            raise IntegrityError("synthetic receipt failure", {}, RuntimeError())
+
+    event.listen(engine, "after_cursor_execute", fail_checkpoint)
+    try:
+        with pytest.raises(OSError, match="receipt was not recorded"):
+            repository.record_plan_acknowledgement(active["plan_id"])
+    finally:
+        event.remove(engine, "after_cursor_execute", fail_checkpoint)
+
+    old_receipt = original["plan_id"]
+    assert repository.committed_control_state()["acknowledged_plan"] == old_receipt
+    assert repository.state["acknowledged_plan"] == old_receipt
+    assert SqlPlanRepository(root, engine=engine).state["acknowledged_plan"] == old_receipt
+    repository.record_plan_acknowledgement(active["plan_id"])
+    assert SqlPlanRepository(root, engine=engine).state["acknowledged_plan"] == active["plan_id"]
 
 
 @pytest.mark.parametrize(("reference_count", "batches"), [(3, 1), (130, 2)])
