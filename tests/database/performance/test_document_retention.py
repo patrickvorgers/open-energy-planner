@@ -393,12 +393,12 @@ def test_collecting_a_full_leaf_page_releases_links_in_one_statement(settlement)
 
     deletes = []
 
-    def count_link_deletes(_connection, _cursor, statement, parameters, _context, _many):
+    def count_link_deletes(statement, parameters, **_unused):
         """Count DBAPI operations and the number of owner IDs in each delete."""
         if " ".join(statement.upper().split()).startswith("DELETE FROM OEP_DOCUMENT_LINKS"):
             deletes.append(len(parameters))
 
-    event.listen(engine, "before_cursor_execute", count_link_deletes)
+    event.listen(engine, "before_cursor_execute", count_link_deletes, named=True)
     try:
         with maintenance.transaction():
             assert collect_blocks(maintenance.pending.connection) == 128

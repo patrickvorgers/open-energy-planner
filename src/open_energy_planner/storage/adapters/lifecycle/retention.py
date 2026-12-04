@@ -171,10 +171,11 @@ def _plans_ready_to_retire(connection, rows, now, timezone):
             # A keeper is at or before this row in the same chronological ordering.
             # No later decision can remove a keeper already selected for these bounds.
             keepers[bounds] = _bucket_keeper(connection, bounds, deleted)
-        if identity != keepers[bounds] and identity in unmapped_by_plan:
-            examined.append(identity)
-            if not unmapped_by_plan[identity]:
-                deleted.append(identity)
+        if identity == keepers[bounds]:
+            continue
+        examined.append(identity)
+        if unmapped_by_plan.get(identity) is False:
+            deleted.append(identity)
     if examined:
         _verify_historical_contexts(connection, examined)
     return deleted

@@ -498,12 +498,12 @@ def test_leaf_collection_rolls_back_links_and_keeps_shared_targets(settlement):
     solar.write("current-model.json", {"reference": shared})
     identities = seed_orphan_plan_values(engine, 129, [shared, orphan])
 
-    def fail_link_removal(_connection, _cursor, statement, _parameters, _context, _many):
+    def fail_link_removal(statement, **_unused):
         """Interrupt collection after the selected value rows and their owner edges were removed."""
         if " ".join(statement.upper().split()).startswith("DELETE FROM OEP_DOCUMENT_LINK_TARGETS"):
             raise RuntimeError("interrupted reference collection")
 
-    event.listen(engine, "before_cursor_execute", fail_link_removal)
+    event.listen(engine, "before_cursor_execute", fail_link_removal, named=True)
     try:
         with (
             pytest.raises(RuntimeError, match="interrupted reference collection"),

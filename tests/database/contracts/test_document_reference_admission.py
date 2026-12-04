@@ -146,15 +146,15 @@ def test_new_references_allocate_once_across_bounded_insert_batches(settlement):
     documents.write("other-owner", {"reference": shared})
     allocations, insert_sizes = [], []
 
-    def count_target_writes(_connection, _cursor, statement, parameters, _context, many):
+    def count_target_writes(statement, parameters, executemany, **_unused):
         """Observe actual target lookups and insert packet sizes at the DBAPI boundary."""
         normalized = " ".join(statement.upper().split())
         if normalized.startswith("SELECT MAX(OEP_DOCUMENT_LINK_TARGETS.ID)"):
             allocations.append(normalized)
         if normalized.startswith("INSERT INTO OEP_DOCUMENT_LINK_TARGETS"):
-            insert_sizes.append(len(parameters) if many else 1)
+            insert_sizes.append(len(parameters) if executemany else 1)
 
-    event.listen(engine, "before_cursor_execute", count_target_writes)
+    event.listen(engine, "before_cursor_execute", count_target_writes, named=True)
     try:
         documents.write("multi-page-owner", {"references": [*references, shared]})
     finally:

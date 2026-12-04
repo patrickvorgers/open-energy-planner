@@ -4,7 +4,7 @@ import json
 import re
 from collections import defaultdict
 from datetime import UTC, datetime
-from itertools import batched
+from itertools import batched, filterfalse
 
 from sqlalchemy import func, select
 
@@ -129,7 +129,7 @@ def _target_ids(connection, hashes):
                 select(targets.target_hash, targets.id).where(targets.target_hash.in_(batch))
             ).all()
         )
-    missing = [target for target in ordered_hashes if target not in ids]
+    missing = list(filterfalse(ids.__contains__, ordered_hashes))
     if not missing:
         return ids
     first = next_archive_id(connection, DOCUMENT_LINK_TARGETS)
