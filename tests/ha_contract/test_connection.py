@@ -73,6 +73,179 @@ def test_expired_and_unselected_candidates_cannot_claim(tmp_path):
     asyncio.run(scenario())
 
 
+async def _assert_peer_history_transport(client, url, fingerprint, token):
+    """Keep bounded Recorder transfers behind the paired TLS gateway."""
+    for route, body_mib, expected_status in (
+        ("/v1/history", 2, 409),
+        ("/v1/observations", 2, 413),
+        ("/v1/solar/ha-forecasts", 2, 413),
+        ("/v1/history", 17, 413),
+    ):
+        async with client.post(
+            url + route,
+            json={
+                "request_version": "not-current",
+                "padding": "x" * (body_mib * 1024 * 1024),
+            },
+            ssl=fingerprint,
+            headers={"Authorization": "Bearer " + token},
+        ) as response:
+            assert response.status == expected_status
+            if expected_status == 409:
+                message = (
+                    "Historical bonus request changed"
+                    if route.endswith("bonus-history")
+                    else "History request changed"
+                )
+                assert message in await response.text()
+    annual_report = {
+        "request_version": "not-current",
+        "statistics": [
+            {
+                "statistic_id": f"sensor.export_{meter_index}",
+                "metadata_id": meter_index + 1,
+                "source": "recorder",
+                "unit": "kWh",
+                "hours": [
+                    [
+                        1704063600.0 + hour_index * 3600,
+                        0.00012345678901234567,
+                        0.00012345678901234567,
+                    ]
+                    for hour_index in range(8785)
+                ],
+            }
+            for meter_index in range(16)
+        ],
+    }
+    # A leap year plus its boundary row must reach upstream even above 8 MiB.
+    assert len(json.dumps(annual_report).encode()) > 8 * 1024 * 1024
+    async with client.post(
+        url + "/v1/history",
+        json=annual_report,
+        ssl=fingerprint,
+        headers={"Authorization": "Bearer " + token},
+    ) as response:
+        assert response.status == 409
+        assert "History request changed" in await response.text()
+
+
+async def _assert_peer_appliance_routes(client, url, fingerprint, token):
+    """Keep appliance execution and its read-only worker routes available to the paired peer."""
+    for operation in (
+        "tasks",
+        "cycles",
+        "history",
+        "history_scan",
+        "hourly_history",
+        "fine_history",
+        "claim",
+        "feedback",
+        "deadline",
+        "deadline_field",
+        "cancel",
+    ):
+        async with client.post(
+            url + "/v1/appliances/" + operation,
+            json={},
+            ssl=fingerprint,
+            headers={"Authorization": "Bearer " + token},
+        ) as response:
+            assert response.status == 400, "Confirmed peer reaches validated appliance operation"
+    for path in ("/v1/appliances", "/v1/consumers?view=settings"):
+        async with client.get(
+            url + path, ssl=fingerprint, headers={"Authorization": "Bearer " + token}
+        ) as response:
+            assert response.status == 200, "Paired history worker can read its source/profile state"
+            assert isinstance(await response.json(), dict)
+    async with client.put(
+        url + "/v1/consumers",
+        json={},
+        ssl=fingerprint,
+        headers={"Authorization": "Bearer " + token},
+    ) as response:
+        assert response.status == 403, "History reads do not grant consumer configuration writes"
+
+
+async def _assert_peer_forecast_and_ev_routes(client, url, fingerprint, token):
+    """Require paired credentials and preserve exact method permissions for the peer projections."""
+    for operation in ("observations", "assign", "intent", "requests", "cancel"):
+        async with client.post(
+            url + "/v1/ev/" + operation,
+            json=[],
+            ssl=fingerprint,
+            headers={"Authorization": "Bearer " + token},
+        ) as response:
+            assert response.status == 400, "Peer reaches validated EV operation"
+    async with client.post(
+        url + "/v1/solar/ha-forecasts",
+        json={},
+        ssl=fingerprint,
+        headers={"Authorization": "Bearer " + token},
+    ) as response:
+        assert response.status == 400, "Peer reaches validated HA forecast receipt"
+    async with client.get(
+        url + "/v1/solar/ha-forecasts",
+        ssl=fingerprint,
+        headers={"Authorization": "Bearer " + token},
+    ) as response:
+        assert response.status == 403, "Only POST forecast submission is peer-owned"
+    async with client.post(url + "/v1/solar/ha-forecasts", json={}, ssl=fingerprint) as response:
+        assert response.status == 401, "Forecast submission still requires a paired credential"
+    async with client.post(
+        url + "/v1/solar",
+        json={},
+        ssl=fingerprint,
+        headers={"Authorization": "Bearer " + token},
+    ) as response:
+        assert response.status == 403, "Solar configuration remains app-owned"
+    async with client.post(
+        url + "/v1/forecast-quality/history",
+        json=[],
+        ssl=fingerprint,
+        headers={"Authorization": "Bearer " + token},
+    ) as response:
+        assert response.status == 400, "Peer reaches validated Recorder receipt"
+    async with client.get(
+        url + "/v1/forecast-quality/original",
+        ssl=fingerprint,
+        headers={"Authorization": "Bearer " + token},
+    ) as response:
+        assert response.status == 403, "Quality archive reads remain app-owned"
+
+
+async def _assert_peer_cannot_own_settings(client, url, fingerprint, token):
+    """Keep administrative settings, history and pairing approval outside the peer's authority."""
+    async with client.get(
+        url + "/v1/ev/requests",
+        ssl=fingerprint,
+        headers={"Authorization": "Bearer " + token},
+    ) as response:
+        assert response.status == 403, "Charging history remains admin-only"
+    async with client.post(
+        url + "/v1/ev/configuration",
+        json={},
+        ssl=fingerprint,
+        headers={"Authorization": "Bearer " + token},
+    ) as response:
+        assert response.status == 403, "EV configuration remains app-owned"
+    for operation in ("device",):
+        async with client.post(
+            url + "/v1/appliances/" + operation,
+            json={},
+            ssl=fingerprint,
+            headers={"Authorization": "Bearer " + token},
+        ) as response:
+            assert response.status == 403, "Peer cannot change app-owned permissions/configuration"
+    async with client.post(
+        url + "/v1/pairing/approve",
+        json={},
+        ssl=fingerprint,
+        headers={"Authorization": "Bearer " + token},
+    ) as response:
+        assert response.status == 403
+
+
 def test_tls_pinning_consent_and_admin_separation_over_real_http(tmp_path):
     """TLS peers cannot approve themselves. An admin-confirmed credential can access plans, never consent endpoints."""
 
@@ -124,175 +297,10 @@ def test_tls_pinning_consent_and_admin_separation_over_real_http(tmp_path):
                     headers={"Authorization": "Bearer " + token},
                 ) as response:
                     assert response.status == 403
-                for route, body_mib, expected_status in (
-                    ("/v1/history", 2, 409),
-                    ("/v1/observations", 2, 413),
-                    ("/v1/solar/ha-forecasts", 2, 413),
-                    ("/v1/history", 17, 413),
-                ):
-                    async with client.post(
-                        url + route,
-                        json={
-                            "request_version": "not-current",
-                            "padding": "x" * (body_mib * 1024 * 1024),
-                        },
-                        ssl=fingerprint,
-                        headers={"Authorization": "Bearer " + token},
-                    ) as response:
-                        assert response.status == expected_status
-                        if expected_status == 409:
-                            message = (
-                                "Historical bonus request changed"
-                                if route.endswith("bonus-history")
-                                else "History request changed"
-                            )
-                            assert message in await response.text()
-                annual_report = {
-                    "request_version": "not-current",
-                    "statistics": [
-                        {
-                            "statistic_id": f"sensor.export_{meter_index}",
-                            "metadata_id": meter_index + 1,
-                            "source": "recorder",
-                            "unit": "kWh",
-                            "hours": [
-                                [
-                                    1704063600.0 + hour_index * 3600,
-                                    0.00012345678901234567,
-                                    0.00012345678901234567,
-                                ]
-                                for hour_index in range(8785)
-                            ],
-                        }
-                        for meter_index in range(16)
-                    ],
-                }
-                # A leap year plus its boundary row must reach upstream even above 8 MiB.
-                assert len(json.dumps(annual_report).encode()) > 8 * 1024 * 1024
-                async with client.post(
-                    url + "/v1/history",
-                    json=annual_report,
-                    ssl=fingerprint,
-                    headers={"Authorization": "Bearer " + token},
-                ) as response:
-                    assert response.status == 409
-                    assert "History request changed" in await response.text()
-                for operation in (
-                    "tasks",
-                    "cycles",
-                    "history",
-                    "history_scan",
-                    "hourly_history",
-                    "fine_history",
-                    "claim",
-                    "feedback",
-                    "deadline",
-                    "deadline_field",
-                    "cancel",
-                ):
-                    async with client.post(
-                        url + "/v1/appliances/" + operation,
-                        json={},
-                        ssl=fingerprint,
-                        headers={"Authorization": "Bearer " + token},
-                    ) as response:
-                        assert response.status == 400, (
-                            "Confirmed peer reaches validated appliance operation"
-                        )
-                for path in ("/v1/appliances", "/v1/consumers?view=settings"):
-                    async with client.get(
-                        url + path, ssl=fingerprint, headers={"Authorization": "Bearer " + token}
-                    ) as response:
-                        assert response.status == 200, (
-                            "Paired history worker can read its source/profile state"
-                        )
-                        assert isinstance(await response.json(), dict)
-                async with client.put(
-                    url + "/v1/consumers",
-                    json={},
-                    ssl=fingerprint,
-                    headers={"Authorization": "Bearer " + token},
-                ) as response:
-                    assert response.status == 403, (
-                        "History reads do not grant consumer configuration writes"
-                    )
-                for operation in ("observations", "assign", "intent", "requests", "cancel"):
-                    async with client.post(
-                        url + "/v1/ev/" + operation,
-                        json=[],
-                        ssl=fingerprint,
-                        headers={"Authorization": "Bearer " + token},
-                    ) as response:
-                        assert response.status == 400, "Peer reaches validated EV operation"
-                async with client.post(
-                    url + "/v1/solar/ha-forecasts",
-                    json={},
-                    ssl=fingerprint,
-                    headers={"Authorization": "Bearer " + token},
-                ) as response:
-                    assert response.status == 400, "Peer reaches validated HA forecast receipt"
-                async with client.get(
-                    url + "/v1/solar/ha-forecasts",
-                    ssl=fingerprint,
-                    headers={"Authorization": "Bearer " + token},
-                ) as response:
-                    assert response.status == 403, "Only POST forecast submission is peer-owned"
-                async with client.post(
-                    url + "/v1/solar/ha-forecasts", json={}, ssl=fingerprint
-                ) as response:
-                    assert response.status == 401, (
-                        "Forecast submission still requires a paired credential"
-                    )
-                async with client.post(
-                    url + "/v1/solar",
-                    json={},
-                    ssl=fingerprint,
-                    headers={"Authorization": "Bearer " + token},
-                ) as response:
-                    assert response.status == 403, "Solar configuration remains app-owned"
-                async with client.post(
-                    url + "/v1/forecast-quality/history",
-                    json=[],
-                    ssl=fingerprint,
-                    headers={"Authorization": "Bearer " + token},
-                ) as response:
-                    assert response.status == 400, "Peer reaches validated Recorder receipt"
-                async with client.get(
-                    url + "/v1/forecast-quality/original",
-                    ssl=fingerprint,
-                    headers={"Authorization": "Bearer " + token},
-                ) as response:
-                    assert response.status == 403, "Quality archive reads remain app-owned"
-                async with client.get(
-                    url + "/v1/ev/requests",
-                    ssl=fingerprint,
-                    headers={"Authorization": "Bearer " + token},
-                ) as response:
-                    assert response.status == 403, "Charging history remains admin-only"
-                async with client.post(
-                    url + "/v1/ev/configuration",
-                    json={},
-                    ssl=fingerprint,
-                    headers={"Authorization": "Bearer " + token},
-                ) as response:
-                    assert response.status == 403, "EV configuration remains app-owned"
-                for operation in ("device",):
-                    async with client.post(
-                        url + "/v1/appliances/" + operation,
-                        json={},
-                        ssl=fingerprint,
-                        headers={"Authorization": "Bearer " + token},
-                    ) as response:
-                        assert response.status == 403, (
-                            "Peer cannot change app-owned permissions/configuration"
-                        )
-                async with client.post(
-                    url + "/v1/pairing/approve",
-                    json={},
-                    ssl=fingerprint,
-                    headers={"Authorization": "Bearer " + token},
-                ) as response:
-                    assert response.status == 403
+                await _assert_peer_history_transport(client, url, fingerprint, token)
+                await _assert_peer_appliance_routes(client, url, fingerprint, token)
+                await _assert_peer_forecast_and_ev_routes(client, url, fingerprint, token)
+                await _assert_peer_cannot_own_settings(client, url, fingerprint, token)
             async with (
                 server(connection_app(pairing, TOKEN, upstream, upstream)) as plaintext,
                 ClientSession() as client,

@@ -29,6 +29,14 @@ LIMITED = (
     "Your current included review allowance is based on your included PR review "
     "attempts over the past 7 days. Your next review will be available in 30 minutes."
 )
+NEW_PLAN_QUOTA = (
+    "<!-- coderabbit-ai-generated:v1 -->\n\n"
+    "<!-- This is an auto-generated reply by CodeRabbit -->\n"
+    "Your [plan](https://docs.coderabbit.ai/management/plans) includes PR reviews "
+    "subject to [rate limits](https://docs.coderabbit.ai/management/plans#rate-limits). "
+    "More reviews will be available in {minutes} minutes."
+)
+
 GREPTILE_NO_CREDITS = (
     "Your organization has run out of review credits. "
     "[Add credits](https://app.greptile.com/-/switch-tenant?"
@@ -820,6 +828,64 @@ def test_automatic_disabled_kody_metadata_does_not_block_an_explicit_review():
     assert client.provider_commands() == ["@coderabbitai rate limit"]
 
 
+def _request_review_and_list_original_commands(client, provider):
+    """Start a genuine synthetic explicit review on the requested provider."""
+    client.run(explicit=True)
+    client.reply(LIMITED if provider == "kody" else AVAILABLE)
+    client.run()
+    if provider == "kody":
+        client.greptile_timeout()
+    commands = [
+        "@coderabbitai rate limit",
+        *(["@greptileai review this draft"] if provider == "kody" else []),
+        "@kody start-review" if provider == "kody" else "@coderabbitai review",
+    ]
+    return commands
+
+
+def _publish_later_feedback_metadata(client, provider, summary):
+    """Record provider metadata that cannot count as completed review feedback."""
+    client.checks.append(
+        {
+            "id": 20,
+            "name": "Kody Code Review" if provider == "kody" else "CodeRabbit",
+            "head_sha": HEAD,
+            "app": {"id": 413034 if provider == "kody" else 347564},
+            "status": "completed",
+            "conclusion": "skipped",
+            "output": {"title": "Code Review Skipped", "summary": summary},
+        }
+    )
+
+
+def _publish_expected_substantive_completion(client, provider):
+    """Complete the requested provider using its original authenticated check."""
+    if provider == "kody":
+        client.kody_result()
+    else:
+        client.checks.append(
+            {
+                "id": 21,
+                "name": "CodeRabbit",
+                "head_sha": HEAD,
+                "app": {"id": 347564},
+                "status": "completed",
+                "conclusion": "success",
+                "output": {
+                    "title": "Finished",
+                    "summary": (
+                        "Result: Success - Review completed\n\n"
+                        "| Prepare review scope | Completed | 1s |\n"
+                        "| Prepare repository workspace | Completed | 1s |\n"
+                        "| Run analysis checks | Completed | 1s |\n"
+                        "| Generate review feedback | Completed | 1s |\n"
+                        "| Publish review results | Completed | 1s |\n"
+                    ),
+                },
+            }
+        )
+
+
 @pytest.mark.parametrize(
     "provider,summary",
     [
@@ -836,27 +902,8 @@ def test_automatic_disabled_kody_metadata_does_not_block_an_explicit_review():
 def test_later_provider_metadata_waits_for_substantive_completion(provider, summary, finish):
     """Later metadata cannot end or resend an explicit review, and its original deadline remains binding."""
     client = GitHubEvidence()
-    client.run(explicit=True)
-    client.reply(LIMITED if provider == "kody" else AVAILABLE)
-    client.run()
-    if provider == "kody":
-        client.greptile_timeout()
-    commands = [
-        "@coderabbitai rate limit",
-        *(["@greptileai review this draft"] if provider == "kody" else []),
-        "@kody start-review" if provider == "kody" else "@coderabbitai review",
-    ]
-    client.checks.append(
-        {
-            "id": 20,
-            "name": "Kody Code Review" if provider == "kody" else "CodeRabbit",
-            "head_sha": HEAD,
-            "app": {"id": 413034 if provider == "kody" else 347564},
-            "status": "completed",
-            "conclusion": "skipped",
-            "output": {"title": "Code Review Skipped", "summary": summary},
-        }
-    )
+    commands = _request_review_and_list_original_commands(client, provider)
+    _publish_later_feedback_metadata(client, provider, summary)
     client.run(minutes=1)
     assert client.state()["phase"] == provider
     client.run(minutes=2)
@@ -866,30 +913,7 @@ def test_later_provider_metadata_waits_for_substantive_completion(provider, summ
         client.run(minutes=121)
         assert client.state()["phase"] == "blocked"
     else:
-        if provider == "kody":
-            client.kody_result()
-        else:
-            client.checks.append(
-                {
-                    "id": 21,
-                    "name": "CodeRabbit",
-                    "head_sha": HEAD,
-                    "app": {"id": 347564},
-                    "status": "completed",
-                    "conclusion": "success",
-                    "output": {
-                        "title": "Finished",
-                        "summary": (
-                            "Result: Success - Review completed\n\n"
-                            "| Prepare review scope | Completed | 1s |\n"
-                            "| Prepare repository workspace | Completed | 1s |\n"
-                            "| Run analysis checks | Completed | 1s |\n"
-                            "| Generate review feedback | Completed | 1s |\n"
-                            "| Publish review results | Completed | 1s |\n"
-                        ),
-                    },
-                }
-            )
+        _publish_expected_substantive_completion(client, provider)
         client.run(minutes=3)
         assert client.state()["phase"] == "complete"
     assert client.provider_commands() == commands
@@ -1113,16 +1137,16 @@ def test_advance_publication_failure_recovers_without_blocking_or_resending(monk
         """Fail at a specific real mutation boundary before or after its durable write."""
         body = payload["variables"].get("body", "")
         confirming = "updateIssueComment" in payload["query"] and '"phase": "coderabbit"' in body
-        if confirming and failure == "confirmation-before-write":
+        boundary, _, outcome = failure.partition("-")
+        applies = {"confirmation": confirming, "command": body.startswith("@coderabbitai review")}[
+            boundary
+        ]
+        if applies and outcome == "before-write":
             raise VerificationError("PRIVATE-REVIEW-PUBLICATION-SENTINEL")
         response = original_post(path, payload)
-        if (failure == "command-null-data" and body.startswith("@coderabbitai review")) or (
-            confirming and failure == "confirmation-null-data"
-        ):
+        if applies and outcome == "null-data":
             return {"data": None, "errors": [{"message": "PRIVATE-NULL-GRAPHQL-SENTINEL"}]}
-        if (failure == "command-response" and body.startswith("@coderabbitai review")) or (
-            confirming and failure == "confirmation-response"
-        ):
+        if applies and outcome == "response":
             raise VerificationError("PRIVATE-REVIEW-PUBLICATION-SENTINEL")
         return response
 
@@ -1552,6 +1576,15 @@ def test_pending_permission_api_failure_does_not_advance_or_consume(monkeypatch)
     assert client.provider_commands() == ["@coderabbitai rate limit"]
 
 
+def _targets_first_sweep_review(variables):
+    """Match the independent first PR by number, subject or exact stored head."""
+    return (
+        variables.get("number") == 11
+        or variables.get("subject") == "PR_11"
+        or '"head": "' + "4" * 40 + '"' in variables.get("body", "")
+    )
+
+
 @pytest.mark.parametrize("mutation", ["add", "update", "null-author-recovery"])
 def test_one_pr_metadata_failure_or_recovery_does_not_starve_the_next_pr(
     tmp_path, monkeypatch, capsys, mutation
@@ -1587,18 +1620,10 @@ def test_one_pr_metadata_failure_or_recovery_does_not_starve_the_next_pr(
         def post(self, path, payload):
             """Return nullable data after the selected first-PR mutation has actually been stored."""
             variables = payload["variables"]
-            selected = (
-                bad
-                if variables.get("number") == 11
-                or variables.get("subject") == "PR_11"
-                or '"head": "' + "4" * 40 + '"' in variables.get("body", "")
-                else good
-            )
+            selected = bad if _targets_first_sweep_review(variables) else good
             response = selected.post(path, payload)
-            if selected is bad and (
-                (mutation == "add" and "addComment" in payload["query"])
-                or (mutation == "update" and "updateIssueComment" in payload["query"])
-            ):
+            affected_operation = {"add": "addComment", "update": "updateIssueComment"}.get(mutation)
+            if selected is bad and affected_operation and affected_operation in payload["query"]:
                 return {"data": None, "errors": [{"message": "PRIVATE-NULL-SWEEP-SENTINEL"}]}
             return response
 
@@ -2388,6 +2413,56 @@ def test_greptile_pause_rechecks_evidence_before_publishing(monkeypatch, change,
     assert client.provider_commands() == commands
 
 
+def _simulate_codex_evidence_after_response_loss(client, recovery):
+    """Publish the original in-progress, findings or contradictory provider evidence."""
+    publication = client.published_result("codex")
+    completed = publication["body"]
+    running = recovery in {"codex-running", "running-findings", "invalid-finding-value"}
+    publication["body"] = completed.replace(
+        '"status":"completed"',
+        '"status":"running"' if running else '"status":"in_progress"',
+    )
+    if running:
+        publication["body"] = (
+            publication["body"]
+            .replace('"has_any_findings":false', '"has_any_findings":null', 1)
+            .replace('"has_unresolved_findings":false', '"has_unresolved_findings":null', 1)
+        )
+    if recovery == "extra-feedback":
+        client.comment("Partial review findings", "greptile-apps[bot]")
+    if recovery == "findings":
+        publication["body"] = publication["body"].replace(
+            '"has_any_findings":false', '"has_any_findings":true'
+        )
+    if recovery in {"running-findings", "invalid-finding-value"}:
+        value = "true" if recovery == "running-findings" else "0"
+        publication["body"] = publication["body"].replace(
+            '"has_any_findings":null', f'"has_any_findings":{value}', 1
+        )
+    return publication, completed
+
+
+def _recover_uncertain_codex_review(client, recovery, denial):
+    """Resume after durable delivery without posting the command a second time."""
+    client.lose_response = True
+    with pytest.raises(VerificationError, match="response loss"):
+        client.run(minutes=1)
+    assert client.state()["phase"] == "sending"
+    client.lose_response = False
+    if recovery == "changed-refusal":
+        denial["performed_via_github_app"]["id"] = 123
+    if recovery in {
+        "codex-progress",
+        "extra-feedback",
+        "findings",
+        "codex-running",
+        "running-findings",
+        "invalid-finding-value",
+    }:
+        return _simulate_codex_evidence_after_response_loss(client, recovery)
+    return None, None
+
+
 @pytest.mark.parametrize(
     "recovery",
     [
@@ -2410,45 +2485,7 @@ def test_greptile_credit_denial_requests_codex_once(recovery):
     if recovery == "normal":
         client.run(minutes=1)
     else:
-        client.lose_response = True
-        with pytest.raises(VerificationError, match="response loss"):
-            client.run(minutes=1)
-        assert client.state()["phase"] == "sending"
-        client.lose_response = False
-        if recovery == "changed-refusal":
-            denial["performed_via_github_app"]["id"] = 123
-        if recovery in {
-            "codex-progress",
-            "extra-feedback",
-            "findings",
-            "codex-running",
-            "running-findings",
-            "invalid-finding-value",
-        }:
-            publication = client.published_result("codex")
-            completed = publication["body"]
-            running = recovery in {"codex-running", "running-findings", "invalid-finding-value"}
-            publication["body"] = completed.replace(
-                '"status":"completed"',
-                '"status":"running"' if running else '"status":"in_progress"',
-            )
-            if running:
-                publication["body"] = (
-                    publication["body"]
-                    .replace('"has_any_findings":false', '"has_any_findings":null', 1)
-                    .replace('"has_unresolved_findings":false', '"has_unresolved_findings":null', 1)
-                )
-            if recovery == "extra-feedback":
-                client.comment("Partial review findings", "greptile-apps[bot]")
-            if recovery == "findings":
-                publication["body"] = publication["body"].replace(
-                    '"has_any_findings":false', '"has_any_findings":true'
-                )
-            if recovery in {"running-findings", "invalid-finding-value"}:
-                value = "true" if recovery == "running-findings" else "0"
-                publication["body"] = publication["body"].replace(
-                    '"has_any_findings":null', f'"has_any_findings":{value}', 1
-                )
+        publication, completed = _recover_uncertain_codex_review(client, recovery, denial)
     client.run(minutes=2)
     client.run(minutes=3)
     assert client.state()["phase"] == (
@@ -2472,6 +2509,44 @@ def test_greptile_credit_denial_requests_codex_once(recovery):
         "@greptileai review this draft",
         "@codex review",
     ]
+
+
+def _change_greptile_refusal_identity(denial, evidence):
+    """Attach only the documented stale or unauthenticated refusal variation."""
+    if evidence in {"old-time", "future-time"}:
+        timestamp = NOW + timedelta(minutes=-1 if evidence == "old-time" else 2)
+        denial.update(created_at=timestamp.isoformat(), updated_at=timestamp.isoformat())
+    if evidence == "wrong-bot":
+        denial["user"]["id"] = 999
+    if evidence == "wrong-app":
+        denial["performed_via_github_app"]["id"] = 999
+    if evidence == "edited":
+        denial["updated_at"] = (NOW + timedelta(seconds=1)).isoformat()
+    if evidence == "quote":
+        denial["body"] = "> " + GREPTILE_NO_CREDITS
+
+
+def _publish_competing_greptile_evidence(client, denial, evidence):
+    """Keep competing review output distinct from a standalone credit refusal."""
+    if evidence == "duplicate":
+        client.greptile_credit_denial()
+    if evidence == "feedback":
+        client.comment("Partial review findings", "greptile-apps[bot]")
+    if evidence == "formal-review":
+        client.reviews.append(
+            {
+                "id": 42,
+                "user": denial["user"],
+                "commit_id": HEAD,
+                "submitted_at": NOW.isoformat(),
+                "state": "COMMENTED",
+            }
+        )
+    if evidence in {"running", "published"}:
+        summary = client.published_result("greptile")
+        client.comments.remove(summary)
+        if evidence == "running":
+            client.checks[-1].update(status="in_progress", conclusion=None)
 
 
 @pytest.mark.parametrize(
@@ -2499,36 +2574,8 @@ def test_unsafe_greptile_credit_evidence_cannot_start_codex(evidence):
     greptile_requested(client)
     if evidence != "old-id":
         denial = client.greptile_credit_denial()
-        if evidence in {"old-time", "future-time"}:
-            timestamp = NOW + timedelta(minutes=-1 if evidence == "old-time" else 2)
-            denial.update(created_at=timestamp.isoformat(), updated_at=timestamp.isoformat())
-        if evidence == "wrong-bot":
-            denial["user"]["id"] = 999
-        if evidence == "wrong-app":
-            denial["performed_via_github_app"]["id"] = 999
-        if evidence == "edited":
-            denial["updated_at"] = (NOW + timedelta(seconds=1)).isoformat()
-        if evidence == "quote":
-            denial["body"] = "> " + GREPTILE_NO_CREDITS
-        if evidence == "duplicate":
-            client.greptile_credit_denial()
-        if evidence == "feedback":
-            client.comment("Partial review findings", "greptile-apps[bot]")
-        if evidence == "formal-review":
-            client.reviews.append(
-                {
-                    "id": 42,
-                    "user": denial["user"],
-                    "commit_id": HEAD,
-                    "submitted_at": NOW.isoformat(),
-                    "state": "COMMENTED",
-                }
-            )
-        if evidence in {"running", "published"}:
-            summary = client.published_result("greptile")
-            client.comments.remove(summary)
-            if evidence == "running":
-                client.checks[-1].update(status="in_progress", conclusion=None)
+        _change_greptile_refusal_identity(denial, evidence)
+        _publish_competing_greptile_evidence(client, denial, evidence)
     client.run(minutes=1)
     assert client.provider_commands() == [
         "@coderabbitai rate limit",
@@ -3019,7 +3066,7 @@ def test_known_quota_reply_cannot_absorb_other_partial_feedback(answer, change):
         assert client.provider_commands() == commands
 
 
-@pytest.mark.parametrize("answer", [AVAILABLE, LIMITED])
+@pytest.mark.parametrize("answer", [AVAILABLE, LIMITED, NEW_PLAN_QUOTA.format(minutes=5)])
 @pytest.mark.parametrize("change", ["edit-reply", "delete-reply", "late-partial"])
 def test_quota_reply_must_remain_exact_between_validation_and_send(monkeypatch, answer, change):
     """A validated capacity reply authorizes no modified reply or concurrent partial publication."""
@@ -3049,3 +3096,105 @@ def test_quota_reply_must_remain_exact_between_validation_and_send(monkeypatch, 
     assert invoked == [True]
     assert client.state()["phase"] == "blocked"
     assert client.provider_commands() == commands
+
+
+@pytest.mark.parametrize("minutes", [5, 30])
+@pytest.mark.parametrize("paused", [False, True])
+def test_exact_coderabbit_plan_limit_uses_existing_fallback_and_persists_retry(
+    monkeypatch, minutes, paused
+):
+    """Use only the configured fallback, once, and retain the reply-relative deadline."""
+    if paused:
+        monkeypatch.setenv("OEP_GREPTILE_PAUSED", "true")
+    client = GitHubEvidence()
+    client.run(explicit=True)
+    reply_time = NOW + timedelta(minutes=2)
+    client.now = reply_time
+    client.reply(NEW_PLAN_QUOTA.format(minutes=minutes))
+    client.run(minutes=4)
+    state = client.state()
+    assert state["resume"] == (reply_time + timedelta(minutes=minutes)).isoformat()
+    assert state["phase"] == ("codex" if paused else "greptile")
+    expected = [
+        "@coderabbitai rate limit",
+        "@codex review" if paused else "@greptileai review this draft",
+    ]
+    assert client.provider_commands() == expected
+    client.run(explicit=True, minutes=4)
+    client.run(minutes=5)
+    assert client.provider_commands() == expected
+    assert client.state()["resume"] == state["resume"]
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "wrong-bot",
+        "wrong-actor-type",
+        "quote",
+        "different-url",
+        "before-request",
+        "old-id",
+        "duplicate",
+        "generic",
+        "zero",
+        "signed",
+        "leading-zero",
+        "non-ascii",
+        "too-long",
+        "over-budget",
+        "range",
+        "wrong-unit",
+        "trailing-text",
+    ],
+)
+def test_coderabbit_plan_limit_requires_exact_fresh_unambiguous_metadata(change):
+    """Decline unrelated text, invalid intervals and replies outside one authenticated request."""
+    client = GitHubEvidence()
+    exact = NEW_PLAN_QUOTA.format(minutes=5)
+    if change == "old-id":
+        client.reply(exact)
+    client.run(explicit=True)
+    variants = {
+        "wrong-actor-type": exact,
+        "quote": "> " + exact,
+        "different-url": exact.replace("docs.coderabbit.ai", "example.invalid"),
+        "generic": "<!-- This is an auto-generated reply by CodeRabbit -->\n"
+        "More reviews will be available in 5 minutes.",
+        "zero": NEW_PLAN_QUOTA.format(minutes="0"),
+        "signed": NEW_PLAN_QUOTA.format(minutes="+5"),
+        "leading-zero": NEW_PLAN_QUOTA.format(minutes="05"),
+        "non-ascii": NEW_PLAN_QUOTA.format(minutes="٥"),
+        "too-long": NEW_PLAN_QUOTA.format(minutes="999999"),
+        "over-budget": NEW_PLAN_QUOTA.format(minutes="10081"),
+        "range": NEW_PLAN_QUOTA.format(minutes="5/30"),
+        "wrong-unit": exact.replace("minutes", "hours"),
+        "trailing-text": exact + " Review findings follow.",
+    }
+    if change == "wrong-bot":
+        client.comment(exact, "unrelated-provider[bot]")
+    elif change == "wrong-actor-type":
+        client.comment(exact, "coderabbitai[bot]", "User")
+    elif change == "before-request":
+        client.now = NOW - timedelta(seconds=1)
+        client.reply(exact)
+    elif change == "duplicate":
+        client.reply(exact)
+        client.reply(NEW_PLAN_QUOTA.format(minutes=30))
+    elif change != "old-id":
+        client.reply(variants[change])
+    client.run()
+    client.run(minutes=16)
+    assert client.provider_commands() == ["@coderabbitai rate limit"]
+    assert client.state()["phase"] == "blocked"
+
+
+@pytest.mark.parametrize("answer", [AVAILABLE, LIMITED, NEW_PLAN_QUOTA.format(minutes=5)])
+def test_coderabbit_plan_limit_remains_compatible_with_old_quota_formats(answer):
+    """Preserve old available and rate-limited decisions alongside the exact new reply."""
+    status, deadline = review.quota_reply(answer, NOW)
+    if answer == AVAILABLE:
+        assert (status, deadline) == ("available", None)
+    else:
+        minutes = 30 if answer == LIMITED else 5
+        assert (status, deadline) == ("limited", NOW + timedelta(minutes=minutes))

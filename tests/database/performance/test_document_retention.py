@@ -1,4 +1,4 @@
-"""Large forecast archives use bounded backfill and payload-free indexed steady-state expiry."""
+"""Large forecast archives use bounded, payload-free indexed expiry."""
 
 import json
 from datetime import UTC, datetime, timedelta
@@ -6,14 +6,16 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from sqlalchemy import event
 
-from open_energy_planner.storage.adapters import documents as document_adapter
+from open_energy_planner.storage.adapters import forecast_blocks
 from open_energy_planner.storage.adapters.documents import SqlDocuments
-from open_energy_planner.storage.adapters.lifecycle import document_retention
 from open_energy_planner.storage.adapters.lifecycle.document_retention import maintain_documents
-from open_energy_planner.storage.adapters.lifecycle.schema import DOCUMENT_METADATA, DOCUMENTS
-from open_energy_planner.storage.adapters.payloads import encode_payload
+from open_energy_planner.storage.adapters.lifecycle.retention import collect_blocks
+from open_energy_planner.storage.adapters.lifecycle.schema import (
+    DOCUMENT_METADATA,
+)
 from tests.database.support.backends import BACKENDS
-from tests.database.support.document_retention import finish_index
+from tests.database.support.document_retention import seed_orphan_plan_values
+from tests.database.support.forecast_blocks import forecast
 
 NOW = datetime(2026, 5, 1, 12, tzinfo=UTC)
 
@@ -25,9 +27,12 @@ def test_steady_state_expiry_never_loads_large_forecast_or_unrelated_archive_bod
     _runtime, _store, maintenance, engine, _plans = settlement
     solar, unrelated = SqlDocuments(engine, "solar"), SqlDocuments(engine, "contracts")
     padding = "synthetic archived forecast evidence " * 2048
+    steps = forecast(0, 24)["forecast"]["steps"]
     for index in range(160):
         identity = f"{index:064x}"
-        solar.write(f"forecast-{identity}.json", {"version": identity, "detail": padding})
+        solar.write(
+            f"forecast-{identity}.json", {"version": identity, "detail": padding, "steps": steps}
+        )
     for index in range(400):
         unrelated.write(f"unrelated-{index:04}.json", {"configuration": padding})
     with engine.begin() as connection:
@@ -36,9 +41,9 @@ def test_steady_state_expiry_never_loads_large_forecast_or_unrelated_archive_bod
             .where(DOCUMENT_METADATA.c.namespace == "solar")
             .values(created_at=(NOW - timedelta(days=31)).isoformat(timespec="microseconds"))
         )
-    finish_index(maintenance)
+    maintenance.write("archive-retention.json", {"stage": "complete", "after": None})
     decoded, statements = [], []
-    original_decode = document_adapter.decode_payload
+    original_decode = forecast_blocks.decode_payload
 
     def decode_small_progress(payload):
         """Count decoded bytes and reject accidental reconstruction of the large retained documents."""
@@ -51,8 +56,7 @@ def test_steady_state_expiry_never_loads_large_forecast_or_unrelated_archive_bod
         """Observe physical statements instead of implementation helper call counts."""
         statements.append(statement)
 
-    monkeypatch.setattr(document_adapter, "decode_payload", decode_small_progress)
-    monkeypatch.setattr(document_retention, "decode_payload", decode_small_progress)
+    monkeypatch.setattr(forecast_blocks, "decode_payload", decode_small_progress)
     event.listen(engine, "before_cursor_execute", capture)
     try:
         removed = maintain_documents(maintenance, NOW)
@@ -60,7 +64,7 @@ def test_steady_state_expiry_never_loads_large_forecast_or_unrelated_archive_bod
         event.remove(engine, "before_cursor_execute", capture)
     assert removed == 128
     assert len(decoded) == 1
-    assert len(statements) <= 800
+    assert len(statements) <= 40, len(statements)
     payload_reads = [
         statement
         for statement in statements
@@ -72,55 +76,8 @@ def test_steady_state_expiry_never_loads_large_forecast_or_unrelated_archive_bod
     record_testsuite_property("document_retention_decoded_bytes", sum(decoded))
 
 
-def test_legacy_backfill_decodes_only_128_rows_per_tick_and_resumes_after_restart(
-    settlement, monkeypatch, record_testsuite_property
-):
-    """A thousand large legacy documents are indexed in successive bounded batches rather than rescanned."""
-    _runtime, _store, maintenance, engine, _plans = settlement
-    payload = encode_payload(json.dumps({"history": "synthetic independent measurement " * 2048}))
-    with engine.begin() as connection:
-        connection.execute(
-            DOCUMENTS.insert(),
-            [
-                {"namespace": "solar", "name": f"legacy-{index:04}.json", "payload": payload}
-                for index in range(1000)
-            ],
-        )
-    decoded = []
-    original_decode = document_retention.decode_payload
-
-    def count_backfill(payload):
-        """Count the actual legacy bodies reconstructed during one maintenance call."""
-        decoded.append(len(payload))
-        return original_decode(payload)
-
-    monkeypatch.setattr(document_retention, "decode_payload", count_backfill)
-    assert maintain_documents(maintenance, NOW) == 0
-    assert len(decoded) == 128
-    first_cursor = maintenance.read("archive-retention.json")
-    assert first_cursor["stage"] == "documents"
-    decoded.clear()
-    reopened = SqlDocuments(engine, "savings")
-    assert maintain_documents(reopened, NOW) == 0
-    assert len(decoded) == 128
-    second_cursor = reopened.read("archive-retention.json")
-    assert second_cursor["stage"] == "documents"
-    assert second_cursor["after"] > first_cursor["after"]
-    record_testsuite_property("document_retention_backfill_rows_per_tick", len(decoded))
-
-
-@pytest.mark.parametrize(
-    "settlement", [backend for backend in BACKENDS if backend[0] == "sqlite"], indirect=True
-)
-def test_expiry_seeks_index_ranges_despite_many_old_roots_and_young_forecasts(
-    settlement, record_testsuite_property
-):
-    """SQLite VM work stays bounded across cursor restart with 40,000 irrelevant metadata rows."""
-    _runtime, _store, maintenance, engine, _plans = settlement
-    solar = SqlDocuments(engine, "solar")
-    old = (NOW - timedelta(days=31)).isoformat(timespec="microseconds")
-    young = NOW.isoformat(timespec="microseconds")
-    protected = [f"{index:064x}" for index in range(128)]
+def seed_sqlite_expiry_page(engine, solar, old, young, protected):
+    """Write a protected page before a later old page and leave unrelated index history."""
     for index in range(256):
         identity = f"{index:064x}"
         solar.write(f"forecast-{identity}.json", {"version": identity})
@@ -131,7 +88,6 @@ def test_expiry_seeks_index_ranges_despite_many_old_roots_and_young_forecasts(
             .where(DOCUMENT_METADATA.c.kind == "forecast")
             .values(created_at=old)
         )
-    finish_index(maintenance)
     with engine.begin() as connection:
         connection.execute(
             DOCUMENT_METADATA.insert(),
@@ -156,6 +112,21 @@ def test_expiry_seeks_index_ranges_despite_many_old_roots_and_young_forecasts(
                 for index in range(20000)
             ],
         )
+
+
+@pytest.mark.parametrize(
+    "settlement", [backend for backend in BACKENDS if backend[0] == "sqlite"], indirect=True
+)
+def test_expiry_seeks_index_ranges_despite_many_old_roots_and_young_forecasts(
+    settlement, record_testsuite_property
+):
+    """SQLite VM work stays bounded across cursor restart with 40,000 irrelevant metadata rows."""
+    _runtime, _store, maintenance, engine, _plans = settlement
+    solar = SqlDocuments(engine, "solar")
+    old = (NOW - timedelta(days=31)).isoformat(timespec="microseconds")
+    young = NOW.isoformat(timespec="microseconds")
+    protected = [f"{index:064x}" for index in range(128)]
+    seed_sqlite_expiry_page(engine, solar, old, young, protected)
     counts, plans, handles = [], [], set()
     costs = {}
 
@@ -318,3 +289,24 @@ def test_mysql_resumed_expiry_uses_full_scalar_composite_index_range(
     record_testsuite_property(
         "document_retention_mysql_resume_estimated_rows", table["rows_examined_per_scan"]
     )
+
+
+def test_collecting_a_full_leaf_page_releases_links_in_one_statement(settlement):
+    """Garbage collection releases every owner in a page without per-leaf deletes."""
+    _runtime, _store, maintenance, engine, _plans = settlement
+    seed_orphan_plan_values(engine, 128, {"reference": "a" * 64})
+
+    deletes = []
+
+    def count_link_deletes(statement, parameters, **_unused):
+        """Count DBAPI operations and the number of owner IDs in each delete."""
+        if " ".join(statement.upper().split()).startswith("DELETE FROM OEP_DOCUMENT_LINKS"):
+            deletes.append(len(parameters))
+
+    event.listen(engine, "before_cursor_execute", count_link_deletes, named=True)
+    try:
+        with maintenance.transaction():
+            assert collect_blocks(maintenance.pending.connection) == 128
+    finally:
+        event.remove(engine, "before_cursor_execute", count_link_deletes)
+    assert deletes == [128]

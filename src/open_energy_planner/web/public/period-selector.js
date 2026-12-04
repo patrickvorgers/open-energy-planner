@@ -149,6 +149,15 @@ function periodPresets(dayOnly) {
         ["month", "This month"], ["year", "This year"], ["all", "All history"], ["custom", "Custom period"]];
 }
 
+/** Mount the allowed shortcuts and give the selector their individual controls. */
+function buildPresetButtons(shortcuts, definitions, selectPreset) {
+    return new Map(definitions.map(([key, title]) => {
+        const element = button(title, title, () => selectPreset(key));
+        shortcuts.append(element);
+        return [key, element];
+    }));
+}
+
 /** Own the compact trigger, presets and native modal. Single-day pages never emit a range. */
 export function createPeriodSelector(host, {dayOnly = false, onChange, label = "Period", describedBy} = {}) {
     let start = null, end = null, minimum = null, maximum = null, available = null, preset = "custom";
@@ -158,14 +167,21 @@ export function createPeriodSelector(host, {dayOnly = false, onChange, label = "
     const {choose, previous, next, trigger} = buildPeriodControl(host, {unit, label, describedBy}, {navigate, open});
     const {dialog, shortcuts, monthTitle, previousMonth, nextMonth, days, instruction, form, from, to, error}
         = buildDialog(dayOnly, describedBy, moveMonth, editDate);
-    const definitions = periodPresets(dayOnly);
-    const presets = new Map(definitions.map(([key, title]) => {
-        const element = button(title, title, () => {
-            if (key === "custom") {preset = key; from.focus(); draw(); return;}
-            const range = presetRange(key); if (!allowed(range.start, range.end)) return;
-            preset = key; commit(range.start, range.end); dialog.close();
-        }); shortcuts.append(element); return [key, element];
-    }));
+    const presets = buildPresetButtons(shortcuts, periodPresets(dayOnly), selectPreset);
+    /** Start a manual draft or commit only a shortcut within the current page bounds. */
+    function selectPreset(key) {
+        if (key === "custom") {
+            preset = key;
+            from.focus();
+            draw();
+            return;
+        }
+        const range = presetRange(key);
+        if (!allowed(range.start, range.end)) return;
+        preset = key;
+        commit(range.start, range.end);
+        dialog.close();
+    }
     /** Keep availability checks at every entry, including stale dialog drafts and page refreshes. */
     function allowed(first, last) {
         if (disabled || !validRange(first, last) || !withinBounds(first, last, minimum, maximum)) return false;

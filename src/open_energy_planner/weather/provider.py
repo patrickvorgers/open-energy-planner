@@ -5,8 +5,8 @@ import json
 import logging
 from collections import deque
 from contextlib import asynccontextmanager
-from dataclasses import asdict
-from datetime import UTC, datetime, timedelta
+from dataclasses import asdict, dataclass
+from datetime import UTC, date, datetime, timedelta
 from math import ceil, isfinite, log2
 
 from aiohttp import ClientError, ClientResponseError, ClientSession, ClientTimeout
@@ -231,6 +231,28 @@ def _archive_month_ranges(first, last):
         month = following_month
 
 
+@dataclass(frozen=True)
+class _ArchiveRead:
+    """Bind the normalized query and receipt clock to the requested archive span."""
+
+    params: dict
+    now: datetime
+    first: date
+    last: date
+
+    def request(self, first, last):
+        """Apply the exact inclusive provider calendar bounds."""
+        return {**self.params, "start_date": first.isoformat(), "end_date": last.isoformat()}
+
+    def current_rows(self, rows):
+        """Clip provider end-labelled intervals to the originally requested date range."""
+        start = datetime.combine(self.first, datetime.min.time(), UTC) - timedelta(hours=1)
+        stop = datetime.combine(
+            self.last + timedelta(days=1), datetime.min.time(), UTC
+        ) - timedelta(hours=1)
+        return tuple(row for row in rows if start <= row.start < stop)
+
+
 class OpenMeteoWeatherSource:
     """Fetch current and historical original forecast runs once per site, with durable frozen caching."""
 
@@ -322,30 +344,35 @@ class OpenMeteoWeatherSource:
         if oldest is None or self.history_retry_after and now < self.history_retry_after:
             return self.forecast_runs
         first = max(aware(oldest).astimezone(UTC).date(), IFS_HISTORY_FIRST_DATE)
+        await self._import_original_batch(location, site, now, first)
+        return self.forecast_runs
+
+    async def _import_original_batch(self, location, site, now, first):
+        """Consume this site's due imported originals without changing a replacement site's cursor."""
         self._refresh_history_queue(now)
         for _ in range(HISTORICAL_RUN_BATCH_SIZE):
             initialized, queue = self._next_history_import(now, first)
             if initialized is None or initialized.date() < first:
                 break
             if not await self._import_historical_run(location, site, initialized, now):
-                return self.forecast_runs
+                return
             self._advance_history_import(initialized, queue)
         self.history_retry_after = None
-        return self.forecast_runs
 
     def _next_history_import(self, now, first):
-        """Prefer due retries, then new completed runs, then descending backfill."""
+        """Prefer eligible due retries, then new completed runs, then descending backfill."""
         for initialized, retry in sorted(self._missing_run_retries.items(), reverse=True):
             if retry <= now and initialized.date() >= first:
                 return initialized, "retry"
-        if self._history_updates:
-            return self._history_updates[0], "recent"
+        for initialized in self._history_updates:
+            if initialized.date() >= first:
+                return initialized, "recent"
         return self._history_cursor, "backfill"
 
     def _advance_history_import(self, initialized, queue):
         """Consume new or backfill work independently of retries for existing gaps."""
         if queue == "recent":
-            self._history_updates.popleft()
+            self._history_updates.remove(initialized)
         elif queue == "backfill":
             self._history_cursor = initialized - timedelta(days=1)
 
@@ -464,11 +491,7 @@ class OpenMeteoWeatherSource:
 
     async def read_observed(self, location, now):
         """Return historical and future hours. Newly received history is not an old issued forecast."""
-        first = now.date() - timedelta(days=ARCHIVE_LOOKBACK_DAYS)
-        oldest = self.history_start() if self.history_start is not None else None
-        if oldest is not None:
-            oldest = aware(oldest)
-            first = min(first, oldest.date() - timedelta(days=1))
+        first, oldest = self._observed_history_start(now)
         params = {
             "latitude": location.latitude,
             "longitude": location.longitude,
@@ -499,34 +522,7 @@ class OpenMeteoWeatherSource:
                 "normalization": WEATHER_NORMALIZATION_REVISION,
             }
         )
-        if key != self.past_key:
-            try:
-                past, complete = await self._historical(params, now, first)
-            except (ClientError, OSError, ValueError, TimeoutError) as error:
-                past = ()
-                self.archive_status.exception(
-                    "Current weather is retained. Historical model training has less evidence. Retrying on the next weather refresh.",
-                    expected=True,
-                    reason="invalid historical weather" if isinstance(error, ValueError) else None,
-                )
-            else:
-                if complete:
-                    self.past_key = key
-                if not complete:
-                    self.archive_status.unavailable(
-                        "Current weather and complete cached history are retained. Missing historical weather is retried on the next weather refresh.",
-                        reason="historical weather coverage is incomplete or unavailable",
-                    )
-                elif past:
-                    self.archive_status.success(
-                        "Historical weather is available for solar model training."
-                    )
-                else:
-                    self.archive_status.unavailable(
-                        "Current weather is retained. Historical model training has less evidence. The archive is checked again after the UTC day or site changes.",
-                        reason="no usable historical weather hours were returned",
-                    )
-            self.past = past
+        await self._refresh_observed_history(params, now, first, key)
         return tuple(
             sorted(
                 {weather.start: weather for weather in (*self.past, *recent)}.values(),
@@ -534,20 +530,61 @@ class OpenMeteoWeatherSource:
             )
         )
 
+    def _observed_history_start(self, now):
+        """Retain the normal lookback and extend it for older loaded measurement history."""
+        first = now.date() - timedelta(days=ARCHIVE_LOOKBACK_DAYS)
+        oldest = self.history_start() if self.history_start is not None else None
+        if oldest is not None:
+            oldest = aware(oldest)
+            first = min(first, oldest.date() - timedelta(days=1))
+        return first, oldest
+
+    async def _refresh_observed_history(self, params, now, first, key):
+        """Keep current weather usable while the separately owned archive retries."""
+        if key == self.past_key:
+            return
+        try:
+            past, complete = await self._historical(params, now, first)
+        except (ClientError, OSError, ValueError, TimeoutError) as error:
+            past = ()
+            self.archive_status.exception(
+                "Current weather is retained. Historical model training has less evidence. Retrying on the next weather refresh.",
+                expected=True,
+                reason="invalid historical weather" if isinstance(error, ValueError) else None,
+            )
+        else:
+            if complete:
+                self.past_key = key
+            self._record_observed_coverage(past, complete)
+        self.past = past
+
+    def _record_observed_coverage(self, past, complete):
+        """Publish the same archive outcomes without changing current-forecast availability."""
+        if not complete:
+            self.archive_status.unavailable(
+                "Current weather and complete cached history are retained. Missing historical weather is retried on the next weather refresh.",
+                reason="historical weather coverage is incomplete or unavailable",
+            )
+        elif past:
+            self.archive_status.success("Historical weather is available for solar model training.")
+        else:
+            self.archive_status.unavailable(
+                "Current weather is retained. Historical model training has less evidence. The archive is checked again after the UTC day or site changes.",
+                reason="no usable historical weather hours were returned",
+            )
+
     async def _historical_prefix(self, params, month):
         """Read a complete retained month prefix off-loop when persistent storage is available."""
         if self.cache is None:
             return (), month - timedelta(days=1)
         return await asyncio.to_thread(self.cache.read, ARCHIVE_URL, params, month)
 
-    async def _accept_historical_suffix(self, params, month, end, rows, suffix):
-        """Advance coverage only once a downloaded suffix produces a complete month prefix."""
-        combined = (*rows, *suffix)
+    async def _accept_historical_suffix(self, params, month, end, rows):
+        """Advance coverage only once the combined prefix and suffix are complete."""
         if self.cache is None:
-            HistoricalWeatherCache._complete(combined, month, end)
+            HistoricalWeatherCache._complete(rows, month, end)
         else:
-            await asyncio.to_thread(self.cache.write, ARCHIVE_URL, params, month, end, combined)
-        return combined
+            await asyncio.to_thread(self.cache.write, ARCHIVE_URL, params, month, end, rows)
 
     async def _historical(self, params, now, first):
         """Reuse complete monthly prefixes and fetch only uncached provider calendar dates.
@@ -558,46 +595,40 @@ class OpenMeteoWeatherSource:
         event loop and uses the app-owned active archive only.
         """
         last = now.date() - timedelta(days=ARCHIVE_WEATHER_LAG_DAYS)
+        request = _ArchiveRead(params, now, first, last)
         if self.cache is None and ((last - first).days + 1) * 24 <= MAX_WEATHER_HOURS:
-            rows = await self._read(
-                ARCHIVE_URL,
-                {**params, "start_date": first.isoformat(), "end_date": last.isoformat()},
-                now,
-            )
+            rows = await self._read(ARCHIVE_URL, request.request(first, last), now)
             return rows, True
         complete, result = True, []
         archive_available = True
         for month, end in _archive_month_ranges(first, last):
-            rows = ()
-            try:
-                rows, covered = await self._historical_prefix(params, month)
-                missing = covered + timedelta(days=1)
-                if missing <= end and archive_available:
-                    try:
-                        suffix = await self._read(
-                            ARCHIVE_URL,
-                            {
-                                **params,
-                                "start_date": missing.isoformat(),
-                                "end_date": end.isoformat(),
-                            },
-                            now,
-                        )
-                    except (ClientError, OSError, ValueError, TimeoutError):
-                        # One provider outage must not multiply its timeout by years of history.
-                        archive_available = False
-                        raise
-                    rows = await self._accept_historical_suffix(params, month, end, rows, suffix)
-                elif missing <= end:
-                    complete = False
-            except (ClientError, OSError, ValueError, TimeoutError):
-                complete = False
+            rows, month_complete, archive_available = await self._historical_month(
+                request, month, end, archive_available
+            )
+            complete = complete and month_complete
             result.extend(rows)
-        start = datetime.combine(first, datetime.min.time(), UTC) - timedelta(hours=1)
-        stop = datetime.combine(last + timedelta(days=1), datetime.min.time(), UTC) - timedelta(
-            hours=1
-        )
-        return tuple(row for row in result if start <= row.start < stop), complete
+        return request.current_rows(result), complete
+
+    async def _historical_month(self, request, month, end, archive_available):
+        """Keep the original prefix when a provider or immutable-cache extension fails."""
+        rows = ()
+        try:
+            rows, covered = await self._historical_prefix(request.params, month)
+            missing = covered + timedelta(days=1)
+            if missing > end:
+                return rows, True, archive_available
+            if not archive_available:
+                return rows, False, archive_available
+            try:
+                suffix = await self._read(ARCHIVE_URL, request.request(missing, end), request.now)
+            except (ClientError, OSError, ValueError, TimeoutError):
+                # One provider outage must not multiply its timeout by years of history.
+                return rows, False, False
+            combined = (*rows, *suffix)
+            await self._accept_historical_suffix(request.params, month, end, combined)
+        except (ClientError, OSError, ValueError, TimeoutError):
+            return rows, False, archive_available
+        return combined, True, archive_available
 
     async def _read(self, url, params, now):
         """Normalize end-labelled hours and finite negative provider irradiance.

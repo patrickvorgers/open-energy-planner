@@ -191,6 +191,65 @@ def test_overview_probe_retains_unexpected_comparison_queries(app_page):
     assert page.evaluate("window.overviewPeriodReads.length") == 1
 
 
+def assert_source_reads_time_out_independently(page, stalled):
+    """Complete the healthy view before the stalled view reports its own safe timeout."""
+    open_primary_navigation(page)
+    page.get_by_role(
+        "link", name="Savings" if stalled == "plan" else "Planning", exact=True
+    ).click()
+    expect(page.locator("#savings-view" if stalled == "plan" else "#planning-view")).to_be_visible()
+    page.wait_for_function("() => window.overviewReads.filter(record=>record.armed).length>=2")
+    assert page.evaluate(
+        "window.overviewReads.filter(record=>record.armed).every(record=>record.budget===5000&&!record.signal.aborted)"
+    )
+    page.wait_for_function(
+        "() => window.overviewReads.some(record=>record.armed&&record.kind!==window.stalledOverviewKind&&record.completed)"
+    )
+    if stalled == "savings":
+        # Finish Planning's independent simulation read before timing out Savings.
+        expect(page.locator("#overview-status")).to_contain_text("Connected")
+    page.clock.fast_forward(5100)
+    page.wait_for_function("() => window.overviewReads.some(record=>record.aborted)", timeout=1500)
+    expect(
+        page.locator("#overview-status" if stalled == "plan" else "#savings-status")
+    ).to_contain_text("took too long" if stalled == "plan" else "could not be loaded")
+    expect(page.locator("body")).not_to_contain_text("PRIVATE-READ-SENTINEL")
+
+
+def assert_source_read_recovery(page, stalled):
+    """Retry the stalled view and keep its selected period and independent read signals."""
+    open_primary_navigation(page)
+    page.get_by_role(
+        "link", name="Planning" if stalled == "plan" else "Savings", exact=True
+    ).click()
+    expect(page.locator("#planning-view" if stalled == "plan" else "#savings-view")).to_be_visible()
+    wait_for_product_reads(page)
+    if stalled == "plan":
+        expect(page.locator("#overview-status")).to_contain_text("Connected")
+    page.clock.fast_forward(31000)
+    page.wait_for_function(
+        "() => window.overviewReads.filter(record=>record.armed&&record.completed).length>=3"
+    )
+    wait_for_product_reads(page)
+    expect(page.locator("#overview-status")).to_contain_text("Connected")
+    expect(page.locator("#savings-status")).to_contain_text(
+        "No savings estimate is available for this period."
+    )
+    expect(page.locator("#savings-status")).not_to_contain_text("could not be loaded")
+    expect(page.locator("#savings-period .period-trigger")).to_contain_text(
+        "10/1/2026 – 10/30/2026"
+    )
+    assert page.evaluate(
+        "() => {const reads=window.overviewReads.filter(record=>record.armed);return new Set(reads.map(record=>record.signal)).size===reads.length;}"
+    )
+    if stalled == "savings":
+        open_primary_navigation(page)
+        page.get_by_role("link", name="Planning", exact=True).click()
+        expect(page.locator("#planning-view")).to_be_visible()
+        expect(page.locator("#overview-status")).to_contain_text("Connected")
+        wait_for_product_reads(page)
+
+
 @pytest.mark.parametrize("app_site", ["savings"], indirect=True)
 @pytest.mark.parametrize("stalled", ["plan", "savings"])
 @pytest.mark.parametrize(
@@ -250,57 +309,8 @@ def test_source_name_refresh_bounds_both_views_and_retries_the_revision(
     page.clock.fast_forward(31000)
     page.wait_for_function("() => window.overviewReads.some(record=>record.armed)")
     assert page.evaluate("window.overviewReads.filter(record=>record.armed).length") == 1
-    open_primary_navigation(page)
-    page.get_by_role(
-        "link", name="Savings" if stalled == "plan" else "Planning", exact=True
-    ).click()
-    expect(page.locator("#savings-view" if stalled == "plan" else "#planning-view")).to_be_visible()
-    page.wait_for_function("() => window.overviewReads.filter(record=>record.armed).length>=2")
-    assert page.evaluate(
-        "window.overviewReads.filter(record=>record.armed).every(record=>record.budget===5000&&!record.signal.aborted)"
-    )
-    page.wait_for_function(
-        "() => window.overviewReads.some(record=>record.armed&&record.kind!==window.stalledOverviewKind&&record.completed)"
-    )
-    if stalled == "savings":
-        # Finish Planning's independent simulation read before timing out Savings.
-        expect(page.locator("#overview-status")).to_contain_text("Connected")
-    page.clock.fast_forward(5100)
-    page.wait_for_function("() => window.overviewReads.some(record=>record.aborted)", timeout=1500)
-    expect(
-        page.locator("#overview-status" if stalled == "plan" else "#savings-status")
-    ).to_contain_text("took too long" if stalled == "plan" else "could not be loaded")
-    expect(page.locator("body")).not_to_contain_text("PRIVATE-READ-SENTINEL")
-    open_primary_navigation(page)
-    page.get_by_role(
-        "link", name="Planning" if stalled == "plan" else "Savings", exact=True
-    ).click()
-    expect(page.locator("#planning-view" if stalled == "plan" else "#savings-view")).to_be_visible()
-    wait_for_product_reads(page)
-    if stalled == "plan":
-        expect(page.locator("#overview-status")).to_contain_text("Connected")
-    page.clock.fast_forward(31000)
-    page.wait_for_function(
-        "() => window.overviewReads.filter(record=>record.armed&&record.completed).length>=3"
-    )
-    wait_for_product_reads(page)
-    expect(page.locator("#overview-status")).to_contain_text("Connected")
-    expect(page.locator("#savings-status")).to_contain_text(
-        "No savings estimate is available for this period."
-    )
-    expect(page.locator("#savings-status")).not_to_contain_text("could not be loaded")
-    expect(page.locator("#savings-period .period-trigger")).to_contain_text(
-        "10/1/2026 – 10/30/2026"
-    )
-    assert page.evaluate(
-        "() => {const reads=window.overviewReads.filter(record=>record.armed);return new Set(reads.map(record=>record.signal)).size===reads.length;}"
-    )
-    if stalled == "savings":
-        open_primary_navigation(page)
-        page.get_by_role("link", name="Planning", exact=True).click()
-        expect(page.locator("#planning-view")).to_be_visible()
-        expect(page.locator("#overview-status")).to_contain_text("Connected")
-        wait_for_product_reads(page)
+    assert_source_reads_time_out_independently(page, stalled)
+    assert_source_read_recovery(page, stalled)
     page.wait_for_function(
         "previous => !window.overviewSourceWatcher.pending "
         "&& window.overviewSourceWatcher.revision !== previous",

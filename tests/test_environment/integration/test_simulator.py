@@ -1,7 +1,10 @@
 """Verify simulator initialization, fixture repair arithmetic and retained history."""
 
 import asyncio
-from datetime import timedelta
+from copy import deepcopy
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from functools import partial
 
 import pytest
 
@@ -10,9 +13,14 @@ pytest.importorskip(
 )
 
 
+from homeassistant.auth import auth_manager_from_config
+from homeassistant.components.energy.data import async_get_manager
+from homeassistant.components.recorder import get_instance
+from homeassistant.components.recorder.statistics import get_metadata, statistics_during_period
 from homeassistant.core import callback
 from homeassistant.util import dt as dt_util
 
+from test_environment.oep_test_fixture.existing import async_setup_existing
 from tests.custom_component.support.chain import running_chain, setup_energy
 
 
@@ -214,260 +222,301 @@ def test_seeded_lab_without_schema_marker_preserves_energy_configuration(monkeyp
     asyncio.run(scenario())
 
 
+@dataclass(frozen=True)
+class _SeededMeterHistory:
+    """Snapshot native household and consumer counters before the first reload."""
+
+    start: datetime
+    end: datetime
+    household: dict
+    consumer_id: str
+    consumer: dict
+
+
+async def _start_existing_energy_fixture(hass, entry, power_config):
+    """Start the real lab with an existing flat or nested power meter and native units."""
+    hass.auth = await auth_manager_from_config(hass, [], [])
+    assert await setup_energy(hass)
+    manager = await async_get_manager(hass)
+    sources = [
+        {
+            "type": "grid",
+            "stat_energy_from": "sensor.native_import",
+            "stat_energy_to": "sensor.native_export",
+            "stat_rate": "sensor.native_power",
+        },
+        {"type": "solar", "stat_energy_from": "sensor.native_solar"},
+    ]
+    if power_config:
+        sources[0]["power_config"] = {"stat_rate": sources[0].pop("stat_rate")}
+    await manager.async_update({"energy_sources": sources, "device_consumption": []})
+    sources = deepcopy(manager.data["energy_sources"])
+    ids = {"sensor.native_import", "sensor.native_export", "sensor.native_solar"}
+    hass.states.async_set(
+        "sensor.native_power",
+        "99999",
+        {"unit_of_measurement": "W", "device_class": "power", "state_class": "measurement"},
+    )
+    if power_config:
+        hass.states.async_remove("sensor.native_power")
+    for entity in ids:
+        hass.states.async_set(
+            entity,
+            "1000000",
+            {
+                "unit_of_measurement": "Wh" if entity.endswith("solar") else "kWh",
+                "device_class": "energy",
+                "state_class": "total_increasing",
+            },
+        )
+    assert await async_setup_existing(hass, entry)
+    return manager, sources, ids
+
+
+async def _assert_energy_extension(hass, entry, manager, sources, ids):
+    """Preserve existing Energy links, extend the battery, and publish its hints."""
+    extended = await _assert_battery_extension(hass, entry, manager, sources)
+    ids |= {
+        source[key]
+        for source in extended
+        for key in ("stat_energy_from", "stat_energy_to")
+        if source.get(key)
+    }
+    from custom_components.open_energy_planner.catalogue import energy_suggestions
+
+    hints = await energy_suggestions(hass)
+    assert hints["batteries"][0]["soc_entity"] == "sensor.oep_test_battery_soc"
+    assert hints["batteries"][0]["power_entity"] == "sensor.oep_test_battery_power"
+    assert abs(float(hass.states.get("sensor.native_power").state)) <= 3000
+    assert hass.states.get("sensor.native_power").attributes["unit_of_measurement"] == "W"
+    return extended
+
+
+async def _assert_battery_extension(hass, entry, manager, sources):
+    """Retain original dashboard links and repopulate missing fixture battery attributes."""
+    extended = manager.data["energy_sources"]
+    assert extended[: len(sources)] == sources
+    assert sum(source["type"] == "solar" for source in extended) == 2
+    assert sum(source["type"] == "battery" for source in extended) == 1
+    incomplete = deepcopy(extended)
+    battery = next(source for source in incomplete if source["type"] == "battery")
+    battery.pop("stat_soc")
+    battery.pop("capacity")
+    await manager.async_update({"energy_sources": incomplete})
+    before_refresh = manager.data["energy_sources"]
+    from test_environment.oep_test_fixture.existing import extend_installation
+
+    await extend_installation(hass, entry, manager)
+    assert "capacity" not in next(
+        source for source in before_refresh if source["type"] == "battery"
+    )
+    extended = manager.data["energy_sources"]
+    assert next(source for source in extended if source["type"] == "battery")["capacity"] == 10
+    return extended
+
+
+async def _assert_initial_recorder_seed(hass, manager, ids):
+    """Record native unit metadata and both resolutions with matching sum origins."""
+    await wait_for_simulator_history(hass)
+    await get_instance(hass).async_block_till_done()
+    metadata = await get_instance(hass).async_add_executor_job(
+        partial(get_metadata, hass, statistic_ids=ids)
+    )
+    assert set(metadata) == ids
+    assert metadata["sensor.native_solar"][1]["unit_of_measurement"] == "Wh"
+    start = dt_util.utcnow() - timedelta(days=31)
+    # Recorder can finish the latest hour while live fixture counters keep advancing.
+    history_end = dt_util.utcnow().replace(minute=0, second=0, microsecond=0) - timedelta(hours=1)
+    first = await get_instance(hass).async_add_executor_job(
+        statistics_during_period,
+        hass,
+        start,
+        history_end,
+        ids,
+        "hour",
+        {"energy": "kWh"},
+        {"sum"},
+    )
+    assert all(len(rows) >= 30 * 24 for rows in first.values())
+    consumer_id = next(
+        item["stat_consumption"]
+        for item in manager.data["device_consumption"]
+        if item["stat_consumption"].startswith("sensor.oep_test_heat_pump")
+    )
+    consumer_history = await get_instance(hass).async_add_executor_job(
+        statistics_during_period,
+        hass,
+        start,
+        history_end,
+        {consumer_id},
+        "hour",
+        {"energy": "kWh"},
+        {"sum"},
+    )
+    assert len(consumer_history[consumer_id]) >= 30 * 24
+
+    await _assert_fine_history_matches_hour(hass, ids, first)
+    return _SeededMeterHistory(start, history_end, first, consumer_id, consumer_history)
+
+
+async def _assert_fine_history_matches_hour(hass, ids, first):
+    """Native five-minute samples retain the same sum origin as the completed hour."""
+    fine_start = (dt_util.utcnow() - timedelta(days=1)).replace(minute=0, second=0, microsecond=0)
+    fine = await get_instance(hass).async_add_executor_job(
+        statistics_during_period,
+        hass,
+        fine_start,
+        fine_start + timedelta(hours=1),
+        ids,
+        "5minute",
+        {"energy": "kWh"},
+        {"sum"},
+    )
+    assert all(len(values) == 12 for values in fine.values())
+    for entity, values in fine.items():
+        hour = next(row for row in first[entity] if row["start"] == fine_start.timestamp())
+        assert values[-1]["sum"] == pytest.approx(hour["sum"])
+
+
+async def _assert_restored_meters(hass, entry, manager, ids, extended, initial):
+    """Both absent and unavailable states must retain the exact native counter history."""
+    # Both terminal sensor conditions share only the already accepted history.
+    # Reset their states and capture fresh counters for each real reload.
+    for restored_placeholders in (False, True):
+        await _assert_meters_after_reload(
+            hass, entry, manager, ids, extended, initial, restored_placeholders
+        )
+
+
+async def _assert_meters_after_reload(
+    hass, entry, manager, ids, extended, initial, restored_placeholders
+):
+    """Observe native counters around one absent or unavailable sensor reload."""
+    start, history_end, first = initial.start, initial.end, initial.household
+    counters = {entity: float(hass.states.get(entity).state) for entity in ids}
+    events = []
+
+    @callback
+    def record_counter(event, expected_counters=counters, observed_events=events):
+        """Record numeric counter changes across reload.
+
+        Ignore unknown and unavailable state-change events.
+        """
+        state = event.data.get("new_state")
+        if (
+            state
+            and state.entity_id in expected_counters
+            and state.state not in ("unknown", "unavailable")
+        ):
+            observed_events.append((state.entity_id, float(state.state)))
+
+    cancel = hass.bus.async_listen("state_changed", record_counter)
+    assert await async_setup_existing(hass, entry)
+    await wait_for_simulator_history(hass)
+    await get_instance(hass).async_block_till_done()
+    second = await get_instance(hass).async_add_executor_job(
+        statistics_during_period,
+        hass,
+        start,
+        history_end,
+        ids,
+        "hour",
+        {"energy": "kWh"},
+        {"sum"},
+    )
+    assert first == second
+    assert all(value >= counters[entity] for entity, value in events)
+    counters = {entity: float(hass.states.get(entity).state) for entity in ids}
+    events.clear()
+    for entity in (
+        "sensor.oep_test_solar_garage",
+        "sensor.oep_test_battery_charge",
+        "sensor.oep_test_battery_discharge",
+    ):
+        if restored_placeholders:
+            hass.states.async_set(entity, "unavailable", {})
+        else:
+            hass.states.async_remove(entity)
+    assert await async_setup_existing(hass, entry)
+    await wait_for_simulator_history(hass)
+    await get_instance(hass).async_block_till_done()
+    restored_history = await get_instance(hass).async_add_executor_job(
+        statistics_during_period,
+        hass,
+        start,
+        history_end,
+        ids,
+        "hour",
+        {"energy": "kWh"},
+        {"sum"},
+    )
+    assert restored_history == first, f"{restored_placeholders=}"
+    assert all(float(hass.states.get(entity).state) >= value for entity, value in counters.items())
+    assert all(value >= counters[entity] for entity, value in events)
+    cancel()
+    assert manager.data["energy_sources"] == extended
+    for entity in (
+        "sensor.oep_test_battery_charge",
+        "sensor.oep_test_battery_discharge",
+        "sensor.oep_test_solar_garage",
+    ):
+        assert first[entity][-1]["sum"] > first[entity][0]["sum"]
+    assert 50 <= float(hass.states.get("sensor.oep_test_battery_soc").state) <= 62
+
+
+async def _assert_retained_preferences(hass, entry, manager, extended, initial):
+    """Keep consumer membership and Energy preferences even after fixture removal."""
+    start, history_end = initial.start, initial.end
+    consumer_id, consumer_history = initial.consumer_id, initial.consumer
+    retained_consumer_history = await get_instance(hass).async_add_executor_job(
+        statistics_during_period,
+        hass,
+        start,
+        history_end,
+        {consumer_id},
+        "hour",
+        {"energy": "kWh"},
+        {"sum"},
+    )
+    assert retained_consumer_history == consumer_history
+    assert (
+        sum(item["stat_consumption"] == consumer_id for item in manager.data["device_consumption"])
+        == 1
+    )
+    # Existing fixture timers restore native_import. Use an external meter they do not own.
+    missing_units = deepcopy(extended)
+    next(source for source in missing_units if source["type"] == "grid")["stat_energy_from"] = (
+        "sensor.external_missing_units"
+    )
+    await manager.async_update({"energy_sources": missing_units})
+    hass.states.async_set("sensor.external_missing_units", "unavailable", {})
+    with pytest.raises(ValueError, match="original energy units"):
+        await async_setup_existing(hass, entry)
+    await manager.async_update({"energy_sources": extended})
+    from types import SimpleNamespace
+
+    from homeassistant.helpers.storage import Store
+
+    from test_environment.oep_test_fixture import async_remove_entry
+
+    assert await Store(hass, 1, "oep_existing_energy_test").async_load()
+    await async_remove_entry(hass, SimpleNamespace(data={"existing_energy": True}))
+    assert await Store(hass, 1, "oep_existing_energy_test").async_load() is None
+    assert manager.data["energy_sources"] == extended
+
+
 @pytest.mark.parametrize("power_config", [False, True], ids=["flat-power", "nested-power"])
 def test_native_test_data_reuses_energy_ids_units_and_preferences(power_config):
     """Each fresh Energy configuration preserves history and units through both absent and restored sensor reloads."""
-    from copy import deepcopy
-    from functools import partial
-
-    from homeassistant.auth import auth_manager_from_config
-    from homeassistant.components.energy.data import async_get_manager
-    from homeassistant.components.recorder import get_instance
-    from homeassistant.components.recorder.statistics import get_metadata, statistics_during_period
-
-    from test_environment.oep_test_fixture.existing import async_setup_existing
 
     async def scenario():
         """Use actual Recorder imports and read-back so test-only state updates cannot masquerade as stored history."""
         async with running_chain(live=True, recorder=True) as (hass, entry, _url, _root):
-            hass.auth = await auth_manager_from_config(hass, [], [])
-            assert await setup_energy(hass)
-            manager = await async_get_manager(hass)
-            sources = [
-                {
-                    "type": "grid",
-                    "stat_energy_from": "sensor.native_import",
-                    "stat_energy_to": "sensor.native_export",
-                    "stat_rate": "sensor.native_power",
-                },
-                {"type": "solar", "stat_energy_from": "sensor.native_solar"},
-            ]
-            if power_config:
-                sources[0]["power_config"] = {"stat_rate": sources[0].pop("stat_rate")}
-            await manager.async_update({"energy_sources": sources, "device_consumption": []})
-            sources = deepcopy(manager.data["energy_sources"])
-            ids = {"sensor.native_import", "sensor.native_export", "sensor.native_solar"}
-            hass.states.async_set(
-                "sensor.native_power",
-                "99999",
-                {"unit_of_measurement": "W", "device_class": "power", "state_class": "measurement"},
-            )
-            if power_config:
-                hass.states.async_remove("sensor.native_power")
-            for entity in ids:
-                hass.states.async_set(
-                    entity,
-                    "1000000",
-                    {
-                        "unit_of_measurement": "Wh" if entity.endswith("solar") else "kWh",
-                        "device_class": "energy",
-                        "state_class": "total_increasing",
-                    },
-                )
-            assert await async_setup_existing(hass, entry)
-            extended = manager.data["energy_sources"]
-            assert extended[: len(sources)] == sources
-            assert sum(source["type"] == "solar" for source in extended) == 2
-            assert sum(source["type"] == "battery" for source in extended) == 1
-            incomplete = deepcopy(extended)
-            battery = next(source for source in incomplete if source["type"] == "battery")
-            battery.pop("stat_soc")
-            battery.pop("capacity")
-            await manager.async_update({"energy_sources": incomplete})
-            before_refresh = manager.data["energy_sources"]
-            from test_environment.oep_test_fixture.existing import extend_installation
-
-            await extend_installation(hass, entry, manager)
-            assert "capacity" not in next(
-                source for source in before_refresh if source["type"] == "battery"
-            )
-            extended = manager.data["energy_sources"]
-            assert (
-                next(source for source in extended if source["type"] == "battery")["capacity"] == 10
-            )
-            ids |= {
-                source[key]
-                for source in extended
-                for key in ("stat_energy_from", "stat_energy_to")
-                if source.get(key)
-            }
-            from custom_components.open_energy_planner.catalogue import energy_suggestions
-
-            hints = await energy_suggestions(hass)
-            assert hints["batteries"][0]["soc_entity"] == "sensor.oep_test_battery_soc"
-            assert hints["batteries"][0]["power_entity"] == "sensor.oep_test_battery_power"
-            assert abs(float(hass.states.get("sensor.native_power").state)) <= 3000
-            assert hass.states.get("sensor.native_power").attributes["unit_of_measurement"] == "W"
-            await wait_for_simulator_history(hass)
-            await get_instance(hass).async_block_till_done()
-            metadata = await get_instance(hass).async_add_executor_job(
-                partial(get_metadata, hass, statistic_ids=ids)
-            )
-            assert set(metadata) == ids
-            assert metadata["sensor.native_solar"][1]["unit_of_measurement"] == "Wh"
-            start = dt_util.utcnow() - timedelta(days=31)
-            # Recorder can finish the latest hour while live fixture counters keep advancing.
-            history_end = dt_util.utcnow().replace(minute=0, second=0, microsecond=0) - timedelta(
-                hours=1
-            )
-            first = await get_instance(hass).async_add_executor_job(
-                statistics_during_period,
-                hass,
-                start,
-                history_end,
-                ids,
-                "hour",
-                {"energy": "kWh"},
-                {"sum"},
-            )
-            assert all(len(rows) >= 30 * 24 for rows in first.values())
-            consumer_id = next(
-                item["stat_consumption"]
-                for item in manager.data["device_consumption"]
-                if item["stat_consumption"].startswith("sensor.oep_test_heat_pump")
-            )
-            consumer_history = await get_instance(hass).async_add_executor_job(
-                statistics_during_period,
-                hass,
-                start,
-                history_end,
-                {consumer_id},
-                "hour",
-                {"energy": "kWh"},
-                {"sum"},
-            )
-            assert len(consumer_history[consumer_id]) >= 30 * 24
-
-            fine_start = (dt_util.utcnow() - timedelta(days=1)).replace(
-                minute=0, second=0, microsecond=0
-            )
-            fine = await get_instance(hass).async_add_executor_job(
-                statistics_during_period,
-                hass,
-                fine_start,
-                fine_start + timedelta(hours=1),
-                ids,
-                "5minute",
-                {"energy": "kWh"},
-                {"sum"},
-            )
-            assert all(len(values) == 12 for values in fine.values())
-            for entity, values in fine.items():
-                hour = next(row for row in first[entity] if row["start"] == fine_start.timestamp())
-                assert values[-1]["sum"] == pytest.approx(hour["sum"])
-            # Both terminal sensor conditions share only the already accepted history.
-            # Reset their states and capture fresh counters for each real reload.
-            for restored_placeholders in (False, True):
-                counters = {entity: float(hass.states.get(entity).state) for entity in ids}
-                events = []
-
-                @callback
-                def record_counter(event, expected_counters=counters, observed_events=events):
-                    """Record numeric counter changes across reload.
-
-                    Ignore unknown and unavailable state-change events.
-                    """
-                    state = event.data.get("new_state")
-                    if (
-                        state
-                        and state.entity_id in expected_counters
-                        and state.state not in ("unknown", "unavailable")
-                    ):
-                        observed_events.append((state.entity_id, float(state.state)))
-
-                cancel = hass.bus.async_listen("state_changed", record_counter)
-                assert await async_setup_existing(hass, entry)
-                await wait_for_simulator_history(hass)
-                await get_instance(hass).async_block_till_done()
-                second = await get_instance(hass).async_add_executor_job(
-                    statistics_during_period,
-                    hass,
-                    start,
-                    history_end,
-                    ids,
-                    "hour",
-                    {"energy": "kWh"},
-                    {"sum"},
-                )
-                assert first == second
-                assert all(value >= counters[entity] for entity, value in events)
-                counters = {entity: float(hass.states.get(entity).state) for entity in ids}
-                events.clear()
-                for entity in (
-                    "sensor.oep_test_solar_garage",
-                    "sensor.oep_test_battery_charge",
-                    "sensor.oep_test_battery_discharge",
-                ):
-                    if restored_placeholders:
-                        hass.states.async_set(entity, "unavailable", {})
-                    else:
-                        hass.states.async_remove(entity)
-                assert await async_setup_existing(hass, entry)
-                await wait_for_simulator_history(hass)
-                await get_instance(hass).async_block_till_done()
-                restored_history = await get_instance(hass).async_add_executor_job(
-                    statistics_during_period,
-                    hass,
-                    start,
-                    history_end,
-                    ids,
-                    "hour",
-                    {"energy": "kWh"},
-                    {"sum"},
-                )
-                assert restored_history == first, f"{restored_placeholders=}"
-                assert all(
-                    float(hass.states.get(entity).state) >= value
-                    for entity, value in counters.items()
-                )
-                assert all(value >= counters[entity] for entity, value in events)
-                cancel()
-                assert manager.data["energy_sources"] == extended
-                for entity in (
-                    "sensor.oep_test_battery_charge",
-                    "sensor.oep_test_battery_discharge",
-                    "sensor.oep_test_solar_garage",
-                ):
-                    assert first[entity][-1]["sum"] > first[entity][0]["sum"]
-                assert 50 <= float(hass.states.get("sensor.oep_test_battery_soc").state) <= 62
-            retained_consumer_history = await get_instance(hass).async_add_executor_job(
-                statistics_during_period,
-                hass,
-                start,
-                history_end,
-                {consumer_id},
-                "hour",
-                {"energy": "kWh"},
-                {"sum"},
-            )
-            assert retained_consumer_history == consumer_history
-            assert (
-                sum(
-                    item["stat_consumption"] == consumer_id
-                    for item in manager.data["device_consumption"]
-                )
-                == 1
-            )
-            # Existing fixture timers restore native_import. Use an external meter they do not own.
-            missing_units = deepcopy(extended)
-            next(source for source in missing_units if source["type"] == "grid")[
-                "stat_energy_from"
-            ] = "sensor.external_missing_units"
-            await manager.async_update({"energy_sources": missing_units})
-            hass.states.async_set("sensor.external_missing_units", "unavailable", {})
-            with pytest.raises(ValueError, match="original energy units"):
-                await async_setup_existing(hass, entry)
-            await manager.async_update({"energy_sources": extended})
-            from types import SimpleNamespace
-
-            from homeassistant.helpers.storage import Store
-
-            from test_environment.oep_test_fixture import async_remove_entry
-
-            assert await Store(hass, 1, "oep_existing_energy_test").async_load()
-            await async_remove_entry(hass, SimpleNamespace(data={"existing_energy": True}))
-            assert await Store(hass, 1, "oep_existing_energy_test").async_load() is None
-            assert manager.data["energy_sources"] == extended
+            manager, sources, ids = await _start_existing_energy_fixture(hass, entry, power_config)
+            extended = await _assert_energy_extension(hass, entry, manager, sources, ids)
+            initial = await _assert_initial_recorder_seed(hass, manager, ids)
+            await _assert_restored_meters(hass, entry, manager, ids, extended, initial)
+            await _assert_retained_preferences(hass, entry, manager, extended, initial)
 
     asyncio.run(scenario())
 
@@ -758,13 +807,75 @@ def test_simulator_history_barrier_waits_for_a_dequeued_import():
     asyncio.run(scenario())
 
 
+async def _assert_independent_laundry_cycles(hass):
+    """Each simulated cycle supplies its original measured energy and then stops."""
+    from test_environment.oep_test_fixture.dishwasher import laundry_extra
+
+    for identity, expected_kwh, seconds in (
+        ("washing_machine", 0.92, 9000),
+        ("dryer", 1.4, 10800),
+    ):
+        entity = "sensor.oep_test_" + identity + "_energy"
+        state = hass.states.get(entity)
+        assert float(state.state) == 50.0
+        assert state.attributes["synthetic"] is True
+        await hass.services.async_call("oep_test_fixture", identity + "_start", {}, blocking=True)
+        await hass.services.async_call(
+            "oep_test_fixture", identity + "_advance", {"seconds": seconds}, blocking=True
+        )
+        assert float(hass.states.get(entity).state) == pytest.approx(50 + expected_kwh)
+        assert hass.states.get("sensor.oep_test_" + identity + "_status").state == "completed"
+    totals, power = laundry_extra(hass)
+    assert sum(total - initial for total, initial in totals.values()) == pytest.approx(2.32)
+    assert power == 0
+
+
+async def _assert_saved_laundry_membership(hass, entry, manager, original):
+    """Preserve each registered meter and the user's removed live link on reload."""
+    from test_environment.oep_test_fixture.dishwasher import setup_laundry
+
+    consumers = (manager.data or {})["device_consumption"]
+    assert all(item in consumers for item in original)
+    assert (
+        sum(
+            item["stat_consumption"] == "sensor.oep_test_washing_machine_energy"
+            for item in consumers
+        )
+        == 1
+    )
+    assert (
+        sum(item["stat_consumption"] == "sensor.oep_test_dryer_energy" for item in consumers) == 1
+    )
+    await manager.async_update(
+        {
+            "device_consumption": [
+                {key: value for key, value in item.items() if key != "stat_rate"}
+                if item["stat_consumption"] == "sensor.oep_test_washing_machine_energy"
+                else item
+                for item in consumers
+            ]
+        }
+    )
+    hass.data.pop("oep_test_washing_machine")
+    await setup_laundry(hass, entry)
+    retained = next(
+        item
+        for item in manager.data["device_consumption"]
+        if item["stat_consumption"] == "sensor.oep_test_washing_machine_energy"
+    )
+    assert "stat_rate" not in retained
+    assert float(hass.states.get("sensor.oep_test_washing_machine_energy").state) == pytest.approx(
+        50.92
+    )
+
+
 def test_laundry_fixtures_keep_independent_cycles_and_preserve_energy_membership():
     """Washer .92 kWh over 150 minutes and dryer 1.4 kWh over 180 minutes preserve separate durable meters and existing consumers."""
     from unittest.mock import patch
 
     from homeassistant.components.energy.data import async_get_manager
 
-    from test_environment.oep_test_fixture.dishwasher import laundry_extra, setup_laundry
+    from test_environment.oep_test_fixture.dishwasher import setup_laundry
 
     async def scenario():
         """Run only synthetic start/advance services against the isolated HA Recorder."""
@@ -776,67 +887,49 @@ def test_laundry_fixtures_keep_independent_cycles_and_preserve_energy_membership
                 side_effect=AssertionError("Laundry must not generate historical measurements"),
             ):
                 await setup_laundry(hass, entry)
-            for identity, expected_kwh, seconds in (
-                ("washing_machine", 0.92, 9000),
-                ("dryer", 1.4, 10800),
-            ):
-                entity = "sensor.oep_test_" + identity + "_energy"
-                state = hass.states.get(entity)
-                assert float(state.state) == 50.0
-                assert state.attributes["synthetic"] is True
-                await hass.services.async_call(
-                    "oep_test_fixture", identity + "_start", {}, blocking=True
-                )
-                await hass.services.async_call(
-                    "oep_test_fixture", identity + "_advance", {"seconds": seconds}, blocking=True
-                )
-                assert float(hass.states.get(entity).state) == pytest.approx(50 + expected_kwh)
-                assert (
-                    hass.states.get("sensor.oep_test_" + identity + "_status").state == "completed"
-                )
-            totals, power = laundry_extra(hass)
-            assert sum(total - initial for total, initial in totals.values()) == pytest.approx(2.32)
-            assert power == 0
+            await _assert_independent_laundry_cycles(hass)
             with patch(
                 "test_environment.oep_test_fixture.dishwasher.rows",
                 side_effect=AssertionError("Laundry must not generate historical measurements"),
             ):
                 await setup_laundry(hass, entry)
-            consumers = (manager.data or {})["device_consumption"]
-            assert all(item in consumers for item in original)
-            assert (
-                sum(
-                    item["stat_consumption"] == "sensor.oep_test_washing_machine_energy"
-                    for item in consumers
-                )
-                == 1
-            )
-            assert (
-                sum(
-                    item["stat_consumption"] == "sensor.oep_test_dryer_energy" for item in consumers
-                )
-                == 1
-            )
+            await _assert_saved_laundry_membership(hass, entry, manager, original)
+
+    asyncio.run(scenario())
+
+
+def test_laundry_legacy_meter_initializes_only_its_missing_power_link():
+    """Upgrade an old native fixture checkpoint while keeping its recorded energy and the dryer link."""
+    from homeassistant.helpers.storage import Store
+
+    from test_environment.oep_test_fixture.dishwasher import setup_laundry
+
+    async def scenario():
+        """Restore one old washer checkpoint through the native setup entry point."""
+        async with running_chain(live=True, recorder=True) as (hass, entry, _url, _root):
+            await setup_laundry(hass, entry)
+            manager = await async_get_manager(hass)
+            original = deepcopy(manager.data["device_consumption"])
+            washer_key = "oep_test_washing_machine"
+            washer = hass.data[washer_key]["ids"]["energy"]
+            store = Store(hass, 1, washer_key + "." + entry.entry_id)
+            legacy = await store.async_load()
+            del legacy["energy_power_link_initialized"]
+            await store.async_save(legacy)
             await manager.async_update(
                 {
                     "device_consumption": [
-                        {key: value for key, value in item.items() if key != "stat_rate"}
-                        if item["stat_consumption"] == "sensor.oep_test_washing_machine_energy"
+                        {name: value for name, value in item.items() if name != "stat_rate"}
+                        if item["stat_consumption"] == washer
                         else item
-                        for item in consumers
+                        for item in original
                     ]
                 }
             )
-            hass.data.pop("oep_test_washing_machine")
+            hass.data.pop(washer_key)
             await setup_laundry(hass, entry)
-            retained = next(
-                item
-                for item in manager.data["device_consumption"]
-                if item["stat_consumption"] == "sensor.oep_test_washing_machine_energy"
-            )
-            assert "stat_rate" not in retained
-            assert float(
-                hass.states.get("sensor.oep_test_washing_machine_energy").state
-            ) == pytest.approx(50.92)
+            assert manager.data["device_consumption"] == original
+            assert await store.async_load() == {**legacy, "energy_power_link_initialized": True}
+            assert float(hass.states.get(washer).state) == 50.0
 
     asyncio.run(scenario())

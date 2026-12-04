@@ -33,7 +33,6 @@ from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
     archive_engine,
 )
 from tests.database.support.backends import BACKENDS
-from tests.database.support.document_retention import finish_index
 from tests.database.support.solar import forecast_evidence
 
 NOW = datetime(2026, 7, 1, 12, tzinfo=UTC)
@@ -118,11 +117,14 @@ def test_original_forecasts_keep_exact_predictions_without_parameter_documents(a
     assert not list(store.documents.iter_prefix("model-parameters-"))
     assert len(list(store.documents.iter_prefix("forecast-"))) == 8
     reopened = SqlDocuments(archive, "demand")
-    for forecast in forecasts:
-        original = reopened.read("forecast-" + forecast.version + ".json")
-        assert original == {
+    expected = {
+        f"forecast-{forecast.version}.json": {
             "forecast": json.loads(json.dumps(forecast_document(forecast), default=str))
         }
+        for forecast in forecasts
+    }
+    assert len(expected) == len(forecasts)
+    assert reopened.read_many(expected) == expected
 
 
 def test_composite_forecasts_keep_original_device_steps_without_parameters(archive):
@@ -348,7 +350,6 @@ def test_legacy_inline_native_forecast_stays_exact_and_nonexpiring(archive):
             .values(created_at=(now - timedelta(days=31)).isoformat(timespec="microseconds"))
         )
     maintenance = SqlDocuments(archive, "savings")
-    finish_index(maintenance, now)
     for _attempt in range(4):
         maintain_documents(maintenance, now)
     retained = documents.read(name)["model_parameters"]

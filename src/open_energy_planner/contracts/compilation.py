@@ -4,7 +4,10 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from itertools import pairwise
 
+from ..home_assistant.observations import SourceConfiguration
+from ..installation.location import SiteLocation
 from ..optimization.export_bonus import ExportBonus
+from .bonus import CounterBook
 from .export_meter import export_identity, required_export_sources
 from .model import TariffEvidence
 
@@ -35,6 +38,16 @@ class BonusEvidence:
     meter_kwh: float
     meter_observed_at: datetime
     entity_id: str
+
+
+@dataclass(frozen=True)
+class BonusPlanningEvidence:
+    """Bind the current export configuration and counter book to the planned tariff horizon."""
+
+    now: datetime
+    counters: CounterBook | None
+    configuration: SourceConfiguration | None
+    location: SiteLocation | None
 
 
 class BonusCompiler:
@@ -87,8 +100,8 @@ class BonusCompiler:
             )
         return tuple(result)
 
-    def current_evidence(self, contract, now, book, configuration, report, *, identities=None):
-        """Validate actual counter continuity once for planning and the read-only budget view."""
+    def current_evidence(self, contract, now, book, configuration, *, identities=None):
+        """Match confirmed statistics to the configured meters for planning and the budget view."""
         policies = tuple(_started_policies(self.families(contract), now, identities))
         if not policies:
             return ()
@@ -106,7 +119,7 @@ class BonusCompiler:
         version = book.version
         return tuple(_project_counter_evidence(policy, now, version, seeds) for policy in policies)
 
-    def compile(self, contract, intervals, prices, now, book, configuration, report):
+    def compile(self, contract, intervals, prices, opening: BonusPlanningEvidence):
         """Use all-grid-export annual counters and per-segment extra rates without mutating actual state."""
         if not contract.bonuses:
             return (), ()
@@ -116,7 +129,7 @@ class BonusCompiler:
             segments.append((price, middle, contract.bonus_at(middle)))
         identities = {chosen.rule_id for _, _, chosen in segments if chosen is not None}
         evidence = self.current_evidence(
-            contract, now, book, configuration, report, identities=identities
+            contract, opening.now, opening.counters, opening.configuration, identities=identities
         )
         current = {item.rule_id: item for item in evidence}
         compiled = []
@@ -128,12 +141,10 @@ class BonusCompiler:
             initial = current[identity].initial_kwh if identity in current else 0.0
             compiled.append(
                 _prepare_bonus_family(
-                    identity,
                     policy,
-                    intervals,
-                    segments,
+                    zip(intervals, segments, strict=True),
                     initial,
-                    report.location if report else None,
+                    opening.location,
                 )
             )
         return tuple(compiled), tuple(evidence)
@@ -205,10 +216,11 @@ def _project_counter_evidence(policy, now, counter_version, seeds):
     )
 
 
-def _prepare_bonus_family(identity, policy, intervals, segments, initial, location):
+def _prepare_bonus_family(policy, aligned_segments, initial, location):
     """Prepare one immutable, interval-aligned rule with its original reset and opening quantity."""
+    identity = policy.rule_id
     rates, caps, periods, protected = [], [], [], []
-    for _, (price, middle, chosen) in zip(intervals, segments, strict=True):
+    for _, (price, middle, chosen) in aligned_segments:
         if chosen is not None and chosen.rule_id != identity:
             chosen = None
         rates.append(

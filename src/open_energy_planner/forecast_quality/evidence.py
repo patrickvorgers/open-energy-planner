@@ -8,7 +8,7 @@ from math import fsum
 from typing import TYPE_CHECKING
 
 from open_energy_planner.demand.calculation.model import digest
-from open_energy_planner.forecast_quality.calculation.metrics import series
+from open_energy_planner.forecast_quality.calculation.metrics import ForecastComparison, series
 from open_energy_planner.forecast_quality.radiation import original_radiation, radiation_view
 
 from ..solar.curtailment import load_feedback
@@ -21,6 +21,16 @@ if TYPE_CHECKING:
 
 ENERGY_TOLERANCE_KWH = 1e-7
 MAX_VIEW_HOURS = 168
+
+
+@dataclass(frozen=True)
+class ForecastEvidenceArchives:
+    """Bind the independent archive readers shared by both frozen forecast views."""
+
+    measurements: HistoryArchive
+    demand: SqlDocuments
+    solar: SqlDocuments
+    weather: SqlDocuments | None = None
 
 
 @dataclass(frozen=True)
@@ -59,6 +69,39 @@ class _SolarForecastView:
     inverters: dict
     meter_readings: dict = field(default_factory=dict)
     retained_candidates: tuple | None = None
+
+    def hourly_issues(self, source, siblings, evidence_sources, read):
+        """Keep hours with clipping or unproven unrestricted production out of accuracy scores."""
+        inverter = self.inverters[source["inverter_id"]]
+        feedback = _solar_feedback_for(source, evidence_sources, read.now)
+        start, end = read.window
+        boundary = source.get("measurement_boundary", "ac")
+        actual, _ = self.meter_readings[source["entity_id"]]
+        source_definition = parse_source(source) if source.get("curtailment_entity_id") else None
+        hourly_issues = {}
+        hour = start
+        while hour < end:
+            if actual.get(hour) is not None:
+                clipping_issue = ac_comparison_issue(
+                    boundary,
+                    inverter["ac_limit_w"],
+                    tuple(
+                        self.meter_readings[other["entity_id"]][0].get(hour)
+                        if other.get("measurement_boundary", "ac") == "ac"
+                        else None
+                        for other in siblings
+                    ),
+                )
+                if clipping_issue:
+                    hourly_issues[hour] = clipping_issue
+            if source_definition and not unrestricted_interval(
+                source_definition, hour, hour + timedelta(hours=1), feedback
+            ):
+                hourly_issues[hour] = (
+                    "Curtailment feedback does not establish unrestricted production for this hour"
+                )
+            hour += timedelta(hours=1)
+        return hourly_issues
 
 
 def _read_candidate_records(documents, original_version, *, with_source_models):
@@ -111,22 +154,8 @@ def _candidate_steps(candidate, original, identity, field):
     ]
 
 
-@dataclass(frozen=True)
-class AlternativeComparison:
-    """Measurements and eligibility shared by every forecast admitted to one comparison."""
-
-    identity: str
-    title: str
-    actual: dict
-    window: tuple[datetime, datetime]
-    now: datetime
-    receipt: str | None = None
-    issue: str | None = None
-    hourly_issues: dict | None = None
-
-
 def alternatives(
-    documents, original, comparison: AlternativeComparison, *, field=None, retained_candidates=None
+    documents, original, comparison: ForecastComparison, *, field=None, retained_candidates=None
 ):
     """Project same-issue retained candidates on one source's original measurement boundary."""
     if retained_candidates is None:
@@ -141,20 +170,7 @@ def alternatives(
         steps = _candidate_steps(candidate, original, identity, field)
         if not steps:
             continue
-        result.append(
-            series(
-                identity,
-                comparison.title,
-                candidate,
-                steps,
-                comparison.actual,
-                *comparison.window,
-                comparison.now,
-                receipt=comparison.receipt,
-                issue=comparison.issue,
-                hourly_issues=comparison.hourly_issues,
-            )
-        )
+        result.append(series(candidate, steps, comparison))
     return result
 
 
@@ -190,38 +206,6 @@ def measured(archive, sources, terms, window):
     return result, max(receipts) if receipts else None
 
 
-def _solar_hourly_issues(source, inverter, siblings, meter_readings, feedback, window):
-    """Keep hours with clipping or unproven unrestricted production out of accuracy scores."""
-    start, end = window
-    boundary = source.get("measurement_boundary", "ac")
-    actual, _ = meter_readings[source["entity_id"]]
-    source_definition = parse_source(source) if source.get("curtailment_entity_id") else None
-    hourly_issues = {}
-    hour = start
-    while hour < end:
-        if actual.get(hour) is not None:
-            clipping_issue = ac_comparison_issue(
-                boundary,
-                inverter["ac_limit_w"],
-                tuple(
-                    meter_readings[other["entity_id"]][0].get(hour)
-                    if other.get("measurement_boundary", "ac") == "ac"
-                    else None
-                    for other in siblings
-                ),
-            )
-            if clipping_issue:
-                hourly_issues[hour] = clipping_issue
-        if source_definition and not unrestricted_interval(
-            source_definition, hour, hour + timedelta(hours=1), feedback
-        ):
-            hourly_issues[hour] = (
-                "Curtailment feedback does not establish unrestricted production for this hour"
-            )
-        hour += timedelta(hours=1)
-    return hourly_issues
-
-
 def _append_device_evidence(rows, version, demand_documents, read):
     """Append original device comparisons to rows in archived component order.
 
@@ -230,7 +214,6 @@ def _append_device_evidence(rows, version, demand_documents, read):
     devices retain their display series but are excluded from accuracy scoring.
     """
     plan = read.plan
-    start, end = read.window
     component_path = "quality-components-" + version + ".json"
     if not demand_documents.exists(component_path):
         return
@@ -251,20 +234,18 @@ def _append_device_evidence(rows, version, demand_documents, read):
             if controlled
             else None
         )
-        row = series(
+        comparison = ForecastComparison(
             entity,
             (read.names or {}).get(
                 entity, plan.get("forecast_quality_names", {}).get(entity, entity)
             ),
-            device["forecast"],
-            device["forecast"]["steps"],
             actual,
-            start,
-            end,
+            read.window,
             read.now,
             receipt=receipt,
             issue=issue,
         )
+        row = series(device["forecast"], device["forecast"]["steps"], comparison)
         row.update(
             scope="devices",
             weather_sensitive=device["weather_sensitive"],
@@ -301,7 +282,6 @@ def _read_original_household_forecast(entry, version, documents):
 
 def _append_demand_evidence(result, entries, demand_documents, read):
     """Resolve retained household and device comparisons in original source order."""
-    start, end = read.window
     plan = read.plan
     for entry in entries:
         version = entry["forecast_version"]
@@ -316,22 +296,11 @@ def _append_demand_evidence(result, entries, demand_documents, read):
                 if controlled
                 else None
             )
-            household = series(
-                "household",
-                title,
-                forecast,
-                forecast["steps"],
-                actual,
-                start,
-                end,
-                read.now,
-                receipt=receipt,
-                issue=issue,
-            )
-            household["scope"] = "household"
-            comparison = AlternativeComparison(
+            comparison = ForecastComparison(
                 "household", title, actual, read.window, read.now, receipt=receipt, issue=issue
             )
+            household = series(forecast, forecast["steps"], comparison)
+            household["scope"] = "household"
             household["alternatives"] = _available_alternatives(
                 demand_documents, forecast, comparison
             )
@@ -391,7 +360,6 @@ def _solar_source_evidence(source, read, evidence_sources, forecast_view):
     shared inverter meter cache and flag ineligible hours. Attach alternatives
     and original irradiance. The caller handles invalid retained source evidence.
     """
-    start, end = read.window
     forecast = forecast_view.forecast
     identity = source["source_id"]
     boundary = source.get("measurement_boundary", "ac")
@@ -403,43 +371,28 @@ def _solar_source_evidence(source, read, evidence_sources, forecast_view):
     ]
     siblings = _read_inverter_meters(source, forecast_view, read)
     actual, receipt = forecast_view.meter_readings[source["entity_id"]]
-    inverter = forecast_view.inverters[source["inverter_id"]]
-    feedback = _solar_feedback_for(source, evidence_sources, read.now)
-    hourly_issues = _solar_hourly_issues(
-        source, inverter, siblings, forecast_view.meter_readings, feedback, read.window
-    )
-    row = series(
+    hourly_issues = forecast_view.hourly_issues(source, siblings, evidence_sources, read)
+    comparison = ForecastComparison(
         identity,
         (read.names or {}).get(
             source["entity_id"],
             read.plan.get("comparison_names", {}).get(identity, identity),
         ),
-        {
-            **forecast,
-            "model": forecast_view.source_models.get(identity, forecast["model"]),
-        },
-        steps,
-        actual,
-        start,
-        end,
-        read.now,
-        receipt=receipt,
-        hourly_issues=hourly_issues,
-    )
-    row["measurement_boundary"] = boundary.upper()
-
-    comparison = AlternativeComparison(
-        identity,
-        row["title"],
         actual,
         read.window,
         read.now,
         receipt=receipt,
         hourly_issues=hourly_issues,
     )
+    original = {
+        **forecast,
+        "model": forecast_view.source_models.get(identity, forecast["model"]),
+    }
+    row = series(original, steps, comparison)
+    row["measurement_boundary"] = boundary.upper()
     row["alternatives"] = _available_alternatives(
         evidence_sources.documents,
-        {**forecast, "model": row["model"]},
+        original,
         comparison,
         field=field,
         retained_candidates=forecast_view.retained_candidates,
@@ -512,24 +465,19 @@ def _unavailable_feedback_sensors(feedback_by_source, now):
 
 def evidence(
     plan,
-    archive,
-    demand_documents,
-    solar_documents,
+    archives: ForecastEvidenceArchives,
     now,
     *,
     window=None,
     names=None,
     solar_feedback=None,
-    weather_documents=None,
 ):
     """Resolve frozen forecasts and HA evidence without rerunning models or inferring historic knowledge.
 
     Args:
         plan: Original plan or frozen daily context with retained source bindings.
-        archive: Independent cumulative hourly measurement archive in kWh.
-        demand_documents: Original demand forecast and configuration documents.
-        solar_documents: Original PV forecast and configuration documents.
-        weather_documents: Original normalized weather evidence for irradiance.
+        archives: Independent completed-hour meter, demand, solar and optional
+            weather archives used by plan and daily comparisons.
         now: Aware evaluation time, reduced by the Recorder completion delay.
         window: Optional aware UTC (start, end) datetimes replacing interval-derived
             bounds and MAX_VIEW_HOURS. Callers must bound this window. Whole UTC
@@ -560,10 +508,12 @@ def evidence(
             **result,
             "issues": ["This original plan predates retained forecast-quality source bindings"],
         }
-    read = _ComparisonRead(plan, archive, sources, _evidence_window(intervals, window), now, names)
-    _append_demand_evidence(result, snapshot.get("demand_evidence", []), demand_documents, read)
+    read = _ComparisonRead(
+        plan, archives.measurements, sources, _evidence_window(intervals, window), now, names
+    )
+    _append_demand_evidence(result, snapshot.get("demand_evidence", []), archives.demand, read)
     solar = _SolarEvidenceSources(
-        solar_documents, weather_documents, feedback_by_source, unavailable_sensors
+        archives.solar, archives.weather, feedback_by_source, unavailable_sensors
     )
     _append_solar_evidence(result, snapshot.get("solar_evidence", []), read, solar)
     result["evidence_version"] = digest(result["series"])

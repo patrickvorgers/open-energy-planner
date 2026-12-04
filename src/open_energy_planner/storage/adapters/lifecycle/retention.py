@@ -4,19 +4,13 @@ import json
 from datetime import UTC, datetime, timedelta
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 
 from open_energy_planner.core.calendar import day_window
 from open_energy_planner.planning_policy import FINE_INTERVAL_MINUTES
-from open_energy_planner.storage.adapters.payloads import (
-    COMPRESSED_PREFIX,
-    COMPRESSION_MIN_BYTES,
-    MAX_COMPRESSED_JSON_BYTES,
-    decode_payload,
-    encode_payload,
-)
+from open_energy_planner.storage.adapters.payloads import decode_payload
 
-from .document_references import forget_value
+from .document_references import VALUE_REFERENCE_BATCH_ROWS, forget_plan_value_page
 from .evidence import activation_history
 from .schema import (
     ACTIVATION_CONTEXTS,
@@ -26,7 +20,6 @@ from .schema import (
     PLANS,
     RECORDS,
     SAVINGS_DAYS,
-    SCHEMA,
     SETTLEMENT_EVALUATIONS,
     SETTLEMENT_FRAMES,
     STATE,
@@ -38,7 +31,7 @@ ALL_PLANS_HOURS = 24
 QUARTER_PLANS_DAYS = 3
 HOURLY_PLANS_DAYS = 14
 RETENTION_BATCH_PLANS = 32
-COMPRESSION_BATCH_ROWS = 16
+RETENTION_CONTEXT_FETCH_ROWS = 4
 GC_BATCH_ROWS = 128
 
 
@@ -85,39 +78,31 @@ def collect_blocks(connection):
         select(VALUES.c.digest)
         .where(~select(PARTS.c.owner).where(PARTS.c.value_ref == VALUES.c.digest).exists())
         .order_by(VALUES.c.digest)
-        .limit(GC_BATCH_ROWS)
+        .limit(VALUE_REFERENCE_BATCH_ROWS)
     ).all()
     if leaves:
         connection.execute(VALUES.delete().where(VALUES.c.digest.in_(leaves)))
-        for identity in leaves:
-            forget_value(connection, identity)
+        forget_plan_value_page(connection, leaves)
     return removed + len(leaves)
 
 
-def thin(plans, documents, now, timezone):
+def thin(documents, now, timezone):
     """Retain the first plan in each age bucket and the active plan, with a durable bounded cursor.
 
     The caller serializes maintenance with financial work. A context and every
     logical activation must survive before their full original plan can expire.
     No raw financial evidence expires before its day has been finalized.
     """
-    plans.preserve_history(limit=RETENTION_BATCH_PLANS)
     progress = documents.read("retention.json") if documents.exists("retention.json") else {}
-    deleted = 0
     with documents.transaction():
         connection = documents.pending.connection
         rows = _thin_candidates(connection, now, progress.get("after"))
-        for row in rows:
-            identity = row["plan_id"]
-            if _protected_plan(connection, row, now, timezone):
-                continue
-            if not _historical_plan_preserved(connection, identity):
-                continue
+        deleted = _plans_ready_to_retire(connection, rows, now, timezone)
+        if deleted:
             connection.execute(
-                ACTIVATIONS.update().where(ACTIVATIONS.c.plan_id == identity).values(plan_id=None)
+                ACTIVATIONS.update().where(ACTIVATIONS.c.plan_id.in_(deleted)).values(plan_id=None)
             )
-            connection.execute(PLANS.delete().where(PLANS.c.plan_id == identity))
-            deleted += 1
+            connection.execute(PLANS.delete().where(PLANS.c.plan_id.in_(deleted)))
         garbage_pending = bool(deleted or progress.get("garbage_pending"))
         if garbage_pending:
             garbage_pending = collect_blocks(connection) > 0
@@ -131,12 +116,12 @@ def thin(plans, documents, now, timezone):
             },
         )
         _expire_verified_day(connection)
-    return deleted
+    return len(deleted)
 
 
 def _thin_candidates(connection, now, cursor):
     """Read one bounded page of plans beyond the durable timestamp and identity cursor."""
-    query = select(PLANS).where(
+    query = select(PLANS.c.plan_id, PLANS.c.generated_at).where(
         PLANS.c.generated_at < stamp(now - timedelta(hours=ALL_PLANS_HOURS))
     )
     if cursor:
@@ -154,48 +139,84 @@ def _thin_candidates(connection, now, cursor):
     )
 
 
-def _protected_plan(connection, row, now, timezone):
-    """Keep the first publication in the age bucket and every active plan."""
-    identity = row["plan_id"]
-    left, right = bucket(datetime.fromisoformat(row["generated_at"]), now, timezone)
-    keeper = connection.scalar(
-        select(PLANS.c.plan_id)
-        .where(PLANS.c.generated_at >= stamp(left), PLANS.c.generated_at < stamp(right))
-        .order_by(PLANS.c.generated_at, PLANS.c.plan_id)
-        .limit(1)
+def _plans_ready_to_retire(connection, rows, now, timezone):
+    """Evaluate one chronological page against the plans that survive each decision."""
+    if not rows:
+        return []
+    active = set(connection.scalars(select(STATE.c.plan_id).where(STATE.c.plan_id.is_not(None))))
+    candidates = [row for row in rows if row["plan_id"] not in active]
+    unmapped_by_plan = _unmapped_historical_activations(
+        connection, [row["plan_id"] for row in candidates]
     )
-    active = connection.scalar(select(STATE.c.plan_id).where(STATE.c.plan_id == identity))
-    return identity == keeper or bool(active)
+    keepers = {}
+    deleted = []
+    examined = []
+    for row in candidates:
+        identity = row["plan_id"]
+        bounds = bucket(datetime.fromisoformat(row["generated_at"]), now, timezone)
+        if bounds not in keepers:
+            # A keeper is at or before this row in the same chronological ordering.
+            # No later decision can remove a keeper already selected for these bounds.
+            keepers[bounds] = _bucket_keeper(connection, bounds, deleted)
+        if identity == keepers[bounds]:
+            continue
+        examined.append(identity)
+        if unmapped_by_plan.get(identity) is False:
+            deleted.append(identity)
+    _verify_historical_contexts(connection, examined)
+    return deleted
 
 
-def _historical_plan_preserved(connection, identity):
-    """Prove the independent context and every activation link before removing a full plan."""
-    context = (
-        connection.execute(select(PLAN_CONTEXTS).where(PLAN_CONTEXTS.c.plan_id == identity))
-        .mappings()
-        .first()
+def _bucket_keeper(connection, bounds, deleted):
+    """Read the earliest surviving plan even when quarter, hour and local-day buckets overlap."""
+    left, right = bounds
+    query = select(PLANS.c.plan_id).where(
+        PLANS.c.generated_at >= stamp(left), PLANS.c.generated_at < stamp(right)
     )
-    if context is None:
-        return False
-    # Verify copied evidence before the irreversible removal of its original.
-    if context["payload"] is not None and (
-        digest(json.loads(decode_payload(context["payload"]))) != context["payload_hash"]
-    ):
-        raise ValueError("Historical calculation context hash mismatch")
-    unmapped = connection.scalar(
+    if deleted:
+        query = query.where(PLANS.c.plan_id.not_in(deleted))
+    return connection.scalar(query.order_by(PLANS.c.generated_at, PLANS.c.plan_id).limit(1))
+
+
+def _unmapped_historical_activations(connection, identities):
+    """Read which contexts exist and whether their physical activations have logical links."""
+    if not identities:
+        return {}
+    unmapped = (
         select(ACTIVATIONS.c.activated_at)
         .where(
-            ACTIVATIONS.c.plan_id == identity,
+            ACTIVATIONS.c.plan_id == PLAN_CONTEXTS.c.plan_id,
             ~select(ACTIVATION_CONTEXTS.c.activated_at)
             .where(
                 ACTIVATION_CONTEXTS.c.activated_at == ACTIVATIONS.c.activated_at,
-                ACTIVATION_CONTEXTS.c.plan_id == identity,
+                ACTIVATION_CONTEXTS.c.plan_id == ACTIVATIONS.c.plan_id,
             )
+            .correlate(ACTIVATIONS)
             .exists(),
         )
-        .limit(1)
+        .correlate(PLAN_CONTEXTS)
+        .exists()
     )
-    return unmapped is None
+    return dict(
+        connection.execute(
+            select(PLAN_CONTEXTS.c.plan_id, unmapped).where(PLAN_CONTEXTS.c.plan_id.in_(identities))
+        ).all()
+    )
+
+
+def _verify_historical_contexts(connection, identities):
+    """Stream small payload batches and verify them before deleting any original."""
+    if not identities:
+        return
+    query = (
+        select(PLAN_CONTEXTS.c.payload, PLAN_CONTEXTS.c.payload_hash)
+        .where(PLAN_CONTEXTS.c.plan_id.in_(identities), PLAN_CONTEXTS.c.payload.is_not(None))
+        .execution_options(yield_per=RETENTION_CONTEXT_FETCH_ROWS)
+    )
+    with connection.execute(query) as contexts:
+        for payload, payload_hash in contexts:
+            if digest(json.loads(decode_payload(payload))) != payload_hash:
+                raise ValueError("Historical calculation context hash mismatch")
 
 
 def _expire_verified_day(connection):
@@ -263,86 +284,3 @@ def expire_evidence(connection, before):
             .where(PLAN_CONTEXTS.c.plan_id.in_(identities))
             .values(payload=None)
         )
-
-
-def recompress(documents):
-    """Losslessly rewrite a bounded existing JSON batch with a restartable table/primary-key cursor.
-
-    Plain archives remain readable throughout. Hashes refer to decoded originals.
-    Oversized or incompressible originals are skipped without starving later rows.
-    """
-    progress = documents.read("compression.json") if documents.exists("compression.json") else {}
-    completed = progress.get("completed", [])
-    tables = [
-        table
-        for table in SCHEMA.sorted_tables
-        if "payload" in table.c and table.name not in completed
-    ]
-    if not tables:
-        return 0
-    table = next((table for table in tables if table.name == progress.get("table")), tables[0])
-    keys = list(table.primary_key.columns)
-    with documents.transaction():
-        connection = documents.pending.connection
-        cursor = progress.get("after") if progress.get("table") == table.name else None
-        rows = _compression_rows(connection, table, keys, cursor)
-        changed = sum(
-            _recompress_row(connection, table, [key == row[key.name] for key in keys])
-            for row in rows
-        )
-        full_batch = len(rows) == COMPRESSION_BATCH_ROWS
-        documents.write(
-            "compression.json",
-            {
-                "table": table.name if full_batch else None,
-                "after": [rows[-1][key.name] for key in keys] if full_batch else None,
-                # New writes already use the codec. Finished tables need no repeated payload scan.
-                "completed": completed if full_batch else [*completed, table.name],
-            },
-        )
-    return changed
-
-
-def _compression_rows(connection, table, keys, cursor):
-    """Select a bounded page of keys for eligible payloads after the saved cursor."""
-    from sqlalchemy import and_, or_
-
-    query = select(*keys).where(
-        table.c.payload.is_not(None),
-        ~table.c.payload.like(COMPRESSED_PREFIX + "%"),
-        func.length(table.c.payload) >= COMPRESSION_MIN_BYTES,
-        func.length(table.c.payload) <= MAX_COMPRESSED_JSON_BYTES,
-    )
-    if cursor:
-        query = query.where(
-            or_(
-                *(
-                    and_(
-                        *(keys[prior] == cursor[prior] for prior in range(position)),
-                        key > cursor[position],
-                    )
-                    for position, key in enumerate(keys)
-                )
-            )
-        )
-    return connection.execute(query.order_by(*keys).limit(COMPRESSION_BATCH_ROWS)).mappings().all()
-
-
-def _recompress_row(connection, table, key_match):
-    """Replace one verified payload only while the stored text still matches the read."""
-    stored = connection.scalar(select(table.c.payload).where(*key_match))
-    if stored is None:
-        return 0
-    original = decode_payload(stored)
-    compressed = encode_payload(original)
-    if compressed == stored:
-        return 0
-    if decode_payload(compressed) != original:
-        raise ValueError("Lossless archive compression verification failed")
-    payload_column = table.c.payload
-    if connection.dialect.name in ("mysql", "mariadb"):
-        payload_column = payload_column.collate("utf8mb4_bin")
-    result = connection.execute(
-        table.update().where(*key_match, payload_column == stored).values(payload=compressed)
-    )
-    return result.rowcount

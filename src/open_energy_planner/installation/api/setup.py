@@ -158,17 +158,17 @@ def register(
         )
 
     discovery_handler = SetupDiscovery(
-        catalogue,
-        installation,
-        demand,
-        solar,
-        lock,
-        live,
-        persist,
-        required,
-        contracts,
-        appliances,
-        source_entities,
+        catalogue=catalogue,
+        installation=installation,
+        demand=demand,
+        solar=solar,
+        lock=lock,
+        live=live,
+        persist=persist,
+        required=required,
+        contracts=contracts,
+        appliances=appliances,
+        source_entities=source_entities,
     )
     app[NOTIFICATIONS].register("solar-panels", discovery_handler.panel_notifications)
 

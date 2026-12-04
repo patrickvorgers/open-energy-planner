@@ -4,10 +4,12 @@ import asyncio
 import hmac
 import logging
 import os
-from contextlib import suppress
-from dataclasses import replace
+from collections.abc import Awaitable, Callable
+from contextlib import AbstractAsyncContextManager, suppress
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from functools import partial
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from aiohttp import web
@@ -15,13 +17,11 @@ from aiohttp import web
 from open_energy_planner.appliances.ev.ere import meter_evidence
 from open_energy_planner.contracts.api import ContractAPI
 from open_energy_planner.contracts.bonus_history import BonusBudgetPreview, BonusHistory
-from open_energy_planner.contracts.planning_basis import ContractBasisSource
 from open_energy_planner.contracts.storage import ContractStore
 from open_energy_planner.core.units import BYTES_PER_KIB
 from open_energy_planner.home_assistant.observation_wire import (
     RepeatedGridMeter,
     parse_configuration,
-    parse_report,
 )
 from open_energy_planner.runtime.diagnostics.logging import (
     BackgroundLog,
@@ -73,6 +73,9 @@ from .runtime.diagnostics.planning_notifications import (
     PlanningStatus,
     planning_notifications,
 )
+from .runtime.input_activation import ContractInputBinding, InputActivation
+from .runtime.observation_ingress import ObservationIngress
+from .runtime.planning_lifecycle import PlanningLifecycle
 from .runtime.settings_reads import NO_COMMANDS, ApplicationStateLock, mark_command_free
 from .runtime.snapshot import create_snapshot_handler, device_catalogue
 from .solar import api as solar_api
@@ -85,9 +88,12 @@ from .storage.writes import complete_write
 from .weather.service import register as register_live_weather
 from .weather.service import register_history as register_weather_history
 
+if TYPE_CHECKING:
+    from .activities.events import Events
+
+
 MIN_API_TOKEN_LENGTH = 24
 DEFAULT_REQUEST_LIMIT_KIB = 256
-MAX_REQUEST_ID_LENGTH = 128
 FORECAST_WORKER_POLL_SECONDS = 5
 PRICE_SCHEDULE_POLL_SECONDS = 30
 APPLIANCE_LIFECYCLE_TICK_SECONDS = 5
@@ -115,109 +121,6 @@ async def _record_calibration_observation(installation, live, report):
     if installation.calibration.command_revision != previous_progress:
         live.invalidate("battery_calibration_changed")
     return cancellation
-
-
-def _register_live_observations(
-    app, live, installation, repository, demand, lock, persist_then_install, snapshot
-):
-    """Expose versioned source updates and observation admission in live mode."""
-
-    async def configure_sources(request):
-        """Validate and commit source replacement only if the editor's expected revision matches."""
-        try:
-            body = await request.json()
-            candidate = parse_configuration(body)
-        except (ValueError, TypeError, KeyError):
-            raise web.HTTPBadRequest(text="Invalid source configuration") from None
-        async with lock:
-            if installation.current is not None:
-                raise web.HTTPConflict(text="Edit measurement roles through installation settings")
-            current_revision = live.configuration.revision if live.configuration else None
-            if body.get("expected_revision") != current_revision:
-                raise web.HTTPConflict(text="Source configuration changed. Reload before saving")
-            await persist_then_install(
-                repository.store_sources,
-                candidate,
-                live.install_configuration,
-                contract_input=False,
-            )
-        return await snapshot(request)
-
-    async def observations(request):
-        """Validate a complete report against current source bindings before refreshing live planning."""
-        from .home_assistant.observation_wire import observation_status
-
-        async with lock:
-            if live.configuration is None:
-                raise web.HTTPConflict(text="Configure measurement sources first")
-            try:
-                from datetime import UTC, datetime
-
-                body = await request.json()
-                is_peer = request.headers.get("X-OEP-View") == "commands"
-                if (
-                    is_peer
-                    and isinstance(body, dict)
-                    and body.get("config_revision") != live.configuration.revision
-                ):
-                    raise web.HTTPConflict(text="The measurement configuration changed")
-                report = parse_report(body, live.configuration, datetime.now(UTC))
-                if live.report is not None and report.captured_at <= live.report.captured_at:
-                    raise ValueError("Observation reports must advance capture time")
-                cancellation = await _record_calibration_observation(installation, live, report)
-                demand.set_weather_location(report.location)
-                await live.receive_async(report)
-                if cancellation is not None:
-                    raise cancellation
-            except (ValueError, TypeError, KeyError):
-                raise web.HTTPBadRequest(text="Invalid observation report") from None
-            if is_peer:
-                return web.json_response(
-                    {
-                        "accepted": True,
-                        "instance_id": repository.state["instance_id"],
-                        "config_revision": live.configuration.revision,
-                        "observations": observation_status(live.configuration, live.report),
-                    }
-                )
-        return await snapshot(request)
-
-    app.router.add_put("/v1/sources", configure_sources)
-    app.router.add_post("/v1/observations", observations)
-
-
-def _register_plan_enable(
-    app, repository, live, planner, capture, lock, publish_plan_status, save_state
-):
-    """Register explicit enable intent under the shared runtime lock."""
-
-    async def enabled(request):
-        """Persist explicit enable intent and request a fresh round for a new resume request."""
-        body = await request.json()
-        if not isinstance(body, dict) or type(body.get("enabled")) is not bool:
-            raise web.HTTPBadRequest(text="enabled must be boolean")
-        request_id = body.get("request_id")
-        if not isinstance(request_id, str) or not 1 <= len(request_id) <= MAX_REQUEST_ID_LENGTH:
-            raise web.HTTPBadRequest(text="A control request identifier is required")
-        async with lock:
-            if body["enabled"] and request_id != repository.state["last_control_id"]:
-                if live:
-                    await live.refresh_async(force=True)
-                else:
-                    planner.submit(capture())
-            repository.state["enabled"] = body["enabled"]
-            repository.state["last_control_id"] = request_id
-            publish_plan_status()
-            await save_state()
-            return web.json_response(
-                {
-                    "accepted": True,
-                    "enabled": repository.state["enabled"],
-                    "request_id": repository.state["last_control_id"],
-                }
-            )
-
-    app.router.add_put("/v1/enabled", enabled)
 
 
 def _register_plan_archive(app, repository):
@@ -254,8 +157,36 @@ def _register_plan_archive(app, repository):
     app.router.add_get("/v1/plans/{plan_id}", archived_plan)
 
 
-def _register_demand_worker(app, demand, lock, events, build_demand, refresh_model_preferences):
+@dataclass(frozen=True, kw_only=True)
+class _DemandAppInputs:
+    """Register household demand routes and their worker on the same runtime."""
+
+    demand: DemandRuntime
+    live: LiveInputs | None
+    setup_catalogue: HACatalogue
+    lock: ApplicationStateLock
+    events: "Events"
+    persist_then_install: Callable[..., Awaitable[None]]
+    snapshot: Callable[[web.Request], Awaitable[web.StreamResponse]]
+    refresh_preferences: Callable[[], None]
+
+    def register(self, app):
+        """Use the route registrar's builder to schedule forecasts in the background."""
+        build = register_demand(
+            app,
+            self.demand,
+            self.live,
+            self.setup_catalogue,
+            self.lock,
+            self.persist_then_install,
+            self.snapshot,
+        )
+        _register_demand_worker(app, self, build)
+
+
+def _register_demand_worker(app, inputs, build):
     """Register background demand work with the app's model preferences and shared lock."""
+    demand, lock, events = inputs.demand, inputs.lock, inputs.events
 
     async def demand_lifecycle(_app):
         """Fit and archive in a background thread. Never block HTTP/HA on model work or provider fetching."""
@@ -275,7 +206,7 @@ def _register_demand_worker(app, demand, lock, events, build_demand, refresh_mod
                 failure="The forecast update failed. Retained forecasts keep their original validity. Check Forecast quality before relying on learned models.",
                 context={"label": "Household consumption"},
             ) as activity:
-                result = await build_demand(job)
+                result = await build(job)
                 async with lock:
                     installed = demand.install(result, datetime.now(UTC))
                     usable = installed and forecast_usable(
@@ -312,7 +243,7 @@ def _register_demand_worker(app, demand, lock, events, build_demand, refresh_mod
                     cancellation = await complete_write(demand.restore_committed_configuration)
                     if cancellation is not None:
                         raise cancellation
-                refresh_model_preferences()
+                inputs.refresh_preferences()
                 return demand.job(datetime.now(UTC))
 
         async def forecast_retry_seconds(job):
@@ -383,8 +314,20 @@ def _register_demand_worker(app, demand, lock, events, build_demand, refresh_mod
     app.cleanup_ctx.append(demand_lifecycle)
 
 
-def _register_weather_inputs(app, live, lock, factory, store, demand, solar, oldest_demand_history):
+@dataclass(frozen=True, kw_only=True)
+class _WeatherForecastInputs:
+    """Borrow the archive, provider and two consumers of one weather installation."""
+
+    factory: Callable[..., AbstractAsyncContextManager] | None
+    store: SeriesArchive
+    demand: DemandRuntime
+    solar: SolarRuntime
+    oldest_demand_history: Callable[[], datetime | None]
+
+
+def _register_weather_inputs(app, live, lock, sources):
     """Project shared weather into its independent solar and demand consumers."""
+    demand, solar = sources.demand, sources.solar
 
     def solar_configured():
         """Enable solar weather and original-run work when PV has at least one source."""
@@ -398,7 +341,7 @@ def _register_weather_inputs(app, live, lock, factory, store, demand, solar, old
 
     def oldest_original_run_history():
         """Keep solar history and admit up to a year of device comparison weather."""
-        device_start = oldest_demand_history() if device_weather_configured() else None
+        device_start = sources.oldest_demand_history() if device_weather_configured() else None
         if device_start is not None:
             device_start = max(device_start, replay_weather_history_floor(datetime.now(UTC)))
         return min(
@@ -439,8 +382,8 @@ def _register_weather_inputs(app, live, lock, factory, store, demand, solar, old
         app,
         live,
         lock,
-        factory,
-        store,
+        sources.factory,
+        sources.store,
         oldest_original_run_history,
         lambda: solar_configured() or demand.configuration is not None,
         receive_live_weather,
@@ -452,13 +395,19 @@ def _register_weather_inputs(app, live, lock, factory, store, demand, solar, old
 
 def _discard_incompatible_active_plan(repository):
     """Remove incompatible command authority while retaining historical evidence."""
-    if repository.state["plan"] and (
-        repository.state["plan"].get("release") != RELEASE
-        or repository.state["plan"].get("schema") != PLAN_SCHEMA_VERSION
-        or "input_sha256" not in repository.state["plan"]
-    ):
+    plan = repository.state["plan"]
+    if plan and not _compatible_active_plan(plan):
         repository.state["plan"] = None
         repository.save()
+
+
+def _compatible_active_plan(plan):
+    """Use only the current release and schema with the original input proof."""
+    return (
+        plan.get("release") == RELEASE
+        and plan.get("schema") == PLAN_SCHEMA_VERSION
+        and "input_sha256" in plan
+    )
 
 
 def _restore_live_configuration(live, installation, repository):
@@ -517,23 +466,6 @@ def _register_archive_lifecycle(app, repository, lock, save_state):
     app.cleanup_ctx.append(archive_lifecycle)
 
 
-def _prepare_contract_basis(
-    basis_source, get_prices, contracts, bonus_counters, live, installation, owns_market_prices
-):
-    """Prepare contract-controlled future inputs and activate them when configured."""
-    contract_basis = ContractBasisSource(
-        basis_source, get_prices, lambda: contracts.current, lambda: bonus_counters.current
-    )
-    if live and (
-        installation.current is not None
-        or owns_market_prices
-        or contracts.current is not None
-        or contracts.issue
-    ):
-        live.basis_source = contract_basis
-    return contract_basis
-
-
 async def _publish_daily_prices(service, daily_prices, price_timezone, savings_mutation_lock):
     """Publish price-day evidence only for complete installation settings."""
     timezone = price_timezone()
@@ -564,23 +496,29 @@ def _register_price_worker(
             install(prices)
             price_logger = BackgroundLog(_LOGGER, "Market price refresh")
 
+            readiness_pending = False
+
+            async def refresh_once():
+                """Refresh current prices, then reconcile live and retained daily evidence."""
+                nonlocal readiness_pending
+                readiness_pending = readiness_pending or refresh_requested.is_set()
+                refresh_requested.clear()
+                now = datetime.now(UTC)
+                prices_changed = await prices.refresh(now)
+                readiness_pending = readiness_pending or prices_changed
+                if live and readiness_pending:
+                    async with lock:
+                        await live.refresh_async()
+                    readiness_pending = False
+                await update_daily(prices)
+                if price_logger.failure_key is not None:
+                    price_logger.success("Price refresh processing is running again.")
+
             async def update_prices():
                 """Check due source requests without blocking HTTP. Diagnose unexpected failures."""
-                readiness_pending = False
                 while True:
                     try:
-                        readiness_pending = readiness_pending or refresh_requested.is_set()
-                        refresh_requested.clear()
-                        now = datetime.now(UTC)
-                        prices_changed = await prices.refresh(now)
-                        readiness_pending = readiness_pending or prices_changed
-                        if live and readiness_pending:
-                            async with lock:
-                                await live.refresh_async()
-                            readiness_pending = False
-                        await update_daily(prices)
-                        if price_logger.failure_key is not None:
-                            price_logger.success("Price refresh processing is running again.")
+                        await refresh_once()
                     except Exception:
                         price_logger.exception(
                             "Previously accepted prices keep their original expiry. Check source and storage status.",
@@ -706,51 +644,24 @@ def _register_runtime_status(app, notification_center, ha_lifecycle, source):
         notification_center.register("versions", version_notices)
 
 
-def _register_planning_lifecycle(app, planner, live, capture, lock, appliances, repository):
-    """Start and drain the planning workers within the application's lifecycle."""
-
-    async def startup(_app):
-        """Start synthetic planning only. Live mode waits for configured real observations."""
-        if not live:
-            planner.submit(capture())
-
-    async def cleanup(_app):
-        """Own the live clock and drain planning before outer resources close."""
-        schedule = asyncio.create_task(live.run(lock)) if live else None
-
-        async def tick_appliances():
-            """Expire appliance execution attempts under the durable writer's lock."""
-            while True:
-                await asyncio.sleep(APPLIANCE_LIFECYCLE_TICK_SECONDS)
-                if not appliances.state["tasks"]:
-                    continue
-                try:
-                    async with lock:
-                        cancellation = await complete_write(
-                            appliances.tick,
-                            datetime.now(UTC),
-                            repository.state["enabled"],
-                            repository.state["plan"],
-                        )
-                        if cancellation is not None:
-                            raise cancellation
-                except OSError:
-                    _LOGGER.exception("Appliance execution state could not be updated")
-
-        appliance_clock = asyncio.create_task(tick_appliances())
+async def _tick_appliances(appliances, lock, repository):
+    """Expire appliance execution attempts under the durable writer's lock."""
+    while True:
+        await asyncio.sleep(APPLIANCE_LIFECYCLE_TICK_SECONDS)
+        if not appliances.state["tasks"]:
+            continue
         try:
-            yield
-        finally:
-            tasks = [task for task in (schedule, appliance_clock) if task is not None]
-            for task in tasks:
-                task.cancel()
-            try:
-                await asyncio.gather(*tasks, return_exceptions=True)
-            finally:
-                await planner.close()
-
-    app.on_startup.append(startup)
-    app.cleanup_ctx.append(cleanup)
+            async with lock:
+                cancellation = await complete_write(
+                    appliances.tick,
+                    datetime.now(UTC),
+                    repository.state["enabled"],
+                    repository.state["plan"],
+                )
+                if cancellation is not None:
+                    raise cancellation
+        except OSError:
+            _LOGGER.exception("Appliance execution state could not be updated")
 
 
 async def _attach_reference_forecast(
@@ -920,13 +831,31 @@ def _register_planning_endpoints(
             planner.submit(snapshot_input)
         return await snapshot(request)
 
-    _register_planning_lifecycle(app, planner, live, capture, lock, appliances, repository)
+    lifecycle = PlanningLifecycle(
+        planner=planner,
+        live=live,
+        capture=capture,
+        lock=lock,
+        repository=repository,
+        publish_status=publish_plan_status,
+        save_state=save_state,
+        tick_appliances=partial(_tick_appliances, appliances, lock, repository),
+    )
+    app.on_startup.append(lifecycle.startup)
+    app.cleanup_ctx.append(lifecycle.cleanup)
     app.router.add_post("/v1/replan", replan)
 
     if live:
-        _register_live_observations(
-            app, live, installation, repository, demand, lock, persist_then_install, snapshot
-        )
+        ObservationIngress(
+            live=live,
+            installation=installation,
+            repository=repository,
+            demand=demand,
+            lock=lock,
+            persist=persist_then_install,
+            snapshot=snapshot,
+            record_calibration=_record_calibration_observation,
+        ).register(app)
     _register_plan_archive(app, repository)
 
     app.router.add_get("/v1/snapshot", snapshot)
@@ -934,10 +863,8 @@ def _register_planning_endpoints(
 
     from .home_assistant import plan_api
 
-    _register_plan_enable(
-        app, repository, live, planner, capture, lock, publish_plan_status, save_state
-    )
-    plan_api.register_acknowledgement(app, repository, live, lock, save_state)
+    app.router.add_put("/v1/enabled", lifecycle.enabled)
+    plan_api.register_acknowledgement(app, repository, live, lock)
     app.router.add_get("/v1/ha/requests", ha_requests)
 
     def command_context():
@@ -964,7 +891,10 @@ def _register_planning_endpoints(
             ],
         }
 
-    plan_api.register(app, repository, planner, live, lock, command_context)
+    plan_api.register_status(app, repository, planner, live)
+    app.router.add_get(
+        "/v1/ha/plan", plan_api.plan_handler(repository, live, lock, command_context)
+    )
 
     async def watch_plan_status(request):
         """Refresh expiry and then await only an advisory change in command authority."""
@@ -1038,7 +968,16 @@ def _register_configuration_endpoints(
 
     register_solar(app, solar, live, lock, persist_then_install, snapshot, setup_catalogue)
     _register_weather_inputs(
-        app, live, lock, live_weather_factory, weather_store, demand, solar, oldest_demand_history
+        app,
+        live,
+        lock,
+        _WeatherForecastInputs(
+            factory=live_weather_factory,
+            store=weather_store,
+            demand=demand,
+            solar=solar,
+            oldest_demand_history=oldest_demand_history,
+        ),
     )
     register_installation(
         app, installation, solar, live, lock, persist_then_install, snapshot, setup_catalogue
@@ -1218,6 +1157,32 @@ def _planning_notices(planning_status, ha_lifecycle, notification_center):
     return notices
 
 
+def _oldest_demand_history(demand):
+    """Extend temperature coverage to the oldest loaded household or consumer endpoint."""
+    return min(
+        (
+            history.hours[0].start
+            for history in (
+                *demand.histories.values(),
+                *demand.consumers.histories.values(),
+            )
+            if history.hours
+        ),
+        default=None,
+    )
+
+
+def _configuration_writer(live, contract_basis, price_refresh_requested):
+    """Bind durable input activation to the app's write and refresh owners."""
+    return InputActivation(
+        write=lambda save, candidate: complete_write(save, candidate),
+        wake_prices=price_refresh_requested.set,
+        live=live,
+        contract_basis=contract_basis,
+        logger=_LOGGER,
+    ).persist_then_install
+
+
 def create_app(
     directory,
     token,
@@ -1349,6 +1314,7 @@ def create_app(
             has_published=planner.published is not None,
             block_text=planner.block_text,
             ev_fallback_active=bool(active_plan and active_plan.get("ev_control_deferred")),
+            ev_fallback_reason=active_plan.get("ev_fallback_reason") if active_plan else None,
         )
 
     def explain_live_problem(reason, _detail=None):
@@ -1429,56 +1395,14 @@ def create_app(
 
     register_storage(app, repository.engine, installation_timezone)
 
-    contract_basis = _prepare_contract_basis(
-        basis_source,
-        current_prices,
-        contracts,
-        bonus_counters,
-        live,
-        installation,
-        price_factory is not None,
-    )
-
-    async def persist_then_install(
-        save,
-        candidate,
-        install=None,
-        *,
-        contract_input=True,
-        force_replan=True,
-        defer_refresh=False,
-    ):
-        """Save under the caller-held app lock, then install before propagating cancellation.
-
-        Drain repeated request cancellations while the storage thread owns its
-        write. Writer failures propagate without installation or refresh. A
-        successful save becomes authoritative before cancellation is re-raised.
-        Contract-related writes activate contract inputs. Unrelated settings must
-        pass contract_input=False to retain the existing future-input adapter.
-        Explicit contract writes also wake the price owner to admit a newly configured area.
-        Background evidence writes use the next planning boundary with force_replan=False.
-        Command-affecting writes that defer refresh must revoke obsolete commands in
-        their install callback before the next planning boundary, as setup does.
-        """
-        cancellation = await complete_write(save, candidate)
-        if install is not None:
-            install(candidate)
-        if contract_input and force_replan:
-            price_refresh_requested.set()
-        if live:
-            if contract_input:
-                live.basis_source = contract_basis
-            if defer_refresh:
-                live.replan_requested = True
-            else:
-                await live.refresh_async(force=force_replan)
-        _LOGGER.info(
-            "Configuration saved (%s). Updated settings are now active%s.",
-            type(candidate).__name__,
-            ". Planning prerequisites have been rechecked" if live and not defer_refresh else "",
-        )
-        if cancellation is not None:
-            raise cancellation
+    contract_basis = ContractInputBinding(
+        basis_source=basis_source,
+        get_prices=current_prices,
+        contracts=contracts,
+        bonus_counters=bonus_counters,
+        owns_market_prices=price_factory is not None,
+    ).prepare(live, installation)
+    persist_then_install = _configuration_writer(live, contract_basis, price_refresh_requested)
 
     contract_api = ContractAPI(
         app,
@@ -1496,31 +1420,18 @@ def create_app(
         planning_status=planning_status,
     )
 
-    build_demand = register_demand(
-        app,
-        demand,
-        live,
-        setup_catalogue,
-        lock,
-        persist_then_install,
-        lambda request: snapshot(request),
-    )
+    _DemandAppInputs(
+        demand=demand,
+        live=live,
+        setup_catalogue=setup_catalogue,
+        lock=lock,
+        events=events,
+        persist_then_install=persist_then_install,
+        snapshot=lambda request: snapshot(request),
+        refresh_preferences=lambda: refresh_preferences(),
+    ).register(app)
 
-    _register_demand_worker(app, demand, lock, events, build_demand, lambda: refresh_preferences())
-
-    def oldest_demand_history():
-        """Extend temperature coverage to the oldest loaded household or consumer endpoint."""
-        return min(
-            (
-                history.hours[0].start
-                for history in (
-                    *demand.histories.values(),
-                    *demand.consumers.histories.values(),
-                )
-                if history.hours
-            ),
-            default=None,
-        )
+    oldest_demand_history = partial(_oldest_demand_history, demand)
 
     register_weather_history(
         app,

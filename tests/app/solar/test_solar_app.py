@@ -228,6 +228,60 @@ def test_feedback_failure_keeps_private_values_out_of_response_and_logs(
     assert "private-feedback" not in caplog.text
 
 
+def _original_quarter_overlap(forecast, start, end):
+    """Integrate only the part of each retained source quarter used by the solver step."""
+    expected = 0.0
+    expected_sources = {"pv0": 0.0, "pv1": 0.0}
+    for energy in forecast["energies"]:
+        left = datetime.fromisoformat(energy["start"])
+        overlap = (
+            min(end, left + timedelta(hours=energy["duration_h"])) - max(start, left)
+        ).total_seconds() / 3600
+        if overlap > 0:
+            source_dc_kwh = energy["dc_kwh"] * overlap / energy["duration_h"]
+            expected += source_dc_kwh
+            expected_sources[energy["source_id"]] += source_dc_kwh
+    return expected, expected_sources
+
+
+def _assert_original_solar_source_flows(forecast, published):
+    """Compare every solver interval independently with its retained quarter forecasts."""
+    plan = published["input_snapshot"]
+    assert plan["solar_evidence"][0]["source_ids"] == ["pv0", "pv1"]
+    assert {item["inverter_id"] for item in plan["problem"]["inverters"]} == {"i0", "i1"}
+    assert all(item["efficiency"] == 0.96 for item in plan["problem"]["inverters"])
+    for step, flow in zip(plan["problem"]["intervals"], published["expected_flows"], strict=True):
+        start = datetime.fromisoformat(step["start"])
+        end = start + timedelta(hours=step["duration_h"])
+        expected, expected_sources = _original_quarter_overlap(forecast, start, end)
+        assert step["pv_kwh"] == pytest.approx(expected)
+        assert sum(inverter["export_kwh"] for inverter in flow["inverters"]) == pytest.approx(
+            expected * 0.96
+        )
+        assert dict(step["pv_sources"]) == pytest.approx(expected_sources)
+        inverter_flows = {inverter["inverter_id"]: inverter for inverter in flow["inverters"]}
+        for inverter_id, source_id in (("i0", "pv0"), ("i1", "pv1")):
+            assert inverter_flows[inverter_id]["export_kwh"] == pytest.approx(
+                expected_sources[source_id] * 0.96
+            )
+
+
+async def _assert_solar_history_cursor_advances(session, url, pending):
+    """Advance the failed source and refuse another result for its old request."""
+    async with session.post(
+        url + "/v1/solar/history",
+        json={"request_version": pending["version"], "error": "unsupported_statistics"},
+    ) as response:
+        assert response.status == 200
+        state = await response.json()
+    assert state["solar"]["request"]["entity_id"] == "sensor.pv1"
+    async with session.post(
+        url + "/v1/solar/history",
+        json={"request_version": pending["version"], "error": "history_unavailable"},
+    ) as response:
+        assert response.status == 409
+
+
 def test_solar_api_projects_two_sources_into_real_plan_and_retains_original_archive(tmp_path):
     """Configure two plants through HTTP. Preserve source DC evidence and apply each independent 96% converter exactly once."""
 
@@ -267,38 +321,7 @@ def test_solar_api_projects_two_sources_into_real_plan_and_retains_original_arch
             assert len(forecast["energies"]) == 2 * 192
             assert forecast["model"] == "pvwatts-v2"
             published = (await wait_ready(session, url))["plan"]
-            plan = published["input_snapshot"]
-            assert plan["solar_evidence"][0]["source_ids"] == ["pv0", "pv1"]
-            assert {item["inverter_id"] for item in plan["problem"]["inverters"]} == {"i0", "i1"}
-            assert all(item["efficiency"] == 0.96 for item in plan["problem"]["inverters"])
-            for step, flow in zip(
-                plan["problem"]["intervals"], published["expected_flows"], strict=True
-            ):
-                start = datetime.fromisoformat(step["start"])
-                end = start + timedelta(hours=step["duration_h"])
-                expected = 0.0
-                expected_sources = {"pv0": 0.0, "pv1": 0.0}
-                for energy in forecast["energies"]:
-                    left = datetime.fromisoformat(energy["start"])
-                    overlap = (
-                        min(end, left + timedelta(hours=energy["duration_h"])) - max(start, left)
-                    ).total_seconds() / 3600
-                    if overlap > 0:
-                        source_dc_kwh = energy["dc_kwh"] * overlap / energy["duration_h"]
-                        expected += source_dc_kwh
-                        expected_sources[energy["source_id"]] += source_dc_kwh
-                assert step["pv_kwh"] == pytest.approx(expected)
-                assert sum(
-                    inverter["export_kwh"] for inverter in flow["inverters"]
-                ) == pytest.approx(expected * 0.96)
-                assert dict(step["pv_sources"]) == pytest.approx(expected_sources)
-                inverter_flows = {
-                    inverter["inverter_id"]: inverter for inverter in flow["inverters"]
-                }
-                for inverter_id, source_id in (("i0", "pv0"), ("i1", "pv1")):
-                    assert inverter_flows[inverter_id]["export_kwh"] == pytest.approx(
-                        expected_sources[source_id] * 0.96
-                    )
+            _assert_original_solar_source_flows(forecast, published)
             archive = tmp_path / "solar" / f"forecast-{forecast['version']}.json"
             original = read_document(tmp_path, "solar", archive.name)
             solar_definition["expected_version"] = initial["configuration"]["version"]
@@ -310,19 +333,7 @@ def test_solar_api_projects_two_sources_into_real_plan_and_retains_original_arch
             ) as response:
                 assert response.status == 409
             assert read_document(tmp_path, "solar", archive.name) == original
-            pending = data["request"]
-            async with session.post(
-                url + "/v1/solar/history",
-                json={"request_version": pending["version"], "error": "unsupported_statistics"},
-            ) as response:
-                assert response.status == 200
-                state = await response.json()
-            assert state["solar"]["request"]["entity_id"] == "sensor.pv1"
-            async with session.post(
-                url + "/v1/solar/history",
-                json={"request_version": pending["version"], "error": "history_unavailable"},
-            ) as response:
-                assert response.status == 409
+            await _assert_solar_history_cursor_advances(session, url, data["request"])
             async with (
                 ClientSession() as anonymous,
                 anonymous.get(url + "/v1/solar") as response,
@@ -330,6 +341,63 @@ def test_solar_api_projects_two_sources_into_real_plan_and_retains_original_arch
                 assert response.status == 401
 
     asyncio.run(scenario())
+
+
+async def _assert_solar_history_range_rejects_malformed_and_stale_requests(session, url, pending):
+    """Prove invalid payloads leave the admitted original range request unchanged."""
+    assert pending["basis"] == "solar_history_range"
+    for invalid in (
+        [pending["version"]],
+        {"request_version": pending["version"], "error": "unsupported"},
+        {
+            "request_version": pending["version"],
+            "error": "history_unavailable",
+            "entity_id": "sensor.pv0",
+        },
+    ):
+        async with session.post(url + "/v1/solar/history", json=invalid) as response:
+            assert response.status == 400
+            assert await response.text() == "Invalid solar history"
+    async with session.post(
+        url + "/v1/solar/history",
+        json={"request_version": "stale", "error": "recorder_unavailable"},
+    ) as response:
+        assert response.status == 409
+        assert await response.text() == "Solar history request changed"
+
+
+async def _assert_completed_solar_history_chunk_preserves_gaps(
+    session, url, pending, identity, target_year
+):
+    """Publish a bounded gap and verify its retained years after duplicate rejection."""
+    first_year = target_year - 1
+    first = datetime.fromisoformat(pending["start"])
+    body = {
+        "request_version": pending["version"],
+        "basis": "solar_history_chunk",
+        "entity_id": "sensor.pv0",
+        "statistics_identity": identity,
+        "unit": "kWh",
+        "hours": [
+            [(first + timedelta(hours=index)).timestamp(), 100 + index, 100 + index]
+            for index in (0, 1, 3)
+        ],
+    }
+    async with session.post(
+        url + "/v1/solar/history", json={**body, "unit": "unsupported"}
+    ) as response:
+        assert response.status == 400
+    async with session.post(url + "/v1/solar/history", json=body) as response:
+        assert response.status == 200
+        state = (await response.json())["solar"]
+    assert state["request"] is None
+    assert state["history_import"]["sensor.pv0"]["loaded_years"] == [
+        first_year,
+        target_year,
+    ]
+    assert state["history_import"]["sensor.pv0"]["hours"] == 3
+    async with session.post(url + "/v1/solar/history", json=body) as response:
+        assert response.status == 409
 
 
 def test_solar_history_api_discovers_years_and_commits_empty_and_gap_preserving_chunks(
@@ -364,25 +432,9 @@ def test_solar_history_api_discovers_years_and_commits_empty_and_gap_preserving_
             target_year = datetime.fromisoformat(pending["end"]).year
             first_year = target_year - 1
             identity = {"metadata_id": 33, "source": "recorder", "unit": "kWh"}
-            assert pending["basis"] == "solar_history_range"
-            for invalid in (
-                [pending["version"]],
-                {"request_version": pending["version"], "error": "unsupported"},
-                {
-                    "request_version": pending["version"],
-                    "error": "history_unavailable",
-                    "entity_id": "sensor.pv0",
-                },
-            ):
-                async with session.post(url + "/v1/solar/history", json=invalid) as response:
-                    assert response.status == 400
-                    assert await response.text() == "Invalid solar history"
-            async with session.post(
-                url + "/v1/solar/history",
-                json={"request_version": "stale", "error": "recorder_unavailable"},
-            ) as response:
-                assert response.status == 409
-                assert await response.text() == "Solar history request changed"
+            await _assert_solar_history_range_rejects_malformed_and_stale_requests(
+                session, url, pending
+            )
             async with session.post(
                 url + "/v1/solar/history",
                 json={
@@ -420,33 +472,9 @@ def test_solar_history_api_discovers_years_and_commits_empty_and_gap_preserving_
             async with session.get(url + "/v1/solar") as response:
                 pending = (await response.json())["request"]
             assert pending["import_year"] == target_year
-            first = datetime.fromisoformat(pending["start"])
-            body = {
-                "request_version": pending["version"],
-                "basis": "solar_history_chunk",
-                "entity_id": "sensor.pv0",
-                "statistics_identity": identity,
-                "unit": "kWh",
-                "hours": [
-                    [(first + timedelta(hours=index)).timestamp(), 100 + index, 100 + index]
-                    for index in (0, 1, 3)
-                ],
-            }
-            async with session.post(
-                url + "/v1/solar/history", json={**body, "unit": "unsupported"}
-            ) as response:
-                assert response.status == 400
-            async with session.post(url + "/v1/solar/history", json=body) as response:
-                assert response.status == 200
-                state = (await response.json())["solar"]
-            assert state["request"] is None
-            assert state["history_import"]["sensor.pv0"]["loaded_years"] == [
-                first_year,
-                target_year,
-            ]
-            assert state["history_import"]["sensor.pv0"]["hours"] == 3
-            async with session.post(url + "/v1/solar/history", json=body) as response:
-                assert response.status == 409
+            await _assert_completed_solar_history_chunk_preserves_gaps(
+                session, url, pending, identity, target_year
+            )
 
     asyncio.run(scenario())
 

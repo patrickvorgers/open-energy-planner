@@ -17,6 +17,7 @@ from tests.app.appliance.support import (
     readings,
     running_readings,
     upload,
+    upload_sampled_window,
 )
 
 
@@ -165,26 +166,24 @@ def test_fine_backfill_crosses_empty_weeks_and_resumes_after_restart(service):
     first, end = NOW - timedelta(days=40), NOW - timedelta(hours=1)
     history.scan(
         service,
-        ENTITY,
-        POWER,
-        "processing",
-        first.isoformat(),
-        end.isoformat(),
+        history.ScanUpdate(
+            (ENTITY, POWER),
+            "processing",
+            (first.isoformat(), end.isoformat()),
+            resolution="5minute",
+        ),
         NOW,
-        resolution="5minute",
     )
     visited = 0
     while pending := history.request(service.state["devices"][ENTITY], resolution="5minute"):
-        selected = [
-            row
-            for row in rows
-            if instant(pending["read_start"]) <= instant(row["at"]) < instant(pending["read_end"])
-        ]
-        history.batch(
-            service, ENTITY, POWER, selected, False, **pending, now=NOW, resolution="5minute"
-        )
+        upload_sampled_window(service, rows, pending, NOW, resolution="5minute")
         previous = service.state
-        history.batch(service, ENTITY, POWER, [], False, **pending, now=NOW, resolution="5minute")
+        history.batch(
+            service,
+            history.SampledRead((ENTITY, POWER), [], False, pending),
+            now=NOW,
+            resolution="5minute",
+        )
         assert service.state == previous
         service = ApplianceService(service.documents, service.consumers)
         visited += 1

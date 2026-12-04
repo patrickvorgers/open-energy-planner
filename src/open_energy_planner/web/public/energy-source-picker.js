@@ -4,6 +4,27 @@ export function assignedEnergySources(consumers) {
     return new Set([...consumers.selected.map(source => source.entity_id), ...consumers.charging_meters, ...consumers.thermal_meters]);
 }
 
+/** Permit only the requested membership category before applying the search. */
+function matchesMembership(filter, assigned) {
+    if (filter === "available") return !assigned;
+    if (filter === "added") return assigned;
+    return true;
+}
+
+/** Keep assigned choices disabled and explain their status beside the source name. */
+function sourceChoice(source, assigned, unavailable, accept) {
+    const button = document.createElement("button"), name = document.createElement("strong"), state = document.createElement("small");
+    button.type = "button";
+    button.className = "source-choice";
+    button.title = source.entity_id;
+    button.disabled = assigned;
+    name.textContent = source.name;
+    state.textContent = unavailable ? "Ownership unavailable" : assigned ? "Already added" : "Available";
+    button.append(name, state);
+    button.onclick = () => accept(source);
+    return button;
+}
+
 /** Reuse one Energy-device chooser across consumption, charging and electric-boiler settings. */
 export function pickEnergySource(dialog, consumers, title) {
     const added = assignedEnergySources(consumers);
@@ -16,19 +37,21 @@ export function pickEnergySource(dialog, consumers, title) {
     const find = id => body.querySelector(`#${id}`);
     find("source-title").textContent = title;
     let selected = null;
+    /** Return the original source object only after an enabled choice is activated. */
+    function accept(source) {
+        selected = source;
+        dialog.close();
+    }
     /** Filter only display names and source identities, leaving assigned sources disabled in every category. */
     function render() {
         const search = find("source-search").value.trim().toLowerCase(), filter = find("source-filter").value;
         const results = find("source-results"); results.replaceChildren(); let count = 0;
         for (const source of consumers.options) {
-            const used = added.has(source.entity_id);
-            if ((filter === "available" && used) || (filter === "added" && !used) || !`${source.name} ${source.entity_id}`.toLowerCase().includes(search)) continue;
+            const assigned = added.has(source.entity_id);
+            if (!matchesMembership(filter, assigned)) continue;
+            if (!`${source.name} ${source.entity_id}`.toLowerCase().includes(search)) continue;
             count += 1;
-            const button = document.createElement("button"), name = document.createElement("strong"), state = document.createElement("small");
-            button.type = "button"; button.className = "source-choice"; button.title = source.entity_id; button.disabled = used;
-            name.textContent = source.name; state.textContent = unavailable ? "Ownership unavailable" : used ? "Already added" : "Available"; button.append(name, state);
-            button.onclick = () => { selected = source; dialog.close(); };
-            results.append(button);
+            results.append(sourceChoice(source, assigned, unavailable, accept));
         }
         if (!count) { const empty = document.createElement("p"); empty.textContent = "No matching devices. Try another search or change the filter."; results.append(empty); }
         find("source-count").textContent = unavailable ? "Device assignments could not be read. Restore the saved database and reload before adding devices." : `${count} of ${consumers.options.length} sources shown. Devices already added in any appliance category cannot be selected again.`;

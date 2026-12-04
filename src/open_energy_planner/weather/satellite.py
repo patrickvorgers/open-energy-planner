@@ -7,7 +7,7 @@ from datetime import UTC, datetime, timedelta
 
 from aiohttp import ClientSession, ClientTimeout
 
-from .model import MAX_IRRADIANCE_W_M2, validate_quantity
+from .model import MAX_IRRADIANCE_W_M2, bounded_hourly_columns, validate_quantity
 from .provider import (
     MAX_WEATHER_RESPONSE_BYTES,
     WEATHER_READ_CHUNK_BYTES,
@@ -78,12 +78,7 @@ def _satellite_series(body):
     if not isinstance(hours, dict):
         raise TypeError("Invalid satellite hours")
     times, values = hours.get("time"), hours.get("shortwave_radiation")
-    if (
-        not isinstance(times, list)
-        or not isinstance(values, list)
-        or len(times) != len(values)
-        or len(times) > MAX_SATELLITE_HOURS
-    ):
+    if not bounded_hourly_columns(times, values, MAX_SATELLITE_HOURS):
         raise ValueError("Invalid satellite series")
     return times, values
 
@@ -93,14 +88,7 @@ def _radiation_hours(body, start, end, now):
     times, values = _satellite_series(body)
     result, previous = [], None
     for stamp, ghi in zip(times, values, strict=True):
-        if type(stamp) not in (int, float) or previous is not None and stamp <= previous:
-            raise ValueError("Invalid satellite order")
-        try:
-            instant = datetime.fromtimestamp(stamp, UTC) - HOUR
-        except (OverflowError, OSError, ValueError):
-            raise ValueError("Invalid satellite timestamp") from None
-        if instant.minute or instant.second or instant.microsecond:
-            raise ValueError("Satellite requires UTC hours")
+        instant = _satellite_start(stamp, previous)
         previous = stamp
         if ghi is None:
             continue
@@ -108,6 +96,19 @@ def _radiation_hours(body, start, end, now):
         if start <= instant and instant + HOUR <= min(end, now):
             result.append(RadiationHour(instant, ghi))
     return tuple(result)
+
+
+def _satellite_start(stamp, previous):
+    """Accept an ordered exact hour and normalize the provider's end label."""
+    if type(stamp) not in (int, float) or previous is not None and stamp <= previous:
+        raise ValueError("Invalid satellite order")
+    try:
+        instant = datetime.fromtimestamp(stamp, UTC) - HOUR
+    except (OverflowError, OSError, ValueError):
+        raise ValueError("Invalid satellite timestamp") from None
+    if instant.minute or instant.second or instant.microsecond:
+        raise ValueError("Satellite requires UTC hours")
+    return instant
 
 
 @asynccontextmanager

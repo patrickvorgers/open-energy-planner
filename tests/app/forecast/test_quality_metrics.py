@@ -6,7 +6,11 @@ from types import SimpleNamespace
 import pytest
 
 from open_energy_planner.forecast_quality.bindings import bindings
-from open_energy_planner.forecast_quality.calculation.metrics import integral, series
+from open_energy_planner.forecast_quality.calculation.metrics import (
+    ForecastComparison,
+    integral,
+    series,
+)
 from tests.app.forecast.support.quality import START, prediction
 
 
@@ -36,17 +40,15 @@ def test_ineligible_hours_never_enter_accuracy_metrics(condition, expected_issue
         now = START + timedelta(minutes=59)
     if condition == "controlled":
         arguments["issue"] = "Controlled operation changes timing"
-    view = series(
+    comparison = ForecastComparison(
         "source",
         "Source",
-        forecast,
-        forecast["steps"],
         {START: 1},
-        START,
-        START + timedelta(hours=1),
+        (START, START + timedelta(hours=1)),
         now,
         **arguments,
     )
+    view = series(forecast, forecast["steps"], comparison)
     assert view["coverage"]["paired_hours"] == 0
     assert all(value is None for value in view["metrics"].values())
     assert view["rows"][0]["error_kwh"] is None

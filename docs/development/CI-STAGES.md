@@ -110,9 +110,11 @@ Python and JavaScript in `src/`, `custom_components/`, `script/`,
 `test_environment/`, `ha_app/` and `docs/site/`. The vendored Chart.js asset is
 excluded. Tests retain their behavioural and Ruff checks.
 
-The check compares function measurements with their Git-base values. It fails
-when a new function exceeds either budget, or when an existing function increases
-a measurement above its budget. It uses the old path for a Git-detected rename
+The check reads the selected original source blobs in one bounded Git batch
+from the immutable base. It compares their function measurements with the
+working-tree sources. It fails when a new function exceeds either budget, or
+when an existing function increases a measurement above its budget. It uses
+the old path for a Git-detected rename
 and treats a changed function as new when its previous counterpart is ambiguous.
 Lizard's counts are independent of RepoWise's. Responsibility, nesting,
 compatibility and test assertions remain review criteria.
@@ -189,10 +191,18 @@ evidence. If there are no findings, say so explicitly after reviewing the report
 Every new head, base, or replacement scan requires a matching disposition.
 
 The formal review-state and candidate admission checks require one authentic
-successful RepoWise report and a matching human disposition. They reject a scan
-that changed while the other gates ran. The operator remains responsible for the
-reasoning and for resolving discussions. The existing Dependabot exception applies.
-The change takes effect in trusted-main review checks once it is on main.
+successful RepoWise report and a matching human disposition. A terminal neutral
+RepoWise result can supply scope evidence for a content edit limited to the
+existing root `README.md`. Both gates require the latest authentic RepoWise
+App report for the exact head, base and run, with the no-files-in-scope result,
+no open findings, and the same human disposition. GitHub's exact comparison and
+both immutable root trees must confirm that only the regular README blob changed.
+This result means RepoWise skipped its scan. Document the scope evidence in the
+disposition. Both gates reject a replacement result or a change to the reviewed
+report content while other checks run.
+The operator remains responsible for the reasoning and for resolving discussions.
+The existing Dependabot exception applies. The change takes effect in trusted-main
+review checks once it is on main.
 
 If Ready starts a replacement scan and admission stops before the build,
 wait for that scan, read its report and record the new disposition. Use the
@@ -816,6 +826,9 @@ capability requires an ownership decision and regression coverage. Keep process
 execution in its reviewed owner rather than widening the proof boundary. This
 static architecture guard complements review. It is not an adversarial Python
 security sandbox.
+The ownership and import-boundary tests share reads of checked-out Python sources
+within one test process. A bounded syntax cache uses exact source text as its key,
+so generated fixtures are read fresh and their edits are visible to both guards.
 
 Quick checks already run CI regressions without app dependencies or Docker.
 The candidate's native CI service has no network, database services or Docker

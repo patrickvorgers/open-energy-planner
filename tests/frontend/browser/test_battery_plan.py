@@ -127,7 +127,8 @@ def _battery_chart_state(page):
                     const power = dataset.data[index].y;
                     return sign * power > 0 ? total + power : total;
                 }, 0))));
-        return {soc: [chart.scales.soc.min, chart.scales.soc.max],
+        return {socMargins: [chart.scales.soc.getPixelForValue(100) - chart.chartArea.top,
+                    chart.chartArea.bottom - chart.scales.soc.getPixelForValue(0)],
             range: [chart.scales.x.min, chart.scales.x.max],
             optimizerRange: [optimizer.scales.x.min, optimizer.scales.x.max],
             pvColor: optimizerColor("Solar production: DC"),
@@ -149,7 +150,7 @@ def _battery_chart_state(page):
 
 def _assert_batteries_match_optimizer(state):
     """Require every battery series and combined terminal power to match the optimizer evidence."""
-    assert state["soc"] == [0, 100]
+    assert min(state["socMargins"]) >= 5
     assert state["range"] == state["optimizerRange"]
     assert state["chargeError"] < 0.00001
     assert state["dischargeError"] < 0.00001
@@ -202,7 +203,14 @@ def _inspect_battery_sources(page, canvas, images, pv_color):
         page.mouse.move(point["x"], point["y"])
     tooltip = page.locator("#battery-plan-chart-tooltip")
     expect(tooltip).to_contain_text("Example home battery: PV DC")
-    expect(tooltip).to_contain_text("Example garage battery: SoC at start")
+    if width < 500:
+        expect(tooltip).to_be_visible()
+        canvas.dispatch_event("mouseout")
+        page.evaluate(
+            "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))"
+        )
+    expect(tooltip.get_by_text("Example garage battery", exact=True)).to_be_visible()
+    expect(tooltip).not_to_contain_text("SoC at start")
     source_color = tooltip.get_by_text("Example home battery: PV DC", exact=True).locator(
         ".series-swatch"
     )
@@ -234,6 +242,10 @@ def _inspect_battery_sources(page, canvas, images, pv_color):
         expect(tooltip).to_contain_text("Grid export")
         expect(tooltip).to_contain_text("Own use")
         tooltip.screenshot(path=str(images / "discharge-destinations.png"))
+    elif width < 500:
+        tooltip.screenshot(path=str(images / "charging-sources-mobile.png"))
+        page.touchscreen.tap(1, point["y"])
+        expect(tooltip).to_be_hidden()
     return point
 
 

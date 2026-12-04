@@ -2,9 +2,12 @@
 
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
+from itertools import chain
 from math import fsum, isfinite
 
+from ..appliances.ev.ere import BookingCredit, attributable_charge, solar_surplus
 from ..core.units import SECONDS_PER_HOUR
+from ..optimization.domain import Interval
 from ..optimization.export_bonus import ExportBonus, settle
 from .accounting import inventory
 from .context import physical_context
@@ -107,12 +110,23 @@ def _partial_bonus(bonuses, index, exported, bounds):
     )
 
 
-def _costs(problem, cash, initial, window):
-    """Slice mean frozen flows and retain the original inventory curve at both edges."""
+@dataclass(frozen=True)
+class _IntervalSlice:
+    """A covered fragment with the archived battery stock at the native interval edges."""
+
+    index: int
+    step: Interval
+    row: dict
+    begin: float
+    end: float
+    previous: dict
+    stored: dict
+
+
+def _window_slices(cash, initial, window):
+    """Yield overlaps while verifying archived stock continuity across the whole plan."""
     start, end = window
-    purchase, sale, bonus, wear = [], [], [], []
     previous = dict(initial)
-    opening = closing = None
     for index, (step, row) in enumerate(cash.aligned):
         right = step.start + timedelta(hours=step.duration_h)
         stored = {key: _energy(value) for key, value in row["stored"].items()}
@@ -120,33 +134,178 @@ def _costs(problem, cash, initial, window):
             raise ValueError(WINDOW_COST_ISSUE)
         left, stop = max(start, step.start), min(end, right)
         if left < stop:
-            begin_fraction = (left - step.start) / (right - step.start)
-            end_fraction = (stop - step.start) / (right - step.start)
-            fraction = end_fraction - begin_fraction
-            if opening is None:
-                opening = _interpolated_stock(previous, stored, begin_fraction)
-            closing = _interpolated_stock(previous, stored, end_fraction)
-            purchase.append(_energy(row["import_kwh"]) * step.buy_price * fraction)
-            exported = cash.exported[index]
-            sale.append(exported * step.sell_price * fraction)
-            wear.append(_energy(row["wear"]) * fraction)
-            bonus.extend(
-                _partial_bonus(cash.bonuses, index, exported, (begin_fraction, end_fraction))
+            yield _IntervalSlice(
+                index,
+                step,
+                row,
+                (left - step.start) / (right - step.start),
+                (stop - step.start) / (right - step.start),
+                previous,
+                stored,
             )
         previous = stored
-    if opening is None or closing is None:
+
+
+def _costs(problem, cash, initial, window):
+    """Value mean frozen flows and the original inventory curve at both window edges."""
+    slices = _window_slices(cash, initial, window)
+    first = next(slices, None)
+    if first is None:
         raise ValueError(WINDOW_COST_ISSUE)
-    electricity = fsum(purchase) - fsum(sale) - fsum(bonus)
+    purchase, sale, bonus, wear, imports, exports = [], [], [], [], [], []
+    for item in chain((first,), slices):
+        fraction = item.end - item.begin
+        imports.append(_energy(item.row["import_kwh"]) * fraction)
+        purchase.append(imports[-1] * item.step.buy_price)
+        exported = cash.exported[item.index]
+        exports.append(exported * fraction)
+        sale.append(exports[-1] * item.step.sell_price)
+        wear.append(_energy(item.row["wear"]) * fraction)
+        bonus.extend(_partial_bonus(cash.bonuses, item.index, exported, (item.begin, item.end)))
+    opening = _interpolated_stock(first.previous, first.stored, first.begin)
+    closing = _interpolated_stock(item.previous, item.stored, item.end)
+    paid, received, bonus, wear, imported, exported = map(
+        fsum, (purchase, sale, bonus, wear, imports, exports)
+    )
+    electricity = paid - received - bonus
     change = inventory(problem, closing) - inventory(problem, opening)
     return {
-        "purchase": fsum(purchase),
-        "sale": fsum(sale),
-        "bonus": fsum(bonus),
-        "wear": fsum(wear),
+        "purchase": paid,
+        "sale": received,
+        "import_kwh": imported,
+        "export_kwh": exported,
+        "average_import_rate": paid / imported if imported else None,
+        "average_export_rate": received / exported if exported else None,
+        "bonus": bonus,
+        "wear": wear,
         "electricity_cost": electricity,
         "inventory_change": change,
-        "economic_cost": electricity + fsum(wear) - change,
+        "economic_cost": electricity + wear - change,
     }
+
+
+def _booking_step_energy(problem, step, flow, sessions):
+    """Read participating EV energy and its attributable import from frozen flows."""
+    charge = fsum(_energy(row["ac_kwh"]) for row in flow["ev"] if row["session_id"] in sessions)
+    net_import = _energy(flow["grid_import"]) - fsum(
+        _energy(row["import_kwh"]) for row in flow["inverters"]
+    )
+    return charge, attributable_charge(charge, net_import, solar_surplus(problem, step))
+
+
+def _booking_income_for_window(booking, problem, steps, window):
+    """Difference the cumulative booking values at the original window edges."""
+    credit, sessions = booking
+    start, end = window
+    prior_charge = prior_import = end_charge = end_import = 0.0
+    for step, flow in steps:
+        if step.start >= end:
+            break
+        if not credit.applies(step):
+            continue
+        duration = timedelta(hours=step.duration_h)
+        before = max(0.0, min(1.0, (start - step.start) / duration))
+        through = min(1.0, (end - step.start) / duration)
+        charge, attributable = _booking_step_energy(problem, step, flow, sessions)
+        prior_charge += before * charge
+        prior_import += before * attributable
+        end_charge += through * charge
+        end_import += through * attributable
+    return credit.incremental_income(end_charge, end_import) - credit.incremental_income(
+        prior_charge, prior_import
+    )
+
+
+def _booking_inputs(original):
+    """Restore the original credits and their participating EV sessions."""
+    for raw in original["ere_credits"]:
+        credit = BookingCredit(
+            **{
+                **raw,
+                "start": datetime.fromisoformat(raw["start"]),
+                "end": datetime.fromisoformat(raw["end"]),
+            }
+        )
+        sessions = {
+            work["session_id"]
+            for work in original["ev_work"]
+            if work["point_id"] in credit.point_ids
+        }
+        yield credit, sessions
+
+
+def _booking_steps(plan, original, problem):
+    """Restore base load because reference physics folds EV and other services into it."""
+    return tuple(
+        (replace(step, load_kwh=_energy(raw["load_kwh"])), flow)
+        for step, raw, flow in zip(
+            problem.intervals, original["intervals"], plan["expected_flows"], strict=True
+        )
+    )
+
+
+def _window_ere_income(plan, problem, window):
+    """Allocate estimated ERE in chronological order across the original forecast."""
+    original = plan["input_snapshot"]["problem"]
+    if not original.get("ere_credits"):
+        return {"ere_income": None} if plan.get("ere") else {}
+    try:
+        steps = _booking_steps(plan, original, problem)
+        income = fsum(
+            _booking_income_for_window(booking, problem, steps, window)
+            for booking in _booking_inputs(original)
+        )
+        return {"ere_income": income}
+    except (ValueError, KeyError, TypeError, OverflowError):
+        return {"ere_income": None}
+
+
+def _booking_interval_credits(credit, sessions, problem, steps):
+    """Allocate each change in the cumulative booking estimate to its charging interval."""
+    cumulative_charge = cumulative_import = previous_value = 0.0
+    for index, (step, flow) in enumerate(steps):
+        if not credit.applies(step):
+            continue
+        charge, attributable = _booking_step_energy(problem, step, flow, sessions)
+        if charge <= 0:
+            continue
+        cumulative_charge += charge
+        cumulative_import += attributable
+        value = credit.incremental_income(cumulative_charge, cumulative_import)
+        yield index, {"charging_kwh": charge, "estimated_income": value - previous_value}
+        previous_value = value
+
+
+def plan_ere_interval_credits(plan):
+    """Project charging evidence for Planning using the same period cap as cost reporting."""
+    try:
+        original = plan["input_snapshot"]["problem"]
+        if not original.get("ere_credits"):
+            return {}
+        problem = physical_context(plan)
+        steps = _booking_steps(plan, original, problem)
+        return {
+            index: estimate
+            for credit, sessions in _booking_inputs(original)
+            for index, estimate in _booking_interval_credits(credit, sessions, problem, steps)
+        }
+    except (ValueError, KeyError, TypeError, OverflowError):
+        return {}
+
+
+def _uses_forecast_prices(plan, start, end):
+    """Identify forecast inputs overlapping this exact original plan window."""
+    for tariff in plan["input_snapshot"].get("tariff_evidence") or ():
+        if tariff.get("price_kind") != "forecast":
+            continue
+        try:
+            if datetime.fromisoformat(tariff["start"]) < end and start < datetime.fromisoformat(
+                tariff["end"]
+            ):
+                return True
+        except (KeyError, TypeError, ValueError):
+            continue
+    return False
 
 
 def window_summary(plan, scenarios, start, end):
@@ -157,36 +316,56 @@ def window_summary(plan, scenarios, start, end):
     Missing scenario evidence stays unavailable independently of other scenarios.
     """
     start, end = _covered_window(plan, start, end)
-    result = {
-        "period": None
-        if start >= end
-        else {
-            "start": start.isoformat(),
-            "end": end.isoformat(),
-            "duration_h": (end - start).total_seconds() / SECONDS_PER_HOUR,
-        },
-        "scenarios": {},
-        "valuation_basis": "original_plan",
+    period = _period_document(start, end)
+    uses_forecast_prices = period is not None and _uses_forecast_prices(plan, start, end)
+    entries = {
+        name: _scenario_summary(plan, scenarios, name, (start, end))
+        for name in ("optimizer", "without_battery", "self_consumption")
     }
-    for name in ("optimizer", "without_battery", "self_consumption"):
-        entry = result["scenarios"][name] = {}
-        if start >= end:
-            entry["issue"] = (
+    _compare_window_costs(entries)
+    return {
+        "period": period,
+        "scenarios": entries,
+        "valuation_basis": "original_plan",
+        "uses_forecast_prices": uses_forecast_prices,
+    }
+
+
+def _period_document(start, end):
+    """Report the actual covered interval, or none for an empty intersection."""
+    if start >= end:
+        return None
+    return {
+        "start": start.isoformat(),
+        "end": end.isoformat(),
+        "duration_h": (end - start).total_seconds() / SECONDS_PER_HOUR,
+    }
+
+
+def _scenario_summary(plan, scenarios, name, window):
+    """Keep missing evidence for one scenario from suppressing its peers."""
+    start, end = window
+    if start >= end:
+        return {
+            "issue": (
                 "No planned intervals in the selected period. Select an earlier plan or wait for a new plan."
             )
-            continue
-        try:
-            entry["costs"] = _scenario_costs(plan, scenarios, name, (start, end))
-        except (ValueError, KeyError, TypeError, OverflowError):
-            entry["issue"] = WINDOW_COST_ISSUE
-    baseline = result["scenarios"]["without_battery"].get("costs")
+        }
+    try:
+        return {"costs": _scenario_costs(plan, scenarios, name, window)}
+    except (ValueError, KeyError, TypeError, OverflowError):
+        return {"issue": WINDOW_COST_ISSUE}
+
+
+def _compare_window_costs(entries):
+    """Add savings only when both the scenario and its reference have costs."""
+    baseline = entries["without_battery"].get("costs")
     for name in ("optimizer", "self_consumption"):
-        entry = result["scenarios"][name]
+        entry = entries[name]
         costs = entry.get("costs")
         entry["benefit_vs_without_battery"] = (
             baseline["economic_cost"] - costs["economic_cost"] if baseline and costs else None
         )
-    return result
 
 
 def _covered_window(plan, start, end):
@@ -222,4 +401,12 @@ def _scenario_costs(plan, scenarios, name, window):
             initial = {}
     definitions = plan["input_snapshot"]["problem"].get("export_bonuses", ())
     cash = _projected_cash(problem, rows, definitions, reference_start)
-    return _costs(problem, cash, initial, window)
+    costs = _costs(problem, cash, initial, window)
+    if name == "optimizer":
+        costs.update(_window_ere_income(plan, problem, window))
+        if "ere_income" in costs:
+            income = costs["ere_income"]
+            costs["net_cost_including_ere"] = (
+                costs["electricity_cost"] - income if income is not None else None
+            )
+    return costs

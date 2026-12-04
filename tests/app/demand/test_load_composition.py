@@ -216,38 +216,11 @@ def test_bad_attribution_cannot_publish_an_otherwise_valid_solver_plan():
     assert outcome.reason == "candidate_rejected"
 
 
-@pytest.mark.parametrize(
-    "kind,evidence,allowed",
-    [
-        ("household", "empty", True),
-        ("household", "base", True),
-        ("cycle", "empty", False),
-        ("cycle", "base", False),
-        ("cycle", "owned", True),
-        ("ev", "empty", False),
-        ("ev", "base", False),
-        ("ev", "owned", True),
-        ("ev", "wrong_binding", False),
-        ("thermal", "empty", False),
-        ("thermal", "base", False),
-        ("thermal", "owned", True),
-        ("thermal", "wrong_binding", False),
-    ],
-)
-def test_publication_requires_owned_controlled_consumption_but_not_optional_household_components(
-    kind, evidence, allowed
-):
-    """A genuine feasible solve needs each controlled meter's ownership. Ordinary .3-kWh household plans remain valid."""
+def controlled_publication_work(problem, kind, evidence):
+    """Build the controlled workload and either a matching or an intentionally wrong meter binding."""
     from open_energy_planner.appliances.ev.model import EVWork, refine
     from open_energy_planner.appliances.thermal.model import ThermalWork
-    from open_energy_planner.installation.commands import plan_document
-    from open_energy_planner.installation.validation import validate
-    from open_energy_planner.optimization.adapters.highs import HighsSolver
-    from open_energy_planner.planning import InputSnapshot
 
-    problem = InstallationProblem(
-        (Interval(START, 0.25, 0.1, 0, load_kwh=0.3),), (), (), (), 3000, 3000
-    )
     ev_evidence, thermal_evidence = (), ()
     if kind == "cycle":
         problem = replace(
@@ -299,6 +272,40 @@ def test_publication_requires_owned_controlled_consumption_but_not_optional_hous
                     }
                 },
             )
+    return problem, ev_evidence, thermal_evidence
+
+
+@pytest.mark.parametrize(
+    "kind,evidence,allowed",
+    [
+        ("household", "empty", True),
+        ("household", "base", True),
+        ("cycle", "empty", False),
+        ("cycle", "base", False),
+        ("cycle", "owned", True),
+        ("ev", "empty", False),
+        ("ev", "base", False),
+        ("ev", "owned", True),
+        ("ev", "wrong_binding", False),
+        ("thermal", "empty", False),
+        ("thermal", "base", False),
+        ("thermal", "owned", True),
+        ("thermal", "wrong_binding", False),
+    ],
+)
+def test_publication_requires_owned_controlled_consumption_but_not_optional_household_components(
+    kind, evidence, allowed
+):
+    """A genuine feasible solve needs each controlled meter's ownership. Ordinary .3-kWh household plans remain valid."""
+    from open_energy_planner.installation.commands import plan_document
+    from open_energy_planner.installation.validation import validate
+    from open_energy_planner.optimization.adapters.highs import HighsSolver
+    from open_energy_planner.planning import InputSnapshot
+
+    problem = InstallationProblem(
+        (Interval(START, 0.25, 0.1, 0, load_kwh=0.3),), (), (), (), 3000, 3000
+    )
+    problem, ev_evidence, thermal_evidence = controlled_publication_work(problem, kind, evidence)
     components = (
         ()
         if evidence == "empty"

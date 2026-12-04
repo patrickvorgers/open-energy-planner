@@ -54,6 +54,32 @@ def _report_status(body, captured, session):
     return reported, valid
 
 
+def _observer_session(body):
+    """Accept an absent session or a bounded identity from the reporting integration."""
+    session = body.get("observer_session")
+    if session is not None and (not isinstance(session, str) or not 1 <= len(session) <= 64):
+        raise ValueError("Invalid appliance observer session")
+    return session
+
+
+def _retained_windows(previous, captured):
+    """Keep ordered windows whose observed end is within the retention horizon."""
+    return [
+        window
+        for window in previous.get("windows", [])
+        if instant(window[1]) >= captured - timedelta(hours=RETENTION_HOURS)
+    ]
+
+
+def _update_valid_windows(windows, previous, body, report_times):
+    """Join a continuous report to the last window or establish a fresh boundary."""
+    captured, reported = report_times
+    if previous and windows and _extends_window(previous, body, captured, reported):
+        windows[-1] = [windows[-1][0], max(instant(windows[-1][1]), reported).isoformat()]
+    else:
+        windows.append([captured.isoformat(), captured.isoformat()])
+
+
 def advance(previous, body, *, continuous):
     """Extend coverage only within one live observer session and ten-minute report/capture gaps.
 
@@ -62,23 +88,14 @@ def advance(previous, body, *, continuous):
     Replayed captures cannot extend coverage or erase a recorded interruption.
     """
     captured = instant(body["end"])
-    session = body.get("observer_session")
-    if session is not None and (not isinstance(session, str) or not 1 <= len(session) <= 64):
-        raise ValueError("Invalid appliance observer session")
+    session = _observer_session(body)
     previous = previous or {}
     if previous.get("captured_at") and captured <= instant(previous["captured_at"]):
         return previous
-    windows = [
-        window
-        for window in previous.get("windows", [])
-        if instant(window[1]) >= captured - timedelta(hours=RETENTION_HOURS)
-    ]
+    windows = _retained_windows(previous, captured)
     reported, valid = _report_status(body, captured, session)
     if valid:
-        if continuous and windows and _extends_window(previous, body, captured, reported):
-            windows[-1] = [windows[-1][0], max(instant(windows[-1][1]), reported).isoformat()]
-        else:
-            windows.append([captured.isoformat(), captured.isoformat()])
+        _update_valid_windows(windows, previous if continuous else None, body, (captured, reported))
     return {
         "power_entity": body["power_entity"],
         "session": session,

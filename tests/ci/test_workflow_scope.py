@@ -82,6 +82,24 @@ def test_setup_python_pin_only_uses_ci_and_immutable_blobs(workflow_trees):
     assert reasons == [("ci", ".github/workflows/checks.yaml")]
 
 
+def test_workflow_pin_reads_only_its_two_immutable_blobs(workflow_trees, monkeypatch):
+    """Unrelated changed paths do not trigger additional Git reads for the workflow exception."""
+    root, tree = workflow_trees
+    base = tree(WORKFLOW)
+    tested = tree(UPDATED_WORKFLOW, "README.md")
+    reads = []
+
+    def read_blob(blob, actual_root):
+        """Return the two distinct recorded versions and reject unnecessary blob reads."""
+        assert actual_root == root
+        reads.append(blob)
+        return {f"{100:040x}": WORKFLOW, f"{101:040x}": UPDATED_WORKFLOW}[blob].encode()
+
+    monkeypatch.setattr("script.ci.ci_scope.immutable_blob", read_blob)
+    assert select_profile(base, tested, root) == "ci"
+    assert reads == [f"{100:040x}", f"{101:040x}"]
+
+
 @pytest.mark.parametrize(
     "workflow",
     [

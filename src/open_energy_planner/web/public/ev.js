@@ -3,6 +3,7 @@ import {when, percentage, percentageInput, inputNumber, localInstant, localDateT
 import {bindSettingsActions} from "./settings-actions.js";
 import {confirmAction} from "./confirmation.js";
 import {identity} from "./identity.js";
+import {appendSocEvidence, renderChargingSessions, socLabel} from "./ev-session-evidence.js";
 bindSettingsActions();
 const base = document.querySelector('meta[name="oep-api-base"]').content;
 const find = id => document.getElementById(id);
@@ -83,45 +84,9 @@ function button(label, action, secondary = false) {
 }
 /** Repetition is explicit and independent of vehicle defaults. */
 function repeatText(days) { return days.length ? `Repeats: ${days.map(day => weekdays[day]).join(", ")}` : "Does not repeat"; }
-/** Render real sessions separately from requests and predictions. */
+/** Render the state accepted for the current browser generation. */
 function renderSessions() {
-    find("sessions").replaceChildren();
-    for (const point of current.points) {
-        const card = node("article"); card.className = "chart-card";
-        card.append(node("h3", point.name), node("p", point.status.replaceAll("_", " ").replace(/^./, letter => letter.toUpperCase())));
-        const car = current.vehicles.find(vehicle => vehicle.id === point.vehicle_id), request = car?.charging_request;
-        card.append(node("p", car ? `${car.name}: ${socLabel(car)}${request ? `: Target: ${percentage(request.target_soc)}: Ready by: ${when(request.departure)}` : ": No planned charging request"}` : "Waiting for distinguishing vehicle evidence. Recognition is checked automatically as sensor data changes."));
-        if (car) appendSocEvidence(card, car);
-        if (point.status === "request_finished") card.append(node("p", `This connection's charging request is ${point.session_request_status}. It will not restart automatically on this connection.`));
-        const recognition = {
-            manual: "Explicit assignment for this connection",
-            retained_session: "Retained for this connection",
-            only_allowed_vehicle: "Only allowed vehicle",
-            vehicle_status: "Vehicle sensor evidence",
-            remaining_candidate: "Other vehicles excluded by current evidence",
-            planned_expectation: "Expected vehicle from the planned request. Identity is inferred",
-        }[point.recognition?.origin];
-        if (recognition) card.append(node("p", `Vehicle recognition: ${recognition}.`));
-        if (point.energy_issue) card.append(node("p", "Charging energy continuity could not be confirmed. The last known SoC estimate is retained without inventing missing energy."));
-        if (point.schedule) card.append(node("p", `Predicted departure SoC: ${percentage(point.schedule.predicted_soc)}: Energy shortfall: ${point.schedule.shortfall_kwh.toFixed(2)} kWh: This is a plan, not confirmed physical charging.`));
-        if (point.execution_issue) card.append(node("p", point.execution_issue));
-        find("sessions").append(card);
-    }
-    if (!current.points.length) find("sessions").append(node("p", "No configured charge points."));
-}
-/** Label estimated charge separately from an actual source reading. */
-function socLabel(vehicle) {
-    const label = vehicle.actual?.basis && vehicle.actual.basis !== "measured" ? "Estimated SoC" : "Measured SoC";
-    return `${label}: ${percentage(vehicle.actual?.soc)}`;
-}
-/** Show the original anchor and the unavoidable uncertainty about unobserved driving. */
-function appendSocEvidence(card, vehicle) {
-    const evidence = vehicle.actual;
-    if (!evidence || !evidence.basis || evidence.basis === "measured") return;
-    card.append(node("p", `Last measured SoC: ${percentage(evidence.measured_soc)}: Measured at: ${when(evidence.observed_at)}.`));
-    card.append(node("p", evidence.basis === "estimated_from_meter"
-        ? "Includes measured charging energy with estimated charging losses. Driving since the last SoC measurement is not known. A new measurement corrects the estimate."
-        : "Uses the last known SoC. Driving since that measurement is not known. A new measurement corrects the estimate."));
+    renderChargingSessions(find("sessions"), current);
 }
 /** Open one complete draft with a stable retry identity. */
 function edit(vehicle) {
@@ -132,7 +97,7 @@ function edit(vehicle) {
 /** Keep durable acceptance separate from optional follow-up reads. */
 async function mutate(path, body, status, afterSave) {
     if (busy) return; busy = true; generation += 1; abortReads(); find("refresh-evidence").disabled = true;
-    find("vehicle-controls").querySelectorAll("input, button").forEach(control => { control.disabled = true; });
+    setRequestControlsDisabled(true);
     let accepted = false;
     const confirmation = path.endsWith("/cancel") ? "Charging request cancelled." : "Charging request saved. A plan does not confirm physical charging.";
     try {
@@ -148,7 +113,7 @@ async function mutate(path, body, status, afterSave) {
         }
         else status.textContent = requestMessage(error);
     } finally {
-        busy = false; find("refresh-evidence").disabled = Boolean(loading); find("vehicle-controls").querySelectorAll("input, button").forEach(control => { control.disabled = false; });
+        busy = false; find("refresh-evidence").disabled = Boolean(loading); setRequestControlsDisabled(false);
     }
 }
 /** Submit all overrides together without changing configuration defaults. */
@@ -191,21 +156,37 @@ async function cancel(vehicle, status) {
 }
 /** Show a coherent request card instead of per-field Apply and Reset actions. */
 function renderControls() {
-    find("vehicle-controls").replaceChildren();
-    for (const vehicle of current.vehicles) {
-        const card = node("article"); card.className = "chart-card"; card.dataset.vehicle = vehicle.id;
-        card.append(node("h3", vehicle.name), node("p", socLabel(vehicle))); appendSocEvidence(card, vehicle);
-        const request = vehicle.charging_request, draft = drafts.get(vehicle.id);
-        if (draft) requestForm(card, vehicle, draft);
-        else if (request) {
-            const status = node("p"); status.setAttribute("role", "status"); const actions = node("div"); actions.className = "ev-request-actions";
-            actions.append(button("Edit charging request", () => edit(vehicle), true), button("Cancel charging request", () => cancel(vehicle, status), true));
-            card.append(node("p", `Planned charging request: Target: ${percentage(request.target_soc)}: Ready by: ${when(request.departure)}`), node("p", repeatText(request.repeat_weekdays)), actions, status);
-        } else card.append(node("p", "No planned charging request."), button("Plan charging request", () => edit(vehicle)));
-        find("vehicle-controls").append(card);
-    }
-    if (!current.vehicles.length) find("vehicle-controls").append(node("p", "Add vehicles in Appliances settings before planning a charging request."));
-    if (busy) find("vehicle-controls").querySelectorAll("input, button").forEach(control => { control.disabled = true; });
+    const host = find("vehicle-controls");
+    host.replaceChildren();
+    for (const vehicle of current.vehicles) host.append(requestCard(vehicle));
+    if (!current.vehicles.length) host.append(node("p", "Add vehicles in Appliances settings before planning a charging request."));
+    if (busy) setRequestControlsDisabled(true);
+}
+
+/** Render one stable vehicle identity and its saved or draft request. */
+function requestCard(vehicle) {
+    const card = node("article"); card.className = "chart-card"; card.dataset.vehicle = vehicle.id;
+    card.append(node("h3", vehicle.name), node("p", socLabel(vehicle)));
+    appendSocEvidence(card, vehicle);
+    const draft = drafts.get(vehicle.id);
+    if (draft) requestForm(card, vehicle, draft);
+    else if (vehicle.charging_request) appendSavedRequest(card, vehicle);
+    else card.append(node("p", "No planned charging request."), button("Plan charging request", () => edit(vehicle)));
+    return card;
+}
+
+/** Keep network actions deferred until an explicit button interaction. */
+function appendSavedRequest(card, vehicle) {
+    const request = vehicle.charging_request;
+    const status = node("p"); status.setAttribute("role", "status");
+    const actions = node("div"); actions.className = "ev-request-actions";
+    actions.append(button("Edit charging request", () => edit(vehicle), true), button("Cancel charging request", () => cancel(vehicle, status), true));
+    card.append(node("p", `Planned charging request: Target: ${percentage(request.target_soc)}: Ready by: ${when(request.departure)}`), node("p", repeatText(request.repeat_weekdays)), actions, status);
+}
+
+/** Freeze request controls while a potentially durable write is unsettled. */
+function setRequestControlsDisabled(disabled) {
+    find("vehicle-controls").querySelectorAll("input, button").forEach(control => { control.disabled = disabled; });
 }
 /** Bind history to its state generation and request each cursor only once. */
 async function loadHistory(cursor = null, requested = generation) {
@@ -213,31 +194,52 @@ async function loadHistory(cursor = null, requested = generation) {
     if (requested !== generation || historyPages.has(key)) return;
     historyPages.add(key); find("more-history").disabled = true;
     try {
-        const result = await api("v1/ev/requests" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""));
-        if (requested !== generation) return;
-        if (!cursor) find("request-history").replaceChildren();
-        for (const request of result.requests) find("request-history").append(node("p", `${request.vehicle_name}: ${request.status.replace(/^./, letter => letter.toUpperCase())}: Target: ${percentage(request.target_soc)}: Ready by: ${when(request.departure)}: ${repeatText(request.repeat_weekdays)}`));
-        if (!cursor && !result.requests.length) find("request-history").append(node("p", "No charging requests yet."));
-        find("more-history").hidden = !result.next_cursor;
-        find("more-history").onclick = () => loadHistory(result.next_cursor, requested).catch(error => { if (requested === generation) find("status").textContent = requestMessage(error); });
+        await readHistoryPage(cursor, requested);
     } catch (error) {
         if (requested !== generation) return;
         historyPages.delete(key); throw error;
     } finally { if (requested === generation) find("more-history").disabled = false; }
 }
+/** Publish the fetched page only while its evidence generation still owns the view. */
+async function readHistoryPage(cursor, requested) {
+    const query = cursor ? "?cursor=" + encodeURIComponent(cursor) : "";
+    const result = await api("v1/ev/requests" + query);
+    if (requested === generation) showHistoryPage(result, cursor, requested);
+}
+/** Append only the selected evidence cohort and keep the next cursor bound to it. */
+function showHistoryPage(result, cursor, requested) {
+    const host = find("request-history"), more = find("more-history");
+    if (!cursor) host.replaceChildren();
+    for (const request of result.requests) {
+        const status = request.status.replace(/^./, letter => letter.toUpperCase());
+        host.append(node("p", `${request.vehicle_name}: ${status}: Target: ${percentage(request.target_soc)}: Ready by: ${when(request.departure)}: ${repeatText(request.repeat_weekdays)}`));
+    }
+    if (!cursor && !result.requests.length) host.append(node("p", "No charging requests yet."));
+    more.hidden = !result.next_cursor;
+    more.onclick = () => loadHistory(result.next_cursor, requested).catch(error => {
+        if (requested === generation) find("status").textContent = requestMessage(error);
+    });
+}
+
+/** Read one owned state and history cohort after its predecessor has settled. */
+async function readCohort(previous, requested) {
+    if (previous) await previous.promise.catch(() => {});
+    if (requested !== generation) return;
+    const data = await api("v1/ev");
+    if (requested !== generation) return;
+    current = data; useHomeAssistantTimezone(current.timezone); find("connect").hidden = true;
+    find("status").textContent = current.issue || "Connected. Recognized arrivals use the saved charging target and departure automatically.";
+    renderSessions();
+    renderControls();
+    await loadHistory(null, requested);
+}
+
 /** Share manual refreshes and settle cancelled predecessors before reading a new evidence cohort. */
 function load(replace = false) {
     if (loading && !replace) return loading.promise;
     const previous = loading, requested = ++generation, owner = {};
     abortReads(); historyPages.clear(); loading = owner; find("refresh-evidence").disabled = true;
-    owner.promise = (async () => {
-        if (previous) await previous.promise.catch(() => {});
-        if (requested !== generation) return;
-        const data = await api("v1/ev"); if (requested !== generation) return;
-        current = data; useHomeAssistantTimezone(current.timezone); find("connect").hidden = true;
-        find("status").textContent = current.issue || "Connected. Recognized arrivals use the saved charging target and departure automatically.";
-        renderSessions(); renderControls(); await loadHistory(null, requested);
-    })().catch(error => { if (requested === generation) throw error; }).finally(() => {
+    owner.promise = readCohort(previous, requested).catch(error => { if (requested === generation) throw error; }).finally(() => {
         if (loading === owner) { loading = null; find("refresh-evidence").disabled = busy; }
     });
     return owner.promise;

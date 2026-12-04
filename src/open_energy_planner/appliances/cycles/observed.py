@@ -1,7 +1,8 @@
 """Keep measured running evidence distinct from authenticated physical execution feedback."""
 
 from copy import deepcopy
-from datetime import timedelta
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 
 from open_energy_planner.demand.calculation.model import digest
 
@@ -11,32 +12,59 @@ from .model import ApplianceWork, instant, restore_profile
 OBSERVATION_MAX_AGE_SECONDS = 2 * SAMPLE_SECONDS
 
 
-def observe(settings, rows, cycles, activity, power_entity, now, *, observed_until=None):
+@dataclass(frozen=True)
+class HistoryObservation:
+    """One measured observation from the current Recorder energy and power pair."""
+
+    pair: tuple[str, str]
+    rows: list
+    cycles: list
+    activity: dict
+    observed_until: datetime | None = None
+    raw_power: tuple | list = ()
+
+
+def _new_recent_observation(previous, observed_until, now):
+    """Admit only forward-moving evidence within the live observation window."""
+    if previous and observed_until <= instant(previous["observed_until"]):
+        return False
+    return timedelta(0) <= now - observed_until <= timedelta(seconds=OBSERVATION_MAX_AGE_SECONDS)
+
+
+def _keep_running_observation(current, previous, power_entity, learned_profile):
+    """Freeze a copy of the profile at the observed start and retain it on later updates."""
+    same_start = previous and previous["started_at"] == current["started_at"]
+    return {
+        **current,
+        "power_entity": power_entity,
+        "profile": deepcopy(previous.get("profile") if same_start else learned_profile),
+    }
+
+
+def observe(settings, evidence, now):
     """Persist recent evidence and return whether a new running observation was accepted.
 
     Historical batches never overwrite a newer observation. Unknown data never
     confirms completion. A learned profile is frozen when a new run is observed.
     This record cannot authorize starts or synthesize task feedback.
     """
-    if not rows and observed_until is None:
+    if not evidence.rows and evidence.observed_until is None:
         return False
-    observed_until = observed_until or instant(rows[-1]["at"]) + timedelta(seconds=SAMPLE_SECONDS)
+    observed_until = evidence.observed_until or instant(evidence.rows[-1]["at"]) + timedelta(
+        seconds=SAMPLE_SECONDS
+    )
     previous = settings.get("observed_run")
-    if previous and observed_until <= instant(previous["observed_until"]):
+    if not _new_recent_observation(previous, observed_until, now):
         return False
-    if not timedelta(0) <= now - observed_until <= timedelta(seconds=OBSERVATION_MAX_AGE_SECONDS):
-        return False
-    if activity.get("running"):
-        current = activity["running"]
-        same = previous and previous["started_at"] == current["started_at"]
-        settings["observed_run"] = {
-            **current,
-            "power_entity": power_entity,
-            "profile": deepcopy(previous.get("profile") if same else settings.get("profile")),
-        }
+    if evidence.activity.get("running"):
+        settings["observed_run"] = _keep_running_observation(
+            evidence.activity["running"], previous, evidence.pair[1], settings.get("profile")
+        )
         return True
-    elif previous and previous["status"] not in ("complete", "idle"):
-        settings["observed_run"] = _finish_observation(previous, cycles, activity, observed_until)
+    if previous and previous["status"] not in ("complete", "idle"):
+        settings["observed_run"] = _finish_observation(
+            previous, evidence.cycles, evidence.activity, observed_until
+        )
     return False
 
 

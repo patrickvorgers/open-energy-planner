@@ -58,8 +58,10 @@ def prioritize_reserve(model, problem: InstallationProblem, deadline):
     refinement cannot add new reserve priorities. Empty checkpoints retain every end.
 
     Opted-in batteries initially below reserve target their configured reserve.
-    Active calibration charges target full capacity. Fix each proven optimum
-    before advancing and stop once all participating targets are restored.
+    A calibration charge without a scheduled completion boundary targets full
+    capacity. The calibration priority stage handles scheduled holds. Fix each
+    proven optimum before advancing and stop once all participating targets
+    are restored.
     Shared limits can require choosing which battery recovers first. Monetary
     optimization breaks ties only inside the proven aggregate shortfall profile.
     The same wall-clock budget covers every stage. An unproven priority returns
@@ -92,7 +94,7 @@ def prioritize_reserve(model, problem: InstallationProblem, deadline):
     ):
         raise ValueError("Rejected reserve priority precision")
     try:
-        columns, issue = _restore_checkpoints(context, native, problem, units, deadline)
+        columns, issue = _restore_checkpoints(context, problem, units, deadline)
         if issue is not None:
             return issue
     finally:
@@ -108,25 +110,23 @@ def prioritize_reserve(model, problem: InstallationProblem, deadline):
 
 
 def _reserve_targets(problem):
-    """Choose opted-in reserve shortfalls and full-capacity calibration targets."""
-    return [
-        (
-            "bat:" + battery_item.device_id,
-            battery_item.battery.capacity_kwh
-            if battery_item.calibration_charge
-            else battery_item.battery.minimum_kwh,
-        )
-        for battery_item in problem.batteries
-        if battery_item.calibration_charge
-        or (
-            battery_item.battery.recover_reserve
-            and battery_item.battery.initial_kwh < battery_item.battery.minimum_kwh
-        )
-    ]
+    """Select opted-in reserve shortfalls and calibration charges without a due date."""
+    targets = []
+    for unit in problem.batteries:
+        battery = unit.battery
+        if unit.calibration_charge and unit.calibration_due_at is None:
+            target = battery.capacity_kwh
+        elif battery.recover_reserve and battery.initial_kwh < battery.minimum_kwh:
+            target = battery.minimum_kwh
+        else:
+            continue
+        targets.append(("bat:" + unit.device_id, target))
+    return targets
 
 
-def _restore_checkpoints(context, native, problem, units, deadline):
+def _restore_checkpoints(context, problem, units, deadline):
     """Lock each proved aggregate optimum before progressing to the next original boundary."""
+    native = context.native
     checkpoints = set(problem.reserve_checkpoints)
     for interval_index in range(len(problem.intervals)):
         step = problem.intervals[interval_index]

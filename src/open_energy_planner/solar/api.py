@@ -369,40 +369,48 @@ def register(app, runtime, live, lock, persist, snapshot, membership):
                     retry_seconds = (runtime.retry_after - datetime.now(UTC)).total_seconds()
             return max(SOLAR_WORKER_POLL_SECONDS, round(retry_seconds))
 
-        async def update():
-            """Install only results matching current immutable inputs, with bounded retry on failure."""
-            while True:
-                job = None
-                activity = None
-                try:
-                    await _restore_solar_evidence(runtime, lock)
-                    async with lock:
-                        job = runtime.job(datetime.now(UTC))
-                        context = activity_context(job[1]) if job else None
-                    if job:
-                        activity = (
-                            await events.start(
-                                "solar", "training", "Update solar forecast", context=context
-                            )
-                            if events
-                            else None
+        async def publish_failure(job, activity):
+            """Close an owned failed attempt and record its current bounded retry."""
+            if events and job and activity in events.running:
+                await events.finish(
+                    activity,
+                    Outcome.FAILED,
+                    "Solar forecast update failed. Retaining only valid forecasts. Planning still requires usable solar data.",
+                )
+            return await record_failure(job)
+
+        async def run_update():
+            """Restore captured evidence and install at most one current forecast."""
+            job = None
+            activity = None
+            try:
+                await _restore_solar_evidence(runtime, lock)
+                async with lock:
+                    job = runtime.job(datetime.now(UTC))
+                    context = activity_context(job[1]) if job else None
+                if job:
+                    activity = (
+                        await events.start(
+                            "solar", "training", "Update solar forecast", context=context
                         )
-                        result = await worker(runtime, job)
-                        installed, usable = await install_result(result, activity)
-                        if activity:
-                            await publish_result(activity, installed, usable)
-                except Exception:
-                    if events and job and activity in events.running:
-                        await events.finish(
-                            activity,
-                            Outcome.FAILED,
-                            "Solar forecast update failed. Retaining only valid forecasts. Planning still requires usable solar data.",
-                        )
-                    retry_seconds = await record_failure(job)
-                    forecast_logger.exception(
-                        "Retaining only valid forecasts. Planning still requires usable solar data.",
-                        retry_seconds=retry_seconds,
+                        if events
+                        else None
                     )
+                    result = await worker(runtime, job)
+                    installed, usable = await install_result(result, activity)
+                    if activity:
+                        await publish_result(activity, installed, usable)
+            except Exception:
+                retry_seconds = await publish_failure(job, activity)
+                forecast_logger.exception(
+                    "Retaining only valid forecasts. Planning still requires usable solar data.",
+                    retry_seconds=retry_seconds,
+                )
+
+        async def update():
+            """Poll availability and refresh due Solar work at the existing cadence."""
+            while True:
+                await run_update()
                 if events:
                     await publish_status()
                 await asyncio.sleep(SOLAR_WORKER_POLL_SECONDS)

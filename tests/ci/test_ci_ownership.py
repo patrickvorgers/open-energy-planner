@@ -4,6 +4,7 @@ import ast
 import importlib.util
 import re
 import sys
+from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
 import pytest
@@ -16,6 +17,7 @@ from script.ci.ci_scope import (
     path_profile,
     selected_suites,
 )
+from tests.ci.source_guard import python_sources, python_tree
 
 ROOT = Path(__file__).resolve().parents[2]
 READ_ONLY_FORBIDDEN_ATTRIBUTES = frozenset(
@@ -171,33 +173,220 @@ PROOF_EXECUTION_ATTRIBUTES = PROOF_DYNAMIC_NAMES | {
 }
 
 
-def unreviewed_query_execution(node, tree):
-    """Permit execute access only as a direct call with a reviewed inline Select expression."""
-    if not isinstance(node, ast.Attribute) or node.attr != "execute":
-        return False
-    call = next(
-        (
-            candidate
-            for candidate in ast.walk(tree)
-            if isinstance(candidate, ast.Call) and candidate.func is node
-        ),
-        None,
-    )
-    statement = call.args[0] if call is not None and call.args else None
-    while isinstance(statement, ast.Call) and isinstance(statement.func, ast.Attribute):
-        statement = statement.func.value
-    select_names = {
+def _execute_statement(node, tree):
+    """Return the first argument of the direct call owning this execution access."""
+    for candidate in ast.walk(tree):
+        if isinstance(candidate, ast.Call) and candidate.func is node:
+            return candidate.args[0] if candidate.args else None
+    return None
+
+
+def _reviewed_select_names(tree):
+    """Collect exactly the local bindings of SQLAlchemy's reviewed read constructor."""
+    return {
         alias.asname or alias.name
         for imported in ast.walk(tree)
         if isinstance(imported, ast.ImportFrom) and imported.module == "sqlalchemy"
         for alias in imported.names
         if alias.name == "select"
     }
-    return not (
-        isinstance(statement, ast.Call)
-        and isinstance(statement.func, ast.Name)
-        and statement.func.id in select_names
-    )
+
+
+def unreviewed_query_execution(node, tree):
+    """Permit execute access only as a direct call with a reviewed inline Select expression."""
+    if not isinstance(node, ast.Attribute) or node.attr != "execute":
+        return False
+    statement = _execute_statement(node, tree)
+    while isinstance(statement, ast.Call) and isinstance(statement.func, ast.Attribute):
+        statement = statement.func.value
+    if not isinstance(statement, ast.Call) or not isinstance(statement.func, ast.Name):
+        return True
+    return statement.func.id not in _reviewed_select_names(tree)
+
+
+@dataclass(frozen=True)
+class _OwnershipPolicy:
+    """Keep the same capabilities and forbidden owners across one dependency traversal."""
+
+    forbidden: set[str] | frozenset[str]
+    ingress_reader: bool
+    diagnostics_reader: bool
+    environment_reader: bool
+    query_reader: bool
+    proof_reader: bool
+
+    def reviewed_import(self, base):
+        """Return the sole reviewed import for an enabled reader capability."""
+        if base == "open_energy_planner.ingress" and self.ingress_reader:
+            return "prefix"
+        if base == "os" and self.environment_reader:
+            return "environ"
+        if base == "sqlalchemy" and self.query_reader:
+            return "select"
+        return None
+
+    def rejects_owner(self, name):
+        """Apply the exact module and descended-owner restriction."""
+        return any(name == owner or name.startswith(owner + ".") for owner in self.forbidden)
+
+    def rejects_access(self, name):
+        """Distinguish permitted diagnostics reads from platform startup dependencies."""
+        diagnostics = "open_energy_planner.runtime.diagnostics"
+        if self.diagnostics_reader and (name == diagnostics or name.startswith(diagnostics + ".")):
+            return False
+        return self.rejects_owner(name)
+
+
+def _import_base(node, module):
+    """Resolve relative imported names without importing Python modules."""
+    base = node.module or ""
+    if node.level:
+        return importlib.util.resolve_name("." * node.level + base, module.rpartition(".")[0])
+    return base
+
+
+def _raw_sql_call(node, policy):
+    """Recognize explicitly blocked SQL text and direct literal execution."""
+    if not isinstance(node.func, ast.Attribute):
+        return False
+    if "sqlalchemy" not in policy.forbidden and "sqlalchemy.text" not in policy.forbidden:
+        return False
+    if node.func.attr == "text":
+        return True
+    if node.func.attr != "execute" or not node.args:
+        return False
+    statement = node.args[0]
+    return isinstance(statement, ast.Constant) and isinstance(statement.value, str)
+
+
+def _from_import_access(node, module, policy):
+    """Expand imports unless every requested binding is the reviewed reader."""
+    base = _import_base(node, module)
+    reviewed = policy.reviewed_import(base)
+    if reviewed is not None and all(alias.name == reviewed for alias in node.names):
+        return base, []
+    return base, [base, *(base + "." + alias.name for alias in node.names)]
+
+
+def _direct_call_access(node, policy):
+    """Recognize forbidden direct call names and literal SQL access."""
+    if isinstance(node.func, ast.Name) and node.func.id in policy.forbidden:
+        return [node.func.id]
+    return ["sqlalchemy.text"] if _raw_sql_call(node, policy) else []
+
+
+def _node_access(node, tree, module, policy):
+    """Return the import base and the names reached by one syntax-tree node."""
+    if isinstance(node, ast.Import):
+        return None, [alias.name for alias in node.names]
+    if isinstance(node, ast.ImportFrom):
+        return _from_import_access(node, module, policy)
+    if isinstance(node, ast.Call):
+        return None, _direct_call_access(node, policy)
+    if policy.query_reader and unreviewed_query_execution(node, tree):
+        return None, ["sqlalchemy.text"]
+    if isinstance(node, ast.Attribute) and node.attr in policy.forbidden:
+        return None, [node.attr]
+    return None, []
+
+
+def _reviewed_metadata_import(base, name, sources):
+    """Recognize standard-library and reachable local imports for a proof owner."""
+    if name.split(".")[0] in PROOF_STDLIB:
+        return True
+    return (name if base is None else base) in sources
+
+
+def _execution_attribute(name):
+    """Reject capable attributes even when they are accessed through an alias."""
+    if name in PROOF_EXECUTION_ATTRIBUTES or name.startswith(("exec", "spawn", "popen", "fork")):
+        return True
+    return name.startswith("__") and name != "__init__"
+
+
+def _platform_endpoint(node):
+    """Identify a literal platform socket or credential boundary in parsed source."""
+    if not isinstance(node, ast.Constant) or not isinstance(node.value, str):
+        return None
+    if node.value in {"SUPERVISOR_TOKEN", "supervisor/api"}:
+        return node.value
+    return node.value if node.value.startswith("http://supervisor") else None
+
+
+def _access_name(value):
+    """Treat aliases of SQLAlchemy text as the same blocked raw SQL capability."""
+    if value.startswith("sqlalchemy.") and value.endswith(".text"):
+        return "sqlalchemy.text"
+    return value
+
+
+class _OwnershipScan:
+    """Follow source imports and their implicit packages exactly once per policy."""
+
+    def __init__(self, sources, visited, policy):
+        """Retain the source inventory and caller's visit state for this walk."""
+        self.sources = sources
+        self.visited = visited
+        self.policy = policy
+
+    def _follow(self, names, *, include_leaf):
+        """Inspect the named packages in prefix order, including their initializers."""
+        for name in names:
+            parts = name.split(".")
+            limit = len(parts) + int(include_leaf)
+            for depth in range(1, limit):
+                imported = ".".join(parts[:depth])
+                if imported in self.sources:
+                    yield from self.dependencies(*self.sources[imported])
+
+    def _proof_capability(self, node, base, names, violations):
+        """Review the exact named metadata exports and retain any ancestor package checks."""
+        if not all(alias.name in PROOF_CAPABILITIES[base] for alias in node.names):
+            violations.append(base + ": unreviewed capability")
+        if self.policy.rejects_owner(base):
+            return names
+        return [base.rpartition(".")[0]] if base.startswith("script.") else []
+
+    def _proof_imports(self, node, base, names, violations):
+        """Keep reviewed metadata exports separate from ordinary import traversal."""
+        if isinstance(node, ast.ImportFrom):
+            if any(alias.name in PROOF_DYNAMIC_NAMES for alias in node.names):
+                violations.append(base + ": execution module export")
+            if base in PROOF_CAPABILITIES:
+                return self._proof_capability(node, base, names, violations)
+        for name in names:
+            if not _reviewed_metadata_import(base, name, self.sources):
+                violations.append(name + ": unreviewed import")
+        return names
+
+    def _proof_access(self, node, base, names, violations):
+        """Check metadata imports and forbidden dynamic execution before dependency traversal."""
+        if isinstance(node, (ast.Import, ast.ImportFrom)):
+            return self._proof_imports(node, base, names, violations)
+        if isinstance(node, ast.Name) and node.id in PROOF_DYNAMIC_NAMES:
+            violations.append(node.id + ": dynamic execution")
+        if isinstance(node, ast.Attribute) and _execution_attribute(node.attr):
+            violations.append(node.attr + ": execution access")
+        return names
+
+    def dependencies(self, source, module):
+        """Report direct and transitive violations in the existing syntax traversal order."""
+        if module in self.visited:
+            return []
+        self.visited.add(module)
+        violations = list(self._follow([module.removesuffix(".__init__")], include_leaf=False))
+        tree = python_tree(source)
+        for node in ast.walk(tree):
+            base, names = _node_access(node, tree, module, self.policy)
+            if self.policy.proof_reader:
+                names = self._proof_access(node, base, names, violations)
+            names = [_access_name(name) for name in names]
+            violations.extend(name for name in names if self.policy.rejects_access(name))
+            violations.extend(self._follow(names, include_leaf=True))
+            endpoint = _platform_endpoint(node)
+            if endpoint is not None:
+                violations.append(endpoint)
+        return violations
 
 
 def lifecycle_dependencies(
@@ -229,172 +418,33 @@ def lifecycle_dependencies(
 
     Dynamic imports beyond the checked forbidden builtins are not proven absent.
     """
-    sources = {} if sources is None else sources
-    forbidden = LIFECYCLE_MODULES if forbidden is None else forbidden
-    visited = set() if visited is None else visited
-    if module in visited:
-        return []
-    visited.add(module)
-    violations = []
-    package_parts = module.removesuffix(".__init__").split(".")
-    for depth in range(1, len(package_parts)):
-        ancestor = ".".join(package_parts[:depth])
-        if ancestor in sources:
-            ancestor_source, ancestor_module = sources[ancestor]
-            violations.extend(
-                lifecycle_dependencies(
-                    ancestor_source,
-                    ancestor_module,
-                    sources,
-                    visited,
-                    ingress_reader=ingress_reader,
-                    diagnostics_reader=diagnostics_reader,
-                    environment_reader=environment_reader,
-                    query_reader=query_reader,
-                    proof_reader=proof_reader,
-                    forbidden=forbidden,
-                )
-            )
-    tree = ast.parse(source)
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            names = [alias.name for alias in node.names]
-        elif isinstance(node, ast.ImportFrom):
-            base = node.module or ""
-            if node.level:
-                base = importlib.util.resolve_name(
-                    "." * node.level + base, module.rpartition(".")[0]
-                )
-            names = [base, *(base + "." + alias.name for alias in node.names)]
-            # Rendering may consume the existing trust decision, never own it.
-            if (
-                ingress_reader
-                and base == "open_energy_planner.ingress"
-                and all(alias.name == "prefix" for alias in node.names)
-            ):
-                names = []
-            if (
-                environment_reader
-                and base == "os"
-                and all(alias.name == "environ" for alias in node.names)
-            ):
-                names = []
-            if (
-                query_reader
-                and base == "sqlalchemy"
-                and all(alias.name == "select" for alias in node.names)
-            ):
-                names = []
-        elif (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Name)
-            and node.func.id in forbidden
-        ):
-            names = [node.func.id]
-        elif (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "text"
-            and ("sqlalchemy" in forbidden or "sqlalchemy.text" in forbidden)
-        ):
-            # Raw SQL does not qualify for the read-only owner, regardless of import alias.
-            names = ["sqlalchemy.text"]
-        elif (
-            (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "execute"
-                and node.args
-                and isinstance(node.args[0], ast.Constant)
-                and isinstance(node.args[0].value, str)
-                and ("sqlalchemy" in forbidden or "sqlalchemy.text" in forbidden)
-            )
-            or query_reader
-            and unreviewed_query_execution(node, tree)
-        ):
-            names = ["sqlalchemy.text"]
-        elif isinstance(node, ast.Attribute) and node.attr in forbidden:
-            names = [node.attr]
-        else:
-            names = []
-        if proof_reader:
-            if isinstance(node, (ast.Import, ast.ImportFrom)):
-                if isinstance(node, ast.ImportFrom) and any(
-                    alias.name in PROOF_DYNAMIC_NAMES for alias in node.names
-                ):
-                    violations.append(base + ": execution module export")
-                if isinstance(node, ast.ImportFrom) and base in PROOF_CAPABILITIES:
-                    if not all(alias.name in PROOF_CAPABILITIES[base] for alias in node.names):
-                        violations.append(base + ": unreviewed capability")
-                    # These owners keep broad CI and own their own process dependencies.
-                    if not any(
-                        base == owner or base.startswith(owner + ".") for owner in forbidden
-                    ):
-                        names = [base.rpartition(".")[0]] if base.startswith("script.") else []
-                else:
-                    for name in names:
-                        if name.split(".")[0] not in PROOF_STDLIB and not (
-                            isinstance(node, ast.Import)
-                            and name in sources
-                            or isinstance(node, ast.ImportFrom)
-                            and base in sources
-                        ):
-                            violations.append(name + ": unreviewed import")
-            if isinstance(node, ast.Name) and node.id in PROOF_DYNAMIC_NAMES:
-                violations.append(node.id + ": dynamic execution")
-            if isinstance(node, ast.Attribute) and (
-                node.attr in PROOF_EXECUTION_ATTRIBUTES
-                or node.attr.startswith(("exec", "spawn", "popen", "fork"))
-                or node.attr.startswith("__")
-                and node.attr != "__init__"
-            ):
-                violations.append(node.attr + ": execution access")
-        names = [
-            "sqlalchemy.text" if name.startswith("sqlalchemy.") and name.endswith(".text") else name
-            for name in names
-        ]
-        violations.extend(
-            name
-            for name in names
-            if any(name == owner or name.startswith(owner + ".") for owner in forbidden)
-            and not (
-                diagnostics_reader
-                and (
-                    name == "open_energy_planner.runtime.diagnostics"
-                    or name.startswith("open_energy_planner.runtime.diagnostics.")
-                )
-            )
-        )
-        for name in names:
-            imported_parts = name.split(".")
-            for depth in range(1, len(imported_parts) + 1):
-                imported_name = ".".join(imported_parts[:depth])
-                if imported_name in sources:
-                    imported_source, imported_module = sources[imported_name]
-                    violations.extend(
-                        lifecycle_dependencies(
-                            imported_source,
-                            imported_module,
-                            sources,
-                            visited,
-                            ingress_reader=ingress_reader,
-                            diagnostics_reader=diagnostics_reader,
-                            environment_reader=environment_reader,
-                            query_reader=query_reader,
-                            proof_reader=proof_reader,
-                            forbidden=forbidden,
-                        )
-                    )
-        if (
-            isinstance(node, ast.Constant)
-            and isinstance(node.value, str)
-            and (
-                node.value in {"SUPERVISOR_TOKEN", "supervisor/api"}
-                or node.value.startswith("http://supervisor")
-            )
-        ):
-            violations.append(node.value)
-    return violations
+    policy = _OwnershipPolicy(
+        forbidden=LIFECYCLE_MODULES if forbidden is None else forbidden,
+        ingress_reader=ingress_reader,
+        diagnostics_reader=diagnostics_reader,
+        environment_reader=environment_reader,
+        query_reader=query_reader,
+        proof_reader=proof_reader,
+    )
+    scan = _OwnershipScan(
+        {} if sources is None else sources,
+        set() if visited is None else visited,
+        policy,
+    )
+    return scan.dependencies(source, module)
+
+
+def _index_source_packages(*packages):
+    """Read each source once for a check and keep its path and module identities."""
+    by_path = {}
+    for parent, package in packages:
+        for path, source in python_sources(package):
+            module = path.relative_to(parent).with_suffix("").as_posix().replace("/", ".")
+            by_path[path] = (source, module)
+    by_module = {
+        module.removesuffix(".__init__"): (text, module) for text, module in by_path.values()
+    }
+    return by_path, by_module
 
 
 def test_domains_and_example_provisioning_do_not_own_platform_control():
@@ -404,19 +454,18 @@ def test_domains_and_example_provisioning_do_not_own_platform_control():
     directories.append(ROOT / "src/open_energy_planner/home_assistant")
     directories.append(ROOT / "src/open_energy_planner/frontend")
     directories.append(ROOT / "src/open_energy_planner/runtime/diagnostics")
-    sources = {}
-    for parent in (ROOT / "src", ROOT):
-        package = parent / ("open_energy_planner" if parent.name == "src" else "script")
-        for path in package.rglob("*.py"):
-            module = path.relative_to(parent).with_suffix("").as_posix().replace("/", ".")
-            sources[module.removesuffix(".__init__")] = (path.read_text(encoding="utf-8"), module)
+    production = ROOT / "src"
+    by_path, sources = _index_source_packages(
+        (production, production / "open_energy_planner"), (ROOT, ROOT / "script")
+    )
     failures = []
     for directory in directories:
-        for path in directory.rglob("*.py"):
+        for path, (text, module) in by_path.items():
+            if not path.is_relative_to(directory):
+                continue
             relative = path.relative_to(ROOT).as_posix().removeprefix("src/")
-            module = relative.removesuffix(".py").replace("/", ".")
             dependencies = lifecycle_dependencies(
-                path.read_text(encoding="utf-8"),
+                text,
                 module,
                 sources,
                 ingress_reader=relative.startswith("open_energy_planner/frontend/"),
@@ -473,10 +522,7 @@ def test_frontend_can_read_ingress_prefix_but_cannot_own_platform_control():
 def test_native_calculation_and_solver_areas_keep_independent_boundaries():
     """New native files keep focused coverage only while transitive dependencies remain outside storage and HA transports."""
     production = ROOT / "src"
-    sources = {}
-    for path in production.rglob("*.py"):
-        module = path.relative_to(production).with_suffix("").as_posix().replace("/", ".")
-        sources[module.removesuffix(".__init__")] = (path.read_text(encoding="utf-8"), module)
+    by_path, sources = _index_source_packages((production, production))
     storage_modules = {module for module in sources if "storage" in module.split(".")}
     failures = []
     for directory in (*CALCULATION_DIRECTORIES, *NATIVE_SOLVER_DIRECTORIES):
@@ -485,10 +531,12 @@ def test_native_calculation_and_solver_areas_keep_independent_boundaries():
             if directory in NATIVE_SOLVER_DIRECTORIES
             else CALCULATION_FORBIDDEN_MODULES
         ) | storage_modules
-        for path in (production / "open_energy_planner" / directory).rglob("*.py"):
-            module = path.relative_to(production).with_suffix("").as_posix().replace("/", ".")
+        root = production / "open_energy_planner" / directory
+        for path, (text, module) in by_path.items():
+            if not path.is_relative_to(root):
+                continue
             dependencies = lifecycle_dependencies(
-                path.read_text(encoding="utf-8"),
+                text,
                 module,
                 sources,
                 environment_reader=directory in NATIVE_SOLVER_DIRECTORIES,
@@ -567,24 +615,24 @@ def test_calculation_guard_rejects_private_file_writes():
         )
 
 
+def _os_attribute_name(node):
+    """Recognize an attribute directly owned by the explicit os reference."""
+    if not isinstance(node, ast.Attribute) or not isinstance(node.value, ast.Name):
+        return None
+    return node.attr if node.value.id == "os" else None
+
+
 def writes_private_file(source):
     """Recognize direct OS writes and explicit writable open flags used by private bootstrap owners."""
-    for node in ast.walk(ast.parse(source)):
-        if not (
-            isinstance(node, ast.Call)
-            and isinstance(node.func, ast.Attribute)
-            and isinstance(node.func.value, ast.Name)
-            and node.func.value.id == "os"
-        ):
+    write_flags = {"O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC", "O_APPEND"}
+    for node in ast.walk(python_tree(source)):
+        if not isinstance(node, ast.Call):
             continue
-        if node.func.attr in {"replace", "fsync", "write"}:
+        name = _os_attribute_name(node.func)
+        if name in {"replace", "fsync", "write"}:
             return True
-        if node.func.attr == "open" and any(
-            isinstance(flag, ast.Attribute)
-            and isinstance(flag.value, ast.Name)
-            and flag.value.id == "os"
-            and flag.attr in {"O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC", "O_APPEND"}
-            for flag in ast.walk(node)
+        if name == "open" and any(
+            _os_attribute_name(flag) in write_flags for flag in ast.walk(node)
         ):
             return True
     return False
@@ -593,8 +641,8 @@ def writes_private_file(source):
 def test_private_bootstrap_writers_keep_real_lifecycle_acceptance():
     """Atomic bootstrap writes remain under an installation owner, including future helpers."""
     writers = []
-    for path in (ROOT / "src/open_energy_planner").rglob("*.py"):
-        if writes_private_file(path.read_text()):
+    for path, source in python_sources(ROOT / "src/open_energy_planner"):
+        if writes_private_file(source):
             writers.append(path)
             suites = selected_suites(path_profile(PurePosixPath(path.relative_to(ROOT).as_posix())))
             assert "supervisor" in suites, path
@@ -687,16 +735,11 @@ def test_forecast_admission_policy_has_no_runtime_or_transport_dependencies():
     """The cheap shared freshness policy cannot acquire storage, HA or process behavior."""
     path = ROOT / "src/open_energy_planner/installation/forecast_policy.py"
     production = ROOT / "src"
-    sources = {}
-    for source_path in production.rglob("*.py"):
-        module = source_path.relative_to(production).with_suffix("").as_posix().replace("/", ".")
-        sources[module.removesuffix(".__init__")] = (
-            source_path.read_text(encoding="utf-8"),
-            module,
-        )
+    by_path, sources = _index_source_packages((production, production))
+    text, module = by_path[path]
     assert not lifecycle_dependencies(
-        path.read_text(encoding="utf-8"),
-        "open_energy_planner.installation.forecast_policy",
+        text,
+        module,
         sources=sources,
         forbidden=CALCULATION_FORBIDDEN_MODULES,
     )
@@ -723,7 +766,7 @@ def query_writes(source):
     """Recognize SQL, schema and raw-connection mutation entry points in read-only query owners."""
     forbidden = READ_ONLY_FORBIDDEN_ATTRIBUTES | {"text"}
     violations = []
-    tree = ast.parse(source)
+    tree = python_tree(source)
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute) and node.attr in forbidden:
             violations.append(node.attr)
@@ -740,17 +783,13 @@ def test_read_only_query_owners_cannot_acquire_writes_or_runtime_adapters():
         | READ_ONLY_FORBIDDEN_ATTRIBUTES
     )
     production = ROOT / "src"
-    sources = {}
-    for path in production.rglob("*.py"):
-        module = path.relative_to(production).with_suffix("").as_posix().replace("/", ".")
-        sources[module.removesuffix(".__init__")] = (path.read_text(encoding="utf-8"), module)
+    by_path, sources = _index_source_packages((production, production))
+    app_sources = production / "open_energy_planner"
     owners = []
-    for path in (production / "open_energy_planner").rglob("*.py"):
-        if not {"storage", "queries"} <= set(path.parts):
+    for path, (source, module) in by_path.items():
+        if not path.is_relative_to(app_sources) or not {"storage", "queries"} <= set(path.parts):
             continue
         owners.append(path)
-        source = path.read_text(encoding="utf-8")
-        module = path.relative_to(production).with_suffix("").as_posix().replace("/", ".")
         assert not query_writes(source), path
         assert not lifecycle_dependencies(
             source, module, sources, forbidden=forbidden, query_reader=True
@@ -900,11 +939,10 @@ def test_read_only_query_guard_accepts_only_the_reviewed_select_import():
 
 def test_proof_owners_only_consume_reviewed_metadata_capabilities():
     """Cheap proof modules and transitive helpers cannot acquire workload execution dependencies."""
-    sources = {}
-    for parent, package in ((ROOT, "script"), (ROOT / "src", "open_energy_planner")):
-        for path in (parent / package).rglob("*.py"):
-            module = path.relative_to(parent).with_suffix("").as_posix().replace("/", ".")
-            sources[module.removesuffix(".__init__")] = (path.read_text(encoding="utf-8"), module)
+    production = ROOT / "src"
+    _, sources = _index_source_packages(
+        (ROOT, ROOT / "script"), (production, production / "open_energy_planner")
+    )
     failures = {}
     for name in PROOF_CI_FILES:
         module = name.removesuffix(".py").replace("/", ".")
@@ -1030,10 +1068,7 @@ def pure_ci_dependencies(source, module, sources=None):
 
 def test_pure_ci_group_and_ha_owners_have_no_process_or_workload_dependencies():
     """Group definitions and HA partition/argument rules remain pure through every local helper."""
-    sources = {}
-    for path in (ROOT / "script").rglob("*.py"):
-        module = path.relative_to(ROOT).with_suffix("").as_posix().replace("/", ".")
-        sources[module.removesuffix(".__init__")] = (path.read_text(encoding="utf-8"), module)
+    _, sources = _index_source_packages((ROOT, ROOT / "script"))
     for module in (
         "script.ci.ci_groups",
         "script.ci.ha_suites",

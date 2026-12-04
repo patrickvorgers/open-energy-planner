@@ -30,6 +30,16 @@ def validate_quantity(value, lower, upper):
         raise ValueError("Invalid weather quantity")
 
 
+def bounded_hourly_columns(times, values, maximum_hours):
+    """Recognize aligned provider timestamp and measurement lists within their limit."""
+    return (
+        isinstance(times, list)
+        and isinstance(values, list)
+        and len(times) == len(values)
+        and len(times) <= maximum_hours
+    )
+
+
 @dataclass(frozen=True)
 class WeatherHour:
     """Mean weather for [start,start+1h), normalized from provider end-labelled radiation."""

@@ -120,3 +120,56 @@ def test_immutable_source_reader_rejects_non_sha_before_starting_git(
     monkeypatch.setattr(proof_git.subprocess, "run", unexpected)
     with pytest.raises(proof_git.VerificationError, match="immutable 40-character commit SHA"):
         proof_git.immutable_test_sources(revision, tmp_path)
+
+
+@pytest.mark.parametrize("failure", [None, "missing", "submodule", "wrong_blob", "trailing"])
+def test_named_source_reader_keeps_exact_git_paths_and_reads_one_batch(
+    monkeypatch, tmp_path, failure
+):
+    """Match literal paths, preserve raw bytes, and reject incomplete or unexpected Git data."""
+    revision = "a" * 40
+    first = "src/cost model.py"
+    second = "src/line\nrevision.js"
+    blobs = [(first, b"1" * 40, b"\xef\xbb\xbfdef model():\n    pass\n"), (second, b"2" * 40, b"")]
+    calls = []
+
+    def read(command, **options):
+        """Show baseline tree and blob protocol bytes with no working-tree or network source."""
+        calls.append(command)
+        assert options["cwd"] == tmp_path
+        assert options["timeout"] == 60 and options["check"]
+        if command[1] == "ls-tree":
+            listing = [b"100644 blob " + b"3" * 40 + b"\tignored-\xff.py\0"]
+            for name, digest, _ in blobs:
+                if failure == "missing" and name == second:
+                    continue
+                metadata = (
+                    b"160000 commit "
+                    if failure == "submodule" and name == second
+                    else b"100644 blob "
+                )
+                listing.append(metadata + digest + b"\t" + name.encode() + b"\0")
+            output = b"".join(listing)
+        else:
+            assert options["input"] == b"1" * 40 + b"\n" + b"2" * 40 + b"\n"
+            output = b""
+            for name, digest, content in blobs:
+                if failure == "wrong_blob" and name == second:
+                    digest = b"3" * 40
+                output += digest + f" blob {len(content)}\n".encode() + content + b"\n"
+            if failure == "trailing":
+                output += b"extra"
+        return subprocess.CompletedProcess(command, 0, stdout=output)
+
+    monkeypatch.setattr(proof_git.subprocess, "run", read)
+    if failure:
+        with pytest.raises(ValueError):
+            proof_git.immutable_named_sources(revision, tmp_path, [second, first, second])
+    else:
+        assert proof_git.immutable_named_sources(revision, tmp_path, [second, first, second]) == {
+            name: content for name, _, content in blobs
+        }
+    expected = [["git", "ls-tree", "-rz", revision, "--"]]
+    if failure not in {"missing", "submodule"}:
+        expected.append(["git", "cat-file", "--batch"])
+    assert calls == expected

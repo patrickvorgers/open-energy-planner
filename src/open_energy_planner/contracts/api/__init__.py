@@ -113,6 +113,89 @@ def _effective_price_fields(period):
     }
 
 
+def _negative_recorder_meters(seeds, evidence):
+    """Select the original Recorder members below their fixed active references."""
+    active_periods = {(item.rule_id, item.period_start) for item in evidence}
+    names = {
+        meter.statistic_id
+        for seed in seeds
+        if (seed.rule_id, seed.period_start) in active_periods and seed.statistics
+        for meter in seed.statistics.series
+        if meter.latest_sum < meter.reference_sum
+    }
+    return tuple(sorted(names))
+
+
+def _confirmation_seed(book, rule_id, period_start):
+    """Match the current saved book to the exact opening shown in the budget row."""
+    if book is None:
+        return None
+    return next(
+        (
+            seed
+            for seed in book.seeds
+            if seed.rule_id == rule_id and seed.period_start.isoformat() == period_start
+        ),
+        None,
+    )
+
+
+def _price_period_at(contract, instant):
+    """Select exactly the half-open saved supplier period containing this UTC instant."""
+    return next(
+        (
+            version
+            for version in contract.periods
+            if version.effective_from <= instant
+            and (version.effective_until is None or instant < version.effective_until)
+        ),
+        None,
+    )
+
+
+def _effective_bonus_version(versions, now):
+    """Show the current revision, or the earliest scheduled revision for a future supplier."""
+    return next((rule for rule in reversed(versions) if rule.effective_from <= now), versions[0])
+
+
+async def _bonus_confirmation_body(request):
+    """Decode the single optimistic statistics-confirmation wire contract."""
+    try:
+        body = await request.json()
+    except (ValueError, TypeError):
+        raise web.HTTPBadRequest(text="Invalid bonus confirmation") from None
+    if not isinstance(body, dict) or set(body) != {
+        "rule_id",
+        "used_kwh",
+        "contract_version",
+        "reference_version",
+        "config_revision",
+    }:
+        raise web.HTTPBadRequest(text="Invalid bonus confirmation")
+    return body
+
+
+async def _history_report_body(request):
+    """Use the statistics-only request bound and reject any non-object body."""
+    try:
+        body = await request.clone(client_max_size=MAX_STATISTICS_REPORT_BYTES).json()
+        if not isinstance(body, dict):
+            raise TypeError("Invalid history report")
+    except (ValueError, TypeError):
+        raise web.HTTPBadRequest(text="Invalid history report") from None
+    return body
+
+
+def _unavailable_history_report(body):
+    """Distinguish a known transport outcome from actual submitted Recorder rows."""
+    return set(body) == {"request_version", "error"} and body["error"] in (
+        "recorder_unavailable",
+        "history_unavailable",
+        "history_missing",
+        "unsupported_statistics",
+    )
+
+
 class ContractAPI:
     """Own contract editing, explicit bonus seeds and bounded statistics requests under the shared app lock."""
 
@@ -181,39 +264,22 @@ class ContractAPI:
         """Report active-rule meters below their references, retaining unknown evidence as unavailable."""
         if self.contracts.issue or self.bonus_counters.issue:
             return None
-        if not self.contracts.current:
+        contract = self.contracts.current
+        active_bonus = contract.bonus_at(now) if contract else None
+        if active_bonus is None:
             return ()
-        active_bonus = self.contracts.current.bonus_at(now)
-        if not active_bonus:
-            return ()
-        if not self.bonus_counters.current or not self.live or not self.live.configuration:
+        book = self.bonus_counters.current
+        configuration = getattr(self.live, "configuration", None)
+        if not book or not configuration:
             return None
         try:
             evidence = BonusCompiler().current_evidence(
-                self.contracts.current,
-                now,
-                self.bonus_counters.current,
-                self.live.configuration,
-                self.live.report,
-                identities={active_bonus.rule_id},
+                contract, now, book, configuration, identities={active_bonus.rule_id}
             )
         except ValueError:
             # A separate blocker cannot confirm recovery of this statistics advisory.
             return None
-        periods = {
-            (budget_evidence.rule_id, budget_evidence.period_start) for budget_evidence in evidence
-        }
-        return tuple(
-            sorted(
-                {
-                    meter_reference.statistic_id
-                    for seed in self.bonus_counters.current.seeds
-                    if (seed.rule_id, seed.period_start) in periods and seed.statistics
-                    for meter_reference in seed.statistics.series
-                    if meter_reference.latest_sum < meter_reference.reference_sum
-                }
-            )
-        )
+        return _negative_recorder_meters(book.seeds, evidence)
 
     async def read_saved_contract(self, at):
         """Read the effective contract and measured bonus budget without requesting history."""
@@ -223,31 +289,27 @@ class ContractAPI:
             contract = self.contracts.current
             if contract is None:
                 return {"status": "not_configured"}
-            period = next(
-                (
-                    version
-                    for version in contract.periods
-                    if version.effective_from <= at
-                    and (version.effective_until is None or at < version.effective_until)
-                ),
-                None,
-            )
-            bonus = contract.bonus_at(at)
-            now = datetime.now(UTC)
-            active = contract.bonus_at(now)
-            return {
-                "status": "configured" if period is not None else "outside_contract_period",
-                "version": contract.version,
-                "currency": contract.currency,
-                "market_area": contract.market_area,
-                "price_rule": _effective_price_fields(period),
-                "bonus_rule": bonus_document(bonus) if bonus is not None else None,
-                "current_bonus_budget": self.bonus_budget_row(
-                    contract, active, self.bonus_counters.current, now
-                )
-                if active is not None
-                else None,
-            }
+            return self._saved_contract_view(contract, at, datetime.now(UTC))
+
+    def _saved_contract_view(self, contract, instant, now):
+        """Keep queried tariff and current measured budget as independent projections."""
+        period = _price_period_at(contract, instant)
+        bonus = contract.bonus_at(instant)
+        active = contract.bonus_at(now)
+        budget = (
+            self.bonus_budget_row(contract, active, self.bonus_counters.current, now)
+            if active is not None
+            else None
+        )
+        return {
+            "status": "configured" if period is not None else "outside_contract_period",
+            "version": contract.version,
+            "currency": contract.currency,
+            "market_area": contract.market_area,
+            "price_rule": _effective_price_fields(period),
+            "bonus_rule": bonus_document(bonus) if bonus is not None else None,
+            "current_bonus_budget": budget,
+        }
 
     async def contract_settings(self, _request):
         """Read current app-owned rules and cache diagnostics without changing any history."""
@@ -384,7 +446,7 @@ class ContractAPI:
                 _add_saved_budget_opening(row, seed)
             live = _budget_live_sources(self)
             evidence = BonusCompiler().current_evidence(
-                contract, now, book, live.configuration, live.report, identities={rule.rule_id}
+                contract, now, book, live.configuration, identities={rule.rule_id}
             )[0]
             row.update(
                 used_kwh=evidence.initial_kwh,
@@ -405,24 +467,7 @@ class ContractAPI:
         """
         async with self.lock:
             now = datetime.now(UTC)
-            rows = []
-            for versions in (
-                BonusCompiler().families(self.contracts.current).values()
-                if self.contracts.current
-                else ()
-            ):
-                chosen = next(
-                    (rule for rule in reversed(versions) if rule.effective_from <= now), versions[0]
-                )
-                row = self.bonus_budget_row(
-                    self.contracts.current, chosen, self.bonus_counters.current, now
-                )
-                active = self.contracts.current.bonus_at(now)
-                row["active"] = active is not None and chosen.rule_id == active.rule_id
-                self._add_budget_confirmation(row, chosen)
-                self._add_budget_meters(row, now)
-                await self._add_budget_opening_evidence(row, chosen)
-                rows.append(row)
+            rows = await self._budget_rows(now)
             try:
                 history_pending = (
                     self.history_issue is None and self.saved_history_request(now) is not None
@@ -443,28 +488,33 @@ class ContractAPI:
                 }
             )
 
+    async def _budget_rows(self, now):
+        """Build one row per supplier family under the caller's current budget lock."""
+        contract = self.contracts.current
+        if not contract:
+            return []
+        rows = []
+        active = contract.bonus_at(now)
+        for versions in BonusCompiler().families(contract).values():
+            chosen = _effective_bonus_version(versions, now)
+            row = self.bonus_budget_row(contract, chosen, self.bonus_counters.current, now)
+            row["active"] = active is not None and chosen.rule_id == active.rule_id
+            self._add_budget_confirmation(row, chosen)
+            self._add_budget_meters(row, now)
+            await self._add_budget_opening_evidence(row, chosen)
+            rows.append(row)
+        return rows
+
     def _add_budget_confirmation(self, row, chosen):
         """Offer a confirmation only for the current opening with an unresolved prefix."""
         row["confirmation"] = None
-        seed = next(
-            (
-                item
-                for item in (
-                    self.bonus_counters.current.seeds if self.bonus_counters.current else ()
-                )
-                if item.rule_id == chosen.rule_id
-                and item.period_start.isoformat() == row["period_start"]
-            ),
-            None,
-        )
+        if not row["active"] or row["issue"] != "bonus_statistics_prefix_required":
+            return
+        if not self.live or not self.live.configuration:
+            return
+        seed = _confirmation_seed(self.bonus_counters.current, chosen.rule_id, row["period_start"])
         basis = _unconfirmed_statistics(seed)
-        if (
-            row["active"]
-            and row["issue"] == "bonus_statistics_prefix_required"
-            and basis is not None
-            and self.live
-            and self.live.configuration
-        ):
+        if basis is not None:
             row["confirmation"] = {
                 "reference_version": basis.reference_version,
                 "config_revision": self.live.configuration.revision,
@@ -506,18 +556,7 @@ class ContractAPI:
 
     async def confirm_bonus_budget(self, request):
         """Confirm only the missing prefix bound to an immutable statistics reference."""
-        try:
-            body = await request.json()
-        except (ValueError, TypeError):
-            raise web.HTTPBadRequest(text="Invalid bonus confirmation") from None
-        if not isinstance(body, dict) or set(body) != {
-            "rule_id",
-            "used_kwh",
-            "contract_version",
-            "reference_version",
-            "config_revision",
-        }:
-            raise web.HTTPBadRequest(text="Invalid bonus confirmation")
+        body = await _bonus_confirmation_body(request)
         async with self.lock:
             contract = self.contracts.current
             book = self.bonus_counters.current
@@ -540,26 +579,7 @@ class ContractAPI:
     def _confirmed_budget(self, body, contract, book, now):
         """Bind an opening to its active annual period and current immutable reference."""
         try:
-            versions = BonusCompiler().families(contract)[body["rule_id"]]
-            chosen = next(
-                (rule for rule in reversed(versions) if rule.effective_from <= now), versions[0]
-            )
-            active = contract.bonus_at(now)
-            previous = next(
-                item
-                for item in (book.seeds if book else ())
-                if item.rule_id == chosen.rule_id
-                and item.period_start == versions[0].period_start(now)
-            )
-            basis = _unconfirmed_statistics(previous)
-            if (
-                active is None
-                or active.rule_id != chosen.rule_id
-                or basis is None
-                or self.bonus_budget_row(contract, chosen, book, now)["issue"]
-                != "bonus_statistics_prefix_required"
-            ):
-                raise web.HTTPConflict(text="Only an unavailable eligible budget can be confirmed")
+            previous, basis = self._eligible_budget_opening(contract, book, body["rule_id"], now)
             if (
                 body["reference_version"] != basis.reference_version
                 or body["config_revision"] != self.live.configuration.revision
@@ -582,6 +602,27 @@ class ContractAPI:
             raise web.HTTPBadRequest(
                 text="A valid missing-period volume and fresh export statistics are required"
             ) from None
+
+    def _eligible_budget_opening(self, contract, book, rule_id, now):
+        """Require one active prefix that is still eligible for manual confirmation."""
+        versions = BonusCompiler().families(contract)[rule_id]
+        chosen = _effective_bonus_version(versions, now)
+        active = contract.bonus_at(now)
+        previous = next(
+            item
+            for item in (book.seeds if book else ())
+            if item.rule_id == chosen.rule_id and item.period_start == versions[0].period_start(now)
+        )
+        basis = _unconfirmed_statistics(previous)
+        if (
+            active is None
+            or active.rule_id != chosen.rule_id
+            or basis is None
+            or self.bonus_budget_row(contract, chosen, book, now)["issue"]
+            != "bonus_statistics_prefix_required"
+        ):
+            raise web.HTTPConflict(text="Only an unavailable eligible budget can be confirmed")
+        return previous, basis
 
     def preview_history_request(self, now):
         """Borrow the existing integration history route without persisting or activating draft rules."""
@@ -633,24 +674,14 @@ class ContractAPI:
         for bounded series. Other routes retain their existing limits. Immutable references,
         checkpoints and history digests retain evidence without copying raw rows.
         """
-        try:
-            body = await request.clone(client_max_size=MAX_STATISTICS_REPORT_BYTES).json()
-            if not isinstance(body, dict):
-                raise TypeError("Invalid history report")
-        except (ValueError, TypeError):
-            raise web.HTTPBadRequest(text="Invalid history report") from None
+        body = await _history_report_body(request)
         async with self.lock:
             now = datetime.now(UTC)
             pending = self.history_request(now)
             if pending is None or body.get("request_version") != pending.version:
                 raise web.HTTPConflict(text="History request changed. Reload before importing")
             is_preview = self.saved_history_request(now) is None
-            if set(body) == {"request_version", "error"} and body["error"] in (
-                "recorder_unavailable",
-                "history_unavailable",
-                "history_missing",
-                "unsupported_statistics",
-            ):
+            if _unavailable_history_report(body):
                 await self._receive_unavailable_history(pending, body, now, is_preview)
             else:
                 await self._receive_statistics(pending, body, now, is_preview)

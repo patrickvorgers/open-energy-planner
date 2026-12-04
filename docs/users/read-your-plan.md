@@ -54,9 +54,17 @@ Above zero, the chart shows supply from solar production, grid import and batter
 
 The complete balance sums to zero before visual rounding or hiding series. Lines show SoC on the right axis. Bars show mean kW per quarter. Partial quarters identify their covered period in the tooltip.
 
+The Optimizer and Battery plan tooltips show calibration and its configured hold duration next to the battery name. The forecast assumes the planned charge and hold succeed. Home Assistant must provide measured completion before a new live plan can apply the post-calibration discharge.
+
 Hover over a date, focus it with the keyboard or tap it to see its energy totals. The **Optimizer** and **Battery self-consumption** day tooltips also show the expected benefit versus **Without battery** for the visible planned hours of that day. A negative amount means the scenario costs more than the baseline. The comparison uses the original plan's contract rates and displays **Unavailable** when comparable costs are missing.
 
 The blue **Zero on the meter** strip above the Optimizer time labels marks when the selected plan schedules that mode. Gaps mean it is inactive. Point to a blue block, focus it with the keyboard or tap it to see the full planned time range. The strip follows the visible chart range. Its schedule describes planned control, while the bars show expected energy flows.
+
+During calibration, the battery uses fixed power. The Optimizer forecast returns
+to the usual battery rules at the first full control interval after the expected
+hold end. This can include **Zero on the meter** when the battery reserve and
+forecast grid exchange allow it. Actual discharge and local regulation still
+require measured completion and a fresh plan.
 
 ### Read the ERE note on a charging interval
 
@@ -68,9 +76,22 @@ historical rates of charging and import before the first measurement posts.
 A manual charging session uses the normal EV request and replanning controls.
 OEP keeps the ERE estimate separate from supplier costs and battery **Savings**.
 
+In **Price inputs**, selecting a quarter with planned ERE charging shows
+**Import rate incl. ERE** directly below **Import rate**, mirroring the
+placement of **Export rate incl. bonus**. It subtracts the portion of the
+booking-period estimate allocated to the charging interval per participating
+EV kWh. It can include a partial credit or zero credit.
+If a quarter contains more than one charging fragment, these rates are
+weighted by the planned participating EV energy.
+
+Enable **Import rate incl. ERE** under **Chart series** to show the estimate as
+a dashed line during scheduled charging. The line is off by default. Supplier
+import rates, price rankings and energy costs continue to use the original
+electricity rates.
+
 ### Read the battery plan
 
-Open **Battery plan** under **Optimizer** to compare the batteries in the selected plan. Bars below zero show charging and bars above zero show discharging at the battery terminals. The lines show each battery's planned state of charge on the 0 to 100% scale. Batteries charging and discharging at the same time remain visible on opposite sides of zero.
+Open **Battery plan** under **Optimizer** to compare the batteries in the selected plan. Bars below zero show charging and bars above zero show discharging at the battery terminals. The lines show each battery's planned state of charge on the 0 to 100% scale. Batteries charging and discharging at the same time remain visible on opposite sides of zero. Tap the chart on a touchscreen to inspect a time interval. Tap outside the chart or scroll to dismiss the tooltip.
 
 The chart starts collapsed and follows the Planning time selection. Matching flow colors stack together when multiple batteries charge or discharge. Use the legend to hide or show an individual battery. The tooltip shows each battery's power and its recorded state of charge at the start of the interval when available. Plans without batteries omit the chart.
 
@@ -135,9 +156,13 @@ Interval pop-ups show positive **Total production** and negative **Total consump
 
 Bars show mean kW for their covered quarter. Battery lines use the separate SoC percentage axis. Tap or hover for the displayed quarter. When the tooltip cannot fit to the right of the pointer, it opens to the left if there is space there. A partial quarter has its actual covered duration rather than a fabricated full-quarter energy amount.
 
-Use **Next 6 hours**, **Next 24 hours** or **Full period** above the charts. The buttons sit to the right of **Plan version** when there is room and below it on narrow screens. Day labels sit above the Optimizer and the shared time axis below **Price inputs**. The day boundaries line up across both charts in the installation timezone. Hover or tap either chart to highlight the same quarter in both. The Optimizer tooltip shows production, consumption, their totals and the recorded battery state of charge at the start of the covered quarter. Open the interval inspector for device commands and stored energy.
+Use **Next 6 hours**, **Next 24 hours** or **Full period** above the charts. The buttons sit to the right of **Plan version** when there is room and below it on narrow screens. Day labels sit above **Optimizer** and **Price inputs**, with the shared time axis below **Price inputs**. The day boundaries line up across both charts in the installation timezone. Hover or tap either chart to highlight the same quarter in both. The Optimizer tooltip shows production, consumption, their totals and the recorded battery state of charge at the start of the covered quarter. Open the interval inspector for device commands and stored energy.
 
 **Price inputs** sums grid energy and cash across the quarter's original tariff segments. Each segment uses its bonus-inclusive export rate when available. The estimate appears as **Revenue incl. bonus** when a bonus rate applies, before the volume cap. When rates differ, the calculation shows the effective rate per imported or exported kWh. The spot and contract rates listed below are time-weighted for the covered quarter. Moving the pointer to a different quarter dismisses a pinned readout for the previous quarter. With a chart focused, use the arrow keys to move by quarter and Escape to dismiss the selection.
+
+Open a **Price inputs** day label by hovering, tapping or focusing it with the keyboard. The table shows planned grid import and export in kWh, their volume-weighted average rates, and the resulting expenses and income from the selected plan's original inputs. Export bonus is a separate income line. The final row subtracts income from expenses. If the range shows part of a day, the tooltip gives the covered times. Any forecast prices in the covered period mark the total as an estimate. Without a plan, **Current tariff preview** shows dates and rates.
+
+When the plan includes ERE, **Estimated ERE** appears separately from supplier costs. The tooltip assigns the increase in projected booking credit to the covered period using the original plan's charging and grid-import evidence. The final **Net cost incl. ERE** also subtracts that estimate. A negative net cost means the plan expects income to exceed expenses. A booking estimate may differ from the eventual payout. The state-of-charge lines have clearance at both edges so 0% and 100% remain visible.
 
 The legend names each visible series as it appears in the chart, including conversion losses, battery state of charge and separate expected and scheduled device bars. Open **Chart series** on any Planning graph to change which series are visible. Hidden or missing data does not represent a measured zero.
 

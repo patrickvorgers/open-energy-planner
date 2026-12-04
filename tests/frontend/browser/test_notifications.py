@@ -17,14 +17,22 @@ def test_ev_wait_notice_shows_whether_the_energy_plan_is_active(app_page):
     """Keep the wait message actionable, with or without a currently authorized fallback."""
     page, url = app_page
     page.clock.install()
-    result = notification_document("ready", "ev_control_deferred", None, ev_fallback_active=True)
+    result = notification_document(
+        "ready",
+        "ev_control_deferred",
+        None,
+        ev_fallback_active=True,
+        ev_fallback_reason="ev_service_unproven",
+    )
     page.route("**/v1/notifications", lambda route: route.fulfill(json=result))
     page.goto(url + "/quality")
     page.get_by_role("button", name="Notifications: 1 active", exact=True).click()
     popup = page.get_by_role("dialog", name="Notifications", exact=True)
     expect(popup).to_contain_text("Energy plan active without EV charging control")
     expect(popup).to_contain_text("includes expected charging consumption")
-    expect(popup).to_contain_text("You don't need to do anything now.")
+    expect(popup).to_contain_text("The solver could not verify the EV charging schedule.")
+    expect(popup).to_contain_text("sends no new charging commands")
+    expect(popup).to_contain_text("Charging optimization retries at the next planning round.")
     width = page.viewport_size["width"]
     popup.screenshot(path=f"results/ci/ev-control-deferred-{width}.png")
     result.update(notification_document("failed", "ev_service_unproven", datetime.now(UTC)))
@@ -288,6 +296,29 @@ def test_sensor_identity_and_remedy_are_visible_in_both_notification_views(app_p
     )
 
 
+def _finish_delayed_notice_read(page, banner, pending_notice, refresh_case):
+    """Complete an overlapping request after verifying focus and the previous notice."""
+    expect(page.get_by_label("Export before reference (kWh)", exact=True)).to_have_count(0)
+    page.wait_for_function("window.notificationReadHeld === true")
+    assert len(pending_notice) == 1
+    page.locator("#integration-version-status").evaluate(
+        "element => element.removeAttribute('title')"
+    )
+    with page.expect_response("**/setup/session"):
+        page.clock.fast_forward(1100)
+    page.wait_for_function(
+        "document.getElementById('integration-version-status').hasAttribute('title')"
+    )
+    expect(banner.get_by_role("heading", name="Confirm earlier export", exact=True)).to_be_visible()
+    expect(banner).not_to_be_focused()
+    if refresh_case == "failed_read":
+        pending_notice[0][0].fulfill(status=503)
+        expect(banner).to_contain_text("last known notifications")
+        page.clock.fast_forward(16000)
+    else:
+        pending_notice[0][0].fulfill(json=pending_notice[0][1])
+
+
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
 @pytest.mark.parametrize("after_confirmation", ["calculating", "not_ready"])
 @pytest.mark.parametrize("refresh_case", ["ordinary", "overlap", "failed_read"])
@@ -354,27 +385,7 @@ def test_opening_confirmation_immediately_shows_actual_planning_status(
     page.get_by_label("Export before reference (kWh)", exact=True).fill("25")
     page.get_by_role("button", name="Confirm opening volume", exact=True).click()
     if refresh_case != "ordinary":
-        expect(page.get_by_label("Export before reference (kWh)", exact=True)).to_have_count(0)
-        page.wait_for_function("window.notificationReadHeld === true")
-        assert len(pending_notice) == 1
-        page.locator("#integration-version-status").evaluate(
-            "element => element.removeAttribute('title')"
-        )
-        with page.expect_response("**/setup/session"):
-            page.clock.fast_forward(1100)
-        page.wait_for_function(
-            "document.getElementById('integration-version-status').hasAttribute('title')"
-        )
-        expect(
-            banner.get_by_role("heading", name="Confirm earlier export", exact=True)
-        ).to_be_visible()
-        expect(banner).not_to_be_focused()
-        if refresh_case == "failed_read":
-            pending_notice[0][0].fulfill(status=503)
-            expect(banner).to_contain_text("last known notifications")
-            page.clock.fast_forward(16000)
-        else:
-            pending_notice[0][0].fulfill(json=pending_notice[0][1])
+        _finish_delayed_notice_read(page, banner, pending_notice, refresh_case)
     expected_title = (
         "Calculating a new energy plan"
         if after_confirmation == "calculating"
@@ -449,6 +460,24 @@ def blocked():
     }
 
 
+def _check_export_details(page, url, path, banner, result):
+    """Show the full blocker and its timestamp only on its recovery page."""
+    if path == "/contract":
+        expect(banner.get_by_role("heading", name="Export bonus needs attention")).to_be_visible()
+        expect(banner).to_contain_text(result["notifications"][0]["message"])
+        expect(banner).to_contain_text("Blocked since:")
+        expect(banner.get_by_text("Technical details", exact=True)).to_have_count(0)
+        expect(banner).not_to_contain_text("bonus_counter_baseline_required")
+        expect(banner).not_to_contain_text("incomplete_or_invalid_history")
+        assert banner.get_by_role("article").count() == 1
+        access = "ingress" if "/api/hassio_ingress/" in url else "direct"
+        page.screenshot(
+            path=f"results/ci/notification-detail-{page.viewport_size['width']}-{access}.png"
+        )
+    else:
+        expect(banner).to_be_hidden()
+
+
 @pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
 @pytest.mark.parametrize(
     "path",
@@ -503,20 +532,7 @@ def test_center_is_available_on_every_page_and_details_only_on_the_recovery_page
         page.get_by_label("Installation API token", exact=True).fill(TOKEN)
         page.get_by_role("button", name="Connect", exact=True).click()
     expect(bell).to_be_visible()
-    if path == "/contract":
-        expect(banner.get_by_role("heading", name="Export bonus needs attention")).to_be_visible()
-        expect(banner).to_contain_text(result["notifications"][0]["message"])
-        expect(banner).to_contain_text("Blocked since:")
-        expect(banner.get_by_text("Technical details", exact=True)).to_have_count(0)
-        expect(banner).not_to_contain_text("bonus_counter_baseline_required")
-        expect(banner).not_to_contain_text("incomplete_or_invalid_history")
-        assert banner.get_by_role("article").count() == 1
-        access = "ingress" if "/api/hassio_ingress/" in url else "direct"
-        page.screenshot(
-            path=f"results/ci/notification-detail-{page.viewport_size['width']}-{access}.png"
-        )
-    else:
-        expect(banner).to_be_hidden()
+    _check_export_details(page, url, path, banner, result)
     bell.click()
     expect(popup).to_be_visible()
     assert (

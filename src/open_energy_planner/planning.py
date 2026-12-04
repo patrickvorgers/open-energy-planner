@@ -5,7 +5,7 @@ import hashlib
 import json
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime, timedelta
 from math import isfinite
 from time import monotonic
@@ -14,6 +14,7 @@ from typing import Protocol
 from open_energy_planner.appliances.ev.fallback import (
     EV_CONTROL_DEFERRED,
     EV_SERVICE_UNPROVEN,
+    EVFallbackAttempt,
     uncontrolled_snapshot,
 )
 from open_energy_planner.core.units import FULL_SOC_PERCENT, SECONDS_PER_MINUTE
@@ -43,11 +44,14 @@ VALIDATION_MESSAGES = (
     "Appliance start identities",
     "Appliance time window",
     "Aware appliance start",
+    "Battery calibration discharge requires a complete planned hold",
+    "Battery calibration forbids active discharge",
     "Battery identities",
     "Battery reserve",
     "Battery terminal bounds",
     "Bonus result shape",
     "Bonus settlement",
+    "Calibration charge must follow its whole-watt request until full",
     "Clipping requires saturated AC output",
     "Clipping requires saturated storage acceptance",
     "Committed appliance disappeared",
@@ -97,6 +101,7 @@ VALIDATION_MESSAGES = (
     "Thermal unmet draw before state admission",
     "Thermal unmet draw requires exhausted heat",
     "Undeclared PV clipping",
+    "Whole-watt calibration charge limit",
     "Whole-watt command",
 )
 
@@ -154,21 +159,25 @@ class InputSnapshot:
             raise ValueError("Future input expiry requires a timezone")
         if self.measured_at.utcoffset() is None:
             raise ValueError("Snapshot timestamp requires a timezone")
-        for name in (
-            "snapshot_id",
-            "config_revision",
-            "measurement_version",
-            "forecast_version",
-            "price_version",
-        ):
-            if not isinstance(getattr(self, name), str) or not getattr(self, name):
-                raise ValueError("Snapshot version references must be explicit")
+        self._validate_version_references()
         if not isinstance(self.problem, InstallationProblem) or not isinstance(
             self.problem.intervals, tuple
         ):
             raise ValueError("A frozen installation input snapshot is required")  # noqa: TRY004 - Preserve the existing ValueError validation contract.
         if not isfinite(self.maximum_input_age_s) or self.maximum_input_age_s <= 0:
             raise ValueError("Snapshot age bound must be finite and positive")
+
+    def _validate_version_references(self):
+        """Keep all required input versions explicit before solving."""
+        for revision in (
+            self.snapshot_id,
+            self.config_revision,
+            self.measurement_version,
+            self.forecast_version,
+            self.price_version,
+        ):
+            if not isinstance(revision, str) or not revision:
+                raise ValueError("Snapshot version references must be explicit")
 
     def record(self):
         """Return a detached JSON-compatible representation without mutating the original snapshot."""
@@ -218,6 +227,7 @@ class PlanningOutcome:
     reason: str
     result: SolveResult | None = None
     fallback_snapshot: InputSnapshot | None = None
+    ev_fallback_attempt: EVFallbackAttempt | None = None
 
 
 class CommandMapper:
@@ -279,13 +289,13 @@ class PlanningService:
         if solve_with_fallback and snapshot.ev_power_bounds:
             fallback = await asyncio.to_thread(uncontrolled_snapshot, snapshot)
             if fallback is not None:
-                result, deferred = await solve_with_fallback(
+                result, attempt = await solve_with_fallback(
                     snapshot.problem, fallback.problem, strategy=snapshot.strategy
                 )
-                return result, fallback if deferred else None
+                return result, fallback if attempt and attempt.used else None, attempt
         if snapshot.strategy == Strategy.COST:
-            return await self.solver.solve(snapshot.problem), None
-        return await self.solver.solve(snapshot.problem, strategy=Strategy.CONSUMPTION), None
+            return await self.solver.solve(snapshot.problem), None, None
+        return await self.solver.solve(snapshot.problem, strategy=Strategy.CONSUMPTION), None, None
 
     async def calculate(self, snapshot: InputSnapshot) -> PlanningOutcome:
         """Reject stale/unsupported input and invalid candidates before returning a full document.
@@ -298,13 +308,13 @@ class PlanningService:
         if not snapshot.current_at(self.clock()):
             return PlanningOutcome(None, "stale_input")
         result = None
-        fallback = None
+        fallback = attempt = None
         try:
-            result, fallback = await self._solve(snapshot)
-            snapshot = fallback or snapshot
-            if result.status not in (Status.OPTIMAL, Status.FEASIBLE) or result.plan is None:
-                return PlanningOutcome(None, result.stop_reason, result)
-            return await self._validate_and_map(snapshot, result, fallback)
+            result, fallback, attempt = await self._solve(snapshot)
+            outcome = await self._validate_and_map(fallback or snapshot, result, fallback)
+            if outcome.document is not None and fallback is not None:
+                outcome.document["ev_fallback_reason"] = attempt.primary_reason
+            return replace(outcome, ev_fallback_attempt=attempt)
         except ValueError as error:
             _LOGGER.warning(
                 "Calculated plan failed validation (%s). No partial plan will be published. Check the input and solver diagnostics.",
@@ -316,30 +326,29 @@ class PlanningService:
                 type(error).__name__,
                 failure_trace(error),
             )
-            return PlanningOutcome(
-                None, EV_SERVICE_UNPROVEN if fallback is not None else "candidate_rejected", result
-            )
         except (TypeError, RuntimeError, IndexError, KeyError):
             _LOGGER.exception(
                 "Plan calculation failed unexpectedly. No partial plan will be published. Check the solver diagnostics."
             )
-            return PlanningOutcome(
-                None, EV_SERVICE_UNPROVEN if fallback is not None else "candidate_rejected", result
-            )
+        return PlanningOutcome(
+            None,
+            EV_SERVICE_UNPROVEN if fallback is not None else "candidate_rejected",
+            result,
+            ev_fallback_attempt=attempt,
+        )
 
     async def _validate_and_map(self, snapshot, result, fallback):
-        """Independently validate the candidate, then map commands while the inputs remain current."""
+        """Admit a usable solver result and map it only after independent validation."""
+        if result.status not in (Status.OPTIMAL, Status.FEASIBLE) or result.plan is None:
+            return PlanningOutcome(None, result.stop_reason, result)
         costs = await asyncio.to_thread(self.validator, snapshot.problem, result.plan)
         metrics = await asyncio.to_thread(evaluate_consumption, snapshot.problem, result.plan)
         if snapshot.strategy == Strategy.CONSUMPTION and _consumption_proof_rejected(
             result, metrics
         ):
             return PlanningOutcome(None, "consumption_objective_rejected", result)
-        now = self.clock()
-        if not snapshot.current_at(now):
-            return PlanningOutcome(None, "input_expired_during_solve", result)
-        document = await asyncio.to_thread(CommandMapper().build, snapshot, result, costs, now)
-        if not snapshot.current_at(self.clock()):
+        document = await self._map_current_candidate(snapshot, result, costs)
+        if document is None:
             return PlanningOutcome(None, "input_expired_during_solve", result)
         if snapshot.strategy == Strategy.CONSUMPTION:
             document["consumption_objective"] = {
@@ -353,6 +362,14 @@ class PlanningService:
             document["ev_control_deferred"] = True
             return PlanningOutcome(document, EV_CONTROL_DEFERRED, result, fallback)
         return PlanningOutcome(document, "validated", result)
+
+    async def _map_current_candidate(self, snapshot, result, costs):
+        """Only project commands while the independently validated inputs remain current."""
+        now = self.clock()
+        if not snapshot.current_at(now):
+            return None
+        document = await asyncio.to_thread(CommandMapper().build, snapshot, result, costs, now)
+        return document if snapshot.current_at(self.clock()) else None
 
 
 def _consumption_proof_rejected(result, metrics):
@@ -654,18 +671,11 @@ class PlanningCoordinator:
             activity = await self._begin_round_activity(snapshot)
             outcome = await self.service.calculate(snapshot)
             calculation_reason = outcome.reason
-            if self.closed:
-                return True
-            if outcome.document is not None:
-                await self._publish_round(snapshot, outcome, started)
-                calculation_reason = "published"
-                if self.closed or self.latest is None:
-                    return False
-                self._set_status("ready", outcome.reason)
-            else:
-                if snapshot is not self.latest:
-                    return False
-                self._set_status("failed", outcome.reason or "no_usable_plan")
+            calculation_reason, stop = await self._apply_calculated_outcome(
+                snapshot, outcome, started
+            )
+            if stop is not None:
+                return stop
         except PublicationSuperseded as error:
             superseded = True
             calculation_reason = str(error) or "inputs_changed"
@@ -679,10 +689,28 @@ class PlanningCoordinator:
             if not self.closed and snapshot is self.latest:
                 self._set_status("failed", "planning_error")
         finally:
-            if activity:
-                await self._finish_round_activity(activity, outcome, calculation_reason, superseded)
+            await self._finish_round_activity(activity, outcome, calculation_reason, superseded)
             await self._record_round(snapshot, outcome, calculation_started, calculation_reason)
         return snapshot is self.latest
+
+    async def _apply_calculated_outcome(self, snapshot, outcome, started):
+        """Publish a validated document or retain failure for the owning snapshot.
+
+        Return the audit reason and an explicit drain decision only when the
+        outcome already determines it. Otherwise re-evaluate after auditing.
+        """
+        if self.closed:
+            return outcome.reason, True
+        if outcome.document is None:
+            if snapshot is not self.latest:
+                return outcome.reason, False
+            self._set_status("failed", outcome.reason or "no_usable_plan")
+            return outcome.reason, None
+        await self._publish_round(snapshot, outcome, started)
+        if self.closed or self.latest is None:
+            return "published", False
+        self._set_status("ready", outcome.reason)
+        return "published", None
 
     def _discard_superseded_round(self, snapshot, error):
         """Clear authority only if the discarded candidate still owns the latest input."""
@@ -737,7 +765,10 @@ class PlanningCoordinator:
         )
 
     async def _finish_round_activity(self, activity, outcome, calculation_reason, superseded):
-        """Finish progress reporting in publication, interruption and shutdown precedence."""
+        """Finish active progress reporting in publication, interruption and shutdown precedence."""
+        if not activity:
+            return
+
         from .activities.events import Outcome
 
         published = calculation_reason == "published"

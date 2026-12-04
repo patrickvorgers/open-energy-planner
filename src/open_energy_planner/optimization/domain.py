@@ -29,6 +29,11 @@ def nonnegative(name: str, value: float) -> None:
         raise ValueError(f"{name} must be finite and non-negative")
 
 
+def _has_identity(value):
+    """Check identifiers attached to immutable interval evidence."""
+    return isinstance(value, str) and bool(value)
+
+
 @dataclass(frozen=True, slots=True)
 class Interval:
     """Represent one forecast interval: duration in hours, energy in kWh, prices per kWh."""
@@ -52,16 +57,18 @@ class Interval:
             raise ValueError("Prices must be finite. Negative prices are permitted")
         nonnegative("load", self.load_kwh)
         nonnegative("PV", self.pv_kwh)
+        self._validate_pv_sources()
+        if self.control_group is not None and not _has_identity(self.control_group):
+            raise ValueError("Invalid control group")
+
+    def _validate_pv_sources(self):
+        """Keep per-source PV measurements immutable and keyed by an explicit identity."""
         if not isinstance(self.pv_sources, tuple):
             raise TypeError("Per-source PV energy must be immutable")
         for identity, energy in self.pv_sources:
-            if not isinstance(identity, str) or not identity:
+            if not _has_identity(identity):
                 raise ValueError("Invalid PV source identity")
             nonnegative("PV source", energy)
-        if self.control_group is not None and (
-            not isinstance(self.control_group, str) or not self.control_group
-        ):
-            raise ValueError("Invalid control group")
 
 
 @dataclass(frozen=True, slots=True)
@@ -93,10 +100,8 @@ class Battery:
             "wear_cost_per_kwh",
         ):
             nonnegative(name, getattr(self, name))
-        if self.capacity_kwh <= 0 or not (
-            0 <= self.minimum_kwh <= self.capacity_kwh
-            and 0 <= self.initial_kwh <= self.capacity_kwh
-        ):
+        stored_energy = (self.minimum_kwh, self.initial_kwh)
+        if self.capacity_kwh <= 0 or any(stored > self.capacity_kwh for stored in stored_energy):
             raise ValueError("Invalid battery energy bounds")
         if type(self.recover_reserve) is not bool:
             raise TypeError("Reserve recovery must be boolean")
@@ -189,12 +194,9 @@ class SolveOptions:
 
     time_limit_s: float = DEFAULT_SOLVER_TIME_LIMIT_SECONDS
     strategy: Strategy = Strategy.COST
-    ev_fallback_reserve_s: float = 0
 
     def __post_init__(self) -> None:
         """Require positive finite seconds and coerce strategy through Strategy. Unknown values raise ValueError."""
         if not isfinite(self.time_limit_s) or self.time_limit_s <= 0:
             raise ValueError("Time limit must be finite and positive")
-        if not 0 <= self.ev_fallback_reserve_s < self.time_limit_s:
-            raise ValueError("EV fallback reserve must fit within the time limit")
         object.__setattr__(self, "strategy", Strategy(self.strategy))

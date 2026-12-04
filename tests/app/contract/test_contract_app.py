@@ -494,6 +494,84 @@ def test_current_price_inputs_need_no_plan_or_bonus_counter_and_follow_saved_rul
     asyncio.run(scenario())
 
 
+def _wakeup_price_series(now):
+    """Provide the original production-shaped market evidence at the isolated scenario time."""
+    original = price_series()
+    shift = now - original.points[0].start
+    return replace(
+        original,
+        received_at=now,
+        issued_at=now,
+        points=tuple(
+            replace(point, start=point.start + shift, end=point.end + shift)
+            for point in original.points
+        ),
+    )
+
+
+def _wakeup_price_provider(opened_areas, series, late_prices):
+    """Open cached prices for the persisted area and optionally delay their arrival."""
+
+    def provider(area):
+        """Open a real cached price service only for the persisted contract area."""
+
+        @asynccontextmanager
+        async def opened(engine):
+            """Use the active engine and cached prices without a provider network request."""
+            from open_energy_planner.storage.adapters.documents import SqlDocuments
+
+            opened_areas.append(area)
+            service = PriceService(area, None, None, PriceStore(SqlDocuments(engine, "prices")))
+            deliveries = 0
+
+            async def deliver_prices(instant):
+                """Simulate prices arriving on the provider's second independent refresh."""
+                nonlocal deliveries
+                deliveries += 1
+                if deliveries == 2:
+                    service.series = (series,)
+                    return True
+                return False
+
+            if late_prices:
+                service.refresh = deliver_prices
+            yield service
+
+        return opened
+
+    return provider
+
+
+async def _establish_wakeup_input(session, url):
+    """Supply actual readings before the first contract can wake price setup."""
+    async with session.put(
+        url + "/v1/sources", json=configuration_document(configuration())
+    ) as response:
+        state = await response.json()
+    config = replace(configuration(), revision=state["measurement_config"]["revision"])
+    async with session.post(
+        url + "/v1/observations", json=report_body(config, now=datetime.now(UTC))
+    ) as response:
+        assert response.status == 200
+
+
+async def _save_wakeup_tariffs(session, url, solved, solved_import_rates, wait_published):
+    """Prove each accepted tariff wakes a real solve and finishes publication."""
+    body = settings()
+    for formula, expected_rate in (("market + 0.10", 0.20), ("market + 0.20", 0.30)):
+        solved.clear()
+        body["periods"][0]["import_formula"] = formula
+        async with session.put(url + "/v1/contracts", json=body) as response:
+            assert response.status == 200
+            saved = await response.json()
+        # No GET snapshot, new observation or explicit replan between saving and solving.
+        await asyncio.wait_for(solved.wait(), 5)
+        assert solved_import_rates[-1] == pytest.approx(expected_rate)
+        # Publication and its bookkeeping still own the active round after solve returns.
+        await asyncio.wait_for(wait_published(), 5)
+        body["expected_version"] = saved["version"]
+
+
 @pytest.mark.parametrize("late_prices", [False, True])
 @pytest.mark.parametrize("readiness_failures", [0, 2])
 def test_first_contract_wakes_price_setup_and_solves_without_poll_or_snapshot(
@@ -509,7 +587,7 @@ def test_first_contract_wakes_price_setup_and_solves_without_poll_or_snapshot(
         """Observe real solves before any snapshot read can trigger an input refresh."""
         monkeypatch.setattr(
             "open_energy_planner.app.PRICE_SCHEDULE_POLL_SECONDS",
-            0.05 if readiness_failures else 0.02 if late_prices else 3600,
+            0.02 if late_prices and not readiness_failures else 3600,
         )
         now = datetime.now(UTC)
         initial_refresh, solved = asyncio.Event(), asyncio.Event()
@@ -517,6 +595,7 @@ def test_first_contract_wakes_price_setup_and_solves_without_poll_or_snapshot(
         readiness_attempts = []
         failures_remaining = readiness_failures
         live_planner = None
+        price_task = None
         original_readiness = LiveInputs.refresh_async
         refresh = ConfiguredPrices.refresh
 
@@ -530,7 +609,7 @@ def test_first_contract_wakes_price_setup_and_solves_without_poll_or_snapshot(
             """Fail background reads after price setup without changing saves or subsequent retries."""
             nonlocal failures_remaining, live_planner
             live_planner = live.planner
-            if opened_areas and not force and boundary is None:
+            if asyncio.current_task() is price_task and opened_areas:
                 readiness_attempts.append(asyncio.get_running_loop().time())
                 if failures_remaining:
                     failures_remaining -= 1
@@ -540,52 +619,19 @@ def test_first_contract_wakes_price_setup_and_solves_without_poll_or_snapshot(
         monkeypatch.setattr(LiveInputs, "refresh_async", refresh_readiness)
 
         async def observed_refresh(runtime, instant):
-            """Expose the completed initial empty configuration read without replacing refresh logic."""
+            """Enable short retries only after the actual contract wake opens the price area."""
+            nonlocal price_task
+            price_task = asyncio.current_task()
             result = await refresh(runtime, instant)
+            if readiness_failures and runtime.market_area:
+                monkeypatch.setattr("open_energy_planner.app.PRICE_SCHEDULE_POLL_SECONDS", 0.05)
             initial_refresh.set()
             return result
 
         monkeypatch.setattr(ConfiguredPrices, "refresh", observed_refresh)
-        original = price_series()
-        shift = now - original.points[0].start
-        series = replace(
-            original,
-            received_at=now,
-            issued_at=now,
-            points=tuple(
-                replace(point, start=point.start + shift, end=point.end + shift)
-                for point in original.points
-            ),
-        )
+        series = _wakeup_price_series(now)
         if not late_prices:
             make_store(tmp_path, PriceStore).save((series,))
-
-        def provider(area):
-            """Open a real cached price service only for the persisted contract area."""
-
-            @asynccontextmanager
-            async def opened(engine):
-                """Use the active engine and cached prices without a provider network request."""
-                from open_energy_planner.storage.adapters.documents import SqlDocuments
-
-                opened_areas.append(area)
-                service = PriceService(area, None, None, PriceStore(SqlDocuments(engine, "prices")))
-                deliveries = 0
-
-                async def deliver_prices(instant):
-                    """Simulate prices arriving on the provider's second independent refresh."""
-                    nonlocal deliveries
-                    deliveries += 1
-                    if deliveries == 2:
-                        service.series = (series,)
-                        return True
-                    return False
-
-                if late_prices:
-                    service.refresh = deliver_prices
-                yield service
-
-            return opened
 
         class ObservedSolver(Solver):
             """Record execution before running the existing independent whole-watt solver fixture."""
@@ -604,7 +650,9 @@ def test_first_contract_wakes_price_setup_and_solves_without_poll_or_snapshot(
                 source="home_assistant",
                 basis_source=CachedFuture(now),
                 solver=ObservedSolver(),
-                price_factory=configured_price_factory(provider),
+                price_factory=configured_price_factory(
+                    _wakeup_price_provider(opened_areas, series, late_prices)
+                ),
             )
         )
         await runner.setup()
@@ -614,32 +662,15 @@ def test_first_contract_wakes_price_setup_and_solves_without_poll_or_snapshot(
         try:
             await asyncio.wait_for(initial_refresh.wait(), 5)
             async with ClientSession(headers={"Authorization": f"Bearer {TOKEN}"}) as session:
-                async with session.put(
-                    url + "/v1/sources", json=configuration_document(configuration())
-                ) as response:
-                    state = await response.json()
-                config = replace(configuration(), revision=state["measurement_config"]["revision"])
-                async with session.post(
-                    url + "/v1/observations", json=report_body(config, now=datetime.now(UTC))
-                ) as response:
-                    assert response.status == 200
+                await _establish_wakeup_input(session, url)
                 assert opened_areas == [] and not solved.is_set()
-                body = settings()
-                for formula, expected_rate in (("market + 0.10", 0.20), ("market + 0.20", 0.30)):
-                    solved.clear()
-                    body["periods"][0]["import_formula"] = formula
-                    async with session.put(url + "/v1/contracts", json=body) as response:
-                        assert response.status == 200
-                        saved = await response.json()
-                    # No GET snapshot, new observation or explicit replan between saving and solving.
-                    await asyncio.wait_for(solved.wait(), 5)
-                    assert solved_import_rates[-1] == pytest.approx(expected_rate)
-                    # Publication and its bookkeeping still own the active round after solve returns.
-                    await asyncio.wait_for(live_planner.wait(), 5)
-                    body["expected_version"] = saved["version"]
+                await _save_wakeup_tariffs(
+                    session, url, solved, solved_import_rates, lambda: live_planner.wait()
+                )
                 assert opened_areas == ["NL"]
                 assert failures_remaining == 0
                 if readiness_failures:
+                    assert len(readiness_attempts) >= 3
                     assert all(
                         later - earlier >= 0.04
                         for earlier, later in pairwise(readiness_attempts[:3])

@@ -5,6 +5,7 @@ Raw quarters remain temporary evidence during three complete local
 recovery days. Missing evidence never becomes zero or a whole-day extrapolation.
 """
 
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from math import fsum
 from zoneinfo import ZoneInfo
@@ -96,41 +97,70 @@ def include(scenario, result, frame, estimated):
     scenario["estimated_seconds"] += seconds if estimated else 0.0
 
 
-def _include_matched_cash(paired, matched_components, accepted, frame, estimated):
-    """Count only time and cash shared by both valid scenarios."""
-    if all(kind in accepted for kind in SCENARIOS):
-        for kind, components in matched_components.items():
-            for component in components:
-                components[component] = fsum((components[component], accepted[kind][component]))
-        actual_cost = accepted["actual"]["grid_cash"]
-        without_cost = accepted["without_battery"]["grid_cash"]
-        for key, value in (
-            ("actual_cost", actual_cost),
-            ("without_battery_cost", without_cost),
-            ("savings", without_cost - actual_cost),
-        ):
-            paired[key] = fsum((paired[key] or 0.0, value))
-        seconds = (frame.end - frame.start).total_seconds()
-        paired["coverage_seconds"] += seconds
-        paired["estimated_seconds"] += seconds if estimated else 0.0
+@dataclass(slots=True)
+class _FrameAccounting:
+    """Hold tariff evidence and each scenario's independent outcome for one fragment."""
+
+    price_versions: set[str]
+    accepted: dict = field(default_factory=dict)
+    missing_reasons: dict = field(default_factory=dict)
 
 
-def _record_frame(scenarios, paired, matched_components, frame, accepted, missing_reasons):
-    """Accumulate accepted scenario totals and track unmatched or reconstructed coverage."""
-    estimated = frame.quality != "recorded" or any(
-        len(result["tariffs"]) > 1 for result in accepted.values()
-    )
-    for kind, scenario in scenarios.items():
-        if kind in accepted:
-            include(scenario, accepted[kind], frame, estimated)
-        else:
-            missing(
-                scenario,
-                frame.start,
-                frame.end,
-                missing_reasons.get(kind, MISSING_ACCOUNT),
-            )
-    _include_matched_cash(paired, matched_components, accepted, frame, estimated)
+class _MeasuredTotals:
+    """Collect independently covered energy and cash for one local day."""
+
+    def __init__(self):
+        """Initialize independent coverage and cash totals for one local day."""
+        self.scenarios = {kind: empty_scenario() for kind in SCENARIOS}
+        self.cash = {
+            "actual_cost": None,
+            "without_battery_cost": None,
+            "savings": None,
+            "coverage_seconds": 0.0,
+            "estimated_seconds": 0.0,
+        }
+        self.matched_components = {kind: dict.fromkeys(CASH_COMPONENTS, 0.0) for kind in SCENARIOS}
+        self.energy = {
+            key: {"kwh": None, "coverage_seconds": 0.0}
+            for key in ("grid_import", "grid_export", "household", "solar_ac")
+        }
+        self.price_versions = set()
+
+    def _include_matched_cash(self, accepted, frame, estimated):
+        """Count only time and cash shared by both valid scenarios."""
+        if all(kind in accepted for kind in SCENARIOS):
+            for kind, components in self.matched_components.items():
+                for component in components:
+                    components[component] = fsum((components[component], accepted[kind][component]))
+            actual_cost = accepted["actual"]["grid_cash"]
+            without_cost = accepted["without_battery"]["grid_cash"]
+            for key, value in (
+                ("actual_cost", actual_cost),
+                ("without_battery_cost", without_cost),
+                ("savings", without_cost - actual_cost),
+            ):
+                self.cash[key] = fsum((self.cash[key] or 0.0, value))
+            seconds = (frame.end - frame.start).total_seconds()
+            self.cash["coverage_seconds"] += seconds
+            self.cash["estimated_seconds"] += seconds if estimated else 0.0
+
+    def record(self, frame, priced):
+        """Accumulate accepted scenario totals and track unmatched or reconstructed coverage."""
+        accepted = priced.accepted
+        estimated = frame.quality != "recorded" or any(
+            len(result["tariffs"]) > 1 for result in accepted.values()
+        )
+        for kind, scenario in self.scenarios.items():
+            if kind in accepted:
+                include(scenario, accepted[kind], frame, estimated)
+            else:
+                missing(
+                    scenario,
+                    frame.start,
+                    frame.end,
+                    priced.missing_reasons.get(kind, MISSING_ACCOUNT),
+                )
+        self._include_matched_cash(accepted, frame, estimated)
 
 
 def _complete_measured_coverage(scenarios, start, end):
@@ -217,10 +247,11 @@ def _measured_rows(store, cursor, end):
             cursor = frame.end
 
 
-def _finalize_report(report, day, timezone, upgrade, previous, now):
+def _finalize_report(report, upgrade, previous, now):
     """Apply calendar finality and hash durable evidence independently of evaluation times."""
+    timezone = report["timezone"]
     report["finalizes_after"] = max(
-        finalization_time(day.isoformat(), timezone),
+        finalization_time(report["day"], timezone),
         finalization_time(upgrade["day"], timezone),
     ).isoformat()
     report["finalized_at"] = (
@@ -284,7 +315,7 @@ class DailySavings:
         if previous and previous["end"] != start.isoformat():
             raise ValueError("Daily savings calendar continuity is unavailable")
         report = self.calculate(day.isoformat(), timezone, contract, now, initial)
-        _finalize_report(report, day, timezone, upgrade, previous, now)
+        _finalize_report(report, upgrade, previous, now)
         self._publish_day(day, _end, report)
         return report
 
@@ -369,43 +400,28 @@ class DailySavings:
         self.runtime.issue, self.runtime.attention = None, False
         start, end = day_window(day, timezone)
         market_rows = self.store.published(start, end, contract.market_area, contract.currency)
-        scenarios = {kind: empty_scenario() for kind in SCENARIOS}
+        totals = _MeasuredTotals()
         cursor = max(start, initial)
         if cursor > start:
             _record_missing_interval(
-                scenarios, start, min(end, cursor), "Comparison had not started yet."
+                totals.scenarios, start, min(end, cursor), "Comparison had not started yet."
             )
-        paired = {
-            "actual_cost": None,
-            "without_battery_cost": None,
-            "savings": None,
-            "coverage_seconds": 0.0,
-            "estimated_seconds": 0.0,
-        }
-        matched_components = {kind: dict.fromkeys(CASH_COMPONENTS, 0.0) for kind in SCENARIOS}
-        energy = {
-            key: {"kwh": None, "coverage_seconds": 0.0}
-            for key in ("grid_import", "grid_export", "household", "solar_ac")
-        }
-        price_versions = set()
-        check_market = _market_check(self.store, self.runtime.plans, start, end)
+        tariff_evidence = (
+            contract,
+            market_rows,
+            _market_check(self.store, self.runtime.plans, start, end),
+        )
         for frame, row in _measured_rows(self.store, cursor, end):
             if frame.start > cursor:
-                _record_missing_interval(scenarios, cursor, frame.start, MISSING_MEASUREMENTS)
-            accepted, missing_reasons = self._price_frame(
-                contract,
-                frame,
-                row["context"],
-                market_rows,
-                check_market,
-                energy,
-                price_versions,
-            )
-            _record_frame(scenarios, paired, matched_components, frame, accepted, missing_reasons)
+                _record_missing_interval(
+                    totals.scenarios, cursor, frame.start, MISSING_MEASUREMENTS
+                )
+            priced = self._price_frame(frame, row["context"], tariff_evidence, totals)
+            totals.record(frame, priced)
             cursor = frame.end
         if cursor < end:
-            _record_missing_interval(scenarios, cursor, end, MISSING_MEASUREMENTS)
-        expected = _complete_measured_coverage(scenarios, start, end)
+            _record_missing_interval(totals.scenarios, cursor, end, MISSING_MEASUREMENTS)
+        expected = _complete_measured_coverage(totals.scenarios, start, end)
         return {
             "day": day,
             "timezone": timezone,
@@ -418,52 +434,36 @@ class DailySavings:
             "accounting_policy": DAILY_POLICY_VERSION,
             "day_plan_id": self.runtime.plans.day_plan(start, end),
             "contract_version": contract.version,
-            "published_price_versions": sorted(price_versions),
+            "published_price_versions": sorted(totals.price_versions),
             "currency": contract.currency,
             "market_area": contract.market_area,
-            "energy": energy,
-            "scenarios": scenarios,
-            "cash": paired,
-            "matched_components": matched_components if paired["coverage_seconds"] else None,
+            "energy": totals.energy,
+            "scenarios": totals.scenarios,
+            "cash": totals.cash,
+            "matched_components": totals.matched_components
+            if totals.cash["coverage_seconds"]
+            else None,
             "checkpoint": {"end": end.isoformat()},
         }
 
-    def _price_frame(
-        self, contract, frame, context, market_rows, check_market, energy, price_versions
-    ):
+    def _price_frame(self, frame, context, tariff_evidence, totals):
         """Keep measured energy and price eligible scenarios, recording frame-wide evidence failures."""
-        accepted, missing_reasons = {}, {}
+        contract, market_rows, check_market = tariff_evidence
+        priced = _FrameAccounting(totals.price_versions)
         try:
             bindings = context["bindings"]
-            add_energy(energy, frame, bindings)
+            add_energy(totals.energy, frame, bindings)
             check_market(context, frame.start, contract)
-            self._bill_frame(
-                contract,
-                frame,
-                context,
-                bindings,
-                market_rows,
-                accepted,
-                missing_reasons,
-                price_versions,
-            )
+            self._bill_frame(frame, context, (contract, market_rows), priced)
         except (ValueError, KeyError, TypeError) as error:
             reason = self._problem(error)
-            missing_reasons = dict.fromkeys(SCENARIOS, reason)
-        return accepted, missing_reasons
+            priced.missing_reasons = dict.fromkeys(SCENARIOS, reason)
+        return priced
 
-    def _bill_frame(
-        self,
-        contract,
-        frame,
-        context,
-        bindings,
-        market_rows,
-        accepted,
-        missing_reasons,
-        price_versions,
-    ):
+    def _bill_frame(self, frame, context, tariff_evidence, priced):
         """Price each available scenario while retaining independent failures."""
+        contract, market_rows = tariff_evidence
+        bindings = context["bindings"]
         flows = {}
         flows["actual"] = (
             fsum(frame.channels[entity] for entity in bindings["imports"]),
@@ -472,7 +472,7 @@ class DailySavings:
         try:
             flows.update(measured_cash_flows(frame, bindings))
         except (ValueError, KeyError, TypeError) as error:
-            missing_reasons["without_battery"] = self._problem(error)
+            priced.missing_reasons["without_battery"] = self._problem(error)
         frame_start, frame_end = stamp(frame.start), stamp(frame.end)
         prices = [
             price
@@ -485,21 +485,18 @@ class DailySavings:
                 result = bill(
                     contract,
                     frame,
-                    imported,
-                    exported,
-                    None,
-                    (),
+                    (imported, exported),
                     prices,
                     site,
-                    uncapped=True,
+                    bonus_usage=None,
                 )
                 result.update(import_kwh=imported, export_kwh=exported)
-                accepted[kind] = result
-                price_versions.update(
-                    tariff["source_version"] for tariff in accepted[kind]["tariffs"]
+                priced.accepted[kind] = result
+                priced.price_versions.update(
+                    tariff["source_version"] for tariff in result["tariffs"]
                 )
             except (ValueError, KeyError, TypeError) as error:
-                missing_reasons[kind] = self._problem(error)
+                priced.missing_reasons[kind] = self._problem(error)
 
     def _problem(self, error):
         """Return owned interval guidance and preserve the first failure for runtime status."""

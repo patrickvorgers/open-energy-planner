@@ -12,7 +12,7 @@ from ..demand.basis import DemandEvidence
 from ..demand.basis import forecast_usable as demand_forecast_usable
 from ..optimization.domain import Interval
 from ..solar.basis import SolarEvidence, forecast_usable
-from .calibration import available_charge_w
+from .calibration import CALIBRATION_PLANNING_WINDOW
 from .model import BatteryState, InstallationProblem, PVUnit
 
 COVERAGE_TOLERANCE_HOURS = 1e-08
@@ -139,7 +139,7 @@ def _forecast_deadline(load, pv, source_ids):
 
 
 def _basis_version(settings, load, solar_version, states):
-    """Bind the basis to exact forecast identities and active per-battery directives."""
+    """Bind forecasts and active directives independently of the moving search boundary."""
     return version(
         (
             settings.version,
@@ -152,6 +152,7 @@ def _basis_version(settings, load, solar_version, states):
                     unit.calibration_hold_until.isoformat()
                     if unit.calibration_hold_until
                     else None,
+                    unit.calibration_hold_hours,
                 )
                 for unit in states
             ),
@@ -166,23 +167,19 @@ class InstallationBasisSource:
         """Borrow app-owned settings and independent runtime caches."""
         self.store, self.demand, self.solar = store, demand, solar
 
-    def _battery_states(self, settings, observations, converters, now):
+    def _battery_states(self, settings, observations, now):
         """Combine each battery's observed state with its configured calibration policy."""
         states = []
         for battery in settings.batteries:
             state = observations.state(battery)
             if battery.calibration_enabled and self.store.calibration.issue:
                 raise InputsUnavailable("battery_calibration_unreadable")
-            converter = converters[battery.inverter_id]
             charge, hold_until = (
-                self.store.calibration.directive(
-                    battery,
-                    now,
-                    available_charge_w(settings, battery, converter),
-                )
+                self.store.calibration.directive(battery, now)
                 if battery.calibration_enabled
                 else (False, None)
             )
+            window_end = now + CALIBRATION_PLANNING_WINDOW if charge else None
             states.append(
                 BatteryState(
                     battery.device_id,
@@ -192,6 +189,10 @@ class InstallationBasisSource:
                     battery.can_follow_grid,
                     calibration_charge=charge,
                     calibration_hold_until=hold_until,
+                    calibration_hold_hours=battery.calibration_hold_hours
+                    if charge or hold_until is not None
+                    else None,
+                    calibration_due_at=window_end,
                 )
             )
         return states
@@ -230,9 +231,7 @@ class InstallationBasisSource:
         load = self._demand_forecast(now)
         solar, pv = self._solar_forecast(report, now)
         converters = _configured_converters(settings, solar)
-        states = self._battery_states(
-            settings, _BatteryObservations(configuration, report), converters, now
-        )
+        states = self._battery_states(settings, _BatteryObservations(configuration, report), now)
         intervals, source_ids = _forecast_intervals(load, pv, solar.sources, now)
         problem = InstallationProblem(
             intervals,

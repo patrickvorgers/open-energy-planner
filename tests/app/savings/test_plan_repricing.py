@@ -31,8 +31,8 @@ def test_plan_activity_context_does_not_obscure_invalid_archive_failure(snapshot
     assert plan_activity_context({"input_snapshot": snapshot}) == {"label": "Archived plan"}
 
 
-def original_plan(*, solar=False):
-    """A frozen grid-only or PV-export plan retains .10 wholesale and .30 retail expectation explicitly."""
+def _original_problem(solar):
+    """Use one grid-only quarter or two PV-export quarters at their original rates."""
     planning_problem = problem(pv_kwh=0.5 if solar else 0, load_kwh=0 if solar else 1)
     planning_problem = replace(planning_problem, batteries=(), terminal_valuations=())
     if not solar:
@@ -47,8 +47,12 @@ def original_plan(*, solar=False):
         if solar
         else planning_problem.intervals
     )
-    planning_problem = replace(planning_problem, intervals=intervals)
-    evidence = [
+    return replace(planning_problem, intervals=intervals)
+
+
+def _original_tariffs(intervals):
+    """Record independent wholesale and retail facts for each original interval."""
+    return [
         asdict(
             TariffEvidence(
                 interval.start,
@@ -66,6 +70,13 @@ def original_plan(*, solar=False):
         )
         for interval in intervals
     ]
+
+
+def original_plan(*, solar=False):
+    """A frozen grid-only or PV-export plan retains .10 wholesale and .30 retail expectation explicitly."""
+    planning_problem = _original_problem(solar)
+    intervals = planning_problem.intervals
+    imported, exported, cost = (0, 0.5, 0) if solar else (1, 0, 0.3)
     data = {
         "plan_id": "repricing-source",
         "generated_at": START.isoformat(),
@@ -76,20 +87,19 @@ def original_plan(*, solar=False):
         "input_snapshot": {
             "contract_version": "original-contract",
             "problem": asdict(planning_problem),
-            "tariff_evidence": evidence,
+            "tariff_evidence": _original_tariffs(intervals),
         },
         "expected_flows": [
-            {"grid_import": 0 if solar else 1, "grid_export": 0.5 if solar else 0, "batteries": []}
-            for _ in intervals
+            {"grid_import": imported, "grid_export": exported, "batteries": []} for _ in intervals
         ],
         "independent_costs": {
-            "import_cost": 0 if solar else 0.3,
+            "import_cost": cost,
             "export_income": 0,
             "bonus_income": 0,
             "wear_cost": 0,
-            "cash_cost": 0 if solar else 0.3,
+            "cash_cost": cost,
             "terminal_value": 0,
-            "objective": 0 if solar else 0.3,
+            "objective": cost,
         },
         "steps": [],
     }

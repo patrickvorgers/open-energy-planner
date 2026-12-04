@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from open_energy_planner.appliances.forecasting import component
+from open_energy_planner.appliances.forecasting import ComponentPolicy, ForecastIssue, component
 from open_energy_planner.demand.calculation.model import DemandConfiguration, DemandHour, EnergyTerm
 from open_energy_planner.weather import history as weather
 from open_energy_planner.weather import provider, satellite, service
@@ -137,7 +137,7 @@ def test_acceptance_weather_feeds_real_training_and_horizon_prediction(
         )
     configuration = DemandConfiguration("Europe/Amsterdam", 0, (EnergyTerm("sensor.fixture", 1),))
     model, forecast, selection, _baseline = component(
-        configuration, samples, temperatures, now, True
+        configuration, samples, ForecastIssue(temperatures, now), ComponentPolicy(True)
     )
     assert forecast.model == "weekday-hour-v2"
     assert model.model_id == "weekday-hour-v2"
@@ -172,22 +172,43 @@ def test_only_disposable_context_contains_weather_bootstrap(tmp_path, monkeypatc
     assert b"ENV OEP_SUPERVISOR_SMOKE=1" in (disposable / "Dockerfile").read_bytes()
 
 
-@pytest.mark.parametrize("additional_ready", [False, True])
-def test_supervisor_capture_accepts_real_fitted_archives_and_replay_selection(
-    tmp_path, monkeypatch, additional_ready
-):
-    """Actual 31-day training archives Ridge/weather while short laundry stays in the household remainder."""
+def seed_supervisor_demand_histories(runtime, entities, extra_entities):
+    """Load 31 days of household, device and weather history plus the next forecast horizon."""
     from dataclasses import replace
 
+    from open_energy_planner.weather.model import TemperatureHour
+    from tests.app.demand.test_demand import START, channel
+
+    hours = 31 * 24
+    now = START + timedelta(hours=hours)
+    temperatures = [5 + (hour // 24) % 12 for hour in range(hours)]
+    heating = [(20 - value) * 0.05 for value in temperatures]
+    runtime.histories["sensor.house"] = channel(
+        "sensor.house", [value + 0.4 + 0.05 * len(extra_entities) for value in heating]
+    )
+    runtime.data_versions["sensor.house"] = "actual-fixture-history"
+    runtime.consumers.histories[entities[0]] = channel(entities[0], heating)
+    runtime.consumers.histories[entities[1]] = channel(entities[1], [0.1] * hours)
+    for entity in extra_entities:
+        runtime.consumers.histories[entity] = channel(entity, [0.05] * hours)
+    for entity in entities[2:4]:
+        history = channel(entity, [0.1] * hours)
+        runtime.consumers.histories[entity] = replace(history, hours=history.hours[-49:])
+    runtime.temperatures = tuple(
+        TemperatureHour(START + timedelta(hours=hour), value, START)
+        for hour, value in enumerate(temperatures)
+    ) + tuple(TemperatureHour(now + timedelta(hours=hour), 10, now) for hour in range(49))
+    return now
+
+
+def supervisor_demand_case(directory, additional_ready):
+    """Configure the acceptance devices, including the optional independently ready entities."""
     from open_energy_planner.appliances.forecasting import parse_selection
     from open_energy_planner.demand.runtime import DemandRuntime
     from open_energy_planner.demand.storage import DemandStore
-    from open_energy_planner.weather.model import TemperatureHour
-    from script.supervisor import supervisor_smoke
-    from tests.app.demand.test_demand import START, channel, config
+    from tests.app.demand.test_demand import config
     from tests.database.support.archive import make_store
 
-    directory = tmp_path / "apps/data" / supervisor_smoke.APP_SLUG
     store = make_store(directory, DemandStore)
     store.save(config())
     runtime = DemandRuntime(store)
@@ -218,25 +239,19 @@ def test_supervisor_capture_accepts_real_fitted_archives_and_replay_selection(
         ),
         runtime.consumers.version,
     )
-    hours = 31 * 24
-    now = START + timedelta(hours=hours)
-    temperatures = [5 + (hour // 24) % 12 for hour in range(hours)]
-    heating = [(20 - value) * 0.05 for value in temperatures]
-    runtime.histories["sensor.house"] = channel(
-        "sensor.house", [value + 0.4 + 0.05 * len(extra_entities) for value in heating]
-    )
-    runtime.data_versions["sensor.house"] = "actual-fixture-history"
-    runtime.consumers.histories[entities[0]] = channel(entities[0], heating)
-    runtime.consumers.histories[entities[1]] = channel(entities[1], [0.1] * hours)
-    for entity in extra_entities:
-        runtime.consumers.histories[entity] = channel(entity, [0.05] * hours)
-    for entity in entities[2:4]:
-        history = channel(entity, [0.1] * hours)
-        runtime.consumers.histories[entity] = replace(history, hours=history.hours[-49:])
-    runtime.temperatures = tuple(
-        TemperatureHour(START + timedelta(hours=hour), value, START)
-        for hour, value in enumerate(temperatures)
-    ) + tuple(TemperatureHour(now + timedelta(hours=hour), 10, now) for hour in range(49))
+    now = seed_supervisor_demand_histories(runtime, entities, extra_entities)
+    return runtime, now, entities, extra_entities
+
+
+@pytest.mark.parametrize("additional_ready", [False, True])
+def test_supervisor_capture_accepts_real_fitted_archives_and_replay_selection(
+    tmp_path, monkeypatch, additional_ready
+):
+    """Actual 31-day training archives Ridge/weather while short laundry stays in the remainder."""
+    from script.supervisor import supervisor_smoke
+
+    directory = tmp_path / "apps/data" / supervisor_smoke.APP_SLUG
+    runtime, now, entities, extra_entities = supervisor_demand_case(directory, additional_ready)
     jobs = []
     assert runtime.install(runtime.build(runtime.job(now), jobs), now)
     assert all(

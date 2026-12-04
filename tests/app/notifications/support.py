@@ -24,10 +24,16 @@ def notification_document(
     version_status=None,
     negative_export_meters=(),
     ev_fallback_active=False,
+    ev_fallback_reason=None,
 ):
     """Provide the existing explicit fixture inputs through actual source registration and serialization."""
     state = PlanningStatus(
-        status, reason, blocked_since, block_reason, ev_fallback_active=ev_fallback_active
+        status,
+        reason,
+        blocked_since,
+        block_reason,
+        ev_fallback_active=ev_fallback_active,
+        ev_fallback_reason=ev_fallback_reason,
     )
     center = NotificationCenter()
     center.register("versions", lambda: version_notifications(version_status == "mismatch"))

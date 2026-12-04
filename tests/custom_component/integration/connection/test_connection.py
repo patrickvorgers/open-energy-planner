@@ -1,7 +1,7 @@
 """Verify real integration identity, authenticated pairing and packaged independence."""
 
 import asyncio
-from datetime import UTC, datetime
+from contextlib import asynccontextmanager
 from uuid import uuid4
 
 import pytest
@@ -13,6 +13,7 @@ pytest.importorskip(
 from aiohttp import ClientSession, web
 
 from custom_components.open_energy_planner.const import DOMAIN
+from tests.custom_component.integration.connection.pairing_test_support import discover_zeroconf
 from tests.custom_component.support.chain import TOKEN, find, running_chain
 
 
@@ -235,178 +236,71 @@ def test_manual_connection_supersedes_ignored_discovery():
     asyncio.run(scenario())
 
 
-def test_discovery_pairs_after_app_consent_and_migrates_existing_entry(tmp_path):
-    """Actual HA discovery waits for app consent, then migrates the same entry to pinned TLS without losing entity identities."""
-    from types import SimpleNamespace
-    from urllib.parse import urlsplit
+@asynccontextmanager
+async def _mismatched_gateway(directory, advertised_instance):
+    """Serve a different live identity with the advertised trusted certificate."""
+    from open_energy_planner.discovery import certificate
 
-    from open_energy_planner.discovery import certificate, connection_app
-    from open_energy_planner.pairing import Pairing
+    context, pin = certificate(directory, advertised_instance)
+    received = []
 
-    async def scenario():
-        """Use a real TLS listener and HA progress flow. No copied credential is submitted to the flow."""
-        async with running_chain() as (hass, entry, upstream, _root):
-            async with (
-                ClientSession() as client,
-                client.get(
-                    upstream + "/v1/snapshot", headers={"Authorization": "Bearer " + TOKEN}
-                ) as response,
-            ):
-                instance = (await response.json())["instance_id"]
-            pairing = Pairing(tmp_path, instance)
-            context, pin = certificate(tmp_path, instance)
-            pairing.fingerprint = pin
-            runner = web.AppRunner(connection_app(pairing, TOKEN, upstream, upstream + "/setup"))
-            await runner.setup()
-            await web.TCPSite(runner, "127.0.0.1", 0, ssl_context=context).start()
-            try:
-                port = runner.addresses[0][1]
-                result = await hass.config_entries.flow.async_init(
-                    DOMAIN,
-                    context={"source": "zeroconf"},
-                    data=SimpleNamespace(
-                        ip_address="127.0.0.1",
-                        port=port,
-                        properties={
-                            "instance_id": instance,
-                            "fingerprint": pin,
-                            "release": "0.2.0",
-                        },
-                    ),
-                )
-                assert result["type"] == "progress"
-                for _ in range(100):
-                    if pairing.pending:
-                        break
-                    await asyncio.sleep(0.01)
-                candidate = pairing.summary()["pending"][0]
-                assert (
-                    candidate["verification"] == result["description_placeholders"]["verification"]
-                )
-                assert "fingerprint" not in entry.data
-                await pairing.approve(candidate["request_id"])
-                for _ in range(700):
-                    if entry.data.get("fingerprint"):
-                        break
-                    await asyncio.sleep(0.01)
-                assert entry.data["fingerprint"] == pin
-                assert urlsplit(entry.data["url"]).scheme == "https"
-                assert len(hass.config_entries.async_entries(DOMAIN)) == 1
-                assert pairing.authorized("Bearer " + entry.data["token"])
-                for _ in range(100):
-                    if not any(
-                        item["flow_id"] == result["flow_id"]
-                        for item in hass.config_entries.flow.async_progress()
-                    ):
-                        break
-                    await asyncio.sleep(0.01)
-                assert not any(
-                    item["flow_id"] == result["flow_id"]
-                    for item in hass.config_entries.flow.async_progress()
-                )
-                changed = await hass.config_entries.flow.async_init(
-                    DOMAIN,
-                    context={"source": "zeroconf"},
-                    data=SimpleNamespace(
-                        ip_address="127.0.0.1",
-                        port=port,
-                        properties={
-                            "instance_id": instance,
-                            "fingerprint": "a" * 64,
-                            "release": "0.2.0",
-                        },
-                    ),
-                )
-                assert changed["reason"] == "identity_changed"
-                assert entry.data["fingerprint"] == pin
-                previous_token = entry.data["token"]
-                await pairing.reset()
-                entry.async_start_reauth(hass)
-                for _ in range(700):
-                    if pairing.pending:
-                        break
-                    await asyncio.sleep(0.01)
-                candidate = pairing.summary()["pending"][0]
-                await pairing.approve(candidate["request_id"])
-                for _ in range(400):
-                    if entry.data["token"] != previous_token:
-                        break
-                    await asyncio.sleep(0.01)
-                assert entry.data["token"] != previous_token
-                assert entry.data["fingerprint"] == pin
-                assert len(hass.config_entries.async_entries(DOMAIN)) == 1
-                assert pairing.authorized("Bearer " + entry.data["token"])
-            finally:
-                await runner.cleanup()
+    async def respond(request):
+        """Record method and path without retaining submitted credentials."""
+        received.append((request.method, request.path))
+        return web.json_response(
+            {"instance_id": str(uuid4()), "release": "0.2.0", "ui_url": "/setup"}
+        )
 
-    asyncio.run(scenario())
+    app = web.Application()
+    app.router.add_route("*", "/{path:.*}", respond)
+    runner = web.AppRunner(app)
+    await runner.setup()
+    await web.TCPSite(runner, "127.0.0.1", 0, ssl_context=context).start()
+    try:
+        yield runner.addresses[0][1], pin, received
+    finally:
+        await runner.cleanup()
+
+
+async def _reject_mismatched_discovery(hass, instance, port, pin, automatic):
+    """Wait for each native discovery path to reject the other app identity."""
+    flow = hass.config_entries.flow
+    if automatic:
+        result = await flow.async_init(
+            DOMAIN,
+            context={"source": "integration_discovery"},
+            data={
+                "instance_id": instance,
+                "fingerprint": pin,
+                "release": "0.2.0",
+                "host": "127.0.0.1",
+                "port": port,
+                "secret": "synthetic-authorized-bootstrap",
+            },
+        )
+        assert result["reason"] == "pairing_failed"
+        return
+
+    result = await discover_zeroconf(hass, instance, port, pin)
+    assert result["type"] == "progress"
+    async with asyncio.timeout(10):
+        while any(item["flow_id"] == result["flow_id"] for item in flow.async_progress()):
+            await asyncio.sleep(0.01)
 
 
 @pytest.mark.parametrize("automatic", [False, True])
 def test_discovery_with_wrong_live_identity_does_not_send_pairing_requests(tmp_path, automatic):
     """A pinned listener must verify the advertised app instance before either consent protocol."""
-    from types import SimpleNamespace
-
-    from open_energy_planner.discovery import certificate
 
     async def scenario():
-        """Expose a mismatched live identity behind a real trusted test certificate."""
+        """Keep existing integration ownership when only the live identity changes."""
         async with running_chain() as (hass, entry, _upstream, _root):
             original = dict(entry.data)
-            context, pin = certificate(tmp_path, entry.unique_id)
-            received = []
-
-            async def respond(request):
-                """Record method and path without retaining submitted credentials."""
-                received.append((request.method, request.path))
-                return web.json_response(
-                    {"instance_id": str(uuid4()), "release": "0.2.0", "ui_url": "/setup"}
-                )
-
-            app = web.Application()
-            app.router.add_route("*", "/{path:.*}", respond)
-            runner = web.AppRunner(app)
-            await runner.setup()
-            await web.TCPSite(runner, "127.0.0.1", 0, ssl_context=context).start()
-            try:
-                port = runner.addresses[0][1]
-                properties = {
-                    "instance_id": entry.unique_id,
-                    "fingerprint": pin,
-                    "release": "0.2.0",
-                }
-                flow = hass.config_entries.flow
-                if automatic:
-                    result = await flow.async_init(
-                        DOMAIN,
-                        context={"source": "integration_discovery"},
-                        data={
-                            **properties,
-                            "host": "127.0.0.1",
-                            "port": port,
-                            "secret": "synthetic-authorized-bootstrap",
-                        },
-                    )
-                    assert result["reason"] == "pairing_failed"
-                else:
-                    result = await flow.async_init(
-                        DOMAIN,
-                        context={"source": "zeroconf"},
-                        data=SimpleNamespace(
-                            ip_address="127.0.0.1", port=port, properties=properties
-                        ),
-                    )
-                    assert result["type"] == "progress"
-                    async with asyncio.timeout(10):
-                        while any(
-                            item["flow_id"] == result["flow_id"] for item in flow.async_progress()
-                        ):
-                            await asyncio.sleep(0.01)
+            async with _mismatched_gateway(tmp_path, entry.unique_id) as (port, pin, received):
+                await _reject_mismatched_discovery(hass, entry.unique_id, port, pin, automatic)
                 assert received == [("GET", "/pair/info")]
                 assert hass.config_entries.async_entries(DOMAIN) == [entry]
                 assert dict(entry.data) == original
-            finally:
-                await runner.cleanup()
 
     asyncio.run(scenario())
 
@@ -463,344 +357,6 @@ def test_wrong_token_requests_user_attention_without_invalidating_valid_plan():
             coordinator_item.client.token = TOKEN
             await coordinator_item.sync()
             assert coordinator_item.issue is None
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize("existing", [True, False])
-def test_authenticated_supervisor_bootstrap_migrates_without_user_steps(tmp_path, existing):
-    """Real HA accepts a private admin bootstrap, retains its entry, and recovers revoked credentials without consent."""
-    from types import SimpleNamespace
-
-    from homeassistant.exceptions import Unauthorized
-
-    from custom_components.open_energy_planner.supervisor import supervisor_link
-    from open_energy_planner.discovery import certificate, connection_app
-    from open_energy_planner.pairing import Pairing
-
-    async def scenario():
-        """Run the actual config flow and pinned TLS callback, rather than mocking a successful pairing response."""
-        async with running_chain() as (hass, entry, upstream, _root):
-            instance = entry.unique_id
-            if not existing:
-                await hass.config_entries.async_remove(entry.entry_id)
-                await hass.async_block_till_done()
-                assert not hass.config_entries.async_entries(DOMAIN)
-            pairing = Pairing(tmp_path, instance)
-            pairing.supervisor_secret = "private-authenticated-supervisor-proof"
-            context, pin = certificate(tmp_path, pairing.instance_id)
-            pairing.fingerprint = pin
-            runner = web.AppRunner(connection_app(pairing, TOKEN, upstream, "/app/test_oep"))
-            await runner.setup()
-            await web.TCPSite(runner, "127.0.0.1", 0, ssl_context=context).start()
-            try:
-                result = []
-                errors = []
-                connection = SimpleNamespace(
-                    user=SimpleNamespace(is_admin=True),
-                    send_result=lambda *args: result.append(args),
-                    send_error=lambda *args: errors.append(args),
-                )
-                body = {
-                    "id": 1,
-                    "type": "open_energy_planner/supervisor_link",
-                    "host": "127.0.0.1",
-                    "port": runner.addresses[0][1],
-                    "fingerprint": pin,
-                    "instance_id": pairing.instance_id,
-                    "secret": pairing.supervisor_secret,
-                }
-                supervisor_link(hass, connection, body)
-                for _ in range(200):
-                    if result or errors:
-                        break
-                    await asyncio.sleep(0.01)
-                await hass.async_block_till_done()
-                assert result and not errors
-                if not existing:
-                    entry = hass.config_entries.async_entries(DOMAIN)[0]
-                assert entry.data["supervisor"] is True
-                for _ in range(100):
-                    statuses = [
-                        state
-                        for state in hass.states.async_all()
-                        if state.entity_id.endswith("open_energy_planner_status")
-                    ]
-                    if statuses and statuses[0].attributes.get("connection_type") == "supervisor":
-                        break
-                    await asyncio.sleep(0.01)
-                assert statuses[0].attributes["connection_type"] == "supervisor"
-                assert entry.data["fingerprint"] == pin
-                assert entry.data["ui_url"] == "/app/test_oep"
-                from homeassistant.helpers import device_registry as dr
-
-                device = dr.async_get(hass).async_get_device_by_identifier(
-                    (DOMAIN, f"{entry.entry_id}_ems"), entry.entry_id
-                )
-                assert device.configuration_url == "homeassistant://app/test_oep"
-                assert pairing.authorized("Bearer " + entry.data["token"])
-                assert len(hass.config_entries.async_entries(DOMAIN)) == 1
-                assert not pairing.pending
-                previous = entry.data["token"]
-                await pairing.reset()
-                supervisor_link(hass, connection, {**body, "id": 2})
-                for _ in range(200):
-                    if len(result) >= 2 or errors:
-                        break
-                    await asyncio.sleep(0.01)
-                await hass.async_block_till_done()
-                assert entry.data["token"] != previous
-                assert pairing.authorized("Bearer " + entry.data["token"])
-                assert len(hass.config_entries.async_entries(DOMAIN)) == 1
-                supervisor_link(hass, connection, {**body, "id": 3, "secret": "wrong"})
-                for _ in range(200):
-                    if errors:
-                        break
-                    await asyncio.sleep(0.01)
-                assert errors[-1][1] == "link_failed"
-                connection.user.is_admin = False
-                with pytest.raises(Unauthorized):
-                    supervisor_link(hass, connection, {**body, "id": 4})
-            finally:
-                await runner.cleanup()
-
-    asyncio.run(scenario())
-
-
-@pytest.mark.parametrize(
-    ("mode", "malformed_history"),
-    [
-        pytest.param("upgrade", False, id="upgrade"),
-        pytest.param("supervisor", False, id="supervisor"),
-        pytest.param("standalone", False, id="standalone"),
-        pytest.param("supervisor", True, id="supervisor-malformed-history"),
-        pytest.param("standalone", True, id="standalone-malformed-history"),
-    ],
-)
-def test_authenticated_app_replacement_reconciles_one_entry(mode, malformed_history, monkeypatch):
-    """Keep current registry identities on upgrade and rebuild them only for a trusted reset."""
-    from types import MappingProxyType, SimpleNamespace
-
-    from aiohttp import ClientConnectionError
-    from homeassistant.config_entries import ConfigEntry, ConfigEntryState
-    from homeassistant.helpers import device_registry as dr
-    from homeassistant.helpers import entity_registry as er
-    from homeassistant.helpers.storage import Store
-
-    from custom_components.open_energy_planner import appliance_history, client
-    from open_energy_planner.app import create_app
-    from open_energy_planner.discovery import certificate, connection_app
-    from open_energy_planner.pairing import PAIRING_KEY
-
-    async def scenario():
-        """Exercise HA pairing, registry replacement and retry against two real app identities."""
-        async with running_chain() as (hass, entry, current_url, root):
-            manager = hass.config_entries
-            registry = dr.async_get(hass)
-            entities = er.async_get(hass)
-            current_id = entry.unique_id
-            entry_id = entry.entry_id
-            current_device = registry.async_get_device_by_identifier(
-                (DOMAIN, f"{entry_id}_ems"), entry_id
-            )
-            registry.async_update_device(current_device.id, name_by_user="Previous EMS")
-            current_entities = {
-                entity.id for entity in er.async_entries_for_config_entry(entities, entry_id)
-            }
-            obsolete = ConfigEntry(
-                data={"url": current_url, "token": TOKEN},
-                options={},
-                domain=DOMAIN,
-                entry_id="obsolete-synthetic-installation",
-                source="integration_discovery",
-                title="Obsolete synthetic installation",
-                unique_id=str(uuid4()),
-                version=1,
-                minor_version=1,
-                state=ConfigEntryState.NOT_LOADED,
-                discovery_keys=MappingProxyType({}),
-                subentries_data=[],
-            )
-            manager._entries[obsolete.entry_id] = obsolete
-            assert await manager.async_setup(obsolete.entry_id)
-            stale_device = registry.async_get_device_by_identifier(
-                (DOMAIN, f"{obsolete.entry_id}_ems"), obsolete.entry_id
-            )
-            assert stale_device
-            if mode == "upgrade":
-                flow = await manager.flow.async_init(DOMAIN, context={"source": "user"})
-                result = await manager.flow.async_configure(
-                    flow["flow_id"], {"url": current_url, "token": TOKEN}
-                )
-                assert result["reason"] == "already_configured"
-                assert manager.async_entries(DOMAIN) == [entry]
-                assert registry.async_get(stale_device.id) is None
-                assert registry.async_get(current_device.id).name_by_user == "Previous EMS"
-                assert current_entities == {
-                    entity.id for entity in er.async_entries_for_config_entry(entities, entry_id)
-                }
-                return
-
-            app = create_app(root / "replacement", TOKEN, source="home_assistant")
-            replacement = web.AppRunner(app)
-            await replacement.setup()
-            await web.TCPSite(replacement, "127.0.0.1", 0).start()
-            upstream = f"http://127.0.0.1:{replacement.addresses[0][1]}"
-            pairing = app[PAIRING_KEY]
-            pairing.supervisor_secret = "synthetic-replacement-proof"
-            context, pin = certificate(root / "replacement", pairing.instance_id)
-            pairing.fingerprint = pin
-            gateway = web.AppRunner(connection_app(pairing, TOKEN, upstream, "/app/test_oep"))
-            await gateway.setup()
-            await web.TCPSite(gateway, "127.0.0.1", 0, ssl_context=context).start()
-            original_setup = manager.async_setup
-
-            async def interrupted_setup(target_entry_id, *args, **kwargs):
-                """Simulate interruption after the new identity has been stored."""
-                assert target_entry_id == entry_id
-                return False
-
-            async def discover(secret):
-                """Submit the trusted discovery flow over the real pinned TLS connection."""
-                if mode == "standalone" and secret is None:
-                    return await manager.flow.async_init(
-                        DOMAIN,
-                        context={"source": "zeroconf"},
-                        data=SimpleNamespace(
-                            ip_address="127.0.0.1",
-                            port=gateway.addresses[0][1],
-                            properties={
-                                "instance_id": pairing.instance_id,
-                                "fingerprint": pin,
-                                "release": "0.2.0",
-                            },
-                        ),
-                    )
-                return await manager.flow.async_init(
-                    DOMAIN,
-                    context={"source": "integration_discovery"},
-                    data={
-                        "host": "127.0.0.1",
-                        "port": gateway.addresses[0][1],
-                        "instance_id": pairing.instance_id,
-                        "fingerprint": pin,
-                        "secret": secret,
-                    },
-                )
-
-            try:
-                assert (await discover("wrong"))["reason"] == "pairing_failed"
-                assert entry.unique_id == current_id
-                assert registry.async_get(current_device.id)
-                if mode == "supervisor":
-                    assert (await discover(pairing.supervisor_secret))["reason"] == "pairing_failed"
-                    assert entry.unique_id == current_id
-                    assert registry.async_get(current_device.id)
-                    manager.async_update_entry(
-                        entry, data={**entry.data, "supervisor": True, "ui_url": "/app/test_oep"}
-                    )
-                coordinator = entry.runtime_data
-                coordinator.schedule.resume_after = datetime(2040, 1, 1, tzinfo=UTC)
-                if coordinator.appliance_history_task:
-                    coordinator.appliance_history_task.cancel()
-                    await asyncio.gather(coordinator.appliance_history_task, return_exceptions=True)
-
-                async def failed_history():
-                    """Record a connection error just before the old coordinator unloads."""
-                    raise ClientConnectionError("Synthetic app disconnection")
-
-                if malformed_history:
-                    read_response = client._read_response_object
-
-                    async def invalid_history_response(response, path):
-                        """Fail decoding the old coordinator's actual appliance request."""
-                        if path == "/v1/appliances":
-                            raise ValueError("Invalid app response")
-                        return await read_response(response, path)
-
-                    with monkeypatch.context() as patch:
-                        patch.setattr(client, "_read_response_object", invalid_history_response)
-                        await appliance_history.synchronize(coordinator)
-                        await asyncio.wait([coordinator.appliance_history_task])
-                        assert isinstance(
-                            coordinator.appliance_history_task.exception(), ValueError
-                        )
-                else:
-                    coordinator.appliance_history_task = asyncio.create_task(failed_history())
-                    await asyncio.wait([coordinator.appliance_history_task])
-                monkeypatch.setattr(manager, "async_setup", interrupted_setup)
-                if mode == "standalone":
-                    result = await discover(None)
-                    assert result["type"] == "progress"
-                    async with asyncio.timeout(10):
-                        while not pairing.pending:
-                            await asyncio.sleep(0.01)
-                        consent = {"request_id": pairing.summary()["pending"][0]["request_id"]}
-                        async with ClientSession() as session:
-                            async with session.post(
-                                upstream + "/v1/pairing/approve", json=consent
-                            ) as response:
-                                assert response.status == 401
-                            assert (
-                                pairing.summary()["pending"][0]["request_id"]
-                                == consent["request_id"]
-                            )
-                            assert entry.unique_id == current_id
-                            assert registry.async_get(current_device.id)
-                            async with session.post(
-                                upstream + "/v1/pairing/approve",
-                                json=consent,
-                                headers={"Authorization": "Bearer " + TOKEN},
-                            ) as response:
-                                assert response.status == 200
-                                assert await response.json() == {"status": "paired"}
-                        while any(
-                            item["flow_id"] == result["flow_id"]
-                            for item in manager.flow.async_progress()
-                        ):
-                            await asyncio.sleep(0.01)
-                else:
-                    assert (await discover(pairing.supervisor_secret))["reason"] == "pairing_failed"
-                assert entry.unique_id == pairing.instance_id
-                assert entry.state is ConfigEntryState.NOT_LOADED
-                assert bool(entry.data.get("replacement_pending")) is (mode == "standalone")
-                assert manager.async_get_entry(obsolete.entry_id) is obsolete
-                assert registry.async_get(stale_device.id)
-                assert registry.async_get(current_device.id) is None
-                assert await Store(hass, 1, f"{DOMAIN}.{entry_id}").async_load() is None
-                monkeypatch.setattr(manager, "async_setup", original_setup)
-                retry_secret = None if mode == "standalone" else pairing.supervisor_secret
-                if mode == "standalone":
-                    original_unload = manager.async_unload
-
-                    async def blocked_retirement(target_entry_id, *args, **kwargs):
-                        """Allow setup to recover while the obsolete entry still cannot unload."""
-                        if target_entry_id == obsolete.entry_id:
-                            return False
-                        return await original_unload(target_entry_id, *args, **kwargs)
-
-                    with monkeypatch.context() as patch:
-                        patch.setattr(manager, "async_unload", blocked_retirement)
-                        assert (await discover(None))["reason"] == "pairing_failed"
-                        assert entry.state is ConfigEntryState.LOADED
-                        assert registry.async_get(stale_device.id)
-                assert (await discover(retry_secret))["reason"] == "already_configured"
-                await hass.async_block_till_done()
-                assert manager.async_entries(DOMAIN) == [entry]
-                assert entry.state is ConfigEntryState.LOADED
-                assert "replacement_pending" not in entry.data
-                assert registry.async_get(stale_device.id) is None
-                assert entry.runtime_data.schedule.resume_after is None
-                new_devices = dr.async_entries_for_config_entry(registry, entry_id)
-                assert new_devices and all(device.name_by_user is None for device in new_devices)
-                assert not current_entities & {
-                    entity.id for entity in er.async_entries_for_config_entry(entities, entry_id)
-                }
-            finally:
-                if entry.state is ConfigEntryState.LOADED:
-                    await manager.async_unload(entry.entry_id)
-                await gateway.cleanup()
-                await replacement.cleanup()
 
     asyncio.run(scenario())
 

@@ -11,6 +11,7 @@ from open_energy_planner.savings.daily import DailySavings
 from open_energy_planner.savings.storage.adapters.sqlalchemy import SettlementStore
 from tests.app.savings.support.scenarios import END, START, bindings, contract, frame
 from tests.database.support.history_datasets import retained_evaluation, settlement_batches
+from tests.database.support.query_evidence import executed_sql, query_count
 
 
 def test_reconstructed_soc_quality_survives_restart(settlement, tmp_path):
@@ -322,22 +323,31 @@ def test_sparse_multi_year_query_preserves_year_bounds_and_bounded_details(settl
         (datetime(2023, 1, 1, tzinfo=UTC), 97),
         (datetime(2024, 1, 1, tzinfo=UTC), 1),
     ]
+    frames, evaluations = [], []
     for first, quarters in windows:
-        for frames, evaluations in settlement_batches(
+        for frame_rows, evaluation_rows in settlement_batches(
             sample, head["revision"], first, first + timedelta(minutes=15 * quarters)
         ):
-            with engine.begin() as connection:
-                connection.execute(SETTLEMENT_FRAMES.insert(), frames)
-                connection.execute(SETTLEMENT_EVALUATIONS.insert(), evaluations)
-    result = runtime.overview(datetime(2023, 1, 1, tzinfo=UTC), datetime(2024, 1, 1, tzinfo=UTC))
+            frames.extend(frame_rows)
+            evaluations.extend(evaluation_rows)
+    with engine.begin() as connection:
+        connection.execute(SETTLEMENT_FRAMES.insert(), frames)
+        connection.execute(SETTLEMENT_EVALUATIONS.insert(), evaluations)
+
+    with executed_sql(engine) as annual_sql:
+        result = runtime.overview(
+            datetime(2023, 1, 1, tzinfo=UTC), datetime(2024, 1, 1, tzinfo=UTC)
+        )
     assert result["coverage"]["evaluated"] == 97
     assert result["savings"] == pytest.approx(-9.7)
     assert len(result["intervals"]) == 96
     assert result["details_truncated"]
     assert [row["start"] for row in result["chart"]] == ["2023-01-01", "2023-01-02"]
-    full = runtime.overview(datetime(2022, 1, 1, tzinfo=UTC), datetime(2025, 1, 1, tzinfo=UTC))
+    with executed_sql(engine) as full_sql:
+        full = runtime.overview(datetime(2022, 1, 1, tzinfo=UTC), datetime(2025, 1, 1, tzinfo=UTC))
     assert full["coverage"]["evaluated"] == 99
     assert [row["start"] for row in full["chart"]] == ["2022-12-01", "2023-01-01", "2024-01-01"]
+    assert query_count(annual_sql) == query_count(full_sql) == 4
 
 
 @pytest.mark.parametrize("role, entities", [("imports", ["sensor.pv"]), ("exports", [])])

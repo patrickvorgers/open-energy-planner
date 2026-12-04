@@ -177,12 +177,9 @@ class ModelSelection:
             if not worked and _comparison_ready(choice):
                 worked = self._advance(original, choice, family, now)
                 family = self.store.state["families"].get(identity, family)
-            windows = [self.store.read("evaluation", reference) for reference in family["windows"]]
-            preferred = not choice["eligibility_issue"] and learned_is_better(
-                windows, original["strategy"]
-            )
+            row, preferred = self._comparison_row(original, choice, family)
             preferences[identity] = preferred
-            rows.append(self._comparison_row(original, choice, family, windows, preferred))
+            rows.append(row)
         previous_preferences = self.preferences
         self.rows, self.preferences, self.issue = rows, preferences, None
         self._log_preference_changes(previous_preferences)
@@ -200,11 +197,16 @@ class ModelSelection:
                 )
                 _LOGGER.debug("Forecast model family: %s.", identity)
 
-    def _comparison_row(self, original, choice, family, windows, preferred):
-        """Describe a family using only its retained comparison evidence."""
+    def _comparison_row(self, original, choice, family):
+        """Derive a current preference and its display from the same retained evidence."""
+        windows = [self.store.read("evaluation", reference) for reference in family["windows"]]
+        preferred = not choice["eligibility_issue"] and learned_is_better(
+            windows, original["strategy"]
+        )
         pending = self.store.read("capture", family["pending"]) if family.get("pending") else None
-        status = _comparison_status(choice, preferred, len(windows))
-        return {
+        completed = len(windows)
+        status = _comparison_status(choice, preferred, completed)
+        row = {
             "family_id": choice["family_id"],
             "scope": choice["scope"],
             "label": original.get("comparison_names", {}).get(
@@ -212,7 +214,7 @@ class ModelSelection:
             ),
             "currency": original["currency"],
             "preferred": "learned" if preferred else "baseline",
-            "completed_windows": len(windows),
+            "completed_windows": completed,
             "required_windows": MIN_DECISION_EVALUATION_WINDOWS,
             "pending_until": pending["end"] if pending else None,
             "status": status,
@@ -220,19 +222,20 @@ class ModelSelection:
             "evaluated_at": windows[-1]["evaluated_at"] if windows else None,
             "windows": [_comparison_window(window) for window in windows],
         }
+        return row, preferred
 
     def _advance(self, original, choice, family, now):
         """Retain successful comparisons, retry incomplete evidence and bound failed-window waiting."""
         identity = choice["family_id"]
-        pending = family.get("pending")
         if family.get("retry_after") and now < datetime.fromisoformat(family["retry_after"]):
             return False
-        if pending:
-            return self._evaluate_pending(original, identity, family, pending, now)
+        if family.get("pending"):
+            return self._evaluate_pending(original, identity, family, now)
         return self._capture_next(original, choice, family, now)
 
-    def _evaluate_pending(self, original, identity, family, pending, now):
+    def _evaluate_pending(self, original, identity, family, now):
         """Settle one retained comparison or schedule a retry for unfinished evidence."""
+        pending = family["pending"]
         capture = self.store.read("capture", pending)
         start, end = (datetime.fromisoformat(capture[key]) for key in ("start", "end"))
         if now < end:

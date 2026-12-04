@@ -21,7 +21,7 @@ from open_energy_planner.storage.adapters.lifecycle.schema import DOCUMENT_LINKS
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 from tests.app.demand.daily_training_support import NOW, samples_before, temperatures_for
 from tests.database.migrations.test_archive_migration import route
-from tests.database.support.document_retention import archived, finish_index
+from tests.database.support.document_retention import archived
 
 __all__ = ["route"]
 
@@ -149,8 +149,8 @@ def test_migrated_retention_index_preserves_live_roots_and_expires_only_orphans(
     protected_name = archived(demand, "forecast", protected, protected_value)
     orphan_name = archived(demand, "forecast", orphan, {"version": orphan})
     demand.write("quality-day-2026-04-01.json", {"forecast_version": protected})
-    finish_index(maintenance)
-    cursor = maintenance.read("archive-retention.json")
+    cursor = {"stage": "complete", "after": None}
+    maintenance.write("archive-retention.json", cursor)
     expected_index = index_rows(source)
     migrate_archive(source, target, overwrite_target=True)
     repository.close()

@@ -70,29 +70,44 @@ class HistoryArchive:
             by_day.setdefault(hour.start.date().isoformat(), []).append(
                 [hour.start.isoformat(), hour.total_kwh, hour.meter_kwh]
             )
-        day = start.replace(hour=0)
-        with self.documents.transaction():
-            while day < end:
-                date = day.date().isoformat()
-                self._write_day(pending, date, by_day.get(date, []), (start, end), now)
-                day += DAY
+        window = start, end
+        days = self._affected_days(pending["configuration_version"], window, by_day)
+        receipt = {"received_at": now.isoformat(), "request": pending}
+        self._store_days(days, window, receipt)
         self.attempts[pending["configuration_version"]] = end, None
 
-    def _write_day(self, pending, date, incoming, window, now):
-        """Write a replacement block and its pointers inside the admission transaction."""
+    def _store_days(self, days, window, receipt):
+        """Install every affected day using one consistent set of original pointers and blocks."""
+        entity = receipt["request"]["entity_id"]
+        with self.documents.transaction():
+            previous = self.documents.read_many(days)
+            references = {old["block"] for old in previous.values() if old}
+            blocks = self.documents.read_many(references)
+            if references.difference(blocks):
+                raise FileNotFoundError("Archived document is missing")
+            for name, incoming in days.items():
+                old = previous.get(name)
+                retained = blocks[old["block"]]["hours"] if old else []
+                rows = _replacement_hours(retained, incoming, window)
+                self._write_day(name, {"entity_id": entity, "hours": rows}, receipt, blocks)
+
+    def _affected_days(self, version, window, by_day):
+        """Map every UTC day touched by the request to its admitted replacement rows."""
         start, end = window
-        name = self._pointer(pending["configuration_version"], date)
-        old = self.documents.read(name) if self.documents.exists(name) else None
-        retained = self.documents.read(old["block"])["hours"] if old else []
-        rows = sorted(
-            [row for row in retained if not start <= datetime.fromisoformat(row[0]) < end]
-            + incoming
-        )
-        block = {"entity_id": pending["entity_id"], "hours": rows}
+        day = start.replace(hour=0)
+        days = {}
+        while day < end:
+            date = day.date().isoformat()
+            days[self._pointer(version, date)] = by_day.get(date, [])
+            day += DAY
+        return days
+
+    def _write_day(self, name, block, receipt, retained_blocks):
+        """Publish the immutable replacement block and its receipt before the current pointer."""
         block_name = "quality-block-" + digest(block) + ".json"
-        if not self.documents.exists(block_name):
+        if block_name not in retained_blocks and not self.documents.exists(block_name):
             self.documents.write(block_name, block)
-        receipt = {"block": block_name, "received_at": now.isoformat(), "request": pending}
+        receipt = {"block": block_name, **receipt}
         self.documents.write("quality-receipt-" + digest(receipt) + ".json", receipt)
         self.documents.write(name, receipt)
 
@@ -119,6 +134,14 @@ class HistoryArchive:
     def _pointer(version, day):
         """Address one bounded source/day without a global archive listing or unbounded index."""
         return "quality-history-" + version + "-" + day + ".json"
+
+
+def _replacement_hours(retained, incoming, window):
+    """Keep retained endpoints outside the updated half-open UTC window."""
+    start, end = window
+    return sorted(
+        [row for row in retained if not start <= datetime.fromisoformat(row[0]) < end] + incoming
+    )
 
 
 def _contiguous_deltas(hours, start):

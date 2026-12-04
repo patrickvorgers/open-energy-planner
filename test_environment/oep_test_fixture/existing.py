@@ -226,6 +226,56 @@ async def _seed_existing_statistics(hass, metadata, history, fine_history):
     await get_instance(hass).async_block_till_done()
 
 
+def _publish_battery_state(hass, instant, fixture_ids, roles, delta):
+    """Render the simulated battery flow and local-time state of charge."""
+    battery_power = sum(
+        delta[entity_id] for entity_id, role in roles.items() if role == "battery_discharge"
+    ) - sum(delta[entity_id] for entity_id, role in roles.items() if role == "battery_charge")
+    local_hour = (
+        instant.astimezone(ZoneInfo("Europe/Amsterdam")).hour
+        + (instant.minute + instant.second / 60) / 60
+    )
+    stored = min(3, max(0, local_hour - 12)) * 0.4 - min(3, max(0, local_hour - 18)) * 0.4
+    for key, value in (
+        ("battery_power", battery_power * 1000 / QUARTER_HOURS),
+        ("battery_soc", 50 + stored * 10),
+    ):
+        state = hass.states.get(fixture_ids[key])
+        hass.states.async_set(fixture_ids[key], round(value, 3), state.attributes)
+
+
+def _publish_grid_power(hass, meter, roles, delta, simulated_device_power_w):
+    """Render synthetic grid power only through an eligible Energy meter."""
+    power_entity, power_attributes = meter
+    if power_entity and power_attributes.get("unit_of_measurement") in ("W", "kW"):
+        net_kw = sum(
+            delta[entity] for entity, role in roles.items() if role == "grid_import"
+        ) - sum(delta[entity] for entity, role in roles.items() if role == "grid_export")
+        hass.states.async_set(
+            power_entity,
+            round(
+                net_kw
+                / QUARTER_HOURS
+                * (1000 if power_attributes["unit_of_measurement"] == "W" else 1)
+                + simulated_device_power_w
+                * (1 if power_attributes["unit_of_measurement"] == "W" else 0.001),
+                3,
+            ),
+            power_attributes,
+        )
+
+
+def _should_seed_existing(saved, missing):
+    """Identify missing or incompatible checkpoints without modifying retained sources."""
+    return (
+        not saved
+        or not saved.get("seeded")
+        or bool(missing)
+        or saved.get("source_schema") != 2
+        or saved.get("quarter_history_version") != FINE_HISTORY_VERSION
+    )
+
+
 async def async_setup_existing(hass, entry):
     """Import 32 days via Recorder, retain older history/preferences and refresh only these test-VM states."""
     manager = await async_get_manager(hass)
@@ -249,13 +299,7 @@ async def async_setup_existing(hass, entry):
     )
     baseline = saved["baseline"] if saved else _initial_history_baseline(hass, units)
     baseline, missing = _complete_history_baseline(baseline, units, fixture_ids)
-    reseed = (
-        not saved
-        or not saved.get("seeded")
-        or bool(missing)
-        or saved.get("source_schema") != 2
-        or saved.get("quarter_history_version") != FINE_HISTORY_VERSION
-    )
+    reseed = _should_seed_existing(saved, missing)
     history, fine_history, totals = rows(
         anchor,
         end,
@@ -299,6 +343,7 @@ async def async_setup_existing(hass, entry):
         entry.async_on_unload(hass.bus.async_listen_once("homeassistant_started", schedule))
     current_quarter = end
 
+    from .consumer import simulated_device_power
     from .grid import prepare_grid
 
     grid_readings = await prepare_grid(
@@ -323,17 +368,7 @@ async def async_setup_existing(hass, entry):
             }
             current_quarter += timedelta(minutes=QUARTER_MINUTES)
         delta = samples(hour, roles, include_dishwasher=False)
-        from .dishwasher import laundry_extra, live_extra
-
-        _, dishwasher_w = live_extra(hass)
-        from .ev import live_extra as ev_extra
-
-        _, ev_power_w = ev_extra(hass)
-        _, laundry_w = laundry_extra(hass)
-        from .thermal import live_extra as thermal_extra
-
-        _, thermal_power_w = thermal_extra(hass)
-        simulated_device_power_w = dishwasher_w + ev_power_w + laundry_w + thermal_power_w
+        simulated_device_power_w = simulated_device_power(hass)
         grid_values = grid_readings(instant)
         fraction = (instant - hour).total_seconds() / (QUARTER_MINUTES * 60)
         for entity in roles:
@@ -347,36 +382,10 @@ async def async_setup_existing(hass, entry):
                 ),
                 metadata[entity],
             )
-        battery_power = sum(
-            delta[entity_id] for entity_id, role in roles.items() if role == "battery_discharge"
-        ) - sum(delta[entity_id] for entity_id, role in roles.items() if role == "battery_charge")
-        local_hour = (
-            instant.astimezone(ZoneInfo("Europe/Amsterdam")).hour
-            + (instant.minute + instant.second / 60) / 60
+        _publish_battery_state(hass, instant, fixture_ids, roles, delta)
+        _publish_grid_power(
+            hass, (power_entity, power_attributes), roles, delta, simulated_device_power_w
         )
-        stored = min(3, max(0, local_hour - 12)) * 0.4 - min(3, max(0, local_hour - 18)) * 0.4
-        for key, value in (
-            ("battery_power", battery_power * 1000 / QUARTER_HOURS),
-            ("battery_soc", 50 + stored * 10),
-        ):
-            state = hass.states.get(fixture_ids[key])
-            hass.states.async_set(fixture_ids[key], round(value, 3), state.attributes)
-        if power_entity and power_attributes.get("unit_of_measurement") in ("W", "kW"):
-            net_kw = sum(
-                delta[entity] for entity, role in roles.items() if role == "grid_import"
-            ) - sum(delta[entity] for entity, role in roles.items() if role == "grid_export")
-            hass.states.async_set(
-                power_entity,
-                round(
-                    net_kw
-                    / QUARTER_HOURS
-                    * (1000 if power_attributes["unit_of_measurement"] == "W" else 1)
-                    + simulated_device_power_w
-                    * (1 if power_attributes["unit_of_measurement"] == "W" else 0.001),
-                    3,
-                ),
-                power_attributes,
-            )
 
     update(now)
     entry.async_on_unload(async_track_time_interval(hass, update, timedelta(seconds=15)))

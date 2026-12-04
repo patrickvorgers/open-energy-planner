@@ -14,7 +14,12 @@ from aiohttp import web
 
 from open_energy_planner.activities.api import EVENTS
 from open_energy_planner.activities.events import Events
-from open_energy_planner.appliances.forecasting import component
+from open_energy_planner.appliances.forecasting import (
+    ComponentPolicy,
+    ForecastIssue,
+    ReplayCohorts,
+    component,
+)
 from open_energy_planner.appliances.weather_model import WeatherDemandModel
 from open_energy_planner.demand.calculation.forecasting import (
     RidgeDemandModel,
@@ -27,6 +32,7 @@ from open_energy_planner.demand.calculation.model import (
     EnergyTerm,
     digest,
 )
+from open_energy_planner.demand.evaluation import evaluation_cutoffs
 from open_energy_planner.demand.runtime import DemandRuntime
 from open_energy_planner.demand.storage import DemandStore
 from open_energy_planner.demand.training import daily_models
@@ -115,23 +121,26 @@ def test_new_device_measurement_refreshes_recent_input_without_refitting(
     )
     replay_day = (NOW - timedelta(days=5)).date()
     replays = ((replay_day, NOW - timedelta(days=6), None),)
-    options = {
-        "documents": demand_store.documents,
-        "learner": "sensor.house",
-        "replay_windows": replays,
-    }
+    issue = ForecastIssue((), NOW, documents=demand_store.documents)
+    policy = ComponentPolicy(False, learner="sensor.house")
     jobs = []
-    component(configuration, samples, (), NOW, False, replay_jobs=jobs, **options)
+    component(
+        configuration, samples, issue, policy, replay_cohorts=ReplayCohorts(replays, jobs=jobs)
+    )
     family, _, evaluate = jobs[0]
-    options["replay_evidence"] = {family: evaluate()}
+    replay_cohorts = ReplayCohorts(replays, evidence={family: evaluate()})
     original_model, original, original_selection, _ = component(
-        configuration, samples, (), NOW, False, **options
+        configuration, samples, issue, policy, replay_cohorts=replay_cohorts
     )
     assert original_selection["selected"] == "ridge"
     original_calls = [learner.call_count for learner in fit_counts]
     latest = samples + (DemandHour(NOW, 5.0, 5.0),)
     updated_model, updated, selection, _ = component(
-        configuration, latest, (), NOW + timedelta(hours=1), False, **options
+        configuration,
+        latest,
+        replace(issue, now=NOW + timedelta(hours=1)),
+        policy,
+        replay_cohorts=replay_cohorts,
     )
     assert selection["selected"] == "ridge"
     assert original_model == updated_model
@@ -164,7 +173,12 @@ def test_component_hashes_one_measurement_cohort_for_every_variant(demand_store,
             return result
 
         with patch.object(projection, "digest", side_effect=observe):
-            component(configuration, measured, weather, NOW, True, documents=documents)
+            component(
+                configuration,
+                measured,
+                ForecastIssue(weather, NOW, documents=documents),
+                ComponentPolicy(True),
+            )
 
         envelope = next(documents.iter_prefix("accuracy-pending-"))
         variants = envelope["capture"]["forecasts"]
@@ -184,7 +198,9 @@ def test_component_uses_baseline_when_a_fitted_candidate_cannot_predict(configur
     with patch.object(
         RidgeDemandModel, "predict", side_effect=OSError("Synthetic native prediction failure")
     ) as prediction:
-        model, forecast, selection, baseline = component(configuration, samples, (), NOW, False)
+        model, forecast, selection, baseline = component(
+            configuration, samples, ForecastIssue((), NOW), ComponentPolicy(False)
+        )
 
     assert prediction.called
     assert isinstance(model, WeekdayProfile)
@@ -520,11 +536,19 @@ def test_component_rejects_invalid_restored_weather_model(
     missing = samples[48].start
     temperatures = tuple(hour for hour in temperatures if hour.start != missing)
     forecast = component(
-        configuration, samples, temperatures, NOW, True, documents=demand_store.documents
+        configuration,
+        samples,
+        ForecastIssue(temperatures, NOW, documents=demand_store.documents),
+        ComponentPolicy(True),
     )
 
     reopened = SqlDocuments(demand_store.documents.engine, "demand")
-    restored = component(configuration, samples, temperatures, NOW, True, documents=reopened)
+    restored = component(
+        configuration,
+        samples,
+        ForecastIssue(temperatures, NOW, documents=reopened),
+        ComponentPolicy(True),
+    )
     assert restored == forecast
     assert [learner.call_count for learner in fit_counts] == [1, 1, 1]
 
@@ -538,7 +562,12 @@ def test_component_rejects_invalid_restored_weather_model(
     reopened.write(name, document)
 
     with pytest.raises(ValueError, match=error):
-        component(configuration, samples, temperatures, NOW, True, documents=reopened)
+        component(
+            configuration,
+            samples,
+            ForecastIssue(temperatures, NOW, documents=reopened),
+            ComponentPolicy(True),
+        )
     assert [learner.call_count for learner in fit_counts] == [1, 1, 1]
     assert reopened.read(name) == document
 
@@ -597,15 +626,18 @@ def test_cached_component_cannot_replace_missing_current_measurement_coverage(
     demand_store, configuration, fit_counts
 ):
     """Losing a component's accepted source history still blocks separation after models were saved."""
-    component(configuration, samples_before(NOW), (), NOW, False, documents=demand_store.documents)
+    component(
+        configuration,
+        samples_before(NOW),
+        ForecastIssue((), NOW, documents=demand_store.documents),
+        ComponentPolicy(False),
+    )
     with pytest.raises(ValueError):
         component(
             configuration,
             (),
-            (),
-            NOW + timedelta(minutes=15),
-            False,
-            documents=demand_store.documents,
+            ForecastIssue((), NOW + timedelta(minutes=15), documents=demand_store.documents),
+            ComponentPolicy(False),
         )
     assert [learner.call_count for learner in fit_counts] == [1, 1, 0]
 
@@ -615,7 +647,12 @@ def test_component_does_not_separate_with_an_unfinished_training_hour(demand_sto
     samples = samples_before(NOW + timedelta(hours=1), hours=7 * 24)
 
     with pytest.raises(ValueError, match="At least seven complete days covering every hour"):
-        component(configuration, samples, (), NOW, False, documents=demand_store.documents)
+        component(
+            configuration,
+            samples,
+            ForecastIssue((), NOW, documents=demand_store.documents),
+            ComponentPolicy(False),
+        )
 
 
 def household_runtime(store, configuration):
@@ -721,6 +758,37 @@ def test_household_runtime_uses_one_daily_binding_without_weather_candidate(
     assert [learner.call_count for learner in fit_counts] == [1, 1, 0]
     assert len(list(demand_store.documents.iter_prefix("active-training-"))) == 1
     assert runtime.forecast.model == "weekday-hour-v2"
+
+
+def test_incomplete_decision_window_reverts_to_baseline_and_retains_shadow(
+    demand_store, configuration
+):
+    """A missing realization hour invalidates promotion but keeps the original prediction."""
+    runtime = household_runtime(demand_store, configuration)
+    runtime.scorer = SimpleNamespace(
+        cost=lambda *_args: pytest.fail("Incomplete first window must fail before scoring")
+    )
+    history = runtime.histories["sensor.house"]
+    missing_at = evaluation_cutoffs(NOW)[0] + timedelta(hours=1)
+    runtime.histories["sensor.house"] = replace(
+        history, hours=tuple(hour for hour in history.hours if hour.start != missing_at)
+    )
+    runtime.data_versions["sensor.house"] = "gap-in-decision-window"
+    runtime.select_learned(True)
+
+    assert runtime.install(runtime.build(runtime.job(NOW)), NOW)
+    assert runtime.model_status == "shadow_feature_or_evaluation_coverage_missing"
+    assert runtime.comparison is None
+    assert runtime.forecast == runtime.baseline
+    assert runtime.forecast.model == "weekday-hour-v2"
+    assert runtime.candidate.model == "ridge-v2"
+    documents = demand_store.documents
+    document = documents.read("quality-candidates-" + runtime.forecast.version + ".json")
+    assert document["forecasts"] == [
+        {"version": runtime.forecast.version, "model": runtime.forecast.model},
+        {"version": runtime.candidate.version, "model": runtime.candidate.model},
+    ]
+    assert documents.exists("forecast-" + runtime.candidate.version + ".json")
 
 
 @pytest.mark.parametrize("remaining_hours,scorer", [(144, False), (0, False), (0, True)])

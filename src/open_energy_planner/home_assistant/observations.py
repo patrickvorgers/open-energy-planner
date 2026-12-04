@@ -139,15 +139,7 @@ def capture_deadline(spec: SourceSpec, report: ObservationReport):
 
 def _current_forecast_intervals(basis, revision, now):
     """Require a matching, current forecast horizon and remove its elapsed energy."""
-    if basis is None:
-        raise InputsUnavailable("forecast_or_prices_unavailable")
-    if (
-        basis.config_revision != revision
-        or not basis.forecast_version
-        or not basis.price_version
-        or basis.valid_until <= now
-    ):
-        raise InputsUnavailable("forecast_or_prices_invalid")
+    _require_forecast_basis(basis, revision, now)
     intervals = tuple(
         step
         for step in basis.problem.intervals
@@ -162,6 +154,19 @@ def _current_forecast_intervals(basis, revision, now):
             *intervals[1:],
         )
     return intervals
+
+
+def _require_forecast_basis(basis, revision, now):
+    """Keep availability, binding and expiry checks ahead of interval clipping."""
+    if basis is None:
+        raise InputsUnavailable("forecast_or_prices_unavailable")
+    if (
+        basis.config_revision != revision
+        or not basis.forecast_version
+        or not basis.price_version
+        or basis.valid_until <= now
+    ):
+        raise InputsUnavailable("forecast_or_prices_invalid")
 
 
 class SnapshotAssembler:

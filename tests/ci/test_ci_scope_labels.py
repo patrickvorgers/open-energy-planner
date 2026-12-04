@@ -186,6 +186,21 @@ def test_partially_present_selection_adds_only_missing_groups(event, monkeypatch
     assert [item["name"] for item in client.current["labels"]].count("ci-scope: frontend") == 1
 
 
+def test_head_change_between_removals_leaves_later_scope_labels(event, monkeypatch):
+    """The second obsolete label is preserved after the head changes between two deletions."""
+    client = LabelBoundary()
+    client.current["labels"].append({"name": "ci-scope: native"})
+    client.change_at = 5
+    monkeypatch.setattr(labels, "merged_scope", lambda *_: "frontend")
+    assert labels.update(event, REPOSITORY, client) is None
+    assert {item["name"] for item in client.current["labels"]} == {
+        "bug",
+        "ci: run",
+        "ci-scope: frontend",
+        "ci-scope: native",
+    }
+
+
 @pytest.mark.parametrize("profile", ["frontend", "selected:browser,ci,unit-frontend"])
 @pytest.mark.parametrize("change_at", [1, 2, 3])
 def test_stale_head_never_receives_a_new_scope(event, monkeypatch, change_at, profile):

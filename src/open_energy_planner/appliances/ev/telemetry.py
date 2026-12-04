@@ -40,7 +40,8 @@ def configure_telemetry(previous, before, after):
             continue
         if point["connected_entity"] != old_point["connected_entity"]:
             continue
-        _reconcile_session_sources(session, point, old_point, cars, unchanged)
+        session["request_ids"] = _supported_session_requests(session, cars)
+        _reconcile_session_sources(session, point, old_point, unchanged)
         sessions[point["id"]] = session
     updated["sessions"] = sessions
     return updated
@@ -55,13 +56,17 @@ def _retain_vehicle_evidence(evidence_by_vehicle, cars):
     }
 
 
-def _reconcile_session_sources(session, point, old_point, cars, unchanged_cars):
-    """Invalidate evidence that depends on a changed SoC, meter or power source."""
-    session["request_ids"] = {
+def _supported_session_requests(session, cars):
+    """Keep request references only for vehicles still configured."""
+    return {
         vehicle_id: request_id
         for vehicle_id, request_id in session["request_ids"].items()
         if vehicle_id in cars
     }
+
+
+def _reconcile_session_sources(session, point, old_point, unchanged_cars):
+    """Invalidate evidence that depends on a changed SoC, meter or power source."""
     if session["vehicle_id"] not in unchanged_cars:
         session.update(vehicle_id=None, attributed_at=None)
     if session["credited_vehicle_id"] not in unchanged_cars:
@@ -112,30 +117,44 @@ def _apply_meter_delta(checkpoint, previous_session, evidence, charger, vehicle)
         return
     if previous_energy is None or not evidence:
         return
-    delta = current_energy - previous_energy
-    baseline = instant(baseline_at)
-    hours = (instant(checkpoint["energy_at"]) - baseline).total_seconds() / SECONDS_PER_HOUR
-    maximum = min(charger["maximum_w"], vehicle["maximum_w"])
-    limit = maximum * hours / WATTS_PER_KW
-    if hours < 0:
-        checkpoint.update(
-            energy_kwh=previous_energy,
-            energy_at=baseline_at,
-            energy_issue="meter_discontinuity",
-        )
+    if not (interval := _validated_meter_interval(checkpoint, previous_session, charger, vehicle)):
         return
-    issue = _forward_meter_issue(delta, limit)
-    if issue is not None:
-        checkpoint["energy_issue"] = issue
-        return
-    if not (delta > 0 and hours > 0):
-        return
+    baseline, hours, delta, maximum = interval
     if baseline < _credit_starts_at(checkpoint, evidence):
         return
     useful = _usable_meter_credit(delta, hours, maximum, vehicle)
     evidence["stored_kwh"] += useful
     evidence["estimate_updated_at"] = checkpoint["at"]
     checkpoint["credited_kwh"] += useful
+
+
+def _validated_meter_interval(checkpoint, previous_session, charger, vehicle):
+    """Return a creditable interval and maintain the meter baseline.
+
+    Older samples restore the previous baseline. Same-time and newer samples
+    keep the current baseline, including resets and implausible jumps without
+    energy credit.
+    """
+    delta = checkpoint["energy_kwh"] - previous_session["energy_kwh"]
+    baseline_at = previous_session["energy_at"]
+    baseline = instant(baseline_at)
+    hours = (instant(checkpoint["energy_at"]) - baseline).total_seconds() / SECONDS_PER_HOUR
+    maximum = min(charger["maximum_w"], vehicle["maximum_w"])
+    if hours < 0:
+        checkpoint.update(
+            energy_kwh=previous_session["energy_kwh"],
+            energy_at=baseline_at,
+            energy_issue="meter_discontinuity",
+        )
+        return None
+    limit = maximum * hours / WATTS_PER_KW
+    issue = _forward_meter_issue(delta, limit)
+    if issue is not None:
+        checkpoint["energy_issue"] = issue
+        return None
+    if delta > 0 and hours > 0:
+        return baseline, hours, delta, maximum
+    return None
 
 
 def _forward_meter_issue(delta, limit):
@@ -227,9 +246,9 @@ def _observe_vehicle_samples(vehicles, cars, report):
     return new_samples
 
 
-def _linked_vehicle(reading, assignment):
+def linked_vehicle(reading, assignment):
     """Bind observation only to an explicitly connected and matching assigned session."""
-    if reading["connected"] is not True:
+    if reading.get("connected") is not True:
         return None
     if assignment.get("session_id") != reading["session_id"]:
         return None
@@ -260,7 +279,7 @@ def _retained_session_credit(previous_session, same_session):
 def _session_checkpoint(reading, previous_session, assignment, charger, captured_at):
     """Build a detached checkpoint and identify intervals from the same meter and attribution."""
     session_id = reading["session_id"]
-    vehicle_id = _linked_vehicle(reading, assignment)
+    vehicle_id = linked_vehicle(reading, assignment)
     same_session = previous_session.get("session_id") == session_id
     continuous = same_session and _same_meter_attribution(
         previous_session, vehicle_id, charger["energy_entity"]

@@ -1,7 +1,8 @@
 """Source-bound hourly and fine backfill checkpoints with atomic evidence refinement."""
 
 from copy import deepcopy
-from datetime import timedelta
+from dataclasses import dataclass
+from datetime import datetime, timedelta
 from enum import StrEnum
 
 from .learning import (
@@ -27,6 +28,45 @@ class HistoryPhase(StrEnum):
     FAILED = "failed"
 
 
+@dataclass(frozen=True)
+class ScanUpdate:
+    """One phase update for the selected Recorder pair and its requested scan window."""
+
+    pair: tuple[str, str]
+    phase: str
+    bounds: tuple[str | None, str | None]
+    resolution: str = "hour"
+
+
+@dataclass(frozen=True)
+class SampledRead:
+    """Carry one source-bound Recorder batch and its original app-issued bounds."""
+
+    pair: tuple[str, str]
+    rows: list
+    synthetic: bool
+    bounds: dict[str, str]
+
+
+@dataclass(frozen=True)
+class SampledBatch:
+    """Hold admitted scan bounds, checkpoint owner and sampling resolution."""
+
+    field: str
+    sample_seconds: int
+    first: datetime
+    last: datetime
+    forward_boundary: datetime | None
+    resolution: str
+    read_start: str
+    read_end: str
+
+    @property
+    def fine(self):
+        """Return whether both fine-resolution cursors apply."""
+        return self.resolution == "5minute"
+
+
 def member(service, entity, power_entity):
     """Require the current selected Energy pair before accepting progress or measurements."""
     service.member(entity)
@@ -34,7 +74,7 @@ def member(service, entity, power_entity):
         raise ValueError("History must use the current Home Assistant Energy power sensor")
 
 
-def scan(service, entity, power_entity, phase, start, end, now, *, resolution="hour"):
+def scan(service, update, now):
     """Persist discovery, resumable processing or failure without inventing available coverage.
 
     Processing bounds are aware, UTC-hour-aligned and exclusive at the end.
@@ -46,9 +86,11 @@ def scan(service, entity, power_entity, phase, start, end, now, *, resolution="h
         ValueError: The source, phase or chronological bounds are invalid.
         OSError: Persistence fails, retaining the previous checkpoint.
     """
+    entity, power_entity = update.pair
+    start, end = update.bounds
     member(service, entity, power_entity)
-    field, sample_seconds = scan_settings(resolution)
-    phase = HistoryPhase(phase)
+    field, sample_seconds = scan_settings(update.resolution)
+    phase = HistoryPhase(update.phase)
     if phase == HistoryPhase.COMPLETE:
         raise ValueError("Invalid history scan phase")
     service.sync_sources()
@@ -57,7 +99,8 @@ def scan(service, entity, power_entity, phase, start, end, now, *, resolution="h
     previous = settings.get(field, {})
     current = {**previous, "phase": phase, "power_entity": power_entity}
     if phase == HistoryPhase.PROCESSING:
-        _processing_checkpoint(previous, current, start, end, now, resolution, sample_seconds)
+        bounds = _checked_scan_bounds(start, end, now, sample_seconds)
+        _processing_checkpoint(previous, current, bounds, update.resolution)
     elif start is not None or end is not None:
         raise ValueError("Only processing accepts history bounds")
     settings[field] = current
@@ -84,9 +127,9 @@ def _require_scan_extension(previous, first, last):
         raise ValueError("History target cannot move backwards")
 
 
-def _processing_checkpoint(previous, current, start, end, now, resolution, sample_seconds):
+def _processing_checkpoint(previous, current, bounds, resolution):
     """Advance the validated scan target without regressing either cursor."""
-    first, last = _checked_scan_bounds(start, end, now, sample_seconds)
+    first, last = bounds
     _require_scan_extension(previous, first, last)
     fine = resolution == "5minute"
     current.update(
@@ -157,7 +200,7 @@ def _batch_already_examined(progress, first, last, resolution):
     return last <= instant(progress["cursor"]), None
 
 
-def _complete_batch_checkpoint(updated, evidence, last, resolution):
+def _complete_batch_checkpoint(updated, evidence, admitted):
     """Record verified coverage and complete only after the full requested scan."""
     updated["last_batch"] = evidence
     for field in ("expected_intervals", "usable_intervals", "detected_cycles"):
@@ -165,27 +208,27 @@ def _complete_batch_checkpoint(updated, evidence, last, resolution):
     if (
         instant(updated["cursor"]) == instant(updated["start"])
         and instant(updated.get("forward_cursor", updated["end"])) == instant(updated["end"])
-        if resolution == "5minute"
-        else last == instant(updated["end"])
+        if admitted.fine
+        else admitted.last == instant(updated["end"])
     ):
         updated["phase"] = HistoryPhase.COMPLETE
 
 
-def _checked_batch_cycles(rows, now, sample_seconds, read_start, read_end):
+def _checked_batch_cycles(rows, now, admitted):
     """Detect completed runs within the original requested read bounds."""
-    query_start, query_end = instant(read_start), min(instant(read_end), now)
-    cycles = detect_cycles(rows, now, sample_seconds=sample_seconds)
+    query_start, query_end = instant(admitted.read_start), min(instant(admitted.read_end), now)
+    cycles = detect_cycles(rows, now, sample_seconds=admitted.sample_seconds)
     if any(not query_start <= instant(row["at"]) < query_end for row in rows):
         raise ValueError("Hourly samples exceed the requested batch")
     return cycles
 
 
-def _advance_batch_cursor(updated, first, last, boundary, resolution):
+def _advance_batch_cursor(updated, admitted):
     """Keep fine backfill and forward progress separate at the completed boundary."""
-    if resolution == "5minute" and first >= boundary:
-        updated["forward_cursor"] = last.isoformat()
+    if admitted.fine and admitted.first >= admitted.forward_boundary:
+        updated["forward_cursor"] = admitted.last.isoformat()
     else:
-        updated["cursor"] = (first if resolution == "5minute" else last).isoformat()
+        updated["cursor"] = (admitted.first if admitted.fine else admitted.last).isoformat()
 
 
 def _admit_sampled_batch(settings, power_entity, bounds, resolution):
@@ -200,23 +243,19 @@ def _admit_sampled_batch(settings, power_entity, bounds, resolution):
         return None
     if request(settings, resolution=resolution) != bounds:
         raise ValueError("History progress changed. Refresh before continuing")
-    return field, sample_seconds, first, last, boundary
+    return SampledBatch(
+        field,
+        sample_seconds,
+        first,
+        last,
+        boundary,
+        resolution,
+        bounds["read_start"],
+        bounds["read_end"],
+    )
 
 
-def batch(
-    service,
-    entity,
-    power_entity,
-    rows,
-    synthetic,
-    start,
-    end,
-    read_start,
-    read_end,
-    now,
-    *,
-    resolution="hour",
-):
+def batch(service, reading, now, *, resolution="hour"):
     """Admit one requested hourly or fine batch and advance its checkpoint atomically.
 
     Candidate cycles retain their full occupied-hour duration and measured kWh,
@@ -233,16 +272,16 @@ def batch(
         ValueError: Source ownership, requested bounds or samples are invalid.
         OSError: The batch transaction fails without advancing live state.
     """
+    entity, power_entity = reading.pair
     member(service, entity, power_entity)
-    if type(synthetic) is not bool:
+    if type(reading.synthetic) is not bool:
         raise ValueError("Invalid history provenance")
     settings = service.state["devices"].get(entity, {})
-    bounds = {"start": start, "end": end, "read_start": read_start, "read_end": read_end}
-    admitted = _admit_sampled_batch(settings, power_entity, bounds, resolution)
+    admitted = _admit_sampled_batch(settings, power_entity, reading.bounds, resolution)
     if admitted is None:
         return
-    field, sample_seconds, first, last, boundary = admitted
-    cycles = _checked_batch_cycles(rows, now, sample_seconds, read_start, read_end)
+    rows = reading.rows
+    cycles = _checked_batch_cycles(rows, now, admitted)
     from .evidence import refine
 
     records, extra, changed = service.collect_cycles(
@@ -251,20 +290,24 @@ def batch(
         [
             (started, completed, points)
             for started, completed, points in cycles
-            if first < completed <= last
+            if admitted.first < completed <= admitted.last
         ],
-        synthetic,
-        hourly=resolution == "hour",
-        rows=rows if resolution == "5minute" else None,
+        reading.synthetic,
+        hourly=not admitted.fine,
+        rows=rows if admitted.fine else None,
     )
     data = deepcopy(service.state)
     target = data["devices"][entity]
     if changed:
         refine(target, list(records.values()))
-    updated = target[field]
-    _advance_batch_cursor(updated, first, last, boundary, resolution)
+    updated = target[admitted.field]
+    _advance_batch_cursor(updated, admitted)
     evidence = history_evidence(
-        rows, len(extra), sample_seconds=sample_seconds, start=first, end=last
+        rows,
+        len(extra),
+        sample_seconds=admitted.sample_seconds,
+        start=admitted.first,
+        end=admitted.last,
     )
-    _complete_batch_checkpoint(updated, evidence, last, resolution)
+    _complete_batch_checkpoint(updated, evidence, admitted)
     service._commit_sampled_history(data, (entity, power_entity), records, tuple(extra))

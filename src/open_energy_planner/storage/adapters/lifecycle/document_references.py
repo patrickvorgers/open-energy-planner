@@ -3,7 +3,7 @@
 import json
 import re
 from datetime import UTC, datetime
-from itertools import batched
+from itertools import batched, filterfalse
 
 from sqlalchemy import func, select
 
@@ -87,7 +87,7 @@ def inline_native_weights(value):
     return False
 
 
-def _next_id(connection, table):
+def next_archive_id(connection, table):
     """Allocate above the greatest live ID under the shared writer guard.
 
     IDs are private and can be copied to any backend without resetting a sequence.
@@ -121,25 +121,24 @@ def _target_ids(connection, hashes):
     """Intern distinct target hashes in bounded statements."""
     targets = DOCUMENT_LINK_TARGETS.c
     ids = {}
-    for batch in batched(sorted(hashes), VALUE_REFERENCE_BATCH_ROWS):
-        found = dict(
+    ordered_hashes = sorted(hashes)
+    for batch in batched(ordered_hashes, VALUE_REFERENCE_BATCH_ROWS):
+        ids.update(
             connection.execute(
                 select(targets.target_hash, targets.id).where(targets.target_hash.in_(batch))
             ).all()
         )
-        missing = [target for target in batch if target not in found]
-        if missing:
-            first = _next_id(connection, DOCUMENT_LINK_TARGETS)
-            additions = dict(zip(missing, range(first, first + len(missing)), strict=True))
-            connection.execute(
-                DOCUMENT_LINK_TARGETS.insert(),
-                [
-                    {"id": target_id, "target_hash": target}
-                    for target, target_id in additions.items()
-                ],
-            )
-            found.update(additions)
-        ids.update(found)
+    missing = list(filterfalse(ids.__contains__, ordered_hashes))
+    if not missing:
+        return ids
+    first = next_archive_id(connection, DOCUMENT_LINK_TARGETS)
+    additions = zip(missing, range(first, first + len(missing)), strict=True)
+    for batch in batched(additions, VALUE_REFERENCE_BATCH_ROWS):
+        connection.execute(
+            DOCUMENT_LINK_TARGETS.insert(),
+            [{"id": target_id, "target_hash": target} for target, target_id in batch],
+        )
+        ids.update(batch)
     return ids
 
 
@@ -187,7 +186,7 @@ def _write_links(connection, kind, namespace, references, owners, old_targets):
     """Persist changed links and reclaim dictionary entries no longer in use."""
     missing = [name for name, hashes in references.items() if hashes and name not in owners]
     if missing:
-        first = _next_id(connection, DOCUMENT_LINK_OWNERS)
+        first = next_archive_id(connection, DOCUMENT_LINK_OWNERS)
         additions = dict(zip(missing, range(first, first + len(missing)), strict=True))
         connection.execute(
             DOCUMENT_LINK_OWNERS.insert(),
@@ -218,11 +217,24 @@ def _write_links(connection, kind, namespace, references, owners, old_targets):
     _forget_unused_targets(connection, old_targets.difference(targets.values()))
 
 
+def _document_metadata(namespace, name, value, now):
+    """Describe the age and family assigned to a document on its first index write."""
+    kind, identity = archive_family(namespace, name)
+    if namespace == "demand" and inline_native_weights(value):
+        kind, identity = None, None
+    return {
+        "namespace": namespace,
+        "name": name,
+        "created_at": utc_stamp(datetime.now(UTC) if now is None else now),
+        "identity": identity,
+        "kind": kind,
+    }
+
+
 def index_document(connection, namespace, name, value, now=None, *, metadata_exists=None):
     """Keep first-storage age and current outgoing links atomic with a document write.
 
-    Old databases acquire their age when first indexed. Embedded model or
-    provider timestamps cannot establish when that particular archive was saved.
+    Embedded model timestamps cannot establish when the archive was saved.
     Mutable pointers retain their first-storage age but are never expiry candidates.
     A caller may supply a presence check from the same serialized writer transaction.
     """
@@ -230,17 +242,8 @@ def index_document(connection, namespace, name, value, now=None, *, metadata_exi
         key = (DOCUMENT_METADATA.c.namespace == namespace) & (DOCUMENT_METADATA.c.name == name)
         metadata_exists = connection.scalar(select(DOCUMENT_METADATA.c.name).where(key)) is not None
     if not metadata_exists:
-        kind, identity = archive_family(namespace, name)
-        if namespace == "demand" and inline_native_weights(value):
-            kind, identity = None, None
         connection.execute(
-            DOCUMENT_METADATA.insert().values(
-                namespace=namespace,
-                name=name,
-                created_at=utc_stamp(datetime.now(UTC) if now is None else now),
-                identity=identity,
-                kind=kind,
-            )
+            DOCUMENT_METADATA.insert(), _document_metadata(namespace, name, value, now)
         )
     _replace_links(connection, DOCUMENT_OWNER, namespace, {name: reference_hashes(value)})
 
@@ -272,6 +275,6 @@ def forget_documents(connection, namespace, names):
         )
 
 
-def forget_value(connection, digest):
-    """Remove links only after their shared original-plan leaf becomes unreachable."""
-    _replace_links(connection, VALUE_OWNER, "", {digest: set()})
+def forget_plan_value_page(connection, identities):
+    """Release the references of one bounded page of unreachable plan leaves."""
+    _replace_links(connection, VALUE_OWNER, "", {identity: set() for identity in identities})

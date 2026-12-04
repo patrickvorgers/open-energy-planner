@@ -88,6 +88,21 @@ The `src/open_energy_planner/appliances/` package contains:
 | `ev/` | Vehicles, charge points, explicit assignments, SoC, departures, charging limits and loss assumptions. |
 | `thermal/` | Electric-boiler heat stock, draw, losses, comfort and hard temperatures. |
 
+For complete cycles, `cycles/service.py` owns the durable state transition.
+`cycle_archive.py` preserves the sampled or Recorder document and its stable key
+before the service commits it alongside the revised model. `planning_load.py`
+validates the frozen forecast boundaries and replaces only the admitted device
+portion. `phase_grid.py` bounds physical phase refinement and retains each phase's
+original interval. `start_authority.py` checks the current plan and attempt lease
+for a published request. The service alone records a successful claim.
+
+The Home Assistant adapter binds a Recorder query to the selected energy and
+power pair, its bounds and its resolution. The app verifies the original scan
+bounds before it advances progress, then commits the learned evidence and
+checkpoint together. Raw capture keeps run boundaries, verified profiles and
+report freshness separate. A bracketed run can remain visible even when the
+counter evidence is insufficient to learn a profile.
+
 Production demand and device admission belongs outside this package in
 `forecast_selection/accuracy.py`. It owns local-day comparison evidence and
 control-aware admission.
@@ -201,8 +216,11 @@ The demand namespace retains the historical `consumer-weather-model-*`,
 `consumer-weather-selection-*` documents. The retained `weather_learning.py`
 comparison helper can still write these research archives. Production component
 selection uses `forecast_selection/accuracy.py`, its `accuracy-pending-*` and
-`accuracy-day-*` evidence and derived `device-replay-*` history. Old weather pointers cannot authorize production
-selection. See the [database dictionary](DATABASE-SCHEMA.md) for retained contracts.
+`accuracy-day-*` evidence and derived `device-replay-*` history. A component forecast
+shares the same captured weather, time and grid across its candidate models.
+The daily comparison binds that forecast cohort to its measurements and control
+exclusions. Old weather pointers cannot authorize production selection.
+See the [database dictionary](DATABASE-SCHEMA.md) for retained contracts.
 
 Cycle start claims check expiry when the durable operation actually executes,
 after both the application-lock wait and any worker queue wait. An expired

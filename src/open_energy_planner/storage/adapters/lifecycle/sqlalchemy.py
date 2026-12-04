@@ -23,23 +23,20 @@ from open_energy_planner.storage.adapters.lifecycle.files import atomic_json
 from open_energy_planner.storage.adapters.lifecycle.schema import (
     ACTIVATION_CONTEXTS,
     ACTIVATIONS,
-    ARCHIVE_INCOMING_INDEXES,
     FIELD_LENGTH,
     IDENTITY_LENGTH,
-    META,
     PARTS,
     PLAN_CONTEXTS,
     PLANS,
     RECORDS,
-    SCHEMA,
     STATE,
     VALUES,
 )
 from open_energy_planner.storage.adapters.payloads import decode_payload, encode_payload
 
+from .schema_versions import prepare_archive_schema
 from .transactions import lifecycle_transaction
 
-SCHEMA_VERSION = 1
 SQLITE_BUSY_TIMEOUT_SECONDS = 5
 SQLITE_BUSY_TIMEOUT_MS = SQLITE_BUSY_TIMEOUT_SECONDS * 1000
 CONNECT_TIMEOUT_SECONDS = 5
@@ -163,6 +160,17 @@ def _archive_binding(engine):
     return binding
 
 
+def _recorded_archive_binding(recorded):
+    """Normalize SQLite paths recorded before archive bindings used a basename."""
+    previous_binding = recorded["location"] if recorded else None
+    if previous_binding and previous_binding.get("driver") == "sqlite":
+        return {
+            **previous_binding,
+            "database": Path(previous_binding["database"]).name,
+        }
+    return previous_binding
+
+
 class SqlPlanRepository:
     """Own app state and immutable plans, committing references before publication.
 
@@ -217,12 +225,7 @@ class SqlPlanRepository:
 
     def _check_archive_binding(self, directory, binding, recorded, migrate_database):
         """Open the recorded archive only, or transfer it after explicit overwrite consent."""
-        previous_binding = recorded["location"] if recorded else None
-        if previous_binding and previous_binding.get("driver") == "sqlite":
-            previous_binding = {
-                **previous_binding,
-                "database": Path(previous_binding["database"]).name,
-            }
+        previous_binding = _recorded_archive_binding(recorded)
         if previous_binding is None:
             return
         if previous_binding == binding:
@@ -247,25 +250,10 @@ class SqlPlanRepository:
 
     def _restore_archive_state(self, recorded):
         """Restore schema and active state while their database transaction remains open."""
-        SCHEMA.create_all(self.engine)
-        # create_all does not add indexes to already existing tables.
-        for index in ARCHIVE_INCOMING_INDEXES:
-            index.create(self.engine, checkfirst=True)
         with lifecycle_transaction(self.engine) as connection:
             required = bool(recorded)
-            self._check_archive_schema(connection, required=required)
+            prepare_archive_schema(connection, required=required)
             self._load_active_state(connection, required=required)
-
-    @staticmethod
-    def _check_archive_schema(connection, *, required):
-        """Reject lost or unsupported metadata before reading any active state."""
-        version = connection.scalar(select(META.c.version).where(META.c.id == STATE_KEY))
-        if version is None:
-            if required:
-                raise OSError("Active archive metadata is missing. Restore it before starting")
-            connection.execute(META.insert().values(id=STATE_KEY, version=SCHEMA_VERSION))
-        elif version != SCHEMA_VERSION:
-            raise ValueError("Unsupported archive schema version")
 
     def _load_active_state(self, connection, *, required):
         """Load the retained plan with the original identity and state in the same read."""
@@ -373,69 +361,23 @@ class SqlPlanRepository:
             select(PLAN_CONTEXTS.c.plan_id).where(PLAN_CONTEXTS.c.plan_id == identity)
         ):
             return
-        self._insert_context(connection, plan)
+        connection.execute(PLAN_CONTEXTS.insert(), self._context_row(plan))
 
     @staticmethod
-    def _insert_context(connection, plan):
-        """Store a known-missing context inside the caller's archive transaction."""
+    def _context_row(plan):
+        """Pack an independently verifiable immutable calculation context at publication."""
         controls = plan.get("forecast_quality_controlled", [])
         context = historical_context(plan)
-        connection.execute(
-            PLAN_CONTEXTS.insert().values(
-                plan_id=plan["plan_id"],
-                generated_at=datetime.fromisoformat(plan["generated_at"])
-                .astimezone(UTC)
-                .isoformat(timespec="microseconds"),
-                controls=encode_payload(canonical(controls)),
-                controls_hash=digest(controls),
-                payload=encode_payload(canonical(context)),
-                payload_hash=digest(context),
-            )
-        )
-
-    def preserve_history(self, *, limit=16):
-        """Backfill a bounded batch of original contexts and activation identities before any thinning.
-
-        New publications already write these projections atomically. Old plans
-        remain untouched until their context and every activation identity are
-        durably preserved. Repeated calls safely resume an interrupted upgrade.
-        """
-        with lifecycle_transaction(self.engine) as connection:
-            missing = connection.execute(
-                select(PLANS.c.plan_id, PLANS.c.record_ref)
-                .select_from(
-                    PLANS.outerjoin(PLAN_CONTEXTS, PLANS.c.plan_id == PLAN_CONTEXTS.c.plan_id)
-                )
-                .where(PLAN_CONTEXTS.c.plan_id.is_(None))
-                .order_by(PLANS.c.generated_at, PLANS.c.plan_id)
-                .limit(limit)
-            ).all()
-            for identity, reference in missing:
-                plan = self._read_record(connection, reference, {})
-                if plan.get("plan_id") != identity:
-                    raise ValueError("Archived plan identity mismatch")
-                self._insert_context(connection, plan)
-            activations = (
-                connection.execute(
-                    select(ACTIVATIONS.c.activated_at, ACTIVATIONS.c.plan_id)
-                    .select_from(
-                        ACTIVATIONS.join(
-                            PLAN_CONTEXTS, ACTIVATIONS.c.plan_id == PLAN_CONTEXTS.c.plan_id
-                        ).outerjoin(
-                            ACTIVATION_CONTEXTS,
-                            ACTIVATIONS.c.activated_at == ACTIVATION_CONTEXTS.c.activated_at,
-                        )
-                    )
-                    .where(ACTIVATION_CONTEXTS.c.activated_at.is_(None))
-                    .order_by(ACTIVATIONS.c.activated_at)
-                    .limit(limit)
-                )
-                .mappings()
-                .all()
-            )
-            if activations:
-                connection.execute(ACTIVATION_CONTEXTS.insert(), [dict(row) for row in activations])
-        return {"contexts": len(missing), "activations": len(activations)}
+        return {
+            "plan_id": plan["plan_id"],
+            "generated_at": datetime.fromisoformat(plan["generated_at"])
+            .astimezone(UTC)
+            .isoformat(timespec="microseconds"),
+            "controls": encode_payload(canonical(controls)),
+            "controls_hash": digest(controls),
+            "payload": encode_payload(canonical(context)),
+            "payload_hash": digest(context),
+        }
 
     def save(self):
         """Commit a complete archive and active pointer atomically. Restore memory on failed publication."""
@@ -459,6 +401,25 @@ class SqlPlanRepository:
             if isinstance(error, SQLAlchemyError):
                 raise OSError("Archive transaction failed. No new plan was published") from None
             raise
+
+    def record_plan_acknowledgement(self, plan_id):
+        """Record receipt of the active plan under the app lock without rewriting plan evidence."""
+        committed = {**self._committed, "acknowledged_plan": plan_id}
+        state = {key: value for key, value in committed.items() if key != "plan"}
+        payload = encode_payload(canonical(state))
+        try:
+            with lifecycle_transaction(self.engine) as connection:
+                result = connection.execute(
+                    STATE.update()
+                    .where(STATE.c.id == STATE_KEY, STATE.c.plan_id == plan_id)
+                    .values(payload=payload)
+                )
+                if result.rowcount != 1:
+                    raise OSError("Archive no longer retains the acknowledged plan")
+        except SQLAlchemyError:
+            raise OSError("Archive transaction failed. The plan receipt was not recorded") from None
+        self._committed = committed
+        self.state["acknowledged_plan"] = plan_id
 
     def _record_activation(self, connection, plan, plan_id):
         """Append the durable command transition and its historical context before moving the pointer."""
@@ -542,22 +503,27 @@ class SqlPlanRepository:
         if fields is not None:
             query = query.where(PARTS.c.field.in_(fields))
         rows = connection.execute(query).mappings().all()
-        value = {}
-        for row in rows:
-            if row["record_ref"]:
-                value[row["field"]] = cls._read_record(
-                    connection,
-                    row["record_ref"],
-                    cache,
-                    depth + 1,
-                    fields=snapshot_fields if row["field"] == "input_snapshot" else None,
-                )
-            else:
-                value[row["field"]] = cls._read_input_block(row["payload"], row["value_ref"])
+        value = {
+            row["field"]: cls._read_part(connection, row, cache, depth, snapshot_fields)
+            for row in rows
+        }
         if fields is None and snapshot_fields is None and digest(value) != ref:
             raise ValueError("Archive record hash mismatch")
         cache[ref] = value
         return value
+
+    @classmethod
+    def _read_part(cls, connection, row, cache, depth, snapshot_fields):
+        """Decode a leaf or recurse into the requested fields of a nested record."""
+        if row["record_ref"]:
+            return cls._read_record(
+                connection,
+                row["record_ref"],
+                cache,
+                depth + 1,
+                fields=snapshot_fields if row["field"] == "input_snapshot" else None,
+            )
+        return cls._read_input_block(row["payload"], row["value_ref"])
 
     @staticmethod
     def _read_input_block(payload, reference):
@@ -574,9 +540,16 @@ class SqlPlanRepository:
         ref = connection.scalar(select(PLANS.c.record_ref).where(PLANS.c.plan_id == plan_id))
         if not ref:
             return None
+        return self._read_referenced_plan(
+            connection, plan_id, ref, fields=fields, snapshot_fields=snapshot_fields
+        )
+
+    @classmethod
+    def _read_referenced_plan(cls, connection, plan_id, ref, *, fields=None, snapshot_fields=None):
+        """Read and validate a publication using its already selected archive reference."""
         fields = tuple(fields) if fields is not None else None
         omit_plan_id = fields is not None and "plan_id" not in fields
-        plan = self._read_record(
+        plan = cls._read_record(
             connection,
             ref,
             {},
@@ -668,16 +641,9 @@ class SqlPlanRepository:
             query = select(PLAN_CONTEXTS).where(PLAN_CONTEXTS.c.plan_id == plan_id)
             with self.engine.connect() as connection:
                 row = connection.execute(query).mappings().first()
-            if row is None:
-                with lifecycle_transaction(self.engine) as connection:
-                    # A competing lazy reader or backfill may have created it while we waited.
-                    row = connection.execute(query).mappings().first()
-                    if row is None:
-                        plan = self._read_plan(connection, plan_id)
-                        if plan is None:
-                            return None
-                        self._write_context(connection, plan)
-                        return historical_context(plan)
+                if row is None:
+                    plan = self._read_plan(connection, plan_id)
+                    return historical_context(plan) if plan is not None else None
             if row["payload"] is None:
                 return None
             context = json.loads(decode_payload(row["payload"]))

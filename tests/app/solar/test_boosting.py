@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 from copy import deepcopy
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -455,13 +456,20 @@ def test_optional_native_failure_retains_baseline_and_sanitizes_logs(tmp_path, m
         raise RuntimeError("private-solar-location-and-provider-token")
 
     monkeypatch.setattr(runtime_module, "fit_boosted_model", unavailable)
-    with caplog.at_level("DEBUG", logger="open_energy_planner.solar.runtime"):
+    logger = "open_energy_planner.solar.fit_worker"
+    with caplog.at_level(logging.DEBUG, logger=logger):
         assert runtime.install(runtime.build(runtime.job(now)), now)
     assert runtime.forecast.model == "pvwatts-v2"
     assert runtime.candidate is None
     assert runtime.document(now)["learning"]["pv0"]["status"] == "training_failed"
     assert "private-solar-location-and-provider-token" not in caplog.text
     assert "RuntimeError" in caplog.text
+    assert any(
+        record.name == logger
+        and record.levelno == logging.DEBUG
+        and record.getMessage().startswith("Solar ML candidate learning failure")
+        for record in caplog.records
+    )
 
 
 def test_native_failure_does_not_log_private_source_identity(tmp_path, monkeypatch, caplog):
@@ -487,12 +495,19 @@ def test_native_failure_does_not_log_private_source_identity(tmp_path, monkeypat
         raise RuntimeError("private-provider-value-sentinel")
 
     monkeypatch.setattr(runtime_module, "fit_boosted_model", unavailable)
-    with caplog.at_level("DEBUG", logger="open_energy_planner.solar.runtime"):
+    logger = "open_energy_planner.solar.fit_worker"
+    with caplog.at_level(logging.DEBUG, logger=logger):
         assert runtime.install(runtime.build(runtime.job(now)), now)
     assert private_id not in caplog.text
     assert "private-provider-value-sentinel" not in caplog.text
     assert "Solar ML candidate" in caplog.text
     assert "RuntimeError" in caplog.text
+    assert any(
+        record.name == logger
+        and record.levelno == logging.DEBUG
+        and record.getMessage().startswith("Solar ML candidate learning failure")
+        for record in caplog.records
+    )
     assert "runtime.py:" in caplog.text and "unavailable" in caplog.text
     public = runtime.document(now)["learning"][private_id]
     assert public["issue"] == (
@@ -926,7 +941,11 @@ def test_confirming_past_control_evidence_scores_original_forward_captures_witho
     from types import SimpleNamespace
 
     from open_energy_planner.solar.calculation.model import SolarForecast
-    from open_energy_planner.solar.source_selection import choose_sources
+    from open_energy_planner.solar.source_selection import (
+        SourceAlternatives,
+        SourceEvidence,
+        choose_sources,
+    )
     from open_energy_planner.solar.storage import SolarStore
     from tests.database.support.archive import make_store
 
@@ -963,13 +982,13 @@ def test_confirming_past_control_evidence_scores_original_forward_captures_witho
         choose_sources(
             store,
             configuration,
-            forecast(instant, 0.5, model="pvwatts-v2"),
-            forecast(instant, 0.4, model="solar-xgboost-production-v2"),
-            fitted,
-            {},
-            {},
-            instant,
-            ml_policies={"pv0": "a" * 64},
+            SourceAlternatives(
+                forecast(instant, 0.5, model="pvwatts-v2"),
+                forecast(instant, 0.4, model="solar-xgboost-production-v2"),
+                fitted,
+                {},
+            ),
+            SourceEvidence({}, instant, ml_policies={"pv0": "a" * 64}),
         )
     captures = list(store.documents.iter_prefix("source-day-"))
     assert len(captures) == 3
@@ -986,13 +1005,8 @@ def test_confirming_past_control_evidence_scores_original_forward_captures_witho
     selected, status = choose_sources(
         store,
         configuration,
-        baseline,
-        candidate,
-        fitted,
-        {},
-        {"sensor.pv0": history},
-        now,
-        ml_policies={"pv0": "a" * 64},
+        SourceAlternatives(baseline, candidate, fitted, {}),
+        SourceEvidence({"sensor.pv0": history}, now, ml_policies={"pv0": "a" * 64}),
     )
     assert selected["pv0"][0] == "pvwatts"
     assert status["pv0"]["complete_days"] == 0
@@ -1006,18 +1020,17 @@ def test_confirming_past_control_evidence_scores_original_forward_captures_witho
     selected, status = choose_sources(
         store,
         confirmed,
-        baseline,
-        candidate,
-        fitted,
-        {},
-        {"sensor.pv0": history},
-        now,
-        ml_policies={"pv0": "a" * 64},
-        feedback={
-            "binary_sensor.curtailed": CurtailmentHistory(
-                "binary_sensor.curtailed", now, ((START, False),)
-            )
-        },
+        SourceAlternatives(baseline, candidate, fitted, {}),
+        SourceEvidence(
+            {"sensor.pv0": history},
+            now,
+            ml_policies={"pv0": "a" * 64},
+            feedback={
+                "binary_sensor.curtailed": CurtailmentHistory(
+                    "binary_sensor.curtailed", now, ((START, False),)
+                )
+            },
+        ),
     )
     assert selected["pv0"][0] == "ml"
     assert status["pv0"]["complete_days"] == 3
@@ -1036,7 +1049,8 @@ def test_optional_inference_failure_preserves_the_physical_forecast(tmp_path, mo
         raise RuntimeError("private-inference-source-and-token")
 
     monkeypatch.setattr(runtime_module, "learned_forecast", unavailable)
-    with caplog.at_level("DEBUG", logger="open_energy_planner.solar.runtime"):
+    logger = "open_energy_planner.solar.forecast_build"
+    with caplog.at_level(logging.DEBUG, logger=logger):
         assert runtime.install(runtime.build(runtime.job(now)), now)
     assert runtime.forecast.model == "pvwatts-v2"
     assert runtime.candidate is None
@@ -1044,6 +1058,12 @@ def test_optional_inference_failure_preserves_the_physical_forecast(tmp_path, mo
     assert runtime.learning["pv0"].attempt_status is runtime_module.TrainingStatus.FAILED
     assert "private-inference-source-and-token" not in caplog.text
     assert "RuntimeError" in caplog.text
+    assert any(
+        record.name == logger
+        and record.levelno == logging.DEBUG
+        and record.getMessage().startswith("Independent solar prediction failure")
+        for record in caplog.records
+    )
 
 
 def multiyear_geometry_case():

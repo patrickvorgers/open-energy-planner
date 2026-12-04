@@ -13,6 +13,7 @@ import pytest
 from aiohttp import ClientResponseError
 
 from open_energy_planner.solar.calculation.model import version
+from open_energy_planner.solar.fit_worker import SolarCandidateLearning
 from open_energy_planner.solar.storage import SolarStore
 from open_energy_planner.weather.provider import (
     MAX_MISSING_RUN_RESPONSE_BYTES,
@@ -145,8 +146,15 @@ def test_fixed_run_query_and_normalization_keep_init_origin_retrieval_and_unknow
     """A public original IFS request yields 95 normalized hours and a simulated origin without fictitious availability."""
     session = FrozenRunSession()
     run = asyncio.run(OpenMeteoWeatherSource(session).read_run(SITE, INITIALIZED, None, RECEIVED))
-    assert len(session.calls) == 1
-    url, options = session.calls[0]
+    _assert_fixed_request(session.calls)
+    _assert_fixed_run_identity(run)
+    _assert_fixed_run_hours(run)
+
+
+def _assert_fixed_request(calls):
+    """Check that the requested model, wire clock and options stay pinned."""
+    assert len(calls) == 1
+    url, options = calls[0]
     assert url == "https://single-runs-api.open-meteo.com/v1/forecast"
     assert options["allow_redirects"] is False
     assert options["params"] == {
@@ -161,11 +169,19 @@ def test_fixed_run_query_and_normalization_keep_init_origin_retrieval_and_unknow
         "forecast_hours": 96,
     }
     assert "apikey" not in options["params"]
+
+
+def _assert_fixed_run_identity(run):
+    """Keep simulated forecast origin distinct from publication and receipt clocks."""
     assert run.model == "ecmwf_ifs"
     assert run.initialized_at == INITIALIZED
     assert run.forecast_origin == INITIALIZED + timedelta(days=1)
     assert run.received_at == RECEIVED
     assert run.available_at is None
+
+
+def _assert_fixed_run_hours(run):
+    """Require the full end-labelled response range and shared receipt."""
     assert len(run.hours) == 95
     assert run.hours[0].start == INITIALIZED
     assert run.hours[-1].start == INITIALIZED + timedelta(hours=94)
@@ -558,15 +574,15 @@ def test_new_background_runs_do_not_discard_usable_jobs_and_remain_coalesced(tmp
     runtime.set_weather(SITE, weather, service=source.service)
     captured = []
 
-    def candidates(*arguments, feedback=None, evidence_revisions=None, run_evidence_revision=None):
+    def candidates(_worker, inputs):
         """Record exactly the immutable forecast-run snapshot passed to the learning worker."""
-        captured.append(arguments[-1])
-        assert feedback == {}
-        assert evidence_revisions == {"sensor.pv0": 0}
-        assert run_evidence_revision is None
+        captured.append(inputs.forecast_runs)
+        assert inputs.feedback == {}
+        assert inputs.evidence_revisions == {"sensor.pv0": 0}
+        assert inputs.run_evidence_revision is None
         return {}
 
-    monkeypatch.setattr(runtime, "_learned_candidates", candidates)
+    monkeypatch.setattr(SolarCandidateLearning, "candidates", candidates)
 
     def unexpected_revision_read(*args):
         """Forbid storage reads while the event-loop caller captures a model job."""
@@ -605,7 +621,7 @@ def test_http_lifecycle_publishes_current_forecast_while_history_waits_and_cance
     from tests.app.solar.support import plant, weather
 
     monkeypatch.setattr("open_energy_planner.solar.api.SOLAR_WORKER_POLL_SECONDS", 0.01)
-    monkeypatch.setattr(SolarRuntime, "_learned_candidates", lambda *_arguments, **_options: {})
+    monkeypatch.setattr(SolarCandidateLearning, "candidates", lambda _worker, _inputs: {})
     original_set_runs = SolarRuntime.set_forecast_runs
     writes_off_loop = []
 
@@ -752,13 +768,16 @@ def test_live_response_from_previous_location_is_never_admitted():
     asyncio.run(scenario())
 
 
-def test_original_run_worker_rechecks_site_and_retries_before_publication(caplog):
+@pytest.mark.parametrize("old_site_fails", [False, True])
+def test_original_run_worker_rechecks_site_and_retries_before_publication(caplog, old_site_fails):
     """Discard old-site results and recover an independent original-run import failure."""
     from types import SimpleNamespace
 
     from aiohttp import web
 
     from open_energy_planner.weather.service import register
+
+    old_site_warnings = []
 
     async def scenario():
         """Observe the history worker without enabling live forecast fetches."""
@@ -773,12 +792,20 @@ def test_original_run_worker_rechecks_site_and_retries_before_publication(caplog
             """Complete an old-site read, fail one current attempt, then recover."""
 
             async def import_runs(self, location, now):
+                """Switch sites during the old import and fail the first current-site attempt."""
                 attempts.append(location)
                 if location == SITE:
                     async with lock:
                         live.report.location = current
+                    if old_site_fails:
+                        raise ValueError("Invalid old-site original forecast")
                     return old_runs
                 if len(attempts) == 2:
+                    old_site_warnings.extend(
+                        record.message
+                        for record in caplog.records
+                        if "Historical weather run import failed" in record.message
+                    )
                     raise ValueError("Invalid fixture original weather")
                 return current_runs
 
@@ -815,6 +842,7 @@ def test_original_run_worker_rechecks_site_and_retries_before_publication(caplog
             await runner.cleanup()
 
     asyncio.run(scenario())
+    assert old_site_warnings == []
     assert "invalid original forecast data" in caplog.text
 
 
@@ -938,7 +966,7 @@ def test_captured_weather_service_is_archived_with_old_forecast_rows_despite_a_l
     store.save(plant())
     runtime = SolarRuntime(store)
     runtime.set_weather(SITE, original_weather, service=original_service)
-    monkeypatch.setattr(runtime, "_learned_candidates", lambda *_arguments, **_options: {})
+    monkeypatch.setattr(SolarCandidateLearning, "candidates", lambda _worker, _inputs: {})
 
     def candidate(configuration, location, weather, issued_at, _models, *, grid):
         """Supply a distinct deterministic candidate only to exercise its independent archive projection."""
@@ -1010,7 +1038,7 @@ def test_live_49_hour_guard_covers_the_final_partial_planning_hour(tmp_path, mon
     store.save(plant())
     runtime = SolarRuntime(store)
     runtime.set_weather(SITE, selected, service=source.service)
-    monkeypatch.setattr(runtime, "_learned_candidates", lambda *_arguments, **_options: {})
+    monkeypatch.setattr(SolarCandidateLearning, "candidates", lambda _worker, _inputs: {})
     now = received + timedelta(minutes=minute)
     queued = runtime.job(now)
     assert queued is not None

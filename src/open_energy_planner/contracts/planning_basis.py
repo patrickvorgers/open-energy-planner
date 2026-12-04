@@ -4,13 +4,13 @@ import hashlib
 import json
 from bisect import bisect_left, bisect_right
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from itertools import pairwise
 from typing import Protocol
 
-from open_energy_planner.contracts.compilation import BonusCompiler
-from open_energy_planner.contracts.model import ContractSchedule, TariffCalculator
+from open_energy_planner.contracts.compilation import BonusCompiler, BonusPlanningEvidence
+from open_energy_planner.contracts.model import ContractSchedule, TariffCalculator, TariffEvidence
 from open_energy_planner.core.units import SECONDS_PER_HOUR
 from open_energy_planner.home_assistant.observations import (
     BasisSource,
@@ -42,6 +42,15 @@ class CachedPrices(Protocol):
         ...
 
 
+@dataclass(frozen=True)
+class _CommandTariffCoverage:
+    """Bind the usable UTC command horizon to the effective tariff evidence for that horizon."""
+
+    start: datetime
+    covered_until: datetime
+    tariffs: tuple[TariffEvidence, ...]
+
+
 class ContractBasisSource:
     """Replace future-source tariff placeholders with effective rates and exact evidence.
 
@@ -66,24 +75,16 @@ class ContractBasisSource:
         self, configuration: SourceConfiguration, now: datetime, *, report=None
     ) -> PlanningBasis:
         """Apply available dated rules, shorten missing-price tails and bound source validity."""
-        contract, prices = self.contract(), self.prices()
-        if contract is None:
-            raise InputsUnavailable("contract_not_configured")
-        if prices is None or not prices.series:
-            raise InputsUnavailable("market_prices_unavailable")
-        if contract.recorded_at > now:
-            raise InputsUnavailable("contract_revision_from_future")
+        contract, prices = self._current_tariff_sources(now)
         future, problem = self._checked_forecast_inputs(configuration, now, report)
-        timeline, evidence = _command_tariffs(prices, contract, problem.intervals, now)
+        coverage = _command_tariffs(prices, contract, problem.intervals, now)
         location = report.location if report else None
         compiler = BonusCompiler()
-        intervals, used = _billable_intervals(
-            compiler, contract, problem.intervals, timeline.covered_until, evidence, location, now
-        )
+        intervals, used = _billable_intervals(contract, problem.intervals, coverage, location)
         book = self.counters()
         try:
             bonus_rules, bonus_evidence = compiler.compile(
-                contract, intervals, used, now, book, configuration, report
+                contract, intervals, used, BonusPlanningEvidence(now, book, configuration, location)
             )
         except (ValueError, TypeError, KeyError) as error:
             reason = str(error)
@@ -97,7 +98,8 @@ class ContractBasisSource:
             priced = replace(priced, terminal_valuations=derive(priced, terminal_tariffs))
         tariffs = (*used, *terminal_tariffs)
         deadlines = [future.valid_until, *_provider_expiries(prices.series, tariffs)]
-        version = _price_version(prices, contract, book, bonus_rules, location, tariffs)
+        versions = (prices.version, contract.version, book.version if bonus_rules else None)
+        version = _price_version(versions, location, tariffs)
         return replace(
             future,
             price_version=version,
@@ -107,6 +109,17 @@ class ContractBasisSource:
             tariff_evidence=tuple(used),
             bonus_evidence=bonus_evidence,
         )
+
+    def _current_tariff_sources(self, now):
+        """Require current operator rules and available market prices in readiness order."""
+        contract, prices = self.contract(), self.prices()
+        if contract is None:
+            raise InputsUnavailable("contract_not_configured")
+        if prices is None or not prices.series:
+            raise InputsUnavailable("market_prices_unavailable")
+        if contract.recorded_at > now:
+            raise InputsUnavailable("contract_revision_from_future")
+        return contract, prices
 
     def _checked_forecast_inputs(self, configuration, now, report):
         """Require current matching physical inputs before replacing their tariffs."""
@@ -121,20 +134,11 @@ class ContractBasisSource:
         return future, problem
 
 
-def _price_version(prices, contract, book, bonus_rules, location, tariffs):
-    """Hash the effective choices and references that determine this pricing revision."""
+def _price_version(versions: tuple[str, str, str | None], location, tariffs):
+    """Hash market, contract and applicable counter versions in their persisted order."""
     selected = _selected_tariff_segments(tariffs)
     return hashlib.sha256(
-        json.dumps(
-            (
-                prices.version,
-                contract.version,
-                book.version if bonus_rules else None,
-                str(location),
-                selected,
-            ),
-            sort_keys=True,
-        ).encode()
+        json.dumps((*versions, str(location), selected), sort_keys=True).encode()
     ).hexdigest()
 
 
@@ -153,30 +157,33 @@ def _command_tariffs(prices, contract, intervals, now):
         evidence = TariffCalculator().calculate(timeline, contract)
     except (ValueError, TypeError, OverflowError) as error:
         raise InputsUnavailable("contract_or_market_prices_invalid") from error
-    return timeline, evidence
+    return _CommandTariffCoverage(now, timeline.covered_until, evidence)
 
 
-def _billable_intervals(
-    compiler, contract, source_intervals, covered_until, evidence, location, now
-):
-    """Refine executable intervals with the admitted price and payment edges."""
+def _billable_intervals(contract, source_intervals, coverage, location):
+    """Refine executable intervals with admitted tariff and bonus payment boundaries."""
     try:
-        edges = compiler.boundaries(contract, now, covered_until, location) if evidence else set()
+        edges = (
+            BonusCompiler().boundaries(contract, coverage.start, coverage.covered_until, location)
+            if coverage.tariffs
+            else set()
+        )
     except (ValueError, TypeError, KeyError) as error:
         raise InputsUnavailable("bonus_window_unavailable") from error
-    edges.update(item.start for item in evidence)
-    edges.update(item.end for item in evidence)
-    return _apply_billing_edges(source_intervals, covered_until, evidence, edges, now)
+    edges.update(item.start for item in coverage.tariffs)
+    edges.update(item.end for item in coverage.tariffs)
+    return _apply_billing_edges(source_intervals, coverage, edges)
 
 
-def _apply_billing_edges(source_intervals, covered_until, evidence, edges, now):
+def _apply_billing_edges(source_intervals, coverage, edges):
     """Prorate interval energy across priced segments while preserving control groups."""
     intervals, used = [], []
+    evidence = coverage.tariffs
     ordered_edges = tuple(sorted(edges))
     tariff_starts = tuple(item.start for item in evidence)
     for step in source_intervals:
-        left = max(now, step.start)
-        right = min(covered_until, step.start + timedelta(hours=step.duration_h))
+        left = max(coverage.start, step.start)
+        right = min(coverage.covered_until, step.start + timedelta(hours=step.duration_h))
         if left >= right:
             continue
         first_edge = bisect_right(ordered_edges, left)
@@ -187,7 +194,7 @@ def _apply_billing_edges(source_intervals, covered_until, evidence, edges, now):
             used.append(tariff)
             if len(intervals) > MAX_BILLING_SEGMENTS:
                 raise InputsUnavailable("too_many_billing_segments")
-    if not intervals or intervals[0].start != now:
+    if not intervals or intervals[0].start != coverage.start:
         raise InputsUnavailable("tariff_coverage_gap")
     return intervals, used
 

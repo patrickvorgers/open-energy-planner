@@ -224,8 +224,14 @@ def test_stale_future_or_unsupported_input_is_not_solved(kind):
     asyncio.run(scenario())
 
 
-def test_input_expiring_during_solve_is_rejected_after_validation():
-    """Advance the clock past freshness during calculation. Reject the otherwise feasible result before publication."""
+def test_input_expiring_during_solve_is_rejected_after_validation(monkeypatch):
+    """Reject the otherwise feasible result before building commands from expired inputs."""
+
+    def unexpected_mapping(*_args):
+        """Fail if projection tries to use expired inputs."""
+        pytest.fail("Expired inputs reached the command mapper")
+
+    monkeypatch.setattr(CommandMapper, "build", unexpected_mapping)
 
     async def scenario():
         times = iter([NOW, NOW + timedelta(seconds=61)])

@@ -121,25 +121,95 @@ def test_recorder_capture_advances_only_its_authenticated_feedback_receipt():
     asyncio.run(scenario())
 
 
-@pytest.mark.parametrize(
-    "mode", ["complete", "purged", "continuous", "purged_empty", "first_valid"]
-)
-def test_real_recorder_gap_cannot_extend_an_accepted_off(mode, tmp_path):
-    """Purged coverage cannot carry archived off feedback forward, while real continuous coverage stays usable."""
-    from contextlib import closing
-    from dataclasses import replace
-
+def purge_owned_feedback_history(hass, recorder, entity, beginning, end, mode):
+    """Delete only old rows owned by the synthetic curtailment sensor."""
     from homeassistant.components.recorder.db_schema import States
     from homeassistant.components.recorder.util import session_scope
     from sqlalchemy import delete, select, update
 
-    from custom_components.open_energy_planner.solar_feedback import capture
+    with session_scope(hass=hass) as session:
+        metadata = recorder.states_meta_manager.get(entity, session, False)
+        rows = (
+            session.execute(
+                select(States.last_updated_ts)
+                .where(
+                    States.metadata_id == metadata,
+                    States.last_updated_ts < end.timestamp(),
+                )
+                .order_by(States.last_updated_ts)
+            )
+            .scalars()
+            .all()
+        )
+        assert rows == [
+            beginning.timestamp(),
+            (beginning + timedelta(hours=2)).timestamp(),
+            (beginning + timedelta(hours=4)).timestamp(),
+        ]
+        session.execute(
+            update(States).where(States.metadata_id == metadata).values(old_state_id=None)
+        )
+        cutoff = end if mode == "purged_empty" else beginning + timedelta(hours=3)
+        removed = session.execute(
+            delete(States).where(
+                States.metadata_id == metadata,
+                States.last_updated_ts < cutoff.timestamp(),
+            )
+        )
+        assert removed.rowcount == (3 if mode == "purged_empty" else 2)
+
+
+def assert_archive_after_feedback_gap(tmp_path, mode, entity, beginning, cursor, first, response):
+    """Verify the archive uses only retained feedback across the gap."""
+    from contextlib import closing
+    from dataclasses import replace
+
     from open_energy_planner.solar.curtailment import parse_feedback, save_feedback
     from open_energy_planner.solar.learning import unrestricted_interval
     from open_energy_planner.solar.storage import SolarStore
     from open_energy_planner.storage.adapters.documents import SqlDocuments
     from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
     from tests.app.solar.support import plant
+
+    with closing(SqlPlanRepository(tmp_path / mode)) as archive:
+        store = SolarStore(SqlDocuments(archive.engine, "solar"))
+        accepted = save_feedback(
+            store, None, parse_feedback(first["feedback"], dt_util.utcnow()), beginning
+        )
+        appended = save_feedback(
+            store, accepted, parse_feedback(response["feedback"], dt_util.utcnow()), cursor
+        )
+        source = replace(plant().sources[0], curtailment_entity_id=entity)
+        assert unrestricted_interval(
+            source, beginning + timedelta(hours=2), beginning + timedelta(hours=3), appended
+        ) is (mode in ("continuous", "first_valid"))
+        assert appended.first_valid == (
+            beginning + timedelta(hours=4) if mode == "first_valid" else beginning
+        )
+        assert appended.unrestricted(beginning - timedelta(hours=1), beginning)
+        assert appended.unrestricted(
+            beginning + timedelta(hours=4), beginning + timedelta(hours=5)
+        ) is (mode != "purged_empty")
+
+
+def expected_feedback_after_gap(mode, purged, beginning, cursor):
+    """Describe the expected retained readings for each Recorder scenario."""
+    expected = (
+        [[cursor.isoformat(), None]]
+        if purged
+        else [[(beginning + timedelta(hours=2)).isoformat(), mode != "continuous"]]
+    )
+    if mode != "purged_empty":
+        expected.append([(beginning + timedelta(hours=4)).isoformat(), False])
+    return expected
+
+
+@pytest.mark.parametrize(
+    "mode", ["complete", "purged", "continuous", "purged_empty", "first_valid"]
+)
+def test_real_recorder_gap_cannot_extend_an_accepted_off(mode, tmp_path):
+    """Purged coverage cannot carry archived off feedback forward, while real continuous coverage stays usable."""
+    from custom_components.open_energy_planner.solar_feedback import capture
 
     async def scenario():
         """Use identical native observations and app append contracts with or without deleting owned old rows."""
@@ -171,75 +241,19 @@ def test_real_recorder_gap_cannot_extend_an_accepted_off(mode, tmp_path):
                 await record_feedback(hass, entity, dt_util.utcnow(), "unavailable", 4)
             purged = mode in ("purged", "purged_empty", "first_valid")
             if purged:
-
-                def purge_owned_history():
-                    """Keep the exact retained observation while deleting only this synthetic source's old rows."""
-                    with session_scope(hass=hass) as session:
-                        metadata = recorder.states_meta_manager.get(entity, session, False)
-                        rows = (
-                            session.execute(
-                                select(States.last_updated_ts)
-                                .where(
-                                    States.metadata_id == metadata,
-                                    States.last_updated_ts < end.timestamp(),
-                                )
-                                .order_by(States.last_updated_ts)
-                            )
-                            .scalars()
-                            .all()
-                        )
-                        assert rows == [
-                            beginning.timestamp(),
-                            (beginning + timedelta(hours=2)).timestamp(),
-                            (beginning + timedelta(hours=4)).timestamp(),
-                        ]
-                        session.execute(
-                            update(States)
-                            .where(States.metadata_id == metadata)
-                            .values(old_state_id=None)
-                        )
-                        cutoff = end if mode == "purged_empty" else beginning + timedelta(hours=3)
-                        removed = session.execute(
-                            delete(States).where(
-                                States.metadata_id == metadata,
-                                States.last_updated_ts < cutoff.timestamp(),
-                            )
-                        )
-                        assert removed.rowcount == (3 if mode == "purged_empty" else 2)
-
-                await recorder.async_add_executor_job(purge_owned_history)
+                await recorder.async_add_executor_job(
+                    purge_owned_feedback_history, hass, recorder, entity, beginning, end, mode
+                )
             response = await capture(
                 hass, {**request, "start": cursor.isoformat(), "end": end.isoformat()}
             )
-            expected = (
-                [[cursor.isoformat(), None]]
-                if purged
-                else [[(beginning + timedelta(hours=2)).isoformat(), mode != "continuous"]]
-            )
-            if mode != "purged_empty":
-                expected.append([(beginning + timedelta(hours=4)).isoformat(), False])
+            expected = expected_feedback_after_gap(mode, purged, beginning, cursor)
             assert response["start"] == cursor.isoformat()
             assert response["feedback"]["checked_until"] == end.isoformat()
             assert response["feedback"]["readings"] == expected
-            with closing(SqlPlanRepository(tmp_path / mode)) as archive:
-                store = SolarStore(SqlDocuments(archive.engine, "solar"))
-                accepted = save_feedback(
-                    store, None, parse_feedback(first["feedback"], dt_util.utcnow()), beginning
-                )
-                appended = save_feedback(
-                    store, accepted, parse_feedback(response["feedback"], dt_util.utcnow()), cursor
-                )
-                source = replace(plant().sources[0], curtailment_entity_id=entity)
-                assert unrestricted_interval(
-                    source, beginning + timedelta(hours=2), beginning + timedelta(hours=3), appended
-                ) is (mode in ("continuous", "first_valid"))
-                assert appended.first_valid == (
-                    beginning + timedelta(hours=4) if mode == "first_valid" else beginning
-                )
-                assert appended.unrestricted(beginning - timedelta(hours=1), beginning)
-                assert appended.unrestricted(
-                    beginning + timedelta(hours=4), beginning + timedelta(hours=5)
-                ) is (mode != "purged_empty")
+            assert_archive_after_feedback_gap(
+                tmp_path, mode, entity, beginning, cursor, first, response
+            )
 
     asyncio.run(scenario())
 

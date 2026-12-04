@@ -90,11 +90,12 @@ flowchart TD
     STATES["Selected HA entity states<br/>Power and battery SoC"] --> PUSH["HA observation sender<br/>Initial capture, changes and freshness heartbeat"]
     RECORDER["HA Recorder<br/>Statistics and supported raw histories"] --> HA
     HA -->|Catalogue| CATALOGUE["home_assistant/setup_catalogue.py<br/>Admit and expose available sources"]
-    PUSH -->|Current timestamped observations| OBS["home_assistant/observations.py and live_inputs.py<br/>Validate observations against the configured sources"]
+    PUSH -->|Current timestamped observations| INGRESS["runtime/observation_ingress.py<br/>Admit the report against the active source revision"]
+    INGRESS --> OBS["home_assistant/observations.py and live_inputs.py<br/>Validate readiness and assemble live inputs"]
     HA -->|Requested history batches| HIST["Domain importers<br/>Normalize and store measured series by source"]
     HA -->|Core lifecycle hint| NOTICE["Home Assistant lifecycle diagnostics<br/>Planning notifications"]
     CATALOGUE --> CONFIG["installation/<br/>Bind meters and configure topology and limits"]
-    CONFIG --> OBS
+    CONFIG --> INGRESS
     OBS --> LIVE["Live planning inputs"]
     HIST --> DOWNSTREAM["Forecast learning, appliance cycles<br/>and historical evaluation"]
 ```
@@ -239,6 +240,10 @@ flowchart TD
 The integration checks local validity independently of the app. Expiry and
 pause withdraw virtual commands. A receipt proves delivery. Measurements,
 claims and execution feedback provide separate evidence of device behavior.
+The app validates the current plan under its state lock and records the receipt
+in its runtime checkpoint. This write leaves the immutable plan and its
+activation history intact. Repeated receipts for the same current plan are
+idempotent.
 The integration can reconcile a new command plan while Recorder or observation transfers wait.
 See [virtual devices](VIRTUAL-DEVICES.md).
 
