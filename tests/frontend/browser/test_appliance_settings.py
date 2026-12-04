@@ -1621,6 +1621,82 @@ def test_appliance_settings_releases_removal_after_a_learned_task_is_cancelled(a
     assert writes == ["/v1/appliances/device", "/v1/consumers"]
 
 
+@pytest.mark.parametrize("lose_acknowledgement", [False, True])
+def test_saves_appliance_edits_after_the_consumer_update_in_one_request(
+    app_page, lose_acknowledgement
+):
+    """Use two ordered requests and safely reconcile an interrupted appliance acknowledgement."""
+    page, url = app_page
+    headers, entity, _ = _admit_removable_learning_sources(page, url)
+    open_appliance_view(page, url, "/appliance-settings")
+    page.get_by_role("button", name="Edit appliance settings", exact=True).click()
+    weather = page.get_by_label("Consumption depends on outdoor temperature", exact=True)
+    shifting = page.get_by_label("Allow shifting complete cycles", exact=True)
+    additional = page.get_by_label("Learn one additional cycle profile", exact=True)
+    duration = page.get_by_label("Duration (minutes)", exact=True)
+    weather.check()
+    shifting.check()
+    additional.check()
+    duration.fill("90")
+    page.get_by_label("Energy consumption (kWh)", exact=True).fill("0.4")
+    writes = _track_appliance_settings_writes(page, url)
+
+    if lose_acknowledgement:
+
+        def drop_reply(route):
+            """Commit on the production app before losing the response at the browser."""
+            assert route.fetch().ok
+            route.abort()
+
+        page.route("**/v1/appliances/settings", drop_reply, times=1)
+
+    save = page.get_by_role("button", name="Save appliance settings", exact=True)
+    status = page.locator("#save-state")
+    save.click()
+    if lose_acknowledgement:
+        expect(status).to_contain_text("Save could not be confirmed")
+        assert writes == ["/v1/consumers", "/v1/appliances/settings"]
+        committed = page.request.get(url + "/v1/appliances", headers=headers).json()
+        save.click()
+        expect(status).to_contain_text("Settings were rejected")
+        assert writes == ["/v1/consumers", "/v1/appliances/settings", "/v1/appliances/settings"]
+        assert page.request.get(url + "/v1/appliances", headers=headers).json() == committed
+        page.get_by_role("button", name="Cancel", exact=True).click()
+    else:
+        expect(status).to_have_text("All changes saved.")
+        assert writes == ["/v1/consumers", "/v1/appliances/settings"]
+
+    expect(status).to_have_text("All changes saved.")
+    expect(duration).to_have_value("90")
+    expect(weather).to_be_checked()
+    expect(shifting).to_be_checked()
+    expect(additional).to_be_checked()
+    _assert_appliance_settings_save(page, url, headers, entity)
+
+
+def _track_appliance_settings_writes(page, url):
+    """Keep save traffic separate from evidence reads and fixture setup."""
+    writes = []
+
+    def track(request):
+        """Include only mutations from the settings page."""
+        if request.method in {"POST", "PUT"}:
+            writes.append(request.url.removeprefix(url))
+
+    page.on("request", track)
+    return writes
+
+
+def _assert_appliance_settings_save(page, url, headers, entity):
+    """Read the selected member and its new settings back from the real API."""
+    consumers = page.request.get(url + "/v1/consumers", headers=headers).json()
+    assert consumers["selected"] == [{"entity_id": entity, "weather_sensitive": True}]
+    [saved] = page.request.get(url + "/v1/appliances", headers=headers).json()["devices"]
+    assert saved["shiftable"] is True
+    assert saved["learn_additional_profile"] is True
+    assert saved["manual_profile"] == {"duration_minutes": 90, "energy_kwh": 0.4}
+
+
 def test_removing_appliance_revokes_shifting_before_source_removal(app_page):
     """Explicit removal revokes cycle permission first and a later re-add keeps permission off."""
     page, url = app_page
@@ -1920,8 +1996,31 @@ def test_partial_profile_save_keeps_reversal_pending(app_page):
         state["revision"] = f"option-{len(writes)}"
         route.fulfill(json={"appliances": state})
 
+    def save_batch(route):
+        """Acknowledge the first edit and reject the invalid manual profile in one request."""
+        body = route.request.post_data_json
+        assert body == {
+            "expected_version": "initial",
+            "edits": [
+                {
+                    "operation": "profile_options",
+                    "fields": {"entity_id": entity, "learn_additional_profile": True},
+                },
+                {
+                    "operation": "manual_profile",
+                    "fields": {"entity_id": entity, "duration_minutes": 90, "energy_kwh": 0.4},
+                },
+            ],
+        }
+        writes.append(body)
+        device["learn_additional_profile"] = True
+        state["revision"] = "option-1"
+        route.fulfill(
+            json={"revision": "option-1", "applied": 1, "error": "Manual profile rejected"}
+        )
+
+    page.route("**/v1/appliances/settings", save_batch)
     page.route("**/v1/appliances/profile_options", save_option)
-    page.route("**/v1/appliances/manual_profile", lambda route: route.fulfill(status=503))
     page.goto(url + "/appliance-settings")
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
@@ -1933,6 +2032,7 @@ def test_partial_profile_save_keeps_reversal_pending(app_page):
     duration.fill("90")
     submit.click()
     expect(page.locator("#save-state")).to_contain_text("Remaining changes are retained")
+    expect(page.locator("#save-state")).to_contain_text("Manual profile rejected")
 
     assert len(writes) == 1
     assert device["learn_additional_profile"] is True
@@ -1941,10 +2041,12 @@ def test_partial_profile_save_keeps_reversal_pending(app_page):
     expect(page.locator("#save-state")).to_contain_text("Unsaved changes")
     submit.click()
     expect(page.locator("#save-state")).to_have_text("All changes saved.")
-    assert writes == [
-        {"entity_id": entity, "learn_additional_profile": True, "expected_version": "initial"},
-        {"entity_id": entity, "learn_additional_profile": False, "expected_version": "option-1"},
-    ]
+    assert len(writes) == 2
+    assert writes[1] == {
+        "entity_id": entity,
+        "learn_additional_profile": False,
+        "expected_version": "option-1",
+    }
     expect(additional).not_to_be_checked()
 
 
@@ -2033,6 +2135,10 @@ def test_appliance_learning_manual_save_failure_and_retained_evidence(app_page):
     )
     page.get_by_role("button", name="Edit appliance settings", exact=True).click()
     page.get_by_label("Allow shifting complete cycles", exact=True).check()
+    save = page.get_by_role("button", name="Save appliance settings", exact=True)
+    save.click()
+    expect(page.locator("#save-state")).to_have_text("All changes saved.")
+    page.get_by_role("button", name="Edit appliance settings", exact=True).click()
     duration.fill("90")
     energy.fill("0.6")
     page.get_by_role("button", name="Save appliance settings", exact=True).click()
@@ -2442,3 +2548,176 @@ def test_consumer_put_conflict_requires_current_version_and_explicit_reconciliat
     assert confirmed["selected"] == [
         {"entity_id": "sensor.synthetic_boiler_energy", "weather_sensitive": True}
     ]
+
+
+def _open_configured_washer_task(app_page):
+    """Configure one shiftable device through the real catalogue and app API."""
+    page, url = app_page
+    headers, source = _publish_refinement_washer_sources(page, url)
+    entity = source["entity_id"]
+    assert page.request.post(
+        url + "/v1/appliances/device",
+        headers=headers,
+        data={"entity_id": entity, "shiftable": True},
+    ).ok
+    status = page.request.get(url + "/v1/appliances", headers=headers).json()
+    assert page.request.post(
+        url + "/v1/appliances/manual_profile",
+        headers=headers,
+        data={
+            "entity_id": entity,
+            "duration_minutes": 60,
+            "energy_kwh": 0.8,
+            "expected_version": status["revision"],
+        },
+    ).ok
+    now = datetime.now(UTC)
+    page.clock.install(time=now)
+    open_appliance_view(page, url, "/appliances")
+    return page, url, headers, entity, now
+
+
+def test_poll_shows_task_saved_elsewhere_without_losing_deadline_draft(app_page):
+    """Refresh persisted readiness and keep this browser's independent deadline draft."""
+    page, url, headers, entity, now = _open_configured_washer_task(app_page)
+    card = page.locator("[data-appliance-entity]")
+    expect(card).to_contain_text("Task: None")
+    draft = (now + timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M")
+    deadline = card.get_by_label("Finish before (Home Assistant time)")
+    deadline.fill(draft)
+    submission = page.request.post(
+        url + "/v1/appliances/tasks",
+        headers=headers,
+        data={
+            "entity_id": entity,
+            "request_id": "independent-readiness",
+            "ready_at": now.isoformat(),
+            "deadline": (now + timedelta(hours=6)).isoformat(),
+        },
+    )
+    assert submission.ok, submission.text()
+    task = submission.json()["result"]
+    with page.expect_response(url + "/v1/appliances") as response:
+        page.clock.fast_forward(10000)
+    assert response.value.json()["devices"][0]["task"]["id"] == task["id"]
+    expect(card).to_contain_text("Task: pending")
+    submit = card.get_by_role("button", name="Appliance is ready", exact=True)
+    expect(submit).to_be_disabled()
+    expect(deadline).to_have_value(draft)
+    expect(deadline).to_be_focused()
+    page.screenshot(
+        path=f"results/ci/appliance-task-poll-{page.viewport_size['width']}.png",
+        full_page=True,
+    )
+
+    cancel = card.get_by_role("button", name="Cancel planning", exact=True)
+    cancel.click()
+    dialog = page.get_by_role("alertdialog", name="Cancel appliance planning?", exact=True)
+    assert page.request.post(
+        url + "/v1/appliances/cancel",
+        headers=headers,
+        data={"entity_id": entity, "task_id": task["id"]},
+    ).ok
+    with page.expect_response(url + "/v1/appliances"):
+        page.clock.fast_forward(10000)
+    expect(card).to_contain_text("Task: cancelled")
+    expect(cancel).to_have_count(0)
+    writes = []
+    page.on("request", lambda request: writes.append(request) if request.method == "POST" else None)
+    dialog.get_by_role("button", name="Cancel planning", exact=True).click()
+    expect(dialog).to_have_count(0)
+    assert not writes
+    expect(submit).to_be_enabled()
+    expect(deadline).to_have_value(draft)
+
+
+def test_lost_readiness_response_retries_same_durable_request(app_page):
+    """Retry a committed readiness response that never reached the browser."""
+    page, _, _, _, now = _open_configured_washer_task(app_page)
+    requests, accepted = [], []
+
+    def lose_first_response(route):
+        """Forward each real HTTP mutation and lose only the first committed response."""
+        requests.append(route.request.post_data_json)
+        committed = route.fetch()
+        if len(requests) == 1:
+            assert committed.ok, committed.text()
+            accepted.append(committed.json()["result"])
+            route.abort("connectionreset")
+        else:
+            route.fulfill(response=committed)
+
+    page.route("**/v1/appliances/tasks", lose_first_response)
+    deadline = page.get_by_label("Finish before (Home Assistant time)")
+    deadline.fill((now + timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M"))
+    submit = page.get_by_role("button", name="Appliance is ready", exact=True)
+    with page.expect_event("requestfailed", predicate=lambda failed: failed.url.endswith("/tasks")):
+        submit.click()
+    expect(submit).to_be_enabled()
+    page.clock.fast_forward(1000)
+    with page.expect_response("**/v1/appliances/tasks") as response:
+        submit.click()
+    assert requests[0] == requests[1]
+    assert response.value.ok
+    assert response.value.json()["result"] == accepted[0]
+    expect(page.locator("[data-appliance-entity]")).to_contain_text("Task: pending")
+
+
+def test_grouped_settings_admit_readiness_then_poll_and_cancel(app_page):
+    """Follow one persisted profile and task from Settings to the open Planning card."""
+    page, url = app_page
+    headers, source = _publish_refinement_washer_sources(page, url)
+    entity = source["entity_id"]
+    open_appliance_view(page, url, "/appliance-settings")
+    page.get_by_role("button", name="Edit appliance settings", exact=True).click()
+    page.get_by_label("Allow shifting complete cycles", exact=True).check()
+    page.get_by_label("Duration (minutes)", exact=True).fill("90")
+    page.get_by_label("Energy consumption (kWh)", exact=True).fill("0.4")
+    writes = _track_appliance_settings_writes(page, url)
+    page.get_by_role("button", name="Save appliance settings", exact=True).click()
+    expect(page.locator("#save-state")).to_have_text("All changes saved.")
+    assert writes == ["/v1/appliances/settings"]
+    [saved] = page.request.get(url + "/v1/appliances", headers=headers).json()["devices"]
+    assert saved["shiftable"] is True
+    assert saved["manual_profile"] == {"duration_minutes": 90, "energy_kwh": 0.4}
+
+    now = datetime.now(UTC)
+    page.clock.install(time=now)
+    open_appliance_view(page, url, "/appliances")
+    card = page.locator("[data-appliance-entity]")
+    expect(card).to_contain_text("Average cycle: 0.40 kWh, 90 minutes.")
+    submit = card.get_by_role("button", name="Appliance is ready", exact=True)
+    expect(submit).to_be_enabled()
+    draft = (now + timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M")
+    deadline = card.get_by_label("Finish before (Home Assistant time)")
+    deadline.fill(draft)
+    submission = page.request.post(
+        url + "/v1/appliances/tasks",
+        headers=headers,
+        data={
+            "entity_id": entity,
+            "request_id": "readiness-from-grouped-authority",
+            "ready_at": now.isoformat(),
+            "deadline": (now + timedelta(hours=6)).isoformat(),
+        },
+    )
+    assert submission.ok, submission.text()
+    task = submission.json()["result"]
+    assert task["profile"] == saved["profile"]
+    with page.expect_response(url + "/v1/appliances") as response:
+        page.clock.fast_forward(10000)
+    assert response.value.json()["devices"][0]["task"]["id"] == task["id"]
+    expect(card).to_contain_text("Task: pending")
+    expect(submit).to_be_disabled()
+    expect(deadline).to_have_value(draft)
+    assert writes == ["/v1/appliances/settings"]
+    card.screenshot(path=f"results/ci/grouped-appliance-task-{page.viewport_size['width']}.png")
+
+    card.get_by_role("button", name="Cancel planning", exact=True).click()
+    dialog = page.get_by_role("alertdialog", name="Cancel appliance planning?", exact=True)
+    with page.expect_response("**/v1/appliances/cancel") as cancellation:
+        dialog.get_by_role("button", name="Cancel planning", exact=True).click()
+    assert cancellation.value.json()["result"]["id"] == task["id"]
+    assert cancellation.value.json()["result"]["status"] == "cancelled"
+    expect(card).to_contain_text("Task: cancelled")
+    assert writes == ["/v1/appliances/settings", "/v1/appliances/cancel"]
