@@ -153,19 +153,22 @@ def _detect_completed_cycles(segments, conserved, *, synthetic):
     for start, finish, power in segments:
         if power is None:
             boundary = _RunBoundary()
-        elif power > threshold:
+            continue
+        if power > threshold:
             boundary.add_activity(start, finish, quiet_minimum)
-        elif run := boundary.add_quiet((finish - start).total_seconds(), quiet_minimum):
-            first, last, active = run
-            if _usable_run(first, last, active, active_minimum):
-                profile = (
-                    _completed_profile(segments, first, last, synthetic)
-                    if conserved(first, last)
-                    else None
-                )
-                if profile is not None:
-                    cycles.append(_run_document(first, last, profile))
-                runs.append(_run_document(first, last, profile))
+            continue
+        run = boundary.add_quiet((finish - start).total_seconds(), quiet_minimum)
+        if run is None:
+            continue
+        first, last, active = run
+        if not _usable_run(first, last, active, active_minimum):
+            continue
+        profile = (
+            _completed_profile(segments, first, last, synthetic) if conserved(first, last) else None
+        )
+        if profile is not None:
+            cycles.append(_run_document(first, last, profile))
+        runs.append(_run_document(first, last, profile))
     return CycleScan(
         cycles, runs, boundary.started, boundary.active_seconds, boundary.is_quiet(quiet_minimum)
     )

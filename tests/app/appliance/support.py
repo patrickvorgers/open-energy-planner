@@ -24,15 +24,10 @@ def register_appliance_routes(app, service, *, live=None):
     register(app, service, repository, live, lock, ev, thermal, mark_command_free=mark_command_free)
 
 
-def readings(*, cycles=2):
-    """Each 75-minute cycle consumes .5 kWh, with a fifteen-minute zero-power pause.
-
-    Three five-minute bins at 1000 W, three at zero and nine at 333 1/3 W
-    total .25 + .25 = .5 kWh. Quiet brackets never enter the measured profile.
-    """
-    start, total, rows = NOW - timedelta(days=2), 10.0, []
-    powers = [0] * 12 + [1000] * 3 + [0] * 3 + [1000 / 3] * 9 + [0] * 12
-    for index, power in enumerate(powers * cycles):
+def five_minute_rows(start, powers, *, total):
+    """Represent five-minute mean power and its cumulative kWh at each bin end."""
+    rows = []
+    for index, power in enumerate(powers):
         total += power / 12000
         rows.append(
             {
@@ -42,6 +37,16 @@ def readings(*, cycles=2):
             }
         )
     return rows
+
+
+def readings(*, cycles=2):
+    """Each 75-minute cycle consumes .5 kWh, with a fifteen-minute zero-power pause.
+
+    Three five-minute bins at 1000 W, three at zero and nine at 333 1/3 W
+    total .25 + .25 = .5 kWh. Quiet brackets never enter the measured profile.
+    """
+    powers = [0] * 12 + [1000] * 3 + [0] * 3 + [1000 / 3] * 9 + [0] * 12
+    return five_minute_rows(NOW - timedelta(days=2), powers * cycles, total=10.0)
 
 
 def running_readings():

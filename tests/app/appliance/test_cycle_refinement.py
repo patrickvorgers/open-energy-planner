@@ -13,6 +13,7 @@ from tests.app.appliance.support import (
     POWER,
     begin,
     complete_running_readings,
+    five_minute_rows,
     hourly_rows,
     readings,
     running_readings,
@@ -382,18 +383,7 @@ def test_equal_hourly_and_fine_bounds_keep_both_archives_and_count_once_after_re
     rows = readings(cycles=1)
     # A full hour at 500 W has .5 kWh and the exact same coarse/fine boundaries.
     start = instant(rows[0]["at"])
-    total = 0
-    fine = []
-    for index in range(36):
-        power = 500 if 12 <= index < 24 else 0
-        total += power / 12000
-        fine.append(
-            {
-                "at": (start + timedelta(minutes=5 * index)).isoformat(),
-                "power_w": power,
-                "kwh": total,
-            }
-        )
+    fine = five_minute_rows(start, [0] * 12 + [500] * 12 + [0] * 12, total=0)
     service.learn_history(
         ENTITY,
         POWER,
