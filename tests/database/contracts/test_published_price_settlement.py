@@ -88,8 +88,14 @@ def test_published_archive_supplies_matched_truth_for_the_current_pair(selection
         ),
     )
     prices = PriceStore(original.documents)
-    prices.save((retained,))
-    prices.save((retained,))  # Exercise the batch check for an already archived version.
+    corrected = replace(
+        retained,
+        source_id="confirmed",
+        received_at=NOW + timedelta(minutes=1),
+        points=tuple(replace(point, value=0.005) for point in retained.points[::2]),
+    )
+    prices.save((retained, corrected))
+    prices.save((retained, corrected))  # Exercise the batch check for already archived versions.
     original.documents.write(
         original.state_name,
         {
@@ -106,8 +112,8 @@ def test_published_archive_supplies_matched_truth_for_the_current_pair(selection
 
     reopened = make_selection(adapter.engine, area)
     service = PriceService(area, None, None, PriceStore(reopened.documents), selection=reopened)
-    assert service.series == (retained,)
-    asyncio.run(service.assess(NOW))
+    assert service.series == (retained, corrected)
+    asyncio.run(service.assess(corrected.received_at))
 
     state = reopened.state(1)
     assert service.document(NOW)["forecast_selection"][1]["recommended_source"] == "first"
@@ -117,7 +123,9 @@ def test_published_archive_supplies_matched_truth_for_the_current_pair(selection
         1,
         len(actuals),
     )
-    assert (state["primary_mae"], state["alternative_mae"]) == pytest.approx((0.02, 0.01))
+    assert (state["primary_mae"], state["alternative_mae"]) == pytest.approx((0.0175, 0.0125))
     with adapter.engine.connect() as connection:
-        versions = connection.scalars(select(ACTUALS.c.version).where(ACTUALS.c.area == area)).all()
-    assert versions == [retained.version] * len(actuals)
+        versions = connection.scalars(
+            select(ACTUALS.c.version).where(ACTUALS.c.area == area).order_by(ACTUALS.c.target)
+        ).all()
+    assert versions == [corrected.version, retained.version] * (len(actuals) // 2)

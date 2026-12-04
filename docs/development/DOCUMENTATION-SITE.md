@@ -139,6 +139,11 @@ npm install --prefix .local/diagram-tools --no-audit --no-fund @mermaid-js/merma
 python docs/site/render_diagrams.py --cli .local/diagram-tools/node_modules/@mermaid-js/mermaid-cli/src/cli.js
 ```
 
+The renderer refreshes every figure from the published Markdown inventory with
+the supplied configuration. It batches ordinary Mermaid blocks into one Chromium
+session and uses the CLI's direct input for blocks that need it. Existing SVGs
+are replaced only after the renderer has produced the complete batch.
+
 Mermaid CLI requires Node.js 22.13 or newer and a compatible Chromium. If using
 an existing browser, pass a Puppeteer JSON file through `--puppeteer-config`.
 Keep machine-specific paths in that local file. Inspect every refreshed SVG for

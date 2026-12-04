@@ -5,7 +5,9 @@ import unittest
 from types import SimpleNamespace
 from xml.etree import ElementTree
 
+import diagram_rendering_tests
 import hooks
+import render_diagrams
 from mkdocs.config import load_config
 from mkdocs.structure.files import Files
 
@@ -79,6 +81,7 @@ class DocumentationSiteTests(unittest.TestCase):
             self.assertTrue(image.is_file(), guide)
             self._assert_self_contained_svg(image)
         self.assertGreater(len(expected), 0)
+        self.assertEqual(set(expected), set(render_diagrams._diagram_sources()))
         self.assertEqual(set(expected), set((hooks.ROOT / "docs/assets/diagrams").glob("*.svg")))
 
     def _assert_self_contained_svg(self, image):
@@ -173,6 +176,12 @@ class DocumentationSiteTests(unittest.TestCase):
         page = SimpleNamespace(file=SimpleNamespace(src_uri="docs/development/README.md"))
         source = "[![Savings](https://example.org/badge.svg)](SAVINGS.md)"
         self.assertEqual(hooks.on_page_markdown(source, page, self.config, self.files), source)
+
+
+def load_tests(loader, tests, _pattern):
+    """Include diagram rendering contracts in the standard site test command."""
+    tests.addTests(loader.loadTestsFromModule(diagram_rendering_tests))
+    return tests
 
 
 if __name__ == "__main__":

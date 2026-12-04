@@ -1311,6 +1311,7 @@ def create_app(
             has_published=planner.published is not None,
             block_text=planner.block_text,
             ev_fallback_active=bool(active_plan and active_plan.get("ev_control_deferred")),
+            ev_fallback_reason=active_plan.get("ev_fallback_reason") if active_plan else None,
         )
 
     def explain_live_problem(reason, _detail=None):

@@ -114,15 +114,20 @@ def render_diagrams(markdown, page):
     return "".join(sections)
 
 
-def on_files(files, config):
-    """Include only maintained guides, site assets and the original branded font files."""
+def maintained_sources():
+    """List the canonical guides and assets shared by site publication and diagram rendering."""
     sources = [ROOT / name for name in ROOT_DOCUMENTS]
     sources.append(ROOT / "docs/index.md")
     for pattern in SOURCE_PATTERNS:
         sources.extend(path for path in ROOT.glob(pattern) if path.is_file())
+    return sorted(sources)
+
+
+def on_files(files, config):
+    """Include only maintained guides, site assets and the original branded font files."""
     generated = Files(
         File.generated(config, path.relative_to(ROOT).as_posix(), abs_src_path=str(path))
-        for path in sorted(sources)
+        for path in maintained_sources()
     )
     for name in ("index.html", "start.mjs", "style.css"):
         generated.append(
@@ -160,6 +165,14 @@ def on_files(files, config):
     return generated
 
 
+def _local_repository_source(page, parts):
+    """Resolve relative link targets that exist inside the repository."""
+    if parts.scheme or parts.netloc or not parts.path or parts.path.startswith("/"):
+        return None
+    resolved = (ROOT / page.file.src_uri).parent.joinpath(unquote(parts.path)).resolve()
+    return resolved if resolved.is_relative_to(ROOT) and resolved.exists() else None
+
+
 def on_page_markdown(markdown, page, config, files):
     """Link code references to GitHub while keeping all included guide links local."""
 
@@ -167,10 +180,8 @@ def on_page_markdown(markdown, page, config, files):
         """Rewrite only an existing repository file outside the published allowlist."""
         label, target = match.groups()
         parts = urlsplit(target)
-        if parts.scheme or parts.netloc or not parts.path or parts.path.startswith("/"):
-            return match.group(0)
-        resolved = (ROOT / page.file.src_uri).parent.joinpath(unquote(parts.path)).resolve()
-        if not resolved.is_relative_to(ROOT) or not resolved.exists():
+        resolved = _local_repository_source(page, parts)
+        if resolved is None:
             return match.group(0)
         relative = resolved.relative_to(ROOT).as_posix()
         if files.get_file_from_path(relative):

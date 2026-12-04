@@ -368,11 +368,12 @@ SoC availability, target completion and control capability. Only eligible live
 inferred future arrival. Original component forecasts and actual meter histories
 remain immutable evidence. The existing separation proof is still required.
 
-If HiGHS returns `ev_service_unproven` or reaches the reserved EV service
+If HiGHS returns `ev_service_unproven` or reaches the primary solver
 deadline (`ev_service_time_limit`) after the charging forecasts were
 separated successfully, OEP can publish a checked energy plan without EV
-commands. The worker reserves up to 20 seconds of the shared native budget
-for this retry when there is a usable alternative. The fallback restores
+commands. The primary uses the full configured solver budget. When a usable
+alternative exists, a separate worker gets 30 seconds of solver time and five
+seconds for startup and transport. The fallback restores
 each original charge-point forecast exactly once within its original
 intervals. It keeps heating, appliance work and contract rules. The grid
 limits use the largest required headroom over the horizon in each direction
@@ -384,7 +385,9 @@ planning boundary. A valid replacement supersedes previous EV permissions.
 
 While this alternative is active, the notification says that expected
 charging is included, EV control is deferred, and the next planning round
-tries automatically. A failed round without an active alternative has a
+tries automatically. It states the recorded primary stop reason. Planning
+Performance distinguishes the elapsed duration, solver budget and stop
+reason for both attempts. A failed round without an active alternative has a
 separate waiting notification.
 
 `LiveInputs` blocks publication when the EV service cannot establish the forecast

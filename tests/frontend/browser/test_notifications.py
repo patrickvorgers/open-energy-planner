@@ -17,14 +17,22 @@ def test_ev_wait_notice_shows_whether_the_energy_plan_is_active(app_page):
     """Keep the wait message actionable, with or without a currently authorized fallback."""
     page, url = app_page
     page.clock.install()
-    result = notification_document("ready", "ev_control_deferred", None, ev_fallback_active=True)
+    result = notification_document(
+        "ready",
+        "ev_control_deferred",
+        None,
+        ev_fallback_active=True,
+        ev_fallback_reason="ev_service_unproven",
+    )
     page.route("**/v1/notifications", lambda route: route.fulfill(json=result))
     page.goto(url + "/quality")
     page.get_by_role("button", name="Notifications: 1 active", exact=True).click()
     popup = page.get_by_role("dialog", name="Notifications", exact=True)
     expect(popup).to_contain_text("Energy plan active without EV charging control")
     expect(popup).to_contain_text("includes expected charging consumption")
-    expect(popup).to_contain_text("You don't need to do anything now.")
+    expect(popup).to_contain_text("The solver could not verify the EV charging schedule.")
+    expect(popup).to_contain_text("sends no new charging commands")
+    expect(popup).to_contain_text("Charging optimization retries at the next planning round.")
     width = page.viewport_size["width"]
     popup.screenshot(path=f"results/ci/ev-control-deferred-{width}.png")
     result.update(notification_document("failed", "ev_service_unproven", datetime.now(UTC)))
