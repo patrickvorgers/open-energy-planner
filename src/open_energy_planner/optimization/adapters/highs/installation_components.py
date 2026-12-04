@@ -146,8 +146,9 @@ class BusBattery:
         variables = binding.variables
         clipping = context.binding("inv:" + self.unit.inverter_id).variables["clip"]
         groups = controls(context.intervals)
+        releases = (0,) * len(groups)
         if self.unit.calibration_charge or self.unit.calibration_hold_until is not None:
-            add_calibration_constraints(context, binding, self.unit, groups)
+            releases = add_calibration_constraints(context, binding, self.unit, groups)
         requested_powers = {}
         for interval_index, first in enumerate(groups):
             self._add_storage_constraints(
@@ -155,7 +156,7 @@ class BusBattery:
             )
             prior_group = None if first == interval_index else (first, requested_powers[first])
             requested_powers[interval_index] = self._add_command_constraints(
-                context, variables, interval_index, prior_group
+                context, variables, interval_index, prior_group, releases[interval_index]
             )
 
     def _add_storage_constraints(self, context, variables, clipping, interval_index):
@@ -209,7 +210,7 @@ class BusBattery:
             * (clipping - variables["full"][interval_index])
         )
 
-    def _add_command_constraints(self, context, variables, interval_index, prior_group):
+    def _add_command_constraints(self, context, variables, interval_index, prior_group, released):
         """Bind segment energy to a whole-watt command and keep that command across billing splits."""
         battery = self.unit.battery
         add_constraint = context.native.addConstr
@@ -231,6 +232,8 @@ class BusBattery:
             add_constraint(
                 average <= power + battery.charge_limit_w * variables["full"][interval_index]
             )
+            if self.unit.calibration_due_at is not None:
+                add_constraint(average <= power + battery.charge_limit_w * (1 - released))
         else:
             add_constraint(power == average)
         if prior_group is not None:

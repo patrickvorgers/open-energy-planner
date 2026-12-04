@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import partial
 from time import monotonic
@@ -205,17 +206,13 @@ def _scan_action(operation, body, service, now):
         "start",
         "end",
     }:
-        return partial(
-            historical.scan,
-            service,
-            body["entity_id"],
-            body["power_entity"],
+        update = historical.ScanUpdate(
+            (body["entity_id"], body["power_entity"]),
             body["phase"],
-            body["start"],
-            body["end"],
-            now=now,
-            resolution=body.get("resolution", "hour"),
+            (body["start"], body["end"]),
+            body.get("resolution", "hour"),
         )
+        return partial(historical.scan, service, update, now)
     if operation in ("hourly_history", "fine_history") and set(body) == {
         "entity_id",
         "power_entity",
@@ -226,17 +223,16 @@ def _scan_action(operation, body, service, now):
         "read_start",
         "read_end",
     }:
+        reading = historical.SampledRead(
+            (body["entity_id"], body["power_entity"]),
+            body["rows"],
+            body["synthetic"],
+            {field: body[field] for field in ("start", "end", "read_start", "read_end")},
+        )
         return partial(
             historical.batch,
             service,
-            body["entity_id"],
-            body["power_entity"],
-            body["rows"],
-            body["synthetic"],
-            body["start"],
-            body["end"],
-            body["read_start"],
-            body["read_end"],
+            reading,
             now=now,
             resolution="5minute" if operation == "fine_history" else "hour",
         )
@@ -313,7 +309,31 @@ def _task_action(operation, body, service, now, repository):
     return None
 
 
-async def _write_action(app, service, operation, body, apply):
+@dataclass(frozen=True)
+class LearningActivity:
+    """The specific appliance evidence that may resolve an Activity failure."""
+
+    entity_id: str
+    field: str | None
+    batch: bool = False
+
+
+def _learning_activity(operation, body):
+    """Identify the resulting evidence owned by this admitted operation."""
+    if operation == "history":
+        field = (
+            "hourly_history" if body.get("resolution", "5minute") == "hour" else "learning_history"
+        )
+        return LearningActivity(body["entity_id"], field)
+    if operation == "cycles":
+        return LearningActivity(body["entity_id"], None)
+    if operation in ("hourly_history", "fine_history"):
+        field = "fine_import" if operation == "fine_history" else "history_import"
+        return LearningActivity(body["entity_id"], field, batch=True)
+    return None
+
+
+async def _write_action(app, service, learning, apply):
     """Complete the durable write and record bounded learning activity when applicable.
 
     The caller holds the appliance mutation lock across the worker wait so the
@@ -324,10 +344,10 @@ async def _write_action(app, service, operation, body, apply):
     from open_energy_planner.activities.events import Outcome
 
     events = app.get(EVENTS)
-    if not events or operation not in ("history", "hourly_history", "fine_history", "cycles"):
+    if not events or learning is None:
         return await complete_write(apply)
 
-    entity_id = body["entity_id"]
+    entity_id = learning.entity_id
     async with events.attempt(
         "appliances",
         "history",
@@ -344,12 +364,11 @@ async def _write_action(app, service, operation, body, apply):
         },
         failure="Cycle learning failed. Previously accepted profiles are retained.",
     ) as activity:
-        progress_field = "fine_import" if operation == "fine_history" else "history_import"
-        previous = service.state["devices"].get(entity_id, {}).get(progress_field, {})
-        previous_checkpoint = _history_frontier(previous)
+        previous = service.state["devices"].get(entity_id, {}).get(learning.field, {})
+        previous_checkpoint = _history_frontier(previous) if learning.batch else None
         cancellation = await complete_write(apply)
         accepted, usable = _learning_outcome(
-            service, body, operation, progress_field, previous_checkpoint
+            service.state["devices"], learning, previous_checkpoint
         )
         await events.finish(
             activity,
@@ -369,20 +388,16 @@ def _history_frontier(progress):
     return tuple(progress.get(frontier) for frontier in ("cursor", "forward_cursor"))
 
 
-def _learning_outcome(service, body, operation, progress_field, previous_checkpoint):
+def _learning_outcome(devices, learning, previous_checkpoint):
     """Separate replayed or empty history batches from usable learning evidence."""
-    if operation == "cycles":
+    if learning.field is None:
         return True, True
-    settings = service.state["devices"][body["entity_id"]]
-    if operation == "history":
-        summary = settings[
-            "hourly_history" if body.get("resolution", "5minute") == "hour" else "learning_history"
-        ]
-        return True, summary["usable_intervals"] > 0
-    progress = settings[progress_field]
-    if previous_checkpoint == _history_frontier(progress):
+    evidence = devices[learning.entity_id][learning.field]
+    if not learning.batch:
+        return True, evidence["usable_intervals"] > 0
+    if previous_checkpoint == _history_frontier(evidence):
         return False, False
-    return True, progress["last_batch"]["usable_intervals"] > 0
+    return True, evidence["last_batch"]["usable_intervals"] > 0
 
 
 def _start_authority_is_current(repository, lock, view, plan, first_expiry):
@@ -481,7 +496,8 @@ def register(app, service, repository, live, lock, ev, thermal, *, mark_command_
                     """Capture the durable operation result without retrying an ambiguous write."""
                     result.append(action())
 
-                cancellation = await _write_action(app, service, operation, body, apply)
+                learning = _learning_activity(operation, body)
+                cancellation = await _write_action(app, service, learning, apply)
                 if (
                     live
                     and service.revision != previous_revision

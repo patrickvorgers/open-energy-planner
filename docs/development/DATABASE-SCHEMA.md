@@ -292,7 +292,10 @@ When calibration affects a plan, `battery_calibration` maps its device IDs to
 `hold_hours`, the configured duration in elapsed hours, `hold_until`, an aware
 ISO instant or null, and `estimated`, which is true for a hold based on a
 forecasted full charge. This projection describes the original plan. It does
-not extend command validity or record measured completion.
+not extend command validity or record measured completion. Forecast steps
+return to ordinary control at the first full control interval after the expected
+hold end. Plan validity ends before any fixed discharge or local grid regulation
+that relies on that forecasted completion.
 
 `independent_costs.ere_income` records the estimated incremental ERE proceeds
 in EUR for the selected plan, with zero when the round has no ERE proceeds.
@@ -626,7 +629,7 @@ before the worker exits and the database engine is disposed.
 
 The `installation` settings record includes per-battery `calibration_enabled` (boolean, default false), `calibration_interval_days` (integer elapsed days, default 14, configurable range 1–180) and `calibration_hold_hours` (finite hours, default 3, range 0.25–24). Only an enabled policy adds calibration requirements to planning. Disabled defaults are omitted to retain existing configuration hashes. These settings grant planning permission only. They are not BMS voltage or balancing settings.
 
-`installation/battery-calibration.json` has `{schema: 1, batteries: {device_id: progress}}`. Each progress record contains `definition` (a JSON array of SoC sensor, power sensor, sign flag, capacity in kWh, interval days and hold hours), `enabled_at` (aware ISO instant), and nullable aware ISO `completed_at`, `hold_started_at` and `observed_at`. Timestamps describe measured evidence, not solver predictions. Completed time defines the next elapsed-day deadline. Captures during a hold allow at most 2.0 percentage points of SoC drift and no positive terminal discharge. Explicit device-sample evidence must be no more than 300 seconds old for both SoC and power. Stale samples invalidate an unfinished hold but preserve earlier completed evidence. Ordinary HA state/report timestamps remain provenance only. Transitions write immediately and unchanged captures checkpoint at most once per 60 seconds. One current document bounds storage to configured enabled batteries. Its installation save commits pending in-memory observations atomically with the active configuration pointer before marking them durable. Restored timestamps must permit representable policy deadlines. Unreadable progress remains an explicit calibration fault without rejecting unrelated live measurements. Ordinary shared-schema transfer includes it and requires no source connection after activation. No SQL table, column, index or DDL change is introduced. See [calibration ownership](INSTALLATION-PLANNING.md#periodic-battery-calibration) for interruption and explicit reset behavior.
+`installation/battery-calibration.json` has `{schema: 1, batteries: {device_id: progress}}`. Each progress record contains `definition` (a JSON array of SoC sensor, power sensor, sign flag, capacity in kWh, interval days and hold hours), `enabled_at` (aware ISO instant), and nullable aware ISO `completed_at`, `hold_started_at` and `observed_at`. Timestamps describe measured evidence, not solver predictions. Completed time defines the next elapsed-day deadline. The optional same-namespace `battery-calibration-recovery.json` uses the same schema-1 envelope. Each battery entry contains `enabled_at`, `completed_at` and `recovery_window_started_at`. The anchor is an aware observation instant no earlier than the original window end and no later than `observed_at`. The first two fields bind it to the active policy and completion. Both documents are committed together. Older readers retain measured progress. An anchor survives restart and is removed on measured completion. Captures during a hold allow at most 2.0 percentage points of SoC drift and no positive terminal discharge. Explicit device-sample evidence must be no more than 300 seconds old for both SoC and power. Stale samples invalidate an unfinished hold but preserve earlier completed evidence. Ordinary HA state/report timestamps remain provenance only. Transitions write immediately and unchanged captures checkpoint at most once per 60 seconds. The ledger and optional recovery document bound storage to configured enabled batteries. An installation save commits pending in-memory observations atomically with the active configuration pointer before marking them durable. Restored timestamps must permit representable policy deadlines. Unreadable progress remains an explicit calibration fault without rejecting unrelated live measurements. Ordinary shared-schema transfer includes it and requires no source connection after activation. No SQL table, column, index or DDL change is introduced. See [calibration ownership](INSTALLATION-PLANNING.md#periodic-battery-calibration) for interruption and explicit reset behavior.
 
 Demand additionally owns `accuracy-pending-<family>.json` and immutable
 `accuracy-day-<family>-<YYYY-MM-DD>.json` documents. Each envelope contains a
@@ -1124,6 +1127,8 @@ is no EV work at capture. Older plan JSON may omit the field.
 
 The optional top-level boolean `ev_control_deferred` is present and `true`
 only when the independently validated fallback produced the archived plan.
+New fallback plans also retain the primary stop as `ev_fallback_reason`,
+either `ev_service_time_limit` or `ev_service_unproven`. Older plans can omit it.
 Its inputs retain the original power bounds, restore charger forecasts in
 `load_components[].steps` exactly once and use conservative effective
 `problem.grid_import_limit_w` and `problem.grid_export_limit_w` in AC watts.
@@ -2097,7 +2102,14 @@ The functional migration suite remains responsible for transfer of every table.
 
 `CalculationHistory` in `optimization/performance.py` owns `planning` keys `calculations-YYYY-MM-DD.json` in `oep_documents`. The date is the UTC start date. Each atomically appended array row stores opaque `id`, aware `started_at` and `finished_at`, whole-round `duration_seconds`, nullable actual `time_limit_seconds`, original `snapshot_id`, `strategy`, `intervals` count, publication `reason`, nullable native `stop_reason`, published `plan_id` and contract `currency`. No credentials or raw provider failures enter the document.
 
-`calculations-<UTC-date>.json` arrays retain summary rows without `progress`. Each separate `calculation-<id>.json` document retains the full observation, including its bounded `progress` curve. Both writes share one transaction. The authenticated daily endpoint returns summaries. The detail endpoint loads one record by validated opaque ID when requested.
+`calculations-<UTC-date>.json` arrays retain summary rows without `progress`. Each separate `calculation-<id>.json` document retains the full observation, including its bounded `progress` curve. When a separate EV fallback was attempted, the detail also stores
+`ev_fallback_attempt` with `primary_reason` and `fallback_reason` stop codes,
+elapsed worker seconds (`primary_seconds` and `fallback_seconds`), solver
+budgets in seconds (`primary_budget_seconds` and `fallback_budget_seconds`),
+and `used` indicating whether the solver selected the fallback candidate before
+publication checks. The summary keeps the primary solver budget and omits the
+attempt detail. Legacy rows may omit the field. Both writes share one
+transaction. The authenticated daily endpoint returns summaries. The detail endpoint loads one record by validated opaque ID when requested.
 
 Nullable `build_seconds`, `solve_seconds` and `financial_started_seconds` are worker-relative durations. Nullable `worker_start_seconds` aligns the worker with the coordinator. Nullable `first_candidate_seconds` is whole-round elapsed time and requires an observed finite incumbent during final financial search, including a retained service-stage seed. `progress` contains up to 256 observations with whole-round `elapsed_seconds`, finite currency-valued `objective` and nullable finite `best_bound`. Service priorities are already fixed. Native feasibility is distinct from publication. No old archives are rewritten or backfilled.
 

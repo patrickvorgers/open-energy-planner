@@ -7,6 +7,7 @@ from datetime import datetime, timedelta
 import pytest
 
 from open_energy_planner.appliances.cycles.model import instant
+from open_energy_planner.appliances.cycles.observed import HistoryObservation
 from tests.app.appliance.raw_support import raw_trace, start_observing
 from tests.app.appliance.support import ENTITY, NOW, POWER, readings, running_readings
 
@@ -26,16 +27,14 @@ def test_shared_observer_controls_task_interception_at_actual_age(service, age, 
         "energy_kwh": 0.25,
         "status": "observed",
     }
-    service.observe_history(
-        data,
-        ENTITY,
+    evidence = HistoryObservation(
+        (ENTITY, POWER),
         [] if raw else [{"at": (NOW - timedelta(minutes=5)).isoformat()}],
         [],
         {"running": running},
-        POWER,
-        NOW + timedelta(seconds=age),
-        **({"observed_until": NOW} if raw else {}),
+        observed_until=NOW if raw else None,
     )
+    service.observe_history(data, evidence, NOW + timedelta(seconds=age))
     assert (data["tasks"][ENTITY]["status"] == "execution_observed") is accepted
     if not accepted:
         assert data["tasks"][ENTITY] == original
@@ -54,7 +53,7 @@ def test_same_observed_cycle_progress_keeps_the_planning_revision(service):
         "status": "observed",
     }
     service.observe_history(
-        data, ENTITY, [], [], {"running": running}, POWER, NOW, observed_until=NOW
+        data, HistoryObservation((ENTITY, POWER), [], [], {"running": running}, NOW), NOW
     )
     service.commit(data)
     running_revision = service.planning_revision
@@ -65,7 +64,7 @@ def test_same_observed_cycle_progress_keeps_the_planning_revision(service):
     data = deepcopy(service.state)
     running.update(observed_until=later.isoformat(), energy_kwh=0.26)
     service.observe_history(
-        data, ENTITY, [], [], {"running": running}, POWER, later, observed_until=later
+        data, HistoryObservation((ENTITY, POWER), [], [], {"running": running}, later), later
     )
     service.commit(data)
     assert service.state["devices"][ENTITY]["observed_run"]["energy_kwh"] == 0.26
@@ -75,7 +74,7 @@ def test_same_observed_cycle_progress_keeps_the_planning_revision(service):
     closed = NOW + timedelta(minutes=5)
     data = deepcopy(service.state)
     service.observe_history(
-        data, ENTITY, [], [], {"quiet": True}, POWER, closed, observed_until=closed
+        data, HistoryObservation((ENTITY, POWER), [], [], {"quiet": True}, closed), closed
     )
     service.commit(data)
     assert service.planning_revision != running_revision
@@ -92,18 +91,17 @@ def test_closing_watermark_prevents_old_run_from_intercepting_new_readiness(serv
         "energy_kwh": 0.25,
         "status": "observed",
     }
-    arguments = (
+    evidence = HistoryObservation(
+        (ENTITY, POWER),
         [] if raw else [{"at": (NOW - timedelta(minutes=5)).isoformat()}],
         [],
         {"running": running},
-        POWER,
-        NOW,
+        observed_until=NOW if raw else None,
     )
-    keywords = {"observed_until": NOW} if raw else {}
-    service.observe_history(data, ENTITY, *arguments, **keywords)
+    service.observe_history(data, evidence, NOW)
     closed = NOW + timedelta(minutes=5)
     service.observe_history(
-        data, ENTITY, [], [], {"quiet": True}, POWER, closed, observed_until=closed
+        data, HistoryObservation((ENTITY, POWER), [], [], {"quiet": True}, closed), closed
     )
     service.commit(data)
     assert service.state["devices"][ENTITY]["observed_run"]["status"] == "idle"
@@ -111,8 +109,7 @@ def test_closing_watermark_prevents_old_run_from_intercepting_new_readiness(serv
     service.submit(ENTITY, "after-quiet", closed, closed + timedelta(hours=4), closed)
     original = deepcopy(service.state["tasks"][ENTITY])
     data = deepcopy(service.state)
-    replay = (*arguments[:-1], closed)
-    service.observe_history(data, ENTITY, *replay, **keywords)
+    service.observe_history(data, evidence, closed)
     assert data["tasks"][ENTITY] == original
     assert data["devices"][ENTITY]["observed_run"]["status"] == "idle"
 

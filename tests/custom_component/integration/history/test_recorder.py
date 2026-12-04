@@ -1065,15 +1065,15 @@ def test_hourly_recorder_backlog_automatically_admits_provisional_planning_profi
 
     reads, original_capture = [], appliance_history.capture_range
 
-    async def measured_capture(hass, entity, power, first, last, period, **keywords):
+    async def measured_capture(hass, pair, window, **keywords):
         """Retain real Recorder execution while observing its independent discovery/read budgets."""
-        reads.append((period, keywords.get("timeout_seconds", 20)))
-        if period == "5minute":
+        reads.append((window.period, keywords.get("timeout_seconds", 20)))
+        if window.period == "5minute":
             if fine_fault == "timeout":
                 raise TimeoutError("Fixture fine-history read timed out")
             if fine_fault == "upload":
-                return [{"at": first.isoformat()}]
-        return await original_capture(hass, entity, power, first, last, period, **keywords)
+                return [{"at": window.start.isoformat()}]
+        return await original_capture(hass, pair, window, **keywords)
 
     monkeypatch.setattr(appliance_history, "capture_range", measured_capture)
 

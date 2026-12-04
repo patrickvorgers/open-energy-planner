@@ -485,13 +485,10 @@ class DailySavings:
                 result = bill(
                     contract,
                     frame,
-                    imported,
-                    exported,
-                    None,
-                    (),
+                    (imported, exported),
                     prices,
                     site,
-                    uncapped=True,
+                    bonus_usage=None,
                 )
                 result.update(import_kwh=imported, export_kwh=exported)
                 priced.accepted[kind] = result
