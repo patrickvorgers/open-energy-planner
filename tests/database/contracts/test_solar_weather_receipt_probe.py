@@ -151,7 +151,11 @@ async def _publish_second_run(runtime, session, clock, monkeypatch):
 
 
 def _freeze_publication(repository, runtime, now):
-    """Use the production Solar worker result for both retained consumers."""
+    """Bind the production Solar result to a synthetic plan and the real midnight archive.
+
+    The synthetic plan only supplies stable interval boundaries and the original
+    forecast reference. It does not depend on a solver run to choose those intervals.
+    """
     result = runtime.build(runtime.job(now))
     assert runtime.install(result, now)
     demand = SimpleNamespace(
@@ -214,11 +218,14 @@ async def _json(client, method, path, *, status=200, token=TOKEN, **kwargs):
         return await response.json() if response.content_type == "application/json" else None
 
 
-async def _views(client):
+async def _views(client, read_token):
+    """Read the same retained source through both HTTP and both MCP projections."""
     day = DAY.date().isoformat()
     plan = await _json(client, "GET", "/v1/forecast-quality/" + PLAN_ID)
     daily = await _json(client, "GET", "/v1/forecast-quality/days/" + day)
-    return plan["series"][0], daily["series"][0]
+    summary = await _mcp_quality(client, read_token, {"day": day})
+    detail = await _mcp_quality(client, read_token, {"day": day, "source_id": "roof"})
+    return (plan["series"][0], daily["series"][0]), (summary, detail)
 
 
 def _fail_after_second_pointer(monkeypatch):
@@ -241,7 +248,9 @@ async def _replace_receipt(client, repository, clock, monkeypatch):
     pending = (await _json(client, "GET", "/v1/ha/requests"))["forecast_quality_request"]
     assert pending["entity_id"] == ENTITY
     await _json(client, "POST", "/v1/forecast-quality/history", json=_receipt(pending, 0.25))
-    before = await _views(client)
+    scoped = await _json(client, "POST", "/v1/mcp-access", json={})
+    read_token = scoped["token"]
+    before = await _views(client, read_token)
     old_payloads = _history_bytes(repository.engine)
     clock[0] += timedelta(hours=1)
     pending = (await _json(client, "GET", "/v1/ha/requests"))["forecast_quality_request"]
@@ -251,7 +260,7 @@ async def _replace_receipt(client, repository, clock, monkeypatch):
         await _json(client, "POST", "/v1/forecast-quality/history", status=500, json=body)
     assert len(pointers) == 2
     assert _history_bytes(repository.engine) == old_payloads
-    assert await _views(client) == before
+    assert await _views(client, read_token) == before
     with executed_sql(repository.engine) as statements:
         await _json(client, "POST", "/v1/forecast-quality/history", json=body)
     lookups = [
@@ -262,7 +271,7 @@ async def _replace_receipt(client, repository, clock, monkeypatch):
         )
     ]
     assert len(lookups) <= 6, lookups
-    return before, await _views(client), len(lookups)
+    return before, await _views(client, read_token), len(lookups)
 
 
 async def _mcp_quality(client, token, arguments):
@@ -282,9 +291,10 @@ async def _mcp_quality(client, token, arguments):
     return source
 
 
-async def _verify_projections(client, receipt, forecast):
-    before, after, _lookups = receipt
-    for previous, corrected in zip(before, after, strict=True):
+def _verify_projections(receipt, forecast):
+    """Check that the accepted correction changes measurements and keeps forecast evidence."""
+    (before_http, _), (after_http, after_mcp), _lookups = receipt
+    for previous, corrected in zip(before_http, after_http, strict=True):
         assert corrected["forecast_version"] == previous["forecast_version"] == forecast.version
         assert corrected["model"] == "pvwatts-v2"
         assert corrected["coverage"]["measured_hours"] == 24
@@ -294,19 +304,16 @@ async def _verify_projections(client, receipt, forecast):
         ]
         assert corrected["radiation"]["rows"] == previous["radiation"]["rows"]
         assert any(row["forecast_w_m2"] for row in corrected["radiation"]["rows"])
-    plan, daily = after
+    plan, daily = after_http
     assert daily["daily"]["measured_kwh"] == 12
     assert [row["predicted_kwh"] for row in plan["rows"]] == [
         row["predicted_kwh"] for row in daily["rows"]
     ]
-    scoped = await _json(client, "POST", "/v1/mcp-access", json={})
-    arguments = {"day": DAY.date().isoformat()}
-    summary = await _mcp_quality(client, scoped["token"], arguments)
-    source = await _mcp_quality(client, scoped["token"], {**arguments, "source_id": "roof"})
-    for view in (summary, source):
+    for view in after_mcp:
         assert view["daily"] == daily["daily"]
         assert view["coverage"] == daily["coverage"]
-    assert [row["forecast_w_m2"] for row in source["hours"]] == [
+    _, detail = after_mcp
+    assert [row["forecast_w_m2"] for row in detail["hours"]] == [
         row["forecast_w_m2"] for row in daily["radiation"]["rows"]
     ]
 
@@ -356,7 +363,7 @@ def test_reenabled_weather_original_survives_recorder_rollback(
         ) as client:
             await _json(client, "POST", "/v1/ha/catalogue", json=_catalogue())
             receipt = await _replace_receipt(client, archive, clock, monkeypatch)
-            await _verify_projections(client, receipt, forecast)
+            _verify_projections(receipt, forecast)
             record_property("recorder_lookups", receipt[2])
             record_property("forecast_version", forecast.version)
             record_property("weather_version", forecast.weather_version)
