@@ -111,20 +111,17 @@ def prioritize_reserve(model, problem: InstallationProblem, deadline):
 
 def _reserve_targets(problem):
     """Select opted-in reserve shortfalls and calibration charges without a due date."""
-    return [
-        (
-            "bat:" + battery_item.device_id,
-            battery_item.battery.capacity_kwh
-            if battery_item.calibration_charge and battery_item.calibration_due_at is None
-            else battery_item.battery.minimum_kwh,
-        )
-        for battery_item in problem.batteries
-        if (battery_item.calibration_charge and battery_item.calibration_due_at is None)
-        or (
-            battery_item.battery.recover_reserve
-            and battery_item.battery.initial_kwh < battery_item.battery.minimum_kwh
-        )
-    ]
+    targets = []
+    for unit in problem.batteries:
+        battery = unit.battery
+        if unit.calibration_charge and unit.calibration_due_at is None:
+            target = battery.capacity_kwh
+        elif battery.recover_reserve and battery.initial_kwh < battery.minimum_kwh:
+            target = battery.minimum_kwh
+        else:
+            continue
+        targets.append(("bat:" + unit.device_id, target))
+    return targets
 
 
 def _restore_checkpoints(context, problem, units, deadline):
