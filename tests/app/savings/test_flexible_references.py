@@ -272,6 +272,23 @@ def test_unknown_reference_policy_is_not_silently_treated_as_a_legacy_plan():
         comparison(plan)
 
 
+@pytest.mark.parametrize(
+    ("control", "available_w", "expected_w"),
+    [("variable", 999, 0), ("variable", 1000, 1000), ("on_off", 2299, 0), ("on_off", 2300, 2300)],
+)
+def test_reference_uses_the_minimum_on_power_for_each_control_mode(
+    control, available_w, expected_w
+):
+    """Variable charging may start at its minimum. Fixed charging requires full on-power."""
+    plan = document(grid_limit=available_w)
+    inputs = plan["input_snapshot"]["problem"]
+    inputs["thermal_work"] = []
+    inputs["ev_work"][0].update(control=control, minimum_w=1000)
+
+    _, service = reference_context(plan)
+    assert service[0]["ev"][0]["power_w"] == pytest.approx(expected_w)
+
+
 def test_partial_charge_stops_at_target_without_exceeding_fixed_on_power():
     """Half the requested energy requires a 7.5-minute 2.3-kW pulse, not overcharging a full quarter."""
     plan = document()
