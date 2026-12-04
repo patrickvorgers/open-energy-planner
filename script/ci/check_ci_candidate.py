@@ -6,7 +6,7 @@ import sys
 from os import environ
 from pathlib import Path
 
-from script.ci.check_commit_signatures import GitHub, VerificationError, identity
+from script.ci.check_commit_signatures import GitHub, VerificationError, identity, sha
 from script.ci.pr_readiness import require_clear_formal_reviews, require_resolved_threads
 
 REQUEST_CI_LABEL = "ci: run"
@@ -43,6 +43,7 @@ def require_included_base(repository, head, base, client):
         raise VerificationError(
             "Include the current main in this PR and retest before final review"
         )
+    return comparison
 
 
 def _add_file_names(rows, names):
@@ -261,18 +262,6 @@ def _repowise_report_state(check_run):
         return None
 
 
-def repowise_summary_matches(check_run, head, base):
-    """Bind the selected app's published check output to its head, base and run."""
-    state = _repowise_report_state(check_run)
-    if not isinstance(state, dict) or type(state.get("run")) is not int:
-        return False
-    return (state.get("head"), state.get("base"), state["run"]) == (
-        head,
-        base,
-        check_run["id"],
-    )
-
-
 def recorded_repowise_disposition(comment, marker, author_ids):
     """Accept explanatory text with the exact scan marker from an identified human author."""
     author = comment.get("user")
@@ -285,14 +274,83 @@ def recorded_repowise_disposition(comment, marker, author_ids):
     return first.rstrip("\r") == marker and bool(explanation.strip())
 
 
-def require_repowise_scan(checks, head, base):
-    """Return the latest successful RepoWise check ID with matching app output."""
+def _repowise_readme_skip(output, state):
+    """Recognize the app's recorded no-code scope result and reject setup skips."""
+    counts = state.get("open")
+    return (
+        output.get("title") == "Not reviewed: no changed files in scope"
+        and output.get("summary") == "Every changed file is ignored or not code."
+        and state.get("status") == "skipped"
+        and state.get("setup_state") == "ok"
+        and state.get("threads") == []
+        and isinstance(counts, dict)
+        and set(counts) == {"p0", "p1", "p2", "p3"}
+        and all(type(value) is int and value == 0 for value in counts.values())
+    )
+
+
+def _repowise_scan(checks, head, base):
+    """Return the latest matching scan identity and whether it needs README scope proof."""
     latest = latest_check(checks, "Repowise review", REPOWISE_APP_ID)
-    if not latest or (latest.get("status"), latest.get("conclusion")) != ("completed", "success"):
+    if not latest or latest.get("status") != "completed":
         raise VerificationError("Wait for the current-head RepoWise scan to finish successfully")
-    if not repowise_summary_matches(latest, head, base):
+    conclusion = latest.get("conclusion")
+    if conclusion not in {"success", "neutral"}:
+        raise VerificationError("Wait for the current-head RepoWise scan to finish successfully")
+    state = _repowise_report_state(latest)
+    if (
+        not isinstance(state, dict)
+        or type(state.get("run")) is not int
+        or (state.get("head"), state.get("base"), state.get("run")) != (head, base, latest["id"])
+    ):
         raise VerificationError("Missing or invalid RepoWise check output for this head and base")
-    return latest["id"]
+    if conclusion == "success" and state.get("status") != "skipped":
+        return latest["id"], False
+    if conclusion == "neutral" and _repowise_readme_skip(latest["output"], state):
+        return latest["id"], True
+    raise VerificationError("Wait for the current-head RepoWise scan to finish successfully")
+
+
+def _root_readme_blob(repository, revision, client):
+    """Resolve the regular README blob through the exact Git commit and root tree."""
+    commit = client.get(f"repos/{repository}/git/commits/{revision}")
+    if commit.get("sha") != revision or not isinstance(commit.get("tree"), dict):
+        raise VerificationError("Invalid RepoWise README scope commit")
+    tree_sha = sha(commit["tree"].get("sha"))
+    tree = client.get(f"repos/{repository}/git/trees/{tree_sha}")
+    rows = tree.get("tree")
+    if (
+        tree.get("sha") != tree_sha
+        or tree.get("truncated") is not False
+        or not isinstance(rows, list)
+    ):
+        raise VerificationError("Invalid RepoWise README scope tree")
+    entries = [row for row in rows if isinstance(row, dict) and row.get("path") == "README.md"]
+    if len(entries) != 1 or (entries[0].get("type"), entries[0].get("mode")) != ("blob", "100644"):
+        raise VerificationError("RepoWise scope skip requires a regular root README.md")
+    return sha(entries[0].get("sha"))
+
+
+def _require_readme_scope(current, comparison, repository, client):
+    """Accept scope evidence only for a complete one-file README content edit."""
+    files = comparison.get("files")
+    count = current.get("changed_files")
+    if type(count) is not int or count != 1 or not isinstance(files, list) or len(files) != 1:
+        raise VerificationError("RepoWise scope skip requires exactly one modified root README.md")
+    file = files[0]
+    if not isinstance(file, dict) or (
+        file.get("filename"),
+        file.get("status"),
+        file.get("previous_filename"),
+    ) != (
+        "README.md",
+        "modified",
+        None,
+    ):
+        raise VerificationError("RepoWise scope skip requires exactly one modified root README.md")
+    head, base = current["head"]["sha"], current["base"]["sha"]
+    if _root_readme_blob(repository, base, client) == _root_readme_blob(repository, head, client):
+        raise VerificationError("RepoWise scope skip requires a README.md content edit")
 
 
 def repowise_disposition_author_ids(current):
@@ -306,25 +364,27 @@ def repowise_disposition_author_ids(current):
     ]
 
 
-def require_repowise_disposition(checks, comments, current):
-    """Return the exact scan ID once its findings have an author or owner disposition."""
+def require_repowise_disposition(checks, comments, current, comparison, repository, client):
+    """Return the exact scan identity and scope after checking the author or owner disposition."""
     head, base = current["head"]["sha"], current["base"]["sha"]
-    check_id = require_repowise_scan(checks, head, base)
+    check_id, needs_scope = _repowise_scan(checks, head, base)
+    if needs_scope:
+        _require_readme_scope(current, comparison, repository, client)
     author_ids = repowise_disposition_author_ids(current)
     marker = f"<!-- oep-repowise-disposition:{head}:{base}:{check_id} -->"
     if not any(recorded_repowise_disposition(comment, marker, author_ids) for comment in comments):
         raise VerificationError(
             "Record the RepoWise disposition for the current head, base and scan"
         )
-    return check_id
+    return check_id, needs_scope
 
 
-def require_unchanged_repowise_scan(repository, head, base, client, accepted_scan_id):
+def require_unchanged_repowise_scan(repository, head, base, client, accepted_scan):
     """Reject a newer or invalid app result published while other gate checks ran."""
-    if accepted_scan_id is None:
+    if accepted_scan is None:
         return
-    latest_scan_id = require_repowise_scan(current_checks(repository, head, client), head, base)
-    if latest_scan_id != accepted_scan_id:
+    latest_scan = _repowise_scan(current_checks(repository, head, client), head, base)
+    if latest_scan != accepted_scan:
         raise VerificationError("RepoWise scanned this revision again. Review the replacement scan")
 
 
@@ -480,22 +540,27 @@ def check(event, repository, client):
         return current
 
     current = current_pr()
-    require_included_base(repository, head, base, client)
+    comparison = require_included_base(repository, head, base, client)
     file_count = changed_files(repository, number, current, client)
     checks = current_checks(repository, head, client)
     require_prerequisites(checks)
-    accepted_scan_id = None
+    accepted_scan = None
     if current.get("user", {}).get("login") != "dependabot[bot]":
         require_automated_review(checks, repository, number, head, client)
-        accepted_scan_id = require_repowise_disposition(
-            checks, review_comments(repository, number, client), current
+        accepted_scan = require_repowise_disposition(
+            checks,
+            review_comments(repository, number, client),
+            current,
+            comparison,
+            repository,
+            client,
         )
     require_resolved_threads(repository, number, client)
     require_clear_formal_reviews(repository, number, head, base, client)
     final_count = current_pr().get("changed_files")
     if type(final_count) is not int or final_count != file_count:
         raise VerificationError("PR file count changed during admission")
-    require_unchanged_repowise_scan(repository, head, base, client, accepted_scan_id)
+    require_unchanged_repowise_scan(repository, head, base, client, accepted_scan)
     return head
 
 
