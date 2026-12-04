@@ -9,6 +9,8 @@ from sqlalchemy import select
 from open_energy_planner.savings.daily import DailySavings
 from open_energy_planner.storage.adapters.lifecycle.retention import recompress, thin
 from open_energy_planner.storage.adapters.lifecycle.schema import (
+    ACTIVATION_CONTEXTS,
+    ACTIVATIONS,
     DOCUMENTS,
     PLAN_CONTEXTS,
     PLANS,
@@ -143,6 +145,52 @@ def test_corrupt_context_aborts_thinning_transaction(settlement):
     assert plans.get_plan("corrupt-1") is not None
     assert plans.get_plan("corrupt-2") is not None
     assert not docs.exists("retention.json")
+
+
+def test_thinning_requires_matching_logical_activation_even_for_expired_contexts(settlement):
+    """Accept an expired context only once its physical activation retains the same logical plan."""
+    _runtime, _store, docs, engine, plans = settlement
+    original = plans.get_plan("original-plan")
+    start = START - timedelta(days=2)
+    for index, identity in enumerate(("earliest", "wrong-link", "expired-context", "recent")):
+        plans.state["plan"] = {
+            **original,
+            "plan_id": identity,
+            "generated_at": (
+                START if identity == "recent" else start + timedelta(seconds=index)
+            ).isoformat(),
+        }
+        plans.save()
+    physical_activation = (start + timedelta(seconds=40)).isoformat(timespec="microseconds")
+    with engine.begin() as connection:
+        connection.execute(
+            ACTIVATIONS.insert().values(activated_at=physical_activation, plan_id="wrong-link")
+        )
+        connection.execute(
+            ACTIVATION_CONTEXTS.insert().values(
+                activated_at=physical_activation, plan_id="earliest"
+            )
+        )
+        connection.execute(
+            PLAN_CONTEXTS.update()
+            .where(PLAN_CONTEXTS.c.plan_id == "expired-context")
+            .values(payload=None, payload_hash=None)
+        )
+
+    assert thin(plans, docs, START + timedelta(hours=1), "UTC") == 1
+    assert plans.get_plan("earliest") is not None
+    assert plans.get_plan("wrong-link") is not None
+    assert plans.get_plan("expired-context") is None
+    assert plans.get_context("expired-context") is None
+    with engine.connect() as connection:
+        assert (
+            connection.scalar(
+                select(ACTIVATIONS.c.plan_id).where(
+                    ACTIVATIONS.c.activated_at == physical_activation
+                )
+            )
+            == "wrong-link"
+        )
 
 
 def test_raw_evidence_never_expires_without_an_immutable_day(settlement):

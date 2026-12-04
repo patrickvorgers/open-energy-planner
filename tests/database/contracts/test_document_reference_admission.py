@@ -1,8 +1,11 @@
 """Archive family classification and conservative links share the document write."""
 
-from sqlalchemy import select
+from sqlalchemy import event, select
 
 from open_energy_planner.storage.adapters.documents import SqlDocuments
+from open_energy_planner.storage.adapters.lifecycle.document_references import (
+    VALUE_REFERENCE_BATCH_ROWS,
+)
 from open_energy_planner.storage.adapters.lifecycle.document_retention import maintain_documents
 from open_energy_planner.storage.adapters.lifecycle.schema import (
     DOCUMENT_LINK_TARGETS,
@@ -132,3 +135,35 @@ def test_reference_dictionaries_reuse_and_release_signed_64_bit_ids(settlement):
     with engine.connect() as connection:
         assert connection.execute(select(OWNERS)).all() == []
         assert connection.execute(select(TARGETS)).all() == []
+
+
+def test_new_references_allocate_once_across_bounded_insert_batches(settlement):
+    """Reuse an existing target and reserve new IDs above the live range with one MAX lookup."""
+    _runtime, _store, _maintenance, engine, _plans = settlement
+    documents = SqlDocuments(engine, "solar")
+    shared = "a" * 64
+    references = [f"{index:064x}" for index in range(2 * VALUE_REFERENCE_BATCH_ROWS + 1)]
+    documents.write("other-owner", {"reference": shared})
+    allocations, insert_sizes = [], []
+
+    def count_target_writes(statement, parameters, executemany, **_unused):
+        """Observe actual target lookups and insert packet sizes at the DBAPI boundary."""
+        normalized = " ".join(statement.upper().split())
+        if normalized.startswith("SELECT MAX(OEP_DOCUMENT_LINK_TARGETS.ID)"):
+            allocations.append(normalized)
+        if normalized.startswith("INSERT INTO OEP_DOCUMENT_LINK_TARGETS"):
+            insert_sizes.append(len(parameters) if executemany else 1)
+
+    event.listen(engine, "before_cursor_execute", count_target_writes, named=True)
+    try:
+        documents.write("multi-page-owner", {"references": [*references, shared]})
+    finally:
+        event.remove(engine, "before_cursor_execute", count_target_writes)
+
+    assert len(allocations) == 1
+    assert insert_sizes == [VALUE_REFERENCE_BATCH_ROWS, VALUE_REFERENCE_BATCH_ROWS, 1]
+    with engine.connect() as connection:
+        edges = connection.execute(
+            select(LINK_ROWS.c.target_hash).where(LINK_ROWS.c.owner_name == "multi-page-owner")
+        )
+        assert set(edges.scalars()) == {*references, shared}

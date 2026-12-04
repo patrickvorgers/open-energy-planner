@@ -11,6 +11,7 @@ from open_energy_planner.storage.adapters import forecast_blocks
 from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle import document_retention
 from open_energy_planner.storage.adapters.lifecycle.document_retention import maintain_documents
+from open_energy_planner.storage.adapters.lifecycle.retention import collect_blocks
 from open_energy_planner.storage.adapters.lifecycle.schema import (
     DOCUMENT_METADATA,
     DOCUMENTS,
@@ -18,7 +19,7 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
 )
 from open_energy_planner.storage.adapters.payloads import encode_payload
 from tests.database.support.backends import BACKENDS
-from tests.database.support.document_retention import finish_index
+from tests.database.support.document_retention import finish_index, seed_orphan_plan_values
 from tests.database.support.forecast_blocks import forecast
 from tests.database.support.reference_links import LINK_ROWS
 
@@ -383,3 +384,24 @@ def test_mysql_resumed_expiry_uses_full_scalar_composite_index_range(
     record_testsuite_property(
         "document_retention_mysql_resume_estimated_rows", table["rows_examined_per_scan"]
     )
+
+
+def test_collecting_a_full_leaf_page_releases_links_in_one_statement(settlement):
+    """Garbage collection releases every owner in a page without per-leaf deletes."""
+    _runtime, _store, maintenance, engine, _plans = settlement
+    seed_orphan_plan_values(engine, 128, {"reference": "a" * 64})
+
+    deletes = []
+
+    def count_link_deletes(statement, parameters, **_unused):
+        """Count DBAPI operations and the number of owner IDs in each delete."""
+        if " ".join(statement.upper().split()).startswith("DELETE FROM OEP_DOCUMENT_LINKS"):
+            deletes.append(len(parameters))
+
+    event.listen(engine, "before_cursor_execute", count_link_deletes, named=True)
+    try:
+        with maintenance.transaction():
+            assert collect_blocks(maintenance.pending.connection) == 128
+    finally:
+        event.remove(engine, "before_cursor_execute", count_link_deletes)
+    assert deletes == [128]
