@@ -1179,6 +1179,9 @@ Provider identities are supplied by composition. They are not stored per pair.
 | `version` | String(64) | Normalized published source version. Newer published observations can update this projection. |
 
 This hourly scoring projection is distinct from native-resolution settlement prices.
+A bounded read checks existing truth and original pair receipts before new pairs
+are inserted. Repeating the same hourly value and source version leaves the
+truth row untouched. The evidence and its daily decisions share one transaction.
 
 ### `oep_price_decisions`
 
@@ -1222,9 +1225,14 @@ candidate rejects its own interval without invalidating unrelated prices.
 
 Saving or reloading the SQL-backed normalized price cache reads existing
 published points in batches by area, currency and interval start. Sources are
-applied in their supplied order inside the owning transaction. A later source
-wins when receipt times match. Reload can repair missing or outdated projection
-rows. It records events for new points or changes to price or interval end.
+applied in their supplied order inside the owning transaction. Adjacent sources
+with the same market and currency share a read of their distinct interval starts.
+A later source wins when receipt times match. A newer observation of the same
+source version advances the projection receipt and preserves the version's
+original archived receipt. Only the final projection for each interval in that
+group is written. Each change to price or interval end still records its own
+ordered event. Reload can repair missing or outdated projection rows and records
+a new event for each missing point.
 
 ### `oep_published_price_events`
 

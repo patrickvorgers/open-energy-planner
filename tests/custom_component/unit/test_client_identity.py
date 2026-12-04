@@ -88,41 +88,40 @@ def test_reply_started_before_a_mismatch_cannot_confirm_identity_or_success(late
         snapshots = 0
         writes = 0
 
-        async def respond(request):
-            """Return independently ordered identities and count only source publications."""
-            nonlocal snapshots, writes
-            if request.path == "/v1/ha/plan-status":
-                snapshots += 1
-                order = snapshots
-                if late_exchange == "initial_snapshot" and order == 1:
-                    started.set()
-                    await release.wait()
-                document = {"instance_id": foreign if order == 2 else original}
-            elif request.path == "/v1/history":
+        headers = {header: BUILD_INFO[field] or "" for field, header in HEADER_FIELDS.items()}
+
+        async def plan_status(_request):
+            """Hold the first snapshot when required and report the intervening mismatch."""
+            nonlocal snapshots
+            snapshots += 1
+            order = snapshots
+            if late_exchange == "initial_snapshot" and order == 1:
                 started.set()
                 await release.wait()
-                if late_exchange == "conflict":
-                    return web.Response(status=409)
-                if late_exchange in ("identified_reply", "foreign_reply"):
-                    document = {
-                        "instance_id": foreign if late_exchange == "foreign_reply" else original
-                    }
-                else:
-                    document = {"accepted": True}
-            else:
-                writes += 1
-                document = {"accepted": True}
-            return web.json_response(
-                document,
-                headers={
-                    header: BUILD_INFO[field] or "" for field, header in HEADER_FIELDS.items()
-                },
-            )
+            identity = foreign if order == 2 else original
+            return web.json_response({"instance_id": identity}, headers=headers)
+
+        async def history(_request):
+            """Return the chosen stale history response once the mismatch has been seen."""
+            started.set()
+            await release.wait()
+            if late_exchange == "conflict":
+                return web.Response(status=409)
+            if late_exchange in ("identified_reply", "foreign_reply"):
+                identity = foreign if late_exchange == "foreign_reply" else original
+                return web.json_response({"instance_id": identity}, headers=headers)
+            return web.json_response({"accepted": True}, headers=headers)
+
+        async def source_choices(_request):
+            """Count only source publications that reach the installed server route."""
+            nonlocal writes
+            writes += 1
+            return web.json_response({"accepted": True}, headers=headers)
 
         application = web.Application()
-        application.router.add_get("/v1/ha/plan-status", respond)
-        application.router.add_post("/v1/history", respond)
-        application.router.add_post("/v1/ha/source-choices", respond)
+        application.router.add_get("/v1/ha/plan-status", plan_status)
+        application.router.add_post("/v1/history", history)
+        application.router.add_post("/v1/ha/source-choices", source_choices)
         async with TestServer(application) as server, ClientSession() as session:
             client = LocalClient(
                 session, str(server.make_url("")), "synthetic-token", expected_instance_id=original

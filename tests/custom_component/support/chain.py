@@ -33,6 +33,175 @@ TOKEN = "local-test-only-0123456789abcdef"
 COMPONENT = Path(__file__).resolve().parents[3] / "custom_components" / DOMAIN
 
 
+def _fixture_solver():
+    """Keep the locally injected solver independent of native packages in the HA container."""
+    from open_energy_planner.installation.model import (
+        BatteryFlow,
+        InstallationFlow,
+        InstallationPlan,
+        InverterFlow,
+    )
+    from open_energy_planner.optimization.domain import Costs, SolveResult, Status
+
+    class FixtureSolver:
+        """Return independently specified feasible installation flows without native solver packages in HA."""
+
+        async def solve(self, problem):
+            """Charge and sell one quarter kWh at one kW, yielding 0.03 minus 0.10 cash cost."""
+            unit = problem.batteries[0]
+            stored = unit.battery.initial_kwh
+            flows = []
+            for index, step in enumerate(problem.intervals):
+                charged = 0.25 if index == 0 else 0
+                discharged = 0.25 if index == 1 else 0
+                stored += charged - discharged
+                flows.append(
+                    InstallationFlow(
+                        charged,
+                        discharged,
+                        (BatteryFlow(unit.device_id, charged, discharged, stored),),
+                        (InverterFlow(unit.inverter_id, charged, discharged, False),),
+                        (),
+                    )
+                )
+            costs = Costs(0.03, 0.10, 0, 0, -0.07, 0, -0.07)
+            return SolveResult(
+                Status.FEASIBLE,
+                InstallationPlan(tuple(flows), costs),
+                "fixture_candidate",
+                0,
+                0,
+                None,
+            )
+
+    return FixtureSolver()
+
+
+def _live_fixture_basis(stack):
+    """Keep fixture forecasts unavailable while publishing only the fallback battery catalogue."""
+
+    class UnavailableFixtureBasis:
+        """Keep direct execution fixtures unavailable without importing a solver into HA."""
+
+        def current(self, configuration, now, *, report=None):
+            """Require a deliberately injected fixture plan. Invent no future measurements."""
+            return
+
+    from unittest.mock import patch
+
+    from open_energy_planner.runtime import snapshot as snapshot_module
+
+    catalogue = snapshot_module.installation_catalogue
+
+    def fixture_catalogue(store, solar, snapshot=None):
+        """Declare the test battery only when no real installation settings exist."""
+        actual = catalogue(store, solar, snapshot)
+        return (
+            actual
+            if actual is not None
+            else [
+                {
+                    "id": "battery",
+                    "kind": "battery",
+                    "name": "Battery",
+                    "can_follow_grid": True,
+                }
+            ]
+        )
+
+    stack.enter_context(patch.object(snapshot_module, "installation_catalogue", fixture_catalogue))
+    return UnavailableFixtureBasis()
+
+
+def _own_app_runner(root, stack, live, fixture_devices, mcp_ingress):
+    """Build the local app with its original synthetic/HA solver and ingress boundary."""
+    future = _live_fixture_basis(stack) if live and fixture_devices else None
+    return web.AppRunner(
+        create_app(
+            root / "app",
+            TOKEN,
+            solver=None if live else _fixture_solver(),
+            source="home_assistant" if live else "synthetic",
+            basis_source=future,
+            ingress_peer="127.0.0.1" if mcp_ingress else None,
+        )
+    )
+
+
+async def _configure_ha_entry(hass, url, recorder):
+    """Initialize only the requested HA components and wait for entry setup to finish."""
+    loader.async_setup(hass)
+    hass.config_entries = ConfigEntries(hass, {})
+    await bootstrap.async_load_base_functionality(hass)
+    await async_setup_component(hass, "network", {})
+    await async_setup_component(hass, "homeassistant", {})
+    await async_setup_component(hass, "persistent_notification", {})
+    if recorder:
+        bootstrap.recorder.async_initialize_recorder(hass)
+        assert await async_setup_component(
+            hass,
+            "recorder",
+            {
+                "recorder": {"auto_purge": False},
+            },
+        )
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN,
+        context={"source": "user"},
+    )
+    if result["type"] == "form":
+        result = await hass.config_entries.flow.async_configure(
+            result["flow_id"], {"url": url, "token": TOKEN}
+        )
+    assert result["type"] == "create_entry", result
+    entry = result["result"]
+    await hass.async_block_till_done()
+    return entry
+
+
+async def _approved_gateway(runner, root, url, mcp_ingress):
+    """Retain the approved peer identity and certificate pin for the optional test gateway."""
+    from open_energy_planner.discovery import certificate, connection_app
+    from open_energy_planner.pairing import PAIRING_KEY
+
+    assert runner is not None
+    pairing = runner.app[PAIRING_KEY]
+    if mcp_ingress:
+        pairing.ui_url = "/app/local_open_energy_planner"
+    tls_context, pin = certificate(root / "app", pairing.instance_id)
+    pairing.fingerprint = pin
+    secret = "fixture-ev-peer-proof-0123456789"
+    request_id = pairing.request(
+        {"peer_id": "ev-fixture-peer-123456", "name": "EV fixture", "secret": secret}
+    )["request_id"]
+    await pairing.approve(request_id)
+    peer_token = pairing.claim({"request_id": request_id, "secret": secret})["token"]
+    gateway_runner = web.AppRunner(connection_app(pairing, TOKEN, url, url + "/setup"))
+    return gateway_runner, tls_context, peer_token, pin
+
+
+def _prepare_fixture_directory(directory, stack, recorder, compact_history):
+    """Copy the integration into its isolated config and scope the optional history override."""
+    if recorder and compact_history:
+        from .fixture_history import compact_fixture_history
+
+        stack.enter_context(compact_fixture_history())
+    root = Path(directory)
+    config = root / "ha"
+    config.mkdir()
+    shutil.copytree(COMPONENT, config / "custom_components" / DOMAIN)
+    return root, config
+
+
+async def _stop_chain(hass, gateway_runner, runner):
+    """Keep the original teardown order across HA, the peer gateway and its local app."""
+    await hass.async_stop(force=True)
+    if gateway_runner:
+        await gateway_runner.cleanup()
+    if runner:
+        await runner.cleanup()
+
+
 @asynccontextmanager
 async def running_chain(
     remote_url=None,
@@ -56,103 +225,10 @@ async def running_chain(
     if mcp_ingress and (not peer_gateway or remote_url is not None):
         raise ValueError("MCP ingress requires a local app and a pinned peer gateway")
     with TemporaryDirectory() as directory, ExitStack() as stack:
-        if recorder and compact_history:
-            from .fixture_history import compact_fixture_history
-
-            stack.enter_context(compact_fixture_history())
-        root = Path(directory)
-        config = root / "ha"
-        config.mkdir()
-        shutil.copytree(COMPONENT, config / "custom_components" / DOMAIN)
+        root, config = _prepare_fixture_directory(directory, stack, recorder, compact_history)
         runner = gateway_runner = None
         if remote_url is None:
-            future = None
-            if live and fixture_devices:
-                # Direct execution fixtures supply their own current device commands.
-                # Keep their unavailable forecasts explicit.
-                class UnavailableFixtureBasis:
-                    """Keep direct execution fixtures unavailable without importing a solver into HA."""
-
-                    def current(self, configuration, now, *, report=None):
-                        """Require a deliberately injected fixture plan. Invent no future measurements."""
-                        return
-
-                future = UnavailableFixtureBasis()
-            from open_energy_planner.installation.model import (
-                BatteryFlow,
-                InstallationFlow,
-                InstallationPlan,
-                InverterFlow,
-            )
-            from open_energy_planner.optimization.domain import Costs, SolveResult, Status
-
-            class FixtureSolver:
-                """Return independently specified feasible installation flows without native solver packages in HA."""
-
-                async def solve(self, problem):
-                    """Charge and sell one quarter kWh at one kW, yielding 0.03 minus 0.10 cash cost."""
-                    unit = problem.batteries[0]
-                    stored = unit.battery.initial_kwh
-                    flows = []
-                    for index, step in enumerate(problem.intervals):
-                        charged = 0.25 if index == 0 else 0
-                        discharged = 0.25 if index == 1 else 0
-                        stored += charged - discharged
-                        flows.append(
-                            InstallationFlow(
-                                charged,
-                                discharged,
-                                (BatteryFlow(unit.device_id, charged, discharged, stored),),
-                                (InverterFlow(unit.inverter_id, charged, discharged, False),),
-                                (),
-                            )
-                        )
-                    costs = Costs(0.03, 0.10, 0, 0, -0.07, 0, -0.07)
-                    return SolveResult(
-                        Status.FEASIBLE,
-                        InstallationPlan(tuple(flows), costs),
-                        "fixture_candidate",
-                        0,
-                        0,
-                        None,
-                    )
-
-            if live and fixture_devices:
-                from unittest.mock import patch
-
-                from open_energy_planner.runtime import snapshot as snapshot_module
-
-                catalogue = snapshot_module.installation_catalogue
-
-                def fixture_catalogue(store, solar, snapshot=None):
-                    """Declare the test battery only when no real installation settings exist."""
-                    actual = catalogue(store, solar, snapshot)
-                    return (
-                        actual
-                        if actual is not None
-                        else [
-                            {
-                                "id": "battery",
-                                "kind": "battery",
-                                "name": "Battery",
-                                "can_follow_grid": True,
-                            }
-                        ]
-                    )
-
-                stack.enter_context(
-                    patch.object(snapshot_module, "installation_catalogue", fixture_catalogue)
-                )
-            runner = web.AppRunner(
-                create_app(
-                    root / "app",
-                    TOKEN,
-                    solver=FixtureSolver() if not live else None,
-                    source="home_assistant" if live else "synthetic",
-                    basis_source=future,
-                    ingress_peer="127.0.0.1" if mcp_ingress else None,
-                )
-            )
+            runner = _own_app_runner(root, stack, live, fixture_devices, mcp_ingress)
             await runner.setup()
             site = web.TCPSite(runner, "127.0.0.1", 0)
             await site.start()
@@ -162,50 +238,13 @@ async def running_chain(
             url = remote_url
         hass = HomeAssistant(str(config))
         try:
-            loader.async_setup(hass)
-            hass.config_entries = ConfigEntries(hass, {})
-            await bootstrap.async_load_base_functionality(hass)
-            await async_setup_component(hass, "network", {})
-            await async_setup_component(hass, "homeassistant", {})
-            await async_setup_component(hass, "persistent_notification", {})
-            if recorder:
-                bootstrap.recorder.async_initialize_recorder(hass)
-                assert await async_setup_component(
-                    hass,
-                    "recorder",
-                    {
-                        "recorder": {"auto_purge": False},
-                    },
-                )
-            result = await hass.config_entries.flow.async_init(
-                DOMAIN,
-                context={"source": "user"},
-            )
-            if result["type"] == "form":
-                result = await hass.config_entries.flow.async_configure(
-                    result["flow_id"], {"url": url, "token": TOKEN}
-                )
-            assert result["type"] == "create_entry", result
-            entry = result["result"]
-            await hass.async_block_till_done()
+            entry = await _configure_ha_entry(hass, url, recorder)
             if peer_gateway:
                 from custom_components.open_energy_planner.client import LocalClient
-                from open_energy_planner.discovery import certificate, connection_app
-                from open_energy_planner.pairing import PAIRING_KEY
 
-                assert runner is not None
-                pairing = runner.app[PAIRING_KEY]
-                if mcp_ingress:
-                    pairing.ui_url = "/app/local_open_energy_planner"
-                tls_context, pin = certificate(root / "app", pairing.instance_id)
-                pairing.fingerprint = pin
-                secret = "fixture-ev-peer-proof-0123456789"
-                request_id = pairing.request(
-                    {"peer_id": "ev-fixture-peer-123456", "name": "EV fixture", "secret": secret}
-                )["request_id"]
-                await pairing.approve(request_id)
-                peer_token = pairing.claim({"request_id": request_id, "secret": secret})["token"]
-                gateway_runner = web.AppRunner(connection_app(pairing, TOKEN, url, url + "/setup"))
+                gateway_runner, tls_context, peer_token, pin = await _approved_gateway(
+                    runner, root, url, mcp_ingress
+                )
                 await gateway_runner.setup()
                 gateway_site = web.TCPSite(gateway_runner, "127.0.0.1", 0, ssl_context=tls_context)
                 await gateway_site.start()
@@ -224,11 +263,7 @@ async def running_chain(
             await hass.async_block_till_done()
             yield hass, entry, url, root
         finally:
-            await hass.async_stop(force=True)
-            if gateway_runner:
-                await gateway_runner.cleanup()
-            if runner:
-                await runner.cleanup()
+            await _stop_chain(hass, gateway_runner, runner)
 
 
 def states(hass):
