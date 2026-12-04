@@ -61,11 +61,10 @@ connection during an incomplete update.
 
 ## Marketplace and app-store publication
 
-Home Assistant 2026.11 or newer uses its built-in Marketplace. The repository's
-`hacs.json` retains that required filename and selects the release asset
-`open_energy_planner.zip`. Its minimum HA version is `2026.11.0`. Marketplace
-installs only the integration, never the planner app. The
-[user installation guide](../users/install.md) owns the two installation routes.
+Home Assistant 2026.11 or newer uses its built-in Marketplace. The repository metadata selects `open_energy_planner.zip` as the integration
+release asset and declares `2026.11.0` as the minimum Home Assistant version.
+Marketplace installs the integration. The app store installs the planner app.
+See the [installation guide](../users/install.md) for both routes.
 
 After every draft asset has been uploaded or verified, `publish_release` publishes
 stable releases to the `ha-app-store` branch in this same repository. Users add

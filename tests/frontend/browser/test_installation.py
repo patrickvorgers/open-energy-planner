@@ -1135,6 +1135,7 @@ def test_strategy_status_failure_does_not_block_setup_or_retry(app_page):
     page.get_by_label("Installation API token", exact=True).fill(TOKEN)
     page.get_by_role("button", name="Connect", exact=True).click()
     expect(page.locator("#status")).to_contain_text("Waiting for Home Assistant")
+    expect(page.locator("#status")).to_contain_text("Home Assistant Marketplace")
     page.get_by_role("button", name="Planning strategy", exact=True).click()
     expect(page.get_by_role("status", name="Strategy status")).to_contain_text("unavailable")
     expect(page.locator("#save")).to_be_disabled()
