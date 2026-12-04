@@ -98,6 +98,16 @@ def test_partial_mixed_intervals_use_both_endpoint_stocks_and_add_up():
     assert sum(item["economic_cost"] for item in pieces) == pytest.approx(0.15)
 
 
+def test_archived_stock_after_the_window_is_still_validated():
+    """A clipped window only prices its own energy, but still requires archived stock continuity."""
+    plan = window_plan()
+    plan["expected_flows"][1]["batteries"][0]["end_kwh"] = None
+    result = window_summary(plan, {}, START, START + timedelta(minutes=30))
+    assert result["period"]["duration_h"] == pytest.approx(0.5)
+    assert "costs" not in result["scenarios"]["optimizer"]
+    assert "evidence is incomplete" in result["scenarios"]["optimizer"]["issue"]
+
+
 def test_window_rates_are_weighted_by_frozen_energy_and_clip_at_the_edges():
     """Charge 1 kWh at .30, then use half of .5 kWh at .50 and half of .5 kWh export at .10."""
     plan = window_plan()

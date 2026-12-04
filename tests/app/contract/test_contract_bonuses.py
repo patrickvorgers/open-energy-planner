@@ -680,7 +680,11 @@ def test_contract_calendar_date_rejects_nonexistent_midnight_and_preserves_absol
 
 def test_latest_bonus_rule_replaces_older_rule_even_with_a_different_identity(tmp_path):
     """A .04 rule pays only the first quarter and .08 only the second. Two 1-kWh exports earn .12, never .16."""
-    from open_energy_planner.savings.accounting import bonus_payment
+    from open_energy_planner.savings.accounting import (
+        BonusBillingSegment,
+        BonusUsage,
+        bonus_payment,
+    )
 
     config, report, book = measured_inputs(used=98)
     later = replace(
@@ -708,17 +712,15 @@ def test_latest_bonus_rule_replaces_older_rule_even_with_a_different_identity(tm
     assert schedule.bonus_at(NOW + timedelta(minutes=15)).rule_id == "new-contract-bonus"
     counters = {identity + "|" + rule().period_start(NOW).isoformat(): 98 for identity in bonuses}
     before = bonus_payment(
-        schedule, NOW, NOW + timedelta(minutes=15), 0.2, 1, counters, (), {}, None
+        schedule,
+        BonusBillingSegment(NOW, NOW + timedelta(minutes=15), 0.2, 1),
+        BonusUsage(counters, (), {}),
+        None,
     )
     after = bonus_payment(
         schedule,
-        NOW + timedelta(minutes=15),
-        NOW + timedelta(minutes=30),
-        0.2,
-        1,
-        counters,
-        (),
-        {},
+        BonusBillingSegment(NOW + timedelta(minutes=15), NOW + timedelta(minutes=30), 0.2, 1),
+        BonusUsage(counters, (), {}),
         None,
     )
     assert before == pytest.approx(0.04)
@@ -743,7 +745,11 @@ def test_later_bonus_revision_must_keep_its_counter_calendar():
 @pytest.mark.parametrize("market,expected", [(-0.02, 0.016), (-0.01, 0)])
 def test_comparison_solver_and_settlement_share_chronological_cap(tmp_path, market, expected):
     """At <=-0.02 the .4-kWh remaining cap pays .4*.04=.016. Other export still consumes quota."""
-    from open_energy_planner.savings.accounting import bonus_payment
+    from open_energy_planner.savings.accounting import (
+        BonusBillingSegment,
+        BonusUsage,
+        bonus_payment,
+    )
 
     config, report, book = measured_inputs()
     gated = replace(
@@ -769,7 +775,10 @@ def test_comparison_solver_and_settlement_share_chronological_cap(tmp_path, mark
     assert costs.bonus_income == pytest.approx(expected)
     counters = {gated.rule_id + "|" + gated.period_start(NOW).isoformat(): 99.6}
     paid = bonus_payment(
-        schedule, NOW, NOW + timedelta(minutes=15), market, 1, counters, (), {}, None
+        schedule,
+        BonusBillingSegment(NOW, NOW + timedelta(minutes=15), market, 1),
+        BonusUsage(counters, (), {}),
+        None,
     )
     assert paid == pytest.approx(expected)
     assert next(iter(counters.values())) == pytest.approx(100.6)
@@ -797,7 +806,11 @@ def test_price_window_and_quota_jointly_control_solver_and_settlement(
     At market 0.06 the extra rate is 0.008. A 0.4-kWh remainder pays 0.0032.
     Failed gates still consume export quota. Both independent calculations must agree.
     """
-    from open_energy_planner.savings.accounting import bonus_payment
+    from open_energy_planner.savings.accounting import (
+        BonusBillingSegment,
+        BonusUsage,
+        bonus_payment,
+    )
 
     location = SiteLocation(52, 6, "UTC")
     config, report, book = measured_inputs(used=used, location=location)
@@ -840,7 +853,10 @@ def test_price_window_and_quota_jointly_control_solver_and_settlement(
     assert costs.bonus_income == pytest.approx(expected)
     counters = {gated.rule_id + "|" + gated.period_start(NOW).isoformat(): used}
     assert bonus_payment(
-        schedule, NOW, NOW + timedelta(minutes=15), market, 1, counters, (), {}, location
+        schedule,
+        BonusBillingSegment(NOW, NOW + timedelta(minutes=15), market, 1),
+        BonusUsage(counters, (), {}),
+        location,
     ) == pytest.approx(expected)
     assert next(iter(counters.values())) == pytest.approx(used + 1)
 

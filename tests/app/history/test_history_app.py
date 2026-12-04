@@ -68,13 +68,26 @@ async def prepare(session, url, *, draft=False, multiple=False, statistics=True,
     request = state["bonus_history"]["request"]
     start, end = (datetime.fromisoformat(request[key]) for key in ("start", "end"))
     count = int((end - start).total_seconds() / 3600)
+    hours = history_hours(start, count)
+    report = history_observation(config, now, hours, multiple=multiple)
+    async with session.post(url + "/v1/observations", json=report) as response:
+        assert response.status == 200
+    return request, history_payload(request, hours, multiple=multiple, statistics=statistics)
+
+
+def history_hours(start, count):
+    """Produce the annual export buckets with a fixed increment."""
     # Fractional absolute offsets keep an annual transfer above the default 256 KiB
     # while every successive difference is independently and exactly 2 kWh.
     offset = 123456.123456789
-    hours = [
+    return [
         [(start + timedelta(hours=index)).timestamp(), offset + 2 * index, offset + 2 * index]
         for index in range(count)
     ]
+
+
+def history_observation(config, now, hours, *, multiple):
+    """Build the live observation corresponding to the last historical bucket."""
     report = report_body(config, now=now)
     if multiple:
         for reading in report["readings"]:
@@ -84,10 +97,13 @@ async def prepare(session, url, *, draft=False, multiple=False, statistics=True,
                 reading.update(value=hours[-1][2] * 0.4 + 2, unit="kWh")
     else:
         report["readings"][-1].update(value=hours[-1][2] + 3, unit="kWh")
-    async with session.post(url + "/v1/observations", json=report) as response:
-        assert response.status == 200
+    return report
+
+
+def history_payload(request, hours, *, multiple, statistics):
+    """Encode the same annual history in either supported wire format."""
     if not statistics:
-        return request, {
+        return {
             "request_version": request["version"],
             "entity_id": request["entity_id"],
             "unit": "kWh",
@@ -106,7 +122,7 @@ async def prepare(session, url, *, draft=False, multiple=False, statistics=True,
     factors = (
         (("sensor.export", 0.6), ("sensor.export2", 0.4)) if multiple else (("sensor.export", 1),)
     )
-    return request, {
+    return {
         "request_version": request["version"],
         "statistics": [
             {
