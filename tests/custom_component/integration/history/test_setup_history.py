@@ -1,17 +1,29 @@
 """Setup history retains only real energy sums shared across all selected meters."""
 
 import asyncio
+from contextlib import asynccontextmanager
 from datetime import timedelta
+from unittest.mock import AsyncMock
 
 import pytest
 
 pytest.importorskip("homeassistant")
 
+from aiohttp import ClientSession
+from homeassistant.auth import auth_manager_from_config
+from homeassistant.components.energy.data import async_get_manager
 from homeassistant.util import dt as dt_util
 
 from custom_components.open_energy_planner import setup_history
+from custom_components.open_energy_planner.catalogue import setup_catalogue
+from custom_components.open_energy_planner.catalogue_transfer import catalogue_pages
 from open_energy_planner.installation.calculation.annual_estimate import annual_estimate
-from tests.custom_component.support.chain import running_chain
+from script.supervisor import provision_supervisor
+from tests.custom_component.support.chain import TOKEN, running_chain, setup_energy
+
+IMPORT_ENERGY = "sensor.setup_import"
+EXPORT_ENERGY = "sensor.setup_export"
+GRID_POWER = "sensor.setup_grid_power"
 
 
 def test_setup_complete_boundaries_use_only_two_recorder_queries(monkeypatch):
@@ -122,6 +134,44 @@ def test_setup_endpoints_require_convertible_metadata_and_two_common_midnights(m
     asyncio.run(scenario())
 
 
+def _recorder_setup_period(monkeypatch, bad_sum):
+    """Offer an unusable year boundary followed by an independently shared seven-day period."""
+    end = dt_util.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
+    start = end - timedelta(days=365)
+    shared = end - timedelta(days=7)
+    rows = {
+        IMPORT_ENERGY: {start: bad_sum, shared: -2, shared + timedelta(days=1): -4, end: 5},
+        EXPORT_ENERGY: {start: -5, shared: -2, end: 0},
+    }
+    queries = []
+
+    def metadata(_hass, *, statistic_ids):
+        """Expose only the configured signed meters with native energy sums."""
+        assert statistic_ids == {IMPORT_ENERGY, EXPORT_ENERGY}
+        return {
+            entity: (index, {"has_sum": True, "unit_of_measurement": "kWh"})
+            for index, entity in enumerate(sorted(statistic_ids))
+        }
+
+    def statistics(_hass, left, right, ids, *filters):
+        """Return every range result including the bad year boundary."""
+        assert ids == {IMPORT_ENERGY, EXPORT_ENERGY}
+        assert filters == ("hour", {"energy": "kWh"}, {"sum"})
+        queries.append((left, right))
+        return {
+            entity: [
+                {"end": instant.timestamp(), "sum": value}
+                for instant, value in rows[entity].items()
+                if left < instant <= right
+            ]
+            for entity in ids
+        }
+
+    monkeypatch.setattr(setup_history, "get_metadata", metadata)
+    monkeypatch.setattr(setup_history, "statistics_during_period", statistics)
+    return rows, queries, (start, shared, end)
+
+
 @pytest.mark.parametrize(
     "bad_sum",
     [None, float("nan"), float("inf"), float("-inf")],
@@ -133,41 +183,11 @@ def test_setup_uses_shared_finite_history_after_an_invalid_year_boundary(monkeyp
     async def scenario():
         """Run the actual Recorder reader before feeding its compact rows to the app estimate."""
         async with running_chain(recorder=True, fixture_devices=False) as (hass, _, _, _):
-            imported, exported = "sensor.setup_import", "sensor.setup_export"
-            terms = [{"entity_id": imported, "sign": 1}, {"entity_id": exported, "sign": -1}]
-            end = dt_util.utcnow().replace(hour=0, minute=0, second=0, microsecond=0)
-            start = end - timedelta(days=365)
-            shared = end - timedelta(days=7)
-            rows = {
-                imported: {start: bad_sum, shared: -2, shared + timedelta(days=1): -4, end: 5},
-                exported: {start: -5, shared: -2, end: 0},
-            }
-            queries = []
-
-            def metadata(_hass, *, statistic_ids):
-                """Expose only the configured signed meters with native energy sums."""
-                assert statistic_ids == {imported, exported}
-                return {
-                    entity: (index, {"has_sum": True, "unit_of_measurement": "kWh"})
-                    for index, entity in enumerate(statistic_ids)
-                }
-
-            def statistics(_hass, left, right, ids, *filters):
-                """Return every range result including the bad year boundary."""
-                assert ids == {imported, exported}
-                assert filters == ("hour", {"energy": "kWh"}, {"sum"})
-                queries.append((left, right))
-                return {
-                    entity: [
-                        {"end": instant.timestamp(), "sum": value}
-                        for instant, value in rows[entity].items()
-                        if left < instant <= right
-                    ]
-                    for entity in ids
-                }
-
-            monkeypatch.setattr(setup_history, "get_metadata", metadata)
-            monkeypatch.setattr(setup_history, "statistics_during_period", statistics)
+            rows, queries, (start, shared, end) = _recorder_setup_period(monkeypatch, bad_sum)
+            terms = [
+                {"entity_id": IMPORT_ENERGY, "sign": 1},
+                {"entity_id": EXPORT_ENERGY, "sign": -1},
+            ]
             history = await setup_history.setup_history(hass, terms)
             assert annual_estimate(terms, history, now=end) == {
                 "annual_kwh": 260.7,
@@ -179,7 +199,101 @@ def test_setup_uses_shared_finite_history_after_an_invalid_year_boundary(monkeyp
             hour = timedelta(hours=1)
             assert queries == [(start - hour, start), (end - hour, end), (start - hour, end)]
 
-            del rows[exported][shared]
+            del rows[EXPORT_ENERGY][shared]
             assert await setup_history.setup_history(hass, terms) == []
+
+    asyncio.run(scenario())
+
+
+async def _configure_signed_grid(hass):
+    """Register signed Energy channels with a real Home Assistant Energy manager."""
+    hass.auth = await auth_manager_from_config(hass, [], [])
+    assert await setup_energy(hass)
+    for entity in (IMPORT_ENERGY, EXPORT_ENERGY, GRID_POWER):
+        power = entity == GRID_POWER
+        hass.states.async_set(
+            entity,
+            "100",
+            {
+                "unit_of_measurement": "W" if power else "kWh",
+                "device_class": "power" if power else "energy",
+                "state_class": "measurement" if power else "total_increasing",
+            },
+        )
+    manager = await async_get_manager(hass)
+    await manager.async_update(
+        {
+            "energy_sources": [
+                {
+                    "type": "grid",
+                    "stat_energy_from": IMPORT_ENERGY,
+                    "stat_energy_to": EXPORT_ENERGY,
+                    "stat_rate": GRID_POWER,
+                }
+            ],
+            "device_consumption": [],
+        }
+    )
+
+
+async def _publish_setup(hass, url):
+    """Publish genuine catalogue pages and read the accepted setup through authenticated HTTP."""
+    body = await setup_catalogue(hass)
+    async with ClientSession(headers={"Authorization": f"Bearer {TOKEN}"}) as client:
+        for page in catalogue_pages(body):
+            async with client.post(url + "/v1/ha/catalogue", json=page) as response:
+                assert response.status == 200
+        async with client.get(url + "/v1/setup") as response:
+            assert response.status == 200
+            return body["history"], (await response.json())["annual_estimate"]
+
+
+def _bind_supervisor_to_fixture(monkeypatch, url):
+    """Mock platform commands and reuse Supervisor's real app read on the fixture loopback URL."""
+    read_app = provision_supervisor.read_app
+    monkeypatch.setattr(provision_supervisor.os, "environ", dict(provision_supervisor.os.environ))
+    monkeypatch.setattr(provision_supervisor, "ha", lambda *args: {"ip_address": "fixture.invalid"})
+    monkeypatch.setattr(provision_supervisor, "run", lambda *args: TOKEN)
+    monkeypatch.setattr(provision_supervisor, "read_app", lambda _url, token: read_app(url, token))
+    monkeypatch.setattr(provision_supervisor.provision_sample_settings, "provision", AsyncMock())
+    monkeypatch.setattr(provision_supervisor.provision_device_examples, "provision", AsyncMock())
+    monkeypatch.setattr(provision_supervisor.provision_ha, "provision", AsyncMock())
+
+    @asynccontextmanager
+    async def product_requests(**_arguments):
+        """Allow the already established fixture pairing to remain independent of example mutations."""
+        yield AsyncMock()
+
+    monkeypatch.setattr(
+        provision_supervisor.provision_device_examples, "product_requests", product_requests
+    )
+
+
+def test_accepted_annual_history_controls_supervisor_readiness(monkeypatch, capsys):
+    """Exercise Recorder capture, app catalogue admission and Supervisor's real readiness gate."""
+
+    async def scenario():
+        """Check both an admitted alternative period and a subsequent genuinely incomplete result."""
+        async with running_chain(live=True, recorder=True, fixture_devices=False) as (
+            hass,
+            _,
+            url,
+            _,
+        ):
+            await _configure_signed_grid(hass)
+            rows, _, (_, shared, _) = _recorder_setup_period(monkeypatch, float("inf"))
+            _bind_supervisor_to_fixture(monkeypatch, url)
+
+            history, estimate = await _publish_setup(hass, url)
+            assert history and all(row["points"][0][0] == shared.timestamp() for row in history)
+            assert (estimate["days"], estimate["annual_kwh"]) == (7, 260.7)
+            await asyncio.to_thread(asyncio.run, provision_supervisor.finish_setup())
+            assert "Simulated training history: 7 complete days." in capsys.readouterr().out
+
+            del rows[EXPORT_ENERGY][shared]
+            assert await _publish_setup(hass, url) == ([], None)
+            with pytest.raises(RuntimeError, match="Historical training inputs are not ready"):
+                await asyncio.to_thread(asyncio.run, provision_supervisor.finish_setup())
+            assert "Simulated training history" not in capsys.readouterr().out
 
     asyncio.run(scenario())
