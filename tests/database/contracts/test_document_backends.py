@@ -409,7 +409,11 @@ def test_solar_import_forecast_and_accuracy_contracts_survive_restart(archive):
     """All four backends retain edited geometry, original imports and immutable HA/accuracy evidence."""
     from open_energy_planner.solar.calculation.model import SolarImport, SolarPanel
     from open_energy_planner.solar.runtime import SolarRuntime
-    from open_energy_planner.solar.source_selection import choose_sources
+    from open_energy_planner.solar.source_selection import (
+        SourceAlternatives,
+        SourceEvidence,
+        choose_sources,
+    )
     from tests.app.solar.support import START
     from tests.app.solar.test_source_selection import prediction, provider
 
@@ -431,12 +435,8 @@ def test_solar_import_forecast_and_accuracy_contracts_survive_restart(archive):
     choose_sources(
         store,
         configuration,
-        prediction(START, 0.5, configuration=configuration),
-        None,
-        (),
-        {},
-        {},
-        START,
+        SourceAlternatives(prediction(START, 0.5, configuration=configuration), None, (), {}),
+        SourceEvidence({}, START),
     )
     restored = SolarStore(SqlDocuments(engine, "solar"))
     assert restored.current == configuration

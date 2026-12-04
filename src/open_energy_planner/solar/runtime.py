@@ -37,7 +37,7 @@ from .curtailment import (
     parse_feedback,
     save_feedback,
 )
-from .fit_worker import LearningInputs, SolarCandidateLearning
+from .fit_worker import SolarCandidateLearning
 from .forecast_build import ForecastAdapters, ForecastInputs, SolarForecastBuilder
 from .ha_forecasts import HA_REFRESH_MAX_AGE
 from .source_selection import MIN_ACCURACY_DAYS, SOURCE_POLICY, ha_energies
@@ -846,39 +846,10 @@ class SolarRuntime:
         builder = SolarForecastBuilder(
             self.store, self.weather_archive, self.learning_log, adapters
         )
-        return builder.build(job, self._learned_candidates)
-
-    def _learned_candidates(
-        self,
-        configuration,
-        location,
-        histories,
-        hourly,
-        weather,
-        now,
-        forecast_runs=(),
-        *,
-        feedback=None,
-        evidence_revisions=None,
-        run_evidence_revision=None,
-    ):
-        """Build learned candidates using the same immutable snapshots captured by the worker."""
-        inputs = LearningInputs(
-            configuration,
-            location,
-            histories,
-            hourly,
-            weather,
-            now,
-            forecast_runs,
-            feedback,
-            evidence_revisions,
-            run_evidence_revision,
-        )
-        worker = SolarCandidateLearning(
+        learner = SolarCandidateLearning(
             self.store, self.training, self.learning_log, _run_learning_fit
         )
-        return worker.candidates(inputs)
+        return builder.build(job, learner.candidates)
 
     def install(self, result, now):
         """Preserve every captured input guard except additive immutable forecast-history imports."""

@@ -340,6 +340,12 @@ The shared backend transfer includes these documents. See the
 Production `--live` wiring enables the default temperature source only after
 demand configuration and an HA location report exist. Historical weather is cached
 daily, future weather is refreshed hourly, and failures retry after 30 minutes.
+The historical temperature worker checks for Home Assistant location and demand
+eligibility changes at a 30-second poll between provider requests. A new active
+site or re-enabled demand configuration starts with a fresh deadline. The live
+weather, historical temperature and original forecast workers discard superseded
+provider responses and errors. Only the active site owns weather availability and
+its next scheduled refresh.
 Calendar/startup forecasts remain available during provider outages. External
 data access terms remain applicable. This is not a promise of unrestricted hosted
 commercial API access. Tests use fixtures and make no external weather calls.

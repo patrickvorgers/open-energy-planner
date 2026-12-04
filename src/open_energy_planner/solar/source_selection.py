@@ -1,6 +1,7 @@
 """Select solar forecasts using frozen matched daily accuracy, independently of prices."""
 
 from bisect import bisect_right
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from math import fsum
@@ -15,6 +16,7 @@ from open_energy_planner.forecast_selection.calculation.accuracy import (
     comparison_hours,
     mean_absolute_error,
 )
+from open_energy_planner.history.model import EnergyHistory
 from open_energy_planner.prices.model import aware
 from open_energy_planner.solar.backtest import (
     BacktestStatus,
@@ -22,16 +24,20 @@ from open_energy_planner.solar.backtest import (
     evidence_family,
     scheduled_runs,
 )
+from open_energy_planner.solar.boosting import SolarBoostedModel
 from open_energy_planner.solar.calculation.model import (
     MAX_SOLAR_ENERGY_KWH,
     ForecastSource,
     SolarEnergy,
+    SolarForecast,
     horizon,
     identity,
     number,
     version,
 )
+from open_energy_planner.solar.curtailment import CurtailmentHistory
 from open_energy_planner.solar.learning import (
+    Calibration,
     ac_comparison_issue,
     learning_interval,
     production_hours,
@@ -653,22 +659,30 @@ def _requested_source_issue(preference, chosen):
     return None
 
 
-def choose_sources(
-    store,
-    configuration,
-    baseline,
-    candidate,
-    calibrations,
-    ha,
-    histories,
-    now,
-    *,
-    ha_references=None,
-    ha_configuration_versions=None,
-    ml_policies=None,
-    historical_assessments=None,
-    feedback=None,
-):
+@dataclass(frozen=True)
+class SourceAlternatives:
+    """Hold the available forecasts and fitted source set from the same captured worker."""
+
+    baseline: SolarForecast
+    candidate: SolarForecast | None
+    calibrations: Sequence[Calibration | SolarBoostedModel]
+    ha: Mapping[str, Sequence[SolarEnergy]]
+
+
+@dataclass(frozen=True)
+class SourceEvidence:
+    """Bind the matching cutoff, meter evidence and provider revisions for source decisions."""
+
+    histories: Mapping[str, EnergyHistory]
+    now: datetime
+    ha_references: Mapping[str, Sequence[str]] | None = None
+    ha_configuration_versions: Mapping[str, Sequence[str]] | None = None
+    ml_policies: Mapping[str, str] | None = None
+    historical_assessments: Mapping[str, HistoricalForecastAssessment | None] | None = None
+    feedback: Mapping[str, CurtailmentHistory] | None = None
+
+
+def choose_sources(store, configuration, forecasts, evidence):
     """Freeze next-day forecasts before outcomes, then rank identical completed days by hourly MAE.
 
     At most one immutable capture per source/day is retained. Candidates cannot
@@ -680,16 +694,9 @@ def choose_sources(
     Args:
         store: Active solar archive. The single model worker owns these writes.
         configuration: Typed physical sources, geometry and converter limits.
-        baseline: Original physical DC/AC forecasts in kWh with HA location.
-        candidate: Independent direct-production forecast, or None before fitting.
-        calibrations: Fitted direct-production model identities eligible for ML.
-        ha: Source IDs mapped to normalized HA planning energies in kWh.
-        histories: Meter entity IDs mapped to cumulative Recorder kWh sums.
-        now: Aware capture/evaluation time. No completed outcome may enter a capture.
-        ha_references: Meter entity IDs mapped to original HA observation versions.
-        ha_configuration_versions: Meter entity IDs mapped to opaque HA entry
-            revisions. When HA participates, only days with matching revisions
-            enter the common cohort. Ordering does not change membership.
+        forecasts: Original physical, fitted and normalized HA alternatives.
+        evidence: Aware capture/evaluation time, completed Recorder statistics and original
+            source revisions. When HA participates, only matching revisions enter the common cohort.
 
     Returns:
         Selected source IDs mapped to concrete model/energy pairs and per-source
@@ -699,9 +706,13 @@ def choose_sources(
         selection. Physical eligibility and current availability remain mandatory.
         Damaged evidence is retained unchanged. Other invariant failures propagate.
     """
-    meter_hours = {entity: production_hours(history, now) for entity, history in histories.items()}
+    baseline, candidate = forecasts.baseline, forecasts.candidate
+    now = evidence.now
+    meter_hours = {
+        entity: production_hours(history, now) for entity, history in evidence.histories.items()
+    }
     inverters = {inverter.inverter_id: inverter for inverter in configuration.inverters}
-    fitted = {row.source_id for row in calibrations}
+    fitted = {row.source_id for row in forecasts.calibrations}
     tomorrow, future_hours, capture_context = _capture_context(
         configuration, baseline, candidate, now
     )
@@ -720,20 +731,22 @@ def choose_sources(
             learned_policy=policy,
         )
         prefix = "source-day-" + identity + "-"
-        provider_revisions = sorted((ha_configuration_versions or {}).get(source.entity_id, []))
+        provider_revisions = sorted(
+            (evidence.ha_configuration_versions or {}).get(source.entity_id, [])
+        )
         capture = _NextDayCapture(
             {
                 **capture_context,
                 "models": {},
                 "source_id": source_id,
-                "ha_versions": (ha_references or {}).get(source.entity_id, []),
+                "ha_versions": (evidence.ha_references or {}).get(source.entity_id, []),
                 "ha_configuration_versions": provider_revisions,
             },
             field,
             future_hours,
         )
         issue = _save_comparison_capture(store.documents, prefix, capture, models)
-        history = histories.get(source.entity_id)
+        history = evidence.histories.get(source.entity_id)
         measurements = _SourceMeasurements(
             source, inverters[source.inverter_id], siblings, meter_hours, control
         )
@@ -748,16 +761,20 @@ def choose_sources(
     def select(source):
         """Choose one available model and publish the evidence for that decision."""
         source_id = source.source_id
-        models = _source_models(source_id, baseline, candidate if source_id in fitted else None, ha)
-        policy = (ml_policies or {}).get(source_id)
-        control = (feedback or {}).get(source.curtailment_entity_id)
+        models = _source_models(
+            source_id, baseline, candidate if source_id in fitted else None, forecasts.ha
+        )
+        policy = (evidence.ml_policies or {}).get(source_id)
+        control = (evidence.feedback or {}).get(source.curtailment_entity_id)
         history, comparisons = captured_comparisons(source, models, policy, control)
         cohorts, _scores, exclusions, issue = comparisons
-        ranking = _SourceRanking(source, models, control, now, source_id in (ml_policies or {}))
+        ranking = _SourceRanking(
+            source, models, control, now, source_id in (evidence.ml_policies or {})
+        )
         scores, admission_basis = _admit_historical_scores(
             comparisons,
             ranking,
-            (historical_assessments or {}).get(source_id),
+            (evidence.historical_assessments or {}).get(source_id),
             _HistoricalScope(configuration, source, baseline.location, policy, now),
         )
         preference = source.forecast_source
