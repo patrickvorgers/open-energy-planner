@@ -17,8 +17,13 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
     DOCUMENT_METADATA,
     DOCUMENTS,
     PLANS,
+    VALUES,
 )
-from tests.database.support.document_retention import archived, finish_index
+from tests.database.support.document_retention import (
+    archived,
+    finish_index,
+    seed_orphan_plan_values,
+)
 from tests.database.support.reference_links import LINK_ROWS
 
 NOW = datetime(2026, 5, 1, 12, tzinfo=UTC)
@@ -483,3 +488,52 @@ def test_plan_thinning_releases_only_superseded_forecast_roots(settlement):
         assert plans.get_context(identity)["input_snapshot"] == expected
     assert solar.read(anchor_forecast) == {"version": anchor_ref, "kwh": 1}
     assert not solar.exists(replaced_forecast)
+
+
+def test_leaf_collection_rolls_back_links_and_keeps_shared_targets(settlement):
+    """Collect at most one leaf page, preserving incoming references and rolling back as a unit."""
+    _runtime, _store, maintenance, engine, _plans = settlement
+    solar = SqlDocuments(engine, "solar")
+    shared, orphan = "a" * 64, "b" * 64
+    solar.write("current-model.json", {"reference": shared})
+    identities = seed_orphan_plan_values(engine, 129, [shared, orphan])
+
+    def fail_link_removal(_connection, _cursor, statement, _parameters, _context, _many):
+        """Interrupt collection after the selected value rows and their owner edges were removed."""
+        if " ".join(statement.upper().split()).startswith("DELETE FROM OEP_DOCUMENT_LINK_TARGETS"):
+            raise RuntimeError("interrupted reference collection")
+
+    event.listen(engine, "before_cursor_execute", fail_link_removal)
+    try:
+        with (
+            pytest.raises(RuntimeError, match="interrupted reference collection"),
+            maintenance.transaction(),
+        ):
+            collect_blocks(maintenance.pending.connection)
+    finally:
+        event.remove(engine, "before_cursor_execute", fail_link_removal)
+
+    links = select(LINK_ROWS.c.owner_name, LINK_ROWS.c.target_hash).where(
+        LINK_ROWS.c.owner_kind == "value"
+    )
+    with engine.connect() as connection:
+        assert set(
+            connection.scalars(select(VALUES.c.digest).where(VALUES.c.digest.in_(identities)))
+        ) == set(identities)
+        assert set(connection.execute(links)) == {
+            (identity, reference) for identity in identities for reference in (shared, orphan)
+        }
+
+    with maintenance.transaction():
+        assert collect_blocks(maintenance.pending.connection) == 128
+    with engine.connect() as connection:
+        assert set(connection.execute(links)) == {
+            (identities[-1], shared),
+            (identities[-1], orphan),
+        }
+
+    with maintenance.transaction():
+        assert collect_blocks(maintenance.pending.connection) == 1
+    with engine.connect() as connection:
+        assert connection.execute(links).all() == []
+        assert set(connection.scalars(select(LINK_ROWS.c.target_hash))) == {shared}

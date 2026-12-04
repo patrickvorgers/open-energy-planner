@@ -17,7 +17,7 @@ from open_energy_planner.storage.adapters.payloads import (
     encode_payload,
 )
 
-from .document_references import forget_value
+from .document_references import VALUE_REFERENCE_BATCH_ROWS, forget_plan_value_page
 from .evidence import activation_history
 from .schema import (
     ACTIVATION_CONTEXTS,
@@ -40,6 +40,7 @@ ALL_PLANS_HOURS = 24
 QUARTER_PLANS_DAYS = 3
 HOURLY_PLANS_DAYS = 14
 RETENTION_BATCH_PLANS = 32
+RETENTION_CONTEXT_FETCH_ROWS = 4
 COMPRESSION_BATCH_ROWS = 16
 GC_BATCH_ROWS = 128
 
@@ -87,12 +88,11 @@ def collect_blocks(connection):
         select(VALUES.c.digest)
         .where(~select(PARTS.c.owner).where(PARTS.c.value_ref == VALUES.c.digest).exists())
         .order_by(VALUES.c.digest)
-        .limit(GC_BATCH_ROWS)
+        .limit(VALUE_REFERENCE_BATCH_ROWS)
     ).all()
     if leaves:
         connection.execute(VALUES.delete().where(VALUES.c.digest.in_(leaves)))
-        for identity in leaves:
-            forget_value(connection, identity)
+        forget_plan_value_page(connection, leaves)
     return removed + len(leaves)
 
 
@@ -155,19 +155,28 @@ def _plans_ready_to_retire(connection, rows, now, timezone):
     if not rows:
         return []
     active = set(connection.scalars(select(STATE.c.plan_id).where(STATE.c.plan_id.is_not(None))))
+    candidates = [row for row in rows if row["plan_id"] not in active]
+    if not candidates:
+        return []
+    unmapped_by_plan = _unmapped_historical_activations(
+        connection, [row["plan_id"] for row in candidates]
+    )
     keepers = {}
     deleted = []
-    for row in rows:
+    examined = []
+    for row in candidates:
         identity = row["plan_id"]
-        if identity in active:
-            continue
         bounds = bucket(datetime.fromisoformat(row["generated_at"]), now, timezone)
         if bounds not in keepers:
             # A keeper is at or before this row in the same chronological ordering.
             # No later decision can remove a keeper already selected for these bounds.
             keepers[bounds] = _bucket_keeper(connection, bounds, deleted)
-        if identity != keepers[bounds] and _historical_plan_preserved(connection, identity):
-            deleted.append(identity)
+        if identity != keepers[bounds] and identity in unmapped_by_plan:
+            examined.append(identity)
+            if not unmapped_by_plan[identity]:
+                deleted.append(identity)
+    if examined:
+        _verify_historical_contexts(connection, examined)
     return deleted
 
 
@@ -182,37 +191,41 @@ def _bucket_keeper(connection, bounds, deleted):
     return connection.scalar(query.order_by(PLANS.c.generated_at, PLANS.c.plan_id).limit(1))
 
 
-def _historical_plan_preserved(connection, identity):
-    """Check whether an original plan can retire without losing historical context.
-
-    Return False if the context is missing or any activation lacks a logical link.
-    An expired context has no payload to rehash. A payload hash mismatch raises ValueError,
-    rolling back the retention page and leaving its cursor unchanged.
-    """
+def _unmapped_historical_activations(connection, identities):
+    """Read which contexts exist and whether their physical activations have logical links."""
     unmapped = (
         select(ACTIVATIONS.c.activated_at)
         .where(
-            ACTIVATIONS.c.plan_id == identity,
+            ACTIVATIONS.c.plan_id == PLAN_CONTEXTS.c.plan_id,
             ~select(ACTIVATION_CONTEXTS.c.activated_at)
             .where(
                 ACTIVATION_CONTEXTS.c.activated_at == ACTIVATIONS.c.activated_at,
-                ACTIVATION_CONTEXTS.c.plan_id == identity,
+                ACTIVATION_CONTEXTS.c.plan_id == ACTIVATIONS.c.plan_id,
             )
+            .correlate(ACTIVATIONS)
             .exists(),
         )
+        .correlate(PLAN_CONTEXTS)
         .exists()
     )
-    context = connection.execute(
-        select(PLAN_CONTEXTS.c.payload, PLAN_CONTEXTS.c.payload_hash, unmapped).where(
-            PLAN_CONTEXTS.c.plan_id == identity
-        )
-    ).first()
-    if context is None:
-        return False
-    payload, payload_hash, has_unmapped = context
-    if payload is not None and digest(json.loads(decode_payload(payload))) != payload_hash:
-        raise ValueError("Historical calculation context hash mismatch")
-    return not has_unmapped
+    return dict(
+        connection.execute(
+            select(PLAN_CONTEXTS.c.plan_id, unmapped).where(PLAN_CONTEXTS.c.plan_id.in_(identities))
+        ).all()
+    )
+
+
+def _verify_historical_contexts(connection, identities):
+    """Stream small payload batches and verify them before deleting any original."""
+    query = (
+        select(PLAN_CONTEXTS.c.payload, PLAN_CONTEXTS.c.payload_hash)
+        .where(PLAN_CONTEXTS.c.plan_id.in_(identities), PLAN_CONTEXTS.c.payload.is_not(None))
+        .execution_options(yield_per=RETENTION_CONTEXT_FETCH_ROWS)
+    )
+    with connection.execute(query) as contexts:
+        for payload, payload_hash in contexts:
+            if digest(json.loads(decode_payload(payload))) != payload_hash:
+                raise ValueError("Historical calculation context hash mismatch")
 
 
 def _expire_verified_day(connection):

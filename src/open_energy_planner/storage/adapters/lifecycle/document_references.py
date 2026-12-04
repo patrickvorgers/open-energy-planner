@@ -122,25 +122,24 @@ def _target_ids(connection, hashes):
     """Intern distinct target hashes in bounded statements."""
     targets = DOCUMENT_LINK_TARGETS.c
     ids = {}
-    for batch in batched(sorted(hashes), VALUE_REFERENCE_BATCH_ROWS):
-        found = dict(
+    ordered_hashes = sorted(hashes)
+    for batch in batched(ordered_hashes, VALUE_REFERENCE_BATCH_ROWS):
+        ids.update(
             connection.execute(
                 select(targets.target_hash, targets.id).where(targets.target_hash.in_(batch))
             ).all()
         )
-        missing = [target for target in batch if target not in found]
-        if missing:
-            first = next_archive_id(connection, DOCUMENT_LINK_TARGETS)
-            additions = dict(zip(missing, range(first, first + len(missing)), strict=True))
-            connection.execute(
-                DOCUMENT_LINK_TARGETS.insert(),
-                [
-                    {"id": target_id, "target_hash": target}
-                    for target, target_id in additions.items()
-                ],
-            )
-            found.update(additions)
-        ids.update(found)
+    missing = [target for target in ordered_hashes if target not in ids]
+    if not missing:
+        return ids
+    first = next_archive_id(connection, DOCUMENT_LINK_TARGETS)
+    additions = zip(missing, range(first, first + len(missing)), strict=True)
+    for batch in batched(additions, VALUE_REFERENCE_BATCH_ROWS):
+        connection.execute(
+            DOCUMENT_LINK_TARGETS.insert(),
+            [{"id": target_id, "target_hash": target} for target, target_id in batch],
+        )
+        ids.update(batch)
     return ids
 
 
@@ -291,6 +290,6 @@ def forget_documents(connection, namespace, names):
         )
 
 
-def forget_value(connection, digest):
-    """Remove links only after their shared original-plan leaf becomes unreachable."""
-    _replace_links(connection, VALUE_OWNER, "", {digest: set()})
+def forget_plan_value_page(connection, identities):
+    """Release the references of one bounded page of unreachable plan leaves."""
+    _replace_links(connection, VALUE_OWNER, "", {identity: set() for identity in identities})
