@@ -187,7 +187,13 @@ class GitHubFake:
         if route == "actions/workflows/checks.yaml":
             return {"path": evidence.WORKFLOW, "id": WORKFLOW_ID}
         if route.startswith("actions/workflows/checks.yaml/runs?"):
-            return _inventory("workflow_runs", deepcopy(list(self.runs.values())))
+            page = int(route.partition("&page=")[2] or 1)
+            offset = (page - 1) * 100
+            runs = list(self.runs.values())
+            return {
+                "total_count": len(runs),
+                "workflow_runs": deepcopy(runs[offset : offset + 100]),
+            }
         if route.startswith("actions/runs/"):
             _, _, run_id, *job = route.split("/")
             if not job:
@@ -277,12 +283,16 @@ def _event():
     }
 
 
-def _label(github, *, created_at="2026-12-04T07:02:06Z", run_id=RUN + 1):
+LABEL_TIME = "2026-12-04T07:02:06Z"
+
+
+def _label(github, *, created_at=LABEL_TIME, run_id=RUN + 1):
     """Add an actual label application and its independently parked native run."""
     github.pr["labels"] = [{"name": "ci: run"}]
     github.timeline.append(
         {
             "event": "labeled",
+            "node_id": f"LE_{run_id}",
             "actor": {"id": OWNER},
             "created_at": created_at,
             "label": {"name": "ci: run"},
@@ -292,7 +302,7 @@ def _label(github, *, created_at="2026-12-04T07:02:06Z", run_id=RUN + 1):
     run.update(
         id=run_id,
         run_number=NATIVE["run_number"] + run_id - RUN,
-        display_title=f"OEP candidate v1: {PULL} labeled {HEAD} {BASE} {READY_TIME}",
+        display_title=f"OEP candidate v1: {PULL} labeled {HEAD} {BASE} {created_at}",
         created_at=created_at,
     )
     github.runs[run_id] = run
@@ -463,6 +473,7 @@ def _label_event():
     """Return one immutable ci: run webhook after Ready."""
     event = _event()
     event.update(action="labeled", label={"name": "ci: run"})
+    event["pull_request"]["updated_at"] = LABEL_TIME
     return event
 
 
@@ -714,12 +725,16 @@ def test_cli_invalid_or_unconfirmed_input_fails_closed(github, run_cli, monkeypa
     assert github.refs == {} and github.reruns == []
 
 
-@pytest.mark.parametrize("kind", ["missing", "ambiguous", "ref", "sha", "signature", "parents"])
+@pytest.mark.parametrize(
+    "kind", ["missing", "null", "ambiguous", "ref", "sha", "signature", "parents"]
+)
 def test_claim_requires_the_reusable_workflows_exact_signed_merge(github, monkeypatch, kind):
     """A valid PR title and head cannot substitute for signed reusable-workflow provenance."""
     candidates = github.runs[RUN]["referenced_workflows"]
     if kind == "missing":
         candidates.clear()
+    elif kind == "null":
+        github.runs[RUN]["referenced_workflows"] = None
     elif kind == "ambiguous":
         candidates.append(deepcopy(candidates[0]))
     elif kind == "ref":
@@ -882,3 +897,153 @@ def test_replacement_neutral_scan_needs_its_own_human_disposition(github):
     claim = controller.create_claim(github, PULL, 100)
     assert claim is not None and claim.scan == newer["id"]
     assert claim.disposition == DISPOSITION["id"] + 1
+
+
+@pytest.mark.parametrize("old_attempt", [1, 2])
+def test_unrelated_cancelled_ready_run_does_not_block_current_ready(github, old_attempt):
+    """Select the active transition before asking its run to prove workflow linkage."""
+    old_time = "2026-12-04T06:34:43Z"
+    old = {
+        **NATIVE,
+        "id": RUN - 1,
+        "run_number": NATIVE["run_number"] - 1,
+        "created_at": old_time,
+        "display_title": NATIVE["display_title"].replace(READY_TIME, old_time),
+        "run_attempt": old_attempt,
+        "conclusion": "cancelled",
+        "referenced_workflows": None,
+        "pull_requests": [],
+    }
+    github.runs = {old["id"]: old, **github.runs}
+    _label(github)
+    claim = controller.create_claim(github, PULL, 100)
+    assert claim is not None and claim.run == RUN
+
+
+def _put_ready_after_first_page(github):
+    """Keep 100 unrelated newer Checks records before the active Ready run."""
+    newer = {
+        RUN + offset: {
+            **NATIVE,
+            "id": RUN + offset,
+            "run_number": NATIVE["run_number"] + offset,
+            "display_title": "A later unrelated label event",
+        }
+        for offset in range(1, 101)
+    }
+    github.runs = {**newer, **github.runs}
+
+
+def test_current_ready_run_can_be_found_after_first_page(github):
+    """A complete second page can contain the only current native intent."""
+    _put_ready_after_first_page(github)
+    assert evidence.native_runs(github, HEAD)[1][-1]["id"] == RUN
+    claim = controller.create_claim(github, PULL, 100)
+    assert claim is not None and claim.run == RUN
+    assert controller.launch_claim(github, RUN, 2, claim.publisher)
+
+
+@pytest.mark.parametrize(
+    "fault", ["short", "changed-count", "duplicate-id", "duplicate-number", "over-limit"]
+)
+def test_candidate_run_pagination_fails_closed(github, monkeypatch, fault):
+    """Reject changing, incomplete, duplicate or capped exact-head evidence."""
+    _put_ready_after_first_page(github)
+    read = github.get
+
+    def mutate(path):
+        result = read(path)
+        if "/actions/workflows/checks.yaml/runs?" not in path:
+            return result
+        if fault == "over-limit":
+            result["total_count"] = 1001
+        if "&page=2" in path:
+            if fault == "short":
+                result["workflow_runs"].clear()
+            elif fault == "changed-count":
+                result["total_count"] += 1
+            elif fault == "duplicate-id":
+                result["workflow_runs"][0]["id"] = RUN + 1
+            elif fault == "duplicate-number":
+                result["workflow_runs"][0]["run_number"] = NATIVE["run_number"] + 1
+        return result
+
+    monkeypatch.setattr(github, "get", mutate)
+    with pytest.raises(VerificationError, match="candidate run evidence"):
+        controller.create_claim(github, PULL, 100)
+    assert github.refs == {}
+    assert github.reruns == []
+
+
+def test_replacement_label_cannot_launch_the_previous_label_run(github):
+    """The new effective label does not inherit the original reservation."""
+    github.runs.pop(RUN)
+    original_run = _label(github)
+    claim = controller.create_claim(github, PULL, 100)
+    assert claim.label_event == f"LE_{original_run}"
+    _label(github, run_id=RUN + 2, created_at="2026-12-04T07:07:04Z")
+    with pytest.raises(VerificationError, match="exact candidate label"):
+        controller.launch_claim(github, original_run, 2, claim.publisher)
+    assert github.reruns == []
+
+
+def test_label_replaced_during_launch_readback_does_not_post(github, monkeypatch):
+    """The controller rechecks the exact label after locating the dormant attempt."""
+    github.runs.pop(RUN)
+    original_run = _label(github)
+    claim = controller.create_claim(github, PULL, 100)
+    read = github.get
+
+    def replace_before_post(path):
+        if path == f"{ROOT}/actions/runs/{original_run}":
+            _label(github, run_id=RUN + 2, created_at="2026-12-04T07:07:04Z")
+        return read(path)
+
+    monkeypatch.setattr(github, "get", replace_before_post)
+    with pytest.raises(VerificationError, match="exact candidate label"):
+        controller.launch_claim(github, original_run, 2, claim.publisher)
+    assert github.reruns == []
+
+
+def test_label_replaced_during_native_review_cannot_admit_old_rerun(github, monkeypatch):
+    """An old native label route fails the final guard even if full review passed."""
+    github.runs.pop(RUN)
+    original_run = _label(github)
+    claim = controller.create_claim(github, PULL, 100)
+    assert controller.launch_claim(github, original_run, 2, claim.publisher)
+
+    def replace_during_admission(*args):
+        _label(github, run_id=RUN + 2, created_at="2026-12-04T07:07:04Z")
+
+    monkeypatch.setattr(controller.admission, "check", replace_during_admission)
+    with pytest.raises(VerificationError, match="exact candidate label"):
+        controller.native_candidate(_label_event(), github, original_run, 2)
+    assert github.reruns == [original_run]
+
+
+def test_delayed_old_label_cannot_claim_the_reapplied_label(github):
+    """The run's own event must match the new label even if GitHub starts it late."""
+    github.runs.pop(RUN)
+    original_run = _label(github)
+    github.timeline.append(
+        {
+            "event": "unlabeled",
+            "node_id": "LE_removed",
+            "actor": {"id": OWNER},
+            "created_at": "2026-12-04T07:02:18Z",
+            "label": {"name": "ci: run"},
+        }
+    )
+    current_time = "2026-12-04T07:02:34Z"
+    current_run = _label(github, created_at=current_time, run_id=RUN + 2)
+    delayed = github.runs[original_run]
+    delayed.update(created_at="2026-12-04T07:02:42Z", referenced_workflows=None)
+    delayed["referenced_workflows"] = github.runs[current_run]["referenced_workflows"]
+    with pytest.raises(VerificationError, match="current Ready intent"):
+        controller.native_candidate(_label_event(), github, original_run, 1)
+    delayed["referenced_workflows"] = None
+    claim = controller.create_claim(github, PULL, 100)
+    assert claim is not None and claim.run == current_run
+    assert claim.label_event == f"LE_{current_run}"
+    assert controller.launch_claim(github, current_run, 2, claim.publisher)
+    assert github.reruns == [current_run]

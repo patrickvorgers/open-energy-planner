@@ -257,7 +257,9 @@ timeline event, both source SHAs, the authenticated scan and disposition,
 the SHA-256 of the reviewed report evidence, and the exact native Checks
 run and attempt. The continuation uses the same RepoWise validator as formal
 review and candidate admission, including the proven README-only neutral result.
-A changed report with the same scan ID invalidates a reservation. These are operational evidence
+A changed report with the same scan ID or a replaced retry label invalidates
+its reservation. A Ready or label intent must carry the active timeline event
+time in its original webhook. These are operational evidence
 references. The metadata-only claim job needs `contents: write`, and the separate
 job invoking the native rerun needs `actions: write`. Both check out the immutable
 default-branch revision of the controller and neither executes PR files or uses

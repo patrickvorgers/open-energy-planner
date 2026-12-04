@@ -16,6 +16,7 @@ from script.ci.candidate_claim import (
     instant,
     number,
     read_claim,
+    require_event_id,
     reserve,
 )
 from script.ci.candidate_evidence import (
@@ -108,7 +109,7 @@ def _same_trigger(run, intent, timeline_event):
     """Join original native event fields to one authentic timeline transition."""
     triggered = instant(timeline_event["created_at"])
     created = instant(run["created_at"])
-    if intent.action == "ready_for_review" and instant(intent.event_time) != triggered:
+    if instant(intent.event_time) != triggered:
         return False
     return timedelta() <= created - triggered <= MAX_NATIVE_EVENT_DELAY and run.get(
         "actor", {}
@@ -128,10 +129,9 @@ def _current_runs(client, context):
             context.base,
         ):
             continue
-        native_binding(client, run, intent, context.current, workflow_id)
-        if intent.action == "ready_for_review" and _same_trigger(run, intent, context.ready):
-            selected.append((run, intent))
-        if label and intent.action == "labeled" and _same_trigger(run, intent, label):
+        transition = context.ready if intent.action == "ready_for_review" else label
+        if transition and _same_trigger(run, intent, transition):
+            native_binding(client, run, intent, context.current, workflow_id)
             selected.append((run, intent))
     return selected
 
@@ -153,9 +153,9 @@ def _prior_failure(client, context):
             or run.get("run_attempt", 0) < 2
         ):
             continue
-        native_binding(client, run, intent, context.current, workflow_id)
         claim = read_claim(run["id"], run["run_attempt"], client, missing_ok=True)
         if claim is not None and claim.generation == context.ready["node_id"]:
+            native_binding(client, run, intent, context.current, workflow_id)
             matches.append(run)
     if not matches:
         return None
@@ -207,6 +207,10 @@ def create_claim(client, pull, publisher):
     run, retry_of = _select(client, context, proof, owner_only=owner_only)
     if not run:
         return None
+    label_event = None
+    if NativeIntent.from_run(run).action == "labeled":
+        label = _active_retry_label(context, owner_only=owner_only)
+        label_event = require_event_id(label.get("node_id"))
     claim = CandidateClaim(
         pull=pull,
         generation=context.ready["node_id"],
@@ -218,7 +222,7 @@ def create_claim(client, pull, publisher):
         run=number(run["id"]),
         attempt=2,
         retry_of=retry_of,
-        manual=NativeIntent.from_run(run).action == "labeled",
+        label_event=label_event,
         publisher=number(publisher),
         published_at=datetime.now(UTC).isoformat(),
     )
@@ -247,8 +251,10 @@ def _confirm_claim(client, claim):
     if claim.manual:
         label = _active_retry_label(context, owner_only=owner_only)
         require(
-            label is not None and instant(label["created_at"]) > instant(proof.created_at),
-            "This label does not follow the latest reviewed RepoWise evidence",
+            label is not None
+            and label.get("node_id") == claim.label_event
+            and instant(label["created_at"]) > instant(proof.created_at),
+            "The exact candidate label or its reviewed RepoWise evidence changed",
         )
     return context
 
@@ -277,14 +283,15 @@ def launch_claim(client, run, attempt, publisher):
             and instant(label["created_at"]) > instant(predecessor["updated_at"]),
             "The confirmed retry predecessor or its new label changed",
         )
+    observed = client.get(f"{ROOT}/actions/runs/{claim.run}")
+    if (observed.get("id"), observed.get("run_attempt"), observed.get("status")) != (
+        claim.run,
+        claim.attempt - 1,
+        "completed",
+    ):
+        return False
+    _confirm_claim(client, claim)
     try:
-        observed = client.get(f"{ROOT}/actions/runs/{claim.run}")
-        if (observed.get("id"), observed.get("run_attempt"), observed.get("status")) != (
-            claim.run,
-            claim.attempt - 1,
-            "completed",
-        ):
-            return False
         client.request_rerun(claim.run)
     except VerificationError:
         observed = client.get(f"{ROOT}/actions/runs/{claim.run}")

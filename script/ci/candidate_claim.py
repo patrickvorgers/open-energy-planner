@@ -47,6 +47,13 @@ def instant(value):
     return parsed
 
 
+def require_event_id(value):
+    """Return one bounded immutable timeline identifier."""
+    if not isinstance(value, str) or not 1 <= len(value) <= 128:
+        raise VerificationError("Invalid candidate timeline event")
+    return value
+
+
 def report_sha256(accepted_scan):
     """Fingerprint the shared validator's canonical scan evidence without reparsing the report."""
     encoded = json.dumps(accepted_scan, separators=(",", ":"), ensure_ascii=True).encode()
@@ -67,7 +74,7 @@ class CandidateClaim:
     run: int
     attempt: int
     retry_of: int
-    manual: bool
+    label_event: str | None
     publisher: int
     published_at: str
 
@@ -84,10 +91,11 @@ class CandidateClaim:
             number(identifier)
         if type(self.retry_of) is not int or self.retry_of < 0:
             raise VerificationError("Invalid candidate retry identity")
-        if type(self.manual) is not bool or (self.retry_of and not self.manual):
-            raise VerificationError("Invalid candidate intent kind")
-        if not isinstance(self.generation, str) or not 1 <= len(self.generation) <= 128:
-            raise VerificationError("Invalid Ready generation")
+        if self.manual:
+            require_event_id(self.label_event)
+        elif self.retry_of:
+            raise VerificationError("A candidate retry requires an explicit label event")
+        require_event_id(self.generation)
         if not isinstance(self.report_sha256, str) or not re.fullmatch(
             r"[a-f0-9]{64}", self.report_sha256
         ):
@@ -95,6 +103,11 @@ class CandidateClaim:
         sha(self.head)
         sha(self.base)
         instant(self.published_at)
+
+    @property
+    def manual(self):
+        """Identify reservations tied to an explicit label application."""
+        return self.label_event is not None
 
     @property
     def key(self):

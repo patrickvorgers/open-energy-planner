@@ -28,6 +28,7 @@ SELECTED_TREE_STEP_PREFIX = "Selected CI source tree: "
 BUNDLE_ARTIFACT = "installation-bundle-amd64"
 REPORT_ARTIFACT = "test-reports-amd64"
 API_PAGE_SIZE = 100
+MAX_CANDIDATE_RUNS = 1000
 NATIVE_RUN_TITLE = (
     r"OEP candidate v1: ([1-9][0-9]*) (ready_for_review|labeled) "
     r"([a-f0-9]{40}) ([a-f0-9]{40}) (\S+)"
@@ -193,21 +194,48 @@ def parked_native_candidate(client, root, run):
     )
 
 
-def _latest_candidate_run(client, root, head_sha):
-    """Select the newest complete run list without hiding later failures or pending work."""
-    runs = client.get(
-        f"{root}/actions/workflows/checks.yaml/runs?event=pull_request"
-        f"&head_sha={head_sha}&per_page={API_PAGE_SIZE}"
-    )
-    message = "Missing or incomplete candidate run evidence"
-    candidates = _complete_evidence_rows(runs, "workflow_runs", message)
-    require(bool(candidates), message)
+def _candidate_run_page(document, total, offset):
+    """Require the exact page length and total from the same complete inventory."""
+    rows = document.get("workflow_runs")
     require(
-        len({positive_id(candidate["id"]) for candidate in candidates}) == len(candidates)
-        and len({positive_id(candidate["run_number"]) for candidate in candidates})
-        == len(candidates),
+        document.get("total_count") == total
+        and isinstance(rows, list)
+        and len(rows) == min(API_PAGE_SIZE, total - offset)
+        and all(isinstance(row, dict) for row in rows),
+        "Missing or incomplete candidate run evidence",
+    )
+    return rows
+
+
+def candidate_runs(client, root, head_sha):
+    """Read the exact-head Checks inventory within GitHub's filtered result limit."""
+    endpoint = (
+        f"{root}/actions/workflows/checks.yaml/runs?event=pull_request"
+        f"&head_sha={sha(head_sha)}&per_page={API_PAGE_SIZE}"
+    )
+    first = client.get(endpoint)
+    total = first.get("total_count")
+    require(
+        type(total) is int and 0 <= total <= MAX_CANDIDATE_RUNS,
+        "Missing or incomplete candidate run evidence",
+    )
+    runs = list(_candidate_run_page(first, total, 0))
+    for offset in range(API_PAGE_SIZE, total, API_PAGE_SIZE):
+        page = offset // API_PAGE_SIZE + 1
+        runs.extend(_candidate_run_page(client.get(f"{endpoint}&page={page}"), total, offset))
+    require(
+        len({positive_id(run.get("id")) for run in runs}) == len(runs)
+        and len({positive_id(run.get("run_number")) for run in runs}) == len(runs),
         "Ambiguous candidate run evidence",
     )
+    return runs
+
+
+def _latest_candidate_run(client, root, head_sha):
+    """Select the newest complete run list without hiding later failures or pending work."""
+    candidates = candidate_runs(client, root, head_sha)
+    message = "Missing or incomplete candidate run evidence"
+    require(bool(candidates), message)
     for candidate in sorted(
         candidates, key=lambda run: positive_id(run["run_number"]), reverse=True
     ):

@@ -8,6 +8,7 @@ from script.ci.candidate_claim import REPOSITORY, instant, number, report_sha256
 from script.ci.check_main_ci_reuse import (
     NATIVE_RUN_TITLE,
     PREPARE_STEP,
+    candidate_runs,
     native_attempt_jobs,
     native_successful_admission_step,
     parked_native_candidate,
@@ -48,16 +49,6 @@ class NativeIntent:
         pull, action, head, base, event_time = match.groups()
         instant(event_time)
         return cls(int(pull), action, head, base, event_time)
-
-
-def _complete(document, field):
-    """Use one complete bounded GitHub Actions inventory or fail closed."""
-    rows = document.get(field)
-    require(
-        isinstance(rows, list) and document.get("total_count") == len(rows) <= PAGE_SIZE,
-        "GitHub Actions evidence is incomplete",
-    )
-    return rows
 
 
 def current_pull(client, pull):
@@ -140,9 +131,11 @@ def _require_native_pull_link(links, intent, current):
 
 def _require_native_merge(client, run, intent):
     """Match the reusable workflow to the signed synthetic merge and its two parents."""
+    workflows = run.get("referenced_workflows")
+    require(isinstance(workflows, list), "Incomplete reusable admission workflow inventory")
     referenced = [
         item
-        for item in run.get("referenced_workflows", [])
+        for item in workflows
         if item.get("path", "").partition("@")[0] == f"{REPOSITORY}/{ADMISSION_WORKFLOW}"
     ]
     require(len(referenced) == 1, "Native run did not use the exact reusable admission workflow")
@@ -176,10 +169,7 @@ def native_runs(client, head):
     workflow = client.get(endpoint)
     require(workflow.get("path") == WORKFLOW, "Checks workflow identity mismatch")
     workflow_id = number(workflow["id"])
-    result = client.get(
-        f"{endpoint}/runs?event=pull_request&head_sha={sha(head)}&per_page={PAGE_SIZE}"
-    )
-    return workflow_id, _complete(result, "workflow_runs")
+    return workflow_id, candidate_runs(client, ROOT, head)
 
 
 def is_dormant(client, run):
