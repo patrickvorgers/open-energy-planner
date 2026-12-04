@@ -941,7 +941,11 @@ def test_confirming_past_control_evidence_scores_original_forward_captures_witho
     from types import SimpleNamespace
 
     from open_energy_planner.solar.calculation.model import SolarForecast
-    from open_energy_planner.solar.source_selection import choose_sources
+    from open_energy_planner.solar.source_selection import (
+        SourceAlternatives,
+        SourceEvidence,
+        choose_sources,
+    )
     from open_energy_planner.solar.storage import SolarStore
     from tests.database.support.archive import make_store
 
@@ -978,13 +982,13 @@ def test_confirming_past_control_evidence_scores_original_forward_captures_witho
         choose_sources(
             store,
             configuration,
-            forecast(instant, 0.5, model="pvwatts-v2"),
-            forecast(instant, 0.4, model="solar-xgboost-production-v2"),
-            fitted,
-            {},
-            {},
-            instant,
-            ml_policies={"pv0": "a" * 64},
+            SourceAlternatives(
+                forecast(instant, 0.5, model="pvwatts-v2"),
+                forecast(instant, 0.4, model="solar-xgboost-production-v2"),
+                fitted,
+                {},
+            ),
+            SourceEvidence({}, instant, ml_policies={"pv0": "a" * 64}),
         )
     captures = list(store.documents.iter_prefix("source-day-"))
     assert len(captures) == 3
@@ -1001,13 +1005,8 @@ def test_confirming_past_control_evidence_scores_original_forward_captures_witho
     selected, status = choose_sources(
         store,
         configuration,
-        baseline,
-        candidate,
-        fitted,
-        {},
-        {"sensor.pv0": history},
-        now,
-        ml_policies={"pv0": "a" * 64},
+        SourceAlternatives(baseline, candidate, fitted, {}),
+        SourceEvidence({"sensor.pv0": history}, now, ml_policies={"pv0": "a" * 64}),
     )
     assert selected["pv0"][0] == "pvwatts"
     assert status["pv0"]["complete_days"] == 0
@@ -1021,18 +1020,17 @@ def test_confirming_past_control_evidence_scores_original_forward_captures_witho
     selected, status = choose_sources(
         store,
         confirmed,
-        baseline,
-        candidate,
-        fitted,
-        {},
-        {"sensor.pv0": history},
-        now,
-        ml_policies={"pv0": "a" * 64},
-        feedback={
-            "binary_sensor.curtailed": CurtailmentHistory(
-                "binary_sensor.curtailed", now, ((START, False),)
-            )
-        },
+        SourceAlternatives(baseline, candidate, fitted, {}),
+        SourceEvidence(
+            {"sensor.pv0": history},
+            now,
+            ml_policies={"pv0": "a" * 64},
+            feedback={
+                "binary_sensor.curtailed": CurtailmentHistory(
+                    "binary_sensor.curtailed", now, ((START, False),)
+                )
+            },
+        ),
     )
     assert selected["pv0"][0] == "ml"
     assert status["pv0"]["complete_days"] == 3

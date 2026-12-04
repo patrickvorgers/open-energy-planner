@@ -13,6 +13,7 @@ import pytest
 from aiohttp import ClientResponseError
 
 from open_energy_planner.solar.calculation.model import version
+from open_energy_planner.solar.fit_worker import SolarCandidateLearning
 from open_energy_planner.solar.storage import SolarStore
 from open_energy_planner.weather.provider import (
     MAX_MISSING_RUN_RESPONSE_BYTES,
@@ -573,15 +574,15 @@ def test_new_background_runs_do_not_discard_usable_jobs_and_remain_coalesced(tmp
     runtime.set_weather(SITE, weather, service=source.service)
     captured = []
 
-    def candidates(*arguments, feedback=None, evidence_revisions=None, run_evidence_revision=None):
+    def candidates(_worker, inputs):
         """Record exactly the immutable forecast-run snapshot passed to the learning worker."""
-        captured.append(arguments[-1])
-        assert feedback == {}
-        assert evidence_revisions == {"sensor.pv0": 0}
-        assert run_evidence_revision is None
+        captured.append(inputs.forecast_runs)
+        assert inputs.feedback == {}
+        assert inputs.evidence_revisions == {"sensor.pv0": 0}
+        assert inputs.run_evidence_revision is None
         return {}
 
-    monkeypatch.setattr(runtime, "_learned_candidates", candidates)
+    monkeypatch.setattr(SolarCandidateLearning, "candidates", candidates)
 
     def unexpected_revision_read(*args):
         """Forbid storage reads while the event-loop caller captures a model job."""
@@ -620,7 +621,7 @@ def test_http_lifecycle_publishes_current_forecast_while_history_waits_and_cance
     from tests.app.solar.support import plant, weather
 
     monkeypatch.setattr("open_energy_planner.solar.api.SOLAR_WORKER_POLL_SECONDS", 0.01)
-    monkeypatch.setattr(SolarRuntime, "_learned_candidates", lambda *_arguments, **_options: {})
+    monkeypatch.setattr(SolarCandidateLearning, "candidates", lambda _worker, _inputs: {})
     original_set_runs = SolarRuntime.set_forecast_runs
     writes_off_loop = []
 
@@ -953,7 +954,7 @@ def test_captured_weather_service_is_archived_with_old_forecast_rows_despite_a_l
     store.save(plant())
     runtime = SolarRuntime(store)
     runtime.set_weather(SITE, original_weather, service=original_service)
-    monkeypatch.setattr(runtime, "_learned_candidates", lambda *_arguments, **_options: {})
+    monkeypatch.setattr(SolarCandidateLearning, "candidates", lambda _worker, _inputs: {})
 
     def candidate(configuration, location, weather, issued_at, _models, *, grid):
         """Supply a distinct deterministic candidate only to exercise its independent archive projection."""
@@ -1025,7 +1026,7 @@ def test_live_49_hour_guard_covers_the_final_partial_planning_hour(tmp_path, mon
     store.save(plant())
     runtime = SolarRuntime(store)
     runtime.set_weather(SITE, selected, service=source.service)
-    monkeypatch.setattr(runtime, "_learned_candidates", lambda *_arguments, **_options: {})
+    monkeypatch.setattr(SolarCandidateLearning, "candidates", lambda _worker, _inputs: {})
     now = received + timedelta(minutes=minute)
     queued = runtime.job(now)
     assert queued is not None
