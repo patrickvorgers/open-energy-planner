@@ -71,6 +71,15 @@ def _retained_windows(previous, captured):
     ]
 
 
+def _update_valid_windows(windows, previous, body, report_times):
+    """Join a continuous report to the last window or establish a fresh boundary."""
+    captured, reported = report_times
+    if previous and windows and _extends_window(previous, body, captured, reported):
+        windows[-1] = [windows[-1][0], max(instant(windows[-1][1]), reported).isoformat()]
+    else:
+        windows.append([captured.isoformat(), captured.isoformat()])
+
+
 def advance(previous, body, *, continuous):
     """Extend coverage only within one live observer session and ten-minute report/capture gaps.
 
@@ -86,10 +95,7 @@ def advance(previous, body, *, continuous):
     windows = _retained_windows(previous, captured)
     reported, valid = _report_status(body, captured, session)
     if valid:
-        if continuous and windows and _extends_window(previous, body, captured, reported):
-            windows[-1] = [windows[-1][0], max(instant(windows[-1][1]), reported).isoformat()]
-        else:
-            windows.append([captured.isoformat(), captured.isoformat()])
+        _update_valid_windows(windows, previous if continuous else None, body, (captured, reported))
     return {
         "power_entity": body["power_entity"],
         "session": session,
