@@ -2651,22 +2651,6 @@ def test_lost_readiness_response_retries_same_durable_request(app_page):
     expect(page.locator("[data-appliance-entity]")).to_contain_text("Task: pending")
 
 
-def _submit_external_washer_task(page, url, headers, entity, now, request_id, *, hours=6):
-    """Create a replacement through the same durable API used by a second browser."""
-    response = page.request.post(
-        url + "/v1/appliances/tasks",
-        headers=headers,
-        data={
-            "entity_id": entity,
-            "request_id": request_id,
-            "ready_at": now.isoformat(),
-            "deadline": (now + timedelta(hours=hours)).isoformat(),
-        },
-    )
-    assert response.ok, response.text()
-    return response.json()["result"]["id"]
-
-
 def _hold_read_before_ready_and_fail_reload(page, appliances):
     """Hold a pre-submit snapshot and fail only the forced read after acceptance."""
     deferred = []
@@ -2689,13 +2673,29 @@ def test_readiness_recovers_when_another_browser_replaces_acknowledged_task(app_
     """Keep admission blocked until fresh task evidence proves the accepted task was replaced."""
     page, url, headers, entity, now = _open_configured_washer_task(app_page)
     appliances = url + "/v1/appliances"
+
+    def submit_external_task(request_id, *, hours=6):
+        """Create a replacement through the same durable API used by a second browser."""
+        response = page.request.post(
+            appliances + "/tasks",
+            headers=headers,
+            data={
+                "entity_id": entity,
+                "request_id": request_id,
+                "ready_at": now.isoformat(),
+                "deadline": (now + timedelta(hours=hours)).isoformat(),
+            },
+        )
+        assert response.ok, response.text()
+        return response.json()["result"]["id"]
+
     card = page.locator("[data-appliance-entity]")
     expect(card).to_contain_text("Task: None")
     draft = (now + timedelta(hours=5)).strftime("%Y-%m-%dT%H:%M")
     deadline = card.get_by_label("Finish before (Home Assistant time)")
     deadline.fill(draft)
     submit = card.get_by_role("button", name="Appliance is ready", exact=True)
-    older = _submit_external_washer_task(page, url, headers, entity, now, "older-readiness")
+    older = submit_external_task("older-readiness")
     assert page.request.post(
         appliances + "/cancel", headers=headers, data={"entity_id": entity, "task_id": older}
     ).ok
@@ -2705,7 +2705,7 @@ def test_readiness_recovers_when_another_browser_replaces_acknowledged_task(app_
     task_times = card.get_by_text("Finish before:", exact=False)
     known_times = task_times.inner_text()
 
-    unseen = _submit_external_washer_task(page, url, headers, entity, now, "unseen", hours=7)
+    unseen = submit_external_task("unseen", hours=7)
     assert page.request.post(
         appliances + "/cancel", headers=headers, data={"entity_id": entity, "task_id": unseen}
     ).ok
@@ -2732,7 +2732,7 @@ def test_readiness_recovers_when_another_browser_replaces_acknowledged_task(app_
     assert page.request.post(
         appliances + "/cancel", headers=headers, data={"entity_id": entity, "task_id": own_task}
     ).ok
-    replacement = _submit_external_washer_task(page, url, headers, entity, now, "replacement")
+    replacement = submit_external_task("replacement")
     page.clock.fast_forward(10000)
     expect(card).to_contain_text("Task: pending")
     expect(submit).to_be_disabled()
