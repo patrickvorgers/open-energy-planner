@@ -24,7 +24,7 @@ SNAPSHOT_FIELDS = ("problem", "contract_version", "tariff_evidence")
 
 
 def activation_history():
-    """Resolve preserved and not-yet-backfilled original activation IDs through the same chronological view."""
+    """Read detached and original activation IDs through the same chronological view."""
     return (
         select(
             ACTIVATIONS.c.activated_at,

@@ -18,6 +18,8 @@ The app composition passes validated, ordered HA reports through the existing ca
 
 `BatteryState.calibration_charge` requests full charging through the existing ordered recovery priority before financial optimization. The same wall-clock solver budget and physical constraints remain in effect. `calibration_hold_until` records the expected hold deadline, but release requires a new measured completion. The solver protects a measured or scheduled hold from discharge. The plan validator checks the solver-selected hold against the battery flow evidence. The forecast returns to ordinary whole-watt dispatch and grid-following eligibility at the first full control interval after the expected hold end. An interval crossing that end retains its fixed calibration command. Scheduled calibration follows reserve recovery and EV service. An unconfirmed scheduled hold remains subject to physical limits and independent plan validation. A valid capture after an expired window can start a new 24-hour scheduling window when no measured hold is in progress. The window anchor survives restart and clears on measured completion. A hold is not released solely because a predicted deadline expires. Completion invalidates the old candidate/commands and permits a fresh normal plan. Future source versions retain these restrictions in the frozen input snapshot.
 
+The solver derives a stored-energy floor at each interval boundary for every possible scheduled hold. It uses maximum battery terminal charge and discharge power, battery efficiencies and the complete protected control groups. Before the hold, the floor follows from the energy that can still be added before the battery must be full. During the hold the stored energy stays at capacity. After the hold, the floor follows from the energy the battery could have discharged since the release boundary. Only one start can be selected, so their additional energy requirements above the battery's existing storage floor combine into a single constraint per battery and interval boundary. They tighten the continuous relaxation without removing any physically feasible integer schedule. Shared device and installation limits are still enforced by the existing model.
+
 Near full charge, the battery may saturate before the end of a whole-watt charging interval. Only an actively calibrating battery at its capacity may accept a fractional interval-mean power from the solver. Its proposed charging command rounds upward to the next whole watt, within the configured terminal limit. The physical battery stops accepting charge at full capacity. Billing segments within one control interval share the whole-watt request, while accepted charging stops when capacity is reached. Independent validation recomputes real stored energy, capacity-limited acceptance in each segment and the rounded command bound. It never rounds stored energy above capacity or applies this exception to ordinary dispatch. A forecasted full battery still cannot complete the measured ledger.
 
 The affected central app change is composition only: persist validated observation progress off-loop, invalidate superseded controls after a hold/completion transition, then refresh through the existing live-input owner. Policy and persistence stay under `installation/`. Validation therefore retains app, peer HA, real backend, provisioning and platform acceptance groups. New HA configuration fields are independently bounded at the peer boundary. Existing hardware automation and BMS protections remain authoritative.
@@ -266,28 +268,6 @@ in `follow_grid_target` exactly when the grid mode is `zero_grid`. The Grid
 target is 0 W for that mode and inapplicable during `inactive`. The Optimizer
 strip reads the selected plan's mode directly. Synthetic development planning
 uses the same installation model and wire contract.
-
-#### One-time grid command format update
-
-1. Stop OEP and any other archive writer. Keep the previous matched app and
-   integration and take a consistent backup of the active database and OEP
-   configuration. For SQLite, preserve a consistent copy that includes any
-   committed WAL contents. For a database server, use its consistent backup procedure.
-2. From the new source checkout with OEP installed, run
-   `python -m script.app.convert_grid_control_mode DATA_DIRECTORY`. Use the
-   existing OEP data directory with its `archive-backend.json`. The tool checks
-   archive content hashes and reports affected plans and contexts. Compare the
-   counts with the expected archive before proceeding.
-3. Run the same command with `--apply`. One transaction changes the old boolean
-   to the mode, updates schema-2 plan documents to schema 3 and verifies the
-   rewritten content. Run the command without `--apply` again to confirm both
-   counts are zero. Plan IDs, activation history, input hashes, costs and
-   energy flows are preserved.
-4. Start the new app and load the integration from the same build. The release
-   identity check blocks new commands during a mismatched deployment. Verify a
-   new active plan, the Grid virtual sensors and a retained plan in Planning.
-   Restore the database and configuration backup and both previous components
-   together if you need to roll back. The conversion has no startup entry point.
 
 Each battery gets its own virtual power target. Only controllable PV sources get
 an enabled-target entity. Configured devices remain visible before a plan exists,

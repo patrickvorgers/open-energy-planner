@@ -156,6 +156,34 @@ def register(app, service, catalogue, repository, live, lock, thermal, demand):
         )
         return body["configuration"], catalogue.choices.catalogue("ev", catalogue.value, now), now
 
+    fields_by_operation = {
+        "configuration": {"configuration", "expected_version"},
+        "cancel": {"request_id", "expected_version", "vehicle_id"},
+        "assign": {"point_id", "vehicle_id", "session_id"},
+        "intent": {"vehicle_id", "field", "value"},
+    }
+
+    def mutation_operation(operation, body, now, zone):
+        """Resolve the EV command after validating its exact wire fields."""
+        if operation == "observations":
+            return service.receive, (body, now, zone)
+        if operation == "requests":
+            return service.save_request, (body, now, zone)
+        if set(body) != fields_by_operation.get(operation):
+            raise ValueError("Unsupported EV operation or fields")
+        if operation == "configuration":
+            return service.configure, configure_operation(body, now)
+        if operation == "cancel":
+            return service.cancel_request, (
+                body["request_id"],
+                body["expected_version"],
+                now,
+                body["vehicle_id"],
+            )
+        if operation == "assign":
+            return service.assign, (body["point_id"], body["vehicle_id"], body["session_id"], now)
+        return service.intent, (body["vehicle_id"], body["field"], body["value"], now, zone)
+
     async def mutate(request):
         """Finish durable operations before refreshing planning. Malformed writes change nothing."""
         try:
@@ -166,40 +194,7 @@ def register(app, service, catalogue, repository, live, lock, thermal, demand):
             async with lock:
                 now = datetime.now(UTC)
                 zone = timezone()
-                if operation == "configuration" and set(body) == {
-                    "configuration",
-                    "expected_version",
-                }:
-                    function, arguments = service.configure, configure_operation(body, now)
-                elif operation == "observations":
-                    function, arguments = service.receive, (body, now, zone)
-                elif operation == "requests":
-                    function, arguments = service.save_request, (body, now, zone)
-                elif operation == "cancel" and set(body) == {
-                    "request_id",
-                    "expected_version",
-                    "vehicle_id",
-                }:
-                    function, arguments = (
-                        service.cancel_request,
-                        (body["request_id"], body["expected_version"], now, body["vehicle_id"]),
-                    )
-                elif operation == "assign" and set(body) == {
-                    "point_id",
-                    "vehicle_id",
-                    "session_id",
-                }:
-                    function, arguments = (
-                        service.assign,
-                        (body["point_id"], body["vehicle_id"], body["session_id"], now),
-                    )
-                elif operation == "intent" and set(body) == {"vehicle_id", "field", "value"}:
-                    function, arguments = (
-                        service.intent,
-                        (body["vehicle_id"], body["field"], body["value"], now, zone),
-                    )
-                else:
-                    raise ValueError("Unsupported EV operation or fields")
+                function, arguments = mutation_operation(operation, body, now, zone)
                 cancellation = await complete_write(function, *arguments)
                 if live:
                     await live.refresh_async()

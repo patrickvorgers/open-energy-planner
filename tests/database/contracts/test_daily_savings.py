@@ -400,9 +400,6 @@ def test_missing_daily_prerequisite_is_visible_and_blocks_maintenance_until_reco
     maintenance = []
     monkeypatch.setattr(savings_api, "SAVINGS_WORKER_SECONDS", 0.01)
     monkeypatch.setattr(savings_api, "thin", lambda *_arguments: maintenance.append("thin"))
-    monkeypatch.setattr(
-        savings_api, "recompress", lambda *_arguments: maintenance.append("compress")
-    )
     expected = (
         "Contract configuration is required for settlement"
         if missing == "contract"
@@ -516,9 +513,6 @@ def test_timezone_pause_is_owned_visible_and_recovers_without_rewriting_days(
     maintenance = []
     monkeypatch.setattr(savings_api, "SAVINGS_WORKER_SECONDS", 0.01)
     monkeypatch.setattr(savings_api, "thin", lambda *_arguments: maintenance.append("thin"))
-    monkeypatch.setattr(
-        savings_api, "recompress", lambda *_arguments: maintenance.append("compress")
-    )
     site = SimpleNamespace(value=SiteLocation(52, 6, "Europe/Amsterdam"))
 
     async def observe():
@@ -807,7 +801,7 @@ def test_partial_price_day_continues_after_sealing_and_expiring_raw_quarters(set
     from open_energy_planner.contracts.bonus import CounterSeed
     from open_energy_planner.storage.adapters.lifecycle.retention import thin
 
-    runtime, store, docs, engine, plans = settlement
+    runtime, store, docs, engine, _plans = settlement
     start, end = day_window("2026-10-22", "UTC")
     seed = CounterSeed("bonus", START - timedelta(days=1), 1.5, 10, "sensor.export", start)
     context = {
@@ -859,7 +853,7 @@ def test_partial_price_day_continues_after_sealing_and_expiring_raw_quarters(set
     assert report["scenarios"]["actual"]["totals"]["grid_cash"] == pytest.approx(28.5)
     report["finalized_at"] = (end + timedelta(days=4)).isoformat()
     store.put_day(report, docs, "2026-10-23")
-    thin(plans, docs, end + timedelta(days=4), "UTC")
+    thin(docs, end + timedelta(days=4), "UTC")
     assert store.frames() == []
     store.put_frames((frame(start=end),), context)
     following = daily.calculate(

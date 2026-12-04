@@ -17,6 +17,7 @@ from script.ci.ci_scope import (
     path_profile,
     selected_suites,
 )
+from tests.ci.source_guard import python_sources, python_tree
 
 ROOT = Path(__file__).resolve().parents[2]
 READ_ONLY_FORBIDDEN_ATTRIBUTES = frozenset(
@@ -281,9 +282,7 @@ def _node_access(node, tree, module, policy):
     if isinstance(node, ast.ImportFrom):
         return _from_import_access(node, module, policy)
     if isinstance(node, ast.Call):
-        names = _direct_call_access(node, policy)
-        if names:
-            return None, names
+        return None, _direct_call_access(node, policy)
     if policy.query_reader and unreviewed_query_execution(node, tree):
         return None, ["sqlalchemy.text"]
     if isinstance(node, ast.Attribute) and node.attr in policy.forbidden:
@@ -340,17 +339,21 @@ class _OwnershipScan:
                 if imported in self.sources:
                     yield from self.dependencies(*self.sources[imported])
 
+    def _proof_capability(self, node, base, names, violations):
+        """Review the exact named metadata exports and retain any ancestor package checks."""
+        if not all(alias.name in PROOF_CAPABILITIES[base] for alias in node.names):
+            violations.append(base + ": unreviewed capability")
+        if self.policy.rejects_owner(base):
+            return names
+        return [base.rpartition(".")[0]] if base.startswith("script.") else []
+
     def _proof_imports(self, node, base, names, violations):
         """Keep reviewed metadata exports separate from ordinary import traversal."""
         if isinstance(node, ast.ImportFrom):
             if any(alias.name in PROOF_DYNAMIC_NAMES for alias in node.names):
                 violations.append(base + ": execution module export")
             if base in PROOF_CAPABILITIES:
-                if not all(alias.name in PROOF_CAPABILITIES[base] for alias in node.names):
-                    violations.append(base + ": unreviewed capability")
-                if self.policy.rejects_owner(base):
-                    return names
-                return [base.rpartition(".")[0]] if base.startswith("script.") else []
+                return self._proof_capability(node, base, names, violations)
         for name in names:
             if not _reviewed_metadata_import(base, name, self.sources):
                 violations.append(name + ": unreviewed import")
@@ -372,7 +375,7 @@ class _OwnershipScan:
             return []
         self.visited.add(module)
         violations = list(self._follow([module.removesuffix(".__init__")], include_leaf=False))
-        tree = ast.parse(source)
+        tree = python_tree(source)
         for node in ast.walk(tree):
             base, names = _node_access(node, tree, module, self.policy)
             if self.policy.proof_reader:
@@ -435,9 +438,9 @@ def _index_source_packages(*packages):
     """Read each source once for a check and keep its path and module identities."""
     by_path = {}
     for parent, package in packages:
-        for path in package.rglob("*.py"):
+        for path, source in python_sources(package):
             module = path.relative_to(parent).with_suffix("").as_posix().replace("/", ".")
-            by_path[path] = (path.read_text(encoding="utf-8"), module)
+            by_path[path] = (source, module)
     by_module = {
         module.removesuffix(".__init__"): (text, module) for text, module in by_path.values()
     }
@@ -622,7 +625,7 @@ def _os_attribute_name(node):
 def writes_private_file(source):
     """Recognize direct OS writes and explicit writable open flags used by private bootstrap owners."""
     write_flags = {"O_WRONLY", "O_RDWR", "O_CREAT", "O_TRUNC", "O_APPEND"}
-    for node in ast.walk(ast.parse(source)):
+    for node in ast.walk(python_tree(source)):
         if not isinstance(node, ast.Call):
             continue
         name = _os_attribute_name(node.func)
@@ -638,8 +641,8 @@ def writes_private_file(source):
 def test_private_bootstrap_writers_keep_real_lifecycle_acceptance():
     """Atomic bootstrap writes remain under an installation owner, including future helpers."""
     writers = []
-    for path in (ROOT / "src/open_energy_planner").rglob("*.py"):
-        if writes_private_file(path.read_text()):
+    for path, source in python_sources(ROOT / "src/open_energy_planner"):
+        if writes_private_file(source):
             writers.append(path)
             suites = selected_suites(path_profile(PurePosixPath(path.relative_to(ROOT).as_posix())))
             assert "supervisor" in suites, path
@@ -763,7 +766,7 @@ def query_writes(source):
     """Recognize SQL, schema and raw-connection mutation entry points in read-only query owners."""
     forbidden = READ_ONLY_FORBIDDEN_ATTRIBUTES | {"text"}
     violations = []
-    tree = ast.parse(source)
+    tree = python_tree(source)
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute) and node.attr in forbidden:
             violations.append(node.attr)
