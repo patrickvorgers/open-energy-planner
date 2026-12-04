@@ -154,7 +154,8 @@ Other modules can use this same subscription for structured health changes.
 They must not parse display strings or diagnostic logs.
 
 The process epoch determines whether the browser can apply incremental changes
-after reconnecting.
+after reconnecting. The reset below illustrates a snapshot that also requires a
+history reload.
 
 ```mermaid
 sequenceDiagram
@@ -173,7 +174,7 @@ sequenceDiagram
         Browser->>Browser: Apply the changes
     else Cursor expired or the process changed
         Events-->>Browser: Return reset and a fresh snapshot
-        Browser->>Browser: Replace live state and reload uncovered history
+        Browser->>Browser: Replace live state and reload history
     end
 ```
 
