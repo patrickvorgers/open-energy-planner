@@ -351,14 +351,18 @@ Design DDL steps for idempotent restart and a documented backup/restore path,
 and test interrupted steps on each real backend. Do not scatter conversions
 across readers, writers or background jobs.
 
-The registry intentionally starts empty. Before bringing forward an unreleased
-development archive, stop all archive writers, keep a consistent backup and
-use separate maintenance to verify the current tables, plan and activation
-contexts, and the complete document reference index. Record version 1 only
-after those checks pass. An already prepared development archive marked as
-version 2 only needs its marker reset to 1 after verification. Both markers
-refer to the same table layout in those development builds. Roll back with the previous matching app, integration
-and database. This operator work is separate from application packages.
+The registry intentionally starts empty. A development archive marked as
+version 2 is rejected on startup and left intact. For an already prepared
+development archive, stop all archive writers, take a consistent backup and
+verify the table layout, plan and activation contexts, and document reference
+index. Then use separate maintenance to change only the singleton version
+marker from 2 to 1. Both markers describe the same layout in those development
+builds. Stored values and the backend transfer procedure are unchanged.
+
+If deployment of the new build fails, stop its writers and restore the marker
+to 2 before restarting the previous matching app and integration. Use the
+verified backup if the archive itself needs recovery. These maintenance steps
+are separate from application packages.
 
 ### `oep_archive_values`
 

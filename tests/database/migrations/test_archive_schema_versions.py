@@ -36,6 +36,53 @@ def test_unregistered_versions_reject_without_repairing_old_tables(settlement, u
     assert source.get_plan(source.state["plan"]["plan_id"]) == source.state["plan"]
 
 
+def test_development_marker_reset_preserves_archive(settlement, monkeypatch):
+    """An offline reset changes only the singleton and reopens the existing archive."""
+    _runtime, _store, _documents, engine, source = settlement
+    with engine.begin() as connection:
+        connection.execute(META.update().where(META.c.id == 1).values(version=2))
+        connection.execute(META.insert().values(id=99, version=2))
+        before = {
+            table.name: set(connection.execute(select(table)).all())
+            for table in META.metadata.sorted_tables
+            if table is not META
+        }
+
+    with pytest.raises(ValueError, match="Unsupported archive schema version"):
+        SqlPlanRepository(".", engine=engine)
+    with engine.begin() as connection:
+        changed = connection.execute(
+            META.update().where(META.c.id == 1, META.c.version == 2).values(version=1)
+        )
+        assert changed.rowcount == 1
+        assert version(connection) == 1
+        assert connection.scalar(select(META.c.version).where(META.c.id == 99)) == 2
+        assert {
+            table.name: set(connection.execute(select(table)).all())
+            for table in META.metadata.sorted_tables
+            if table is not META
+        } == before
+
+    reopened = SqlPlanRepository(".", engine=engine)
+    assert reopened.state == source.state
+    assert reopened.get_plan(source.state["plan"]["plan_id"]) == source.state["plan"]
+
+    with engine.begin() as connection:
+        changed = connection.execute(
+            META.update().where(META.c.id == 1, META.c.version == 1).values(version=2)
+        )
+        assert changed.rowcount == 1
+        assert version(connection) == 2
+        assert {
+            table.name: set(connection.execute(select(table)).all())
+            for table in META.metadata.sorted_tables
+            if table is not META
+        } == before
+
+    monkeypatch.setattr(schema_versions, "SCHEMA_VERSION", 2)
+    assert SqlPlanRepository(".", engine=engine).state == source.state
+
+
 def test_current_schema_with_missing_table_is_not_recreated(settlement):
     """A current marker cannot silently legitimize a database that lost a table."""
     _runtime, _store, _documents, engine, _source = settlement
