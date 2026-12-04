@@ -25,7 +25,6 @@ def test_settlement_replay_survives_removal_of_complete_original_plan(settlement
     runtime, store, _documents, engine, plans = settlement
     DailySavings(runtime).calculate("2026-10-22", "UTC", contract(), END + timedelta(days=1), START)
     expected_context = plans.get_context("original-plan")
-    plans.preserve_history()
     plans.state["plan"] = None
     plans.save()
     with engine.begin() as connection:
@@ -63,9 +62,8 @@ def test_context_corruption_cannot_silently_change_historical_physics(settlement
     assert plans.get_plan("original-plan") is not None
 
 
-@pytest.mark.parametrize("operation", ["backfill", "retention"])
-def test_context_backfill_rejects_a_valid_record_for_the_wrong_plan(settlement, operation):
-    """A mismatched archive pointer rolls back earlier writes within the same recovery batch."""
+def test_missing_context_read_verifies_archive_identity_without_writing(settlement):
+    """An original with a mismatched pointer remains untouched and cannot provide a context."""
     _runtime, _store, documents, engine, plans = settlement
     original = plans.get_plan("original-plan")
     wrong_identity = "wrong-original-binding"
@@ -83,10 +81,8 @@ def test_context_backfill_rejects_a_valid_record_for_the_wrong_plan(settlement, 
             PLANS.update().where(PLANS.c.plan_id == wrong_identity).values(record_ref=reference)
         )
     with pytest.raises(ValueError, match="Archived plan identity mismatch"):
-        if operation == "retention":
-            thin(plans, documents, END + timedelta(days=3), "UTC")
-        else:
-            plans.preserve_history(limit=2)
+        plans.get_context(wrong_identity)
+    assert thin(documents, END + timedelta(days=3), "UTC") == 0
     with engine.connect() as connection:
         assert connection.scalars(select(PLAN_CONTEXTS.c.plan_id)).all() == []
         assert connection.scalars(select(ACTIVATION_CONTEXTS.c.plan_id)).all() == []
@@ -94,7 +90,6 @@ def test_context_backfill_rejects_a_valid_record_for_the_wrong_plan(settlement, 
             "original-plan",
             wrong_identity,
         }
-    assert not documents.exists("retention.json")
 
 
 def test_expired_context_is_not_reconstructed_from_an_old_day_plan(settlement):
@@ -107,8 +102,8 @@ def test_expired_context_is_not_reconstructed_from_an_old_day_plan(settlement):
     assert plans.get_plan("original-plan") is not None
 
 
-def test_boundary_context_survives_while_old_activation_backfill_is_pending(settlement):
-    """An original activation FK protects the boundary installation before its permanent logical link is backfilled."""
+def test_original_activation_keeps_its_boundary_context(settlement):
+    """An original activation FK protects the boundary installation when its logical link is absent."""
     from open_energy_planner.savings.storage.adapters.sqlalchemy import stamp
     from open_energy_planner.storage.adapters.lifecycle.retention import expire_evidence
 

@@ -8,7 +8,7 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
     DOCUMENT_LINK_TARGETS,
     DOCUMENT_METADATA,
 )
-from tests.database.support.document_retention import NOW, archived, finish_index
+from tests.database.support.document_retention import NOW, archived
 from tests.database.support.reference_links import LINK_ROWS, OWNERS, TARGETS
 
 
@@ -79,7 +79,6 @@ def test_written_family_tags_drive_expiry_without_deleting_outgoing_roots(settle
         root: (None, None),
     }
 
-    finish_index(maintenance)
     assert maintain_documents(maintenance, NOW) == 1
     assert not solar.exists(orphan)
     assert solar.read(protected) == protected_value
