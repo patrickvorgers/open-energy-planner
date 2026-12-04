@@ -32,6 +32,7 @@ def test_ev_wait_notice_shows_whether_the_energy_plan_is_active(app_page):
     expect(popup).to_contain_text("includes expected charging consumption")
     expect(popup).to_contain_text("The solver could not verify the EV charging schedule.")
     expect(popup).to_contain_text("sends no new charging commands")
+    expect(popup).to_contain_text("Charging optimization retries at the next planning round.")
     width = page.viewport_size["width"]
     popup.screenshot(path=f"results/ci/ev-control-deferred-{width}.png")
     result.update(notification_document("failed", "ev_service_unproven", datetime.now(UTC)))

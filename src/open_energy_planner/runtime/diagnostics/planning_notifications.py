@@ -95,7 +95,8 @@ def planning_notifications(state: PlanningStatus, explain):
                 NoticeText(
                     "Energy plan active without EV charging control",
                     f"{explanation} The current plan includes expected charging consumption "
-                    "but sends no new charging commands. OEP retries at the next planning round.",
+                    "but sends no new charging commands. Charging optimization retries "
+                    "at the next planning round.",
                     "View EV charging",
                     "/ev",
                     "info",
