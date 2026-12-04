@@ -170,9 +170,22 @@ class DemandBuild:
             temperatures=self.work.temperatures,
         )
 
+    @cached_property
+    def component_issue(self):
+        """Share the captured weather and projection across household and device selection."""
+        from open_energy_planner.appliances.forecasting import ForecastIssue
+
+        return ForecastIssue(
+            self.known_weather, self.work.now, documents=self.store.documents, **self.projection
+        )
+
     def _household_forecast(self, samples, baseline, ridge, controlled_days):
         """Select an unseparated forecast using independently retained daily performance."""
-        from open_energy_planner.appliances.forecasting import component, component_history_ready
+        from open_energy_planner.appliances.forecasting import (
+            ComponentPolicy,
+            component,
+            component_history_ready,
+        )
 
         work = self.work
         daily_selection = None
@@ -186,14 +199,13 @@ class DemandBuild:
             selected, _forecast, daily_selection, _ = component(
                 work.configuration,
                 samples,
-                self.known_weather,
-                work.now,
-                True,
-                documents=self.store.documents,
-                include_weather=False,
-                learner="household",
-                excluded_dates=excluded_dates,
-                **self.projection,
+                self.component_issue,
+                ComponentPolicy(
+                    weather_sensitive=True,
+                    include_weather=False,
+                    learner="household",
+                    excluded_dates=excluded_dates,
+                ),
             )
             status = daily_selection["status"]
         elif self.scorer is None:
@@ -210,7 +222,7 @@ class DemandBuild:
 
     def _consumer_forecasts(self, control_days, replay_jobs):
         """Build the measured component split with its original replays and control days."""
-        from open_energy_planner.appliances.forecasting import build_components
+        from open_energy_planner.appliances.forecasting import ReplayCohorts, build_components
 
         work = self.work
         device_replays, calendar_replays = _consumer_replay_windows(work)
@@ -218,16 +230,15 @@ class DemandBuild:
         composite, result = build_components(
             work.configuration,
             work.histories,
-            self.known_weather,
-            work.now,
+            self.component_issue,
             work.consumers,
-            documents=self.store.documents,
             controlled_days=controlled_days,
-            replay_windows=device_replays,
-            calendar_windows=calendar_replays,
-            replay_jobs=replay_jobs,
-            replay_evidence=work.replay_evidence,
-            **self.projection,
+            replay=ReplayCohorts(
+                windows=device_replays,
+                calendar_windows=calendar_replays,
+                jobs=replay_jobs,
+                evidence=work.replay_evidence,
+            ),
         )
         return _Components(composite, result, controlled_days)
 

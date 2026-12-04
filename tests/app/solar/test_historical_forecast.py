@@ -8,6 +8,7 @@ import pytest
 from open_energy_planner.history.model import EnergyHistory, EnergyHour
 from open_energy_planner.solar.backtest import HistoricalForecastAssessment, scheduled_runs
 from open_energy_planner.solar.calculation.model import version
+from open_energy_planner.solar.fit_worker import SolarCandidateLearning
 from open_energy_planner.solar.runtime import SolarRuntime
 from open_energy_planner.solar.storage import SolarStore
 from open_energy_planner.solar.wire import document
@@ -89,6 +90,9 @@ def test_original_forecast_backtest_selects_ml_without_collecting_three_new_days
     assert runtime.source_selection["pv0"]["required_days"] == 0
     assert runtime.active_model("pv0") == "solar-xgboost-production-v2"
     assert runtime.forecast.energies == runtime.candidate.energies
+    retained = runtime.store.documents.read(f"source-choice-{runtime.forecast.version}.json")
+    assert retained["sources"] == runtime.source_selection
+    assert retained["ha_references"] == {}
     assert HistoricalForecastAssessment.restore(document(report)) == report
     public = runtime.document(NOW)
     assert (
@@ -275,7 +279,11 @@ def test_a_physically_invalid_holdout_reading_cannot_establish_forecast_quality(
 
 def test_a_new_learning_regime_cannot_reuse_the_old_historical_admission(tmp_path):
     """Changing the declared installation regime invalidates old proof even when its windows remain recent."""
-    from open_energy_planner.solar.source_selection import choose_sources
+    from open_energy_planner.solar.source_selection import (
+        SourceAlternatives,
+        SourceEvidence,
+        choose_sources,
+    )
 
     runtime = configured_runtime(tmp_path)
     assert runtime.install(runtime.build(runtime.job(NOW)), NOW)
@@ -294,14 +302,13 @@ def test_a_new_learning_regime_cannot_reuse_the_old_historical_admission(tmp_pat
     _choices, status = choose_sources(
         runtime.store,
         changed,
-        baseline,
-        candidate,
-        (result.model,),
-        {},
-        runtime.histories,
-        NOW,
-        ml_policies={"pv0": result.model.policy_version},
-        historical_assessments={"pv0": result.summary.historical_assessment},
+        SourceAlternatives(baseline, candidate, (result.model,), {}),
+        SourceEvidence(
+            runtime.histories,
+            NOW,
+            ml_policies={"pv0": result.model.policy_version},
+            historical_assessments={"pv0": result.summary.historical_assessment},
+        ),
     )
     assert status["pv0"]["active"] == "pvwatts"
     assert status["pv0"]["admission_basis"] == "captured_forecasts"
@@ -366,7 +373,7 @@ def test_withdrawn_or_replaced_forecast_cohort_rejects_captured_worker(
     """A delayed worker cannot publish after any of its original forecast evidence is withdrawn."""
     runs, _history = original_forecasts(days=5)
     runtime = configured_runtime(tmp_path, runs=runs[-2:])
-    monkeypatch.setattr(runtime, "_learned_candidates", lambda *arguments, **options: {})
+    monkeypatch.setattr(SolarCandidateLearning, "candidates", lambda _worker, _inputs: {})
     result = runtime.build(runtime.job(NOW))
     assert runtime.install(result, NOW)
     original = runtime.forecast
@@ -394,7 +401,7 @@ def test_additional_runs_preserve_a_worker_that_captured_a_nonempty_valid_cohort
     """Importing older immutable runs queues a later fit without starving the valid active worker."""
     runs, _history = original_forecasts(days=5)
     runtime = configured_runtime(tmp_path, runs=runs[-2:])
-    monkeypatch.setattr(runtime, "_learned_candidates", lambda *arguments, **options: {})
+    monkeypatch.setattr(SolarCandidateLearning, "candidates", lambda _worker, _inputs: {})
     queued = runtime.job(NOW)
     result = runtime.build(queued)
     assert runtime.set_forecast_runs(SITE, runs)

@@ -10,6 +10,7 @@ import pytest
 
 from open_energy_planner.appliances.forecasting import (
     ConsumerForecasts,
+    ForecastIssue,
     build_components,
     parse_selection,
 )
@@ -91,10 +92,10 @@ def test_component_baselines_reuse_the_original_fit_even_during_transient_weathe
         total, result = build_components(
             config(),
             (channel("sensor.house", [0.5] * (35 * 24)),),
-            (),
-            START + timedelta(days=35),
+            ForecastIssue(
+                (), START + timedelta(days=35), documents=store.documents if persisted else None
+            ),
             consumers.inputs(),
-            documents=store.documents if persisted else None,
         )
     assert total is not None
     assert fitting.call_count == weather_fit.call_count == 2
@@ -151,9 +152,9 @@ def test_component_failure_details_never_publish_private_exception_values(
     original_component = forecasting.component
     sentinel = "synthetic-private-error-password-location"
 
-    def fail_selected_component(configuration, *arguments, **keywords):
+    def fail_selected_component(configuration, samples, issue, policy, **keywords):
         """Inject private failures at each responsible component boundary."""
-        residual = keywords.get("boundary") is not None
+        residual = policy.boundary is not None
         failing_stages = {
             "residual": residual,
             "all_devices": not residual,
@@ -161,7 +162,7 @@ def test_component_failure_details_never_publish_private_exception_values(
         }
         if failing_stages.get(failure_stage, False):
             raise ValueError(sentinel)
-        return original_component(configuration, *arguments, **keywords)
+        return original_component(configuration, samples, issue, policy, **keywords)
 
     def fail_composition(*_arguments, **_keywords):
         """Reject only final composition without altering component model calculations."""
@@ -173,8 +174,7 @@ def test_component_failure_details_never_publish_private_exception_values(
     _, consumers.result = build_components(
         config(),
         (channel("sensor.house", [0.5] * (35 * 24)),),
-        (),
-        START + timedelta(days=35),
+        ForecastIssue((), START + timedelta(days=35)),
         consumers.inputs(),
     )
     public = consumers.document()
@@ -226,18 +226,14 @@ def test_controlled_day_exclusions_follow_the_actual_residual_measurement_bounda
         _, ordinary = build_components(
             replace(config(), timezone="UTC"),
             (household,),
-            temperatures,
-            now,
+            ForecastIssue(temperatures, now, documents=ordinary_store.documents),
             consumers.inputs(),
-            documents=ordinary_store.documents,
         )
         _, controlled = build_components(
             replace(config(), timezone="UTC"),
             (household,),
-            temperatures,
-            now,
+            ForecastIssue(temperatures, now, documents=control_store.documents),
             consumers.inputs(),
-            documents=control_store.documents,
             controlled_days=controlled_days,
         )
     if control_case == "unavailable_device":
@@ -332,7 +328,7 @@ def test_composite_retains_measured_baseline_until_forward_accuracy_is_available
             for index in range(49)
         )
         total, result = build_components(
-            config(), (household,), history_weather + future, now, consumers.inputs()
+            config(), (household,), ForecastIssue(history_weather + future, now), consumers.inputs()
         )
         assert total is not None, result
         assert result["devices"][0]["forecast"]["model"] == "weekday-hour-v2"
@@ -406,7 +402,7 @@ def test_short_device_history_retains_independent_forecasts_and_unmodelled_load(
         tmp_path, ready_first=ready_first
     )
     candidate, result = build_components(
-        config(), (household,), (), now, runtime.consumers.inputs()
+        config(), (household,), ForecastIssue((), now), runtime.consumers.inputs()
     )
     assert candidate.model == "consumer-composite-v1"
     assert candidate.configuration_version == config().version
@@ -468,7 +464,10 @@ def test_invalid_residual_retains_valid_device_records_without_enabling_replacem
     household = channel("sensor.house", [0.5] * hours)
     household = replace(household, hours=household.hours[-60:])
     candidate, result = build_components(
-        config(), (household,), (), START + timedelta(hours=hours), consumers.inputs()
+        config(),
+        (household,),
+        ForecastIssue((), START + timedelta(hours=hours)),
+        consumers.inputs(),
     )
     assert candidate is None
     assert result["status"] == "history_or_weather_not_ready"
@@ -498,7 +497,7 @@ def test_removed_consumer_and_failed_history_do_not_become_zero(tmp_path):
     assert consumers.request(config(), now) is None
     assert consumers.failures["sensor.heat"] == "history_unavailable"
     consumers.sync({"entities": [], "suggestions": {"consumers": []}})
-    forecast, result = build_components(config(), (), (), now, consumers.inputs())
+    forecast, result = build_components(config(), (), ForecastIssue((), now), consumers.inputs())
     assert forecast is None and result["status"] == "energy_consumer_removed"
 
 
@@ -521,8 +520,7 @@ def test_residual_filter_retains_components_without_hiding_substantial_conflicts
     candidate, result = build_components(
         config(),
         (channel("sensor.house", [1] * 240),),
-        (),
-        START + timedelta(hours=240),
+        ForecastIssue((), START + timedelta(hours=240)),
         consumers.inputs(),
     )
     assert [record["entity_id"] for record in result["devices"]] == ["sensor.heat"]
@@ -596,7 +594,10 @@ def test_empty_household_boundary_retains_readiness_status(tmp_path):
         consumers.version,
     )
     forecast, result = build_components(
-        replace(config(), terms=()), (), (), START + timedelta(days=35), consumers.inputs()
+        replace(config(), terms=()),
+        (),
+        ForecastIssue((), START + timedelta(days=35)),
+        consumers.inputs(),
     )
     assert forecast is None and result["status"] == "household_boundary_missing"
 

@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from open_energy_planner.appliances.forecasting import component
+from open_energy_planner.appliances.forecasting import ComponentPolicy, ForecastIssue, component
 from open_energy_planner.demand.calculation.model import DemandConfiguration, DemandHour, EnergyTerm
 from open_energy_planner.weather import history as weather
 from open_energy_planner.weather import provider, satellite, service
@@ -137,7 +137,7 @@ def test_acceptance_weather_feeds_real_training_and_horizon_prediction(
         )
     configuration = DemandConfiguration("Europe/Amsterdam", 0, (EnergyTerm("sensor.fixture", 1),))
     model, forecast, selection, _baseline = component(
-        configuration, samples, temperatures, now, True
+        configuration, samples, ForecastIssue(temperatures, now), ComponentPolicy(True)
     )
     assert forecast.model == "weekday-hour-v2"
     assert model.model_id == "weekday-hour-v2"

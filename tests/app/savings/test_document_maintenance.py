@@ -1,6 +1,7 @@
 """Forecast archive maintenance does not depend on settlement readiness or prevent shutdown."""
 
 import asyncio
+from datetime import UTC, datetime, timedelta
 from threading import Event
 from types import SimpleNamespace
 
@@ -9,7 +10,8 @@ from aiohttp.test_utils import TestServer
 
 from open_energy_planner.savings import api as savings_api
 from open_energy_planner.savings.storage.adapters.sqlalchemy import stamp
-from open_energy_planner.storage.adapters.lifecycle.schema import ACTIVATIONS
+from open_energy_planner.storage.adapters.documents import SqlDocuments
+from open_energy_planner.storage.adapters.lifecycle.schema import ACTIVATIONS, DOCUMENT_METADATA
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 from tests.app.savings.support.scenarios import START
 
@@ -46,20 +48,35 @@ def application(repository, *, activate=False):
     return app, runtime
 
 
-def test_document_index_progresses_while_settlement_prerequisites_are_missing(tmp_path):
-    """A recorded activation without location still permits independent forecast reference backfill."""
+def test_forecast_expiry_continues_while_settlement_prerequisites_are_missing(tmp_path):
+    """The worker expires only orphaned old forecasts while financial work remains paused."""
     repository = SqlPlanRepository(tmp_path)
+    solar = SqlDocuments(repository.engine, "solar")
+    orphan, retained = "b" * 64, "c" * 64
+    orphan_name = f"forecast-{orphan}.json"
+    retained_name = f"forecast-{retained}.json"
+    solar.write(orphan_name, {"version": orphan})
+    solar.write(retained_name, {"version": retained})
+    solar.write("quality-day-2026-04-01.json", {"reference": retained})
+    stored_at = (datetime.now(UTC) - timedelta(days=31)).isoformat(timespec="microseconds")
+    with repository.engine.begin() as connection:
+        connection.execute(
+            DOCUMENT_METADATA.update()
+            .where(DOCUMENT_METADATA.c.namespace == "solar")
+            .values(created_at=stored_at)
+        )
 
     async def scenario():
-        """Observe real prerequisite failure and the independently committed maintenance cursor."""
+        """Observe the real prerequisite failure and the independently committed expiry."""
         app, runtime = application(repository, activate=True)
         async with TestServer(app):
             async with asyncio.timeout(3):
-                while not runtime.documents.exists("archive-retention.json"):
+                while solar.exists(orphan_name):
                     await asyncio.sleep(0.01)
             assert runtime.attention is True
             assert runtime.issue
-            assert runtime.documents.read("archive-retention.json")["stage"] == "values"
+            assert solar.read(retained_name) == {"version": retained}
+            assert runtime.documents.read("archive-retention.json")["stage"] == "complete"
 
     try:
         asyncio.run(scenario())

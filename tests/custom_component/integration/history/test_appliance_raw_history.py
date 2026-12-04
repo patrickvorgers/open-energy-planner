@@ -545,9 +545,9 @@ def test_history_discovery_requires_paired_coverage_before_hourly_target(
     target = datetime.fromisoformat("2026-11-29T11:00:00+00:00")
     statuses = []
 
-    async def capture(hass, entity, power, start, end, period, *, timeout_seconds):
+    async def capture(hass, pair, window, *, timeout_seconds):
         """Provide only unpaired history or one paired observation at the excluded boundary."""
-        assert (entity, power, end, period) == (ENTITY, POWER, target, "day")
+        assert (pair, window.end, window.period) == ((ENTITY, POWER), target, "day")
         return [
             {
                 "at": (target if paired_at_boundary else target - timedelta(days=1)).isoformat(),
@@ -566,10 +566,8 @@ def test_history_discovery_requires_paired_coverage_before_hourly_target(
     monkeypatch.setattr(appliance_history, "capture_range", capture)
     coordinator = SimpleNamespace(hass=None, client=SimpleNamespace(request=request), closed=False)
 
-    assert (
-        asyncio.run(appliance_history.historical(coordinator, {}, ENTITY, POWER, False, now))
-        is False
-    )
+    source = appliance_history.HistorySource((ENTITY, POWER), False, now.replace(minute=0))
+    assert asyncio.run(appliance_history.historical(coordinator, {}, source)) is False
     assert statuses == [("discovering", "hour"), ("unavailable", "hour")]
 
 
@@ -622,8 +620,9 @@ def test_recorder_sql_failure_keeps_statistics_scan_and_next_appliance(monkeypat
                     steps.append((body["entity_id"], body["resolution"]))
                 return {}
 
-            async def historical(coordinator, _device, entity, *_arguments):
+            async def historical(coordinator, _device, source):
                 """Observe that raw degradation cannot bypass the existing bounded statistical scan owner."""
+                entity, _ = source.pair
                 steps.append((entity, "historical"))
                 if entity == ENTITY:
                     coordinator.appliance_history_attempts[(deferred, POWER)] = (

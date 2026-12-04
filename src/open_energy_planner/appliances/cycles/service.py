@@ -406,6 +406,7 @@ class ApplianceService:
         """
         from .evidence import refine
         from .learning import HOURLY_SAMPLE_SECONDS
+        from .observed import HistoryObservation
 
         processing_started = monotonic() if processing_started is None else processing_started
         self._require_sampled_history_source(entity, power_entity, synthetic)
@@ -427,11 +428,7 @@ class ApplianceService:
         if sample_seconds == SAMPLE_SECONDS:
             self.observe_history(
                 data,
-                entity,
-                rows,
-                cycles,
-                activity,
-                power_entity,
+                HistoryObservation((entity, power_entity), rows, cycles, activity),
                 now,
                 processing_started=processing_started,
             )
@@ -442,35 +439,20 @@ class ApplianceService:
         ] = summary
         self._commit_sampled_history(data, (entity, power_entity), records, extra)
 
-    def observe_history(
-        self,
-        data,
-        entity,
-        rows,
-        cycles,
-        activity,
-        power_entity,
-        now,
-        *,
-        observed_until=None,
-        processing_started=None,
-        raw_power=(),
-    ):
+    def observe_history(self, data, evidence, now, *, processing_started=None):
         """Admit recent running evidence and refine its remaining curve without changing accepted work."""
         from .observed import observe
 
+        entity, _power_entity = evidence.pair
         settings, task = data["devices"][entity], data["tasks"].get(entity)
         if processing_started is not None:
             now += timedelta(seconds=max(0, monotonic() - processing_started))
         previous_run = settings.get("observed_run")
-        accepted_running = observe(
-            settings, rows, cycles, activity, power_entity, now, observed_until=observed_until
-        )
-        if not accepted_running:
+        if not observe(settings, evidence, now):
             return
         run = settings["observed_run"]
         self._observed_profile(settings, task, run, previous_run)
-        self._recognize_observed_profile(settings, run, rows, raw_power)
+        self._recognize_observed_profile(settings, run, evidence.rows, evidence.raw_power)
 
         self._intercept_unconfirmed_task(task)
 
@@ -728,6 +710,7 @@ class ApplianceService:
         timing here unless the HTTP owner supplied processing_started.
         """
         from .evidence import refine
+        from .observed import HistoryObservation
         from .raw import analyze
         from .report_coverage import advance
 
@@ -754,21 +737,19 @@ class ApplianceService:
         observed_until = instant(
             result["running"]["observed_until"] if result["running"] else result["observed_until"]
         )
-        self.observe_history(
-            data,
-            entity,
+        cycles = [
+            (instant(cycle["started_at"]), instant(cycle["completed_at"]), ())
+            for cycle in result["cycles"]
+        ]
+        evidence = HistoryObservation(
+            pair,
             [],
-            [
-                (instant(cycle["started_at"]), instant(cycle["completed_at"]), ())
-                for cycle in result["cycles"]
-            ],
+            cycles,
             {"running": result["running"], "quiet": result["quiet"]},
-            power_entity,
-            now,
             observed_until=observed_until,
-            processing_started=processing_started,
             raw_power=result["power_curve"],
         )
+        self.observe_history(data, evidence, now, processing_started=processing_started)
         self.commit(data, extra=extra)
         if previous_capture is None or end > instant(previous_capture):
             self._report_pairs.add(pair)

@@ -973,6 +973,114 @@ def test_unload_prevents_post_after_recorder_history_capture(monkeypatch, domain
     asyncio.run(scenario())
 
 
+async def _select_quality_reader(client, entity):
+    """Select one physical source through the ordinary HA catalogue and app settings."""
+    from tests.ha_contract.support.metadata import setup_metadata
+
+    catalogue = setup_metadata()
+    catalogue["entities"].append(
+        {
+            "entity_id": entity,
+            "name": "Recorder quality input",
+            "device_id": "quality-test-device",
+            "unit": "kWh",
+            "device_class": "energy",
+            "state_class": "total_increasing",
+        }
+    )
+    catalogue["suggestions"]["consumers"] = [{"entity_id": entity, "upstream": None}]
+    await client.request("POST", "/v1/ha/catalogue", catalogue)
+    consumers = await client.request("GET", "/v1/consumers")
+    await client.request(
+        "PUT",
+        "/v1/consumers",
+        {
+            "selected": [{"entity_id": entity, "weather_sensitive": False}],
+            "expected_version": consumers["version"],
+        },
+    )
+
+
+async def _seed_quality_hours(hass, entity, start):
+    """Write four original hourly Recorder endpoints, each exactly two kWh apart."""
+    from homeassistant.components.recorder import get_instance
+    from homeassistant.components.recorder.models import StatisticMeanType
+    from homeassistant.components.recorder.statistics import async_import_statistics
+
+    hass.states.async_set(
+        entity,
+        "36",
+        {"unit_of_measurement": "kWh", "device_class": "energy", "state_class": "total_increasing"},
+    )
+    await hass.async_block_till_done()
+    async_import_statistics(
+        hass,
+        {
+            "statistic_id": entity,
+            "source": "recorder",
+            "name": None,
+            "has_sum": True,
+            "mean_type": StatisticMeanType.NONE,
+            "unit_of_measurement": "kWh",
+            "unit_class": "energy",
+        },
+        [
+            {
+                "start": start + timedelta(hours=index),
+                "sum": 10 + 2 * index,
+                "state": 30 + 2 * index,
+            }
+            for index in range(4)
+        ],
+    )
+    await get_instance(hass).async_block_till_done()
+
+
+def test_forecast_quality_receipt_keeps_recorder_source_and_original_hours():
+    """Accept real HA Recorder endpoints over HTTP and restore their source-bound deltas."""
+    from custom_components.open_energy_planner.history import HistoryBridge
+    from open_energy_planner.forecast_quality.history import HistoryArchive
+    from open_energy_planner.storage.adapters.documents import SqlDocuments
+    from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import archive_engine
+
+    async def scenario():
+        """Read the actual current request, upload its evidence and reopen the same archive."""
+        async with running_chain(live=True, recorder=True, fixture_devices=False) as (
+            hass,
+            entry,
+            _url,
+            root,
+        ):
+            coordinator = entry.runtime_data
+            coordinator.plan_watch_task.cancel()
+            client = coordinator.client
+            entity = "sensor.forecast_quality_recorder"
+            await _select_quality_reader(client, entity)
+            services = await client.request("GET", "/v1/ha/requests")
+            pending = services["forecast_quality_request"]
+            assert pending["entity_id"] == entity
+            end = datetime.fromisoformat(pending["end"])
+            start = end - timedelta(hours=4)
+            await _seed_quality_hours(hass, entity, start)
+            report = await HistoryBridge(hass).capture(pending)
+            assert "hours" in report, report
+            assert report["hours"][-1] == [(end - timedelta(hours=1)).timestamp(), 16, 36]
+            assert await client.request("POST", "/v1/forecast-quality/history", report) == {
+                "accepted": True
+            }
+            engine = archive_engine(root / "app")
+            try:
+                restored = HistoryArchive(SqlDocuments(engine, "demand"))
+                binding = {"entity_id": entity, "version": pending["configuration_version"]}
+                actual, received = restored.read(binding, start + timedelta(hours=1), end)
+            finally:
+                engine.dispose()
+            assert actual == {start + timedelta(hours=index): 2 for index in range(1, 4)}
+            assert received is not None
+
+    asyncio.run(scenario())
+
+
 def test_appliance_learning_reads_real_recorder_power_and_energy_units(monkeypatch):
     """Recorder statistics convert kW/Wh to W/kWh, keeping negative power and missing energy unknown."""
     from homeassistant.components.recorder import get_instance
@@ -1065,15 +1173,15 @@ def test_hourly_recorder_backlog_automatically_admits_provisional_planning_profi
 
     reads, original_capture = [], appliance_history.capture_range
 
-    async def measured_capture(hass, entity, power, first, last, period, **keywords):
+    async def measured_capture(hass, pair, window, **keywords):
         """Retain real Recorder execution while observing its independent discovery/read budgets."""
-        reads.append((period, keywords.get("timeout_seconds", 20)))
-        if period == "5minute":
+        reads.append((window.period, keywords.get("timeout_seconds", 20)))
+        if window.period == "5minute":
             if fine_fault == "timeout":
                 raise TimeoutError("Fixture fine-history read timed out")
             if fine_fault == "upload":
-                return [{"at": first.isoformat()}]
-        return await original_capture(hass, entity, power, first, last, period, **keywords)
+                return [{"at": window.start.isoformat()}]
+        return await original_capture(hass, pair, window, **keywords)
 
     monkeypatch.setattr(appliance_history, "capture_range", measured_capture)
 

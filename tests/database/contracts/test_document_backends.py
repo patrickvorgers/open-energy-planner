@@ -385,18 +385,22 @@ def test_solar_raw_sum_evidence_and_local_conflicts_survive_restart(archive):
 
 def test_daily_demand_accuracy_preserves_originals_after_restart(archive):
     """All four backends retain daily forecast evidence and admission after reopening documents."""
-    from open_energy_planner.forecast_selection.accuracy import choose_daily
+    from open_energy_planner.forecast_selection.accuracy import DailyComparison, choose_daily
     from tests.app.forecast.support.daily_accuracy import START, forecasts, measurements
 
     engine, _root = archive
     documents = SqlDocuments(engine, "demand")
     for offset in range(6):
         now = START + timedelta(days=offset)
-        selected = choose_daily(documents, "washer", "UTC", forecasts(now), measurements(now), now)
+        selected = choose_daily(
+            documents, DailyComparison("washer", "UTC", forecasts(now), measurements(now), now)
+        )
     originals = list(documents.iter_prefix("accuracy-day-"))
     assert originals and selected["selected"] == "candidate"
     reopened = SqlDocuments(engine, "demand")
-    result = choose_daily(reopened, "washer", "UTC", forecasts(now), measurements(now), now)
+    result = choose_daily(
+        reopened, DailyComparison("washer", "UTC", forecasts(now), measurements(now), now)
+    )
     assert result == selected
     assert list(reopened.iter_prefix("accuracy-day-")) == originals
 
@@ -405,7 +409,11 @@ def test_solar_import_forecast_and_accuracy_contracts_survive_restart(archive):
     """All four backends retain edited geometry, original imports and immutable HA/accuracy evidence."""
     from open_energy_planner.solar.calculation.model import SolarImport, SolarPanel
     from open_energy_planner.solar.runtime import SolarRuntime
-    from open_energy_planner.solar.source_selection import choose_sources
+    from open_energy_planner.solar.source_selection import (
+        SourceAlternatives,
+        SourceEvidence,
+        choose_sources,
+    )
     from tests.app.solar.support import START
     from tests.app.solar.test_source_selection import prediction, provider
 
@@ -427,12 +435,8 @@ def test_solar_import_forecast_and_accuracy_contracts_survive_restart(archive):
     choose_sources(
         store,
         configuration,
-        prediction(START, 0.5, configuration=configuration),
-        None,
-        (),
-        {},
-        {},
-        START,
+        SourceAlternatives(prediction(START, 0.5, configuration=configuration), None, (), {}),
+        SourceEvidence({}, START),
     )
     restored = SolarStore(SqlDocuments(engine, "solar"))
     assert restored.current == configuration
@@ -1360,14 +1364,16 @@ def test_calculation_retention_is_bounded_and_resumes_after_restart(archive):
     """A batch removes 128 of 130 observations, then a reopened owner finishes the remaining pair."""
     from datetime import UTC, datetime
 
-    from open_energy_planner.optimization.performance import CalculationHistory
+    from open_energy_planner.optimization.performance import CalculationHistory, CalculationTiming
     from open_energy_planner.synthetic import capture
 
     engine, _root = archive
     documents = SqlDocuments(engine, "planning")
     history = CalculationHistory(documents)
     started = datetime(2026, 1, 1, tzinfo=UTC)
-    observation = history.capture(capture(started), None, started, started, "planning_error")
+    observation = history.capture(
+        capture(started), None, CalculationTiming(started, started, "planning_error")
+    )
     with documents.transaction():
         for index in range(130):
             history.write({**observation, "id": f"{index + 1:032x}"})

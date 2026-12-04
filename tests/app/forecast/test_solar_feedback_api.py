@@ -9,7 +9,7 @@ import pytest
 from aiohttp.test_utils import TestClient, TestServer
 
 from open_energy_planner.app import create_app
-from tests.app.forecast.support.solar_feedback import seed
+from tests.app.forecast.support.solar_feedback import seed, solar_meter_catalogue
 from tests.ha_contract.support.metadata import setup_metadata
 
 
@@ -63,6 +63,7 @@ def historical_retarget_case(tmp_path, retarget, *, paired):
         assert repository.get_plan("synthetic-feedback-plan") == original
 
     async def scenario():
+        """Compare retained Forecast Quality with the replacement current catalogue."""
         token = "solar-historical-binding-test-0123456789"
         async with TestClient(
             TestServer(
@@ -72,30 +73,7 @@ def historical_retarget_case(tmp_path, retarget, *, paired):
             )
         ) as client:
             headers = {"Authorization": "Bearer " + token}
-            metadata = setup_metadata()
-            metadata["timezone"] = "UTC"
-            metadata["entities"].append(
-                {
-                    "entity_id": entity,
-                    "name": "Current PV",
-                    "unit": "kWh",
-                    "device_id": "synthetic-meter",
-                    "device_class": "energy",
-                    "state_class": "total_increasing",
-                }
-            )
-            metadata["suggestions"].update(
-                solar=True,
-                solar_sources=[entity],
-                terms=[{"entity_id": "sensor.import", "sign": 1}, {"entity_id": entity, "sign": 1}],
-                solar_configurations=[
-                    {
-                        "entity_id": entity,
-                        "providers": [],
-                        "issue": "solar_configuration_not_available",
-                    }
-                ],
-            )
+            metadata = solar_meter_catalogue(entity_id=entity, name="Current PV")
             submitted = await client.post("/v1/ha/catalogue", headers=headers, json=metadata)
             assert submitted.status == 200, await submitted.text()
             response = await client.get(
@@ -144,7 +122,7 @@ def test_quality_feedback_snapshot_binding_and_fail_closed_admission(
     from dataclasses import replace
     from datetime import UTC, datetime, timedelta
 
-    from open_energy_planner.forecast_quality.evidence import evidence
+    from open_energy_planner.forecast_quality.evidence import ForecastEvidenceArchives, evidence
     from open_energy_planner.forecast_quality.history import HistoryArchive
     from open_energy_planner.solar.curtailment import load_feedback
     from open_energy_planner.storage.adapters.documents import SqlDocuments
@@ -190,9 +168,7 @@ def test_quality_feedback_snapshot_binding_and_fail_closed_admission(
         monkeypatch.setattr(solar, "read_many", counted_segments)
         result = evidence(
             repository.get_plan("synthetic-feedback-plan"),
-            HistoryArchive(demand),
-            demand,
-            solar,
+            ForecastEvidenceArchives(HistoryArchive(demand), demand, solar),
             now,
             solar_feedback=snapshots,
         )
@@ -321,7 +297,16 @@ def test_plan_feedback_partial_hours_and_complete_day_rule_over_http(tmp_path):
             response = await client.get("/v1/forecast-quality/days/2026-06-15", headers=headers)
             assert response.status == 200
             daily = (await response.json())["series"][0]
-            for candidate in (daily, *daily["alternatives"]):
+            retained_fields = ("start", "end", "predicted_kwh", "measured_kwh")
+            for candidate, plan_candidate in zip(
+                (daily, *daily["alternatives"]), (source, *source["alternatives"]), strict=True
+            ):
+                assert candidate["forecast_version"] == plan_candidate["forecast_version"]
+                assert [
+                    tuple(row[field] for field in retained_fields) for row in candidate["rows"]
+                ] == [
+                    tuple(row[field] for field in retained_fields) for row in plan_candidate["rows"]
+                ]
                 assert candidate["daily"]["measured_kwh"] == pytest.approx(9.65)
                 assert candidate["daily"]["error_kwh"] is None
                 assert all(value is None for value in candidate["metrics"].values())
@@ -335,6 +320,7 @@ def test_plan_feedback_partial_hours_and_complete_day_rule_over_http(tmp_path):
 def test_midnight_forecast_and_alternative_score_the_same_frozen_day(tmp_path):
     """Reload the frozen receipt and compare both original candidates after Recorder coverage."""
     from open_energy_planner.forecast_quality.daily import DailyForecastArchive, daily_evidence
+    from open_energy_planner.forecast_quality.evidence import ForecastEvidenceArchives
     from open_energy_planner.forecast_quality.history import HistoryArchive
     from open_energy_planner.storage.adapters.documents import SqlDocuments
     from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
@@ -344,7 +330,7 @@ def test_midnight_forecast_and_alternative_score_the_same_frozen_day(tmp_path):
     with closing(SqlPlanRepository(tmp_path)) as repository:
         demand = SqlDocuments(repository.engine, "demand")
         solar = SqlDocuments(repository.engine, "solar")
-        archive = HistoryArchive(demand)
+        archives = ForecastEvidenceArchives(HistoryArchive(demand), demand, solar)
         daily = DailyForecastArchive(demand)
         record = daily.read(day, "UTC")
         start, end = (datetime.fromisoformat(record[field]) for field in ("start", "end"))
@@ -356,14 +342,14 @@ def test_midnight_forecast_and_alternative_score_the_same_frozen_day(tmp_path):
         daily.observe(start + timedelta(hours=12), "UTC", intraday)
         assert daily.read(day, "UTC") == record
 
-        waiting = daily_evidence(record, archive, demand, solar, end + timedelta(minutes=9))
+        waiting = daily_evidence(record, archives, end + timedelta(minutes=9))
         (original,) = waiting["series"]
         for candidate in (original, *original["alternatives"]):
             assert candidate["daily"]["error_kwh"] is None
             assert "Recorder delay" in candidate["daily"]["evaluation_issue"]
             assert all(value is None for value in candidate["metrics"].values())
 
-        settled = daily_evidence(record, archive, demand, solar, end + timedelta(minutes=16))
+        settled = daily_evidence(record, archives, end + timedelta(minutes=16))
         (original,) = settled["series"]
         (alternative,) = original["alternatives"]
         for candidate, version, error in (
@@ -376,3 +362,218 @@ def test_midnight_forecast_and_alternative_score_the_same_frozen_day(tmp_path):
             assert candidate["daily"]["evaluation_issue"] is None
             assert candidate["coverage"]["paired_hours"] == 24
         assert daily.read(day, "UTC") == record
+
+
+def _corrected_recorder_hours(start, pending, *, decrease=False):
+    """Supply a complete day of 0.5 kWh/h except one optionally falling cumulative reading."""
+    hours = []
+    for index in range(25):
+        total = 100 + index * 0.5
+        if decrease and index == 8:
+            total = 102
+        hours.append([(start + timedelta(hours=index - 1)).timestamp(), total, total])
+    return {
+        "request_version": pending["version"],
+        "entity_id": pending["entity_id"],
+        "unit": "kWh",
+        "hours": hours,
+    }
+
+
+def _quality_storage(tmp_path):
+    """Read physical immutable blocks, receipts and the currently accepted daily pointers."""
+    from sqlalchemy import select
+
+    from open_energy_planner.storage.adapters.lifecycle.schema import DOCUMENTS
+    from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import archive_engine
+
+    engine = archive_engine(tmp_path)
+    try:
+        with engine.connect() as connection:
+            rows = connection.execute(
+                select(DOCUMENTS.c.name, DOCUMENTS.c.payload).where(
+                    DOCUMENTS.c.namespace == "demand",
+                    DOCUMENTS.c.name.like("quality-%"),
+                )
+            ).all()
+        return dict(rows)
+    finally:
+        engine.dispose()
+
+
+async def _quality_source_views(client, headers):
+    """Read the actual original-plan and midnight Forecast Quality endpoints in that order."""
+    views = []
+    for suffix in ("synthetic-feedback-plan", "days/2026-06-15"):
+        async with client.get("/v1/forecast-quality/" + suffix, headers=headers) as response:
+            assert response.status == 200, await response.text()
+            (source,) = (await response.json())["series"]
+            views.append(source)
+    return tuple(views)
+
+
+def _assert_shared_measurement_views(views, hours):
+    """Both read sides use the same frozen candidate and accepted per-hour measurements."""
+    plan, daily = views
+    assert plan["forecast_version"] == daily["forecast_version"] == "synthetic-solar-original"
+    for source in views:
+        assert source["coverage"]["measured_hours"] == hours
+    fields = ("start", "end", "predicted_kwh", "measured_kwh")
+    assert [tuple(row[key] for key in fields) for row in plan["rows"]] == [
+        tuple(row[key] for key in fields) for row in daily["rows"]
+    ]
+
+
+def _seed_unusable_optional_satellite(tmp_path, start):
+    """Give this synthetic original a location and separately store an unusable satellite pointer."""
+    from open_energy_planner.forecast_quality.radiation import _cache_key
+    from open_energy_planner.storage.adapters.documents import SqlDocuments
+    from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
+
+    location = {"latitude": 52.0, "longitude": 5.0, "timezone": "UTC", "elevation": 0}
+    key = _cache_key(location, start, start + timedelta(days=1))
+    with closing(SqlPlanRepository(tmp_path)) as repository:
+        solar = SqlDocuments(repository.engine, "solar")
+        weather = SqlDocuments(repository.engine, "weather")
+        name = "forecast-synthetic-solar-original.json"
+        original = solar.read(name)
+        original["forecast"]["location"] = location
+        solar.write(name, original)
+        weather.write(key, ["synthetic unusable satellite pointer"])
+    return key
+
+
+async def _assert_mcp_receipt(client, read_token, daily):
+    """Compare the actual MCP read-only projection with its authenticated daily HTTP counterpart."""
+    async with client.post(
+        "/mcp",
+        headers={"Authorization": f"Bearer {read_token}"},
+        json={
+            "jsonrpc": "2.0",
+            "method": "tools/call",
+            "id": 1,
+            "params": {
+                "name": "get_forecast_quality",
+                "arguments": {"day": "2026-06-15", "source_id": "roof"},
+            },
+        },
+    ) as response:
+        assert response.status == 200
+        (source,) = (await response.json())["result"]["structuredContent"]["sources"]
+    assert source["coverage"] == daily["coverage"]
+    assert source["daily"] == daily["daily"]
+    assert source["model"] == daily["model"]
+    fields = ("start", "end", "predicted_kwh", "measured_kwh")
+    assert [tuple(row[key] for key in fields) for row in source["hours"]] == [
+        tuple(row[key] for key in fields) for row in daily["rows"]
+    ]
+    assert "Satellite archive unavailable" in source["irradiance"]["issue"]
+    assert all(row["satellite_w_m2"] is None for row in source["hours"])
+
+
+def _write_failure_after_two_quality_pointers(monkeypatch):
+    """Fail after two pointer flushes inside the same receipt transaction."""
+    from open_energy_planner.storage.adapters.documents import SqlDocuments
+
+    writes = []
+    write = SqlDocuments.write
+
+    def fail(documents, name, value):
+        """Simulate a storage failure without suppressing the actual preceding pointer writes."""
+        write(documents, name, value)
+        if name.startswith("quality-history-"):
+            writes.append(name)
+            if len(writes) == 2:
+                raise OSError("synthetic quality receipt outage")
+
+    monkeypatch.setattr(SqlDocuments, "write", fail)
+    return writes
+
+
+def test_new_recorder_receipt_is_shared_by_the_original_plan_and_day_routes(tmp_path, monkeypatch):
+    """A failed correction preserves both views. A cumulative decrease and subsequent recovery reach both views."""
+    from datetime import UTC
+
+    from open_energy_planner import app as app_module
+    from open_energy_planner.forecast_quality import api
+    from tests.database.support.archive import read_document
+
+    start = datetime(2026, 6, 15, tzinfo=UTC)
+    current = start + timedelta(days=1, hours=1, minutes=15)
+    seed(tmp_path, active=True, feedback=False)
+    satellite_key = _seed_unusable_optional_satellite(tmp_path, start)
+    satellite_payload = read_document(tmp_path, "weather", satellite_key)
+
+    class FixtureClock(datetime):
+        """Keep the original day inside the normal completed-hour admission window."""
+
+        @classmethod
+        def now(cls, tz=None):
+            """Read the current synthetic receive time without altering any evidence timestamp."""
+            return current.astimezone(tz)
+
+    monkeypatch.setattr(api, "datetime", FixtureClock)
+    monkeypatch.setattr(app_module, "datetime", FixtureClock)
+
+    async def scenario():
+        """Submit and read the actual HTTP contracts for the same registered source."""
+        nonlocal current
+        token = "forecast-quality-receipt-test-0123456789"
+        headers = {"Authorization": "Bearer " + token}
+        async with TestClient(
+            TestServer(create_app(tmp_path, token, source="home_assistant"))
+        ) as client:
+            response = await client.post(
+                "/v1/ha/catalogue", headers=headers, json=solar_meter_catalogue()
+            )
+            assert response.status == 200, await response.text()
+            async with client.post("/v1/mcp-access", headers=headers, json={}) as response:
+                assert response.status == 200
+                read_token = (await response.json())["token"]
+            original = await _quality_source_views(client, headers)
+            _assert_shared_measurement_views(original, 24)
+            first_payloads = _quality_storage(tmp_path)
+            response = await client.get("/v1/ha/requests", headers=headers)
+            pending = (await response.json())["forecast_quality_request"]
+            assert pending["entity_id"] == "sensor.synthetic_pv"
+            body = _corrected_recorder_hours(start, pending, decrease=True)
+
+            async def submit(receipt):
+                """Use the authenticated HTTP path for every attempt."""
+                return await client.post(
+                    "/v1/forecast-quality/history", headers=headers, json=receipt
+                )
+
+            with monkeypatch.context() as patch:
+                failed = _write_failure_after_two_quality_pointers(patch)
+                response = await submit(body)
+                assert response.status == 500, await response.text()
+            assert len(failed) == 2
+            assert _quality_storage(tmp_path) == first_payloads
+            assert await _quality_source_views(client, headers) == original
+
+            assert (await submit(body)).status == 200
+            corrected = await _quality_source_views(client, headers)
+            _assert_shared_measurement_views(corrected, 23)
+            assert all(source["rows"][7]["measured_kwh"] is None for source in corrected)
+            assert corrected[1]["daily"]["error_kwh"] is None
+            await _assert_mcp_receipt(client, read_token, corrected[1])
+            after_decrease = _quality_storage(tmp_path)
+            current += timedelta(hours=1)
+            response = await client.get("/v1/ha/requests", headers=headers)
+            pending = (await response.json())["forecast_quality_request"]
+            assert (await submit(_corrected_recorder_hours(start, pending))).status == 200
+            restored = await _quality_source_views(client, headers)
+            _assert_shared_measurement_views(restored, 24)
+            assert all(row["measured_kwh"] == 0.5 for row in restored[1]["rows"])
+            assert restored[1]["daily"]["measured_kwh"] == 12
+            await _assert_mcp_receipt(client, read_token, restored[1])
+            assert read_document(tmp_path, "weather", satellite_key) == satellite_payload
+            payloads = _quality_storage(tmp_path)
+            assert all(
+                payloads[name] == value
+                for name, value in (first_payloads | after_decrease).items()
+                if not name.startswith("quality-history-")
+            )
+
+    asyncio.run(scenario())
