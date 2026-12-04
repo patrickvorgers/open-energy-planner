@@ -12,7 +12,11 @@ from open_energy_planner.prices.storage.adapters.published import retain
 from open_energy_planner.savings.runtime import SavingsRuntime
 from open_energy_planner.savings.storage.adapters.sqlalchemy import SettlementStore, stamp
 from open_energy_planner.storage.adapters.documents import SqlDocuments
-from open_energy_planner.storage.adapters.lifecycle.schema import ACTIVATIONS, SCHEMA
+from open_energy_planner.storage.adapters.lifecycle.schema import (
+    ACTIVATION_CONTEXTS,
+    ACTIVATIONS,
+    SCHEMA,
+)
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
     SqlPlanRepository,
     archive_engine,
@@ -54,9 +58,9 @@ def settlement(request, tmp_path):
         plans.state["plan"] = document
         plans.save()
         with engine.begin() as connection:
-            connection.execute(
-                ACTIVATIONS.insert().values(activated_at=stamp(START), plan_id=document["plan_id"])
-            )
+            activation = {"activated_at": stamp(START), "plan_id": document["plan_id"]}
+            connection.execute(ACTIVATIONS.insert(), activation)
+            connection.execute(ACTIVATION_CONTEXTS.insert(), activation)
             retain(
                 connection,
                 (

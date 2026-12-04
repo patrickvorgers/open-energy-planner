@@ -636,14 +636,27 @@ def test_variable_point_still_rejects_a_vehicle_below_its_minimum(service):
 
 def test_reconnect_and_restart_never_reuse_a_previous_vehicle_assignment(service):
     """A new connection nonce or missing post-restart capture withdraws old car authorization."""
+    zone = "Europe/Amsterdam"
     service.receive(observations(service), NOW)
     service.assign(POINT, CAR, SESSION, NOW)
-    assert service.work(NOW, "Europe/Amsterdam")
+    assert service.work(NOW, zone)[0].vehicle_id == CAR
+    assert service.document(NOW, zone)["points"][0]["vehicle_id"] == CAR
+    history = service.request_history(catalogue())
+    assert {request["vehicle_id"] for request in history["requests"]} == {CAR, OTHER_CAR}
     restored = EVService(service.documents, service.consumers, service.appliances)
-    assert restored.work(NOW, "Europe/Amsterdam") == ()
+    assert restored.work(NOW, zone) == ()
+    assert restored.document(NOW, zone)["points"][0]["vehicle_id"] is None
+
     later = NOW + timedelta(seconds=5)
-    service.receive(observations(service, later, session=str(uuid4())), later)
-    assert service.work(later, "Europe/Amsterdam") == ()
+    new_session = str(uuid4())
+    service.receive(observations(service, later, session=new_session), later)
+    assert service.work(later, zone) == ()
+    point = service.document(later, zone)["points"][0]
+    assert point["actual"]["session_id"] == new_session
+    assert point["vehicle_id"] is None
+    assert point["status"] == "vehicle_unknown"
+    assert point["session_request_status"] is None
+    assert service.request_history(catalogue()) == history
     with pytest.raises(ValueError, match="fresh connected"):
         service.assign(POINT, CAR, SESSION, later)
 

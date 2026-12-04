@@ -45,6 +45,7 @@ from open_energy_planner.appliances.ev.telemetry import (
     TELEMETRY_KEY,
     configure_telemetry,
     empty_telemetry,
+    linked_vehicle,
     update_telemetry,
     vehicle_estimates,
 )
@@ -273,17 +274,22 @@ class EVService:
     def assign(self, point_id, vehicle_id, session_id, now):
         """Bind one explicitly identified car to the current connection only. Never infer the car."""
         rows = self.live(now)
-        point = next((row for row in rows if row["id"] == point_id), None)
-        configured = next((row for row in self.state["points"] if row["id"] == point_id), None)
-        if not point or point["connected"] is not True or point["session_id"] != session_id:
+        point = next((row for row in rows if row["id"] == point_id), {})
+        if point.get("connected") is not True or point["session_id"] != session_id:
             raise ValueError("A fresh connected charging session is required")
-        if vehicle_id is not None and vehicle_id not in configured["vehicle_ids"]:
-            raise ValueError("Vehicle is not allowed at this charge point")
-        if vehicle_id is not None and self._assigned_elsewhere(rows, point_id, vehicle_id):
-            raise ValueError("This vehicle is already assigned to another connected point")
+        if vehicle_id is not None:
+            self._validate_point_assignment(rows, point_id, vehicle_id)
         state = deepcopy(self.state)
         state["assignments"][point_id] = {"vehicle_id": vehicle_id, "session_id": session_id}
         self.commit(state)
+
+    def _validate_point_assignment(self, rows, point_id, vehicle_id):
+        """Check vehicle membership and uniqueness for a fresh connected session."""
+        configured = next((row for row in self.state["points"] if row["id"] == point_id), None)
+        if vehicle_id not in configured["vehicle_ids"]:
+            raise ValueError("Vehicle is not allowed at this charge point")
+        if self._assigned_elsewhere(rows, point_id, vehicle_id):
+            raise ValueError("This vehicle is already assigned to another connected point")
 
     def _assigned_elsewhere(self, rows, point_id, vehicle_id):
         """Detect a competing assignment within the same still-connected session."""
@@ -419,19 +425,17 @@ class EVService:
         if not self.energy_source_available(point):
             return None
         assigned = self.state["assignments"].get(point["id"], {})
-        if (
-            not actual
-            or actual["connected"] is not True
-            or assigned.get("session_id") != actual["session_id"]
-        ):
+        vehicle_id = linked_vehicle(actual or {}, assigned)
+        vehicle_observation = vehicles.get(vehicle_id)
+        if vehicle_observation is None or point["control"] == "read_only":
             return None
-        car, measured = vehicles.get(assigned.get("vehicle_id"), (None, {}))
-        if not car or measured.get("soc") is None or point["control"] == "read_only":
+        if vehicle_observation[1].get("soc") is None:
             return None
-        return self._requested_work(point, actual["session_id"], car, measured["soc"], now)
+        return self._requested_work(point, actual["session_id"], vehicle_observation, now)
 
-    def _requested_work(self, point, session_id, car, soc, now):
+    def _requested_work(self, point, session_id, vehicle_observation, now):
         """Project one current request onto the admitted equipment and live session."""
+        car, measured = vehicle_observation
         request = active_request(self.state, car["id"])
         if request is None:
             return None
@@ -453,7 +457,7 @@ class EVService:
             ready,
             deadline,
             car["capacity_kwh"],
-            soc,
+            measured["soc"],
             request["target_soc"],
             minimum,
             maximum,
@@ -586,6 +590,24 @@ class EVService:
         measured-power change starts a new episode. Unchanged refusal remains
         visible without repeatedly requesting the same early calculation.
         """
+        active = self._current_execution_step(plan, now)
+        live = {row["id"]: row for row in self.live(now)} if active else {}
+        if not live:
+            self.power_deviations.clear()
+            return False
+        captured_at = instant(self.report["at"])
+        if captured_at < instant(active["start"]):
+            self.power_deviations.clear()
+            return False
+        self._retain_power_deviations(live, active["devices"], captured_at)
+        return any(
+            not deviation["acknowledged"]
+            for deviation in self.confirmed_power_deviations(now).values()
+        )
+
+    @staticmethod
+    def _current_execution_step(plan, now):
+        """Find the commanded interval only while its plan is still valid."""
         active = next(
             (
                 step
@@ -594,25 +616,19 @@ class EVService:
             ),
             None,
         )
-        if active is None or now >= instant(plan["valid_until"]):
-            self.power_deviations.clear()
-            return False
-        live = {row["id"]: row for row in self.live(now)}
-        captured_at = instant(self.report["at"]) if live else None
-        if captured_at is None or captured_at < instant(active["start"]):
-            self.power_deviations.clear()
-            return False
+        if active is not None and now < instant(plan["valid_until"]):
+            return active
+        return None
+
+    def _retain_power_deviations(self, live, commands, captured_at):
+        """Refresh only episodes that still have current mismatched power evidence."""
         retained = {}
         for point in self.state["points"]:
             point_id = point["id"]
-            deviation = self._point_deviation(point_id, live, active["devices"], captured_at)
+            deviation = self._point_deviation(point_id, live, commands, captured_at)
             if deviation is not None:
                 retained[point_id] = deviation
         self.power_deviations = retained
-        return any(
-            not deviation["acknowledged"]
-            for deviation in self.confirmed_power_deviations(now).values()
-        )
 
     def _point_deviation(self, point_id, live, commands, captured_at):
         """Retain a continuing episode or start one from newly mismatched evidence."""
@@ -684,50 +700,39 @@ class EVService:
         Callers pass schedules and confirmed deviations only for an unexpired
         plan with the current EV revision. Use empty mappings otherwise.
         """
-        points = []
-        for point in self.state["points"]:
-            actual = live.get(point["id"], {})
-            assigned = self.state["assignments"].get(point["id"], {})
-            vehicle_id = (
-                assigned.get("vehicle_id")
-                if actual.get("connected") is True
-                and assigned.get("session_id") == actual.get("session_id")
-                else None
-            )
-            session_request = self.state["requests"].get(
-                self.telemetry["sessions"]
-                .get(point["id"], {})
-                .get("request_ids", {})
-                .get(vehicle_id)
-            )
-            status = self._point_status(point, actual, vehicle_id, session_request)
-            if status is None:
-                status = "ready" if point["id"] in plan.works else "soc_or_limits_unavailable"
-            schedule = plan.schedules.get(point["id"])
-            points.append(
-                {
-                    **point,
-                    "name": names.get(point["energy_entity"], "Charge point"),
-                    "actual": actual,
-                    "vehicle_id": vehicle_id,
-                    "session_request_status": session_request["status"]
-                    if session_request
-                    else None,
-                    "recognition": assigned,
-                    "energy_issue": self.telemetry["sessions"]
-                    .get(point["id"], {})
-                    .get("energy_issue"),
-                    "status": status,
-                    "execution_issue": (
-                        EXECUTION_DEVIATION_ADVICE if point["id"] in plan.deviations else None
-                    ),
-                    "schedule": schedule
-                    if schedule is not None
-                    and schedule.get("session_id") == actual.get("session_id")
-                    else None,
-                }
-            )
-        return points
+        return [
+            self._point_document(point, names, live.get(point["id"], {}), plan)
+            for point in self.state["points"]
+        ]
+
+    def _point_document(self, point, names, actual, plan):
+        """Describe only the identified vehicle and schedule for this live session."""
+        point_id = point["id"]
+        assigned = self.state["assignments"].get(point_id, {})
+        vehicle_id = linked_vehicle(actual, assigned)
+        checkpoint = self.telemetry["sessions"].get(point_id, {})
+        request_id = checkpoint.get("request_ids", {}).get(vehicle_id)
+        session_request = self.state["requests"].get(request_id)
+        status = self._point_status(point, actual, vehicle_id, session_request)
+        if status is None:
+            status = "ready" if point_id in plan.works else "soc_or_limits_unavailable"
+        schedule = plan.schedules.get(point_id)
+        if schedule is not None and schedule.get("session_id") != actual.get("session_id"):
+            schedule = None
+        return {
+            **point,
+            "name": names.get(point["energy_entity"], "Charge point"),
+            "actual": actual,
+            "vehicle_id": vehicle_id,
+            "session_request_status": session_request["status"] if session_request else None,
+            "recognition": assigned,
+            "energy_issue": checkpoint.get("energy_issue"),
+            "status": status,
+            "execution_issue": (
+                EXECUTION_DEVIATION_ADVICE if point_id in plan.deviations else None
+            ),
+            "schedule": schedule,
+        }
 
     def _vehicle_documents(self, vehicle_names, readings, now, timezone):
         """Expose current requests and defaults alongside accepted vehicle measurements."""

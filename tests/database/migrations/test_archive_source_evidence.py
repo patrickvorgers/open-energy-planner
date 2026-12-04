@@ -141,12 +141,12 @@ def test_verified_transfer_reopens_and_thins_with_original_context(settlement, t
         assert reopened.get_context("retire") == original_context
         documents = SqlDocuments(target, "savings")
         now = generated_at + timedelta(days=2)
-        assert thin(reopened, documents, now, "UTC") == 1
+        assert thin(documents, now, "UTC") == 1
         assert reopened.get_plan("earliest") == plan_documents["earliest"]
         assert reopened.get_plan("active") == plan_documents["active"]
         assert reopened.get_plan("retire") is None
         assert reopened.get_context("retire") == original_context
-        assert thin(reopened, documents, now, "UTC") == 0
+        assert thin(documents, now, "UTC") == 0
         assert original_repository.get_plan("retire") == plan_documents["retire"]
     finally:
         source.dispose()

@@ -110,6 +110,16 @@ def _current_step(steps, now):
     )
 
 
+def _requested_devices(rows, device_id):
+    """Select the requested command or measurement evidence before the response limit."""
+    if device_id is None:
+        return rows
+    selected = [row for row in rows if row["device_id"] == device_id]
+    if not selected:
+        raise PlanningToolError("No current plan or measurement evidence for that device ID.")
+    return selected
+
+
 def execution_status(planning, *, device_id=None, now=None):
     """Read one current plan and fresh evidence without scheduling or applying commands."""
     state, _, plan = command_mode(planning.repository, planning.live)
@@ -118,9 +128,7 @@ def execution_status(planning, *, device_id=None, now=None):
     step = _current_step(steps, now)
     batteries = _battery_rows(planning.live, _command_rows(step, "battery"), now)
     rows = [*batteries, *_ev_rows(planning.ev, steps, _command_rows(step, "ev"), now)]
-    selected = [row for row in rows if device_id is None or row["device_id"] == device_id]
-    if device_id is not None and not selected:
-        raise PlanningToolError("No current plan or measurement evidence for that device ID.")
+    selected = _requested_devices(rows, device_id)
     plan_id = plan["plan_id"] if plan else None
     acknowledged = state["acknowledged_plan"]
     return {

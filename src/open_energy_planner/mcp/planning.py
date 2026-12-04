@@ -35,8 +35,9 @@ def _end(interval):
     return _instant(interval["start"]) + timedelta(hours=interval["duration_h"])
 
 
-def _segment(interval, flow, rates, start, end):
-    """Project only the energy and original prices within the selected quarter."""
+def _segment(interval, flow, rates, coverage):
+    """Project only the energy and original prices within the covered time range."""
+    start, end = coverage
     fraction = (end - start) / (_end(interval) - _instant(interval["start"]))
     return {
         "start": start.isoformat(),
@@ -73,7 +74,7 @@ def _interval_segments(plan, start, end):
                 ),
                 {},
             )
-            yield _segment(interval, flow, rates, covered_start, covered_end)
+            yield _segment(interval, flow, rates, (covered_start, covered_end))
 
 
 def _ev_report(ev, now, plan_snapshot):

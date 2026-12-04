@@ -105,11 +105,9 @@ PLANS = archive_table(
     Column("solution_status", String(IDENTITY_LENGTH), nullable=False),
 )
 Index("oep_plan_chronology", PLANS.c.generated_at, PLANS.c.plan_id)
-ARCHIVE_INCOMING_INDEXES = (
-    Index("oep_plan_record_reference", PLANS.c.record_ref),
-    Index("oep_part_record_reference", PARTS.c.record_ref),
-    Index("oep_part_value_reference", PARTS.c.value_ref),
-)
+Index("oep_plan_record_reference", PLANS.c.record_ref)
+Index("oep_part_record_reference", PARTS.c.record_ref)
+Index("oep_part_value_reference", PARTS.c.value_ref)
 STATE = archive_table(
     "oep_archive_state",
     Column("id", Integer, primary_key=True),
