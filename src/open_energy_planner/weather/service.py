@@ -118,10 +118,14 @@ def register(
                 weather_logger = BackgroundLog(_LOGGER, "Live weather refresh")
                 events = app.get(EVENTS)
 
+                def owns_live_weather(location):
+                    """Match the current site and an enabled live weather consumer."""
+                    return _location_matches(live, location) and needs_live_weather()
+
                 async def install_weather(location, weather):
                     """Archive and publish the response only while its installation still matches."""
                     async with lock:
-                        if not (_location_matches(live, location) and needs_live_weather()):
+                        if not owns_live_weather(location):
                             return False
                         (
                             rows,
@@ -200,23 +204,23 @@ def register(
                 async def report_live_failure(location, activity, error):
                     """Report failure only while that request owns the active weather target."""
                     async with lock:
-                        current = bool(_location_matches(live, location) and needs_live_weather())
+                        current = bool(owns_live_weather(location))
+                        tracked = activity is not None and activity in events.running
                         if current:
+                            invalid = isinstance(error, ValueError)
                             weather_logger.exception(
                                 "Existing forecasts keep their original validity.",
                                 retry_seconds=WEATHER_RETRY_SECONDS,
-                                expected=isinstance(error, ValueError),
-                                reason="invalid weather data"
-                                if isinstance(error, ValueError)
-                                else None,
+                                expected=invalid,
+                                reason="invalid weather data" if invalid else None,
                             )
-                            if activity and activity in events.running:
+                            if tracked:
                                 events.availability(
                                     "solar-weather",
                                     Health.DEGRADED,
                                     "Live weather refresh failed. Check forecast validity.",
                                 )
-                    if activity and activity in events.running:
+                    if tracked:
                         if current:
                             await events.finish(
                                 activity,
@@ -231,11 +235,7 @@ def register(
                     """Publish only a deadline that still belongs to the configured site."""
                     if not events:
                         return
-                    if (
-                        due is not None
-                        and _location_matches(live, location)
-                        and needs_live_weather()
-                    ):
+                    if due is not None and owns_live_weather(location):
                         events.scheduled(
                             "solar-weather",
                             "weather",
@@ -246,15 +246,27 @@ def register(
                     else:
                         events.withdraw("solar-weather")
 
+                async def refresh_scheduled_weather(target, due, now):
+                    """Perform due provider I/O outside the lock and publish only a current schedule."""
+                    if target is not None and (due is None or now >= due):
+                        due = await refresh_weather(target, now)
+                    async with lock:
+                        schedule_weather(target, due)
+                    return due
+
+                def live_weather_target():
+                    """Capture the installation site and the enabled provider target together."""
+                    location = live.report.location if live.report else None
+                    return location, location if needs_live_weather() else None
+
                 async def update_weather():
-                    """Fetch one live run for configured forecasts at the current HA location."""
+                    """Capture the active weather target and keep its refresh deadline."""
                     last_location = target = due = None
                     last_history_start = None
                     while True:
                         now = datetime.now(UTC)
                         async with lock:
-                            location = live.report.location if live.report else None
-                            configured_target = location if needs_live_weather() else None
+                            location, configured_target = live_weather_target()
                             if location != last_location:
                                 archive.clear()
                                 receive_live_weather(location, (), {}, None, None, None)
@@ -266,10 +278,7 @@ def register(
                             history_start = oldest_history()
                             if history_start != last_history_start:
                                 last_history_start, due = history_start, now
-                        if target is not None and (due is None or now >= due):
-                            due = await refresh_weather(target, now)
-                        async with lock:
-                            schedule_weather(target, due)
+                        due = await refresh_scheduled_weather(target, due, now)
                         await asyncio.sleep(poll_seconds)
 
                 async def import_original_runs(location, now, history_logger):
