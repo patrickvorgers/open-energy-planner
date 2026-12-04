@@ -950,14 +950,12 @@ incomplete training retains usable same-binding fits. Original demand forecasts
 keep the exact issued values, model label and weather reference after a fit is
 replaced.
 Transactional document metadata and incoming-reference indexes support bounded
-30-day expiry of unused forecast/diagnostic families. Legacy index initialization
-gives old documents a new grace period. Retained plan values, daily quality
+30-day expiry of unused forecast/diagnostic families. The write paths maintain
+the complete reference index. Retained plan values, daily quality
 contexts and current pointers protect all dependencies. This does not replace
 historical quality evidence with newly computed summaries or shrink SQLite files.
 
-No OEP version has been released: development JSON files and older development
-schemas have no migration/conversion path. Test installations are reconfigured
-manually. Supported migration transfers all current-schema OEP tables between
+The shared archive has one [database version and registry](../docs/development/DATABASE-SCHEMA.md#schema-version-changes). Unreleased development data is prepared outside the app. Supported cross-backend transfer copies all current-schema OEP tables between
 backends, verifies content and permits restarting with the source unavailable.
 Bootstrap connection settings, access tokens, certificates and technical logs stay
 outside the database. Settlement ingestion and measured Savings use the same active database. Full backup/restore acceptance remains a separate release gate.

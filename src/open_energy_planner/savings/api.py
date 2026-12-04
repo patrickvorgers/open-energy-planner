@@ -20,7 +20,7 @@ from open_energy_planner.runtime.diagnostics.logging import (
 
 from ..storage.adapters.documents import SqlDocuments
 from ..storage.adapters.lifecycle.document_retention import maintain_documents
-from ..storage.adapters.lifecycle.retention import recompress, thin
+from ..storage.adapters.lifecycle.retention import thin
 from ..storage.writes import complete_write
 from .daily import (
     TIMEZONE_PAUSE_MESSAGE,
@@ -590,16 +590,13 @@ def register(
         async with mutation_lock:
             if site:
                 cancelled = await complete_write(
-                    thin, plans, runtime.documents, datetime.now(UTC), site.timezone
+                    thin, runtime.documents, datetime.now(UTC), site.timezone
                 )
                 if cancelled:
                     raise cancelled
-            cancelled = await complete_write(recompress, runtime.documents)
-            if cancelled:
-                raise cancelled
 
     async def maintain_financial_archive(site, last_maintenance_failure):
-        """Thin plans and recompress recipes without losing committed daily results."""
+        """Thin plans without losing committed daily results."""
         try:
             await maintain_retained_financial_inputs(site)
             if last_maintenance_failure is not None:

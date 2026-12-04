@@ -269,28 +269,6 @@ target is 0 W for that mode and inapplicable during `inactive`. The Optimizer
 strip reads the selected plan's mode directly. Synthetic development planning
 uses the same installation model and wire contract.
 
-#### One-time grid command format update
-
-1. Stop OEP and any other archive writer. Keep the previous matched app and
-   integration and take a consistent backup of the active database and OEP
-   configuration. For SQLite, preserve a consistent copy that includes any
-   committed WAL contents. For a database server, use its consistent backup procedure.
-2. From the new source checkout with OEP installed, run
-   `python -m script.app.convert_grid_control_mode DATA_DIRECTORY`. Use the
-   existing OEP data directory with its `archive-backend.json`. The tool checks
-   archive content hashes and reports affected plans and contexts. Compare the
-   counts with the expected archive before proceeding.
-3. Run the same command with `--apply`. One transaction changes the old boolean
-   to the mode, updates schema-2 plan documents to schema 3 and verifies the
-   rewritten content. Run the command without `--apply` again to confirm both
-   counts are zero. Plan IDs, activation history, input hashes, costs and
-   energy flows are preserved.
-4. Start the new app and load the integration from the same build. The release
-   identity check blocks new commands during a mismatched deployment. Verify a
-   new active plan, the Grid virtual sensors and a retained plan in Planning.
-   Restore the database and configuration backup and both previous components
-   together if you need to roll back. The conversion has no startup entry point.
-
 Each battery gets its own virtual power target. Only controllable PV sources get
 an enabled-target entity. Configured devices remain visible before a plan exists,
 with unavailable command values. Pause, expiry and core input failure revoke

@@ -10,7 +10,7 @@ _engine_locks = WeakKeyDictionary()
 
 @contextmanager
 def lifecycle_transaction(engine):
-    """Hold one reentrant engine guard until commit or rollback, including lazy context writes.
+    """Hold one reentrant engine guard until commit or rollback.
 
     Plan publication, document stores, activity retention, settlement and price
     selection must not interleave existence checks with another writer. The guard

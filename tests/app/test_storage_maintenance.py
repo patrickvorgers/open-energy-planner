@@ -264,7 +264,7 @@ def test_candidate_checks_rollback_probe_and_preserve_source_recovery(tmp_path):
     """Startup validation neither retains its write probe nor modifies durable source selection."""
     from sqlalchemy import select
 
-    from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import META
+    from open_energy_planner.storage.adapters.lifecycle.schema import META
 
     journal(tmp_path)
     engine = check_candidate(tmp_path, None)

@@ -1,0 +1,62 @@
+"""Own the active database version and the conversion path between released schemas."""
+
+from collections.abc import Callable
+
+from sqlalchemy import inspect, select
+from sqlalchemy.engine import Connection
+
+from .schema import META, SCHEMA
+
+SCHEMA_VERSION = 2
+SCHEMA_META_ID = 1
+
+# Keys are source versions. A function advances exactly one version.
+SCHEMA_CONVERSIONS: dict[int, Callable[[Connection], None]] = {}
+
+
+def read_schema_version(connection):
+    """Read the singleton independently of other probe rows in the metadata table."""
+    return connection.scalar(select(META.c.version).where(META.c.id == SCHEMA_META_ID))
+
+
+def _create_baseline(connection, existing_tables, required):
+    """Permit creating a schema only when no application data requires an explicit conversion."""
+    if required or any(
+        connection.execute(select(table).limit(1)).first() is not None
+        for table in SCHEMA.tables.values()
+        if table.name in existing_tables
+    ):
+        raise OSError("Active archive metadata is missing. Restore it before starting")
+    SCHEMA.create_all(connection)
+    connection.execute(META.insert().values(id=SCHEMA_META_ID, version=SCHEMA_VERSION))
+
+
+def _apply_conversions(connection, version):
+    """Validate the entire path first and advance metadata only after each conversion returns."""
+    if (
+        type(version) is not int
+        or not 0 < version < SCHEMA_VERSION
+        or any(source not in SCHEMA_CONVERSIONS for source in range(version, SCHEMA_VERSION))
+    ):
+        raise ValueError(
+            "Unsupported archive schema version. Prepare the archive before starting this build"
+        )
+    for source in range(version, SCHEMA_VERSION):
+        SCHEMA_CONVERSIONS[source](connection)
+        connection.execute(
+            META.update().where(META.c.id == SCHEMA_META_ID).values(version=source + 1)
+        )
+
+
+def prepare_archive_schema(connection, *, required):
+    """Validate an existing archive or initialize an empty one in the caller's transaction."""
+    existing_tables = set(inspect(connection).get_table_names())
+    version = read_schema_version(connection) if META.name in existing_tables else None
+    if version is None:
+        _create_baseline(connection, existing_tables, required)
+        return
+    if version != SCHEMA_VERSION:
+        _apply_conversions(connection, version)
+        existing_tables = set(inspect(connection).get_table_names())
+    if not SCHEMA.tables.keys() <= existing_tables:
+        raise OSError("Active archive schema is incomplete. Restore it before starting")
