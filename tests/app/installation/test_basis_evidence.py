@@ -135,6 +135,44 @@ def test_measured_hold_and_completion_change_the_real_planning_directive():
         engine.dispose()
 
 
+def test_rolling_calibration_deadline_does_not_invalidate_forecast_version():
+    """Ordinary captures move the search deadline without asking for an extra solve."""
+    start = datetime(2026, 11, 24, 10, 7, tzinfo=UTC)
+    battery = InstalledBattery(
+        "battery",
+        "inverter",
+        "sensor.soc",
+        "sensor.battery",
+        5,
+        3500,
+        3500,
+        calibration_enabled=True,
+    )
+    settings = Installation(
+        "sensor.grid", 3000, 4000, (SolarInverter("inverter", 4000, 0.95),), (battery,)
+    )
+    solar = SimpleNamespace(
+        store=SimpleNamespace(issue=None), configuration=SolarConfiguration((), ()), forecast=None
+    )
+    source, configuration, report = forecast_basis(start, solar, settings=settings)
+    engine = create_engine("sqlite://")
+    try:
+        SCHEMA.create_all(engine)
+        calibration = BatteryCalibration(SqlDocuments(engine, "installation"))
+        calibration.install(calibration.configured(settings, start - timedelta(days=15)))
+        source.store.calibration = calibration
+        first = source.current(configuration, start, report=report)
+        refreshed_at = start + timedelta(seconds=20)
+        refreshed = source.current(configuration, refreshed_at, report=report)
+        assert first.problem.batteries[0].calibration_due_at == start + timedelta(hours=48)
+        assert refreshed.problem.batteries[0].calibration_due_at == refreshed_at + timedelta(
+            hours=48
+        )
+        assert refreshed.forecast_version == first.forecast_version
+    finally:
+        engine.dispose()
+
+
 def _assert_published_hold(basis, start, hold_until):
     """Solve the first quarter, validate executable watts and restore the archived deadline."""
     problem = replace(basis.problem, intervals=basis.problem.intervals[:1])

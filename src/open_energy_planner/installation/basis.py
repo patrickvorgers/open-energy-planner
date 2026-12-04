@@ -138,7 +138,7 @@ def _forecast_deadline(load, pv, source_ids):
 
 
 def _basis_version(settings, load, solar_version, states):
-    """Bind the basis to exact forecast identities and active per-battery directives."""
+    """Use directive transitions for replanning and retain moving bounds in the problem."""
     return version(
         (
             settings.version,
@@ -152,10 +152,6 @@ def _basis_version(settings, load, solar_version, states):
                     if unit.calibration_hold_until
                     else None,
                     unit.calibration_hold_hours,
-                    unit.calibration_due_at.isoformat() if unit.calibration_due_at else None,
-                    unit.calibration_earliest_at.isoformat()
-                    if unit.calibration_earliest_at
-                    else None,
                 )
                 for unit in states
             ),
@@ -196,7 +192,6 @@ class InstallationBasisSource:
                     if charge or hold_until is not None
                     else None,
                     calibration_due_at=window_end,
-                    calibration_earliest_at=now if charge else None,
                 )
             )
         return states

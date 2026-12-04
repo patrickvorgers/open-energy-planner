@@ -14,7 +14,9 @@ from .recovery import set_time_budget
 
 CALIBRATION_PRIORITY_TOLERANCE = 1e-8
 CALIBRATION_PROBE_SECONDS = 1.0
+CALIBRATION_PROBE_ATTEMPT_SECONDS = 0.35
 CALIBRATION_COST_SEED_SECONDS = 0.6
+CALIBRATION_COST_SEED_BUDGET_FRACTION = 0.1
 
 
 def _minimum_charge_seconds(battery):
@@ -200,7 +202,7 @@ def _zero_penalty_witness(model, bindings, financial, deadline):
             break
         try:
             _set_probe_bounds(native, choices, selected)
-            set_time_budget(native, min(remaining, 0.35))
+            set_time_budget(native, min(remaining, CALIBRATION_PROBE_ATTEMPT_SECONDS))
             if native.run() != highspy.HighsStatus.kError:
                 candidate = native.getSolution()
                 if (
@@ -217,7 +219,10 @@ def _zero_penalty_witness(model, bindings, financial, deadline):
 def _cost_seed(native, financial, witness, deadline):
     """Use spare time to improve the feasible incumbent while its hold is fixed."""
     columns = list(witness.col_value)
-    remaining = min(CALIBRATION_COST_SEED_SECONDS, (deadline - perf_counter()) / 10)
+    remaining = min(
+        CALIBRATION_COST_SEED_SECONDS,
+        (deadline - perf_counter()) * CALIBRATION_COST_SEED_BUDGET_FRACTION,
+    )
     if remaining <= 0:
         return columns
     native.setObjective(*financial)
