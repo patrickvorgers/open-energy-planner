@@ -16,13 +16,28 @@ VERIFIER = "p" * 64
 INGRESS = {"X-Ingress-Path": "/api/hassio_ingress/test_token", "Origin": ORIGIN}
 
 
-async def _start_flow(public, resource, oauth):
-    """Discover the app-owned issuer, register and open the real approval handoff."""
+async def _discover(public, resource, oauth):
+    """Read the exact metadata and challenge the Access page uses to verify this installation."""
+    metadata = "/.well-known/oauth-protected-resource" + resource
     async with public.get(resource) as denied:
         assert denied.status == 401
-        assert resource in denied.headers["WWW-Authenticate"]
-    async with public.get("/.well-known/oauth-authorization-server" + oauth) as discover:
-        assert (await discover.json())["issuer"] == ORIGIN + oauth
+        assert f'resource_metadata="{ORIGIN}{metadata}"' in denied.headers["WWW-Authenticate"]
+    async with public.get(metadata) as response:
+        assert response.status == 200
+        details = await response.json()
+    assert details["resource"] == ORIGIN + resource
+    assert details["authorization_servers"] == [ORIGIN + oauth]
+    assert details["installation_proof"]
+    async with public.get("/.well-known/oauth-authorization-server" + oauth) as response:
+        assert response.status == 200
+        server = await response.json()
+    assert server["issuer"] == ORIGIN + oauth
+    assert server["code_challenge_methods_supported"] == ["S256"]
+
+
+async def _start_flow(public, resource, oauth):
+    """Discover the app-owned issuer, register and open the real approval handoff."""
+    await _discover(public, resource, oauth)
     async with public.post(oauth + "/register", json={"redirect_uris": [CALLBACK]}) as register:
         assert register.status == 201
         client_id = (await register.json())["client_id"]

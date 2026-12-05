@@ -144,6 +144,44 @@ def _complete_evidence_rows(document, key, message):
     return rows
 
 
+def _parked_ready_candidate(client, root, run):
+    """Recognize only a successful admission-only attempt with the explicit parked step."""
+    if run.get("run_attempt") != 1 or (run.get("status"), run.get("conclusion")) != (
+        "completed",
+        "success",
+    ):
+        return False
+    if run.get("path") != WORKFLOW_PATH or run.get("event") != "pull_request":
+        return False
+    if not all(
+        run.get(field, {}).get("full_name") == root.removeprefix("repos/")
+        for field in ("repository", "head_repository")
+    ):
+        return False
+    run_id = positive_id(run.get("id"))
+    path = f"{root}/actions/runs/{run_id}/attempts/1/jobs?per_page={API_PAGE_SIZE}"
+    jobs = _complete_evidence_rows(client.get(path), "jobs", "Incomplete parked candidate evidence")
+    if not all(
+        (job.get("run_id"), job.get("run_attempt"), job.get("head_sha"))
+        == (run_id, 1, run.get("head_sha"))
+        for job in jobs
+    ):
+        raise VerificationError("Parked candidate job identity mismatch")
+    active = [job for job in jobs if job.get("conclusion") != "skipped"]
+    if len(active) != 1 or (
+        active[0].get("name"),
+        active[0].get("status"),
+        active[0].get("conclusion"),
+    ) != ("candidate / Candidate and pre-build checks", "completed", "success"):
+        return False
+    steps = active[0].get("steps", [])
+    parked = [step for step in steps if step.get("name") == "Parked before heavy candidate CI"]
+    return len(parked) == 1 and (parked[0].get("status"), parked[0].get("conclusion")) == (
+        "completed",
+        "success",
+    )
+
+
 def _latest_candidate_run(client, root, head_sha):
     """Select the newest complete run list without hiding later failures or pending work."""
     runs = client.get(
@@ -159,7 +197,12 @@ def _latest_candidate_run(client, root, head_sha):
         == len(candidates),
         "Ambiguous candidate run evidence",
     )
-    return max(candidates, key=lambda candidate: positive_id(candidate["run_number"]))
+    for candidate in sorted(
+        candidates, key=lambda row: positive_id(row["run_number"]), reverse=True
+    ):
+        if not _parked_ready_candidate(client, root, candidate):
+            return candidate
+    raise VerificationError(message)
 
 
 def _candidate_quality_steps(client, root, run_attempt, head_sha):
