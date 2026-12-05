@@ -38,13 +38,14 @@ def _registered_source_names(hass, source):
         return ()
     state = hass.states.get(source)
     entry = er.async_get(hass).async_get(source)
-    physical = dr.async_get(hass).async_get(entry.device_id) if entry and entry.device_id else None
+    device_id = getattr(entry, "device_id", None)
+    physical = dr.async_get(hass).async_get(device_id) if device_id else None
     return (
-        physical.name_by_user if physical else None,
-        physical.name if physical else None,
-        state.name if state else None,
-        entry.name if entry else None,
-        entry.original_name if entry else None,
+        getattr(physical, "name_by_user", None),
+        getattr(physical, "name", None),
+        getattr(state, "name", None),
+        getattr(entry, "name", None),
+        getattr(entry, "original_name", None),
     )
 
 

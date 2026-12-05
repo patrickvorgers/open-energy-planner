@@ -1,6 +1,7 @@
 """Read and resolve one bounded page of retained document families."""
 
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import datetime
 
 from sqlalchemy import and_, func, or_, select
@@ -21,6 +22,15 @@ from .schema import (
     DOCUMENTS,
     VALUES,
 )
+
+
+@dataclass(frozen=True)
+class DocumentExpiryPage:
+    """Share the seek boundary and deletion budget across one retention transaction."""
+
+    cutoff: str
+    limit: int
+    after: list[str] | None
 
 
 def _family_keys(namespace, identity, candidates):
@@ -150,15 +160,16 @@ def _protection(connection, candidates):
     return protected, internal
 
 
-def _selected_families(rows, families, protection, cutoff, limit, cursor):
+def _selected_families(rows, families, protection, page):
     """Preserve seek order and let an expired owner release a later family in this page."""
     protected, incoming = protection
+    cursor = page.after
     removed = set()
     for row in rows:
         namespace, identity = row["namespace"], row["identity"]
         family = families.get((namespace, identity), ())
-        names = _old_names(namespace, identity, family, cutoff)
-        if len(removed) + len(names) > limit:
+        names = _old_names(namespace, identity, family, page.cutoff)
+        if len(removed) + len(names) > page.limit:
             break
         cursor = [row["kind"], row["created_at"], namespace, row["name"]]
         members = {(namespace, name) for name in names}
@@ -171,12 +182,12 @@ def _selected_families(rows, families, protection, cutoff, limit, cursor):
         removed.update(members)
         families.pop((namespace, identity))
     else:
-        if len(rows) < limit:
+        if len(rows) < page.limit:
             cursor = None
     return removed, cursor
 
 
-def expired_document_page(connection, rows, cutoff, limit, cursor):
+def expired_document_page(connection, rows, page):
     """Resolve the bounded candidate page against the pre-delete reference state."""
     candidates = defaultdict(set)
     for row in rows:
@@ -190,7 +201,5 @@ def expired_document_page(connection, rows, cutoff, limit, cursor):
         rows,
         _families(connection, candidates),
         _protection(connection, candidates),
-        cutoff,
-        limit,
-        cursor,
+        page,
     )

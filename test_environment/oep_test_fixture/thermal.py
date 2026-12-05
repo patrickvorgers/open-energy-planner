@@ -50,8 +50,8 @@ class BoilerSimulation:
         self.entry = entry
         self.store = store
         self.ids = ids
-        self.temperature_c = self._saved_number(saved, "temperature_c", 55, AMBIENT_C, MAXIMUM_C)
-        self.energy_kwh = self._saved_number(saved, "energy_kwh", 0, 0, 1e12)
+        self.temperature_c = self._saved_number(saved, "temperature_c", 55, (AMBIENT_C, MAXIMUM_C))
+        self.energy_kwh = self._saved_number(saved, "energy_kwh", 0, (0, 1e12))
         self.initial_kwh = self.energy_kwh
         self.requested = False
         self.thermostat_on = False
@@ -60,8 +60,9 @@ class BoilerSimulation:
         self.timezone = ZoneInfo(hass.config.time_zone)
 
     @staticmethod
-    def _saved_number(saved, key, default, minimum, maximum):
+    def _saved_number(saved, key, default, bounds):
         """Keep invalid fixture storage from producing invalid HA measurements."""
+        minimum, maximum = bounds
         value = (saved or {}).get(key, default)
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             return default

@@ -174,29 +174,37 @@ def prioritize_calibration(model, deadline):
     remaining = deadline - perf_counter()
     if remaining <= 0:
         return "battery_calibration_time_limit"
+    columns, failure = _prove_calibration_penalty(native, penalties, remaining)
+    if failure is not None:
+        return failure
+    seed = highspy.HighsSolution()
+    seed.col_value, seed.value_valid = columns, True
+    if native.setSolution(seed) != highspy.HighsStatus.kOk:
+        raise ValueError("Rejected feasible calibration seed")
+    return None
+
+
+def _prove_calibration_penalty(native, penalties, remaining):
+    """Freeze the proven native penalty and restore the monetary objective even on failure."""
     objective, sense = native.getObjective()
     penalty = sum(missed * (len(penalties) + 1) + timing for missed, timing in penalties)
     try:
         set_time_budget(native, remaining)
         native.setObjective(penalty)
         if native.run() == highspy.HighsStatus.kError:
-            return "battery_calibration_native_error"
+            return None, "battery_calibration_native_error"
         status = native.getModelStatus()
         if status != highspy.HighsModelStatus.kOptimal:
-            return (
+            return None, (
                 "battery_calibration_time_limit"
                 if status == highspy.HighsModelStatus.kTimeLimit
                 else "battery_calibration_unproven"
             )
         optimum = native.getObjectiveValue()
         if not isfinite(optimum):
-            return "battery_calibration_native_error"
+            return None, "battery_calibration_native_error"
         columns = list(native.getSolution().col_value)
         native.addConstr(penalty <= optimum + CALIBRATION_PRIORITY_TOLERANCE)
     finally:
         native.setObjective(objective, sense)
-    seed = highspy.HighsSolution()
-    seed.col_value, seed.value_valid = columns, True
-    if native.setSolution(seed) != highspy.HighsStatus.kOk:
-        raise ValueError("Rejected feasible calibration seed")
-    return None
+    return columns, None
