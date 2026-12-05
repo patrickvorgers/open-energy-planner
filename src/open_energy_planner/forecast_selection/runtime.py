@@ -3,7 +3,7 @@
 import logging
 from contextlib import contextmanager
 from copy import deepcopy
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import datetime, timedelta
 from threading import Event
 
@@ -31,16 +31,26 @@ FAILED_CAPTURE_RETRY_MINUTES = 5
 _LOGGER = logging.getLogger(__name__)
 
 
-def variants(installation, demand, solar, contract, strategy, counter_version=None):
+@dataclass(frozen=True)
+class FamilyRevisions:
+    """Keep the installation and financial identities bound to each candidate family."""
+
+    installation: str
+    contract: str
+    strategy: str
+    counters: str | None = None
+
+
+def variants(demand, solar, revisions):
     """Describe each existing challenger without adding user-facing ML configuration."""
     context = {
         "policy": SELECTION_POLICY,
-        "installation": installation.version,
+        "installation": revisions.installation,
         "demand": demand.configuration.version,
         "solar": solar.configuration.version,
-        "contract": contract.version,
-        "counters": counter_version,
-        "strategy": str(strategy),
+        "contract": revisions.contract,
+        "counters": revisions.counters,
+        "strategy": str(revisions.strategy),
         "location": asdict(solar.location) if solar.location else None,
     }
     rows = [

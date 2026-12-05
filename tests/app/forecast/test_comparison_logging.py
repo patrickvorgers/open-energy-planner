@@ -44,7 +44,11 @@ def test_comparison_worker_waits_for_readable_storage_before_reporting_recovery(
     monkeypatch.setattr(api, "variants", lambda *_arguments: [choice])
     installation = SimpleNamespace(
         current=SimpleNamespace(
-            inverters=(), batteries=(), import_limit_w=1000, export_limit_w=1000
+            version="installation",
+            inverters=(),
+            batteries=(),
+            import_limit_w=1000,
+            export_limit_w=1000,
         ),
         issue=None,
     )

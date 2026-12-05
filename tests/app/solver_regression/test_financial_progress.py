@@ -10,7 +10,7 @@ import pytest
 from open_energy_planner.installation.validation import validate
 from open_energy_planner.optimization.adapters.highs import HighsSolver
 from open_energy_planner.optimization.adapters.highs.progress import FinancialProgress
-from open_energy_planner.optimization.domain import SolveOptions, Status
+from open_energy_planner.optimization.domain import SolveOptions, SolvePhase, Status
 from tests.app.solver_regression.cases import CORE
 
 
@@ -49,7 +49,14 @@ def test_native_progress_leaves_independent_negative_cost_and_budget_unchanged(m
     """Buying at 0.12 and selling at 0.40 retains the independent -0.28 result with broken telemetry."""
     if broken:
         monkeypatch.setattr(FinancialProgress, "observe", lambda *_: None)
-    result = HighsSolver().solve(CORE[0].problem, SolveOptions(time_limit_s=7))
+    phases = []
+    result = HighsSolver(observe_progress=phases.append).solve(
+        CORE[0].problem, SolveOptions(time_limit_s=7)
+    )
+    native_reports = [
+        report.financial_candidate_seen for report in phases if report.phase == SolvePhase.FINANCIAL
+    ]
+    assert native_reports == ([False] if broken else [False, True])
     assert result.status == Status.OPTIMAL
     assert validate(CORE[0].problem, result.plan).objective == pytest.approx(-0.28)
     assert result.time_limit_seconds == 7

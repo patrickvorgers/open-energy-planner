@@ -134,6 +134,8 @@ def register(app, engine, notifications, timezone):
 
     async def history(request):
         """Return the browser history page after draining pending activity writes."""
+        # A later publication may not be visible to this database read.
+        cursor = events.activity_cursor
         result = await read_day(
             day=request.query.get("day"),
             limit=request.query.get("limit", "100"),
@@ -141,7 +143,9 @@ def register(app, engine, notifications, timezone):
             kind=request.query.get("kind"),
             flush=True,
         )
-        return web.json_response(result, headers={"Cache-Control": "no-store"})
+        return web.json_response(
+            {**result, "activity_cursor": cursor}, headers={"Cache-Control": "no-store"}
+        )
 
     async def subscribe(request):
         """A bounded long poll accepts bearer headers and keeps credentials out of URLs."""

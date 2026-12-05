@@ -4,21 +4,28 @@ import asyncio
 import logging
 
 import pytest
-from aiohttp import ClientSession, web
+from aiohttp import web
 
 from open_energy_planner import supervisor
 from open_energy_planner.pairing import Pairing
 from tests.ha_contract.support.connection import server
+from tests.ha_contract.support.supervisor import supervisor_session
 
 
 async def _authenticate_test_connection(connection, active_failure, token, private_error):
     """Emit the requested handshake outcome before observing any integration command."""
+    if active_failure == "challenge_timeout":
+        await connection.receive()
+        return False
     if active_failure == "handshake":
         await connection.send_json({"type": "unexpected", "message": private_error})
         await connection.close()
         return False
     await connection.send_json({"type": "auth_required"})
     assert await connection.receive_json() == {"type": "auth", "access_token": token}
+    if active_failure == "auth_timeout":
+        await connection.receive()
+        return False
     if active_failure in {"auth_invalid", "auth_malformed"}:
         await connection.send_json(
             {
@@ -47,6 +54,8 @@ def _assert_supervisor_diagnostics(caplog, failure, recovery, requests, connecti
         "auth_malformed": rejected_auth,
         "transport": (),
         "malformed": (),
+        "challenge_timeout": rejected_auth,
+        "auth_timeout": rejected_auth,
     }
     for text in expected.get(failure, ()):
         assert text in messages
@@ -54,7 +63,11 @@ def _assert_supervisor_diagnostics(caplog, failure, recovery, requests, connecti
         assert text not in messages
     if recovery:
         assert len(connections) == 2
-        assert len(requests) == (1 if failure == "auth_invalid" else 2)
+        assert len(requests) == (
+            1 if failure in {"auth_invalid", "challenge_timeout", "auth_timeout"} else 2
+        )
+        if failure in {"challenge_timeout", "auth_timeout"}:
+            assert "Supervisor connection unavailable (request timed out)" in messages
     elif failure in {"auth_invalid", "handshake", "auth_malformed"}:
         assert not requests
         assert "Retrying in 10 seconds" in messages
@@ -74,6 +87,8 @@ def _assert_supervisor_diagnostics(caplog, failure, recovery, requests, connecti
         (None, "automatic connection request was accepted", False),
         ("unknown_command", "automatic connection request was accepted", True),
         ("auth_invalid", "automatic connection request was accepted", True),
+        ("challenge_timeout", "automatic connection request was accepted", True),
+        ("auth_timeout", "automatic connection request was accepted", True),
     ],
 )
 def test_supervisor_diagnostics_identify_the_failed_boundary_and_retry(
@@ -95,7 +110,6 @@ def test_supervisor_diagnostics_identify_the_failed_boundary_and_retry(
         requests = []
         connections = []
         pairing = Pairing(tmp_path, "test-installation")
-        real_session = ClientSession
 
         async def info(request):
             """Require the normal app identity request to retain its authenticated transport."""
@@ -118,6 +132,11 @@ def test_supervisor_diagnostics_identify_the_failed_boundary_and_retry(
             assert command["type"] == "open_energy_planner/supervisor_link"
             assert command["secret"] == pairing.supervisor_secret
             assert command["instance_id"] == "test-installation"
+            assert (command["host"], command["port"], command["fingerprint"]) == (
+                "127.0.0.1",
+                8099,
+                "a" * 64,
+            )
             requests.append(command)
             code = active_failure
             response = {"id": command["id"], "type": "result", "success": code is None}
@@ -134,39 +153,13 @@ def test_supervisor_diagnostics_identify_the_failed_boundary_and_retry(
         app.router.add_get("/addons/self/info", info)
         app.router.add_get("/core/websocket", websocket)
         async with server(app) as url:
-
-            class LocalSupervisorSession:
-                """Keep real HTTP and WebSocket behavior while routing the fixed hostname locally."""
-
-                def __init__(self, **options):
-                    """Preserve the production session timeout and own its actual socket resources."""
-                    self.session = real_session(**options)
-
-                async def __aenter__(self):
-                    """Open the real client before bootstrap starts."""
-                    await self.session.__aenter__()
-                    return self
-
-                async def __aexit__(self, *errors):
-                    """Close actual sockets on normal completion, failure or cancellation."""
-                    return await self.session.__aexit__(*errors)
-
-                def get(self, address, **options):
-                    """Redirect the identity request without changing headers or response decoding."""
-                    return self.session.get(address.replace("http://supervisor", url), **options)
-
-                def ws_connect(self, address, **options):
-                    """Redirect only the hostname, retaining the real protocol and heartbeat settings."""
-                    return self.session.ws_connect(
-                        address.replace("http://supervisor", url), **options
-                    )
-
-            monkeypatch.setattr(supervisor, "ClientSession", LocalSupervisorSession)
+            monkeypatch.setattr(supervisor, "ClientSession", supervisor_session(url))
             if recovery:
                 monkeypatch.setattr(supervisor, "PAIRING_RETRY_SECONDS", 0)
-            task = asyncio.create_task(
-                supervisor.connect(pairing, token, "127.0.0.1", 8099, "a" * 64)
-            )
+            if failure in {"challenge_timeout", "auth_timeout"}:
+                monkeypatch.setattr(supervisor, "SUPERVISOR_TIMEOUT_SECONDS", 0.25)
+            endpoint = supervisor.SupervisorEndpoint("127.0.0.1", 8099, "a" * 64)
+            task = asyncio.create_task(supervisor.connect(pairing, token, endpoint))
             try:
                 async with asyncio.timeout(3):
                     while not any(expected in record.message for record in caplog.records):
@@ -216,7 +209,8 @@ def test_restarting_app_reannounces_without_replacing_installation_identity(tmp_
         monkeypatch.setattr(discovery, "AsyncZeroconf", lambda: zeroconf)
         monkeypatch.setattr(discovery.socket, "gethostbyname", lambda _host: "192.0.2.10")
         monkeypatch.setattr(discovery.web, "TCPSite", lambda *_args, **_options: site)
-        monkeypatch.setattr(discovery, "connect_supervisor", AsyncMock())
+        bootstrap = AsyncMock()
+        monkeypatch.setattr(discovery, "connect_supervisor", bootstrap)
         peer = {"peer_id": "retained-ha-owner", "name": "HA", "token": "private-peer-token"}
         peer_file = tmp_path / "pairing.json"
         peer_file.write_text(json.dumps(peer))
@@ -250,6 +244,10 @@ def test_restarting_app_reannounces_without_replacing_installation_identity(tmp_
         assert first["service"] == second["service"] == "open_energy_planner"
         assert first["config"]["instance_id"] == "retained-installation"
         assert fingerprints[0] == fingerprints[1] == first["config"]["fingerprint"]
+        assert [call.args[2] for call in bootstrap.call_args_list] == [
+            supervisor.SupervisorEndpoint(config["host"], config["port"], config["fingerprint"])
+            for config in (first["config"], second["config"])
+        ]
         assert not any(
             secret in str([first, second])
             for secret in (
