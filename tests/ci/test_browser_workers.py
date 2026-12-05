@@ -41,9 +41,10 @@ def worker_artifact_sentinels(tmp_path):
         for worker in (0, 1, 2, 3, 4, 5)
         for name in ("browser-collected.json", "browser-executed.json", "ui.xml")
     ]
+    for parent in {path.parent for path in paths}:
+        parent.mkdir(parents=True, exist_ok=True)
     expected = {}
     for index, path in enumerate(paths):
-        path.parent.mkdir(parents=True, exist_ok=True)
         expected[path] = f"parent evidence {index}".encode()
         path.write_bytes(expected[path])
     return directory, expected
@@ -156,11 +157,11 @@ def test_filtered_browser_run_allows_only_a_genuinely_empty_peer(tmp_path, actua
     ]
 
 
-@pytest.mark.parametrize("machine,workers", [(0, (0, 1)), (1, (2, 3))])
+@pytest.mark.parametrize("machine,workers", [(0, (0, 1)), (1, (2, 3)), (2, (4, 5))])
 def test_machine_reports_prove_only_their_assigned_workers(
     tmp_path, actual_browser_reports, machine, workers
 ):
-    """Each hosted machine can read its pair, while canonical evidence still needs both machines."""
+    """Each hosted machine can read its pair, while canonical evidence still needs every machine."""
     for worker in workers:
         shutil.copytree(
             actual_browser_reports / f"browser-{worker}", tmp_path / f"browser-{worker}"

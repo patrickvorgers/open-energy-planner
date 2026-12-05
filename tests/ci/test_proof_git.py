@@ -122,54 +122,65 @@ def test_immutable_source_reader_rejects_non_sha_before_starting_git(
         proof_git.immutable_test_sources(revision, tmp_path)
 
 
-@pytest.mark.parametrize("failure", [None, "missing", "submodule", "wrong_blob", "trailing"])
+@pytest.mark.parametrize(
+    ("failure", "message"),
+    [
+        (None, None),
+        ("missing", "Missing immutable source path"),
+        ("submodule", "Expected an immutable source blob"),
+        ("wrong_blob", "Unexpected source blob"),
+        ("trailing", "Unexpected trailing source data"),
+    ],
+    ids=["success", "missing", "submodule", "wrong_blob", "trailing"],
+)
 def test_named_source_reader_keeps_exact_git_paths_and_reads_one_batch(
-    monkeypatch, tmp_path, failure
+    monkeypatch, tmp_path, failure, message
 ):
     """Match literal paths, preserve raw bytes, and reject incomplete or unexpected Git data."""
     revision = "a" * 40
     first = "src/cost model.py"
     second = "src/line\nrevision.js"
-    blobs = [(first, b"1" * 40, b"\xef\xbb\xbfdef model():\n    pass\n"), (second, b"2" * 40, b"")]
+    first_blob, second_blob = b"1" * 40, b"2" * 40
+    first_source = b"\xef\xbb\xbfdef model():\n    pass\n"
+    listing = b"100644 blob %s\tignored-\xff.py\0" % (b"3" * 40)
+    listing += b"100644 blob %s\t%s\0" % (first_blob, first.encode())
+    if failure != "missing":
+        mode = b"160000 commit" if failure == "submodule" else b"100644 blob"
+        listing += b"%s %s\t%s\0" % (mode, second_blob, second.encode())
+    returned_blob = b"3" * 40 if failure == "wrong_blob" else second_blob
+    contents = b"%s blob %d\n%s\n%s blob 0\n\n" % (
+        first_blob,
+        len(first_source),
+        first_source,
+        returned_blob,
+    )
+    if failure == "trailing":
+        contents += b"extra"
+
+    list_command = ["git", "ls-tree", "-rz", revision, "--"]
+    batch_command = ["git", "cat-file", "--batch"]
+    responses = {tuple(list_command): listing, tuple(batch_command): contents}
     calls = []
 
     def read(command, **options):
-        """Show baseline tree and blob protocol bytes with no working-tree or network source."""
+        """Check exact Git commands and supply immutable protocol bytes."""
         calls.append(command)
         assert options["cwd"] == tmp_path
         assert options["timeout"] == 60 and options["check"]
-        if command[1] == "ls-tree":
-            listing = [b"100644 blob " + b"3" * 40 + b"\tignored-\xff.py\0"]
-            for name, digest, _ in blobs:
-                if failure == "missing" and name == second:
-                    continue
-                metadata = (
-                    b"160000 commit "
-                    if failure == "submodule" and name == second
-                    else b"100644 blob "
-                )
-                listing.append(metadata + digest + b"\t" + name.encode() + b"\0")
-            output = b"".join(listing)
-        else:
-            assert options["input"] == b"1" * 40 + b"\n" + b"2" * 40 + b"\n"
-            output = b""
-            for name, digest, content in blobs:
-                if failure == "wrong_blob" and name == second:
-                    digest = b"3" * 40
-                output += digest + f" blob {len(content)}\n".encode() + content + b"\n"
-            if failure == "trailing":
-                output += b"extra"
-        return subprocess.CompletedProcess(command, 0, stdout=output)
+        if command == batch_command:
+            assert options["input"] == first_blob + b"\n" + second_blob + b"\n"
+        return subprocess.CompletedProcess(command, 0, stdout=responses[tuple(command)])
 
     monkeypatch.setattr(proof_git.subprocess, "run", read)
-    if failure:
-        with pytest.raises(ValueError):
+    if message:
+        with pytest.raises(ValueError, match=message):
             proof_git.immutable_named_sources(revision, tmp_path, [second, first, second])
     else:
         assert proof_git.immutable_named_sources(revision, tmp_path, [second, first, second]) == {
-            name: content for name, _, content in blobs
+            first: first_source,
+            second: b"",
         }
-    expected = [["git", "ls-tree", "-rz", revision, "--"]]
+    expected = [list_command]
     if failure not in {"missing", "submodule"}:
-        expected.append(["git", "cat-file", "--batch"])
+        expected.append(batch_command)
     assert calls == expected
