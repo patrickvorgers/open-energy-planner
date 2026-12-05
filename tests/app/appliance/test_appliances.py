@@ -480,6 +480,25 @@ def test_confirmed_cancel_allows_new_attempt_but_stale_feedback_is_rejected(task
         tasks.feedback(ENTITY, current["id"], old_id, "started", now, now)
 
 
+def _assert_refined_export_bonus(problem):
+    """Check original quota resets, export permissions and expected credit after refinement."""
+    from open_energy_planner.optimization.export_bonus import settle
+
+    rule = problem.export_bonuses[0]
+    assert (
+        len(rule.rates) == len(rule.caps_kwh) == len(rule.periods) == len(problem.intervals) == 24
+    )
+    assert rule.periods == ("first",) * 12 + ("second",) * 12
+    assert rule.prevent_battery_export == (True,) * 12 + (False,) * 12
+    settled = settle(rule, (0.1,) * 24)
+    assert sum(settled.quota_kwh) == pytest.approx(0.8), (
+        "Only .1 old-period quota and .7 reset-period quota remain"
+    )
+    assert sum(
+        rate * credit for rate, credit in zip(rule.rates, settled.quota_kwh, strict=True)
+    ) == pytest.approx(0.16)
+
+
 @pytest.mark.parametrize("with_bonus", [False, True])
 def test_task_projection_replaces_device_forecast_once_and_retains_exact_inputs(tasks, with_bonus):
     """Six hours of .3-kWh residual plus the .83-kWh task totals 2.63, not household+task=3.23."""
@@ -543,25 +562,7 @@ def test_task_projection_replaces_device_forecast_once_and_retains_exact_inputs(
     assert prepared.appliance_evidence == (residual,)
     assert all(step.duration_h <= 0.25 for step in prepared.problem.intervals)
     if with_bonus:
-        from open_energy_planner.optimization.export_bonus import settle
-
-        rule = prepared.problem.export_bonuses[0]
-        assert (
-            len(rule.rates)
-            == len(rule.caps_kwh)
-            == len(rule.periods)
-            == len(prepared.problem.intervals)
-            == 24
-        )
-        assert rule.periods == ("first",) * 12 + ("second",) * 12
-        assert rule.prevent_battery_export == (True,) * 12 + (False,) * 12
-        settled = settle(rule, (0.1,) * 24)
-        assert sum(settled.quota_kwh) == pytest.approx(0.8), (
-            "Only .1 old-period quota and .7 reset-period quota remain"
-        )
-        assert sum(
-            rate * credit for rate, credit in zip(rule.rates, settled.quota_kwh, strict=True)
-        ) == pytest.approx(0.16)
+        _assert_refined_export_bonus(prepared.problem)
     result = HighsSolver().solve(prepared.problem)
     validate(prepared.problem, result.plan)
     assert sum(flow.grid_import for flow in result.plan.flows) == pytest.approx(2.63)
