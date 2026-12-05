@@ -204,10 +204,17 @@ The operator remains responsible for the reasoning and for resolving discussions
 The existing Dependabot exception applies. The change takes effect in trusted-main
 review checks once it is on main.
 
-If Ready starts a replacement scan and admission stops before the build,
-wait for that scan, read its report and record the new disposition. Use the
-documented `ci: run` retry on the same ready PR if the reviewed head and base
-still match.
+An ordinary Ready event requires an authentic RepoWise scan started strictly
+after its recorded Ready transition. A prior completed scan, an in-progress
+replacement, or a completed replacement awaiting disposition parks before image
+builds. For automatic Ready, the disposition must be posted at or after the
+replacement scan completes. A parked run does not satisfy candidate CI. When
+GitHub publishes the replacement, read its report, record the new disposition
+and request candidate CI deliberately with `ci: run` on the same reviewed head and base. The label
+independently requires the latest exact scan and disposition. It does not need
+another Ready transition. A delayed Ready event parks when the authenticated
+label timeline already shows a deliberate `ci: run` in the same Ready epoch.
+There is no automatic restart.
 
 ## Choose the reviewer before requesting a review
 
@@ -708,8 +715,9 @@ resumption schedule only handles existing explicit review requests and never
 starts candidate CI. The ordinary matrix still selects suites.
 Ready does not force the full suite or add query performance tests by itself.
 
-Use `ci: run` only for a deliberate retry on an already reviewed, non-Draft
-candidate. It uses exactly the same admission gates as Ready. Wait until Quick
+Use `ci: run` to deliberately request candidate CI after a parked Ready run, or
+retry an already reviewed, non-Draft candidate. It retains all substantive
+admission gates. The post-transition timestamp applies only to automatic Ready. Wait until Quick
 checks and signature verification finish. Request another run by removing and reapplying it:
 
 ```console
