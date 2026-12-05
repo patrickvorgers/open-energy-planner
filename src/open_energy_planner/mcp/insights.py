@@ -53,6 +53,7 @@ _CALCULATION_FIELDS = (
     "stop_reason",
     "time_limit_seconds",
 )
+_CALCULATION_DETAIL_FIELDS = (*_CALCULATION_FIELDS, "timeout_progress", "ev_fallback_attempt")
 _CONFIGURATION_FIELDS = (
     "version",
     "import_limit_w",
@@ -217,7 +218,7 @@ class InsightTools:
             return self._result(
                 {
                     "calculation": {
-                        **_fields(row, _CALCULATION_FIELDS),
+                        **_fields(row, _CALCULATION_DETAIL_FIELDS),
                         "progress": progress[-_MAX_PROGRESS_SAMPLES:],
                     },
                     "progress_truncated": len(progress) > _MAX_PROGRESS_SAMPLES,
