@@ -48,10 +48,15 @@ def test_replay_round_trips_both_exact_lanes_and_only_creates_one_local_file(tmp
     alternative = ReplayInput(base, SolveOptions(30, Strategy.COST), 35)
     result = SolveResult(Status.NO_CANDIDATE, None, "ev_service_time_limit", 0, 0, None)
     capture = FailedSolveCapture(tmp_path)
-    capture.store(inputs, result)
+    capture.store((problem, inputs.options, inputs.timeout_s), result)
     assert not list(tmp_path.iterdir())
     (tmp_path / CAPTURE_ARM).touch()
-    capture.store(inputs, result, base=alternative, base_reason="optimal")
+    capture.store(
+        (problem, inputs.options, inputs.timeout_s),
+        result,
+        base=(base, alternative.options, alternative.timeout_s),
+        base_reason="optimal",
+    )
     path = tmp_path / CAPTURE_FILE
     assert list(tmp_path.iterdir()) == [path]
     assert read_capture(path) == (inputs, alternative)
@@ -59,7 +64,7 @@ def test_replay_round_trips_both_exact_lanes_and_only_creates_one_local_file(tmp
     assert record["primary_reason"] == "ev_service_time_limit"
     assert record["base_reason"] == "optimal"
     captured = path.read_bytes()
-    capture.store(inputs, result)
+    capture.store((problem, inputs.options, inputs.timeout_s), result)
     assert path.read_bytes() == captured
     solved = asyncio.run(replay(read_capture(path)[1]))
     assert solved.status is Status.OPTIMAL

@@ -152,9 +152,7 @@ class ProcessSolver:
                 primary.timeout_progress,
             )
             if self.failed_capture is not None:
-                from open_energy_planner.runtime.diagnostics.solver_replay import ReplayInput
-
-                base_input = ReplayInput(
+                base_input = (
                     fallback,
                     SolveOptions(EV_FALLBACK_BUDGET_SECONDS, strategy),
                     EV_FALLBACK_BUDGET_SECONDS + WORKER_OVERHEAD_SECONDS,
@@ -173,11 +171,7 @@ class ProcessSolver:
         """Use the opt-in local recorder only for an unsuccessful controlled solve."""
         if self.failed_capture is None or result.plan is not None:
             return
-        from open_energy_planner.runtime.diagnostics.solver_replay import ReplayInput
-
-        inputs = ReplayInput(
-            problem, SolveOptions(self.solver_time_limit_s, strategy), self.timeout_s
-        )
+        inputs = (problem, SolveOptions(self.solver_time_limit_s, strategy), self.timeout_s)
         await asyncio.to_thread(self.failed_capture.store, inputs, result, **alternative)
 
     async def _prepare_fallback(self, problem, strategy, dispatch, check):

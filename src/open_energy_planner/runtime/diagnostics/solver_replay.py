@@ -4,7 +4,6 @@ import argparse
 import asyncio
 import json
 import logging
-import os
 from dataclasses import asdict, dataclass, fields, is_dataclass
 from datetime import datetime
 from pathlib import Path
@@ -12,8 +11,10 @@ from types import UnionType
 from typing import get_args, get_origin, get_type_hints
 
 from open_energy_planner.build_info import BUILD_INFO
+from open_energy_planner.contracts.model import TariffEvidence
 from open_energy_planner.installation.model import InstallationProblem
 from open_energy_planner.installation.validation import validate
+from open_energy_planner.installation.valuation import TerminalValuation
 from open_energy_planner.optimization.domain import SolveOptions
 
 from .logging import configure_logging
@@ -23,6 +24,8 @@ CAPTURE_ARM = "capture-next-solver-failure"
 CAPTURE_FILE = "solver-failure.json"
 MAX_CAPTURE_BYTES = 4 * 1024 * 1024
 MAX_REPLAY_SECONDS = 300
+PRIVATE_CAPTURE_MODE = 0o600
+REPLAY_FIELD_TYPES = {TerminalValuation: {"tariff_evidence": tuple[TariffEvidence, ...]}}
 
 
 @dataclass(frozen=True)
@@ -64,12 +67,12 @@ class FailedSolveCapture:
             self._write(
                 {
                     "build": BUILD_INFO,
-                    "primary": asdict(primary),
+                    "primary": asdict(ReplayInput(*primary)),
                     "primary_reason": result.stop_reason,
                     "primary_timeout_progress": asdict(result.timeout_progress)
                     if result.timeout_progress is not None
                     else None,
-                    "base": asdict(base) if base is not None else None,
+                    "base": asdict(ReplayInput(*base)) if base is not None else None,
                     "base_reason": base_reason,
                 }
             )
@@ -80,17 +83,16 @@ class FailedSolveCapture:
 
     def _write(self, record):
         """Write owner-readable JSON with a bounded scratch name and atomic replacement."""
+        from open_energy_planner.storage.adapters.lifecycle.files import atomic_json
+
         payload = json.dumps(record, default=_encode, allow_nan=False).encode("utf-8")
         if len(payload) > MAX_CAPTURE_BYTES:
             raise ValueError("Local solver capture is too large")
         target = self.directory / CAPTURE_FILE
         scratch = target.with_suffix(".tmp")
         scratch.unlink(missing_ok=True)
-        descriptor = os.open(scratch, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         try:
-            with os.fdopen(descriptor, "wb") as stream:
-                stream.write(payload)
-            scratch.replace(target)
+            atomic_json(target, json.loads(payload), mode=PRIVATE_CAPTURE_MODE)
         finally:
             scratch.unlink(missing_ok=True)
 
@@ -113,7 +115,7 @@ def _restore(value, expected):
     if expected is datetime:
         return datetime.fromisoformat(value)
     if is_dataclass(expected):
-        hints = get_type_hints(expected)
+        hints = get_type_hints(expected) | REPLAY_FIELD_TYPES.get(expected, {})
         return expected(
             **{
                 field.name: _restore(value[field.name], hints[field.name])

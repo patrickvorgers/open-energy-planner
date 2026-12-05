@@ -5,7 +5,6 @@ from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from math import fsum
 
-from open_energy_planner.contracts.model import TariffEvidence
 from open_energy_planner.core.units import WATTS_PER_KW
 from open_energy_planner.solar.calculation.model import identity, number
 
@@ -49,7 +48,7 @@ class TerminalValuation:
     window_start: datetime
     window_end: datetime
     price_basis: str
-    tariff_evidence: tuple[TariffEvidence, ...] = ()
+    tariff_evidence: tuple = ()
     method: str = "bounded-average-v1"
 
     def __post_init__(self):
