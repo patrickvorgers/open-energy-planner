@@ -11,7 +11,8 @@ const base = document.querySelector('meta[name="oep-api-base"]').content;
 let token = "", rows = new Map(), running = [], scheduled = [], health = [], next, generation = 0, loading = false;
 const pageSize = 25;
 const historyFailure = "Activity history could not be loaded. Check the connection and try Refresh.";
-let historyProblem = "", loadProblem = "", liveProblem = "", pageIndex = 0, requestedPage = 0, pageCursors = [undefined], pendingUpdates = new Map(), resetPending = false;
+let historyProblem = "", loadProblem = "", liveProblem = "", pageIndex = 0, requestedPage = 0, pageCursors = [undefined], pendingUpdates = new Map();
+let historyCursor, pendingSnapshot;
 const historyWarning = (available, lost) => lost ? "Some activity updates could not be recorded. History may be incomplete. Energy planning continues independently." : available === false ? "Activity history cannot currently be saved. Energy planning continues independently." : "";
 const label = value => value.charAt(0).toUpperCase() + value.slice(1).replaceAll(/[_-]/g, " ");
 const moduleName = value => value.split(":").map(label).join(": ");
@@ -252,7 +253,19 @@ function applyHistoryPage(result, page) {
     pageCursors = pageCursors.slice(0, page + 1);
     next = result.next;
     if (next) pageCursors[page + 1] = next;
+    historyCursor = result.activity_cursor;
     loadProblem = "";
+}
+
+/** A history read in the same process covers a snapshot at or before that read started. */
+function historyCovers(snapshot) {
+    const cursor = snapshot.activity_cursor;
+    return historyCursor && cursor && historyCursor.epoch === cursor.epoch && historyCursor.sequence >= cursor.sequence;
+}
+
+/** Only the current navigation can recover evidence missed while its page was loading. */
+function historyNeedsReplay(version) {
+    return version === generation && pendingSnapshot && !historyCovers(pendingSnapshot);
 }
 
 /** Restore focus only when disabling a pagination button caused it to move to the document body. */
@@ -273,16 +286,16 @@ async function load(page = 0) {
     render();
     find("activity-status").textContent = "Loading activity history.";
     try {
-        // A replay reset requires a fresh page read after the in-flight response settles.
+        // A reset with newer activity needs a fresh read after the in-flight response settles.
         do {
-            resetPending = false;
+            pendingSnapshot = undefined;
             pendingUpdates = new Map();
             try {
                 const result = await api(historyPagePath(page));
                 if (version !== generation) return;
                 applyHistoryPage(result, page);
             } catch {if (version === generation) loadProblem = historyFailure;}
-        } while (version === generation && resetPending);
+        } while (historyNeedsReplay(version));
     } finally {
         if (version === generation) {
             loading = false; requestedPage = pageIndex; render();
@@ -293,7 +306,7 @@ async function load(page = 0) {
 
 /** Start at the newest matching activity without changing the selected day or type. */
 function resetHistory() {
-    rows.clear(); next = undefined; pageIndex = 0; pageCursors = [undefined]; load();
+    rows.clear(); next = undefined; pageIndex = 0; pageCursors = [undefined]; historyCursor = undefined; load();
 }
 
 /** Keep running work current and retain matching live outcomes across an in-flight page read. */
@@ -323,12 +336,14 @@ function applyEvent({topic, value: row}) {
     }
 }
 
-/** Re-read the requested history page after the stream replaces its live projection. */
+/** Re-read the requested page if the live snapshot can include activity newer than the page. */
 function applySnapshot(snapshot) {
     running = snapshot.running; scheduled = snapshot.scheduled; health = snapshot.health;
     historyProblem = historyWarning(snapshot.history_available, snapshot.lost_updates);
-    if (loading) resetPending = true;
-    else load(requestedPage);
+    if (loading) {
+        pendingSnapshot = snapshot;
+        pendingUpdates.clear();
+    } else if (!historyCovers(snapshot)) load(requestedPage);
 }
 
 /** Render after applying an ordered live batch, or retain visible data if updates are unavailable. */

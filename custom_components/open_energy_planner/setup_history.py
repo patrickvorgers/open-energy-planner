@@ -8,7 +8,7 @@ from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.statistics import get_metadata, statistics_during_period
 from homeassistant.util import dt as dt_util
 
-from .recorder_batches import channel_batches
+from .recorder_batches import channel_batches, finite_recorder_number
 
 SECONDS_PER_DAY = 86400
 HISTORY_TIMEOUT_SECONDS = 15
@@ -34,7 +34,7 @@ def _has_energy_sums(hass, ids):
 
 
 def _midnight_sums(hass, ids, start, end):
-    """Keep only real UTC midnight sums in kWh for the completed hour's end."""
+    """Keep only finite UTC midnight sums in kWh for the completed hour's end."""
     rows = {}
     for batch in channel_batches(ids):
         rows.update(
@@ -46,7 +46,7 @@ def _midnight_sums(hass, ids, start, end):
         entity: {
             row["end"]: row["sum"]
             for row in rows.get(entity, [])
-            if row.get("sum") is not None and row["end"] % SECONDS_PER_DAY == 0
+            if finite_recorder_number(row.get("sum")) and row["end"] % SECONDS_PER_DAY == 0
         }
         for entity in ids
     }

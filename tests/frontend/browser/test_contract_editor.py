@@ -2206,6 +2206,7 @@ def test_contract_prototype_summary_combined_rates_and_annual_budget(app_page, t
     summary = page.locator("#contract-summary")
     expect(summary).to_be_visible()
     expect(summary).to_contain_text("(market + 0.10) * 1.21")
+    expect(page.get_by_text("How saved rules affect your plans", exact=True)).to_have_count(0)
     expect(page.locator("#contract-periods")).to_be_hidden()
     expect(page.get_by_role("button", name="Preview rates", exact=True)).to_be_hidden()
     rows = page.locator("#contract-preview .price-preview tbody tr")

@@ -15,6 +15,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.util import dt as dt_util
 
 from .calculation.recorder.history import quarter_start, rows
+from .grid import GridMeterInputs, energy_by_role, net_grid_power, prepare_grid
 from .history import import_fine
 from .policy import FINE_HISTORY_VERSION, QUARTER_HOURS, QUARTER_MINUTES
 
@@ -226,11 +227,9 @@ async def _seed_existing_statistics(hass, metadata, history, fine_history):
     await get_instance(hass).async_block_till_done()
 
 
-def _publish_battery_state(hass, instant, fixture_ids, roles, delta):
+def _publish_battery_state(hass, instant, fixture_ids, energies):
     """Render the simulated battery flow and local-time state of charge."""
-    battery_power = sum(
-        delta[entity_id] for entity_id, role in roles.items() if role == "battery_discharge"
-    ) - sum(delta[entity_id] for entity_id, role in roles.items() if role == "battery_charge")
+    battery_power = energies.get("battery_discharge", 0) - energies.get("battery_charge", 0)
     local_hour = (
         instant.astimezone(ZoneInfo("Europe/Amsterdam")).hour
         + (instant.minute + instant.second / 60) / 60
@@ -244,25 +243,13 @@ def _publish_battery_state(hass, instant, fixture_ids, roles, delta):
         hass.states.async_set(fixture_ids[key], round(value, 3), state.attributes)
 
 
-def _publish_grid_power(hass, meter, roles, delta, simulated_device_power_w):
+def _publish_grid_power(hass, meter, energies, simulated_device_power_w):
     """Render synthetic grid power only through an eligible Energy meter."""
     power_entity, power_attributes = meter
-    if power_entity and power_attributes.get("unit_of_measurement") in ("W", "kW"):
-        net_kw = sum(
-            delta[entity] for entity, role in roles.items() if role == "grid_import"
-        ) - sum(delta[entity] for entity, role in roles.items() if role == "grid_export")
-        hass.states.async_set(
-            power_entity,
-            round(
-                net_kw
-                / QUARTER_HOURS
-                * (1000 if power_attributes["unit_of_measurement"] == "W" else 1)
-                + simulated_device_power_w
-                * (1 if power_attributes["unit_of_measurement"] == "W" else 0.001),
-                3,
-            ),
-            power_attributes,
-        )
+    unit = power_attributes.get("unit_of_measurement")
+    if power_entity and unit in ("W", "kW"):
+        power = net_grid_power(energies, simulated_device_power_w, kilowatts=unit == "kW")
+        hass.states.async_set(power_entity, round(power, 3), power_attributes)
 
 
 def _should_seed_existing(saved, missing):
@@ -344,16 +331,17 @@ async def async_setup_existing(hass, entry):
     current_quarter = end
 
     from .consumer import simulated_device_power
-    from .grid import prepare_grid
 
     grid_readings = await prepare_grid(
         hass,
         entry,
-        roles,
-        units,
-        totals,
         now,
-        lambda instant: samples(instant, roles, include_dishwasher=False),
+        GridMeterInputs(
+            roles=roles,
+            units=units,
+            totals=totals,
+            sample=lambda instant: samples(instant, roles, include_dishwasher=False),
+        ),
     )
 
     @callback
@@ -382,9 +370,10 @@ async def async_setup_existing(hass, entry):
                 ),
                 metadata[entity],
             )
-        _publish_battery_state(hass, instant, fixture_ids, roles, delta)
+        energies = energy_by_role(roles, delta)
+        _publish_battery_state(hass, instant, fixture_ids, energies)
         _publish_grid_power(
-            hass, (power_entity, power_attributes), roles, delta, simulated_device_power_w
+            hass, (power_entity, power_attributes), energies, simulated_device_power_w
         )
 
     update(now)

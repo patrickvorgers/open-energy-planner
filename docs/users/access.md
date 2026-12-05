@@ -38,8 +38,11 @@ expires 90 days after its last successful OAuth token exchange.
 ### Limit HTTPS to your local networks
 
 Under **Connect with HTTPS**, choose **Local networks only** in **HTTPS network access**.
-Enter each allowed subnet with its prefix length, for example `192.168.1.0/24`, then
-select **Save network access**. Use private IPv4 or unique-local IPv6 subnets.
+If you have no saved networks, Access can prefill the subnets detected on Home
+Assistant's primary network connection. Review the suggestion before saving.
+Separate private IPv4 or unique-local IPv6 subnets with commas, for example
+`192.168.1.0/24, 10.20.0.0/24`. Select **Save network access**.
+If an entry is invalid, correct it and save again. The last saved policy stays active.
 The setting applies immediately, including to clients that already have a token.
 Existing installations start with **Allow local and remote connections**.
 If Access cannot load the saved network settings, choose the intended scope before selecting
