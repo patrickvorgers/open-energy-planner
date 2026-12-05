@@ -15,6 +15,7 @@ EV_SERVICE_UNPROVEN = "ev_service_unproven"
 EV_FALLBACK_REASONS = (EV_SERVICE_UNPROVEN, "ev_service_time_limit")
 EV_CONTROL_DEFERRED = "ev_control_deferred"
 EV_FALLBACK_BUDGET_SECONDS = 30
+EV_BASE_DELAY_SECONDS = 5
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,19 @@ class EVFallbackAttempt:
     fallback_budget_seconds: float
     used: bool
     fallback_timeout_progress: "SolveProgress | None" = None
+    primary_timeout_progress: "SolveProgress | None" = None
+
+
+def eligible_ev_stop(result):
+    """Only fall back when controlled charging remained unproved at its own solve phase."""
+    return result.plan is None and (
+        result.stop_reason in EV_FALLBACK_REASONS
+        or (
+            result.stop_reason == "worker_timeout"
+            and result.timeout_progress is not None
+            and result.timeout_progress.phase == "ev"
+        )
+    )
 
 
 def _charging_series(chargers, bounds, intervals, windows):

@@ -60,8 +60,9 @@ class CalculationHistory:
             else (None, None, None)
         )
         attempt_evidence = asdict(attempt) if attempt is not None else {}
-        if attempt_evidence.get("fallback_timeout_progress") is None:
-            attempt_evidence.pop("fallback_timeout_progress", None)
+        for key in ("primary_timeout_progress", "fallback_timeout_progress"):
+            if attempt_evidence.get(key) is None:
+                attempt_evidence.pop(key, None)
         return {
             "id": uuid4().hex,
             "started_at": timing.started.isoformat(),

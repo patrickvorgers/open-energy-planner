@@ -144,25 +144,54 @@ def test_rejected_native_start_continues_cold(previous, monkeypatch):
     validate(snapshot.problem, result.plan)
 
 
-def test_primary_hints_do_not_reach_ev_fallback(monkeypatch):
-    """Give the conservative fallback its original independent cold budget."""
+def test_failure_replay_preserves_warm_primary_and_cold_ev_fallback(monkeypatch, tmp_path):
+    """Capture both lane settings and replay the primary through the real native worker."""
+    from open_energy_planner.appliances.ev.fallback import uncontrolled_snapshot
+    from open_energy_planner.appliances.ev.model import refine
     from open_energy_planner.optimization.adapters.process import worker
-    from open_energy_planner.optimization.domain import SolveResult
+    from open_energy_planner.optimization.domain import SolveResult, Strategy
+    from open_energy_planner.runtime.diagnostics.solver_replay import (
+        CAPTURE_ARM,
+        CAPTURE_FILE,
+        FailedSolveCapture,
+        ReplayInput,
+        read_capture,
+        replay,
+    )
+    from tests.app.planning.test_ev_fallback import snapshot
 
-    primary = live_snapshot().problem
-    fallback = replace(primary)
-    hints = ((0, "battery", 1),)
+    original = snapshot()
+    primary = refine(original.problem, original.problem.ev_work)
+    fallback = uncontrolled_snapshot(replace(original, problem=primary)).problem
+    hints = ((0, primary.batteries[0].device_id, 1),)
     stop = SolveResult(Status.NO_CANDIDATE, None, "ev_service_time_limit", 0, 0, None)
     calls = []
+    run_child = worker.run_child
 
-    def observe(target, problem, timeout, budget, strategy, *options, on_progress):
+    def observe(target, problem, timeout, budget, strategy, *options, on_progress, cancel=None):
         """Observe the exact arguments across both bounded start requests."""
         calls.append((problem is primary, timeout, budget, options))
         return stop
 
     monkeypatch.setattr(worker, "run_child", observe)
+    (tmp_path / CAPTURE_ARM).touch()
+    solver = ProcessSolver(failed_capture=FailedSolveCapture(tmp_path))
     result, attempt = asyncio.run(
-        ProcessSolver().solve_with_ev_fallback(primary, fallback, battery_directions=hints)
+        solver.solve_with_ev_fallback(primary, fallback, battery_directions=hints)
     )
     assert result is stop and attempt is not None
     assert calls == [(True, 125, 120, (hints,)), (False, 35, 30, ())]
+    recorded, base = read_capture(tmp_path / CAPTURE_FILE)
+    assert recorded == ReplayInput(primary, SolveOptions(120, Strategy.COST, hints), 125)
+    assert base == ReplayInput(fallback, SolveOptions(30, Strategy.COST), 35)
+
+    def observe_replay(target, problem, timeout, budget, strategy, *options, **kwargs):
+        """Check exact replay dispatch before invoking the real child process."""
+        assert problem == primary
+        assert (timeout, budget, strategy, options) == (125, 120, Strategy.COST, (hints,))
+        return run_child(target, problem, timeout, budget, strategy, *options, **kwargs)
+
+    monkeypatch.setattr(worker, "run_child", observe_replay)
+    replayed = asyncio.run(replay(recorded))
+    assert replayed.status == Status.OPTIMAL, replayed.stop_reason
+    assert sum(flow.ev[0].stored_kwh for flow in replayed.plan.flows) == pytest.approx(0.6)

@@ -1183,17 +1183,18 @@ def _configuration_writer(live, contract_basis, price_refresh_requested):
     ).persist_then_install
 
 
-def _planning_service(source, repository, solver):
+def _planning_service(directory, source, repository, solver):
     """Provide retained publication evidence to the default live solver."""
     from .optimization.adapters.process.worker import ProcessSolver
     from .planning import PlanningService
+    from .runtime.diagnostics.solver_replay import FailedSolveCapture
 
     def published_plan():
         """Read the repository pointer after publication has committed."""
         return repository.state["plan"]
 
     return PlanningService(
-        solver or ProcessSolver(),
+        solver or ProcessSolver(failed_capture=FailedSolveCapture(directory)),
         published_plan=published_plan if solver is None and source == "home_assistant" else None,
     )
 
@@ -1339,9 +1340,8 @@ def create_app(
             live, reason, setup_catalogue.value
         )
 
-    planner = PlanningCoordinator(
-        _planning_service(source, repository, solver), publish, explain=notification_center.explain
-    )
+    service = _planning_service(directory, source, repository, solver)
+    planner = PlanningCoordinator(service, publish, explain=notification_center.explain)
     notification_center.register(
         "planning",
         partial(_planning_notices, planning_status, ha_lifecycle, notification_center),

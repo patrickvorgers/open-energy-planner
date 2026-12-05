@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import replace
+from threading import Event
 
 import pytest
 
@@ -24,7 +25,11 @@ from open_energy_planner.optimization.domain import (
     Status,
     Strategy,
 )
-from open_energy_planner.planning import PlanningCoordinator, PlanningService
+from open_energy_planner.planning import (
+    PlanningCoordinator,
+    PlanningService,
+    PublicationSuperseded,
+)
 from open_energy_planner.runtime.diagnostics.planning_notifications import (
     PlanningStatus,
     planning_notifications,
@@ -146,22 +151,31 @@ def test_fallback_rejects_ambiguous_or_unbounded_charger_evidence(defect):
 
 
 @pytest.mark.parametrize("reject", [False, True])
-@pytest.mark.parametrize("stop_reason", ["ev_service_unproven", "ev_service_time_limit"])
+@pytest.mark.parametrize(
+    "stop_reason", ["ev_service_unproven", "ev_service_time_limit", "worker_timeout"]
+)
 def test_verified_fallback_publishes_and_has_no_ev_permissions(monkeypatch, reject, stop_reason):
     """Use the real fallback optimizer after an injected EV proof failure, then validate the HA plan."""
     original_solve = HighsSolver.solve
+    checked = Event()
 
     def solve(solver, inputs, options):
         """Only inject the proof failure on the controlled attempt."""
         if inputs.ev_work:
             assert options.time_limit_s == 120
-            return SolveResult(Status.NO_CANDIDATE, None, stop_reason, 0, 0, None)
+            solver.observe_progress(SolveProgress(SolvePhase.EV))
+            assert checked.wait(5)
+            progress = SolveProgress(SolvePhase.EV) if stop_reason == "worker_timeout" else None
+            return SolveResult(
+                Status.NO_CANDIDATE, None, stop_reason, 0, 0, None, timeout_progress=progress
+            )
         assert options.time_limit_s == 30
         return original_solve(solver, inputs, options)
 
-    def run_child(target, primary, timeout, *options, on_progress):
+    def run_child(target, primary, timeout, *options, on_progress, cancel=None):
         """Run both sides of the worker contract without crossing a process boundary."""
         assert timeout == (125 if primary.ev_work else 35)
+        assert (cancel is None) is bool(primary.ev_work)
         received = []
 
         class Sender:
@@ -169,15 +183,17 @@ def test_verified_fallback_publishes_and_has_no_ev_permissions(monkeypatch, reje
 
             def send(self, value):
                 """Collect the transmitted result."""
-                received.append(value)
+                if isinstance(value, SolveProgress):
+                    on_progress(value)
+                else:
+                    received.append(value)
 
             def close(self):
                 """Complete the in-memory worker channel."""
 
         target(primary, Sender(), *options)
-        for progress in received[:-1]:
-            on_progress(progress)
-        return received[-1]
+        (result,) = received
+        return result
 
     async def scenario():
         """Publish through the coordinator using the independent validation path."""
@@ -189,9 +205,12 @@ def test_verified_fallback_publishes_and_has_no_ev_permissions(monkeypatch, reje
 
         def validate_candidate(inputs, plan):
             """Use independent validation and allow a deliberate candidate rejection."""
-            if reject:
-                raise ValueError("Grid bound")
-            return validate(inputs, plan)
+            try:
+                if reject:
+                    raise ValueError("Grid bound")
+                return validate(inputs, plan)
+            finally:
+                checked.set()
 
         coordinator = PlanningCoordinator(
             PlanningService(
@@ -203,7 +222,7 @@ def test_verified_fallback_publishes_and_has_no_ev_permissions(monkeypatch, reje
         await coordinator.wait()
         if reject:
             assert coordinator.status == "failed"
-            assert coordinator.reason == "ev_service_unproven"
+            assert coordinator.reason == stop_reason
             assert not documents
             return
         assert coordinator.status == "ready"
@@ -222,6 +241,7 @@ def test_verified_fallback_publishes_and_has_no_ev_permissions(monkeypatch, reje
 
     monkeypatch.setattr(HighsSolver, "solve", solve)
     monkeypatch.setattr(worker, "run_child", run_child)
+    monkeypatch.setattr(worker, "EV_BASE_DELAY_SECONDS", 0)
     asyncio.run(scenario())
 
 
@@ -230,42 +250,173 @@ def test_unrelated_solver_failure_does_not_remove_charging(monkeypatch):
     inputs = snapshot().problem
     result = SolveResult(Status.NO_CANDIDATE, None, "reserve_recovery_time_limit", 0, 0, None)
 
-    def solve(problem, _strategy):
-        """Reject every second attempt for this unrelated stop."""
-        assert problem is inputs
-        return result
+    base = uncontrolled_snapshot(snapshot()).problem
+
+    def solve(problem, _strategy, **_limits):
+        """Leave the unrelated failure authoritative despite a solvable base."""
+        return result if problem is inputs else HighsSolver().solve(problem)
 
     solver = worker.ProcessSolver()
     monkeypatch.setattr(solver, "_run", solve)
-    assert asyncio.run(solver.solve_with_ev_fallback(inputs, replace(inputs))) == (result, None)
+    assert asyncio.run(solver.solve_with_ev_fallback(inputs, base)) == (result, None)
 
 
 def test_failed_fallback_preserves_primary_stop_and_records_both_attempts(monkeypatch):
-    """The fallback gets its full separate window after a 120-second primary attempt."""
+    """Record the failed base child without replacing the controlled stop or adding a retry."""
     primary = snapshot().problem
     fallback = uncontrolled_snapshot(snapshot()).problem
     primary_result = SolveResult(Status.NO_CANDIDATE, None, "ev_service_time_limit", 0, 0, None)
-    clock = [0]
+    base_ran = Event()
 
-    def run_child(_target, inputs, timeout, budget, strategy, *, on_progress):
+    def run_child(_target, inputs, timeout, budget, strategy, *, on_progress, cancel=None):
+        """Inject each deadline independently and require the base to start first."""
         assert strategy == Strategy.COST
         if inputs is primary:
             assert (timeout, budget) == (125, 120)
-            clock[0] += 120
+            on_progress(SolveProgress(SolvePhase.EV))
+            assert cancel is None and base_ran.wait(5)
             return primary_result
         assert inputs is fallback and (timeout, budget) == (35, 30)
-        clock[0] += 35
+        assert not cancel.is_set()
         on_progress(SolveProgress(SolvePhase.FINANCIAL, True))
+        base_ran.set()
         raise TimeoutError("worker_timeout")
 
     monkeypatch.setattr(worker, "run_child", run_child)
-    monkeypatch.setattr(worker, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(worker, "EV_BASE_DELAY_SECONDS", 0)
     result, attempt = asyncio.run(worker.ProcessSolver().solve_with_ev_fallback(primary, fallback))
     assert result is primary_result
-    assert (attempt.primary_seconds, attempt.fallback_seconds) == (120, 35)
+    assert (attempt.primary_budget_seconds, attempt.fallback_budget_seconds) == (120, 30)
     assert attempt.fallback_reason == "worker_timeout"
     assert attempt.fallback_timeout_progress == SolveProgress(SolvePhase.FINANCIAL, True)
     assert not attempt.used
+
+
+def test_successful_ev_ignores_and_stops_an_unfinished_base(monkeypatch):
+    """Keep the original EV result and cancel a concurrent base without waiting for its solve budget."""
+    primary = problem((work(),))
+    base = problem(())
+    controlled = HighsSolver().solve(primary)
+    started, cancelled = Event(), []
+
+    def solve(inputs, strategy, **limits):
+        """Keep the conservative worker pending until the controlled result wins."""
+        assert strategy is Strategy.COST
+        if inputs is primary:
+            limits["observe"](SolveProgress(SolvePhase.EV))
+            assert started.wait(5)
+            return controlled
+        started.set()
+        cancelled.append(limits["cancel"].wait(5))
+        return SolveResult(Status.ERROR, None, "worker_cancelled", 0, 0, None)
+
+    solver = worker.ProcessSolver()
+    monkeypatch.setattr(solver, "_run", solve)
+    monkeypatch.setattr(worker, "EV_BASE_DELAY_SECONDS", 0)
+    result, attempt = asyncio.run(solver.solve_with_ev_fallback(primary, base))
+    assert result is controlled
+    assert attempt is None
+    assert cancelled == [True]
+
+
+def test_expired_base_cannot_publish_after_ev_timeout(monkeypatch):
+    """Recheck measurement validity after EV times out even though the base already passed physics."""
+    from datetime import timedelta
+
+    original = snapshot()
+    now = START
+
+    def solve(inputs, strategy, **_limits):
+        """Move the clock past the original measurement age on the controlled lane."""
+        nonlocal now
+        if inputs.ev_work:
+            now += timedelta(minutes=2)
+            return SolveResult(Status.NO_CANDIDATE, None, "ev_service_time_limit", 0, 0, None)
+        return HighsSolver().solve(inputs)
+
+    solver = worker.ProcessSolver()
+    monkeypatch.setattr(solver, "_run", solve)
+    out = asyncio.run(PlanningService(solver, clock=lambda: now).calculate(original))
+
+    assert out.reason == "input_expired_during_solve"
+    assert out.document is None
+    assert out.ev_fallback_attempt.used
+
+
+def test_quick_ev_proof_never_launches_the_base_worker(monkeypatch):
+    """Leave no speculative process when EV proves service and leaves its phase promptly."""
+    primary = problem((work(),))
+    controlled = HighsSolver().solve(primary)
+    calls = []
+
+    def solve(inputs, strategy, *, observe):
+        """Emit rapid progress changes as the controlled search completes."""
+        assert strategy is Strategy.COST
+        calls.append(inputs)
+        observe(SolveProgress(SolvePhase.EV))
+        observe(SolveProgress(SolvePhase.FINANCIAL))
+        return controlled
+
+    solver = worker.ProcessSolver()
+    monkeypatch.setattr(solver, "_run", solve)
+    assert asyncio.run(solver.solve_with_ev_fallback(primary, problem(()))) == (controlled, None)
+    assert calls == [primary]
+
+
+def test_late_ev_phase_still_gives_the_base_its_separate_budget(monkeypatch):
+    """An eligible stop just after entering EV starts the base immediately with its full budget."""
+    primary = problem((work(),))
+    base = problem(())
+    sequence = []
+
+    def solve(inputs, _strategy, **options):
+        """Return EV timeout as soon as the first EV phase report is sent."""
+        if inputs is primary:
+            options["observe"](SolveProgress(SolvePhase.RESERVE))
+            options["observe"](SolveProgress(SolvePhase.EV))
+            sequence.append("primary_stopped")
+            return SolveResult(Status.NO_CANDIDATE, None, "ev_service_time_limit", 0, 0, None)
+        assert options["timeout_s"] == 35
+        assert options["solver_time_limit_s"] == 30
+        sequence.append("base_started")
+        return HighsSolver().solve(inputs)
+
+    solver = worker.ProcessSolver()
+    monkeypatch.setattr(solver, "_run", solve)
+    result, attempt = asyncio.run(solver.solve_with_ev_fallback(primary, base))
+    assert sequence == ["primary_stopped", "base_started"]
+    assert result.plan is not None
+    assert attempt.used
+
+
+def test_new_ev_revision_revokes_a_prevalidated_base(monkeypatch):
+    """A changed EV load boundary arriving before publication invalidates the original base evidence."""
+    original = snapshot()
+
+    def solve(inputs, _strategy, **_options):
+        """Return a real base solution after a controlled EV timeout."""
+        if inputs.ev_work:
+            return SolveResult(Status.NO_CANDIDATE, None, "ev_service_time_limit", 0, 0, None)
+        return HighsSolver().solve(inputs)
+
+    async def scenario():
+        """Enter the same final publication guard used by the live coordinator."""
+
+        async def publish(_document):
+            """Fail if a stale base reaches the publication port."""
+            pytest.fail("A stale fallback was published")
+
+        solver = worker.ProcessSolver()
+        monkeypatch.setattr(solver, "_run", solve)
+        service = PlanningService(solver, clock=lambda: START)
+        outcome = await service.calculate(original)
+        assert outcome.document and outcome.document["ev_control_deferred"]
+        coordinator = PlanningCoordinator(service, publish)
+        coordinator.latest = replace(original, ev_revision="new-ev-boundary")
+        with pytest.raises(PublicationSuperseded, match="planning_work_changed"):
+            await coordinator._publish_round(original, outcome, 0)
+
+    asyncio.run(scenario())
 
 
 def test_ev_worker_preserves_strategy_through_spawn():

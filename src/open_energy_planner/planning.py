@@ -354,14 +354,39 @@ class PlanningService:
         if solve_with_fallback and snapshot.ev_power_bounds:
             fallback = await asyncio.to_thread(uncontrolled_snapshot, snapshot)
             if fallback is not None:
-                result, attempt = await solve_with_fallback(
-                    snapshot.problem, fallback.problem, strategy=snapshot.strategy, **hints
-                )
-                return result, fallback if attempt and attempt.used else None, attempt
+                return await self._solve_ev(snapshot, fallback, solve_with_fallback, hints)
         if snapshot.strategy == Strategy.COST:
-            return await self.solver.solve(snapshot.problem, **hints), None, None
-        result = await self.solver.solve(snapshot.problem, strategy=Strategy.CONSUMPTION, **hints)
-        return result, None, None
+            return await self.solver.solve(snapshot.problem, **hints), None, None, None
+        return (
+            await self.solver.solve(snapshot.problem, strategy=Strategy.CONSUMPTION, **hints),
+            None,
+            None,
+            None,
+        )
+
+    async def _solve_ev(self, snapshot, fallback, solve, hints):
+        """Check the speculative candidate before selection and carry its independent evidence."""
+        checked = None
+
+        async def check(result):
+            """Reject unusable base evidence without delaying or replacing a controlled result."""
+            nonlocal checked
+            try:
+                checked = await self._check_candidate(fallback, result)
+            except ValueError:
+                return False
+            return checked is not None
+
+        result, attempt = await solve(
+            snapshot.problem,
+            fallback.problem,
+            strategy=snapshot.strategy,
+            check_fallback=check,
+            **hints,
+        )
+        if attempt and attempt.used:
+            return result, fallback, attempt, checked
+        return result, None, attempt, None
 
     async def calculate(self, snapshot: InputSnapshot) -> PlanningOutcome:
         """Reject stale/unsupported input and invalid candidates before returning a full document.
@@ -377,8 +402,8 @@ class PlanningService:
         result = None
         fallback = attempt = None
         try:
-            result, fallback, attempt = await self._solve(snapshot, now)
-            outcome = await self._validate_and_map(fallback or snapshot, result, fallback, attempt)
+            result, fallback, attempt, checked = await self._solve(snapshot, now)
+            outcome = await self._validate_and_map(fallback or snapshot, result, attempt, checked)
             return replace(outcome, ev_fallback_attempt=attempt)
         except ValueError as error:
             _LOGGER.warning(
@@ -402,16 +427,26 @@ class PlanningService:
             ev_fallback_attempt=attempt,
         )
 
-    async def _validate_and_map(self, snapshot, result, fallback, attempt):
-        """Admit a usable solver result and map it only after independent validation."""
+    async def _check_candidate(self, snapshot, result):
+        """Independently verify physics, costs and the optional consumption optimum."""
         if result.status not in (Status.OPTIMAL, Status.FEASIBLE) or result.plan is None:
-            return PlanningOutcome(None, result.stop_reason, result)
+            return None
         costs = await asyncio.to_thread(self.validator, snapshot.problem, result.plan)
         metrics = await asyncio.to_thread(evaluate_consumption, snapshot.problem, result.plan)
         if snapshot.strategy == Strategy.CONSUMPTION and _consumption_proof_rejected(
             result, metrics
         ):
+            return None
+        return costs, metrics
+
+    async def _validate_and_map(self, snapshot, result, attempt, checked):
+        """Project the selected candidate using current command validity and verified costs."""
+        if result.status not in (Status.OPTIMAL, Status.FEASIBLE) or result.plan is None:
+            return PlanningOutcome(None, result.stop_reason, result)
+        evidence = checked or await self._check_candidate(snapshot, result)
+        if evidence is None:
             return PlanningOutcome(None, "consumption_objective_rejected", result)
+        costs, metrics = evidence
         document = await self._map_current_candidate(snapshot, result, costs)
         if document is None:
             return PlanningOutcome(None, "input_expired_during_solve", result)
@@ -423,10 +458,10 @@ class PlanningService:
                 "tolerance_kwh": CONSUMPTION_PRIORITY_TOLERANCE_KWH,
                 "terminal_method": "initial_stock_grid_replacement",
             }
-        if fallback is not None:
+        if attempt is not None and attempt.used:
             document["ev_control_deferred"] = True
             document["ev_fallback_reason"] = attempt.primary_reason
-            return PlanningOutcome(document, EV_CONTROL_DEFERRED, result, fallback)
+            return PlanningOutcome(document, EV_CONTROL_DEFERRED, result, snapshot)
         return PlanningOutcome(document, "validated", result)
 
     async def _map_current_candidate(self, snapshot, result, costs):
