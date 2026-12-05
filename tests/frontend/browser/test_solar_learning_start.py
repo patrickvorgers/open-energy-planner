@@ -46,36 +46,8 @@ def _set_up_solar_editor(page, url):
     return source
 
 
-@pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
-def test_learning_start_uses_ha_midnight_and_preserves_future_or_stale_drafts(app_page):
-    """Desktop/mobile save HA midnight across DST, reload it and reject future or stale replacement without overwriting."""
-    page, url = app_page
-    source = _set_up_solar_editor(page, url)
-    cutoff = source.get_by_label("Learning data from", exact=True)
-    expect(cutoff).to_be_visible()
-    expect(cutoff).to_have_value("")
-    expect(
-        source.get_by_role("group", name="Historical production for learning", exact=True)
-    ).to_be_hidden()
-    expect(source).to_contain_text(
-        "Older history is kept but does not train or validate this source"
-    )
-    cutoff.fill("2025-03-30")
-    page.evaluate("window.scrollTo(0, 0)")
-    page.evaluate("() => new Promise(resolve => requestAnimationFrame(resolve))")
-    mode = "ingress" if "/api/hassio_ingress/" in url else "standalone"
-    page.screenshot(
-        path=f"results/ci/solar-learning-start-{page.viewport_size['width']}-{mode}.png",
-        full_page=True,
-    )
-    page.get_by_role("button", name="Continue", exact=True).click()
-    finish(page)
-    saved = read_settings(page, url)["solar"]
-    assert saved["sources"][0]["learning_start"] == "2025-03-29T23:00:00+00:00"
-    page.reload()
-    connect_solar_setup(page, url)
-    installation_area(page, 1, edit=True)
-    expect(cutoff).to_have_value("2025-03-30")
+def _assert_rejected_cutoff_drafts_remain_unsaved(page, url, cutoff, saved):
+    """Check future and stale edits without overwriting the saved cutoff."""
     writes = []
     page.on(
         "request",
@@ -116,6 +88,39 @@ def test_learning_start_uses_ha_midnight_and_preserves_future_or_stale_drafts(ap
         read_settings(page, url)["solar"]["sources"][0]["learning_start"]
         == "2025-05-01T00:00:00+00:00"
     )
+
+
+@pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
+def test_learning_start_uses_ha_midnight_and_preserves_future_or_stale_drafts(app_page):
+    """Desktop/mobile save HA midnight across DST, reload it and reject future or stale replacement without overwriting."""
+    page, url = app_page
+    source = _set_up_solar_editor(page, url)
+    cutoff = source.get_by_label("Learning data from", exact=True)
+    expect(cutoff).to_be_visible()
+    expect(cutoff).to_have_value("")
+    expect(
+        source.get_by_role("group", name="Historical production for learning", exact=True)
+    ).to_be_hidden()
+    expect(source).to_contain_text(
+        "Older history is kept but does not train or validate this source"
+    )
+    cutoff.fill("2025-03-30")
+    page.evaluate("window.scrollTo(0, 0)")
+    page.evaluate("() => new Promise(resolve => requestAnimationFrame(resolve))")
+    mode = "ingress" if "/api/hassio_ingress/" in url else "standalone"
+    page.screenshot(
+        path=f"results/ci/solar-learning-start-{page.viewport_size['width']}-{mode}.png",
+        full_page=True,
+    )
+    page.get_by_role("button", name="Continue", exact=True).click()
+    finish(page)
+    saved = read_settings(page, url)["solar"]
+    assert saved["sources"][0]["learning_start"] == "2025-03-29T23:00:00+00:00"
+    page.reload()
+    connect_solar_setup(page, url)
+    installation_area(page, 1, edit=True)
+    expect(cutoff).to_have_value("2025-03-30")
+    _assert_rejected_cutoff_drafts_remain_unsaved(page, url, cutoff, saved)
     page.reload()
     connect_solar_setup(page, url)
     installation_area(page, 1, edit=True)
