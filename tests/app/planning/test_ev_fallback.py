@@ -297,7 +297,7 @@ def test_successful_ev_ignores_and_stops_an_unfinished_base(monkeypatch):
     primary = problem((work(),))
     base = problem(())
     controlled = HighsSolver().solve(primary)
-    started, stopped = Event(), Event()
+    started, cancelled = Event(), []
 
     def solve(inputs, strategy, **limits):
         """Keep the conservative worker pending until the controlled result wins."""
@@ -307,10 +307,7 @@ def test_successful_ev_ignores_and_stops_an_unfinished_base(monkeypatch):
             assert started.wait(5)
             return controlled
         started.set()
-        try:
-            assert limits["cancel"].wait(5)
-        finally:
-            stopped.set()
+        cancelled.append(limits["cancel"].wait(5))
         return SolveResult(Status.ERROR, None, "worker_cancelled", 0, 0, None)
 
     solver = worker.ProcessSolver()
@@ -319,7 +316,7 @@ def test_successful_ev_ignores_and_stops_an_unfinished_base(monkeypatch):
     result, attempt = asyncio.run(solver.solve_with_ev_fallback(primary, base))
     assert result is controlled
     assert attempt is None
-    assert stopped.is_set()
+    assert cancelled == [True]
 
 
 def test_expired_base_cannot_publish_after_ev_timeout(monkeypatch):

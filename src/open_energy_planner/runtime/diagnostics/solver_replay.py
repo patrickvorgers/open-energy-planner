@@ -19,7 +19,8 @@ from open_energy_planner.optimization.domain import SolveOptions
 
 from .logging import configure_logging
 
-_LOGGER = logging.getLogger(__name__)
+# Module execution uses __main__, but must keep the app's logging level.
+_LOGGER = logging.getLogger(__spec__.name if __spec__ is not None else __name__)
 CAPTURE_ARM = "capture-next-solver-failure"
 CAPTURE_FILE = "solver-failure.json"
 MAX_CAPTURE_BYTES = 4 * 1024 * 1024

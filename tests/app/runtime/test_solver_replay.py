@@ -2,6 +2,8 @@
 
 import asyncio
 import json
+import subprocess
+import sys
 from dataclasses import replace
 from datetime import timedelta
 
@@ -18,12 +20,11 @@ from open_energy_planner.runtime.diagnostics.solver_replay import (
     FailedSolveCapture,
     ReplayInput,
     read_capture,
-    replay,
 )
 from tests.app.planning.test_ev_fallback import snapshot
 
 
-def test_replay_round_trips_both_exact_lanes_and_only_creates_one_local_file(tmp_path):
+def test_replay_round_trips_both_exact_lanes_and_only_creates_one_local_file(monkeypatch, tmp_path):
     """Preserve post-horizon tariff evidence and run the actual fallback in a spawned child."""
     original = snapshot()
     last = original.problem.intervals[-1]
@@ -51,12 +52,20 @@ def test_replay_round_trips_both_exact_lanes_and_only_creates_one_local_file(tmp
     capture.store((problem, inputs.options, inputs.timeout_s), result)
     assert not list(tmp_path.iterdir())
     (tmp_path / CAPTURE_ARM).touch()
-    capture.store(
-        (problem, inputs.options, inputs.timeout_s),
-        result,
-        base=(base, alternative.options, alternative.timeout_s),
-        base_reason="optimal",
-    )
+    solver = ProcessSolver(failed_capture=capture)
+    run = solver._run
+
+    def stop_controlled(dispatched, strategy, **options):
+        """Inject the EV stop while running the base through its real subprocess."""
+        if dispatched is problem:
+            return result
+        assert dispatched is base and strategy is Strategy.COST
+        return run(dispatched, strategy, **options)
+
+    monkeypatch.setattr(solver, "_run", stop_controlled)
+    selected, attempt = asyncio.run(solver.solve_with_ev_fallback(problem, base))
+    assert attempt.used
+    assert selected.status is Status.OPTIMAL
     path = tmp_path / CAPTURE_FILE
     assert list(tmp_path.iterdir()) == [path]
     assert read_capture(path) == (inputs, alternative)
@@ -66,9 +75,21 @@ def test_replay_round_trips_both_exact_lanes_and_only_creates_one_local_file(tmp
     captured = path.read_bytes()
     capture.store((problem, inputs.options, inputs.timeout_s), result)
     assert path.read_bytes() == captured
-    solved = asyncio.run(replay(read_capture(path)[1]))
-    assert solved.status is Status.OPTIMAL
-    assert [flow.grid_import for flow in solved.plan.flows] == [3, 4]
+    assert [flow.grid_import for flow in selected.plan.flows] == [3, 4]
+    cli = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "open_energy_planner.runtime.diagnostics.solver_replay",
+            str(path),
+            "--base",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=40,
+        check=True,
+    )
+    assert "Local solver replay completed. Status: optimal." in cli.stdout + cli.stderr
 
 
 def test_solver_capture_receives_the_dispatched_problem_and_limits(monkeypatch, tmp_path):
