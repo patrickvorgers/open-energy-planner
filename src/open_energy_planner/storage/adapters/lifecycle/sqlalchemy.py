@@ -502,28 +502,25 @@ class SqlPlanRepository:
         )
         if fields is not None:
             query = query.where(PARTS.c.field.in_(fields))
+
+        def read_part(row):
+            """Verify a leaf or decode its nested record under this read's projection."""
+            if row["record_ref"]:
+                return cls._read_record(
+                    connection,
+                    row["record_ref"],
+                    cache,
+                    depth + 1,
+                    fields=snapshot_fields if row["field"] == "input_snapshot" else None,
+                )
+            return cls._read_input_block(row["payload"], row["value_ref"])
+
         rows = connection.execute(query).mappings().all()
-        value = {
-            row["field"]: cls._read_part(connection, row, cache, depth, snapshot_fields)
-            for row in rows
-        }
+        value = {row["field"]: read_part(row) for row in rows}
         if fields is None and snapshot_fields is None and digest(value) != ref:
             raise ValueError("Archive record hash mismatch")
         cache[ref] = value
         return value
-
-    @classmethod
-    def _read_part(cls, connection, row, cache, depth, snapshot_fields):
-        """Decode a leaf or recurse into the requested fields of a nested record."""
-        if row["record_ref"]:
-            return cls._read_record(
-                connection,
-                row["record_ref"],
-                cache,
-                depth + 1,
-                fields=snapshot_fields if row["field"] == "input_snapshot" else None,
-            )
-        return cls._read_input_block(row["payload"], row["value_ref"])
 
     @staticmethod
     def _read_input_block(payload, reference):
