@@ -35,6 +35,9 @@ from tests.ha_contract.support.supervisor import supervisor_session
 IMPORT_ENERGY = "sensor.setup_import"
 EXPORT_ENERGY = "sensor.setup_export"
 GRID_POWER = "sensor.setup_grid_power"
+MANUAL_ESTIMATE_GUIDANCE = (
+    "Setup continues without Recorder history. You can enter an annual estimate manually."
+)
 
 
 @pytest.mark.parametrize(
@@ -67,7 +70,7 @@ def test_setup_history_keeps_manual_estimate_available_during_recorder_outages(
     monkeypatch.setattr(setup_history, "HISTORY_TIMEOUT_SECONDS", 0)
     with caplog.at_level(logging.DEBUG, logger=setup_history.__name__):
         assert asyncio.run(setup_history.setup_history(hass, [{"entity_id": IMPORT_ENERGY}])) == []
-    assert caplog.messages == [diagnostic]
+    assert caplog.messages == [f"{diagnostic}. {MANUAL_ESTIMATE_GUIDANCE}"]
 
 
 def test_setup_history_preserves_cancelled_reads(monkeypatch):
@@ -109,7 +112,11 @@ def test_setup_history_diagnoses_optional_reader_failures_without_private_parame
     messages = [
         record.getMessage() for record in caplog.records if record.name == setup_history.__name__
     ]
-    assert messages == [f"Optional setup history read failed ({failure.__name__})"]
+    assert messages == [
+        f"Optional setup history read failed ({failure.__name__}). {MANUAL_ESTIMATE_GUIDANCE}"
+    ]
+    assert "Traceback (most recent call last):" in caplog.text
+    assert "Optional Recorder history is unavailable" in caplog.text
     assert private_detail not in caplog.text
 
 

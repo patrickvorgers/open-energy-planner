@@ -17,6 +17,9 @@ SETUP_HISTORY_LOOKBACK_DAYS = 365
 SETUP_SUM_ENDPOINTS = 2
 HOURLY_STATISTIC_PERIOD = timedelta(hours=1)
 
+_MANUAL_ESTIMATE_GUIDANCE = (
+    "Setup continues without Recorder history. You can enter an annual estimate manually."
+)
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -98,11 +101,15 @@ async def setup_history(hass, terms):
         scheduled = True
         return await asyncio.wait_for(read, HISTORY_TIMEOUT_SECONDS)
     except TimeoutError:
-        _LOGGER.debug("Setup history timed out")
+        _LOGGER.debug("Setup history timed out. %s", _MANUAL_ESTIMATE_GUIDANCE)
     except Exception as error:
         # The rest of the setup catalogue remains usable even if Recorder fails.
         if not scheduled and isinstance(error, (KeyError, RuntimeError)):
-            _LOGGER.debug("Recorder cannot schedule setup history (%s)", type(error).__name__)
+            _LOGGER.debug(
+                "Recorder cannot schedule setup history (%s). %s",
+                type(error).__name__,
+                _MANUAL_ESTIMATE_GUIDANCE,
+            )
         else:
             evidence = (
                 RuntimeError,
@@ -110,8 +117,9 @@ async def setup_history(hass, terms):
                 error.__traceback__,
             )
             _LOGGER.debug(
-                "Optional setup history read failed (%s)",
+                "Optional setup history read failed (%s). %s",
                 type(error).__name__,
+                _MANUAL_ESTIMATE_GUIDANCE,
                 exc_info=evidence,
             )
     return []
