@@ -368,12 +368,16 @@ SoC availability, target completion and control capability. Only eligible live
 inferred future arrival. Original component forecasts and actual meter histories
 remain immutable evidence. The existing separation proof is still required.
 
-If HiGHS returns `ev_service_unproven` or reaches the primary solver
-deadline (`ev_service_time_limit`) after the charging forecasts were
-separated successfully, OEP can publish a checked energy plan without EV
-commands. The primary uses the full configured solver budget. When a usable
-alternative exists, a separate worker gets 30 seconds of solver time and five
-seconds for startup and transport. The fallback restores
+Once the charging forecasts are separated, OEP prepares the conservative
+base problem before dispatching the controlled solve. The base worker starts
+when EV remains the last reported phase for five seconds, or when an eligible
+EV stop arrives first. Short EV phases and slow non-EV phases do not start a
+second worker. The controlled solve keeps its full configured budget. The base
+worker gets 30 solver seconds and five seconds for startup and transport. A usable
+controlled result takes precedence and an unfinished base is cancelled. If
+HiGHS returns `ev_service_unproven` or `ev_service_time_limit`, or if the parent
+times out with EV as the last reported phase, OEP can publish the independently
+checked base without EV commands. The fallback restores
 each original charge-point forecast exactly once within its original
 intervals. It keeps heating, appliance work and contract rules. The grid
 limits use the largest required headroom over the horizon in each direction

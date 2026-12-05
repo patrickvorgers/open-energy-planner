@@ -263,6 +263,32 @@ observation if the native result or completed plan supplied that evidence.
 The parent waits under one absolute deadline and treats these reports as
 diagnostics. Only a final plan that passes the independent checks can publish.
 
+### Local replay of a failed solve
+
+An administrator with a shell inside the app container can create an empty
+`/data/capture-next-solver-failure` file. OEP consumes that marker on the next
+failed native solve and atomically replaces `/data/solver-failure.json` with
+one owner-readable case, capped at 4 MiB. The record contains the exact
+compiled primary solver problem, build, strategy, budgets and stop reason. For
+an eligible EV stop it also contains the actual conservative base problem and
+its stop reason. The marker is one-shot. The captured file remains until
+deleted or replaced by another explicitly requested capture.
+
+Run the following command inside the same app container to repeat the primary
+solve. Add `--base` to repeat the conservative lane when present.
+
+```console
+python -m open_energy_planner.runtime.diagnostics.solver_replay /data/solver-failure.json
+```
+
+Replay checks the build identity, bounds the input and worker runtime, and uses
+the original strategy and solver budget. It validates any returned plan and
+logs the result status. It never writes an active plan or sends commands. The
+capture contains private forecast and device inputs. Keep it on the local
+Home Assistant host and remove it when finished. Neither the app API, MCP,
+normal archive, nor a GitHub report exposes the capture. Solver timings and
+timeout outcomes can vary with CPU load even when the input is identical.
+
 ## Forecasts, provenance and commands
 
 The basis compiler uses the existing cached demand and physical PV predictions,

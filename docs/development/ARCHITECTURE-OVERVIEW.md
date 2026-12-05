@@ -204,8 +204,11 @@ flowchart TD
     SNAPSHOT --> QUEUE["PlanningCoordinator<br/>Run one calculation at a time"]
     QUEUE --> SERVICE["PlanningService<br/>Calculate a candidate using the snapshot"]
     SERVICE --> SOLVE["optimization/adapters/process/<br/>Solve in the isolated native HiGHS worker"]
+    SERVICE -->|Slow EV search or eligible stop| BASE["Conservative base worker<br/>Keep charger demand and grid headroom"]
+    BASE -->|Check independently| CHECK
+    SOLVE -.->|Explicit local opt-in| REPLAY["One failed input for local replay"]
     SOLVE --> CHECK["installation/validation.py<br/>Recompute balances, limits and financial results"]
-    CHECK -->|Valid candidate| MAP["CommandMapper<br/>Build device commands and grid control mode"]
+    CHECK -->|Valid selected candidate| MAP["CommandMapper<br/>Build device commands and grid control mode"]
     MAP --> PUBLISH["PlanningCoordinator and app publication<br/>Check validity, archive and expose the plan"]
     PUBLISH --> PLAN["Published plan"]
     CHECK -->|Rejected candidate| STATUS["Planning status and diagnostics<br/>Readiness, activity and notification reasons"]

@@ -1,0 +1,97 @@
+"""Verify local one-shot capture and replay with independently generated solver inputs."""
+
+import asyncio
+import json
+from dataclasses import replace
+from datetime import timedelta
+
+import pytest
+
+from open_energy_planner.appliances.ev.fallback import uncontrolled_snapshot
+from open_energy_planner.contracts.model import TariffEvidence
+from open_energy_planner.installation.valuation import derive
+from open_energy_planner.optimization.adapters.process.worker import ProcessSolver
+from open_energy_planner.optimization.domain import SolveOptions, SolveResult, Status, Strategy
+from open_energy_planner.runtime.diagnostics.solver_replay import (
+    CAPTURE_ARM,
+    CAPTURE_FILE,
+    FailedSolveCapture,
+    ReplayInput,
+    read_capture,
+    replay,
+)
+from tests.app.planning.test_ev_fallback import snapshot
+
+
+def test_replay_round_trips_both_exact_lanes_and_only_creates_one_local_file(tmp_path):
+    """Preserve post-horizon tariff evidence and run the actual fallback in a spawned child."""
+    original = snapshot()
+    last = original.problem.intervals[-1]
+    end = last.start + timedelta(hours=last.duration_h)
+    tariff = TariffEvidence(
+        end,
+        end + timedelta(hours=1),
+        0.1,
+        0.2,
+        0.3,
+        "published",
+        60,
+        "source",
+        "price",
+        "contract",
+        0,
+    )
+    problem = replace(original.problem, terminal_valuations=derive(original.problem, (tariff,)))
+    original = replace(original, problem=problem)
+    base = uncontrolled_snapshot(original).problem
+    inputs = ReplayInput(problem, SolveOptions(120, Strategy.COST), 125)
+    alternative = ReplayInput(base, SolveOptions(30, Strategy.COST), 35)
+    result = SolveResult(Status.NO_CANDIDATE, None, "ev_service_time_limit", 0, 0, None)
+    capture = FailedSolveCapture(tmp_path)
+    capture.store(inputs, result)
+    assert not list(tmp_path.iterdir())
+    (tmp_path / CAPTURE_ARM).touch()
+    capture.store(inputs, result, base=alternative, base_reason="optimal")
+    path = tmp_path / CAPTURE_FILE
+    assert list(tmp_path.iterdir()) == [path]
+    assert read_capture(path) == (inputs, alternative)
+    record = json.loads(path.read_text(encoding="utf-8"))
+    assert record["primary_reason"] == "ev_service_time_limit"
+    assert record["base_reason"] == "optimal"
+    captured = path.read_bytes()
+    capture.store(inputs, result)
+    assert path.read_bytes() == captured
+    solved = asyncio.run(replay(read_capture(path)[1]))
+    assert solved.status is Status.OPTIMAL
+    assert [flow.grid_import for flow in solved.plan.flows] == [3, 4]
+
+
+def test_solver_capture_receives_the_dispatched_problem_and_limits(monkeypatch, tmp_path):
+    """Bind the compiled failed input and actual worker settings through the production solver port."""
+    problem = snapshot().problem
+    lane = ProcessSolver(15, 10, failed_capture=FailedSolveCapture(tmp_path))
+    (tmp_path / CAPTURE_ARM).touch()
+
+    def stop(dispatched, strategy):
+        """Return synthetic failure while checking exact typed dispatch and strategy."""
+        assert dispatched is problem
+        assert strategy is Strategy.CONSUMPTION
+        return SolveResult(Status.NO_CANDIDATE, None, "reserve_recovery_time_limit", 0, 0, None)
+
+    monkeypatch.setattr(lane, "_run", stop)
+    asyncio.run(lane.solve(problem, strategy=Strategy.CONSUMPTION))
+    assert read_capture(tmp_path / CAPTURE_FILE) == (
+        ReplayInput(problem, SolveOptions(10, Strategy.CONSUMPTION), 15),
+        None,
+    )
+
+
+def test_replay_rejects_mismatched_build_and_oversized_input(tmp_path):
+    """Refuse capture files outside the app identity and size boundary before solving."""
+    path = tmp_path / CAPTURE_FILE
+    path.write_text('{"build": {}}', encoding="utf-8")
+    with pytest.raises(ValueError, match="another app build"):
+        read_capture(path)
+    path.write_bytes(b" " * (4 * 1024 * 1024 + 1))
+    with pytest.raises(ValueError, match="too large"):
+        read_capture(path)
