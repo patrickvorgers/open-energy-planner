@@ -220,6 +220,7 @@ class SolveOptions:
 
     time_limit_s: float = DEFAULT_SOLVER_TIME_LIMIT_SECONDS
     strategy: Strategy = Strategy.COST
+    battery_directions: tuple[tuple[int, str, int], ...] = ()
 
     def __post_init__(self) -> None:
         """Require positive finite seconds and coerce strategy through Strategy. Unknown values raise ValueError."""

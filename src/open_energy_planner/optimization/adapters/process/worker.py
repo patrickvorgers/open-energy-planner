@@ -35,7 +35,9 @@ def configure_worker_threads():
         environ[name] = "1"
 
 
-def solve_in_child(problem, sender, solver_time_limit, strategy=Strategy.COST):
+def solve_in_child(
+    problem, sender, solver_time_limit, strategy=Strategy.COST, battery_directions=()
+):
     """Run whole-watt HiGHS optimization in a spawned child with bounded numeric thread counts."""
 
     def report(progress):
@@ -51,7 +53,7 @@ def solve_in_child(problem, sender, solver_time_limit, strategy=Strategy.COST):
         from open_energy_planner.optimization.adapters.highs import HighsSolver
 
         result = HighsSolver(observe_progress=report).solve(
-            problem, SolveOptions(solver_time_limit, strategy)
+            problem, SolveOptions(solver_time_limit, strategy, battery_directions)
         )
         report(SolveProgress(SolvePhase.RESULT_RETURN, result.plan is not None))
         sender.send(result)
@@ -72,15 +74,17 @@ class ProcessSolver:
         if timeout_s <= 0 or solver_time_limit_s <= 0:
             raise ValueError("Worker deadlines must be positive")
 
-    async def solve(self, problem, *, strategy=Strategy.COST):
+    async def solve(self, problem, *, strategy=Strategy.COST, **hints):
         """Offload child-process orchestration to a thread instead of blocking the event loop."""
-        return await asyncio.to_thread(self._run, problem, strategy)
+        return await asyncio.to_thread(self._run, problem, strategy, **hints)
 
-    async def solve_with_ev_fallback(self, problem, fallback, *, strategy=Strategy.COST):
+    async def solve_with_ev_fallback(self, problem, fallback, *, strategy=Strategy.COST, **hints):
         """Use separate bounded children so the primary keeps its whole solver budget."""
-        return await asyncio.to_thread(self._run_with_ev_fallback, problem, fallback, strategy)
+        return await asyncio.to_thread(
+            self._run_with_ev_fallback, problem, fallback, strategy, hints
+        )
 
-    def _run_with_ev_fallback(self, problem, fallback, strategy):
+    def _run_with_ev_fallback(self, problem, fallback, strategy, hints):
         """Attempt one conservative retry only after an eligible EV stop."""
         from open_energy_planner.appliances.ev.fallback import (
             EV_FALLBACK_BUDGET_SECONDS,
@@ -89,7 +93,7 @@ class ProcessSolver:
         )
 
         start = monotonic()
-        primary = self._run(problem, strategy)
+        primary = self._run(problem, strategy, **hints)
         if primary.stop_reason not in EV_FALLBACK_REASONS:
             return primary, None
 
@@ -112,7 +116,15 @@ class ProcessSolver:
         )
         return (alternative if attempt.used else primary), attempt
 
-    def _run(self, problem, strategy=Strategy.COST, *, timeout_s=None, solver_time_limit_s=None):
+    def _run(
+        self,
+        problem,
+        strategy=Strategy.COST,
+        *,
+        timeout_s=None,
+        solver_time_limit_s=None,
+        battery_directions=(),
+    ):
         """Use the shared bounded child lifecycle and retain the existing solver failure contract."""
         last_progress = None
 
@@ -130,6 +142,7 @@ class ProcessSolver:
                 timeout_s or self.timeout_s,
                 solver_time_limit_s or self.solver_time_limit_s,
                 strategy,
+                *((battery_directions,) if battery_directions else ()),
                 on_progress=remember,
             )
             if not isinstance(result, SolveResult):

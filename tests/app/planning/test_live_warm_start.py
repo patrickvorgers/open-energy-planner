@@ -1,0 +1,168 @@
+"""Prove the published-plan hint remains optional in real live HiGHS replanning."""
+
+import asyncio
+from copy import deepcopy
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+
+import highspy
+import pytest
+
+from open_energy_planner.installation.validation import validate
+from open_energy_planner.optimization.adapters.highs import HighsSolver
+from open_energy_planner.optimization.adapters.process.worker import ProcessSolver
+from open_energy_planner.optimization.domain import SolveOptions, Status
+from open_energy_planner.planning import PlanningService, _published_battery_directions
+from open_energy_planner.synthetic import capture
+
+NOW = datetime(2026, 10, 19, tzinfo=UTC)
+
+
+def live_snapshot(now=NOW, *, initial_kwh=0, first_load_kwh=0):
+    """Use only the deterministic fixture on the real live planning source route."""
+    return replace(capture(now, initial_kwh, first_load_kwh), source="home_assistant")
+
+
+def rolling_snapshot():
+    """Move one quarter ahead with the same retained prices and a new measured SoC."""
+    old = live_snapshot()
+    current = live_snapshot(NOW + timedelta(minutes=15))
+    intervals = (*old.problem.intervals[1:], current.problem.intervals[-1])
+    return replace(current, problem=replace(current.problem, intervals=intervals))
+
+
+def published_plan():
+    """Publish validated original flows in the real plan wire format."""
+    outcome = asyncio.run(
+        PlanningService(ProcessSolver(), clock=lambda: NOW).calculate(live_snapshot())
+    )
+    assert outcome.document and outcome.result.status == Status.OPTIMAL
+    return outcome.document
+
+
+@pytest.fixture
+def previous():
+    """Provide one verified past plan for each independent case."""
+    return published_plan()
+
+
+def test_live_replan_uses_only_exact_overlapping_battery_slots(previous):
+    """Keep the matched hint optional and validate a different measured battery state."""
+    later = NOW + timedelta(minutes=15)
+    snapshot = rolling_snapshot()
+    prior = deepcopy(previous)
+    # The old discharge is only a hint. The measured empty battery cannot reproduce it.
+    assert _published_battery_directions(snapshot, previous, later) == ((0, "battery", 0),)
+    cold = asyncio.run(PlanningService(ProcessSolver(), clock=lambda: later).calculate(snapshot))
+    warm = asyncio.run(
+        PlanningService(
+            ProcessSolver(), clock=lambda: later, published_plan=lambda: previous
+        ).calculate(snapshot)
+    )
+    assert cold.document and warm.document and previous == prior
+    assert warm.document["plan_id"] != previous["plan_id"]
+    assert warm.document["input_snapshot"] == snapshot.record()
+    assert warm.document["independent_costs"]["objective"] == pytest.approx(
+        cold.document["independent_costs"]["objective"]
+    )
+    assert previous["expected_flows"][1]["batteries"][0]["discharge_kwh"] > 0
+    assert warm.result.plan.flows[0].batteries[0].discharge_kwh == 0
+    assert warm.result.status == cold.result.status == Status.OPTIMAL
+
+
+@pytest.mark.parametrize(
+    "reason", ["expired", "missing", "new_ev", "new_battery", "partial_slot", "forecast"]
+)
+def test_unusable_prior_evidence_yields_no_hints(previous, reason):
+    """Keep the cold path for incompatible or missing overlap evidence."""
+    now = NOW + timedelta(minutes=15)
+    snapshot = rolling_snapshot()
+    if reason == "expired":
+        previous["valid_until"] = now.isoformat()
+    elif reason == "missing":
+        previous = None
+    elif reason == "new_ev":
+        snapshot = replace(snapshot, ev_revision="new charging session")
+    elif reason == "new_battery":
+        battery = replace(snapshot.problem.batteries[0], device_id="replacement")
+        snapshot = replace(snapshot, problem=replace(snapshot.problem, batteries=(battery,)))
+    elif reason == "forecast":
+        snapshot = live_snapshot(now)
+    else:
+        snapshot = live_snapshot(now + timedelta(minutes=1))
+    assert _published_battery_directions(snapshot, previous, now) == ()
+
+
+@pytest.mark.parametrize("load", [0.5, 2.0])
+def test_native_hint_cannot_make_current_infeasible_inputs_publishable(previous, load, monkeypatch):
+    """A proposed direction never overrides new physical bounds or independent validation."""
+    now = NOW + timedelta(minutes=15)
+    snapshot = live_snapshot(now, initial_kwh=0.25, first_load_kwh=load)
+    directions = _published_battery_directions(rolling_snapshot(), previous, now)
+    assert directions
+    solver = HighsSolver()
+    cold = solver.solve(snapshot.problem)
+    native_offer = highspy.Highs.setSolution
+    offered = []
+
+    def observe(native, *args):
+        """Check HiGHS accepted the optional hint before the current model solves."""
+        status = native_offer(native, *args)
+        if len(args) == 3:
+            offered.append(status)
+        return status
+
+    monkeypatch.setattr(highspy.Highs, "setSolution", observe)
+    warm = solver.solve(snapshot.problem, SolveOptions(battery_directions=directions))
+    assert offered == [highspy.HighsStatus.kOk]
+    assert cold.status == warm.status
+    if load > 1:
+        assert warm.status == Status.INFEASIBLE and warm.plan is cold.plan is None
+    else:
+        assert warm.status == Status.OPTIMAL
+        assert validate(snapshot.problem, warm.plan).objective == pytest.approx(
+            validate(snapshot.problem, cold.plan).objective
+        )
+
+
+def test_rejected_native_start_continues_cold(previous, monkeypatch):
+    """Clear a rejected sparse start and solve the same current model."""
+    solves = []
+
+    def reject_start(_native, count, _columns, values):
+        """Reject only the attempted sparse start, leaving real native optimizations active."""
+        solves.append((count, values))
+        return highspy.HighsStatus.kError
+
+    now = NOW + timedelta(minutes=15)
+    snapshot = live_snapshot(now, initial_kwh=0.25)
+    directions = _published_battery_directions(rolling_snapshot(), previous, now)
+    monkeypatch.setattr(highspy.Highs, "setSolution", reject_start)
+    result = HighsSolver().solve(snapshot.problem, SolveOptions(battery_directions=directions))
+    assert solves == [(1, [0])]
+    assert result.status == Status.OPTIMAL
+    validate(snapshot.problem, result.plan)
+
+
+def test_primary_hints_do_not_reach_ev_fallback(monkeypatch):
+    """Give the conservative fallback its original independent cold budget."""
+    from open_energy_planner.optimization.adapters.process import worker
+    from open_energy_planner.optimization.domain import SolveResult
+
+    primary = live_snapshot().problem
+    fallback = replace(primary)
+    hints = ((0, "battery", 1),)
+    stop = SolveResult(Status.NO_CANDIDATE, None, "ev_service_time_limit", 0, 0, None)
+    calls = []
+
+    def observe(target, problem, timeout, budget, strategy, *options, on_progress):
+        """Observe the exact arguments across both bounded start requests."""
+        calls.append((problem is primary, timeout, budget, options))
+        return stop
+
+    monkeypatch.setattr(worker, "run_child", observe)
+    result, attempt = asyncio.run(
+        ProcessSolver().solve_with_ev_fallback(primary, fallback, battery_directions=hints)
+    )
+    assert result is stop and attempt is not None
+    assert calls == [(True, 125, 120, (hints,)), (False, 35, 30, ())]

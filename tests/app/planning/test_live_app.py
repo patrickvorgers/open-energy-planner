@@ -193,11 +193,11 @@ async def configure(session, url, revision=None):
         return await response.json()
 
 
-async def send(session, url, config, *, soc=50, fault=False):
+async def send(session, url, config, *, soc=50, fault=False, now=None):
     # Wire configuration is mapped back to the immutable test contract for fixture creation.
     """Submit independently constructed normalized readings or a deliberate required-source fault."""
     selected = replace(configuration(), revision=config["revision"])
-    body = report_body(selected, now=datetime.now(UTC), soc=soc)
+    body = report_body(selected, now=now or datetime.now(UTC), soc=soc)
     if fault:
         raw = body["readings"].pop()
         body["issues"].append(
@@ -218,6 +218,79 @@ async def wait_ready(session, url):
         await asyncio.sleep(0.01)
     assert state["planning"]["status"] == "ready", state["planning"]
     return state
+
+
+def test_scheduled_replan_hints_from_committed_live_plan(tmp_path, monkeypatch):
+    """Run two valid live publications through the default process solver and real database."""
+    from open_energy_planner import app, live_inputs, planning
+    from open_energy_planner.optimization.adapters.process import worker
+    from open_energy_planner.runtime import observation_ingress
+
+    start = datetime.now(UTC)
+    start = start.replace(minute=start.minute // 15 * 15, second=0, microsecond=0)
+    current = start
+    ticks = asyncio.Queue()
+    native_calls = []
+    run_child = worker.run_child
+
+    class ClockType(type):
+        def __instancecheck__(cls, value):
+            """Keep real datetimes recognizable to the snapshot serializer."""
+            return isinstance(value, datetime)
+
+    class Clock(datetime, metaclass=ClockType):
+        @classmethod
+        def now(cls, tz=None):
+            """Share a deterministic clock across capture, validation and publication."""
+            return current.astimezone(tz)
+
+    async def wait_for_tick(_live, _boundary, _sleep):
+        """Drive the real scheduler with explicit clock ticks."""
+        return await ticks.get()
+
+    def observe_worker(target, problem, timeout, budget, strategy, *hints, **kwargs):
+        """Record hints on the real transport without replacing the spawned optimizer."""
+        native_calls.append(hints)
+        return run_child(target, problem, timeout, budget, strategy, *hints, **kwargs)
+
+    for module in (app, live_inputs, observation_ingress, planning):
+        monkeypatch.setattr(module, "datetime", Clock)
+    monkeypatch.setattr(live_inputs.LiveInputs, "_wait_until", wait_for_tick)
+    monkeypatch.setattr(worker, "run_child", observe_worker)
+
+    async def scenario():
+        """Publish from HA reports, then let the next quarter trigger the second solve."""
+        nonlocal current
+        async with (
+            TestServer(
+                create_app(tmp_path, TOKEN, source="home_assistant", basis_source=FutureSource())
+            ) as server,
+            ClientSession(headers={"Authorization": f"Bearer {TOKEN}"}) as session,
+        ):
+            url = str(server.make_url("/")).rstrip("/")
+            state = await configure(session, url)
+            await send(session, url, state["measurement_config"], now=current)
+            original = (await wait_ready(session, url))["plan"]
+            original_record = read_plan(tmp_path, original["plan_id"])
+            assert original_record["expected_flows"][1]["batteries"][0]["discharge_kwh"] > 0
+            assert native_calls == [()]
+
+            current += timedelta(minutes=15)
+            await send(session, url, state["measurement_config"], now=current, soc=0)
+            await ticks.put(current)
+            async with asyncio.timeout(10):
+                while True:
+                    async with session.get(url + "/v1/snapshot") as response:
+                        updated = (await response.json())["plan"]
+                    if updated and updated["plan_id"] != original["plan_id"]:
+                        break
+                    await asyncio.sleep(0.01)
+            assert native_calls == [(), (((0, "battery", 0),),)]
+            assert read_plan(tmp_path, original["plan_id"]) == original_record
+            record = read_plan(tmp_path, updated["plan_id"])
+            assert record["expected_flows"][0]["batteries"][0]["discharge_kwh"] == 0
+
+    asyncio.run(scenario())
 
 
 def test_device_preparation_does_not_block_authenticated_plan_history(tmp_path, monkeypatch):

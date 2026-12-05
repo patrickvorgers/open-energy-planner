@@ -1183,6 +1183,21 @@ def _configuration_writer(live, contract_basis, price_refresh_requested):
     ).persist_then_install
 
 
+def _planning_service(source, repository, solver):
+    """Provide retained publication evidence to the default live solver."""
+    from .optimization.adapters.process.worker import ProcessSolver
+    from .planning import PlanningService
+
+    def published_plan():
+        """Read the repository pointer after publication has committed."""
+        return repository.state["plan"]
+
+    return PlanningService(
+        solver or ProcessSolver(),
+        published_plan=published_plan if solver is None and source == "home_assistant" else None,
+    )
+
+
 def create_app(
     directory,
     token,
@@ -1269,9 +1284,7 @@ def create_app(
             )
         )
 
-    from open_energy_planner.optimization.adapters.process.worker import ProcessSolver
-
-    from .planning import PlanningCoordinator, PlanningService
+    from .planning import PlanningCoordinator
     from .synthetic import capture
 
     synthetic_batteries = _synthetic_battery_catalogue(source, capture)
@@ -1327,7 +1340,7 @@ def create_app(
         )
 
     planner = PlanningCoordinator(
-        PlanningService(solver or ProcessSolver()), publish, explain=notification_center.explain
+        _planning_service(source, repository, solver), publish, explain=notification_center.explain
     )
     notification_center.register(
         "planning",

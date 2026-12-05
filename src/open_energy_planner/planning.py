@@ -274,28 +274,94 @@ class CommandMapper:
         return plan_document(snapshot, result, costs, generated_at)
 
 
+def _matching_battery_directions(snapshot, original, flows):
+    """Match complete solver intervals, never compacted commands or stored energy."""
+    fields = ("load_kwh", "pv_kwh", "buy_price", "sell_price")
+    current = {
+        (interval.start, interval.duration_h): (
+            index,
+            tuple(getattr(interval, key) for key in fields),
+        )
+        for index, interval in enumerate(snapshot.problem.intervals)
+    }
+    devices = {unit.device_id for unit in snapshot.problem.batteries}
+    hints = {}
+    for interval, flow in zip(original["problem"]["intervals"], flows, strict=True):
+        start = datetime.fromisoformat(interval["start"])
+        duration = interval["duration_h"]
+        match = current.get((start, duration))
+        if match is None or match[1] != tuple(interval[key] for key in fields):
+            continue
+        index = match[0]
+        for battery in flow["batteries"]:
+            identity = battery["device_id"]
+            charge, discharge = battery["charge_kwh"], battery["discharge_kwh"]
+            if identity not in devices or not all(isfinite(value) for value in (charge, discharge)):
+                continue
+            if min(charge, discharge) < 0:
+                continue
+            if (charge > DEFAULT_VALIDATION_TOLERANCE) != (
+                discharge > DEFAULT_VALIDATION_TOLERANCE
+            ):
+                hints[index, identity] = int(charge > DEFAULT_VALIDATION_TOLERANCE)
+    return tuple((index, identity, direction) for (index, identity), direction in hints.items())
+
+
+def _published_battery_directions(snapshot, plan, now):
+    """Read optional battery-direction hints only from compatible published live evidence."""
+    if snapshot.source != "home_assistant" or not isinstance(plan, dict):
+        return ()
+    if plan.get("solution_status") not in (Status.OPTIMAL, Status.FEASIBLE):
+        return ()
+    if (
+        plan.get("config_revision") != snapshot.config_revision
+        or plan.get("strategy") != snapshot.strategy
+        or plan.get("ev_control_deferred")
+    ):
+        return ()
+    try:
+        valid_until = datetime.fromisoformat(plan["valid_until"])
+        original = plan["input_snapshot"]
+        if valid_until <= now or original["source"] != snapshot.source:
+            return ()
+        revisions = ("contract_version", "ev_revision", "appliance_revision", "thermal_revision")
+        if any(original[key] != getattr(snapshot, key) for key in revisions):
+            return ()
+        return _matching_battery_directions(snapshot, original, plan["expected_flows"])
+    except (AttributeError, IndexError, KeyError, OverflowError, TypeError, ValueError):
+        return ()
+
+
 class PlanningService:
     """Calculate and independently validate complete candidates before wire projection."""
 
-    def __init__(self, solver: Solver, *, validator=None, clock=None):
+    def __init__(self, solver: Solver, *, validator=None, clock=None, published_plan=None):
         """Bind a domain solver, independent validator and optional deterministic test clock."""
         self.solver = solver
+        self.published_plan = published_plan
         self.validator = validator if validator is not None else validate
         self.clock = clock or (lambda: datetime.now(UTC))
 
-    async def _solve(self, snapshot):
+    async def _solve(self, snapshot, now):
         """Return the chosen result with the exact fallback input if the worker used it."""
+        directions = (
+            _published_battery_directions(snapshot, self.published_plan(), now)
+            if self.published_plan is not None
+            else ()
+        )
+        hints = {"battery_directions": directions} if directions else {}
         solve_with_fallback = getattr(self.solver, "solve_with_ev_fallback", None)
         if solve_with_fallback and snapshot.ev_power_bounds:
             fallback = await asyncio.to_thread(uncontrolled_snapshot, snapshot)
             if fallback is not None:
                 result, attempt = await solve_with_fallback(
-                    snapshot.problem, fallback.problem, strategy=snapshot.strategy
+                    snapshot.problem, fallback.problem, strategy=snapshot.strategy, **hints
                 )
                 return result, fallback if attempt and attempt.used else None, attempt
         if snapshot.strategy == Strategy.COST:
-            return await self.solver.solve(snapshot.problem), None, None
-        return await self.solver.solve(snapshot.problem, strategy=Strategy.CONSUMPTION), None, None
+            return await self.solver.solve(snapshot.problem, **hints), None, None
+        result = await self.solver.solve(snapshot.problem, strategy=Strategy.CONSUMPTION, **hints)
+        return result, None, None
 
     async def calculate(self, snapshot: InputSnapshot) -> PlanningOutcome:
         """Reject stale/unsupported input and invalid candidates before returning a full document.
@@ -305,12 +371,13 @@ class PlanningService:
         """
         if snapshot.strategy not in tuple(Strategy):
             return PlanningOutcome(None, "unsupported_strategy")
-        if not snapshot.current_at(self.clock()):
+        now = self.clock()
+        if not snapshot.current_at(now):
             return PlanningOutcome(None, "stale_input")
         result = None
         fallback = attempt = None
         try:
-            result, fallback, attempt = await self._solve(snapshot)
+            result, fallback, attempt = await self._solve(snapshot, now)
             outcome = await self._validate_and_map(fallback or snapshot, result, fallback, attempt)
             return replace(outcome, ev_fallback_attempt=attempt)
         except ValueError as error:
