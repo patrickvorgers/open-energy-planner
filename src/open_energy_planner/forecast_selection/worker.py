@@ -19,7 +19,7 @@ from ..planning import InputSnapshot
 from ..savings.context import physical_context
 from ..savings.model import SETTLEMENT_INTERVAL, PendingSettlement
 from ..savings.runtime import quarter
-from .evaluation import score
+from .evaluation import ReplayEvidence, score
 from .policy import COMPARISON_SCENARIOS, MAX_REALIZATION_FRAMES, SELECTION_POLICY
 
 SHADOW_SOLVE_TIME_LIMIT_SECONDS = 10
@@ -194,11 +194,13 @@ def calculate_in_child(payload, sender):
             result = score(
                 payload["capture"],
                 payload["original"],
-                payload["records"],
-                payload["market_rows"],
-                payload["contract"],
+                ReplayEvidence(
+                    payload["records"],
+                    payload["market_rows"],
+                    payload["contract"],
+                    payload["seeds"],
+                ),
                 dispatch,
-                payload["seeds"],
             )
         else:
             raise ValueError("Unknown model selection operation")

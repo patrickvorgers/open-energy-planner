@@ -56,7 +56,7 @@ def test_provisioned_dishwasher_action_updates_the_live_grid_meter(tmp_path):
     from script.provisioning.automations import _appliance_automations
     from script.provisioning.device_examples import ExampleJournal, configure
     from test_environment.oep_test_fixture.dishwasher import DATA_KEY, setup_dishwasher
-    from test_environment.oep_test_fixture.grid import prepare_grid, quarter_start
+    from test_environment.oep_test_fixture.grid import GridMeterInputs, prepare_grid, quarter_start
     from test_environment.oep_test_fixture.profiles import DURATION_SECONDS
     from tests.provisioning.support.device_examples import NOW, ProductBoundary
 
@@ -97,13 +97,15 @@ def test_provisioned_dishwasher_action_updates_the_live_grid_meter(tmp_path):
             publish = await prepare_grid(
                 hass,
                 entry,
-                roles,
-                dict.fromkeys(roles, 1),
-                dict.fromkeys(roles, 100),
                 start,
-                lambda _at: {"fixture_import": 0, "fixture_export": 0.25},
+                GridMeterInputs(
+                    roles=roles,
+                    units={"fixture_import": 1000, "fixture_export": 1},
+                    totals={"fixture_import": 100000, "fixture_export": 100},
+                    sample=lambda _at: {"fixture_import": 0, "fixture_export": 0.25},
+                ),
             )
-            assert publish(start + quarter) == {"fixture_import": 100, "fixture_export": 100.25}
+            assert publish(start + quarter) == {"fixture_import": 100000, "fixture_export": 100.25}
 
             await hass.services.async_call(domain, service, {}, blocking=True)
             await hass.services.async_call(
@@ -113,7 +115,7 @@ def test_provisioned_dishwasher_action_updates_the_live_grid_meter(tmp_path):
             assert fixture["data"]["status"] == "completed"
             assert fixture["data"]["total_kwh"] - fixture["initial_kwh"] == pytest.approx(0.83)
             assert publish(start + 2 * quarter) == pytest.approx(
-                {"fixture_import": 100.58, "fixture_export": 100.25}
+                {"fixture_import": 100580, "fixture_export": 100.25}
             )
             await hass.async_block_till_done()
 

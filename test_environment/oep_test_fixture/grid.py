@@ -1,12 +1,41 @@
 """One incremental AC grid meter for both laboratories. Counters never reallocate earlier energy."""
 
+from collections import defaultdict
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from .calculation.recorder.history import quarter_start
-from .policy import QUARTER_MINUTES
+from .policy import QUARTER_HOURS, QUARTER_MINUTES
 
 GRID_ROLES = ("grid_import", "grid_export")
 QUARTER_SECONDS = QUARTER_MINUTES * 60
+
+
+@dataclass(frozen=True, kw_only=True)
+class GridMeterInputs:
+    """Bind the simulated grid entities, original units and their baseline energy."""
+
+    roles: Mapping[str, str]
+    units: Mapping[str, float]
+    totals: Mapping[str, float]
+    sample: Callable[[datetime], Mapping[str, float]]
+
+
+def energy_by_role(roles, energies):
+    """Sum a fixture quarter by direction without relabelling the original entities."""
+    grouped = defaultdict(list)
+    for entity, role in roles.items():
+        grouped[role].append(energies[entity])
+    return {role: sum(values) for role, values in grouped.items()}
+
+
+def net_grid_power(energies, device_power_w, *, kilowatts=False):
+    """Convert the same signed grid and simulated consumer flows to the meter's power unit."""
+    net = energies.get("grid_import", 0) - energies.get("grid_export", 0)
+    if kilowatts:
+        return net / QUARTER_HOURS + device_power_w * 0.001
+    return net / QUARTER_HOURS * 1000 + device_power_w
 
 
 class LiveGridMeter:
@@ -96,11 +125,11 @@ class LiveGridMeter:
         }
 
 
-async def prepare_grid(hass, entry, roles, units, totals, now, sample):
+async def prepare_grid(hass, entry, now, inputs: GridMeterInputs):
     """Restore AC counters before publishing new states, preserving all other fixture/source history."""
     from homeassistant.helpers.storage import Store
 
-    grid_roles = {entity: role for entity, role in roles.items() if role in GRID_ROLES}
+    grid_roles = {entity: role for entity, role in inputs.roles.items() if role in GRID_ROLES}
     store = Store(hass, 1, "oep_test_live_grid." + entry.entry_id)
     saved = await store.async_load()
     if saved and saved["roles"] != grid_roles:
@@ -118,14 +147,14 @@ async def prepare_grid(hass, entry, roles, units, totals, now, sample):
             "roles": grid_roles,
             "at": (now if available else quarter_start(now)).isoformat(),
             "counters": {
-                entity: float(states[entity].state) / units[entity]
+                entity: float(states[entity].state) / inputs.units[entity]
                 if available
-                else totals[entity] / units[entity]
+                else inputs.totals[entity] / inputs.units[entity]
                 for entity in grid_roles
             },
             "dishwasher_kwh": None,
         }
-    meter = LiveGridMeter(grid_roles, units, sample, data)
+    meter = LiveGridMeter(grid_roles, inputs.units, inputs.sample, data)
 
     def publish(instant):
         """Persist observed interval allocation and expose the same frozen result to both source renderers."""

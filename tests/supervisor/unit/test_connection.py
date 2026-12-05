@@ -3,10 +3,12 @@
 import asyncio
 import json
 import re
+from contextlib import nullcontext
 from html.parser import HTMLParser
+from unittest.mock import AsyncMock, Mock
 
 import pytest
-from aiohttp import ClientSession, web
+from aiohttp import ClientConnectionError, ClientSession, web
 
 from open_energy_planner.app import create_app
 from open_energy_planner.pairing import Pairing
@@ -270,3 +272,44 @@ def test_mcp_host_port_reads_the_supervisor_mapping(monkeypatch, ports, expected
 
     monkeypatch.setattr(supervisor, "_supervisor_app_info", app_info)
     assert asyncio.run(supervisor.mcp_host_port("synthetic-supervisor-token", 8100)) == expected
+
+
+@pytest.mark.parametrize(
+    ("connected", "expected"),
+    [
+        (True, ["192.168.10.0/24", "fd12:3456::/64"]),
+        (False, []),
+        (None, []),
+    ],
+)
+def test_mcp_network_suggestion_reads_only_the_connected_primary_interface(
+    monkeypatch, connected, expected
+):
+    """Use Supervisor's actual prefixes and leave the field empty when detection fails."""
+    from open_energy_planner import supervisor
+    from open_energy_planner.mcp.network_access import suggested_local_networks
+
+    response = Mock(
+        json=AsyncMock(
+            return_value={
+                "data": {
+                    "connected": connected,
+                    "ipv4": {"address": ["192.168.10.31/24", "192.168.10.32/24"]},
+                    "ipv6": {"address": ["fe80::31/64", "fd12:3456::31/64"]},
+                }
+            }
+        )
+    )
+    session = Mock()
+    session.get.return_value = nullcontext(response)
+    if connected is None:
+        session.get.side_effect = ClientConnectionError
+    monkeypatch.setattr(supervisor, "ClientSession", Mock(return_value=nullcontext(session)))
+
+    addresses = asyncio.run(supervisor.primary_network_addresses("synthetic-supervisor-token"))
+    assert suggested_local_networks(addresses) == expected
+    session.get.assert_called_once_with(
+        "http://supervisor/network/interface/default/info",
+        headers={"Authorization": "Bearer synthetic-supervisor-token"},
+        allow_redirects=False,
+    )

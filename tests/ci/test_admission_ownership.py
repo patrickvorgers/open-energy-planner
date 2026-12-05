@@ -8,6 +8,8 @@ import pytest
 ADMISSION_PROTOCOL = """on:
   workflow_call:
     outputs:
+      parked:
+        value: ${{ jobs.candidate.outputs.parked }}
       reuse:
         value: ${{ jobs.candidate.outputs.reuse }}
 jobs:
@@ -17,6 +19,7 @@ jobs:
       github.event.action == 'ready_for_review' || github.event.label.name == 'ci: run'
     runs-on: ubuntu-24.04
     outputs:
+      parked: ${{ steps.admission.outputs.parked }}
       reuse: ${{ steps.reuse.outputs.reuse }}
     permissions:
       contents: read
@@ -28,11 +31,16 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
+        id: admission
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -m script.ci.check_ci_candidate
+        if: steps.admission.outputs.parked == 'true'
+        run: echo 'Ready stopped before heavy CI for updated RepoWise evidence or a newer manual request.'
       - uses: ./.github/actions/quick-checks
+        if: steps.admission.outputs.parked != 'true'
         id: reuse
+        if: steps.admission.outputs.parked != 'true'
         env:
           GITHUB_TOKEN: ${{ github.token }}
         run: python3 -m script.ci.check_main_ci_reuse"""
