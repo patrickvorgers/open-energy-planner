@@ -92,8 +92,7 @@ class SqlAlchemySelectionStore:
             with lifecycle_transaction(self.engine) as connection:
                 self._store_actuals(connection, area, actuals)
                 self._append_pairs(connection, area, pairs)
-                self._assess_pending_buckets(connection, area, day, window_start, decide)
-                return load_states(connection, area, self.decisions, self.identities)
+                return self._assess_pending_buckets(connection, area, day, window_start, decide)
         except SQLAlchemyError:
             raise OSError("forecast_selection_storage_unavailable") from None
 
@@ -191,7 +190,7 @@ class SqlAlchemySelectionStore:
         return tuple(key for key in keys if key[2] not in published and key not in retained)
 
     def _assess_pending_buckets(self, connection, area, day, window_start, decide):
-        """Append at most one daily assessment for each lead-time bucket."""
+        """Append pending assessments and return the latest persisted decisions."""
         states = load_states(connection, area, self.decisions, self.identities)
         assessed_on = day.date().isoformat()
         pending = {
@@ -200,7 +199,7 @@ class SqlAlchemySelectionStore:
             if states.get(bucket, {}).get("assessed_on") != assessed_on
         }
         if not pending:
-            return
+            return states
 
         scored = self._matched_hours(connection, area, pending, (window_start, day))
         decisions = [
@@ -208,6 +207,7 @@ class SqlAlchemySelectionStore:
             for bucket, old in pending.items()
         ]
         connection.execute(self.decisions.insert().values(decisions))
+        return load_states(connection, area, self.decisions, self.identities)
 
     def _matched_hours(self, connection, area, buckets, window):
         """Group each pending bucket's recent published matches by the original target hour."""
