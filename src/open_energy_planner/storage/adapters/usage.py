@@ -37,18 +37,16 @@ class StorageUsage:
     @property
     def status(self) -> CapacityStatus:
         """Warn on either capacity limit, even when another measurement failed."""
-        if (
-            self.disk_free_bytes is not None
-            and self.disk_total_bytes
-            and (
-                self.disk_free_bytes < LOW_FREE_BYTES
-                or self.disk_free_bytes / self.disk_total_bytes < LOW_FREE_FRACTION
+        free_bytes, total_bytes = self.disk_free_bytes, self.disk_total_bytes
+        if free_bytes is not None and total_bytes:
+            below_limit = (
+                free_bytes < LOW_FREE_BYTES or free_bytes / total_bytes < LOW_FREE_FRACTION
             )
-        ):
-            return CapacityStatus.LOW
+            if below_limit:
+                return CapacityStatus.LOW
         if self.measurement_failed:
             return CapacityStatus.UNAVAILABLE
-        if self.disk_free_bytes is None:
+        if free_bytes is None:
             return CapacityStatus.UNKNOWN
         return CapacityStatus.OK
 

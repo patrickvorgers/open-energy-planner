@@ -334,9 +334,9 @@ def _task_action(mutation, service, repository):
                 body["entity_id"],
                 body["task_id"],
                 body["attempt_id"],
-                datetime.now(UTC),
-                repository.state["enabled"],
-                repository.state["plan"],
+                StartAuthority(
+                    datetime.now(UTC), repository.state["enabled"], repository.state["plan"]
+                ),
             )
 
         return claim_current

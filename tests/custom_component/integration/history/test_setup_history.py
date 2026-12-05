@@ -15,6 +15,7 @@ from aiohttp import ClientSession, web
 from homeassistant.auth import auth_manager_from_config
 from homeassistant.components.energy.data import async_get_manager
 from homeassistant.util import dt as dt_util
+from sqlalchemy.exc import SQLAlchemyError
 
 from custom_components.open_energy_planner import setup_history
 from custom_components.open_energy_planner.const import DOMAIN
@@ -34,6 +35,89 @@ from tests.ha_contract.support.supervisor import supervisor_session
 IMPORT_ENERGY = "sensor.setup_import"
 EXPORT_ENERGY = "sensor.setup_export"
 GRID_POWER = "sensor.setup_grid_power"
+MANUAL_ESTIMATE_GUIDANCE = (
+    "Setup continues without Recorder history. You can enter an annual estimate manually."
+)
+
+
+@pytest.mark.parametrize(
+    ("outage", "diagnostic"),
+    [
+        ("starting", "Recorder cannot schedule setup history (KeyError)"),
+        ("executor_closed", "Recorder cannot schedule setup history (RuntimeError)"),
+        ("deadline", "Setup history timed out"),
+    ],
+)
+def test_setup_history_keeps_manual_estimate_available_during_recorder_outages(
+    monkeypatch, caplog, outage, diagnostic
+):
+    """Treat unavailable Recorder scheduling or deadline expiry as absent evidence."""
+    hass = SimpleNamespace(config=SimpleNamespace(components={"recorder"}))
+
+    def schedule(*_args):
+        """Model a closed executor or a query past its deadline."""
+        if outage == "executor_closed":
+            raise RuntimeError("Test Recorder executor closed")
+        return asyncio.get_running_loop().create_future()
+
+    def recorder(_hass):
+        """Model the native instance lookup before Recorder has started."""
+        if outage == "starting":
+            raise KeyError("Test Recorder instance")
+        return SimpleNamespace(async_add_executor_job=schedule)
+
+    monkeypatch.setattr(setup_history, "get_instance", recorder)
+    monkeypatch.setattr(setup_history, "HISTORY_TIMEOUT_SECONDS", 0)
+    with caplog.at_level(logging.DEBUG, logger=setup_history.__name__):
+        assert asyncio.run(setup_history.setup_history(hass, [{"entity_id": IMPORT_ENERGY}])) == []
+    assert caplog.messages == [f"{diagnostic}. {MANUAL_ESTIMATE_GUIDANCE}"]
+
+
+def test_setup_history_preserves_cancelled_reads(monkeypatch):
+    """A cancelled Recorder job must remain visible to the catalogue caller."""
+    hass = SimpleNamespace(config=SimpleNamespace(components={"recorder"}))
+
+    def schedule(*_args):
+        """Return the cancelled job from the native executor boundary."""
+        job = asyncio.get_running_loop().create_future()
+        job.cancel()
+        return job
+
+    recorder = SimpleNamespace(async_add_executor_job=schedule)
+    monkeypatch.setattr(setup_history, "get_instance", lambda _hass: recorder)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(setup_history.setup_history(hass, [{"entity_id": IMPORT_ENERGY}]))
+
+
+@pytest.mark.parametrize("failure", [SQLAlchemyError, RuntimeError])
+def test_setup_history_diagnoses_optional_reader_failures_without_private_parameters(
+    monkeypatch, caplog, failure
+):
+    """Keep setup usable for storage and reader failures without disclosing their values."""
+    private_detail = "Test private Recorder history parameters"
+
+    def read_metadata(_hass, **_filters):
+        """Raise the chosen failure inside Recorder's native worker."""
+        raise failure(private_detail)
+
+    async def scenario():
+        """Execute the setup reader with actual Recorder job admission."""
+        async with running_chain(recorder=True, fixture_devices=False) as (hass, _, _, _):
+            monkeypatch.setattr(setup_history, "get_metadata", read_metadata)
+            terms = [{"entity_id": IMPORT_ENERGY}]
+            with caplog.at_level(logging.DEBUG, logger=setup_history.__name__):
+                assert await setup_history.setup_history(hass, terms) == []
+
+    asyncio.run(scenario())
+    messages = [
+        record.getMessage() for record in caplog.records if record.name == setup_history.__name__
+    ]
+    assert messages == [
+        f"Optional setup history read failed ({failure.__name__}). {MANUAL_ESTIMATE_GUIDANCE}"
+    ]
+    assert "Traceback (most recent call last):" in caplog.text
+    assert "Optional Recorder history is unavailable" in caplog.text
+    assert private_detail not in caplog.text
 
 
 def test_setup_complete_boundaries_use_only_two_recorder_queries(monkeypatch):

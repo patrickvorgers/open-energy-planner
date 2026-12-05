@@ -76,9 +76,9 @@ def _daily_reports(first, end):
 
 def _seed_daily_reports(engine, first, end):
     """Batch independent original report and compact cash rows outside the measured query."""
-    for reports in batched(_daily_reports(first, end), 128):
-        details, summaries = zip(*(_daily_rows(report) for report in reports), strict=True)
-        with engine.begin() as connection:
+    with engine.begin() as connection:
+        for reports in batched(_daily_reports(first, end), 128):
+            details, summaries = zip(*(_daily_rows(report) for report in reports), strict=True)
             connection.execute(SAVINGS_DAYS.insert(), list(details))
             connection.execute(SAVINGS_UNCAPPED_DAYS.insert(), list(summaries))
 

@@ -153,13 +153,13 @@ def test_setup_save_rolls_back_all_domains_and_skips_unchanged_forecasts(
                 response = await client.put("/v1/setup", json=proposal, headers=HEADERS)
                 assert response.status == 503
             unchanged = await settings(client)
-            for name in proposal:
-                assert unchanged[name] == before[name]
-                with closing(
-                    SqlPlanRepository(tmp_path, database_url=panel_database)
-                ) as repository:
+            assert {name: unchanged[name] for name in proposal} == {
+                name: before[name] for name in proposal
+            }
+            with closing(SqlPlanRepository(tmp_path, database_url=panel_database)) as repository:
+                for name in proposal:
                     documents = SqlDocuments(repository.engine, name)
-                    assert documents.exists("current.json") is bool(before[name])
+                    assert documents.exists("current.json") is bool(before[name]), name
 
             loop = asyncio.get_running_loop()
             restored = asyncio.Event()
@@ -202,6 +202,26 @@ def test_setup_save_rolls_back_all_domains_and_skips_unchanged_forecasts(
             assert "plan" not in changed and "settlement_request" not in changed
 
     asyncio.run(scenario())
+
+
+async def assert_outages_keep_panel_settings(client, updated):
+    """Hold the last managed geometry while provider evidence is unavailable."""
+    for issue in (
+        "solar_configuration_incomplete",
+        "solar_configuration_unsupported",
+        "solar_configuration_ambiguous",
+    ):
+        missing = await upload(client, discovery(issue=issue))
+        assert missing["solar"] == updated["solar"]
+        assert missing["panel_settings"]["sensor.array"] == {
+            "state": "unavailable",
+            "managed": True,
+        }
+    omitted = discovery()
+    omitted["suggestions"].pop("solar_configurations")
+    missing = await upload(client, omitted)
+    assert missing["solar"] == updated["solar"]
+    assert missing["panel_settings"]["sensor.array"]["managed"] is True
 
 
 def test_follow_update_outage_unlink_and_relink_preserve_converter_and_originals(
@@ -259,22 +279,7 @@ def test_follow_update_outage_unlink_and_relink_preserve_converter_and_originals
             response = await client.put("/v1/solar", headers=HEADERS, json=tampered)
             assert response.status == 400
             assert "managed in Home Assistant" in await response.text()
-            for issue in (
-                "solar_configuration_incomplete",
-                "solar_configuration_unsupported",
-                "solar_configuration_ambiguous",
-            ):
-                missing = await upload(client, discovery(issue=issue))
-                assert missing["solar"] == updated["solar"]
-                assert missing["panel_settings"]["sensor.array"] == {
-                    "state": "unavailable",
-                    "managed": True,
-                }
-            omitted = discovery()
-            omitted["suggestions"].pop("solar_configurations")
-            missing = await upload(client, omitted)
-            assert missing["solar"] == updated["solar"]
-            assert missing["panel_settings"]["sensor.array"]["managed"] is True
+            await assert_outages_keep_panel_settings(client, updated)
             released = await upload(client, discovery(linked=False))
             assert (
                 released["solar"]["sources"][0]["panels"]
@@ -320,13 +325,13 @@ def test_follow_update_outage_unlink_and_relink_preserve_converter_and_originals
                 "state": "unavailable",
                 "managed": True,
             }
-        with closing(SqlPlanRepository(tmp_path, database_url=panel_database)) as owner:
-            store = SolarStore(SqlDocuments(owner.engine, "solar"))
-            assert store.current.inverters == original.inverters
-            archived = store.documents.read(f"configuration-{original.version}.json")
-            assert archived == original_archive
 
     asyncio.run(scenario())
+    with closing(SqlPlanRepository(tmp_path, database_url=panel_database)) as owner:
+        store = SolarStore(SqlDocuments(owner.engine, "solar"))
+        assert store.current.inverters == original.inverters
+        archived = store.documents.read(f"configuration-{original.version}.json")
+        assert archived == original_archive
 
 
 def test_cancelled_acknowledged_unlink_still_announces_manual_ownership(tmp_path, panel_database):
