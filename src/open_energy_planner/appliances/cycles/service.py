@@ -1199,11 +1199,10 @@ class ApplianceService:
         }
         task.update(attempt=attempt, status="requested")
 
-    def claim(self, entity, task_id, attempt_id, now, enabled, plan):
+    def claim(self, entity, task_id, attempt_id, authority: start_authority.StartAuthority):
         """Claim once and return the effective lease deadline for admission after response delivery."""
         task = self.match(entity, task_id, attempt_id)
         self.member(entity)
-        authority = start_authority.StartAuthority(now, enabled, plan)
         expires_at = self._claim_deadline(entity, task, authority)
         data = deepcopy(self.state)
         data["tasks"][entity]["attempt"]["status"] = "claimed"

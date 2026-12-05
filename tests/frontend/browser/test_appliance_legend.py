@@ -10,20 +10,8 @@ from tests.frontend.browser.documentation_fixture import START
 from tests.frontend.browser.helpers import TOKEN, open_chart_series, wait_for_product_reads
 
 
-@pytest.mark.parametrize("app_site", ["device_planning_legend"], indirect=True)
-def test_appliance_legends_follow_window_without_losing_visibility_choices(app_page):
-    """Sub-100-W use is omitted, exactly 100 W follows the window, and choices remain recoverable."""
-    page, url = app_page
-    page.clock.set_fixed_time(START)
-    page.goto(url + "/overview")
-    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
-    page.get_by_role("button", name="Connect", exact=True).click()
-    wait_for_product_reads(page)
-    identities = ("plan-chart", "self-consumption-chart", "reference-chart")
-    original = page.evaluate(
-        """ids => ids.map(id => Chart.getChart(document.getElementById(id)).data.datasets.map(dataset => dataset.data))""",
-        identities,
-    )
+def _hide_later_load_and_check_narrowed_windows(page, identities):
+    """Check subthreshold visibility and hide the later load before narrowing each chart window."""
     for identity in identities:
         legend = open_chart_series(page, identity)
         expect(legend.locator("label").filter(has_text="Unused appliance")).not_to_be_visible()
@@ -55,6 +43,23 @@ def test_appliance_legends_follow_window_without_losing_visibility_choices(app_p
             expect(legend.get_by_role("checkbox", name="Charge point", exact=True)).to_be_visible()
             if hours == 6:
                 expect(legend.locator("label").filter(has_text="Dryer")).not_to_be_visible()
+
+
+@pytest.mark.parametrize("app_site", ["device_planning_legend"], indirect=True)
+def test_appliance_legends_follow_window_without_losing_visibility_choices(app_page):
+    """Sub-100-W use is omitted, exactly 100 W follows the window, and choices remain recoverable."""
+    page, url = app_page
+    page.clock.set_fixed_time(START)
+    page.goto(url + "/overview")
+    page.get_by_label("Installation API token", exact=True).fill(TOKEN)
+    page.get_by_role("button", name="Connect", exact=True).click()
+    wait_for_product_reads(page)
+    identities = ("plan-chart", "self-consumption-chart", "reference-chart")
+    original = page.evaluate(
+        """ids => ids.map(id => Chart.getChart(document.getElementById(id)).data.datasets.map(dataset => dataset.data))""",
+        identities,
+    )
+    _hide_later_load_and_check_narrowed_windows(page, identities)
     page.get_by_role("button", name=re.compile(r"^Full period")).click()
     for identity in identities:
         later = open_chart_series(page, identity).get_by_role(
