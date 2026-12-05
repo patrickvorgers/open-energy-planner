@@ -44,6 +44,10 @@ def test_boiler_energy_losses_draw_and_safe_restart(tmp_path):
             tank.advance(tank.at + timedelta(minutes=30))
             assert tank.energy_kwh == stopped_energy and tank.power_w == 0
             assert (tank.temperature_c - 55) * capacity_kwh_per_c < stored_kwh
+            invalid = BoilerSimulation(
+                hass, None, store, {"temperature_c": 66, "energy_kwh": -1}, ids
+            )
+            assert invalid.temperature_c == 55 and invalid.energy_kwh == 0
             restored = BoilerSimulation(
                 hass, None, store, {"temperature_c": 61, "energy_kwh": 42, "requested": True}, ids
             )
@@ -73,89 +77,98 @@ def test_boiler_energy_losses_draw_and_safe_restart(tmp_path):
     asyncio.run(scenario())
 
 
+async def _setup_boiler_with_retained_energy(hass, entry):
+    """Install one real Recorder history and keep the already configured Energy consumer."""
+    from homeassistant.components.energy.data import async_get_manager
+
+    from test_environment.oep_test_fixture import thermal
+
+    manager = await async_get_manager(hass)
+    hass.states.async_set(
+        "sensor.prior_energy",
+        123.45,
+        {
+            "unit_of_measurement": "kWh",
+            "device_class": "energy",
+            "state_class": "total_increasing",
+        },
+    )
+    await manager.async_update(
+        {"device_consumption": [{"stat_consumption": "sensor.prior_energy"}]}
+    )
+    before = list((manager.data or {}).get("device_consumption", []))
+    with patch.object(
+        thermal, "import_fine", new=AsyncMock(wraps=thermal.import_fine)
+    ) as import_history:
+        tank, concurrent = await asyncio.gather(async_setup(hass, entry), async_setup(hass, entry))
+        assert tank is concurrent
+        assert tank is await async_setup(hass, entry)
+        import_history.assert_awaited_once()
+        imported_hass, metadata, fine, hourly = import_history.call_args.args
+        assert imported_hass is hass
+        assert metadata["statistic_id"] == "sensor.oep_test_boiler_energy"
+        assert len(hourly) >= 35 * 24 and len(fine) >= 35 * 24 * 12
+        assert all(row["sum"] == 0 and row["state"] == 0 for row in [*fine, *hourly])
+        assert hass.states.get("sensor.prior_energy").state == "123.45"
+    assert all(row in manager.data["device_consumption"] for row in before)
+    assert (
+        sum(
+            row["stat_consumption"] == tank.ids["energy"]
+            for row in manager.data["device_consumption"]
+        )
+        == 1
+    )
+    assert tank.ids["temperature"] == "sensor.oep_test_boiler_temperature"
+    assert tank.ids["power"] == "sensor.oep_test_boiler_power"
+    assert tank.ids["energy"] == "sensor.oep_test_boiler_energy"
+    return tank
+
+
+async def _load_fixture_blueprint(hass, permission):
+    """Bind the actual thermal blueprint to the simulated heater and a local permission sensor."""
+    hass.states.async_set(permission, "off")
+    assert await async_setup_component(
+        hass,
+        "automation",
+        {
+            "automation": [
+                {
+                    "id": "thermal_fixture_chain",
+                    "alias": "Thermal fixture chain",
+                    "use_blueprint": {
+                        "path": "open_energy_planner/thermal.yaml",
+                        "input": {
+                            "permission": permission,
+                            "heat_action": [
+                                {
+                                    "action": "oep_test_fixture.boiler_heater",
+                                    "data": {"enabled": True},
+                                }
+                            ],
+                            "stop_action": [
+                                {
+                                    "action": "oep_test_fixture.boiler_heater",
+                                    "data": {"enabled": False},
+                                }
+                            ],
+                        },
+                    },
+                }
+            ]
+        },
+    )
+    await hass.async_block_till_done()
+
+
 def test_blueprint_executes_only_laboratory_actions_and_stops_on_lost_permission():
     """The real HA blueprint enables the simulated heater and stops on off, unknown and unavailable."""
 
     async def scenario():
-        """Load actual blueprint automation and retain all pre-existing Energy consumer configuration."""
-        from homeassistant.components.energy.data import async_get_manager
-
+        """Exercise permission transitions and reload against the real fixture automation."""
         async with running_chain(live=True, recorder=True) as (hass, entry, _url, _root):
-            from test_environment.oep_test_fixture import thermal
-
-            manager = await async_get_manager(hass)
-            hass.states.async_set(
-                "sensor.prior_energy",
-                123.45,
-                {
-                    "unit_of_measurement": "kWh",
-                    "device_class": "energy",
-                    "state_class": "total_increasing",
-                },
-            )
-            await manager.async_update(
-                {"device_consumption": [{"stat_consumption": "sensor.prior_energy"}]}
-            )
-            before = list((manager.data or {}).get("device_consumption", []))
-            with patch.object(
-                thermal, "import_fine", new=AsyncMock(wraps=thermal.import_fine)
-            ) as import_history:
-                tank, concurrent = await asyncio.gather(
-                    async_setup(hass, entry), async_setup(hass, entry)
-                )
-                assert tank is concurrent
-                assert tank is await async_setup(hass, entry)
-                import_history.assert_awaited_once()
-                imported_hass, metadata, fine, hourly = import_history.call_args.args
-                assert imported_hass is hass
-                assert metadata["statistic_id"] == "sensor.oep_test_boiler_energy"
-                assert len(hourly) >= 35 * 24 and len(fine) >= 35 * 24 * 12
-                assert all(row["sum"] == 0 and row["state"] == 0 for row in [*fine, *hourly])
-                assert hass.states.get("sensor.prior_energy").state == "123.45"
-            assert all(row in manager.data["device_consumption"] for row in before)
-            assert (
-                sum(
-                    row["stat_consumption"] == tank.ids["energy"]
-                    for row in manager.data["device_consumption"]
-                )
-                == 1
-            )
-            assert tank.ids["temperature"] == "sensor.oep_test_boiler_temperature"
-            assert tank.ids["power"] == "sensor.oep_test_boiler_power"
-            assert tank.ids["energy"] == "sensor.oep_test_boiler_energy"
+            tank = await _setup_boiler_with_retained_energy(hass, entry)
             permission = "binary_sensor.test_boiler_permission"
-            hass.states.async_set(permission, "off")
-            assert await async_setup_component(
-                hass,
-                "automation",
-                {
-                    "automation": [
-                        {
-                            "id": "thermal_fixture_chain",
-                            "alias": "Thermal fixture chain",
-                            "use_blueprint": {
-                                "path": "open_energy_planner/thermal.yaml",
-                                "input": {
-                                    "permission": permission,
-                                    "heat_action": [
-                                        {
-                                            "action": "oep_test_fixture.boiler_heater",
-                                            "data": {"enabled": True},
-                                        }
-                                    ],
-                                    "stop_action": [
-                                        {
-                                            "action": "oep_test_fixture.boiler_heater",
-                                            "data": {"enabled": False},
-                                        }
-                                    ],
-                                },
-                            },
-                        }
-                    ]
-                },
-            )
-            await hass.async_block_till_done()
+            await _load_fixture_blueprint(hass, permission)
             for withdrawn in ("off", "unknown", "unavailable"):
                 hass.states.async_set(permission, "on")
                 await hass.async_block_till_done()
