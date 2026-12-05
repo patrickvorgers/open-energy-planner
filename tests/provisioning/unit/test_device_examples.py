@@ -545,6 +545,25 @@ def test_choices_expired_during_profile_work_are_refreshed_before_save(tmp_path)
 
 
 @pytest.mark.parametrize("scope", ["ev", "thermal"])
+def test_complete_scoped_choices_require_no_refresh(scope):
+    """An already accepted complete response needs only one GET and keeps its current identities."""
+    boundary = ProductBoundary()
+    choice = "/v1/ha/source-choices/" + scope
+
+    async def scenario():
+        """Seed a completed request, then observe the ordinary reuse path."""
+        await boundary.request("POST", choice, {})
+        before = boundary.choice_results[scope]
+        required = {source["entity_id"] for source in before["entities"]}
+        boundary.calls.clear()
+        await examples.ensure_source_choices(boundary.request, scope, required)
+        assert boundary.calls == [("GET", choice, None)]
+        assert boundary.choice_results[scope] is before
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("scope", ["ev", "thermal"])
 def test_existing_pending_choice_is_reused(scope):
     """A prior in-flight query completes without another POST or nonce replacement."""
     boundary = ProductBoundary()

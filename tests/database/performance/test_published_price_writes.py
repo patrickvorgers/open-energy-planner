@@ -118,6 +118,24 @@ def test_mixed_publication_batches_keep_event_order_and_roll_back_late_failure(
     assert not documents.exists(f"{failing.version}.json")
 
 
+def assert_overlap_statement_counts(initial, combined, repeated):
+    """Initial ingestion, ordered correction and replay each have a fixed query budget."""
+    assert initial == {
+        ("SELECT", PUBLISHED_EVENTS.name): 1,
+        ("SELECT", PUBLISHED_PRICES.name): 1,
+        ("INSERT", PUBLISHED_PRICES.name): 1,
+        ("INSERT", PUBLISHED_EVENTS.name): 1,
+    }
+    assert combined == {
+        ("SELECT", PUBLISHED_EVENTS.name): 1,
+        ("SELECT", PUBLISHED_PRICES.name): 2,
+        ("INSERT", PUBLISHED_PRICES.name): 1,
+        ("UPDATE", PUBLISHED_PRICES.name): 1,
+        ("INSERT", PUBLISHED_EVENTS.name): 1,
+    }
+    assert repeated == {("SELECT", PUBLISHED_PRICES.name): 2}
+
+
 def test_overlapping_sources_batch_projection_without_collapsing_replay(selection_store):
     """Keep ordered price events while writing each market/currency projection only once."""
     adapter, area = selection_store
@@ -193,20 +211,7 @@ def test_overlapping_sources_batch_projection_without_collapsing_replay(selectio
     assert [row.sequence for row in replay] == list(
         range(replay[0].sequence, replay[0].sequence + 5)
     )
-    assert initial == {
-        ("SELECT", PUBLISHED_EVENTS.name): 1,
-        ("SELECT", PUBLISHED_PRICES.name): 1,
-        ("INSERT", PUBLISHED_PRICES.name): 1,
-        ("INSERT", PUBLISHED_EVENTS.name): 1,
-    }
-    assert combined == {
-        ("SELECT", PUBLISHED_EVENTS.name): 1,
-        ("SELECT", PUBLISHED_PRICES.name): 2,
-        ("INSERT", PUBLISHED_PRICES.name): 1,
-        ("UPDATE", PUBLISHED_PRICES.name): 1,
-        ("INSERT", PUBLISHED_EVENTS.name): 1,
-    }
-    assert repeated == {("SELECT", PUBLISHED_PRICES.name): 2}
+    assert_overlap_statement_counts(initial, combined, repeated)
 
     assert later_repeat.version == provenance.version
     assert (

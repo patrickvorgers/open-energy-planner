@@ -3,6 +3,7 @@
 import asyncio
 import logging
 from datetime import UTC, datetime, timedelta
+from threading import Event
 
 import pytest
 from aiohttp.test_utils import TestClient, TestServer
@@ -290,6 +291,13 @@ def test_api_authentication_day_validation_and_live_cursor(tmp_path):
             await app[EVENTS].flush()
             history = await (await client.get("/v1/activities", headers=headers)).json()
             assert history["timezone"] == "UTC"
+            app[EVENTS].availability("weather", Health.AVAILABLE, "Synthetic weather ready.")
+            snapshot = await (await client.get("/v1/events", headers=headers)).json()
+            assert history["activity_cursor"] == snapshot["snapshot"]["activity_cursor"]
+            assert (
+                history["activity_cursor"]["sequence"]
+                > initial["snapshot"]["activity_cursor"]["sequence"]
+            )
             assert any(
                 row["id"] == identity and row["context"] == {"label": "Nord Pool"}
                 for row in history["activities"]
@@ -299,6 +307,43 @@ def test_api_authentication_day_validation_and_live_cursor(tmp_path):
             assert (
                 await client.get("/v1/activities?before=invalid", headers=headers)
             ).status == 400
+
+    asyncio.run(scenario())
+
+
+def test_history_cursor_does_not_cover_activity_published_during_the_read(tmp_path, monkeypatch):
+    """An in-progress history response cannot prove that it contains a later live execution."""
+    read_complete, release = Event(), Event()
+    read = ActivityStore.read
+
+    def held_read(store, *arguments):
+        rows = read(store, *arguments)
+        read_complete.set()
+        assert release.wait(5)
+        return rows
+
+    monkeypatch.setattr(ActivityStore, "read", held_read)
+
+    async def scenario():
+        app = create_app(tmp_path, TOKEN)
+        headers = {"Authorization": f"Bearer {TOKEN}"}
+        async with TestClient(TestServer(app)) as client:
+            pending = asyncio.create_task(client.get("/v1/activities", headers=headers))
+            try:
+                assert await asyncio.to_thread(read_complete.wait, 5)
+                events = app[EVENTS]
+                identity = await events.start("weather", "weather", "Retained forecast refresh")
+                await events.finish(identity, Outcome.COMPLETED, "Usable forecast.", usable=True)
+                async with client.get("/v1/events", headers=headers) as response:
+                    newer = (await response.json())["snapshot"]["activity_cursor"]
+            finally:
+                release.set()
+            async with await pending as response:
+                assert response.status == 200
+                history = await response.json()
+            assert history["activity_cursor"]["epoch"] == newer["epoch"]
+            assert history["activity_cursor"]["sequence"] < newer["sequence"]
+            assert all(row["id"] != identity for row in history["activities"])
 
     asyncio.run(scenario())
 

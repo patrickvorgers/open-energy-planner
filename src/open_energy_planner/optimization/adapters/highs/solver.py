@@ -19,6 +19,8 @@ from open_energy_planner.optimization.adapters.highs.recovery import (
 )
 from open_energy_planner.optimization.domain import (
     SolveOptions,
+    SolvePhase,
+    SolveProgress,
     SolveResult,
     Status,
     Strategy,
@@ -76,8 +78,15 @@ class SolveDisposition:
         return cls(Status.ERROR, "ambiguous_or_native_error", False)
 
 
-def _prioritize_service(model, problem, deadline, options):
+def _report_progress(observer, phase, financial_candidate_seen=False):
+    """Send optional stage evidence through the owning worker, without publishing a plan."""
+    if observer is not None:
+        observer(SolveProgress(phase, financial_candidate_seen))
+
+
+def _prioritize_service(model, problem, deadline, observer):
     """Prove reserve and device priorities in order within the shared deadline."""
+    _report_progress(observer, SolvePhase.RESERVE)
     recovery_issue = prioritize_reserve(model, problem, deadline)
     if recovery_issue:
         status = {
@@ -88,21 +97,25 @@ def _prioritize_service(model, problem, deadline, options):
         return status, recovery_issue
     from .thermal import prioritize_service as prioritize_thermal
 
+    _report_progress(observer, SolvePhase.THERMAL)
     thermal_issue = prioritize_thermal(model, problem, deadline)
     if thermal_issue:
         return Status.NO_CANDIDATE, thermal_issue
 
     from .appliances import prioritize_tasks
 
+    _report_progress(observer, SolvePhase.APPLIANCES)
     appliance_issue = prioritize_tasks(model, problem, deadline)
     if appliance_issue:
         return Status.NO_CANDIDATE, appliance_issue
 
     from .ev import prioritize_service as prioritize_ev
 
+    _report_progress(observer, SolvePhase.EV)
     ev_issue = prioritize_ev(model, problem, deadline)
     if ev_issue:
         return Status.NO_CANDIDATE, ev_issue
+    _report_progress(observer, SolvePhase.CALIBRATION)
     if calibration_issue := prioritize_calibration(model, deadline):
         return Status.NO_CANDIDATE, calibration_issue
     return None
@@ -115,11 +128,12 @@ def _configure_native(native, time_limit):
             raise ValueError(f"Rejected native option: {key}")
 
 
-def _prove_priorities(model, problem, options, deadline):
+def _prove_priorities(model, problem, options, deadline, observer):
     """Prove device service and any requested consumption optimum before financial search."""
-    stopped = _prioritize_service(model, problem, deadline, options)
+    stopped = _prioritize_service(model, problem, deadline, observer)
     if stopped is not None or options.strategy != Strategy.CONSUMPTION:
         return None, stopped
+    _report_progress(observer, SolvePhase.CONSUMPTION)
     optimum, issue = prioritize_consumption(model, problem, deadline)
     if not issue:
         return optimum, None
@@ -131,7 +145,7 @@ def _prove_priorities(model, problem, options, deadline):
     return None, (status, issue)
 
 
-def _prepare_financial_search(native, started, deadline):
+def _prepare_financial_search(native, started, deadline, observer):
     """Switch to financial precision and telemetry only within the remaining whole-round budget."""
     remaining = deadline - perf_counter()
     if remaining <= 0:
@@ -140,7 +154,9 @@ def _prepare_financial_search(native, started, deadline):
         raise ValueError("Rejected financial optimality tolerance")
     set_time_budget(native, remaining)
     financial_started = perf_counter() - started
-    progress = FinancialProgress(started)
+    progress = FinancialProgress(
+        started, first_observed=lambda: _report_progress(observer, SolvePhase.FINANCIAL, True)
+    )
     progress.subscribe(native)
     return progress, financial_started
 
@@ -159,10 +175,18 @@ def _financial_evidence(native):
 
 
 def _financial_result(
-    model, native, build_seconds, solve_seconds, consumption_optimum, progress, financial_started
+    model,
+    build_seconds,
+    solve_seconds,
+    consumption_optimum,
+    progress,
+    financial_started,
+    observer,
 ):
     """Extract a proven or feasible candidate and the native bound without assuming optimality."""
+    native = model.context.native
     disposition, candidate, bound = _financial_evidence(native)
+    _report_progress(observer, SolvePhase.RESULT_ASSEMBLY, candidate)
     plan = model.extract() if disposition.use_candidate else None
     if disposition.status == Status.OPTIMAL and bound is None:
         bound = float(native.getObjectiveValue())
@@ -187,9 +211,10 @@ def _financial_result(
 class HighsSolver:
     """Build and solve an isolated HiGHS model behind the domain solver port."""
 
-    def __init__(self, factory=None):
+    def __init__(self, factory=None, observe_progress=None):
         """Build current installation models, allowing explicit construction fault injection in tests."""
         self.factory = factory if factory is not None else InstallationModelFactory()
+        self.observe_progress = observe_progress
 
     def solve(
         self,
@@ -237,20 +262,24 @@ class HighsSolver:
         """
         options = options or SolveOptions()
         started, build_seconds, solve_seconds = perf_counter(), 0.0, 0.0
+        observer = self.observe_progress
         try:
+            _report_progress(observer, SolvePhase.MODEL_BUILD)
             model = self.factory.build(problem)
             native = model.context.native
             _configure_native(native, options.time_limit_s)
             build_seconds = perf_counter() - started
             solving = perf_counter()
             deadline = started + options.time_limit_s
-            consumption_optimum, stopped = _prove_priorities(model, problem, options, deadline)
+            consumption_optimum, stopped = _prove_priorities(
+                model, problem, options, deadline, observer
+            )
             if stopped is not None:
                 status, reason = stopped
                 return SolveResult(
                     status, None, reason, build_seconds, perf_counter() - solving, None
                 )
-            financial = _prepare_financial_search(native, started, deadline)
+            financial = _prepare_financial_search(native, started, deadline, observer)
             if financial is None:
                 return SolveResult(
                     Status.NO_CANDIDATE,
@@ -261,6 +290,7 @@ class HighsSolver:
                     None,
                 )
             progress, financial_started = financial
+            _report_progress(observer, SolvePhase.FINANCIAL)
             run_status = native.run()
             solve_seconds = perf_counter() - solving
             if run_status == highspy.HighsStatus.kError:
@@ -269,13 +299,15 @@ class HighsSolver:
                 )
             result = _financial_result(
                 model,
-                native,
                 build_seconds,
                 solve_seconds,
                 consumption_optimum,
                 progress,
                 financial_started,
+                observer,
             )
+            if problem.ere_credits and result.plan is not None:
+                _report_progress(observer, SolvePhase.ERE_COMPARISON)
             return compare_timing(model, result, deadline, solving)
         except (RuntimeError, ValueError, TypeError, IndexError, KeyError) as exc:
             # No partial candidate escapes build, native or extraction failures.
