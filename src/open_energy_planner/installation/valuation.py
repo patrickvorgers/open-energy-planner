@@ -57,9 +57,11 @@ class TerminalValuation:
         number(self.reserve_kwh, 0, MAX_VALUATION_VOLUME_KWH)
         number(self.usable_kwh, 0, MAX_VALUATION_VOLUME_KWH)
         number(self.rate, 0, MAX_VALUATION_VOLUME_KWH)
+        bounded_evidence = isinstance(self.tariff_evidence, tuple) and _valid_valuation_window(
+            self.window_start, self.window_end
+        )
         if (
-            not isinstance(self.tariff_evidence, tuple)
-            or not _valid_valuation_window(self.window_start, self.window_end)
+            not bounded_evidence
             or self.price_basis not in ("post_horizon_prices", "trailing_window_proxy")
             or self.method != "bounded-average-v1"
         ):
