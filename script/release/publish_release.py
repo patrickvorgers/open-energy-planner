@@ -54,13 +54,16 @@ def _admit_release(tag):
 
 
 def _download_existing_assets(tag, existing, previous):
-    """Read the staged copies in a fixed order for byte-exact retry verification."""
+    """Download the exact staged copies together before any bundle or publication work."""
     previous.mkdir()
+    if not existing:
+        return
+    command = ["gh", "release", "download", tag, "--dir", str(previous)]
     for name in sorted(existing):
-        subprocess.run(
-            ["gh", "release", "download", tag, "--pattern", name, "--dir", str(previous)],
-            check=True,
-        )
+        command.extend(["--pattern", name])
+    subprocess.run(command, check=True)
+    if {path.name for path in previous.iterdir()} != existing:
+        raise ValueError("Staged release asset download is incomplete")
 
 
 def _retained_attempt(previous, existing, run_number):

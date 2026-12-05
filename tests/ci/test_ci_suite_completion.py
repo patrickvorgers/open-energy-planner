@@ -1,6 +1,7 @@
 """Missing selected execution evidence must fail both candidates and reused full runs."""
 
 import json
+from xml.etree import ElementTree
 
 import pytest
 
@@ -58,6 +59,52 @@ def test_every_profile_requires_exactly_its_executed_suites(tmp_path, monkeypatc
         with pytest.raises(RuntimeError, match="mismatch"):
             completion.write_completion(profile, expected - {missing})
         assert not report.exists()
+
+
+def test_browser_counts_do_not_reread_the_validated_canonical_report(tmp_path, monkeypatch):
+    """Count the validated case snapshot while parsing canonical browser XML only once."""
+    write_browser_evidence(tmp_path)
+    (tmp_path / "ci.xml").write_text('<testsuite><testcase name="ci" /></testsuite>')
+    canonical = tmp_path / "ui.xml"
+    parse = ElementTree.parse
+    expected_count = len(parse(canonical).findall(".//testcase"))
+    assert expected_count == 1
+    reads = []
+
+    def observe(path, *args, **kwargs):
+        """Keep validation on the actual JUnit files and count canonical reads."""
+        reads.append(path)
+        return parse(path, *args, **kwargs)
+
+    monkeypatch.setattr(ElementTree, "parse", observe)
+    assert completion.execution_counts("selected:browser,ci", tmp_path) == {
+        "browser": expected_count,
+        "ci": 1,
+    }
+    assert reads.count(canonical) == 1
+
+
+@pytest.mark.parametrize(
+    ("name", "message"),
+    [
+        ("ui.xml", "Combined browser JUnit differs from collection"),
+        ("browser-0/ui.xml", "Browser worker 0 JUnit differs from executed identities"),
+    ],
+)
+def test_browser_counts_reject_mismatched_canonical_or_worker_identities(tmp_path, name, message):
+    """A passing, same-size report still fails if its case identity is different."""
+    write_browser_evidence(tmp_path)
+    (tmp_path / "ci.xml").write_text('<testsuite><testcase name="ci" /></testsuite>')
+    path = tmp_path / name
+    tree = ElementTree.parse(path)
+    identity = tree.find(".//testcase/properties/property")
+    assert identity is not None
+    identity.set("value", "tests/frontend/browser/test_other.py::test_other")
+    tree.write(path, encoding="utf-8")
+
+    with pytest.raises(RuntimeError, match="Complete browser execution is not proven") as caught:
+        completion.execution_counts("selected:browser,ci", tmp_path)
+    assert str(caught.value.__cause__) == message
 
 
 @pytest.mark.parametrize("case_count", [1, 11, 12, 13])

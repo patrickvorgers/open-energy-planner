@@ -9,9 +9,10 @@ from sqlalchemy import event
 from open_energy_planner.storage.adapters import forecast_blocks
 from open_energy_planner.storage.adapters.documents import SqlDocuments
 from open_energy_planner.storage.adapters.lifecycle.document_retention import maintain_documents
-from open_energy_planner.storage.adapters.lifecycle.retention import collect_blocks
+from open_energy_planner.storage.adapters.lifecycle.retention import collect_blocks, stamp, thin
 from open_energy_planner.storage.adapters.lifecycle.schema import (
     DOCUMENT_METADATA,
+    PLANS,
 )
 from tests.database.support.backends import BACKENDS
 from tests.database.support.document_retention import seed_orphan_plan_values
@@ -310,3 +311,45 @@ def test_collecting_a_full_leaf_page_releases_links_in_one_statement(settlement)
     finally:
         event.remove(engine, "before_cursor_execute", count_link_deletes)
     assert deletes == [128]
+
+
+def test_plan_thinning_checks_distinct_buckets_in_one_round_trip(settlement):
+    """Resume after an earlier survivor and keep the first original in each of twelve quarters."""
+    _runtime, _store, maintenance, engine, plans = settlement
+    original = plans.get_plan("original-plan")
+    start = NOW - timedelta(days=2)
+    keepers, extras = [], []
+    for quarter in range(12):
+        generated = start + timedelta(minutes=15 * quarter)
+        keeper, extra = f"anchor-{quarter:02}", f"extra-{quarter:02}"
+        keepers.append(keeper)
+        extras.append(extra)
+        later = generated + timedelta(minutes=quarter % 2)
+        for identity, instant in ((keeper, generated), (extra, later)):
+            plans.state["plan"] = {
+                **original,
+                "plan_id": identity,
+                "generated_at": instant.isoformat(),
+            }
+            plans.save()
+    plans.state["plan"] = {**original, "plan_id": "still-active", "generated_at": NOW.isoformat()}
+    plans.save()
+    maintenance.write("retention.json", {"after": [stamp(start), keepers[0]]})
+
+    reads = []
+
+    def count_bucket_reads(statement, **_unused):
+        """Count actual chronology range reads without depending on the bound values."""
+        if f"{PLANS.name}.generated_at >=" in statement:
+            reads.append(statement)
+
+    event.listen(engine, "before_cursor_execute", count_bucket_reads, named=True)
+    try:
+        assert thin(maintenance, NOW, "UTC") == 12
+    finally:
+        event.remove(engine, "before_cursor_execute", count_bucket_reads)
+
+    assert len(reads) == 1
+    assert all(plans.get_plan(identity) is not None for identity in keepers)
+    assert all(plans.get_plan(identity) is None for identity in extras)
+    assert plans.state["plan"]["plan_id"] == "still-active"

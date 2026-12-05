@@ -20,11 +20,12 @@ def _usable_native_value(value):
 class FinancialProgress:
     """Keep a bounded history of incumbent and proof improvements, including first and latest."""
 
-    def __init__(self, started):
+    def __init__(self, started, first_observed=None):
         """Use the whole-solve monotonic origin, independent of repeated native runs."""
         self.started = started
         self.samples = []
         self.first_candidate_seconds = None
+        self.first_observed = first_observed
 
     def record(self, objective, bound, elapsed=None):
         """Ignore unavailable bounds and duplicate observations. Never manufacture a zero gap."""
@@ -51,6 +52,8 @@ class FinancialProgress:
             self.record(event.data_out.mip_primal_bound, event.data_out.mip_dual_bound)
             if self.samples and self.first_candidate_seconds is None:
                 self.first_candidate_seconds = self.samples[0].elapsed_seconds
+                if self.first_observed is not None:
+                    self.first_observed()
         except Exception:
             _LOGGER.debug("Financial progress sample unavailable", exc_info=True)
 

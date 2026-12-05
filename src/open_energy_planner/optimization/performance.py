@@ -54,9 +54,14 @@ class CalculationHistory:
 
     def capture(self, snapshot, outcome, timing: CalculationTiming):
         """Detach bounded observation data without retaining a snapshot, plan or native solver."""
-        result = outcome.result if outcome else None
-        document = outcome.document if outcome else None
-        attempt = outcome.ev_fallback_attempt if outcome else None
+        result, document, attempt = (
+            (outcome.result, outcome.document, outcome.ev_fallback_attempt)
+            if outcome
+            else (None, None, None)
+        )
+        attempt_evidence = asdict(attempt) if attempt is not None else {}
+        if attempt_evidence.get("fallback_timeout_progress") is None:
+            attempt_evidence.pop("fallback_timeout_progress", None)
         return {
             "id": uuid4().hex,
             "started_at": timing.started.isoformat(),
@@ -69,7 +74,7 @@ class CalculationHistory:
             "plan_id": document["plan_id"] if document and timing.reason == "published" else None,
             "currency": document.get("currency") if document else None,
             **_solver_measurements(result, timing.started),
-            **({"ev_fallback_attempt": asdict(attempt)} if attempt is not None else {}),
+            **({"ev_fallback_attempt": attempt_evidence} if attempt_evidence else {}),
         }
 
     def write(self, observation):
@@ -77,11 +82,14 @@ class CalculationHistory:
         row = dict(observation)
         samples = row.pop("progress")
         attempt = row.pop("ev_fallback_attempt", None)
+        timeout_progress = row.pop("timeout_progress", None)
         started = datetime.fromisoformat(row["started_at"])
         key = "calculations-" + started.astimezone(UTC).date().isoformat() + ".json"
         with self.documents.transaction():
             rows = self.documents.read(key) if self.documents.exists(key) else []
             detail = {**row, "progress": samples}
+            if timeout_progress is not None:
+                detail["timeout_progress"] = timeout_progress
             if attempt is not None:
                 detail["ev_fallback_attempt"] = attempt
                 row["time_limit_seconds"] = attempt["primary_budget_seconds"]
@@ -147,12 +155,14 @@ class CalculationHistory:
 
 def _solver_measurements(result, started):
     """Detach native solver metrics and express progress on the whole-round clock."""
+    timeout_progress = result.timeout_progress if result else None
     return {
         "time_limit_seconds": result.time_limit_seconds if result else None,
         "stop_reason": result.stop_reason if result else None,
         "build_seconds": result.build_seconds if result else None,
         "solve_seconds": result.solve_seconds if result else None,
         "financial_started_seconds": result.financial_started_seconds if result else None,
+        **({"timeout_progress": asdict(timeout_progress)} if timeout_progress is not None else {}),
         **_worker_timing(result, started),
     }
 

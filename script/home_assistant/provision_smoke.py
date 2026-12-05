@@ -32,25 +32,34 @@ def fresh_synthetic_plan():
     original = request("/v1/snapshot")
     if original.get("source") != "synthetic":
         raise RuntimeError("Provision smoke requires the isolated synthetic app")
+    original_plan_id = (original.get("plan") or {}).get("plan_id")
     requested = request("/v1/replan", {})["planning"]["requested_snapshot_id"]
     deadline = monotonic() + APP_READY_TIMEOUT_SECONDS
     while monotonic() < deadline:
-        snapshot = request("/v1/snapshot")
-        planning = snapshot.get("planning", {})
-        if planning.get("requested_snapshot_id") == requested:
-            if planning.get("status") == "failed":
-                raise RuntimeError("Synthetic onboarding plan failed validation")
-            plan = snapshot.get("plan") or {}
-            if (
-                planning.get("status") == "ready"
-                and snapshot.get("enabled") is True
-                and plan.get("input_snapshot_id") == requested
-                and plan.get("plan_id") != (original.get("plan") or {}).get("plan_id")
-                and datetime.fromisoformat(plan["valid_until"]) > datetime.now(UTC)
-            ):
-                return
+        if _fresh_plan_ready(request("/v1/snapshot"), requested, original_plan_id):
+            return
         sleep(APP_POLL_SECONDS)
     raise RuntimeError("Fresh synthetic onboarding plan did not become ready")
+
+
+def _fresh_plan_ready(snapshot, requested, original_plan_id):
+    """Match the requested snapshot to a fresh, enabled and unexpired plan."""
+    planning = snapshot.get("planning", {})
+    if planning.get("requested_snapshot_id") != requested:
+        return False
+
+    status = planning.get("status")
+    if status == "failed":
+        raise RuntimeError("Synthetic onboarding plan failed validation")
+    if status != "ready" or snapshot.get("enabled") is not True:
+        return False
+
+    plan = snapshot.get("plan") or {}
+    return (
+        plan.get("input_snapshot_id") == requested
+        and plan.get("plan_id") != original_plan_id
+        and datetime.fromisoformat(plan["valid_until"]) > datetime.now(UTC)
+    )
 
 
 def main():

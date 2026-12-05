@@ -38,21 +38,19 @@ def _setup_points(points):
 
 
 def _setup_channels(terms, history):
-    """Read at most one channel for each requested household meter."""
+    """Require one channel for each requested meter before estimating total household use."""
     if not isinstance(history, list):
         raise TypeError("Invalid setup history")
+    expected = {term["entity_id"] for term in (terms or ())}
     series = {}
     for item in history:
         if not isinstance(item, dict) or set(item) != {"entity_id", "points"}:
             raise ValueError("Invalid setup history channel")
         entity_id = item["entity_id"]
-        if (
-            entity_id not in {energy_term["entity_id"] for energy_term in terms}
-            or entity_id in series
-        ):
+        if entity_id not in expected or entity_id in series:
             raise ValueError("Unexpected setup history channel")
         series[entity_id] = _setup_points(item["points"])
-    return series
+    return series if series.keys() == expected else {}
 
 
 def _shared_period(series, now):
@@ -75,6 +73,19 @@ def _shared_period(series, now):
     return start, end, days
 
 
+def _annual_kwh(terms, series, period):
+    """Scale the signed balance only when every meter and the result are usable."""
+    start, end, days = period
+    deltas = {entity: points[end] - points[start] for entity, points in series.items()}
+    if any(not isfinite(delta) or delta < 0 for delta in deltas.values()):
+        return None
+    household_kwh = sum(deltas[term["entity_id"]] * term["sign"] for term in terms)
+    if not isfinite(household_kwh) or household_kwh < 0:
+        return None
+    annual_kwh = round(household_kwh / days * ANNUALIZATION_DAYS, 1)
+    return annual_kwh if isfinite(annual_kwh) else None
+
+
 def annual_estimate(terms, history, *, now=None):
     """Scale import+PV+discharge-export-charge from two common cumulative-sum endpoints.
 
@@ -84,23 +95,15 @@ def annual_estimate(terms, history, *, now=None):
     unusable. Detailed hourly forecasting remains a separate post-save workflow.
     """
     series = _setup_channels(terms, history)
-    if not terms or set(series) != {energy_term["entity_id"] for energy_term in terms}:
+    if not series:
         return None
     period = _shared_period(series, now)
     if period is None:
         return None
+    annual_kwh = _annual_kwh(terms, series, period)
+    if annual_kwh is None:
+        return None
     start, end, days = period
-    deltas = {entity: points[end] - points[start] for entity, points in series.items()}
-    household_kwh = sum(
-        deltas[energy_term["entity_id"]] * energy_term["sign"] for energy_term in terms
-    )
-    if any(not isfinite(delta) or delta < 0 for delta in deltas.values()):
-        return None
-    if not isfinite(household_kwh) or household_kwh < 0:
-        return None
-    annual_kwh = round(household_kwh / days * ANNUALIZATION_DAYS, 1)
-    if not isfinite(annual_kwh):
-        return None
     return {
         "annual_kwh": annual_kwh,
         "days": days,

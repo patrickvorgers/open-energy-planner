@@ -34,7 +34,7 @@ def disconnected(*args, **kwargs):
 def test_solar_daily_model_restores_without_source_or_training(route, monkeypatch):
     """Every backend route preserves solar daily pointers, original reports and checked native weights."""
     from open_energy_planner.solar.storage import SolarStore
-    from open_energy_planner.solar.training import DailySolarTraining
+    from open_energy_planner.solar.training import DailySolarTraining, TrainingEvidence
     from tests.app.solar.boosting_support import runtime_case
     from tests.app.solar.support import SITE
 
@@ -59,10 +59,9 @@ def test_solar_daily_model_restores_without_source_or_training(route, monkeypatc
         definition.sources[0],
         definition.inverters[0],
         SITE,
-        runtime.histories["sensor.pv0"],
-        runtime.weather,
-        runtime.forecast_runs,
-        None,
+        TrainingEvidence(
+            runtime.histories["sensor.pv0"], runtime.weather, runtime.forecast_runs, None
+        ),
         now,
     )
     assert cached == original
