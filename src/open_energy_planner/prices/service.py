@@ -43,6 +43,13 @@ from .policy import (
 _LOGGER = logging.getLogger(__name__)
 
 
+def _activity_coverage(timeline):
+    """Describe the exact retained coverage used to report source availability."""
+    if timeline.entries:
+        return f"Usable prices cover through {timeline.covered_until.astimezone(UTC):%Y-%m-%d %H:%M} UTC. Coverage: {timeline.status.value.replace('_', ' ')}. Original source expiry still applies."
+    return "No currently usable prices remain. Planning requires usable price coverage."
+
+
 def price_failure_reason(error):
     """Explain owned provider codes without copying arbitrary exception bodies into logs."""
     if not isinstance(error, PricesUnavailable):
@@ -273,7 +280,7 @@ class PriceService:
             self.activity_requests.pop(request_key, None)
             raise
         except Exception as error:
-            await self._failed_fetch(source, now, request_key, identity, error)
+            await self._failed_fetch(source, now, request_key, error)
             raise
         transport = getattr(source, "last_transport", None)
         detail = f"Adapter: {candidate.source_id}. Market: {self.market_area}. "
@@ -281,7 +288,7 @@ class PriceService:
             detail += f"Transport: {transport}. "
         if day:
             detail += f"Delivery day: {day.isoformat()}. "
-        detail += self.activity_coverage(now)
+        detail += _activity_coverage(self.timeline(now))
         await self.events.finish(identity, Outcome.COMPLETED, detail, usable=True)
         self.activity_requests.pop(request_key, None)
         self.events.availability(owner, Health.AVAILABLE, detail)
@@ -293,40 +300,35 @@ class PriceService:
         await self._accept(candidate, day)
         return candidate
 
-    async def _failed_fetch(self, source, now, request_key, identity, error):
+    async def _failed_fetch(self, source, now, request_key, error):
         """Keep a pending HA activity open and close only a terminal fetch failure."""
         from ..activities.events import Health, Outcome
 
         owner = request_key[0]
+        identity = self.activity_requests[request_key]
+        timeline = self.timeline(now)
+        coverage = _activity_coverage(timeline)
         if isinstance(error, PricesUnavailable) and str(error) == "home_assistant_prices_pending":
             await self.events.update(
                 identity,
                 f"Waiting for the requested Home Assistant price delivery. Market: {self.market_area}. "
-                + self.activity_coverage(now),
+                + coverage,
             )
             self.events.availability(
                 owner,
                 Health.UNKNOWN,
-                "Waiting for the requested Home Assistant price delivery. "
-                + self.activity_coverage(now),
+                "Waiting for the requested Home Assistant price delivery. " + coverage,
             )
             return
         detail = (
             f"Adapter: {getattr(source, 'SOURCE_ID', 'unknown')}. Market: {self.market_area}. "
-            + self.activity_coverage(now)
+            + coverage
         )
         await self.events.finish(identity, Outcome.FAILED, detail)
         self.activity_requests.pop(request_key, None)
         self.events.availability(
-            owner, Health.DEGRADED if self.timeline(now).entries else Health.UNAVAILABLE, detail
+            owner, Health.DEGRADED if timeline.entries else Health.UNAVAILABLE, detail
         )
-
-    def activity_coverage(self, now):
-        """Describe retained usable coverage rather than guessing validity from a fetch exception."""
-        timeline = self.timeline(now)
-        if timeline.entries:
-            return f"Usable prices cover through {timeline.covered_until.astimezone(UTC):%Y-%m-%d %H:%M} UTC. Coverage: {timeline.status.value.replace('_', ' ')}. Original source expiry still applies."
-        return "No currently usable prices remain. Planning requires usable price coverage."
 
     def activity_owner(self, source):
         """Keep failure/recovery episodes independent when the bidding area changes."""
@@ -524,7 +526,7 @@ class PriceService:
                     else Health.DEGRADED
                     if current_timeline.entries
                     else Health.UNAVAILABLE,
-                    self.activity_coverage(now),
+                    _activity_coverage(current_timeline),
                 )
             return before != self.version or previous_coverage != current_coverage
 
@@ -532,6 +534,7 @@ class PriceService:
         """Request expected delivery days and retire their obsolete diagnostics."""
         local = now.astimezone(ZoneInfo(self.schedule.timezone))
         today = local.date()
+        await self._retire_expired_publications(today)
         self.issues = _today_diagnostics(self.issues, today)
         self.refresh_logs = _today_diagnostics(self.refresh_logs, today)
         days = [today]
@@ -544,6 +547,28 @@ class PriceService:
                 and day not in self.corrections
             )
             await self._refresh_published_day(now, day, correction)
+
+    async def _retire_expired_publications(self, today):
+        """Close pending activities for delivery days no longer polled by this service."""
+        for request_key in tuple(self.activity_requests):
+            _, day = request_key
+            if day is not None and day < today:
+                await self._cancel_publication_activity(
+                    request_key,
+                    f"The {day.isoformat()} delivery day ended before the requested market prices arrived.",
+                )
+
+    async def _cancel_publication_activity(self, request_key, detail):
+        """Finish one waiting publication without changing source availability."""
+        if self.events is None:
+            return
+
+        from ..activities.events import Outcome
+
+        identity = self.activity_requests.get(request_key)
+        if identity in self.events.running:
+            await self.events.finish(identity, Outcome.CANCELLED, detail)
+        self.activity_requests.pop(request_key, None)
 
     def _publication_retry_due(self, day, now, correction):
         """Admit a scheduled correction even when an earlier missing-day retry was recent."""
@@ -559,6 +584,10 @@ class PriceService:
         """Keep published-day completeness, retry and correction rules together."""
         issue_key = f"published:{day.isoformat()}"
         if self.complete(day) and not correction:
+            await self._cancel_publication_activity(
+                (self.activity_owner(self.published), day),
+                f"Waiting ended. Complete market prices for {day.isoformat()} are already available.",
+            )
             self.issues.pop(issue_key, None)
             return
         if not self._publication_retry_due(day, now, correction):
