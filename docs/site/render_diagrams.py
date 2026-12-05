@@ -48,11 +48,11 @@ def _render_batch(command, directory, diagrams):
 def _render_raw(command, directory, diagrams):
     """Use the original raw-source mode when Markdown fencing cannot preserve a definition."""
     outputs = {}
-    source_file = directory / "diagram.mmd"
     for index, (target, source) in enumerate(diagrams.items(), start=1):
         output = directory / f"raw-{index}.svg"
-        source_file.write_text(source, encoding="utf-8")
-        subprocess.run([*command, "-i", str(source_file), "-o", str(output)], check=True)
+        subprocess.run(
+            [*command, "-i", "-", "-o", str(output)], input=source.encode("utf-8"), check=True
+        )
         outputs[target] = output
     return outputs
 

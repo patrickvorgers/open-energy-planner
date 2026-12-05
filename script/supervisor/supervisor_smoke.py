@@ -132,16 +132,20 @@ def ha_preferences(*, include_history=False):
     return asyncio.run(fetch())
 
 
-def database_rows():
-    """Read all SQLite application tables in one transaction without exporting their contents."""
+def database_rows(*, plans_only=False):
+    """Fingerprint SQLite rows in one read-only transaction for update and retention checks."""
     database = SUPERVISOR_ROOT / "apps/data" / APP_SLUG / "archive.sqlite3"
     result = {}
     with closing(sqlite3.connect(database.as_uri() + "?mode=ro", uri=True)) as connection:
         connection.execute("PRAGMA query_only=ON")
         connection.execute("BEGIN")
-        for (table,) in connection.execute(
-            "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
-        ).fetchall():
+        if plans_only:
+            tables = [("oep_archive_plans",)]
+        else:
+            tables = connection.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+            ).fetchall()
+        for (table,) in tables:
             quoted = '"' + table.replace('"', '""') + '"'
             result[table] = sorted(
                 hashlib.sha256(repr(row).encode()).hexdigest()
@@ -446,7 +450,7 @@ def retained_state():
             name: hashlib.sha256((core / name).read_bytes()).hexdigest()
             for name in ("configuration.yaml", "automations.yaml")
         },
-        "plans": database_rows()["oep_archive_plans"],
+        "plans": database_rows(plans_only=True)["oep_archive_plans"],
     }
 
 
