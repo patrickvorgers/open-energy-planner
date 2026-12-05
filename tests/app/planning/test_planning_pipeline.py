@@ -599,6 +599,15 @@ def test_worker_deadline_retains_last_phase_without_returning_a_plan(
     assert stopped.timeout_progress.financial_candidate_seen is candidate_seen
 
 
+def test_worker_returns_final_result_without_progress_observer():
+    """Drain phase reports even when the caller only wants the solver result."""
+    from open_energy_planner.optimization.adapters.process.worker import run_child, solve_in_child
+
+    result = run_child(solve_in_child, capture(NOW).problem, 15, 10)
+    assert result.status == Status.OPTIMAL
+    assert result.plan is not None
+
+
 def test_progress_message_preserves_the_original_worker_deadline(monkeypatch):
     """Progress consumes the original parent budget rather than starting another timeout."""
     from unittest.mock import Mock

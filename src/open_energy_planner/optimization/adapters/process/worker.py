@@ -160,8 +160,9 @@ def _receive_child_result(receiver, timeout_s, cancel, on_progress):
             message = receiver.recv()
         except EOFError:
             raise RuntimeError("worker_failed") from None
-        if on_progress is not None and isinstance(message, SolveProgress):
-            on_progress(message)
+        if isinstance(message, SolveProgress):
+            if on_progress is not None:
+                on_progress(message)
             continue
         return message
 
