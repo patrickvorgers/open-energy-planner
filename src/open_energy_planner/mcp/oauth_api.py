@@ -80,8 +80,37 @@ async def _rpc(oauth, origin, body, dispatch):
     return _reply(status, payload)
 
 
+async def _bridge_input(request):
+    """Read the paired JSON envelope and normalize its required HTTPS origin."""
+    body = await request.json()
+    origin = https_origin(body.get("origin")) if isinstance(body, dict) else None
+    if origin is None:
+        raise OAuthError("invalid_target")
+    return origin, body
+
+
 def register_oauth(app, oauth, dispatch, app_details):
     """Register paired transport and the ingress-only administration surface."""
+
+    async def exchange(origin, body):
+        """Dispatch only the explicit HTTPS authorization and resource operations."""
+        operation = body.get("operation")
+        if operation == "resource":
+            return _reply(body=resource_metadata(origin, oauth.proof))
+        if operation == "server":
+            return _reply(body=server_metadata(origin))
+        if operation == "rpc":
+            return await _rpc(oauth, origin, body, dispatch)
+        if operation == "register":
+            args = body.get("args")
+            if not isinstance(args, dict):
+                raise OAuthError("invalid_client_metadata")
+            return _reply(201, oauth.register_client(origin, args))
+        if operation == "authorize":
+            return _authorize(oauth, origin, _string_args(body), app_details())
+        if operation == "token":
+            return _reply(body=oauth.token(origin, _string_args(body)))
+        raise OAuthError("invalid_request")
 
     async def bridge(request):
         """Forward a verified Home Assistant request without distributing admin credentials."""
@@ -91,13 +120,10 @@ def register_oauth(app, oauth, dispatch, app_details):
         if not request.app.get(INGRESS_PEER):
             return _reply(404)
         try:
-            body = await request.json()
-            origin = https_origin(body.get("origin")) if isinstance(body, dict) else None
-            if origin is None:
-                raise OAuthError("invalid_target")
+            origin, body = await _bridge_input(request)
             if not oauth.network.allows(body.get("source")):
                 return _reply(403, {"error": "local_network_required"})
-            return await _exchange(oauth, origin, body, dispatch, app_details)
+            return await exchange(origin, body)
         except OAuthError as error:
             return _reply(400, {"error": public_oauth_error(error)})
         except (OSError, ValueError, TypeError, KeyError):
@@ -122,27 +148,6 @@ def register_oauth(app, oauth, dispatch, app_details):
     app.router.add_get(CONSENT_PATH, consent)
     app.router.add_post(CONSENT_PATH, consent)
     app.router.add_delete(CONSENT_PATH, consent)
-
-
-async def _exchange(oauth, origin, body, dispatch, app_details):
-    """Dispatch only the explicit HTTPS authorization and resource operations."""
-    operation = body.get("operation")
-    if operation == "resource":
-        return _reply(body=resource_metadata(origin, oauth.proof))
-    if operation == "server":
-        return _reply(body=server_metadata(origin))
-    if operation == "rpc":
-        return await _rpc(oauth, origin, body, dispatch)
-    if operation == "register":
-        args = body.get("args")
-        if not isinstance(args, dict):
-            raise OAuthError("invalid_client_metadata")
-        return _reply(201, oauth.register_client(origin, args))
-    if operation == "authorize":
-        return _authorize(oauth, origin, _string_args(body), app_details())
-    if operation == "token":
-        return _reply(body=oauth.token(origin, _string_args(body)))
-    raise OAuthError("invalid_request")
 
 
 def _authorize(oauth, origin, args, details):

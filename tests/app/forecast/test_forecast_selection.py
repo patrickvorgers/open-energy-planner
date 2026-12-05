@@ -8,7 +8,7 @@ import pytest
 
 from open_energy_planner.demand.calculation.model import DemandForecast, ForecastStep
 from open_energy_planner.forecast_selection.calculation.decision import learned_is_better
-from open_energy_planner.forecast_selection.evaluation import realized_inputs, score
+from open_energy_planner.forecast_selection.evaluation import ReplayEvidence, realized_inputs, score
 from open_energy_planner.forecast_selection.worker import capture_pair
 from open_energy_planner.installation.commands import plan_document
 from open_energy_planner.installation.validation import validate
@@ -70,6 +70,95 @@ def test_worker_does_not_copy_an_original_plan_after_daily_selection(monkeypatch
 
     asyncio.run(scenario())
     assert copies == []
+
+
+@pytest.mark.parametrize("stale", [False, True])
+def test_shadow_worker_copies_only_a_plan_with_current_evidence(monkeypatch, stale):
+    """Reject a stale contract in the real lifecycle before copying its original plan."""
+    import asyncio
+    from copy import deepcopy
+    from types import SimpleNamespace
+
+    from aiohttp import web
+    from sqlalchemy import create_engine
+
+    from open_energy_planner.forecast_selection import api as selection_api
+    from open_energy_planner.solar.calculation.model import SolarInverter
+    from open_energy_planner.storage.adapters.lifecycle.schema import SCHEMA
+
+    original, _, terms, _, _ = shadow_fixture()
+    problem = original["input_snapshot"]["problem"]
+    if stale:
+        original["input_snapshot"]["contract_version"] = "previous-contract"
+
+    copies, submitted = [], []
+
+    def copy_plan(plan):
+        """Trace the production snapshot detachment without stubbing its behavior."""
+        copies.append(plan["plan_id"])
+        return deepcopy(plan)
+
+    async def record_submission(_process, plan, _choices, _now):
+        """Make the submitted detached original observable without an additional native solve."""
+        submitted.append(plan)
+
+    monkeypatch.setattr(selection_api, "deepcopy", copy_plan)
+    monkeypatch.setattr(
+        selection_api, "variants", lambda *_: [{"kind": "demand", "family_id": "test"}]
+    )
+    monkeypatch.setattr(selection_api, "complete_write", record_submission)
+
+    async def scenario():
+        engine = create_engine("sqlite://")
+        app = web.Application()
+        runner = web.AppRunner(app)
+        checked = asyncio.Event()
+        current = SimpleNamespace(
+            version="settings",
+            inverters=tuple(SolarInverter(**row) for row in problem["inverters"]),
+            batteries=(),
+            import_limit_w=problem["grid_import_limit_w"],
+            export_limit_w=problem["grid_export_limit_w"],
+        )
+        store = SimpleNamespace(issue=None)
+        configuration = SimpleNamespace(version="forecast", inverters=())
+        demand = SimpleNamespace(
+            daily_selection=None,
+            consumers=SimpleNamespace(selected=False),
+            configuration=configuration,
+            store=store,
+            select_learned=lambda _choice: checked.set(),
+        )
+        solar = SimpleNamespace(configuration=configuration, store=store)
+        try:
+            SCHEMA.create_all(engine)
+            selection_api.register(
+                app,
+                SimpleNamespace(engine=engine, state={"plan": original}),
+                None,
+                SimpleNamespace(current=terms, issue=None),
+                SimpleNamespace(current=None, issue=None),
+                SimpleNamespace(current=current, issue=None),
+                demand,
+                solar,
+                SimpleNamespace(current=original["strategy"], issue=None),
+                asyncio.Lock(),
+                enabled=True,
+            )
+            await runner.setup()
+            await asyncio.wait_for(checked.wait(), timeout=3)
+        finally:
+            await runner.cleanup()
+            engine.dispose()
+
+    asyncio.run(scenario())
+    if stale:
+        assert copies == submitted == []
+    else:
+        assert copies == [original["plan_id"]]
+        assert submitted == [original]
+        assert submitted[0] is not original
+        assert submitted[0]["input_snapshot"] is not original["input_snapshot"]
 
 
 @pytest.mark.parametrize(
@@ -260,7 +349,9 @@ def realized(bindings, loads):
 def test_shadow_plan_financial_outcome_is_independent_of_forecast_cost():
     """Correct timing costs 0.10 instead of 0.50. The literal realized saving is 0.40."""
     original, capture, terms, markets, bindings = shadow_fixture()
-    result = score(capture, original, realized(bindings, (0, 1)), markets, terms, dispatch)
+    result = score(
+        capture, original, ReplayEvidence(realized(bindings, (0, 1)), markets, terms), dispatch
+    )
     assert result["baseline"]["economic_cost"] == pytest.approx(0.5)
     assert result["candidate"]["economic_cost"] == pytest.approx(0.1)
     assert capture["start_stored"] == {"battery": 0}
@@ -269,7 +360,9 @@ def test_shadow_plan_financial_outcome_is_independent_of_forecast_cost():
 def test_wrong_timing_is_not_rescued_by_hindsight_dispatch():
     """Wrong charging adds 0.10 and exports at zero. Recourse cannot revise the frozen decision."""
     original, capture, terms, markets, bindings = shadow_fixture()
-    result = score(capture, original, realized(bindings, (1, 0)), markets, terms, dispatch)
+    result = score(
+        capture, original, ReplayEvidence(realized(bindings, (1, 0)), markets, terms), dispatch
+    )
     assert result["baseline"]["economic_cost"] == pytest.approx(0.1)
     assert result["candidate"]["economic_cost"] == pytest.approx(0.2)
 
@@ -280,7 +373,9 @@ def test_each_frozen_scenario_uses_the_same_terminal_inventory_valuation():
     original["input_snapshot"]["problem"]["terminal_valuations"][0]["rate"] = 0.3
     capture["candidate"]["steps"][-1]["devices"]["battery"]["power_w"] = 0
 
-    result = score(capture, original, realized(bindings, (0, 1)), markets, terms, dispatch)
+    result = score(
+        capture, original, ReplayEvidence(realized(bindings, (0, 1)), markets, terms), dispatch
+    )
 
     baseline, candidate = result["baseline"], result["candidate"]
     assert baseline["end_stored"] == {"battery": 0}
@@ -297,10 +392,10 @@ def test_estimated_or_missing_measurements_cannot_promote_a_model():
     original, capture, terms, markets, bindings = shadow_fixture()
     records = realized(bindings, (0, 1))
     with pytest.raises(PendingSettlement):
-        score(capture, original, records[:1], markets, terms, dispatch)
+        score(capture, original, ReplayEvidence(records[:1], markets, terms), dispatch)
     records[0]["frame"]["quality"] = "estimated_hourly"
     with pytest.raises(PendingSettlement):
-        score(capture, original, records, markets, terms, dispatch)
+        score(capture, original, ReplayEvidence(records, markets, terms), dispatch)
 
 
 def test_consistent_meaningful_financial_advantage_is_required():
@@ -473,8 +568,7 @@ def test_shared_inverter_clipping_cannot_be_missed_per_source():
             inputs,
             bindings,
             [{"frame": frame.record(), "context": {"bindings": bindings}}],
-            frame.start,
-            frame.end,
+            (frame.start, frame.end),
         )
 
 
@@ -513,8 +607,7 @@ def test_realized_replay_converts_mixed_pv_sensor_boundaries_to_dc():
         inputs,
         bindings,
         [{"frame": frame.record(), "context": {"bindings": bindings}}],
-        frame.start,
-        frame.end,
+        (frame.start, frame.end),
     )
     assert actual == frame
     assert interval.load_kwh == pytest.approx(0.15)
@@ -697,11 +790,13 @@ def test_three_real_shadow_windows_promote_and_a_later_loss_restores_baseline(
             value = score(
                 payload["capture"],
                 payload["original"],
-                payload["records"],
-                payload["market_rows"],
-                payload["contract"],
+                ReplayEvidence(
+                    payload["records"],
+                    payload["market_rows"],
+                    payload["contract"],
+                    payload["seeds"],
+                ),
                 dispatch,
-                payload["seeds"],
             )
         return {"status": "ok", "value": value}
 
@@ -859,7 +954,7 @@ def test_frozen_choices_use_independent_measured_bonus_budgets():
     seed = CounterSeed(
         "bonus", terms.bonuses[0].period_start(START), 1.8, 100, "sensor.export", START
     )
-    result = score(capture, original, records, markets, terms, dispatch, (seed,))
+    result = score(capture, original, ReplayEvidence(records, markets, terms, (seed,)), dispatch)
     assert result["baseline"]["bonus"] == 0
     assert result["candidate"]["bonus"] == pytest.approx(0.02)
     assert result["candidate"]["economic_cost"] == pytest.approx(0.18)
@@ -883,7 +978,9 @@ def test_billing_edges_keep_identical_frozen_commands_replayable():
             {**first, "start": edge},
             *modified[scenario]["steps"][1:],
         ]
-    result = score(modified, original, realized(bindings, (0, 1)), markets, terms, dispatch)
+    result = score(
+        modified, original, ReplayEvidence(realized(bindings, (0, 1)), markets, terms), dispatch
+    )
     assert result["baseline"]["economic_cost"] == pytest.approx(0.5)
     assert result["candidate"]["economic_cost"] == pytest.approx(0.1)
     changed = deepcopy(modified["candidate"]["steps"])
@@ -897,7 +994,7 @@ def test_model_family_identity_tracks_location_contract_strategy_and_feature_mod
     """Changed physical/financial/site definitions cannot reuse old preferences. Ridge feature modes are isolated."""
     from open_energy_planner.demand.runtime import DemandRuntime
     from open_energy_planner.demand.storage import DemandStore
-    from open_energy_planner.forecast_selection.runtime import variants
+    from open_energy_planner.forecast_selection.runtime import FamilyRevisions, variants
     from open_energy_planner.installation.model import Installation
     from open_energy_planner.solar.calculation.model import SolarForecast
     from open_energy_planner.solar.learning import Calibration
@@ -927,27 +1024,23 @@ def test_model_family_identity_tracks_location_contract_strategy_and_feature_mod
         )
         installation = Installation("sensor.grid", 10000, 10000)
         terms = contract()
-        first = variants(installation, demand, solar, terms, Strategy.COST, "counter-a")
+        revisions = FamilyRevisions(installation.version, terms.version, Strategy.COST, "counter-a")
+        first = variants(demand, solar, revisions)
         assert len({row["family_id"] for row in first}) == 3
         first_ids = {row["family_id"] for row in first}
         assert first_ids.isdisjoint(
             row["family_id"]
-            for row in variants(
-                installation, demand, solar, terms, Strategy.CONSUMPTION, "counter-a"
-            )
+            for row in variants(demand, solar, replace(revisions, strategy=Strategy.CONSUMPTION))
         )
         assert first_ids.isdisjoint(
             row["family_id"]
-            for row in variants(installation, demand, solar, terms, Strategy.COST, "counter-b")
+            for row in variants(demand, solar, replace(revisions, counters="counter-b"))
         )
         solar.location = replace(SITE, latitude=53)
-        assert first_ids.isdisjoint(
-            row["family_id"]
-            for row in variants(installation, demand, solar, terms, Strategy.COST, "counter-a")
-        )
+        assert first_ids.isdisjoint(row["family_id"] for row in variants(demand, solar, revisions))
         solar.location = SITE
         demand.candidate_features = "temperature"
-        temperature = variants(installation, demand, solar, terms, Strategy.COST, "counter-a")
+        temperature = variants(demand, solar, revisions)
         assert first[0]["family_id"] != temperature[0]["family_id"]
         assert [row["family_id"] for row in first[1:]] == [
             row["family_id"] for row in temperature[1:]
@@ -960,12 +1053,12 @@ def test_model_family_identity_tracks_location_contract_strategy_and_feature_mod
                 replace(inverter, hybrid=True) for inverter in solar.configuration.inverters
             ),
         )
-        pv_blocked = variants(installation, demand, solar, terms, Strategy.COST, "counter-a")
+        pv_blocked = variants(demand, solar, revisions)
         assert {row["eligibility_issue"] for row in pv_blocked} == {
             "Available PV needs uncurtailed, independent production evidence"
         }
         demand.candidate = replace(demand.candidate, excluded_devices=("controlled-load",))
-        load_blocked = variants(installation, demand, solar, terms, Strategy.COST, "counter-a")
+        load_blocked = variants(demand, solar, revisions)
         assert {row["eligibility_issue"] for row in load_blocked} == {
             "Controlled-load realization is required for model comparison"
         }
@@ -1253,7 +1346,7 @@ def test_shadow_capture_decodes_and_slices_original_export_protection():
     seed = CounterSeed(
         "bonus", terms.bonuses[0].period_start(START), 0.25, 100, "sensor.export", START
     )
-    result = score(capture, original, records, markets, terms, dispatch, (seed,))
+    result = score(capture, original, ReplayEvidence(records, markets, terms, (seed,)), dispatch)
     for scenario in ("baseline", "candidate"):
         first, second = capture[scenario]["steps"]
         assert first["devices"]["battery"]["power_w"] == 0

@@ -2,7 +2,6 @@
 
 import asyncio
 from collections.abc import Awaitable, Callable
-from contextlib import suppress
 
 from .measurements import MAX_READING_AGE_SECONDS
 from .observation_bridge import ObservationBridge
@@ -10,6 +9,16 @@ from .observation_bridge import ObservationBridge
 COALESCE_SECONDS = 0.25
 MIN_PUSH_INTERVAL_SECONDS = 5
 HEARTBEAT_SECONDS = 30
+
+
+async def _event_before_deadline(event, deadline):
+    """Return whether the event interrupted the scheduled capture deadline."""
+    try:
+        async with asyncio.timeout_at(deadline):
+            await event.wait()
+    except TimeoutError:
+        return False
+    return True
 
 
 class ObservationPush:
@@ -66,20 +75,13 @@ class ObservationPush:
                 continue
             if self._revision == last_revision:
                 deadline = last_sent + (self._heartbeat if accepted else self._interval)
-                try:
-                    async with asyncio.timeout_at(deadline):
-                        await self._changed.wait()
-                except TimeoutError:
-                    pass
-                else:
-                    if self._revision == last_revision:
-                        deadline = min(
-                            deadline,
-                            max(loop.time() + COALESCE_SECONDS, last_sent + self._interval),
-                        )
-                        with suppress(TimeoutError):
-                            async with asyncio.timeout_at(deadline):
-                                await self._reconfigured.wait()
+                changed = await _event_before_deadline(self._changed, deadline)
+                if changed and self._revision == last_revision:
+                    coalescing_deadline = min(
+                        deadline,
+                        max(loop.time() + COALESCE_SECONDS, last_sent + self._interval),
+                    )
+                    await _event_before_deadline(self._reconfigured, coalescing_deadline)
                 if self._revision is None:
                     continue
             self._reconfigured.clear()

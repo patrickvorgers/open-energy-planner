@@ -303,25 +303,14 @@ def _source_choices_completed(status):
     return status.get("pending") is False and status.get("failed") is False
 
 
-async def ensure_source_choices(request, scope, required):
-    """Wait for complete scoped fixture choices without replacing active Energy metadata.
+def _source_choices_include(status, required):
+    """Match the completed result's metadata to the fixed fixture identities."""
+    metadata = (status.get("catalogue") or {}).get("entities", [])
+    return required <= {source["entity_id"] for source in metadata}
 
-    Reuse an in-flight request or usable result. A fresh request is needed after
-    candidate expiry, including when profile provisioning delayed the save.
-    Failed or incomplete results never authorize configuration writes.
-    """
-    path = "/v1/ha/source-choices/" + scope
-    status = await request("GET", path)
 
-    def missing_sources(status):
-        """Check only fixed simulator identities in the product's complete choice result."""
-        metadata = (status.get("catalogue") or {}).get("entities", [])
-        return required - {source["entity_id"] for source in metadata}
-
-    if _source_choices_completed(status) and not missing_sources(status):
-        return
-    if status.get("pending") is not True:
-        await request("POST", path, {})
+async def _await_source_choices(request, path):
+    """Read the scoped result within the polling budget and reject explicit failures."""
     for attempt in range(FIXTURE_READY_ATTEMPTS):
         status = await request("GET", path)
         if status.get("failed") is True:
@@ -330,12 +319,23 @@ async def ensure_source_choices(request, scope, required):
                 "Check the HA connection and fixture sources, then retry provisioning"
             )
         if _source_choices_completed(status):
-            if missing_sources(status):
-                raise ValueError("Development example source choices lack required fixture sensors")
-            return
+            return status
         if attempt < FIXTURE_READY_ATTEMPTS - 1:
             await asyncio.sleep(FIXTURE_POLL_SECONDS)
     raise ValueError("Development example source choices did not complete. Check the HA connection")
+
+
+async def ensure_source_choices(request, scope, required):
+    """Reuse complete fixture choices or await the scope's current request before writing settings."""
+    path = "/v1/ha/source-choices/" + scope
+    status = await request("GET", path)
+    if _source_choices_completed(status) and _source_choices_include(status, required):
+        return
+    if status.get("pending") is not True:
+        await request("POST", path, {})
+    status = await _await_source_choices(request, path)
+    if not _source_choices_include(status, required):
+        raise ValueError("Development example source choices lack required fixture sensors")
 
 
 async def _wait_for_fixture(request, required):

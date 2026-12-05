@@ -26,7 +26,11 @@ also Skipped with Unknown availability. Earlier successful financial results
 remain visible. Invalid evidence and missing original plans remain failures.
 A comparison becomes Completed only after its capture or evaluation is committed.
 Price details name the actual adapter, market and usable coverage. Original
-source expiry remains authoritative. Failure details explain whether retained input or a baseline remains usable and its impact.
+source expiry remains authoritative. Failure details explain whether retained
+input or a baseline remains usable and its impact. A pending delivery-day
+request is Cancelled when that market day ends. If a day already has complete
+prices, its pending correction is Cancelled when the correction window ends.
+Still-needed requests for the new market day keep their execution identities.
 
 Availability is separate. **Unknown** means the producer has not established its
 current state. **Available**, **Degraded** and **Unavailable** are source-owned
@@ -145,12 +149,17 @@ Events contain a process-local sequence, topic and detached data. The latest
 512 changes are replayable. Snapshot/cursor capture and wakeup registration have
 no suspension point, preventing a subscription gap. Foreign, invalid, future or
 expired cursors return `reset: true` with a new snapshot. Consumers replace their
-live state and reload history instead of combining different process epochs.
+live state. A browser history response carries the activity cursor captured before
+draining pending writes. A snapshot reloads history if it includes newer activity,
+its process epoch changed, or the cursor is missing. In the same epoch a page that
+already covers the snapshot can be reused. Health and scheduling updates do not
+advance the activity cursor.
 Other modules can use this same subscription for structured health changes.
 They must not parse display strings or diagnostic logs.
 
 The process epoch determines whether the browser can apply incremental changes
-after reconnecting.
+after reconnecting. The reset below illustrates a snapshot that also requires a
+history reload.
 
 ```mermaid
 sequenceDiagram
