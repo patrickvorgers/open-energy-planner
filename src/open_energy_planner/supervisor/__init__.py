@@ -3,6 +3,8 @@
 import asyncio
 import logging
 import secrets
+from dataclasses import dataclass
+from itertools import count
 
 from aiohttp import ClientError, ClientSession, ClientTimeout
 
@@ -131,7 +133,73 @@ def _link_rejection(result):
     )
 
 
-async def connect(pairing, token, address, port, pin, *, ui_url=None):
+@dataclass(frozen=True, slots=True)
+class SupervisorEndpoint:
+    """Identify the same local TLS endpoint in both Supervisor exchanges."""
+
+    address: str
+    port: int
+    fingerprint: str
+
+
+class _LinkStatus:
+    """Report one failure per episode and report recovery on acceptance."""
+
+    def __init__(self):
+        self.last_issue = None
+        self.connected_once = False
+
+    def report_problem(
+        self, reason, advice, *, boundary="Automatic Home Assistant connection unavailable"
+    ):
+        """Deduplicate unsuccessful attempts without exposing provider replies."""
+        LOG.log(
+            logging.WARNING if reason != self.last_issue else logging.DEBUG,
+            "%s (%s). %s Retrying in %d seconds.",
+            boundary,
+            reason,
+            advice,
+            PAIRING_RETRY_SECONDS,
+        )
+        self.last_issue = reason
+
+    def report_accepted(self):
+        """Report the first accepted request and recovery after a failed attempt."""
+        if self.connected_once and self.last_issue is None:
+            return
+        LOG.info(
+            "The OEP integration is loaded in Home Assistant. "
+            "The automatic connection request was accepted. Normal discovery checks continue"
+        )
+        self.connected_once, self.last_issue = True, None
+
+
+async def _refresh_link(websocket, pairing, endpoint, status):
+    """Repeat one authenticated session until an integration request is rejected."""
+    for number in count(1):
+        await websocket.send_json(
+            {
+                "id": number,
+                "type": "open_energy_planner/supervisor_link",
+                "host": endpoint.address,
+                "port": endpoint.port,
+                "instance_id": pairing.instance_id,
+                "fingerprint": endpoint.fingerprint,
+                "secret": pairing.supervisor_secret,
+            }
+        )
+        result = await asyncio.wait_for(websocket.receive_json(), SUPERVISOR_TIMEOUT_SECONDS)
+        if not isinstance(result, dict):
+            raise TypeError("Invalid Supervisor connection result")
+        if not result.get("success"):
+            status.report_problem(*_link_rejection(result))
+            return
+        if number == 1:
+            status.report_accepted()
+        await asyncio.sleep(INTEGRATION_DISCOVERY_RETRY_SECONDS)
+
+
+async def connect(pairing, token, endpoint: SupervisorEndpoint, *, ui_url=None):
     """Retry the custom integration bootstrap through Supervisor, retaining no user HA token.
 
     The random proof travels only through Supervisor's authenticated WebSocket
@@ -139,24 +207,7 @@ async def connect(pairing, token, address, port, pin, *, ui_url=None):
     Repeated handshakes recover lost HA credentials without changing ownership.
     """
     pairing.supervisor_secret = secrets.token_urlsafe(CREDENTIAL_ENTROPY_BYTES)
-    last_issue = None
-    connected_once = False
-
-    def report_problem(
-        reason, advice, *, boundary="Automatic Home Assistant connection unavailable"
-    ):
-        """Deduplicate unsuccessful bootstrap attempts without exposing private Supervisor replies."""
-        nonlocal last_issue
-        LOG.log(
-            logging.WARNING if reason != last_issue else logging.DEBUG,
-            "%s (%s). %s Retrying in %d seconds.",
-            boundary,
-            reason,
-            advice,
-            PAIRING_RETRY_SECONDS,
-        )
-        last_issue = reason
-
+    status = _LinkStatus()
     async with ClientSession(timeout=ClientTimeout(total=SUPERVISOR_TIMEOUT_SECONDS)) as session:
         while True:
             try:
@@ -167,48 +218,19 @@ async def connect(pairing, token, address, port, pin, *, ui_url=None):
                     heartbeat=WEBSOCKET_HEARTBEAT_SECONDS,
                     max_msg_size=MAX_SUPERVISOR_RESPONSE_BYTES,
                 ) as websocket:
-                    await _authenticate_supervisor_websocket(websocket, token)
-                    number = 0
-                    while True:
-                        number += 1
-                        await websocket.send_json(
-                            {
-                                "id": number,
-                                "type": "open_energy_planner/supervisor_link",
-                                "host": address,
-                                "port": port,
-                                "instance_id": pairing.instance_id,
-                                "fingerprint": pin,
-                                "secret": pairing.supervisor_secret,
-                            }
-                        )
-                        result = await asyncio.wait_for(
-                            websocket.receive_json(), SUPERVISOR_TIMEOUT_SECONDS
-                        )
-                        if not isinstance(result, dict):
-                            raise TypeError("Invalid Supervisor connection result")
-                        if not result.get("success"):
-                            report_problem(*_link_rejection(result))
-                            break
-                        if number == 1 and (last_issue is not None or not connected_once):
-                            LOG.info(
-                                "The OEP integration is loaded in Home Assistant. "
-                                "The automatic connection request was accepted. Normal discovery checks continue"
-                            )
-                            connected_once, last_issue = True, None
-                        await asyncio.sleep(INTEGRATION_DISCOVERY_RETRY_SECONDS)
-                await asyncio.sleep(PAIRING_RETRY_SECONDS)
+                    async with asyncio.timeout(SUPERVISOR_TIMEOUT_SECONDS):
+                        await _authenticate_supervisor_websocket(websocket, token)
+                    await _refresh_link(websocket, pairing, endpoint, status)
             except SupervisorAuthenticationRejected:
-                report_problem(
+                status.report_problem(
                     "Supervisor authentication rejected",
                     "Automatic pairing is pending. Check the app's Supervisor token and permissions, then restart the app if they changed.",
                     boundary="Supervisor authentication unavailable",
                 )
-                await asyncio.sleep(PAIRING_RETRY_SECONDS)
             except (ClientError, TimeoutError, ValueError, KeyError, TypeError) as error:
-                report_problem(
+                status.report_problem(
                     failure_reason(error) or "invalid Supervisor response",
                     "Automatic pairing is pending. Check Supervisor connectivity and the matching OEP integration.",
                     boundary="Supervisor connection unavailable",
                 )
-                await asyncio.sleep(PAIRING_RETRY_SECONDS)
+            await asyncio.sleep(PAIRING_RETRY_SECONDS)
