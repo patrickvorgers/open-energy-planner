@@ -80,7 +80,6 @@ function bindMcpSettings() {
     localHost.oninput = manualEndpoint;
 
     function render(state) {
-        field("installation-id").textContent = state.installation_id;
         issue.textContent = state.enabled ? "Replace token" : "Enable and create token";
         revoke.hidden = !state.enabled;
         status.textContent = state.enabled ? "Manual MCP access is enabled." : "Manual MCP access is disabled.";
