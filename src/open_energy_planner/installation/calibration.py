@@ -77,8 +77,8 @@ def _calibration_flow(flow, device_id):
     return next((row for row in flow.batteries if row.device_id == device_id), None)
 
 
-def _scheduled_window_end(unit, intervals, start_index):
-    """Check that the requested hold aligns with the control grid and allowed window."""
+def _scheduled_start_time(intervals, start_index):
+    """Return the requested start after checking the control boundary."""
     if type(start_index) is not int or not 0 <= start_index < len(intervals):
         raise ValueError("Invalid scheduled calibration start")
     first = intervals[start_index]
@@ -88,7 +88,13 @@ def _scheduled_window_end(unit, intervals, start_index):
         and first.control_group == intervals[start_index - 1].control_group
     ):
         raise ValueError("Scheduled calibration must start at a control boundary")
-    end = first.start + timedelta(hours=unit.calibration_hold_hours)
+    return first.start
+
+
+def _scheduled_window_end(unit, intervals, start_index):
+    """Check that the scheduled hold ends inside the allowed window."""
+    start = _scheduled_start_time(intervals, start_index)
+    end = start + timedelta(hours=unit.calibration_hold_hours)
     if unit.calibration_earliest_at is not None and end < unit.calibration_earliest_at:
         raise ValueError("Scheduled calibration ends before the allowed window")
     if end > unit.calibration_due_at:
