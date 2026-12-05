@@ -128,6 +128,24 @@ def _configure_native(native, time_limit):
             raise ValueError(f"Rejected native option: {key}")
 
 
+def _offer_battery_directions(model, directions):
+    """Offer a sparse MIP start to the new model without constraining any variable."""
+    if not directions:
+        return
+    context = model.context
+    native = context.native
+    try:
+        columns = {
+            int(context.binding("bat:" + identity).variables["direction"][index]): direction
+            for index, identity, direction in directions
+        }
+        status = native.setSolution(len(columns), list(columns), list(columns.values()))
+    except (IndexError, KeyError, RuntimeError, TypeError, ValueError):
+        status = highspy.HighsStatus.kError
+    if status != highspy.HighsStatus.kOk:
+        native.clearSolver()
+
+
 def _prove_priorities(model, problem, options, deadline, observer):
     """Prove device service and any requested consumption optimum before financial search."""
     stopped = _prioritize_service(model, problem, deadline, observer)
@@ -268,6 +286,7 @@ class HighsSolver:
             model = self.factory.build(problem)
             native = model.context.native
             _configure_native(native, options.time_limit_s)
+            _offer_battery_directions(model, options.battery_directions)
             build_seconds = perf_counter() - started
             solving = perf_counter()
             deadline = started + options.time_limit_s

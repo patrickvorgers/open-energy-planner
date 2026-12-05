@@ -253,6 +253,16 @@ quota/counters and all financial totals before publication.
 
 ## Solver worker timeout evidence
 
+Live replanning can offer a sparse HiGHS start from the last published plan while
+that plan is still current. It matches complete interval boundaries, price and
+energy inputs including production per PV source, the installation and work
+revisions, and the battery identity.
+Only the charge or discharge direction is suggested. The current model owns all
+bounds and independently validates its result. Missing or rejected hints leave
+the solver on its ordinary cold path. The EV fallback uses its own cold start.
+An armed local failure capture preserves the exact primary hints for replay
+and records the separate cold settings for the fallback lane.
+
 The live solver worker reports phase changes before it returns the final result.
 If the parent reaches its existing deadline first, calculation details retain
 the last report and whether HiGHS reported a feasible candidate during financial

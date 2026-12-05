@@ -160,7 +160,11 @@ async def replay(inputs):
     from open_energy_planner.optimization.adapters.process.worker import ProcessSolver
 
     solver = ProcessSolver(inputs.timeout_s, inputs.options.time_limit_s)
-    result = await solver.solve(inputs.problem, strategy=inputs.options.strategy)
+    result = await solver.solve(
+        inputs.problem,
+        strategy=inputs.options.strategy,
+        battery_directions=inputs.options.battery_directions,
+    )
     if result.plan is not None:
         await asyncio.to_thread(validate, inputs.problem, result.plan)
     return result
