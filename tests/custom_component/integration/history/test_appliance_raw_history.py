@@ -76,6 +76,45 @@ def test_identical_native_state_reports_refresh_last_reported_without_changing_l
     asyncio.run(scenario())
 
 
+def _native_cycle_states(identity, points, offset):
+    """Build original native Recorder states with the fixture's mixed units and timestamps."""
+    energy = identity == ENTITY
+    device_attributes = {
+        "device_class": "energy" if energy else "power",
+        "state_class": "total_increasing" if energy else "measurement",
+    }
+    rows = []
+    for point in points:
+        at = instant(point["at"]) + offset
+        value, unit = point["state"], point["unit"]
+        if energy:
+            value, unit = str(float(value) * 1000), "Wh"
+        elif value == "3000":
+            value, unit = "3", "kW"
+        rows.append(
+            State(
+                identity,
+                value,
+                {**device_attributes, "unit_of_measurement": unit},
+                last_updated=at,
+                last_changed=at,
+            )
+        )
+    if not energy:
+        at = rows[0].last_updated + timedelta(seconds=100.5)
+        rows.insert(
+            1,
+            State(
+                identity,
+                "0",
+                {"unit_of_measurement": "kW"},
+                last_updated=at,
+                last_changed=rows[0].last_changed,
+            ),
+        )
+    return rows
+
+
 async def _write_native_cycle(hass):
     """Populate actual Recorder with synthetic original readings and independent units."""
     fixture = dense_raw_trace()
@@ -92,38 +131,7 @@ async def _write_native_cycle(hass):
     offset = dt_util.utcnow() - instant(fixture["end"]) - timedelta(seconds=2)
     original = {}
     for identity, field in ((ENTITY, "energy_states"), (POWER, "power_states")):
-        rows = []
-        for point in fixture[field]:
-            at = instant(point["at"]) + offset
-            value, unit = point["state"], point["unit"]
-            if identity == ENTITY:
-                value, unit = str(float(value) * 1000), "Wh"
-            elif value == "3000":
-                value, unit = "3", "kW"
-            state = State(
-                identity,
-                value,
-                {
-                    "unit_of_measurement": unit,
-                    "device_class": "energy" if identity == ENTITY else "power",
-                    "state_class": "total_increasing" if identity == ENTITY else "measurement",
-                },
-                last_updated=at,
-                last_changed=at,
-            )
-            rows.append(state)
-        if identity == POWER:
-            at = rows[0].last_updated + timedelta(seconds=100.5)
-            rows.insert(
-                1,
-                State(
-                    identity,
-                    "0",
-                    {"unit_of_measurement": "kW"},
-                    last_updated=at,
-                    last_changed=rows[0].last_changed,
-                ),
-            )
+        rows = _native_cycle_states(identity, fixture[field], offset)
         previous = None
         for state in rows:
             hass.bus.async_fire(
