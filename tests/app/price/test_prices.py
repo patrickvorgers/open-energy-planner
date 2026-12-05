@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 import pytest
 from aiohttp import ClientSession, web
 
+from open_energy_planner.activities.events import Events, Health
 from open_energy_planner.app import create_app
 from open_energy_planner.prices.adapters.energy_price_forecast import EnergyPriceForecast
 from open_energy_planner.prices.adapters.json_client import JsonClient
@@ -28,6 +29,7 @@ from open_energy_planner.prices.model import (
 )
 from open_energy_planner.prices.service import PriceService, PublicationSchedule
 from open_energy_planner.prices.storage.adapters.store import PriceStore
+from open_energy_planner.storage.adapters.activities import ActivityStore
 from tests.database.support.archive import (
     corrupt_document,
     list_documents,
@@ -79,6 +81,51 @@ def forecast(now=NOW):
             for index in range(48)
         ),
     )
+
+
+@pytest.mark.parametrize("retained", [False, True])
+def test_price_failure_uses_one_retained_coverage_view(tmp_path, monkeypatch, retained):
+    """Availability and the Activity failure both describe the same usable price evidence."""
+    store = make_store(tmp_path, PriceStore)
+    service = PriceService("NL", None, None, store)
+    service.events = Events(ActivityStore(store.documents.engine), lambda: NOW)
+    service.series = (forecast(),) if retained else ()
+    compose = service.timeline
+    reads = []
+
+    def timeline(at):
+        """Count the real composition without replacing its result."""
+        reads.append(at)
+        return compose(at)
+
+    async def unavailable(_now):
+        """Fail the source independently of the already accepted forecast."""
+        raise PricesUnavailable("price_response_unavailable")
+
+    source = SimpleNamespace(SOURCE_ID="forecast_test", fetch=unavailable)
+    monkeypatch.setattr(service, "timeline", timeline)
+
+    async def scenario():
+        """Drain real Activity writes while checking the original provider failure."""
+        try:
+            with pytest.raises(PricesUnavailable, match="price_response_unavailable"):
+                await service.fetch_activity(source, NOW)
+        finally:
+            await service.events.close()
+
+    asyncio.run(scenario())
+    owner = service.activity_owner(source)
+    reported = service.events.health[owner]
+    assert reported["state"] == (Health.DEGRADED if retained else Health.UNAVAILABLE)
+    expected = "Usable prices cover through" if retained else "No currently usable prices remain"
+    assert expected in reported["detail"]
+    (failed,) = (
+        frame["value"]
+        for frame in service.events.replay
+        if frame["topic"] == "activity" and frame["value"]["state"] == "failed"
+    )
+    assert failed["detail"] == reported["detail"]
+    assert reads == [NOW] and not service.activity_requests
 
 
 def test_market_version_preserves_the_existing_digest_across_source_and_preference_changes(

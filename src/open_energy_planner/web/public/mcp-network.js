@@ -5,6 +5,7 @@ export function bindNetwork(api, field, refreshDiscovery) {
     const form = field("network");
     const scope = field("network-scope");
     const networks = field("networks");
+    const suggestion = field("network-suggestion");
     const row = field("networks-row");
     const save = field("network-save");
     const status = field("network-status");
@@ -16,15 +17,33 @@ export function bindNetwork(api, field, refreshDiscovery) {
         save.disabled = !scope.value;
     }
 
+    function clearNetworkError() {
+        if (networks.hasAttribute("aria-invalid")) {
+            networks.removeAttribute("aria-invalid");
+            networks.setCustomValidity("");
+            status.textContent = "";
+        }
+    }
+
     function render(policy) {
+        clearNetworkError();
         scope.value = policy.local_only ? "local" : "any";
         savedNetworks = policy.networks;
-        networks.value = savedNetworks.join("\n");
+        const suggestedNetworks = savedNetworks.length ? [] : policy.suggested_networks ?? [];
+        networks.value = (savedNetworks.length ? savedNetworks : suggestedNetworks).join(", ");
+        suggestion.hidden = !suggestedNetworks.length;
         showScope();
         save.textContent = "Save network access";
     }
 
-    scope.onchange = showScope;
+    scope.onchange = () => {
+        clearNetworkError();
+        showScope();
+    };
+    networks.oninput = () => {
+        suggestion.hidden = true;
+        clearNetworkError();
+    };
     form.onsubmit = async event => {
         event.preventDefault();
         if (!scope.value) return;
@@ -35,6 +54,7 @@ export function bindNetwork(api, field, refreshDiscovery) {
         };
         form.elements.namedItem("network-controls").disabled = true;
         status.textContent = "";
+        let invalid = false;
         try {
             const saved = await api(NETWORK_PATH, "PUT", body);
             render(saved);
@@ -43,11 +63,18 @@ export function bindNetwork(api, field, refreshDiscovery) {
                 : "Network access saved.";
             void refreshDiscovery(saved);
         } catch (error) {
-            status.textContent = error.status === 400
-                ? "Enter up to 16 private networks with their prefix lengths."
+            invalid = localOnly && error.status === 400;
+            status.textContent = invalid
+                ? "Network access was not saved. Enter 1 to 16 private subnets with prefix lengths."
                 : "Could not save network access. Try again.";
         } finally {
             form.elements.namedItem("network-controls").disabled = false;
+            if (invalid) {
+                networks.setAttribute("aria-invalid", "true");
+                networks.setCustomValidity(status.textContent);
+                networks.focus();
+                networks.reportValidity();
+            }
         }
     };
 
@@ -61,6 +88,7 @@ export function bindNetwork(api, field, refreshDiscovery) {
             scope.value = "";
             savedNetworks = [];
             networks.value = "";
+            suggestion.hidden = true;
             showScope();
             save.textContent = "Replace network access";
             status.textContent = "The saved network settings could not be loaded. Choose a scope to replace them.";

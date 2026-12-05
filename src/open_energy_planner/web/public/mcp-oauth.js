@@ -36,11 +36,16 @@ async function discover(proof) {
     if (!description.ok || !authorization.ok || challenge.status !== 401) return null;
     if (!challenge.headers.get("WWW-Authenticate")?.includes('resource_metadata="' + metadata.href + '"')) return null;
     const [details, server] = await Promise.all([description.json(), authorization.json()]);
-    const issuer = location.origin + ISSUER;
     const matchingInstallation = details.installation_proof === proof && details.resource === resource.href;
-    const advertisedIssuer = details.authorization_servers?.includes(issuer) && server.issuer === issuer;
-    if (!matchingInstallation || !advertisedIssuer || !server.code_challenge_methods_supported?.includes("S256")) return null;
+    if (!matchingInstallation || !matchesIssuer(details, server)) return null;
     return resource.href;
+}
+
+/** Verify the advertised authorization server and its required PKCE method. */
+function matchesIssuer(details, server) {
+    const issuer = location.origin + ISSUER;
+    return details.authorization_servers?.includes(issuer) && server.issuer === issuer
+        && server.code_challenge_methods_supported?.includes("S256");
 }
 
 function bindConsent(api, field) {
