@@ -119,6 +119,7 @@ def test_integration_does_not_import_app_solver_or_orm():
         ("appliance_raw_history.py", "from sqlalchemy.orm import Session", False),
         ("nested/appliance_raw_history.py", "from sqlalchemy.exc import SQLAlchemyError", False),
         ("history.py", "from sqlalchemy.exc import SQLAlchemyError", False),
+        ("setup_history.py", "from sqlalchemy.exc import SQLAlchemyError", False),
         ("solar_feedback.py", "import sqlalchemy", False),
         ("solar_feedback.py", "from sqlalchemy import select, create_engine", False),
         ("solar_feedback.py", "from sqlalchemy.orm import Session", False),
