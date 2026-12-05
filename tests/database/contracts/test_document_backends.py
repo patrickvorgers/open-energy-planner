@@ -173,6 +173,22 @@ def test_complete_current_history_activates_after_configuration_change(
     assert DemandRuntime(DemandStore(SqlDocuments(engine, "demand"))).histories == runtime.histories
 
 
+def _household_history_pair(anchor, hour_count):
+    """Build paired cumulative import and export with a one-kWh hourly residual."""
+    from open_energy_planner.history.importer import CumulativeHistory, EnergyEndpoint
+
+    return {
+        entity: CumulativeHistory(
+            entity,
+            tuple(
+                EnergyEndpoint(anchor + timedelta(hours=index), index * rate)
+                for index in range(hour_count)
+            ),
+        )
+        for entity, rate in (("sensor.import", 2), ("sensor.export", 1))
+    }
+
+
 def test_empty_household_refresh_retains_accepted_cohort_until_every_source_recovers(archive):
     """An empty current-year report cannot replace a complete cohort with stale or missing source data."""
     from datetime import UTC, datetime
@@ -180,7 +196,7 @@ def test_empty_household_refresh_retains_accepted_cohort_until_every_source_reco
     from open_energy_planner.demand.calculation.model import DemandConfiguration, EnergyTerm
     from open_energy_planner.demand.reconstruction import DemandReconstructor
     from open_energy_planner.demand.runtime import DemandRuntime
-    from open_energy_planner.history.importer import CumulativeHistory, EnergyEndpoint, parse_report
+    from open_energy_planner.history.importer import parse_report
     from tests.app.demand.history_support import history_report, receive_source
 
     engine, _root = archive
@@ -197,28 +213,13 @@ def test_empty_household_refresh_retains_accepted_cohort_until_every_source_reco
     runtime = DemandRuntime(store)
     now = datetime(2026, 6, 1, tzinfo=UTC)
     anchor = datetime(2026, 5, 1, tzinfo=UTC)
-    histories = {
-        entity: CumulativeHistory(
-            entity,
-            tuple(
-                EnergyEndpoint(anchor + timedelta(hours=index), index * rate) for index in range(4)
-            ),
-        )
-        for entity, rate in (("sensor.import", 2), ("sensor.export", 1))
-    }
+    histories = _household_history_pair(anchor, 4)
     while pending := runtime.request(now):
         receive_source(runtime, histories[pending["entity_id"]], now)
     pointer = "household-history-cohort-" + configuration.version + ".json"
     accepted_references = store.documents.read(pointer)
     accepted = runtime.histories.copy()
-    refreshed = {
-        entity: replace(
-            history,
-            hours=history.hours
-            + (EnergyEndpoint(anchor + timedelta(hours=4), 8 if entity == "sensor.import" else 4),),
-        )
-        for entity, history in histories.items()
-    }
+    refreshed = _household_history_pair(anchor, 5)
     later = now + timedelta(days=1)
     empty_entity = runtime.request(later)["entity_id"]
     while pending := runtime.request(later):
@@ -977,6 +978,7 @@ def test_appliance_work_profiles_attempts_and_rollback_share_active_backend(arch
     from datetime import timedelta
 
     from open_energy_planner.appliances.cycles.service import STATE_KEY, ApplianceService
+    from open_energy_planner.appliances.cycles.start_authority import StartAuthority
     from tests.app.appliance.test_appliances import ENTITY, START, scheduled, service
 
     engine, _root = archive
@@ -985,7 +987,7 @@ def test_appliance_work_profiles_attempts_and_rollback_share_active_backend(arch
     tasks.set_deadline_field(ENTITY, "date", "2026-10-25", "UTC", START + timedelta(days=1))
     tasks.set_deadline_field(ENTITY, "time", "06:00:00", "UTC", START + timedelta(days=1))
     current, plan, now = scheduled(tasks)
-    tasks.claim(ENTITY, current["id"], current["attempt"]["id"], now, True, plan)
+    tasks.claim(ENTITY, current["id"], current["attempt"]["id"], StartAuthority(now, True, plan))
     tasks.tick(now + timedelta(minutes=3), True, plan)
     reopened = ApplianceService(SqlDocuments(engine, "planning"), tasks.consumers)
     assert reopened.state["tasks"][ENTITY]["status"] == "start_not_confirmed"

@@ -17,6 +17,9 @@ SETUP_HISTORY_LOOKBACK_DAYS = 365
 SETUP_SUM_ENDPOINTS = 2
 HOURLY_STATISTIC_PERIOD = timedelta(hours=1)
 
+_MANUAL_ESTIMATE_GUIDANCE = (
+    "Setup continues without Recorder history. You can enter an annual estimate manually."
+)
 _LOGGER = logging.getLogger(__name__)
 
 
@@ -90,13 +93,33 @@ async def setup_history(hass, terms):
     start = end - timedelta(days=SETUP_HISTORY_LOOKBACK_DAYS)
     ids = {term["entity_id"] for term in terms}
 
+    scheduled = False
     try:
-        return await asyncio.wait_for(
-            get_instance(hass).async_add_executor_job(
-                _read_common_endpoints, hass, ids, start, end
-            ),
-            HISTORY_TIMEOUT_SECONDS,
+        read = get_instance(hass).async_add_executor_job(
+            _read_common_endpoints, hass, ids, start, end
         )
-    except Exception:
-        _LOGGER.debug("Setup history unavailable. Annual estimate may be required", exc_info=True)
-        return []
+        scheduled = True
+        return await asyncio.wait_for(read, HISTORY_TIMEOUT_SECONDS)
+    except TimeoutError:
+        _LOGGER.debug("Setup history timed out. %s", _MANUAL_ESTIMATE_GUIDANCE)
+    except Exception as error:
+        # The rest of the setup catalogue remains usable even if Recorder fails.
+        if not scheduled and isinstance(error, (KeyError, RuntimeError)):
+            _LOGGER.debug(
+                "Recorder cannot schedule setup history (%s). %s",
+                type(error).__name__,
+                _MANUAL_ESTIMATE_GUIDANCE,
+            )
+        else:
+            evidence = (
+                RuntimeError,
+                RuntimeError("Optional Recorder history is unavailable"),
+                error.__traceback__,
+            )
+            _LOGGER.debug(
+                "Optional setup history read failed (%s). %s",
+                type(error).__name__,
+                _MANUAL_ESTIMATE_GUIDANCE,
+                exc_info=evidence,
+            )
+    return []

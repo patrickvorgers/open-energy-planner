@@ -416,6 +416,13 @@ def test_failed_live_weather_refresh_retries_without_reissuing_unchanged_evidenc
         cursor = events.cursor
         lifecycle = app.cleanup_ctx[1](app)
         await anext(lifecycle)
+
+        async def poll_at(instant):
+            """Release the worker at one explicit provider time and wait for its next sleep."""
+            clock[0] = instant
+            resume.put_nowait(None)
+            await asyncio.wait_for(sleeps.get(), 3)
+
         try:
             await asyncio.wait_for(sleeps.get(), 3)
             assert runtime.weather == original and runtime.weather_received_at == START
@@ -427,22 +434,16 @@ def test_failed_live_weather_refresh_retries_without_reissuing_unchanged_evidenc
 
             failure = START + timedelta(hours=1)
             retry = failure + timedelta(minutes=30)
-            clock[0] = failure
-            resume.put_nowait(None)
-            await asyncio.wait_for(sleeps.get(), 3)
+            await poll_at(failure)
             assert events.health["solar-weather"]["state"] == "degraded"
             assert events.schedules[schedule]["due_at"] == retry.isoformat()
             assert runtime.weather == original and runtime.weather_received_at == START
             assert list(runtime.weather_archive.documents.iter_prefix("weather-")) == archived
 
-            clock[0] = retry - timedelta(seconds=1)
-            resume.put_nowait(None)
-            await asyncio.wait_for(sleeps.get(), 3)
+            await poll_at(retry - timedelta(seconds=1))
             assert calls == [START, failure]
 
-            clock[0] = retry
-            resume.put_nowait(None)
-            await asyncio.wait_for(sleeps.get(), 3)
+            await poll_at(retry)
             assert calls == [START, failure, retry]
             retry_again = retry + timedelta(minutes=30)
             assert events.health["solar-weather"]["state"] == "degraded"
@@ -450,9 +451,7 @@ def test_failed_live_weather_refresh_retries_without_reissuing_unchanged_evidenc
             assert runtime.weather == original and runtime.weather_received_at == START
             assert list(runtime.weather_archive.documents.iter_prefix("weather-")) == archived
 
-            clock[0] = retry_again
-            resume.put_nowait(None)
-            await asyncio.wait_for(sleeps.get(), 3)
+            await poll_at(retry_again)
             assert calls == [START, failure, retry, retry_again]
             assert runtime.weather == original and runtime.weather_revision == revision
             assert runtime.weather_received_at == retry_again

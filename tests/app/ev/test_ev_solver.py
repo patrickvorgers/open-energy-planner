@@ -252,25 +252,31 @@ def test_ev_stage_can_use_the_full_primary_budget(monkeypatch):
     assert result.plan is not None
 
 
-@pytest.mark.parametrize("native_status", ["kTimeLimit", "kInfeasible"])
-def test_unproved_ev_priority_reports_the_native_time_limit(native_status, monkeypatch):
-    """Distinguish a native timeout from other failures to reach the EV priority target."""
+@pytest.mark.parametrize(
+    ("native_status", "expected_reason"),
+    [("kTimeLimit", "ev_service_time_limit"), ("kInfeasible", "ev_service_unproven")],
+)
+def test_unproved_ev_priority_reports_the_native_time_limit(
+    native_status, expected_reason, monkeypatch
+):
+    """Report the native stop without locking an unproved departure target."""
     from unittest.mock import Mock
 
     import highspy
 
     from open_energy_planner.optimization.adapters.highs import ev as ev_module
 
-    native = Mock()
+    native = Mock(spec=highspy.Highs)
     native.setOptionValue.return_value = highspy.HighsStatus.kOk
     native.run.return_value = highspy.HighsStatus.kOk
     native.getSolution.return_value = highspy.HighsSolution()
     native.getModelStatus.return_value = getattr(highspy.HighsModelStatus, native_status)
     monkeypatch.setattr(ev_module, "perf_counter", lambda: 10)
     reason = ev_module._lock_ev_priority(native, 0, 1, 120)
-    assert reason == (
-        "ev_service_time_limit" if native_status == "kTimeLimit" else "ev_service_unproven"
-    )
+    assert reason == expected_reason
+    native.setOptionValue.assert_any_call("time_limit", 110)
+    native.addConstr.assert_not_called()
+    native.setSolution.assert_not_called()
 
 
 def test_ev_pv_stationary_battery_and_running_appliance_share_one_bus():

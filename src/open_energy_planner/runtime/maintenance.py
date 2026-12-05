@@ -385,9 +385,14 @@ class MaintenanceHost:
                 await asyncio.to_thread(activate, self.root, self.journal["target_url"])
             await self.start_runtime(selected_url(self.root, self.configured_url))
             self.accepting = True
-        except Exception:
+        except Exception as error:
             if self.journal is None:
                 raise
+            logging.getLogger(__name__).error(
+                "Database runtime boot failed (%s)\n%s",
+                type(error).__name__,
+                failure_trace(error),
+            )
             self.record_failure(
                 "The app could not start. Check database availability and retry startup."
             )

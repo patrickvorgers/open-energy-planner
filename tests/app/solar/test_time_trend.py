@@ -230,6 +230,7 @@ def test_production_fit_retains_the_selected_trend_and_does_not_tune_on_its_fina
     from open_energy_planner.history.model import EnergyHistory, EnergyHour
     from open_energy_planner.solar.boosting import fit_boosted_model
     from open_energy_planner.solar.calculation.model import SolarEnergy
+    from open_energy_planner.solar.training import TrainingEvidence
     from open_energy_planner.weather.model import WeatherHour
     from tests.app.solar.support import SITE, plant
 
@@ -275,10 +276,7 @@ def test_production_fit_retains_the_selected_trend_and_does_not_tune_on_its_fina
         configuration.sources[0],
         configuration.inverters[0],
         SITE,
-        history,
-        tuple(weather),
-        (),
-        None,
+        TrainingEvidence(history, tuple(weather), (), None),
     )
     future = (replace(weather[-12], start=before + timedelta(hours=12)),)
     _assert_native_trend_archive_replays(tmp_path, result, arguments, before, future)

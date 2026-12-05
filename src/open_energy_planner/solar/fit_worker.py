@@ -8,6 +8,7 @@ from open_energy_planner.runtime.diagnostics.logging import failure_trace
 from .boosting import TrainingResult, TrainingStatus, TrainingSummary
 from .calculation.model import version
 from .curtailment import archive_feedback
+from .training import EvidenceRevisions, TrainingEvidence
 from .wire import document
 
 _LOGGER = logging.getLogger(__name__)
@@ -68,17 +69,18 @@ class SolarCandidateLearning:
         history = inputs.histories[source.entity_id]
         feedback = (inputs.feedback or {}).get(source.curtailment_entity_id)
         try:
-            cached, token = self.training.prepare(
-                source,
-                inverter,
-                inputs.location,
+            evidence = TrainingEvidence(
                 history,
                 inputs.weather,
                 inputs.forecast_runs,
                 feedback,
-                inputs.now,
-                evidence_revision=(inputs.evidence_revisions or {}).get(source.entity_id),
-                run_evidence_revision=inputs.run_evidence_revision,
+                EvidenceRevisions(
+                    meter=(inputs.evidence_revisions or {}).get(source.entity_id),
+                    weather_runs=inputs.run_evidence_revision,
+                ),
+            )
+            cached, token = self.training.prepare(
+                source, inverter, inputs.location, evidence, inputs.now
             )
             if cached is not None:
                 return cached, False

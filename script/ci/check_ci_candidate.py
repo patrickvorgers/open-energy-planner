@@ -373,6 +373,18 @@ def _repowise_report_evidence(output, state, findings):
     return visible, findings, json.dumps(state, sort_keys=True, separators=(",", ":"))
 
 
+def _bound_repowise_report(scan, head, base):
+    """Match a published report to its exact head, base and check run."""
+    state, findings = _repowise_report(scan)
+    if (
+        not isinstance(state, dict)
+        or type(state.get("run")) is not int
+        or (state.get("head"), state.get("base"), state.get("run")) != (head, base, scan["id"])
+    ):
+        raise VerificationError("Missing or invalid RepoWise check output for this head and base")
+    return state, findings
+
+
 def _repowise_scan(checks, head, base, *, ready_at=None):
     """Return the latest matching scan, its README scope requirement and report evidence."""
     latest = latest_check(checks, "Repowise review", REPOWISE_APP_ID)
@@ -390,13 +402,7 @@ def _repowise_scan(checks, head, base, *, ready_at=None):
     conclusion = latest.get("conclusion")
     if conclusion not in {"success", "neutral"}:
         raise VerificationError("Wait for the current-head RepoWise scan to finish successfully")
-    state, findings = _repowise_report(latest)
-    if (
-        not isinstance(state, dict)
-        or type(state.get("run")) is not int
-        or (state.get("head"), state.get("base"), state.get("run")) != (head, base, latest["id"])
-    ):
-        raise VerificationError("Missing or invalid RepoWise check output for this head and base")
+    state, findings = _bound_repowise_report(latest, head, base)
     output = latest["output"]
     report = _repowise_report_evidence(output, state, findings)
     needs_scope = conclusion == "neutral"
