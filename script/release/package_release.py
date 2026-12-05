@@ -81,13 +81,12 @@ def _source_revision(revision, release_tag):
 def _integration_files(component):
     """Yield releasable integration members in source order with their archive names."""
     for path in sorted(component.rglob("*")):
+        if path.suffix not in (".py", ".json", ".yaml", ".png", ".svg"):
+            continue
         relative = path.relative_to(component)
-        if (
-            path.is_file()
-            and "__pycache__" not in relative.parts
-            and not any(part.startswith(".") for part in relative.parts)
-            and path.suffix in (".py", ".json", ".yaml", ".png", ".svg")
-        ):
+        if "__pycache__" in relative.parts or any(part.startswith(".") for part in relative.parts):
+            continue
+        if path.is_file():
             yield path, relative.as_posix()
 
 
