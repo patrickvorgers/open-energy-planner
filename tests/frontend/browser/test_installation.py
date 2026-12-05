@@ -592,7 +592,7 @@ def test_battery_calibration_is_opt_in_and_survives_explicit_save(app_page):
     editor.get_by_label("Maximum discharge power (kW)", exact=True).fill("2")
     editor.get_by_label("Own inverter AC rating (kW)", exact=True).fill("3")
     toggle = editor.get_by_label("Periodic battery calibration", exact=True)
-    window_note = editor.get_by_text("up to 24 hours before or after", exact=False)
+    window_note = editor.get_by_text("Planning starts 24 hours before the target", exact=False)
     expect(toggle).not_to_be_checked()
     expect(window_note).to_be_hidden()
     expect(editor.get_by_label("Calibration interval (days)", exact=True)).not_to_be_visible()
@@ -643,8 +643,8 @@ def test_battery_calibration_is_opt_in_and_survives_explicit_save(app_page):
 
 
 @pytest.mark.parametrize("app_site", ["calibration_overdue_hold"], indirect=True)
-def test_overdue_calibration_shows_active_hold_and_deadline(app_page):
-    """Desktop/mobile retain both overdue and active-hold guidance from a real restored ledger."""
+def test_calibration_shows_passed_target_and_active_hold(app_page):
+    """Desktop/mobile retain both target and active-hold guidance from a real restored ledger."""
     page, url = app_page
     assert read_settings(page, url)["installation"]["batteries"][0]["calibration_enabled"] is True
     _discovered_installation_devices(page, url, "battery", 1)
@@ -652,7 +652,7 @@ def test_overdue_calibration_shows_active_hold_and_deadline(app_page):
     connect(page)
     installation_area(page, 2)
     status = page.locator(".calibration-status:visible")
-    expect(status).to_contain_text("Overdue since")
+    expect(status).to_contain_text("Target passed at")
     expect(status).to_contain_text("Holding until")
     expect(status).to_contain_text("valid measurements are still required")
     status.scroll_into_view_if_needed()

@@ -20,7 +20,13 @@ from open_energy_planner.solar.ha_forecasts import (
     parse_ha_predictions,
 )
 from open_energy_planner.solar.runtime import SolarRuntime
-from open_energy_planner.solar.source_selection import choose_sources, comparison_hours, ha_energies
+from open_energy_planner.solar.source_selection import (
+    SourceAlternatives,
+    SourceEvidence,
+    choose_sources,
+    comparison_hours,
+    ha_energies,
+)
 from open_energy_planner.solar.storage import SolarStore
 from open_energy_planner.solar.wire import document
 from tests.app.forecast.support.basis import forecast_basis
@@ -286,13 +292,15 @@ def test_ha_comparison_is_independent_of_sibling_provider_revision(tmp_path):
         choose_sources(
             store,
             configuration,
-            baseline,
-            None,
-            (),
-            energies,
-            {},
-            START,
-            ha_configuration_versions={"sensor.pv0": ["own-a"], "sensor.pv1": [sibling_revision]},
+            SourceAlternatives(baseline, None, (), energies),
+            SourceEvidence(
+                {},
+                START,
+                ha_configuration_versions={
+                    "sensor.pv0": ["own-a"],
+                    "sensor.pv1": [sibling_revision],
+                },
+            ),
         )
         captures.append(
             next(
@@ -333,15 +341,19 @@ def _select_with_stored_ha(runtime, now, histories, *, revision="revision-a", fe
     return choose_sources(
         runtime.store,
         configuration,
-        baseline,
-        prediction(now, 0.6, configuration=configuration, model="pvwatts-calibrated-v2"),
-        (SimpleNamespace(source_id="pv0"),),
-        models,
-        histories,
-        now,
-        feedback=feedback,
-        ha_configuration_versions={"sensor.pv0": [revision]},
-        ha_references={"sensor.pv0": [original.version]},
+        SourceAlternatives(
+            baseline,
+            prediction(now, 0.6, configuration=configuration, model="pvwatts-calibrated-v2"),
+            (SimpleNamespace(source_id="pv0"),),
+            models,
+        ),
+        SourceEvidence(
+            histories,
+            now,
+            feedback=feedback,
+            ha_configuration_versions={"sensor.pv0": [revision]},
+            ha_references={"sensor.pv0": [original.version]},
+        ),
     )
 
 
@@ -493,7 +505,12 @@ def test_solar_selection_protects_daily_totals_only_after_repeated_errors(
         )
         # One large miss plus six small misses also exceeds 15% in aggregate.
         amount = 0.64 if repeated else (0.0 if day == 0 else 0.786)
-        choose_sources(store, configuration, baseline, prediction(now, amount), fitted, {}, {}, now)
+        choose_sources(
+            store,
+            configuration,
+            SourceAlternatives(baseline, prediction(now, amount), fitted, {}),
+            SourceEvidence({}, now),
+        )
     now = START + timedelta(days=8)
     history = EnergyHistory(
         "sensor.pv0",
@@ -505,12 +522,10 @@ def test_solar_selection_protects_daily_totals_only_after_repeated_errors(
     chosen, statuses = choose_sources(
         store,
         configuration,
-        prediction(now, 0.8, configuration=configuration),
-        prediction(now, 0.64),
-        fitted,
-        {},
-        {"sensor.pv0": history},
-        now,
+        SourceAlternatives(
+            prediction(now, 0.8, configuration=configuration), prediction(now, 0.64), fitted, {}
+        ),
+        SourceEvidence({"sensor.pv0": history}, now),
     )
     status = statuses["pv0"]
     totals = status["daily_total_comparison"]
@@ -589,12 +604,10 @@ def test_automatic_requires_unclipped_comparable_meter_days(
         choose_sources(
             store,
             configuration,
-            forecast(now, actual_kwh + 0.1),
-            forecast(now, actual_kwh),
-            fitted,
-            {},
-            {},
-            now,
+            SourceAlternatives(
+                forecast(now, actual_kwh + 0.1), forecast(now, actual_kwh), fitted, {}
+            ),
+            SourceEvidence({}, now),
         )
     original_captures = list(store.documents.iter_prefix("source-day-"))
     now = START + timedelta(days=4, hours=1)
@@ -611,13 +624,8 @@ def test_automatic_requires_unclipped_comparable_meter_days(
     chosen, statuses = choose_sources(
         store,
         configuration,
-        forecast(now, actual_kwh + 0.1),
-        forecast(now, actual_kwh),
-        fitted,
-        {},
-        histories,
-        now,
-        feedback=feedback,
+        SourceAlternatives(forecast(now, actual_kwh + 0.1), forecast(now, actual_kwh), fitted, {}),
+        SourceEvidence(histories, now, feedback=feedback),
     )
     assert statuses["pv0"]["complete_days"] == expected_days
     assert chosen["pv0"][0] == ("ml" if expected_days else "pvwatts")
@@ -634,24 +642,20 @@ def test_capture_waits_for_every_available_candidate_then_freezes_the_same_build
     choose_sources(
         store,
         plant(),
-        prediction(START, 0.5),
-        None,
-        (),
-        {"pv0": prediction(START, 0.4).energies[:24]},
-        {},
-        START,
+        SourceAlternatives(
+            prediction(START, 0.5), None, (), {"pv0": prediction(START, 0.4).energies[:24]}
+        ),
+        SourceEvidence({}, START),
     )
     assert list(store.documents.iter_prefix("source-day-")) == []
     later = START + timedelta(minutes=30)
     choose_sources(
         store,
         plant(),
-        prediction(later, 0.7),
-        None,
-        (),
-        {"pv0": prediction(later, 0.45).energies},
-        {},
-        later,
+        SourceAlternatives(
+            prediction(later, 0.7), None, (), {"pv0": prediction(later, 0.45).energies}
+        ),
+        SourceEvidence({}, later),
     )
     captured = list(store.documents.iter_prefix("source-day-"))
     assert len(captured) == 1
@@ -666,12 +670,10 @@ def test_capture_waits_for_every_available_candidate_then_freezes_the_same_build
     choose_sources(
         store,
         plant(),
-        prediction(later, 0.9),
-        None,
-        (),
-        {"pv0": prediction(later, 0.95).energies},
-        {},
-        later,
+        SourceAlternatives(
+            prediction(later, 0.9), None, (), {"pv0": prediction(later, 0.95).energies}
+        ),
+        SourceEvidence({}, later),
     )
     assert list(store.documents.iter_prefix("source-day-")) == captured
 
@@ -751,12 +753,10 @@ def test_manual_source_is_explicit_and_unavailable_ml_falls_back(tmp_path):
         chosen, statuses = choose_sources(
             store,
             settings,
-            prediction(START, 0.5),
-            None,
-            (),
-            {"pv0": prediction(START, 0.4).energies},
-            {},
-            START,
+            SourceAlternatives(
+                prediction(START, 0.5), None, (), {"pv0": prediction(START, 0.4).energies}
+            ),
+            SourceEvidence({}, START),
         )
         assert chosen["pv0"][0] == expected
         if requested == "ml":
@@ -1048,13 +1048,10 @@ def test_tree_activation_needs_its_own_forward_days_and_material_gain(
         return choose_sources(
             store,
             configuration,
-            prediction(now, 0.5),
-            prediction(now, amount),
-            fitted,
-            {},
-            histories or {},
-            now,
-            ml_policies={"pv0": policy} if policy is not None else None,
+            SourceAlternatives(prediction(now, 0.5), prediction(now, amount), fitted, {}),
+            SourceEvidence(
+                histories or {}, now, ml_policies={"pv0": policy} if policy is not None else None
+            ),
         )
 
     for day in range(3):
@@ -1096,13 +1093,13 @@ def test_eligible_ha_when_tree_fails_material_gain(tmp_path, requested, include_
         choose_sources(
             store,
             configuration,
-            prediction(now, 0.5),
-            prediction(now, 0.496),
-            fitted,
-            {"pv0": prediction(now, 0.498).energies} if include_ha else {},
-            {},
-            now,
-            ml_policies=policies,
+            SourceAlternatives(
+                prediction(now, 0.5),
+                prediction(now, 0.496),
+                fitted,
+                {"pv0": prediction(now, 0.498).energies} if include_ha else {},
+            ),
+            SourceEvidence({}, now, ml_policies=policies),
         )
     now = START + timedelta(days=4, hours=1)
     history = EnergyHistory(
@@ -1115,13 +1112,13 @@ def test_eligible_ha_when_tree_fails_material_gain(tmp_path, requested, include_
     chosen, status = choose_sources(
         store,
         configuration,
-        prediction(now, 0.5),
-        prediction(now, 0.496),
-        fitted,
-        {"pv0": prediction(now, 0.498).energies} if include_ha else {},
-        {"sensor.pv0": history},
-        now,
-        ml_policies=policies,
+        SourceAlternatives(
+            prediction(now, 0.5),
+            prediction(now, 0.496),
+            fitted,
+            {"pv0": prediction(now, 0.498).energies} if include_ha else {},
+        ),
+        SourceEvidence({"sensor.pv0": history}, now, ml_policies=policies),
     )
     assert chosen["pv0"][0] == expected
     assert status["pv0"]["complete_days"] == 3

@@ -24,7 +24,7 @@ from .daily import (
     day_window,
     forecast_context,
 )
-from .evidence import evidence
+from .evidence import ForecastEvidenceArchives, evidence
 from .radiation import RadiationArchive, radiation_view
 
 # Only these reviewed owned literals may cross the public error boundary.
@@ -259,6 +259,12 @@ def register(
             ) from None
         return web.json_response({"accepted": True})
 
+    def comparison_archives():
+        """Bind the same archive owners for original plans and complete calendar days."""
+        return ForecastEvidenceArchives(
+            archive, demand.store.documents, solar.store.documents, weather_documents
+        )
+
     async def view(request):
         """Read original forecast evidence. Current model status is a separately labeled observation."""
         original = await asyncio.to_thread(plans.get_plan, request.match_info["plan_id"])
@@ -271,11 +277,8 @@ def register(
             result = await asyncio.to_thread(
                 evidence,
                 display_plan(original, catalogue.value),
-                archive,
-                demand.store.documents,
-                solar.store.documents,
+                comparison_archives(),
                 now,
-                weather_documents=weather_documents,
                 names=energy_source_names(catalogue.value),
                 solar_feedback=solar_feedback,
             )
@@ -353,9 +356,7 @@ def register(
             return await asyncio.to_thread(
                 daily_evidence,
                 record,
-                archive,
-                demand.store.documents,
-                solar.store.documents,
+                comparison_archives(),
                 now,
                 await asyncio.to_thread(
                     controlled_consumers,
@@ -363,7 +364,6 @@ def register(
                     datetime.fromisoformat(record["start"]),
                     datetime.fromisoformat(record["end"]),
                 ),
-                weather_documents=weather_documents,
                 names=energy_source_names(catalogue.value),
                 solar_feedback=solar_feedback,
             )

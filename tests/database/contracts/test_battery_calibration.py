@@ -52,10 +52,10 @@ def test_installation_restore_rejects_bad_pointer_or_changed_receipt(documents, 
     assert documents.read(name) == stored
 
 
-def test_missed_calibration_window_is_anchored_across_restart_and_measured_completion(
+def test_rolling_calibration_preserves_legacy_recovery_across_restart_until_measured_completion(
     documents, monkeypatch
 ):
-    """Retry a missed calibration for one full day and preserve its deadline across captures."""
+    """Retry a rolling calibration without letting an old recovery anchor change the target."""
     battery = InstalledBattery(
         "battery",
         "inv",
@@ -72,6 +72,12 @@ def test_missed_calibration_window_is_anchored_across_restart_and_measured_compl
     store.save(settings)
     nominal = store.calibration.due_at(battery)
     start = nominal + timedelta(days=2)
+    previous = start - timedelta(minutes=5)
+    rows = {identity: dict(row) for identity, row in store.calibration.state.items()}
+    rows["battery"]["recovery_window_started_at"] = previous.isoformat()
+    rows["battery"]["observed_at"] = previous.isoformat()
+    store.calibration.write(rows)
+    store.calibration.install(rows)
     missed = SimpleNamespace(captured_at=start, readings=())
     write_document = documents.write
 
@@ -86,8 +92,11 @@ def test_missed_calibration_window_is_anchored_across_restart_and_measured_compl
         with pytest.raises(OSError, match="Synthetic recovery write failure"):
             store.observe(missed)
 
-    assert documents.read("battery-calibration.json")["batteries"]["battery"]["observed_at"] is None
-    assert store.calibration.command_revision[0][-1] is None
+    assert (
+        documents.read("battery-calibration.json")["batteries"]["battery"]["observed_at"]
+        == previous.isoformat()
+    )
+    assert store.calibration.command_revision[0][-1] == previous.isoformat()
     store.observe(missed)
     legacy_rows = restore_ledger(documents.read("battery-calibration.json"))
     assert legacy_rows["battery"]["observed_at"] == start.isoformat()
@@ -97,11 +106,8 @@ def test_missed_calibration_window_is_anchored_across_restart_and_measured_compl
     later = start + timedelta(hours=5)
     restored.observe(SimpleNamespace(captured_at=later, readings=()))
     assert restored.calibration.due_at(battery) == nominal
-    assert restored.calibration.completion_window(battery, 4000)[:2] == (
-        start,
-        start + timedelta(hours=24),
-    )
-    assert restored.calibration.command_revision[0][-1] == start.isoformat()
+    assert restored.calibration.directive(battery, later) == (True, None)
+    assert restored.calibration.command_revision[0][-1] == previous.isoformat()
 
     for minute in (0, 5, 10, 15):
         captured_at = later + timedelta(minutes=minute + 1)

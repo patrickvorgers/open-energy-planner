@@ -10,6 +10,7 @@ pytest.importorskip("aiohttp")
 from aiohttp import ClientSession, web
 
 from open_energy_planner.app import create_app
+from open_energy_planner.home_assistant.plan_api import register_acknowledgement
 from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 from tests.database.support.archive import read_plan, read_state
 from tests.ha_contract.support.commands import command_plan
@@ -38,6 +39,45 @@ def test_short_token_is_rejected(tmp_path):
     """Configure an undersized installation token. Reject app creation before exposing the API."""
     with pytest.raises(ValueError):
         create_app(tmp_path, "short")
+
+
+def test_waiting_acknowledgement_cannot_confirm_a_superseded_plan(tmp_path):
+    """Publish a replacement while the real receipt handler waits for the shared app lock."""
+    from aiohttp.test_utils import TestClient, TestServer
+
+    async def scenario(repository):
+        """Replace the active plan while the old receipt waits for the application lock."""
+        original, replacement = command_plan(seconds=300), command_plan(seconds=300)
+        repository.state["plan"] = original
+        repository.save()
+        lock, receipt_arrived = asyncio.Lock(), asyncio.Event()
+
+        @web.middleware
+        async def signal_receipt(request, handler):
+            """Signal arrival before the request can claim the held lock."""
+            receipt_arrived.set()
+            return await handler(request)
+
+        app = web.Application(middlewares=[signal_receipt])
+        register_acknowledgement(app, repository, None, lock)
+        async with TestClient(TestServer(app)) as client:
+            async with lock:
+                pending = asyncio.create_task(
+                    client.post("/v1/ack", json={"plan_id": original["plan_id"]})
+                )
+                await asyncio.wait_for(receipt_arrived.wait(), timeout=5)
+                repository.state["plan"] = replacement
+                await asyncio.to_thread(repository.save)
+            async with await pending as response:
+                assert response.status == 409
+            assert repository.committed_control_state()["acknowledged_plan"] is None
+            async with client.post("/v1/ack", json={"plan_id": replacement["plan_id"]}) as response:
+                assert await response.json() == {"accepted": True}
+
+        assert read_state(tmp_path)["acknowledged_plan"] == replacement["plan_id"]
+
+    with closing(SqlPlanRepository(tmp_path)) as repository:
+        asyncio.run(scenario(repository))
 
 
 @pytest.mark.parametrize("source,expected_status", [("synthetic", 404), ("home_assistant", 409)])

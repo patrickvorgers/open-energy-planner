@@ -3,7 +3,6 @@
 from bisect import bisect_left, bisect_right
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from math import isfinite
 from zoneinfo import ZoneInfo
 
 from open_energy_planner.core.units import WATTS_PER_KW
@@ -30,16 +29,13 @@ def settings(row):
     """Validate the optional charger-owned booking policy."""
     if not isinstance(row, dict) or set(row) != {"period", "rate"}:
         raise ValueError(CONFIGURATION_ERROR)
-    rate = row["rate"]
-    if (
-        not isinstance(row["period"], str)
-        or row["period"] not in PERIOD_MONTHS
-        or type(rate) not in (int, float)
-        or not isfinite(rate)
-        or not 0 < rate <= MAX_ERE_RATE_EUR_PER_KWH
-    ):
+    period = row["period"]
+    if not isinstance(period, str) or period not in PERIOD_MONTHS:
         raise ValueError(CONFIGURATION_ERROR)
-    return {"period": row["period"], "rate": float(rate)}
+    rate = row["rate"]
+    if type(rate) not in (int, float) or not 0 < rate <= MAX_ERE_RATE_EUR_PER_KWH:
+        raise ValueError(CONFIGURATION_ERROR)
+    return {"period": period, "rate": float(rate)}
 
 
 def period_bounds(at, zone, period):
@@ -90,6 +86,15 @@ def _shared_end(channels, limit):
         if all(_endpoint(hours, boundary) is not None for hours in channels):
             return boundary
     return None
+
+
+@dataclass(frozen=True)
+class BookingProjection:
+    """The planning horizon and paired meter totals captured at one shared end."""
+
+    horizon: tuple[datetime, datetime]
+    through: datetime
+    reference_kwh: tuple[float, ...]
 
 
 @dataclass(frozen=True)
@@ -146,15 +151,18 @@ class MeterEvidence:
         windows = {
             period_bounds(at, self.zone, self.regulation["period"]) for at in (start, last.start)
         }
+        projection = BookingProjection((start, end), through, history)
         return tuple(
             credit
             for window in sorted(windows)
-            if (credit := self._credit(window, start, end, through, history)) is not None
+            if (credit := self._credit(window, projection)) is not None
         )
 
-    def _credit(self, window, start, end, through, history):
+    def _credit(self, window, projection):
         """Project background import and charger volume outside the solve."""
         period_start, period_end = window
+        start, end = projection.horizon
+        through = projection.through
         measured = (
             _totals(self.channels, period_start, through) if through >= period_start else None
         )
@@ -163,9 +171,9 @@ class MeterEvidence:
         ):
             return None
         split = len(self.point_ids)
-        historical_charge = sum(history[:split])
+        historical_charge = sum(projection.reference_kwh[:split])
         # Conservatively reserve all reference charging against import before estimating background.
-        historical_background = max(0, sum(history[split:]) - historical_charge)
+        historical_background = max(0, sum(projection.reference_kwh[split:]) - historical_charge)
         remaining = (period_end - max(period_start, through)).total_seconds()
         overlap = (min(period_end, end) - max(period_start, start)).total_seconds()
         elapsed = REFERENCE_WINDOW.total_seconds()

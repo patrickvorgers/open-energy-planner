@@ -347,11 +347,8 @@ class PlanningService:
             result, metrics
         ):
             return PlanningOutcome(None, "consumption_objective_rejected", result)
-        now = self.clock()
-        if not snapshot.current_at(now):
-            return PlanningOutcome(None, "input_expired_during_solve", result)
-        document = await asyncio.to_thread(CommandMapper().build, snapshot, result, costs, now)
-        if not snapshot.current_at(self.clock()):
+        document = await self._map_current_candidate(snapshot, result, costs)
+        if document is None:
             return PlanningOutcome(None, "input_expired_during_solve", result)
         if snapshot.strategy == Strategy.CONSUMPTION:
             document["consumption_objective"] = {
@@ -365,6 +362,14 @@ class PlanningService:
             document["ev_control_deferred"] = True
             return PlanningOutcome(document, EV_CONTROL_DEFERRED, result, fallback)
         return PlanningOutcome(document, "validated", result)
+
+    async def _map_current_candidate(self, snapshot, result, costs):
+        """Only project commands while the independently validated inputs remain current."""
+        now = self.clock()
+        if not snapshot.current_at(now):
+            return None
+        document = await asyncio.to_thread(CommandMapper().build, snapshot, result, costs, now)
+        return document if snapshot.current_at(self.clock()) else None
 
 
 def _consumption_proof_rejected(result, metrics):

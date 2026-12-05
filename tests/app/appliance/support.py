@@ -13,15 +13,19 @@ ENTITY = "sensor.washer_energy"
 POWER = "sensor.washer_power"
 
 
-def register_appliance_routes(app, service, *, live=None):
+def register_appliance_routes(app, service, *, live=None, repository=None):
     """Register real read and write routes around the same committed view as the composed app."""
-    repository = SimpleNamespace(state={"enabled": False, "plan": None}, pending_invalidation=False)
+    if repository is None:
+        repository = SimpleNamespace(
+            state={"enabled": False, "plan": None}, pending_invalidation=False
+        )
     demand = SimpleNamespace(consumers=service.consumers, forecast=None)
     ev = SimpleNamespace(state={"points": []})
     thermal = SimpleNamespace(meters=frozenset())
     lock = ApplicationStateLock()
     lock.bind_settings(service, demand, ev, thermal)
     register(app, service, repository, live, lock, ev, thermal, mark_command_free=mark_command_free)
+    return lock
 
 
 def readings(*, cycles=2):

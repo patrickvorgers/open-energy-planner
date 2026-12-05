@@ -4,7 +4,7 @@ import asyncio
 import logging
 import re
 from collections.abc import Callable
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime, time, timedelta
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -28,6 +28,15 @@ def retained_days(now, timezone):
     return last - timedelta(days=HISTORY_RETENTION_DAYS - 1), last
 
 
+@dataclass(frozen=True, slots=True)
+class CalculationTiming:
+    """Carry the wall-clock bounds and disposition of one completed planning attempt."""
+
+    started: datetime
+    finished: datetime
+    reason: str
+
+
 class CalculationHistory:
     """Use one existing planning document per UTC start day, with direct reads for local days.
 
@@ -41,9 +50,9 @@ class CalculationHistory:
 
     def record(self, snapshot, outcome, started, finished, reason):
         """Synchronously append an observation for fixtures and explicit offline use."""
-        self.write(self.capture(snapshot, outcome, started, finished, reason))
+        self.write(self.capture(snapshot, outcome, CalculationTiming(started, finished, reason)))
 
-    def capture(self, snapshot, outcome, started, finished, reason):
+    def capture(self, snapshot, outcome, timing: CalculationTiming):
         """Detach bounded observation data without retaining a snapshot, plan or native solver."""
         result, document, attempt = (
             (outcome.result, outcome.document, outcome.ev_fallback_attempt)
@@ -55,16 +64,16 @@ class CalculationHistory:
             attempt_evidence.pop("fallback_timeout_progress", None)
         return {
             "id": uuid4().hex,
-            "started_at": started.isoformat(),
-            "finished_at": finished.isoformat(),
-            "duration_seconds": max(0, (finished - started).total_seconds()),
+            "started_at": timing.started.isoformat(),
+            "finished_at": timing.finished.isoformat(),
+            "duration_seconds": max(0, (timing.finished - timing.started).total_seconds()),
             "snapshot_id": snapshot.snapshot_id,
             "strategy": snapshot.strategy,
             "intervals": len(snapshot.problem.intervals),
-            "reason": reason,
-            "plan_id": document["plan_id"] if document and reason == "published" else None,
+            "reason": timing.reason,
+            "plan_id": document["plan_id"] if document and timing.reason == "published" else None,
             "currency": document.get("currency") if document else None,
-            **_solver_measurements(result, started),
+            **_solver_measurements(result, timing.started),
             **({"ev_fallback_attempt": attempt_evidence} if attempt_evidence else {}),
         }
 
@@ -128,18 +137,17 @@ class CalculationHistory:
         """Read UTC partitions surrounding a real local date, including 23-hour and 25-hour days."""
         selected = date.fromisoformat(selected)
         zone = ZoneInfo(timezone)
-        rows = []
+        keys = []
         for offset in (-1, 0, 1):
             try:
                 partition = selected + timedelta(days=offset)
             except OverflowError:
                 continue
-            key = "calculations-" + partition.isoformat() + ".json"
-            if self.documents.exists(key):
-                rows.extend(self.documents.read(key))
+            keys.append("calculations-" + partition.isoformat() + ".json")
         rows = [
             row
-            for row in rows
+            for values in self.documents.read_many(keys).values()
+            for row in values
             if datetime.fromisoformat(row["started_at"]).astimezone(zone).date() == selected
         ]
         return sorted(rows, key=lambda row: datetime.fromisoformat(row["started_at"]))
@@ -343,7 +351,9 @@ def register(app, documents, timezone):
 
     async def record(snapshot, outcome, started, finished, reason):
         """Enqueue bounded detached data without making the next round wait for SQL."""
-        observation = history.capture(snapshot, outcome, started, finished, reason)
+        observation = history.capture(
+            snapshot, outcome, CalculationTiming(started, finished, reason)
+        )
         try:
             pending.put_nowait(observation)
         except asyncio.QueueFull:
