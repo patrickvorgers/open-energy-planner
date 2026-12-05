@@ -109,6 +109,7 @@ class Events:
         self.clock = clock or (lambda: datetime.now(UTC))
         self.epoch = uuid4().hex
         self.sequence = 0
+        self.activity_sequence = 0
         self.replay = deque(maxlen=512)
         self.changed = asyncio.Event()
         self.running = {}
@@ -156,9 +157,16 @@ class Events:
         """A process epoch makes a restart an explicit replay reset."""
         return f"{self.epoch}:{self.sequence}"
 
+    @property
+    def activity_cursor(self):
+        """Identify the activity updates without counting independent live topics."""
+        return {"epoch": self.epoch, "sequence": self.activity_sequence}
+
     def publish(self, topic, value):
         """Copy source-owned safe data before exposing it to any subscriber."""
         self.sequence += 1
+        if topic == "activity":
+            self.activity_sequence = self.sequence
         self.replay.append({"sequence": self.sequence, "topic": topic, "value": deepcopy(value)})
         self.changed.set()
         self.changed = asyncio.Event()
@@ -366,6 +374,7 @@ class Events:
                 "notifications": self.notifications,
                 "history_available": self.history_available,
                 "lost_updates": self.lost_updates,
+                "activity_cursor": self.activity_cursor,
             }
         )
 
