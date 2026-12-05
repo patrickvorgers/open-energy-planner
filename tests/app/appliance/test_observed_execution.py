@@ -4,6 +4,7 @@ from datetime import timedelta
 
 import pytest
 
+from open_energy_planner.appliances.cycles.start_authority import StartAuthority
 from tests.app.appliance.support import (
     ENTITY,
     NOW,
@@ -34,14 +35,22 @@ def test_claim_nonexecution_rearm_and_observed_completion_keep_exact_attempt(ser
     task = service.submit(ENTITY, "ready", initial, NOW + timedelta(hours=6), initial)
     task_id = task["id"]
     original, first = issue_due_plan(service, task_id, initial, "first-plan")
-    assert service.claim(ENTITY, task_id, first, initial, True, original)["authorized"] is True
+    assert (
+        service.claim(ENTITY, task_id, first, StartAuthority(initial, True, original))["authorized"]
+        is True
+    )
     service.feedback(ENTITY, task_id, first, "not_started", initial, initial, cancelled=True)
     assert service.state["tasks"][ENTITY]["status"] == "pending"
 
     retry = initial + timedelta(seconds=10)
     replacement, second = issue_due_plan(service, task_id, retry, "second-plan")
     assert second != first
-    assert service.claim(ENTITY, task_id, second, retry, True, replacement)["authorized"] is True
+    assert (
+        service.claim(ENTITY, task_id, second, StartAuthority(retry, True, replacement))[
+            "authorized"
+        ]
+        is True
+    )
     with pytest.raises(ValueError, match="Unknown or stale appliance task/attempt"):
         service.feedback(ENTITY, task_id, first, "started", initial, retry)
 

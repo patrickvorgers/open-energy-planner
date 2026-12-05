@@ -35,6 +35,23 @@ def _local_network(value):
     return network
 
 
+def suggested_local_networks(addresses):
+    """Convert detected host addresses into subnets accepted by the access policy."""
+    networks = {}
+    for address in addresses:
+        if not isinstance(address, str) or "/" not in address or "%" in address:
+            continue
+        try:
+            subnet = str(ip_network(address, strict=False))
+            _local_network(subnet)
+        except ValueError:
+            continue
+        networks[subnet] = None
+        if len(networks) == MAX_NETWORKS:
+            break
+    return list(networks)
+
+
 def _configuration(body):
     """Validate the complete network scope before persisting it."""
     if not isinstance(body, dict) or set(body) != {"local_only", "networks"}:

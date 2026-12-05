@@ -5,6 +5,7 @@ from datetime import datetime, timedelta
 
 import pytest
 
+from open_energy_planner.appliances.cycles.start_authority import StartAuthority
 from tests.app.appliance.support import ENTITY, NOW, POWER, readings
 
 
@@ -39,14 +40,18 @@ def test_replacement_plan_cannot_extend_or_reissue_the_current_start(service, st
     assert current["plan_id"] == ("replacement" if still_scheduled else "original")
     claim_time = earlier_expiry - timedelta(seconds=1)
     if still_scheduled:
-        assert service.claim(ENTITY, task["id"], attempt["id"], claim_time, True, replacement) == {
+        assert service.claim(
+            ENTITY, task["id"], attempt["id"], StartAuthority(claim_time, True, replacement)
+        ) == {
             "authorized": True,
             "task_id": task["id"],
             "attempt_id": attempt["id"],
             "expires_at": earlier_expiry.isoformat(),
         }
     with pytest.raises(ValueError, match="expired, superseded, paused or already claimed"):
-        service.claim(ENTITY, task["id"], attempt["id"], claim_time, True, replacement)
+        service.claim(
+            ENTITY, task["id"], attempt["id"], StartAuthority(claim_time, True, replacement)
+        )
     service.tick(old_expiry, True, replacement)
     assert service.state["tasks"][ENTITY]["status"] == "start_not_confirmed"
     assert service.state["tasks"][ENTITY]["attempt"] == {**attempt, "status": "unknown"}
@@ -79,11 +84,13 @@ def test_current_attempt_requires_authority_at_read_and_claim(service, fence):
     elif fence == "issue":
         service.issue = "Missing forecast evidence"
     elif fence == "claimed":
-        assert service.claim(ENTITY, task["id"], attempt_id, now, enabled, plan)["authorized"]
+        assert service.claim(ENTITY, task["id"], attempt_id, StartAuthority(now, enabled, plan))[
+            "authorized"
+        ]
 
     assert service.document(now, enabled, plan)["devices"][0]["request"] is None
     with pytest.raises(ValueError, match="expired, superseded, paused or already claimed"):
-        service.claim(ENTITY, task["id"], attempt_id, now, enabled, plan)
+        service.claim(ENTITY, task["id"], attempt_id, StartAuthority(now, enabled, plan))
 
 
 @pytest.mark.parametrize(("offset", "can_start"), [(-1, False), (0, True), (59, True), (60, False)])

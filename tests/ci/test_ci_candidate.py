@@ -13,6 +13,9 @@ from script.ci.check_commit_signatures import VerificationError
 REPOSITORY = "owner/planner"
 BASE = "1" * 40
 HEAD = "2" * 40
+READY_AT = "2026-12-04T00:55:57Z"
+REPLACEMENT_AT = "2026-12-04T00:56:00Z"
+COMPLETED_AT = "2026-12-04T00:57:00Z"
 
 
 @pytest.fixture
@@ -23,7 +26,7 @@ def candidate():
         "repository": {"full_name": REPOSITORY},
         "action": "labeled",
         "label": {"name": "ci: run"},
-        "pull_request": {"base": {"sha": BASE}, "head": {"sha": HEAD}},
+        "pull_request": {"base": {"sha": BASE}, "head": {"sha": HEAD}, "updated_at": READY_AT},
     }
     current = {
         "state": "open",
@@ -62,7 +65,9 @@ def candidate():
             "| Publish review results | Completed | 1s |\n"
         ),
     }
-    checks[-1]["output"] = repowise_output(9001)
+    checks[-1].update(
+        output=repowise_output(9001), started_at=REPLACEMENT_AT, completed_at=COMPLETED_AT
+    )
     return event, current, checks
 
 
@@ -104,6 +109,7 @@ class Evidence:
         self.repowise = [
             {
                 "id": 302,
+                "created_at": COMPLETED_AT,
                 "user": {"type": "User", "id": 99},
                 "body": f"<!-- oep-repowise-disposition:{HEAD}:{BASE}:9001 -->\nReviewed the current signals.",
             },
@@ -115,6 +121,8 @@ class Evidence:
         self.comparison_files = []
         self.git_objects = {}
         self.readme_files = None
+        self.transitions = [{"__typename": "ReadyForReviewEvent", "createdAt": READY_AT}]
+        self.labels_applied = {"nodes": [], "pageInfo": {"hasPreviousPage": False}}
 
     def get(self, path):
         """Return PR metadata or one independently paginated hundred-record check page."""
@@ -142,6 +150,20 @@ class Evidence:
     def post(self, path, payload):
         """The fixture's completed review has no unresolved discussions."""
         assert path == "graphql"
+        if "query ReadyTransition" in payload["query"]:
+            return {
+                "data": {
+                    "repository": {
+                        "pullRequest": {
+                            "headRefOid": HEAD,
+                            "baseRefOid": BASE,
+                            "isDraft": False,
+                            "timelineItems": {"nodes": self.transitions},
+                            "labelsApplied": self.labels_applied,
+                        }
+                    }
+                }
+            }
         if "reviewDecision" in payload["query"]:
             return {
                 "data": {
@@ -467,14 +489,124 @@ def test_ready_rescan_uses_check_output_when_bot_comment_still_names_old_run(can
     )
     rescan = {**checks[-1], "id": 9002, "status": "in_progress", "conclusion": None}
     checks.append(rescan)
-    with pytest.raises(VerificationError, match="finish successfully"):
-        check(event, REPOSITORY, client)
+    assert check(event, REPOSITORY, client) is None
 
     rescan.update(status="completed", conclusion="success", output=repowise_output(9002))
-    with pytest.raises(VerificationError, match="disposition"):
-        check(event, REPOSITORY, client)
+    assert check(event, REPOSITORY, client) is None
 
     client.repowise[0]["body"] = client.repowise[0]["body"].replace(":9001", ":9002")
+    assert check(event, REPOSITORY, client) == HEAD
+
+
+def test_ready_requires_disposition_created_after_completed_replacement(candidate):
+    """An early marker cannot attest the finished scan, even if its ID was known."""
+    event, current, checks = candidate
+    event["action"] = "ready_for_review"
+    scan = checks[-1]
+    client = Evidence(current, checks)
+    client.repowise[0].update(created_at=REPLACEMENT_AT)
+    scan.update(status="in_progress", conclusion=None)
+    assert check(event, REPOSITORY, client) is None
+    scan.update(status="completed", conclusion="success")
+    assert check(event, REPOSITORY, client) is None
+
+    # The existing explicit candidate action and review gate retain their disposition contract.
+    event["action"] = "labeled"
+    assert check(event, REPOSITORY, client) == HEAD
+    current["base"].update(ref="main", repo={"full_name": REPOSITORY})
+    assert review_state.check(REPOSITORY, 12, HEAD, BASE, client) is None
+    event["action"] = "ready_for_review"
+    client.repowise.append({**client.repowise[0], "id": 303, "created_at": COMPLETED_AT})
+    assert check(event, REPOSITORY, client) == HEAD
+
+
+@pytest.mark.parametrize("started_at", ["2026-12-04T00:30:21Z", READY_AT])
+def test_ready_never_admits_before_the_replacement_scan_is_registered(candidate, started_at):
+    """The valid Draft scan cannot satisfy automatic Ready, even before a new check exists."""
+    event, current, checks = candidate
+    event["action"] = "ready_for_review"
+    checks[-1]["started_at"] = started_at
+    client = Evidence(current, checks)
+    assert check(event, REPOSITORY, client) is None
+    event["action"] = "labeled"
+    assert check(event, REPOSITORY, client) == HEAD
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "failed_scan",
+        "failed_pre_ready",
+        "invalid_scan",
+        "no_scan",
+        "bad_quick",
+        "later_ready",
+        "drafted",
+    ],
+)
+def test_ready_parks_only_the_known_race_and_rejects_stale_events(candidate, fault):
+    """A parked outcome cannot hide failed gates or authorize a different Ready transition."""
+    event, current, checks = candidate
+    event["action"] = "ready_for_review"
+    client = Evidence(current, checks)
+    if fault in {"failed_scan", "failed_pre_ready"}:
+        checks[-1]["conclusion"] = "failure"
+        if fault == "failed_pre_ready":
+            checks[-1]["started_at"] = READY_AT
+    elif fault == "invalid_scan":
+        checks[-1].pop("output")
+    elif fault == "no_scan":
+        checks.pop()
+    elif fault == "bad_quick":
+        checks[-1]["started_at"] = READY_AT
+        checks[0]["conclusion"] = "failure"
+    elif fault == "later_ready":
+        client.transitions.append(
+            {"__typename": "ReadyForReviewEvent", "createdAt": REPLACEMENT_AT}
+        )
+    else:
+        client.transitions.append(
+            {"__typename": "ConvertToDraftEvent", "createdAt": REPLACEMENT_AT}
+        )
+    with pytest.raises(VerificationError):
+        check(event, REPOSITORY, client)
+
+
+@pytest.mark.parametrize("recorded_at", [READY_AT, REPLACEMENT_AT, "2026-12-03T00:00:00Z"])
+def test_delayed_ready_gives_the_same_epoch_manual_request_priority(candidate, recorded_at):
+    """A newer explicit label owns the heavy run without invalidating the manual gate."""
+    event, current, checks = candidate
+    event["action"] = "ready_for_review"
+    client = Evidence(current, checks)
+    client.labels_applied["nodes"] = [{"createdAt": recorded_at, "label": {"name": "ci: run"}}]
+    minimum = HEAD if recorded_at < READY_AT else None
+    assert check(event, REPOSITORY, client) == minimum
+    event["action"] = "labeled"
+    assert check(event, REPOSITORY, client) == HEAD
+
+
+def test_ready_refuses_an_incomplete_manual_request_timeline(candidate):
+    """A bounded inspection cannot infer absence from a partial Ready epoch."""
+    event, current, checks = candidate
+    event["action"] = "ready_for_review"
+    client = Evidence(current, checks)
+    client.labels_applied["pageInfo"]["hasPreviousPage"] = True
+    with pytest.raises(VerificationError, match="candidate-label evidence"):
+        check(event, REPOSITORY, client)
+
+
+def test_ready_keeps_exact_neutral_readme_and_dependabot_rules(candidate):
+    """Post-Ready neutral scope remains verified; Dependabot needs no scan or Ready clock."""
+    event, current, checks = candidate
+    event["action"] = "ready_for_review"
+    client, state = _readme_scope_evidence(candidate)
+    checks[-1]["output"]["text"] = f"""```json
+{json.dumps(state)}
+```"""
+    assert check(event, REPOSITORY, client) == HEAD
+    event["pull_request"].pop("updated_at")
+    current["user"]["login"] = "dependabot[bot]"
+    checks.pop()
     assert check(event, REPOSITORY, client) == HEAD
 
 

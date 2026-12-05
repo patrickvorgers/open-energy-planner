@@ -90,6 +90,72 @@ def solar_day(solar):
     }
 
 
+def _assert_shadow_status(page, source):
+    """Check current model status, original import coverage and private error redaction."""
+    expect(source).to_contain_text("Physical solar model")
+    expect(source).to_contain_text("Collecting accuracy evidence")
+    expect(source).to_contain_text("Machine learning is learning in shadow mode")
+    expect(source).to_contain_text(
+        "Training: 6000 daylight hours across 730 days. Historical validation: 56 daylight hours across 7 days."
+    )
+    expect(source).to_contain_text("From month 2021-03")
+    expect(source).to_contain_text("2021, 2022, 2023, 2024, 2025, 2026")
+    expect(source).to_contain_text("44,800")
+    expect(source).to_contain_text("month-level evidence, not the first complete measured hour")
+    expect(source).to_contain_text(
+        "History import is temporarily unavailable. Last accepted history is retained."
+    )
+    expect(page.locator("body")).not_to_contain_text("private.invalid")
+    expect(page.locator("body")).not_to_contain_text("IMPORT_SENTINEL")
+
+
+def _assert_controlled_comparison(controlled):
+    """Check the controlled training inputs, scoring, trend scope and exclusion details."""
+    expect(controlled).to_contain_text("does not multiply or depend on a PVWatts prediction")
+    expect(controlled).to_contain_text(
+        "same archived weather forecasts and measured daylight hours"
+    )
+    expect(controlled).to_contain_text("Reanalysis is not used for training or forecast admission")
+    expect(controlled).to_contain_text(
+        "18000 forecast/measurement pairs across 6000 unique production hours"
+    )
+    expect(controlled).to_contain_text("Training and validation measurements all count equally")
+    expect(controlled).to_contain_text("No fixed age discount is applied")
+    expect(controlled).not_to_contain_text("half")
+    expect(controlled).to_contain_text(
+        "No trend selected: More comparable seasonal history is needed"
+    )
+    expect(controlled).to_contain_text("does not establish physical panel degradation")
+    expect(controlled).to_contain_text("Training period:")
+    expect(controlled).to_contain_text("end exclusive")
+    expect(controlled).to_contain_text(
+        "Marked for review, still included: Irradiance yield anomaly: 2 hours"
+    )
+    expect(controlled).to_contain_text("Excluded from learning: Meter correction: 1 hour")
+    expect(controlled.get_by_role("row", name="Machine learning 0.018", exact=True)).to_be_visible()
+    expect(controlled).not_to_contain_text("Simple correction")
+
+
+def _assert_historical_admission(historical):
+    """Check eligible backtest results and their original simulated origins."""
+    expect(historical).to_contain_text("Accuracy requirements passed")
+    expect(historical).to_contain_text(
+        "384 forecast/measurement pairs across 288 unique production hours"
+    )
+    expect(historical).to_contain_text(
+        "Origins at initialization and 24 hours later are simulations"
+    )
+    expect(historical).to_contain_text("Planning origin: 0 hours after initialization. 192 matched")
+    expect(historical).to_contain_text(
+        "Planning origin: 24 hours after initialization. 192 matched"
+    )
+    expect(historical.get_by_role("row", name="Served forecast 0.025", exact=True)).to_have_count(2)
+    windows = historical.get_by_text("Simulated planning windows: 8", exact=True)
+    windows.click()
+    expect(historical).to_contain_text("provider lead starts at initialization")
+    windows.click()
+
+
 @pytest.mark.parametrize(
     "app_page",
     [{"width": 1280, "height": 900}, {"width": 768, "height": 1024}, {"width": 390, "height": 844}],
@@ -199,21 +265,7 @@ def test_solar_learning_explains_shadow_training_and_retains_status_on_refresh(a
     page.get_by_role("button", name="Solar", exact=True).click()
     source = page.locator("#quality-charts article").filter(has_text="Garden roof")
     source.get_by_text("Current model and learning", exact=True).click()
-    expect(source).to_contain_text("Physical solar model")
-    expect(source).to_contain_text("Collecting accuracy evidence")
-    expect(source).to_contain_text("Machine learning is learning in shadow mode")
-    expect(source).to_contain_text(
-        "Training: 6000 daylight hours across 730 days. Historical validation: 56 daylight hours across 7 days."
-    )
-    expect(source).to_contain_text("From month 2021-03")
-    expect(source).to_contain_text("2021, 2022, 2023, 2024, 2025, 2026")
-    expect(source).to_contain_text("44,800")
-    expect(source).to_contain_text("month-level evidence, not the first complete measured hour")
-    expect(source).to_contain_text(
-        "History import is temporarily unavailable. Last accepted history is retained."
-    )
-    expect(page.locator("body")).not_to_contain_text("private.invalid")
-    expect(page.locator("body")).not_to_contain_text("IMPORT_SENTINEL")
+    _assert_shadow_status(page, source)
     controlled = source.get_by_role("region", name="Model comparison", exact=True)
     complete = source.get_by_role("region", name="Complete forecast comparison", exact=True)
     weather = source.get_by_role("region", name="Current forecast weather", exact=True)
@@ -224,32 +276,10 @@ def test_solar_learning_explains_shadow_training_and_retains_status_on_refresh(a
     expect(weather).to_contain_text("Run initialized: Not supplied")
     expect(weather).to_contain_text("Provider publication: Not known")
     expect(historical).to_contain_text("More complete forecast and measurement history is needed")
-    expect(controlled).to_contain_text("does not multiply or depend on a PVWatts prediction")
-    expect(controlled).to_contain_text(
-        "same archived weather forecasts and measured daylight hours"
-    )
-    expect(controlled).to_contain_text("Reanalysis is not used for training or forecast admission")
-    expect(controlled).to_contain_text(
-        "18000 forecast/measurement pairs across 6000 unique production hours"
-    )
-    expect(controlled).to_contain_text("Training and validation measurements all count equally")
-    expect(controlled).to_contain_text("No fixed age discount is applied")
-    expect(controlled).not_to_contain_text("half")
-    expect(controlled).to_contain_text(
-        "No trend selected: More comparable seasonal history is needed"
-    )
-    expect(controlled).to_contain_text("does not establish physical panel degradation")
-    expect(controlled).to_contain_text("Training period:")
-    expect(controlled).to_contain_text("end exclusive")
-    expect(controlled).to_contain_text(
-        "Marked for review, still included: Irradiance yield anomaly: 2 hours"
-    )
-    expect(controlled).to_contain_text("Excluded from learning: Meter correction: 1 hour")
-    expect(controlled.get_by_role("row", name="Machine learning 0.018", exact=True)).to_be_visible()
+    _assert_controlled_comparison(controlled)
     expect(complete).to_contain_text("Home Assistant provider uses its own weather")
     expect(complete).to_contain_text("determines Automatic selection")
     expect(complete).to_contain_text("Captured comparison scores are unavailable")
-    expect(controlled).not_to_contain_text("Simple correction")
     expect(source).to_contain_text("Historical training alone does not activate it.")
     expect(source).not_to_contain_text("Comparison unavailable")
     assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
@@ -312,22 +342,7 @@ def test_solar_learning_explains_shadow_training_and_retains_status_on_refresh(a
     expect(complete).to_contain_text("They are not real captured forecast scores")
     expect(complete.get_by_role("table")).to_have_count(0)
     expect(source).not_to_contain_text("Collecting accuracy evidence")
-    expect(historical).to_contain_text("Accuracy requirements passed")
-    expect(historical).to_contain_text(
-        "384 forecast/measurement pairs across 288 unique production hours"
-    )
-    expect(historical).to_contain_text(
-        "Origins at initialization and 24 hours later are simulations"
-    )
-    expect(historical).to_contain_text("Planning origin: 0 hours after initialization. 192 matched")
-    expect(historical).to_contain_text(
-        "Planning origin: 24 hours after initialization. 192 matched"
-    )
-    expect(historical.get_by_role("row", name="Served forecast 0.025", exact=True)).to_have_count(2)
-    windows = historical.get_by_text("Simulated planning windows: 8", exact=True)
-    windows.click()
-    expect(historical).to_contain_text("provider lead starts at initialization")
-    windows.click()
+    _assert_historical_admission(historical)
     expect(source).to_contain_text("Machine learning is active")
     expect(source).to_contain_text("No trend selected: More comparable seasonal history is needed")
     expect(source).not_to_contain_text("learning in shadow mode")

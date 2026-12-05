@@ -71,14 +71,14 @@ def seed_forecasts_and_plans(repository, full, edge, legacy):
 
 
 def test_transferred_and_retained_forecast_keeps_original_block_identity(route):
-    """Copy exact schema-2 evidence, retire owners, then reject changed values on replay."""
+    """Copy exact current-schema evidence, retire owners, then reject changed values on replay."""
     (source, target), root = route
     full, edge = forecast(0, 48), forecast(12, 36)
     legacy = '{"forecast":{"issue":"legacy plain representation","steps":[]}}'
     with closing(SqlPlanRepository(root / "source", engine=source)) as repository:
         seed_forecasts_and_plans(repository, full, edge, legacy)
         original = archive_snapshot(source)
-        assert original[0] == 2 and len(original[1]) == 2
+        assert original[0] == 1 and len(original[1]) == 2
         migrate_archive(source, target, overwrite_target=True)
     source.dispose()
 

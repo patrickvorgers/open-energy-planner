@@ -14,14 +14,8 @@ from open_energy_planner.planning import InputSnapshot
 from tests.app.appliance.support import ENTITY, NOW
 
 
-def _submit_partial_cycles(service, *, distinct, fixed):
-    """Enroll an ordinary cycle and many overlapping partial cycles."""
-    count = 60 if fixed else 15
-    partials = {
-        f"sensor.partial_{index}_energy": index if distinct else 1 for index in range(1, count + 1)
-    }
-    other = "sensor.ordinary_energy"
-    entities = (*partials, other)
+def _select_cycle_inputs(service, entities):
+    """Select the synthetic Energy consumers and their matching power sources."""
     service.consumers.sync(
         {
             "entities": [{"entity_id": entity, "name": entity} for entity in entities],
@@ -37,14 +31,26 @@ def _submit_partial_cycles(service, *, distinct, fixed):
         [{"entity_id": entity, "weather_sensitive": False} for entity in entities],
         service.consumers.version,
     )
+
+
+def _submit_partial_cycles(service, *, distinct, fixed):
+    """Enroll an ordinary cycle and many overlapping partial cycles."""
+    count = 60 if fixed else 15
+    partials = {
+        f"sensor.partial_{index}_energy": index if distinct else 1 for index in range(1, count + 1)
+    }
+    other = "sensor.ordinary_energy"
+    entities = (*partials, other)
+    _select_cycle_inputs(service, entities)
+    phase_count, duration_seconds = (144, 42900) if fixed else (4, 900)
     data = deepcopy(service.state)
     for entity, remainder in partials.items():
         data["devices"][entity] = {
             "shiftable": True,
             "profile": asdict(
                 CycleProfile(
-                    (1000,) * (144 if fixed else 4),
-                    measured_duration_seconds=(42900 if fixed else 900) + remainder,
+                    (1000,) * phase_count,
+                    measured_duration_seconds=duration_seconds + remainder,
                     phase_seconds=300,
                 )
             ),

@@ -22,7 +22,7 @@ class DiagramRenderingTests(unittest.TestCase):
                 target.write_text("obsolete", encoding="utf-8")
             renderer, config = directory / "cli.js", directory / "browser.json"
 
-            def run(command, *, check):
+            def run(command, *, check, input=None):
                 """Write complete vendor-like output to each staged path."""
                 self.assertTrue(check)
                 self.assertEqual(command[:2], ["node", str(renderer.resolve())])
@@ -31,12 +31,14 @@ class DiagramRenderingTests(unittest.TestCase):
                 input_path = Path(command[command.index("-i") + 1])
                 output = Path(command[command.index("-o") + 1])
                 if input_path.suffix == ".md":
+                    self.assertIsNone(input)
                     expected = "\n".join(f"```mermaid\n{source}```\n" for source in sources[:2])
                     self.assertEqual(input_path.read_text(encoding="utf-8"), expected)
                     for index, name in enumerate(("first", "second"), start=1):
                         self._write_svg(output.with_name(f"batch-{index}.svg"), name)
                 else:
-                    self.assertEqual(input_path.read_text(encoding="utf-8"), sources[2])
+                    self.assertEqual(input_path, Path("-"))
+                    self.assertEqual(input, sources[2].encode("utf-8"))
                     self._write_svg(output, "raw")
 
             with (

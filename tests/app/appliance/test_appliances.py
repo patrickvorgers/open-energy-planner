@@ -7,6 +7,7 @@ import pytest
 
 from open_energy_planner.appliances.cycles.model import ApplianceWork, CycleProfile, learn_cycle
 from open_energy_planner.appliances.cycles.service import ApplianceService
+from open_energy_planner.appliances.cycles.start_authority import StartAuthority
 from open_energy_planner.appliances.forecasting import ConsumerForecasts, parse_selection
 from open_energy_planner.installation.model import InstallationProblem
 from open_energy_planner.installation.validation import validate
@@ -309,7 +310,9 @@ def test_claim_returns_effective_deadline_even_after_delayed_persistence(
         clock[0] = before + timedelta(minutes=10)
 
     monkeypatch.setattr(tasks, "commit", delayed_commit)
-    result = tasks.claim(ENTITY, current["id"], current["attempt"]["id"], before, True, plan)
+    result = tasks.claim(
+        ENTITY, current["id"], current["attempt"]["id"], StartAuthority(before, True, plan)
+    )
     assert result == {
         "authorized": True,
         "task_id": current["id"],
@@ -409,9 +412,9 @@ def test_claim_expiry_restart_and_late_feedback_never_duplicate_start(tasks):
     """A claimed start with missing feedback becomes unknown across restart. True late start reconciles without a new command."""
     current, plan, now = scheduled(tasks)
     attempt_id = current["attempt"]["id"]
-    tasks.claim(ENTITY, current["id"], attempt_id, now, True, plan)
+    tasks.claim(ENTITY, current["id"], attempt_id, StartAuthority(now, True, plan))
     with pytest.raises(ValueError, match="claimed"):
-        tasks.claim(ENTITY, current["id"], attempt_id, now, True, plan)
+        tasks.claim(ENTITY, current["id"], attempt_id, StartAuthority(now, True, plan))
     tasks.tick(now + timedelta(minutes=3), True, plan)
     restored = ApplianceService(tasks.documents, tasks.consumers)
     assert restored.state["tasks"][ENTITY]["status"] == "start_not_confirmed"
@@ -477,6 +480,25 @@ def test_confirmed_cancel_allows_new_attempt_but_stale_feedback_is_rejected(task
         tasks.feedback(ENTITY, current["id"], old_id, "started", now, now)
 
 
+def _assert_refined_export_bonus(problem):
+    """Check original quota resets, export permissions and expected credit after refinement."""
+    from open_energy_planner.optimization.export_bonus import settle
+
+    rule = problem.export_bonuses[0]
+    assert (
+        len(rule.rates) == len(rule.caps_kwh) == len(rule.periods) == len(problem.intervals) == 24
+    )
+    assert rule.periods == ("first",) * 12 + ("second",) * 12
+    assert rule.prevent_battery_export == (True,) * 12 + (False,) * 12
+    settled = settle(rule, (0.1,) * 24)
+    assert sum(settled.quota_kwh) == pytest.approx(0.8), (
+        "Only .1 old-period quota and .7 reset-period quota remain"
+    )
+    assert sum(
+        rate * credit for rate, credit in zip(rule.rates, settled.quota_kwh, strict=True)
+    ) == pytest.approx(0.16)
+
+
 @pytest.mark.parametrize("with_bonus", [False, True])
 def test_task_projection_replaces_device_forecast_once_and_retains_exact_inputs(tasks, with_bonus):
     """Six hours of .3-kWh residual plus the .83-kWh task totals 2.63, not household+task=3.23."""
@@ -540,25 +562,7 @@ def test_task_projection_replaces_device_forecast_once_and_retains_exact_inputs(
     assert prepared.appliance_evidence == (residual,)
     assert all(step.duration_h <= 0.25 for step in prepared.problem.intervals)
     if with_bonus:
-        from open_energy_planner.optimization.export_bonus import settle
-
-        rule = prepared.problem.export_bonuses[0]
-        assert (
-            len(rule.rates)
-            == len(rule.caps_kwh)
-            == len(rule.periods)
-            == len(prepared.problem.intervals)
-            == 24
-        )
-        assert rule.periods == ("first",) * 12 + ("second",) * 12
-        assert rule.prevent_battery_export == (True,) * 12 + (False,) * 12
-        settled = settle(rule, (0.1,) * 24)
-        assert sum(settled.quota_kwh) == pytest.approx(0.8), (
-            "Only .1 old-period quota and .7 reset-period quota remain"
-        )
-        assert sum(
-            rate * credit for rate, credit in zip(rule.rates, settled.quota_kwh, strict=True)
-        ) == pytest.approx(0.16)
+        _assert_refined_export_bonus(prepared.problem)
     result = HighsSolver().solve(prepared.problem)
     validate(prepared.problem, result.plan)
     assert sum(flow.grid_import for flow in result.plan.flows) == pytest.approx(2.63)
@@ -608,7 +612,7 @@ def test_task_cancellation_withdraws_planning_without_inventing_physical_stop(ta
     current, plan, now = scheduled(tasks)
     attempt_id = current["attempt"]["id"]
     if execution in ("claimed", "started"):
-        tasks.claim(ENTITY, current["id"], attempt_id, now, True, plan)
+        tasks.claim(ENTITY, current["id"], attempt_id, StartAuthority(now, True, plan))
     if execution == "started":
         tasks.feedback(ENTITY, current["id"], attempt_id, "started", now, now)
     if execution == "unknown":
@@ -621,7 +625,7 @@ def test_task_cancellation_withdraws_planning_without_inventing_physical_stop(ta
     assert tasks.state["tasks"][ENTITY]["status"] == "cancelled"
     assert tasks.document(now, True, plan)["devices"][0]["request"] is None
     with pytest.raises(ValueError):
-        tasks.claim(ENTITY, current["id"], attempt_id, now, True, plan)
+        tasks.claim(ENTITY, current["id"], attempt_id, StartAuthority(now, True, plan))
     event = "completed" if execution == "started" else "started"
     tasks.feedback(
         ENTITY,
@@ -717,7 +721,7 @@ def test_cancelled_task_feedback_is_archived_after_a_new_explicit_submission(tas
         restored.feedback(ENTITY, old["id"], attempt_id, "completed", observed, observed) == result
     )
     with pytest.raises(ValueError):
-        restored.claim(ENTITY, old["id"], attempt_id, observed, True, plan)
+        restored.claim(ENTITY, old["id"], attempt_id, StartAuthority(observed, True, plan))
     with pytest.raises(ValueError):
         restored.feedback("sensor.other", old["id"], attempt_id, "completed", observed, observed)
 
