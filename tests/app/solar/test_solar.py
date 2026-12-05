@@ -688,7 +688,10 @@ def test_runtime_uses_existing_history_for_an_independent_candidate_only_on_the_
 
 def test_daily_evidence_blocks_reuse_values_and_reconstruct_receipt_times(tmp_path):
     """Refetch identical weather with a later receipt: daily values are reused while each version reconstructs its own knowledge time."""
-    import json
+    from contextlib import closing
+
+    from open_energy_planner.storage.adapters.documents import SqlDocuments
+    from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import SqlPlanRepository
 
     store = make_store(tmp_path, SolarStore)
     original = [document(weather_item) for weather_item in weather(days=2)]
@@ -703,13 +706,22 @@ def test_daily_evidence_blocks_reuse_values_and_reconstruct_receipt_times(tmp_pa
         == count
         == 2
     )
-    for rows in (original, revised):
-        manifest = json.loads(read_document(tmp_path, "solar", f"weather-{version(rows)}.json"))
+    weather_names = [f"weather-{version(rows)}.json" for rows in (original, revised)]
+    with closing(SqlPlanRepository(tmp_path)) as repository:
+        documents = SqlDocuments(repository.engine, "solar")
+        manifests = documents.read_many(weather_names)
+        blocks = documents.read_many(
+            {
+                f"block-{item['block']}.json"
+                for manifest in manifests.values()
+                for item in manifest["blocks"]
+            }
+        )
+
+    for name, rows in zip(weather_names, (original, revised), strict=True):
         restored = []
-        for item in manifest["blocks"]:
-            values = json.loads(read_document(tmp_path, "solar", f"block-{item['block']}.json"))[
-                "hours"
-            ]
+        for item in manifests[name]["blocks"]:
+            values = blocks[f"block-{item['block']}.json"]["hours"]
             receipts = dict(item["receipts"])
             received = None
             for index, row in enumerate(values):

@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import runpy
 import subprocess
 from contextlib import asynccontextmanager, nullcontext
 from pathlib import Path
@@ -9,7 +10,25 @@ from types import SimpleNamespace
 
 import pytest
 
-from script.supervisor import dev, provision_supervisor
+from script.supervisor import dev, platform_images, provision_supervisor
+from tests.provisioning.support.device_examples import ProductBoundary
+
+
+def test_setup_helper_loads_without_platform_recipes(monkeypatch):
+    """Allow packaged Home Assistant tests to import setup without either Dockerfile."""
+    reads = []
+
+    def missing_recipe(service):
+        reads.append(service)
+        raise FileNotFoundError(service)
+
+    monkeypatch.setattr(platform_images, "platform_pin", missing_recipe)
+    helpers = runpy.run_path(provision_supervisor.__file__)
+    assert callable(helpers["finish_setup"])
+    assert not reads
+    with pytest.raises(FileNotFoundError, match="supervisor"):
+        helpers["_pinned_platform"]("supervisor")
+    assert reads == ["supervisor"]
 
 
 def test_development_provisioning_rejects_an_ordinary_host_before_docker(monkeypatch):
@@ -213,8 +232,10 @@ def test_supervisor_lifecycle_does_not_restart_initial_or_unchanged_core(
     """Reuse unchanged apps. Required refresh failures and late platform changes preserve the previous source marker."""
     monkeypatch.setattr(provision_supervisor.os, "environ", dict(provision_supervisor.os.environ))
     monkeypatch.setenv("OEP_SUPERVISOR_SMOKE", "0")
-    monkeypatch.setattr(provision_supervisor, "SUPERVISOR_VERSION", "2026.10.5")
-    monkeypatch.setattr(provision_supervisor, "CORE_VERSION", "2026.10.4")
+    versions = {"supervisor": "2026.10.5", "core": "2026.10.4"}
+    monkeypatch.setattr(
+        provision_supervisor, "_pinned_platform", lambda service: ("", versions[service])
+    )
     root = tmp_path / "developer"
     root.mkdir()
     original = {"app": "original", "integration": "original", "fixture": "original"}
@@ -305,8 +326,8 @@ def test_unexpected_platform_version_leaves_retained_sources_and_stops_before_on
     (tmp_path / "source.json").write_text(json.dumps(previous), encoding="utf-8")
     calls = []
     versions = {
-        "supervisor": provision_supervisor.SUPERVISOR_VERSION,
-        "core": provision_supervisor.CORE_VERSION,
+        "supervisor": platform_images.platform_pin("supervisor")[1],
+        "core": platform_images.platform_pin("core")[1],
     }
     versions[component.lower()] = "unexpected"
 
@@ -384,19 +405,28 @@ def test_recreated_developer_namespace_replaces_only_supervisor_owned_containers
 
 @pytest.fixture
 def isolated_product_endpoint(monkeypatch):
-    """Provide private app metadata and the successful setup response for a local fixture."""
+    """Provide private app metadata without reaching the Supervisor or Docker."""
     monkeypatch.setattr(provision_supervisor, "ha", lambda *args: {"ip_address": "172.30.33.0"})
     monkeypatch.setattr(provision_supervisor, "run", lambda *args: "private-test-token")
-    monkeypatch.setattr(
-        provision_supervisor, "read_app", lambda *args: {"annual_estimate": {"days": 32}}
-    )
 
 
+@pytest.mark.parametrize(
+    ("setup", "ready"),
+    [
+        ({"annual_estimate": {"days": 32}}, True),
+        ({"annual_estimate": None}, False),
+        ({}, False),
+    ],
+    ids=["ready", "null-history", "absent-history"],
+)
 def test_sample_configuration_precedes_operational_connection_readiness(
-    monkeypatch, capsys, isolated_product_endpoint
+    monkeypatch, capsys, isolated_product_endpoint, setup, ready
 ):
-    """Initial sample settings clear an operational not-ready issue before the strict Supervisor check runs."""
+    """Confirm real fixture source choices and report only admitted completed history as ready."""
     monkeypatch.setattr(provision_supervisor.os, "environ", dict(provision_supervisor.os.environ))
+    product = ProductBoundary()
+    responses = iter(({"starting": True}, setup))
+    monkeypatch.setattr(provision_supervisor, "read_app", lambda *_arguments: next(responses))
     events = []
 
     async def sample(*, app_url, token):
@@ -409,6 +439,9 @@ def test_sample_configuration_precedes_operational_connection_readiness(
         """Initialize device scenarios after the foundation without exposing private authority."""
         assert app_url == "http://172.30.33.0:8099" and token == "private-test-token"
         assert journal_path.name == "example-provisioning.json"
+        await provision_supervisor.provision_device_examples.ensure_source_choices(
+            product.request, "ev", {"sensor.oep_test_car_a_soc"}
+        )
         events.append("examples")
 
     async def current_product(method, path):
@@ -439,9 +472,19 @@ def test_sample_configuration_precedes_operational_connection_readiness(
         provision_supervisor.provision_device_examples, "product_requests", product_requests
     )
     monkeypatch.setattr(provision_supervisor.provision_ha, "provision", confirmed)
-    asyncio.run(provision_supervisor.finish_setup())
+    outcome = (
+        nullcontext()
+        if ready
+        else pytest.raises(RuntimeError, match="Historical training inputs are not ready")
+    )
+    with outcome:
+        asyncio.run(provision_supervisor.finish_setup())
     assert events == ["sample", "examples", "app session", "confirmed", "app closed"]
-    assert "private-test-token" not in capsys.readouterr().out
+    choice = "/v1/ha/source-choices/ev"
+    assert product.calls == [("GET", choice, None), ("POST", choice, {}), ("GET", choice, None)]
+    output = capsys.readouterr().out
+    assert ("Simulated training history: 32 complete days." in output) is ready
+    assert "private-test-token" not in output
 
 
 def test_permanent_isolation_failure_does_not_enter_readiness_retry(monkeypatch):
@@ -583,7 +626,7 @@ def test_first_supervisor_boot_disables_updates_before_container_creation(
         if "ps" in arguments:
             return ""
         assert json.loads(updater.read_text()) == {**(existing or {}), "auto_update": False}
-        assert arguments[-1] == provision_supervisor.SUPERVISOR_IMAGE
+        assert arguments[-1] == platform_images.platform_pin("supervisor")[0]
         return "created"
 
     monkeypatch.setattr(provision_supervisor, "run", run)
@@ -641,12 +684,10 @@ def test_retained_supervisor_disables_updates_before_start_without_editing_live_
 def test_core_image_uses_digest_only_for_fresh_configuration(tmp_path, monkeypatch, retained):
     """A new install uses the exact image bytes. Retained Core settings cannot trigger a platform upgrade."""
     monkeypatch.setattr(provision_supervisor, "SUPERVISOR_ROOT", tmp_path)
+    image = "ghcr.io/home-assistant/home-assistant:2026.10.4@sha256:23f4dfbb69ce76315dbc4de7915504f1c2dcecd7ca2648113a493a385972e133"
     monkeypatch.setattr(
-        provision_supervisor,
-        "CORE_IMAGE",
-        "ghcr.io/home-assistant/home-assistant:2026.10.4@sha256:23f4dfbb69ce76315dbc4de7915504f1c2dcecd7ca2648113a493a385972e133",
+        provision_supervisor, "_pinned_platform", lambda _service: (image, "2026.10.4")
     )
-    monkeypatch.setattr(provision_supervisor, "CORE_VERSION", "2026.10.4")
     configuration = tmp_path / "homeassistant.json"
     original = {"image": "retained-image", "version": "2026.9.3", "port": 8123}
     if retained:
@@ -709,8 +750,10 @@ def test_platform_identity_restores_missing_digest_reference_without_replacing_r
         "homeassistant": "sha256:retained-core",
         "hassio_supervisor": "sha256:retained-supervisor",
     }
-    monkeypatch.setattr(provision_supervisor, "CORE_IMAGE", pins["homeassistant"])
-    monkeypatch.setattr(provision_supervisor, "SUPERVISOR_IMAGE", pins["hassio_supervisor"])
+    recipe_pins = {"core": pins["homeassistant"], "supervisor": pins["hassio_supervisor"]}
+    monkeypatch.setattr(
+        provision_supervisor, "_pinned_platform", lambda service: (recipe_pins[service], "")
+    )
     references = {
         pins[container]: identity
         for container, identity in identities.items()

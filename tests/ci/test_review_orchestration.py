@@ -249,7 +249,7 @@ class GitHubEvidence:
     def run(self, explicit=False, minutes=0):
         """Execute the real controller against persisted metadata after an optional elapsed interval."""
         self.now = NOW + timedelta(minutes=minutes)
-        review.process_pr(
+        return review.process_pr(
             REPOSITORY,
             12,
             self,
@@ -1107,26 +1107,56 @@ def test_imported_failure_values_never_enter_public_status(monkeypatch, site):
         raise VerificationError("PRIVATE-REVIEW-SENTINEL-2030")
 
     monkeypatch.setattr(review, site, private_failure)
-    try:
-        client.run(explicit=site == "preflight")
-    except VerificationError:
-        pass
+    if site == "preflight":
+        with pytest.raises(VerificationError, match="PRIVATE-REVIEW-SENTINEL-2030"):
+            client.run(explicit=True)
+        assert not client.provider_commands()
+    else:
+        assert client.run() is False
+        assert client.provider_commands() == ["@coderabbitai rate limit"]
     assert client.state()["phase"] == "blocked"
     assert "PRIVATE-REVIEW-SENTINEL-2030" not in json.dumps(client.comments)
     assert "Inspect" in client.state()["message"]
 
 
 @pytest.mark.parametrize(
-    "failure",
+    ("failure", "message", "phase"),
     [
-        "command-response",
-        "confirmation-before-write",
-        "confirmation-response",
-        "command-null-data",
-        "confirmation-null-data",
+        pytest.param(
+            "command-response",
+            "PRIVATE-REVIEW-PUBLICATION-SENTINEL",
+            "sending",
+            id="command-response",
+        ),
+        pytest.param(
+            "confirmation-before-write",
+            "PRIVATE-REVIEW-PUBLICATION-SENTINEL",
+            "sending",
+            id="confirmation-before-write",
+        ),
+        pytest.param(
+            "confirmation-response",
+            "PRIVATE-REVIEW-PUBLICATION-SENTINEL",
+            "coderabbit",
+            id="confirmation-response",
+        ),
+        pytest.param(
+            "command-null-data",
+            "Review command publication was not confirmed",
+            "sending",
+            id="command-null-data",
+        ),
+        pytest.param(
+            "confirmation-null-data",
+            "Review status update was not confirmed",
+            "coderabbit",
+            id="confirmation-null-data",
+        ),
     ],
 )
-def test_advance_publication_failure_recovers_without_blocking_or_resending(monkeypatch, failure):
+def test_advance_publication_failure_recovers_without_blocking_or_resending(
+    monkeypatch, failure, message, phase
+):
     """A resumed send preserves its outbox when the command or confirmation response is lost."""
     client = GitHubEvidence()
     client.run(explicit=True)
@@ -1151,11 +1181,9 @@ def test_advance_publication_failure_recovers_without_blocking_or_resending(monk
         return response
 
     monkeypatch.setattr(client, "post", interrupted_post)
-    try:
+    with pytest.raises(VerificationError, match=message):
         client.run()
-    except VerificationError:
-        pass
-    assert client.state()["phase"] in {"sending", "coderabbit"}
+    assert client.state()["phase"] == phase
     monkeypatch.setattr(client, "post", original_post)
     client.run()
     recovered = client.state()
@@ -1163,7 +1191,9 @@ def test_advance_publication_failure_recovers_without_blocking_or_resending(monk
     assert recovered["queries"] == recovered["reviews"] == 1
     assert recovered["sequence"] == 2
     assert client.provider_commands() == ["@coderabbitai rate limit", "@coderabbitai review"]
-    assert "PRIVATE-REVIEW-PUBLICATION-SENTINEL" not in json.dumps(client.comments)
+    public_comments = json.dumps(client.comments)
+    assert "PRIVATE-REVIEW-PUBLICATION-SENTINEL" not in public_comments
+    assert "PRIVATE-NULL-GRAPHQL-SENTINEL" not in public_comments
 
 
 @pytest.mark.parametrize("bad_evidence", ["malformed", "overlimit", "unavailable"])
@@ -2919,10 +2949,8 @@ def test_comment_only_codex_pending_between_intent_and_publication_blocks_overla
 
     monkeypatch.setattr(client, "post", inject_pending_after_intent)
     commands = client.provider_commands()
-    try:
+    with pytest.raises(VerificationError, match="Codex started before command publication"):
         client.run()
-    except VerificationError:
-        pass
     assert injected
     assert client.provider_commands() == commands
     client.run()

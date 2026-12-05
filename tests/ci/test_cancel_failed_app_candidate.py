@@ -248,6 +248,7 @@ def test_cancellation_failure_while_candidate_is_active_propagates():
 def test_github_accepts_the_empty_202_response_to_the_cancel_post():
     """The transport uses the verified candidate endpoint and accepts its empty 202 response."""
     client = GitHub("unit-test-token")
+    requests = []
 
     class EmptyResponse:
         status = 202
@@ -259,13 +260,14 @@ def test_github_accepts_the_empty_202_response_to_the_cancel_post():
             pass
 
     def open_cancel(request, timeout):
-        assert request.full_url == f"https://api.github.com/{ROOT}/actions/runs/70/cancel"
-        assert request.get_method() == "POST"
-        assert timeout == 20
+        requests.append((request.get_method(), request.full_url, request.data, timeout))
         return EmptyResponse()
 
     client._opener = SimpleNamespace(open=open_cancel)
     client.cancel_workflow_run(REPO, 70)
+    assert requests == [
+        ("POST", f"https://api.github.com/{ROOT}/actions/runs/70/cancel", b"{}", 20)
+    ]
 
 
 def test_privileged_cancellation_workflow_only_runs_immutable_main_code():

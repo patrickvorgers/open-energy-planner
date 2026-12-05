@@ -1,14 +1,16 @@
 """Manage the HTTPS network policy from authenticated Home Assistant ingress."""
 
 import logging
+import os
 
 from aiohttp import web
 
 from ..ingress import prefix
 from ..runtime.diagnostics.logging import request_error_message
 from ..runtime.settings_reads import mark_command_free
+from ..supervisor import primary_network_addresses
 from .access import NO_STORE
-from .network_access import INVALID_NETWORK_POLICY, network_document
+from .network_access import INVALID_NETWORK_POLICY, network_document, suggested_local_networks
 
 NETWORK_PATH = "/v1/mcp-oauth/network"
 _LOGGER = logging.getLogger(__name__)
@@ -43,9 +45,14 @@ def register_network(app, network):
         try:
             if request.method == "PUT":
                 return await _write(request, network)
-            return web.json_response(network_document(network.read()), headers=NO_STORE)
+            policy = network_document(network.read())
         except (OSError, ValueError):
             raise web.HTTPServiceUnavailable(headers=NO_STORE) from None
+        if not policy["networks"] and (token := os.environ.get("SUPERVISOR_TOKEN")):
+            suggestions = suggested_local_networks(await primary_network_addresses(token))
+            if suggestions:
+                policy["suggested_networks"] = suggestions
+        return web.json_response(policy, headers=NO_STORE)
 
     app.router.add_get(NETWORK_PATH, settings)
     app.router.add_put(NETWORK_PATH, settings)

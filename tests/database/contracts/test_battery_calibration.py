@@ -166,6 +166,25 @@ def test_configure_restart_and_failed_write_preserve_calibration(documents, monk
     assert reopened.calibration.state == original
 
 
+def _calibration_report(captured_at, *, soc=100, power=0):
+    """Provide one normalized SoC and terminal power capture."""
+    readings = tuple(
+        SimpleNamespace(
+            key=f"battery.battery.{key}",
+            entity_id=entity,
+            value=value,
+            unit=unit,
+            timestamp_kind="ha_state",
+            observed_at=captured_at,
+        )
+        for key, entity, value, unit in (
+            ("soc", "sensor.soc", soc, "%"),
+            ("power", "sensor.power", power, "W"),
+        )
+    )
+    return SimpleNamespace(captured_at=captured_at, readings=readings)
+
+
 @pytest.mark.parametrize("restart_during_hold", [False, True])
 def test_completed_hold_survives_restart_and_unrelated_edit(documents, restart_during_hold):
     """Real observations count once, remain independent of an immutable configuration hash and survive a grid edit."""
@@ -185,24 +204,8 @@ def test_completed_hold_survives_restart_and_unrelated_edit(documents, restart_d
     store.save(settings)
     start = datetime.now(UTC)
     for minute in (0, 5, 10, 15):
-        report = SimpleNamespace(
-            captured_at=start + timedelta(minutes=minute),
-            readings=tuple(
-                SimpleNamespace(
-                    key=f"battery.battery.{key}",
-                    entity_id=entity,
-                    value=value,
-                    unit=unit,
-                    timestamp_kind="ha_state",
-                    observed_at=start + timedelta(minutes=minute),
-                )
-                for key, entity, value, unit in (
-                    ("soc", "sensor.soc", 100 if minute == 0 else 98, "%"),
-                    ("power", "sensor.power", 0, "W"),
-                )
-            ),
-        )
-        store.observe(report)
+        at = start + timedelta(minutes=minute)
+        store.observe(_calibration_report(at, soc=100 if minute == 0 else 98))
         if restart_during_hold and minute == 5:
             store = InstallationStore(documents)
             progress = store.calibration.document(battery, start + timedelta(minutes=5))
@@ -216,6 +219,55 @@ def test_completed_hold_survives_restart_and_unrelated_edit(documents, restart_d
     restored = InstallationStore(documents)
     assert restored.calibration.state["battery"]["completed_at"] == completed
     assert restored.calibration.due_at(battery) == start + timedelta(minutes=15, days=14)
+
+
+def test_natural_hold_completion_commits_both_ledgers_or_neither(documents, monkeypatch):
+    """Preserve both records after a failed passive write and retry the measured end."""
+    battery = InstalledBattery(
+        "battery",
+        "inv",
+        "sensor.soc",
+        "sensor.power",
+        2,
+        4000,
+        4000,
+        calibration_enabled=True,
+        calibration_hold_hours=0.25,
+    )
+    settings = Installation("sensor.grid", 4000, 4000, (SolarInverter("inv", 4000, 1),), (battery,))
+    store = InstallationStore(documents)
+    store.save(settings)
+    started = datetime.now(UTC)
+    for minute in (0, 5, 10, 15):
+        store.observe(_calibration_report(started + timedelta(minutes=minute)))
+    natural_start = started + timedelta(days=1)
+    store.observe(_calibration_report(natural_start - timedelta(minutes=5), power=300))
+    for minute in range(0, 35, 5):
+        store.observe(_calibration_report(natural_start + timedelta(minutes=minute)))
+
+    end = natural_start + timedelta(minutes=33)
+    names = ("battery-calibration.json", "battery-calibration-natural.json")
+    before = documents.read_many(names)
+    write = documents.write
+
+    def refuse_passive_write(name, value):
+        """Fail after staging the legacy write but before the transaction can commit."""
+        if name == "battery-calibration-natural.json":
+            raise OSError("Synthetic passive storage failure")
+        write(name, value)
+
+    monkeypatch.setattr(documents, "write", refuse_passive_write)
+    with pytest.raises(OSError, match="Synthetic passive storage failure"):
+        store.observe(_calibration_report(end, power=300))
+
+    assert documents.read_many(names) == before
+    restarted = InstallationStore(documents)
+    assert restarted.calibration.due_at(battery) == started + timedelta(minutes=15, days=14)
+
+    monkeypatch.setattr(documents, "write", write)
+    restarted.observe(_calibration_report(end, power=300))
+
+    assert InstallationStore(documents).calibration.due_at(battery) == end + timedelta(days=14)
 
 
 def test_missing_progress_requires_explicit_disable_before_reset(documents):

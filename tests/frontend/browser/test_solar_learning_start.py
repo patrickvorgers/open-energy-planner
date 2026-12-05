@@ -14,10 +14,8 @@ from tests.frontend.browser.helpers import (
 from tests.frontend.browser.test_solar_imports import connect_solar_setup
 
 
-@pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
-def test_learning_start_uses_ha_midnight_and_preserves_future_or_stale_drafts(app_page):
-    """Desktop/mobile save HA midnight across DST, reload it and reject future or stale replacement without overwriting."""
-    page, url = app_page
+def _set_up_solar_editor(page, url):
+    """Configure a draft solar source from an Amsterdam Home Assistant catalogue."""
     body = discover(page, url, timezone="Europe/Amsterdam")
     body["suggestions"].update(
         solar=True,
@@ -45,6 +43,14 @@ def test_learning_start_uses_ha_midnight_and_preserves_future_or_stale_drafts(ap
     source.get_by_label("Azimuth (° clockwise from north)", exact=True).fill("180")
     source.get_by_label("Tilt (°)", exact=True).fill("25")
     source.get_by_label("Inverter AC rating (kW)", exact=True).fill("1.5")
+    return source
+
+
+@pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
+def test_learning_start_uses_ha_midnight_and_preserves_future_or_stale_drafts(app_page):
+    """Desktop/mobile save HA midnight across DST, reload it and reject future or stale replacement without overwriting."""
+    page, url = app_page
+    source = _set_up_solar_editor(page, url)
     cutoff = source.get_by_label("Learning data from", exact=True)
     expect(cutoff).to_be_visible()
     expect(cutoff).to_have_value("")

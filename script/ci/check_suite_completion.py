@@ -71,8 +71,12 @@ def execution_counts(profile, directory=None, *, suites=None):
         if suites is not None and suite not in suites:
             continue
         if suite == "browser":
-            execution_reports(reports[0].parent, combined=True)
-        counts[suite] = _executed_count(suite, _read_test_cases(suite, reports))
+            # The worker union and the canonical report have the same proven identities.
+            documents = execution_reports(reports[0].parent, combined=True)
+            cases = [case for document in documents for case in document.findall(".//testcase")]
+        else:
+            cases = _read_test_cases(suite, reports)
+        counts[suite] = _executed_count(suite, cases)
     return counts
 
 
