@@ -152,6 +152,35 @@ def test_shared_sidebar_refreshes_integration_status_on_every_page(app_page, rou
     )
 
 
+def _assert_integration_build_mismatch(page, url, headers, show_navigation):
+    """Reject the mismatched build and show its original version details with readable contrast."""
+    response = page.request.get(url + "/v1/version", headers={**headers, "X-OEP-Build": "141.1"})
+    assert response.status == 409
+    assert response.json()["error"] == "release_mismatch"
+    if not urlsplit(url).path:
+        assert response.headers["x-oep-mismatch"] == "true"
+    show_navigation()
+    expect(page.locator(".release-info")).to_contain_text("Integration: Version mismatch")
+    expect(page.locator("#integration-version-status")).to_be_visible()
+    expect(page.locator("#integration-version-detail")).to_be_visible()
+    contrast = page.locator("#integration-version-status").evaluate(
+        """element => {
+            const luminance = color => {
+                const channels = color.match(/[0-9.]+/g).slice(0, 3).map(value => {
+                    const channel = Number(value) / 255;
+                    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+                });
+                return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
+            };
+            const foreground = luminance(getComputedStyle(element).color);
+            const background = luminance(getComputedStyle(element.closest('.sidebar')).backgroundColor);
+            return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
+        }"""
+    )
+    assert contrast >= 4.5
+    expect(page.locator("#integration-version-detail")).to_contain_text("Build: 141.1")
+
+
 @pytest.mark.parametrize("app_site", [None, "ingress"], indirect=True)
 def test_sidebar_shows_loaded_version_build_and_integration_mismatch(app_page, monkeypatch):
     """Desktop and mobile show version/build alone until a mismatch, then hide its error after recovery or a failed read."""
@@ -190,31 +219,7 @@ def test_sidebar_shows_loaded_version_build_and_integration_mismatch(app_page, m
     footer.scroll_into_view_if_needed()
     Path("results/ci").mkdir(parents=True, exist_ok=True)
     page.screenshot(path=f"results/ci/software-version-{width}.png")
-    response = page.request.get(url + "/v1/version", headers={**headers, "X-OEP-Build": "141.1"})
-    assert response.status == 409
-    assert response.json()["error"] == "release_mismatch"
-    if not urlsplit(url).path:
-        assert response.headers["x-oep-mismatch"] == "true"
-    show_navigation()
-    expect(footer).to_contain_text("Integration: Version mismatch")
-    expect(page.locator("#integration-version-status")).to_be_visible()
-    expect(page.locator("#integration-version-detail")).to_be_visible()
-    contrast = page.locator("#integration-version-status").evaluate(
-        """element => {
-            const luminance = color => {
-                const channels = color.match(/[0-9.]+/g).slice(0, 3).map(value => {
-                    const channel = Number(value) / 255;
-                    return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
-                });
-                return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
-            };
-            const foreground = luminance(getComputedStyle(element).color);
-            const background = luminance(getComputedStyle(element.closest('.sidebar')).backgroundColor);
-            return (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
-        }"""
-    )
-    assert contrast >= 4.5
-    expect(page.locator("#integration-version-detail")).to_contain_text("Build: 141.1")
+    _assert_integration_build_mismatch(page, url, headers, show_navigation)
     assert page.request.get(url + "/v1/version", headers=headers).ok
     show_navigation()
     expect(page.locator("#integration-version-status")).to_be_hidden()
