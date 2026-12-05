@@ -109,8 +109,8 @@ def _assert_shadow_status(page, source):
     expect(page.locator("body")).not_to_contain_text("IMPORT_SENTINEL")
 
 
-def _assert_controlled_comparison(controlled):
-    """Check the controlled training inputs, scoring, trend scope and exclusion details."""
+def _assert_controlled_training_inputs(controlled):
+    """Check the controlled comparison's input evidence and weighting."""
     expect(controlled).to_contain_text("does not multiply or depend on a PVWatts prediction")
     expect(controlled).to_contain_text(
         "same archived weather forecasts and measured daylight hours"
@@ -122,6 +122,10 @@ def _assert_controlled_comparison(controlled):
     expect(controlled).to_contain_text("Training and validation measurements all count equally")
     expect(controlled).to_contain_text("No fixed age discount is applied")
     expect(controlled).not_to_contain_text("half")
+
+
+def _assert_controlled_training_results(controlled):
+    """Check trend scope, exclusions and the controlled score."""
     expect(controlled).to_contain_text(
         "No trend selected: More comparable seasonal history is needed"
     )
@@ -276,7 +280,8 @@ def test_solar_learning_explains_shadow_training_and_retains_status_on_refresh(a
     expect(weather).to_contain_text("Run initialized: Not supplied")
     expect(weather).to_contain_text("Provider publication: Not known")
     expect(historical).to_contain_text("More complete forecast and measurement history is needed")
-    _assert_controlled_comparison(controlled)
+    _assert_controlled_training_inputs(controlled)
+    _assert_controlled_training_results(controlled)
     expect(complete).to_contain_text("Home Assistant provider uses its own weather")
     expect(complete).to_contain_text("determines Automatic selection")
     expect(complete).to_contain_text("Captured comparison scores are unavailable")
