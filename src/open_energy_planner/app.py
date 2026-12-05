@@ -1183,6 +1183,15 @@ def _configuration_writer(live, contract_basis, price_refresh_requested):
     ).persist_then_install
 
 
+def _planning_service(directory, solver):
+    """Attach the opt-in local replay recorder to the production solver."""
+    from .optimization.adapters.process.worker import ProcessSolver
+    from .planning import PlanningService
+    from .runtime.diagnostics.solver_replay import FailedSolveCapture
+
+    return PlanningService(solver or ProcessSolver(failed_capture=FailedSolveCapture(directory)))
+
+
 def create_app(
     directory,
     token,
@@ -1269,9 +1278,7 @@ def create_app(
             )
         )
 
-    from open_energy_planner.optimization.adapters.process.worker import ProcessSolver
-
-    from .planning import PlanningCoordinator, PlanningService
+    from .planning import PlanningCoordinator
     from .synthetic import capture
 
     synthetic_batteries = _synthetic_battery_catalogue(source, capture)
@@ -1327,7 +1334,7 @@ def create_app(
         )
 
     planner = PlanningCoordinator(
-        PlanningService(solver or ProcessSolver()), publish, explain=notification_center.explain
+        _planning_service(directory, solver), publish, explain=notification_center.explain
     )
     notification_center.register(
         "planning",
