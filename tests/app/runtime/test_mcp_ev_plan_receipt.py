@@ -1,6 +1,7 @@
 """Exercise an assigned EV session through real planning and MCP execution status."""
 
 import asyncio
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from uuid import uuid4
@@ -213,7 +214,10 @@ def test_ev_owner_and_receipt_report_the_same_original_session(tmp_path, monkeyp
 
     monkeypatch.setattr(EVService, "__init__", observe_init)
     future = FutureSource()
-    future.future = basis(now=datetime.now(UTC))
+    fixture_basis = basis(now=datetime.now(UTC))
+    # Keep a real EV charge opportunity in a small request and receipt scenario.
+    problem = replace(fixture_basis.problem, intervals=fixture_basis.problem.intervals[:8])
+    future.future = replace(fixture_basis, problem=problem)
 
     async def verify():
         """Trace the same connection through the live HTTP application and both MCP tools."""
