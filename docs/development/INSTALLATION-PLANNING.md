@@ -255,7 +255,8 @@ quota/counters and all financial totals before publication.
 
 Live replanning can offer a sparse HiGHS start from the last published plan while
 that plan is still current. It matches complete interval boundaries, price and
-energy inputs, the installation and work revisions, and the battery identity.
+energy inputs including production per PV source, the installation and work
+revisions, and the battery identity.
 Only the charge or discharge direction is suggested. The current model owns all
 bounds and independently validates its result. Missing or rejected hints leave
 the solver on its ordinary cold path. The EV fallback uses its own cold start.

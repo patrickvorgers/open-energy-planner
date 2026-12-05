@@ -281,6 +281,7 @@ def _matching_battery_directions(snapshot, original, flows):
         (interval.start, interval.duration_h): (
             index,
             tuple(getattr(interval, key) for key in fields),
+            dict(interval.pv_sources),
         )
         for index, interval in enumerate(snapshot.problem.intervals)
     }
@@ -290,7 +291,10 @@ def _matching_battery_directions(snapshot, original, flows):
         start = datetime.fromisoformat(interval["start"])
         duration = interval["duration_h"]
         match = current.get((start, duration))
-        if match is None or match[1] != tuple(interval[key] for key in fields):
+        if match is None or match[1:] != (
+            tuple(interval[key] for key in fields),
+            dict(interval["pv_sources"]),
+        ):
             continue
         index = match[0]
         for battery in flow["batteries"]:

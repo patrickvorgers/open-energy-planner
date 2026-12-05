@@ -13,6 +13,7 @@ from open_energy_planner.optimization.adapters.highs import HighsSolver
 from open_energy_planner.optimization.adapters.process.worker import ProcessSolver
 from open_energy_planner.optimization.domain import SolveOptions, Status
 from open_energy_planner.planning import PlanningService, _published_battery_directions
+from open_energy_planner.solar.calculation.model import SolarInverter
 from open_energy_planner.synthetic import capture
 
 NOW = datetime(2026, 10, 19, tzinfo=UTC)
@@ -68,6 +69,46 @@ def test_live_replan_uses_only_exact_overlapping_battery_slots(previous):
     assert previous["expected_flows"][1]["batteries"][0]["discharge_kwh"] > 0
     assert warm.result.plan.flows[0].batteries[0].discharge_kwh == 0
     assert warm.result.status == cold.result.status == Status.OPTIMAL
+
+
+def test_pv_source_redistribution_disables_hint_but_reordering_does_not():
+    """Keep the original battery hint only when each inverter has the same PV input."""
+    from open_energy_planner.installation.model import PVUnit
+
+    original = live_snapshot()
+    initial = original.problem
+    sources = (("east", 0.25), ("west", 0))
+    intervals = tuple(
+        replace(
+            interval,
+            pv_kwh=0.25 if index == 1 else 0,
+            pv_sources=sources if index == 1 else (("east", 0), ("west", 0)),
+        )
+        for index, interval in enumerate(initial.intervals)
+    )
+    problem = replace(
+        initial,
+        intervals=intervals,
+        inverters=(*initial.inverters, SolarInverter("east", 4000), SolarInverter("west", 4000)),
+        pv_sources=(PVUnit("east", "east", False), PVUnit("west", "west", False)),
+    )
+    outcome = asyncio.run(
+        PlanningService(ProcessSolver(), clock=lambda: NOW).calculate(
+            replace(original, problem=problem)
+        )
+    )
+    assert outcome.document and outcome.result.status == Status.OPTIMAL
+    assert outcome.result.plan.flows[1].batteries[0].discharge_kwh > 0
+
+    later = NOW + timedelta(minutes=15)
+    for pv, expected in (
+        (tuple(reversed(sources)), ((0, "battery", 0),)),
+        ((("east", 0), ("west", 0.25)), ()),
+    ):
+        revised = replace(intervals[1], pv_sources=pv)
+        rolled = replace(problem, intervals=(revised, *intervals[2:]))
+        snapshot = replace(live_snapshot(later), problem=rolled)
+        assert _published_battery_directions(snapshot, outcome.document, later) == expected
 
 
 @pytest.mark.parametrize(
