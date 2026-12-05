@@ -311,9 +311,7 @@ class PlanningService:
         fallback = attempt = None
         try:
             result, fallback, attempt = await self._solve(snapshot)
-            outcome = await self._validate_and_map(fallback or snapshot, result, fallback)
-            if outcome.document is not None and fallback is not None:
-                outcome.document["ev_fallback_reason"] = attempt.primary_reason
+            outcome = await self._validate_and_map(fallback or snapshot, result, fallback, attempt)
             return replace(outcome, ev_fallback_attempt=attempt)
         except ValueError as error:
             _LOGGER.warning(
@@ -337,7 +335,7 @@ class PlanningService:
             ev_fallback_attempt=attempt,
         )
 
-    async def _validate_and_map(self, snapshot, result, fallback):
+    async def _validate_and_map(self, snapshot, result, fallback, attempt):
         """Admit a usable solver result and map it only after independent validation."""
         if result.status not in (Status.OPTIMAL, Status.FEASIBLE) or result.plan is None:
             return PlanningOutcome(None, result.stop_reason, result)
@@ -360,6 +358,7 @@ class PlanningService:
             }
         if fallback is not None:
             document["ev_control_deferred"] = True
+            document["ev_fallback_reason"] = attempt.primary_reason
             return PlanningOutcome(document, EV_CONTROL_DEFERRED, result, fallback)
         return PlanningOutcome(document, "validated", result)
 
