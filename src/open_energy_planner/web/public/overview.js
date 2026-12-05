@@ -1001,6 +1001,16 @@ function overviewPoints(entry) {
     return values;
 }
 
+/** Draw a sharp color change when the hold boundary falls between chart points. */
+function calibrationHoldGradient(ctx, firstPixel, lastPixel, left, right, normalColor) {
+    const gradient = ctx.createLinearGradient(firstPixel, 0, lastPixel, 0);
+    if (left > 0) gradient.addColorStop(left, normalColor);
+    gradient.addColorStop(left, CALIBRATION_HOLD_COLOR);
+    gradient.addColorStop(right, CALIBRATION_HOLD_COLOR);
+    if (right < 1) gradient.addColorStop(right, normalColor);
+    return gradient;
+}
+
 /** Color the exact recorded hold, including a hold boundary inside a plotted interval. */
 function calibrationHoldBorder(calibration, normalColor) {
     const end = Date.parse(calibration?.hold_until);
@@ -1009,16 +1019,13 @@ function calibrationHoldBorder(calibration, normalColor) {
     const start = end - hours * MILLISECONDS_PER_HOUR;
     return ({chart, p0, p1}) => {
         const first = p0.raw.x, last = p1.raw.x;
-        if (last <= first || last <= start || first >= end) return undefined;
-        if (first >= start && last <= end) return CALIBRATION_HOLD_COLOR;
-        const left = Math.max(0, (start - first) / (last - first));
-        const right = Math.min(1, (end - first) / (last - first));
-        const gradient = chart.ctx.createLinearGradient(p0.x, 0, p1.x, 0);
-        if (left > 0) gradient.addColorStop(left, normalColor);
-        gradient.addColorStop(left, CALIBRATION_HOLD_COLOR);
-        gradient.addColorStop(right, CALIBRATION_HOLD_COLOR);
-        if (right < 1) gradient.addColorStop(right, normalColor);
-        return gradient;
+        const holdStart = Math.max(first, start);
+        const holdEnd = Math.min(last, end);
+        if (holdStart >= holdEnd) return undefined;
+        if (holdStart === first && holdEnd === last) return CALIBRATION_HOLD_COLOR;
+        return calibrationHoldGradient(
+            chart.ctx, p0.x, p1.x, (holdStart - first) / (last - first), (holdEnd - first) / (last - first), normalColor,
+        );
     };
 }
 
