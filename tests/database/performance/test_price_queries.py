@@ -250,20 +250,26 @@ def test_evidence_ingestion_batches_truth_and_first_receipts(selection_store, id
     corrected_actual = replace(actuals[0], version="f" * 64)
     different_actual = replace(actuals[1], price=0.005, version="g" * 64)
     statements = []
+    decision_reads = []
 
     def capture(statement, **_unused):
-        """Count real pair and actual queries but exclude the independent daily aggregate."""
+        """Track evidence ingestion and decision lookups separately from the daily aggregate."""
         sql = statement.lower()
         if "group by" not in sql and (ACTUALS.name in sql or adapter.pairs.name in sql):
             statements.append(sql)
+        if sql.startswith("select") and adapter.decisions.name in sql:
+            decision_reads.append(sql)
 
     def update(pending_pairs, published_hours, day):
         """Observe only one atomic admission round."""
         statements.clear()
+        decision_reads.clear()
         state = adapter.update(
             area, pending_pairs, published_hours, day, day - timedelta(days=30), selector.decide
         )
-        return state[1], len(statements)
+        counts = len(statements), len(decision_reads)
+        assert state == adapter.load(area)
+        return state[1], counts
 
     event.listen(adapter.engine, "before_cursor_execute", capture, named=True)
     try:
@@ -307,4 +313,4 @@ def test_evidence_ingestion_batches_truth_and_first_receipts(selection_store, id
         ).all()
         assert recorded_actuals == [(0.0, "f" * 64), (0.005, "g" * 64)]
 
-    assert (intake, retry, truth, correction, unchanged) == (4, 2, 4, 3, 1)
+    assert (intake, retry, truth, correction, unchanged) == ((4, 2), (2, 1), (4, 2), (3, 1), (1, 1))
