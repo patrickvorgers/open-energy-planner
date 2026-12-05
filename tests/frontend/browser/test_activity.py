@@ -9,6 +9,10 @@ import pytest
 from playwright.sync_api import expect
 
 from tests.frontend.browser.activity_fixture import ACTIVITY_SCENARIO_TIME
+from tests.frontend.browser.activity_helpers import (
+    open_activity_with_held_snapshot,
+    release_activity_snapshot,
+)
 from tests.frontend.browser.helpers import (
     TOKEN,
     choose_day,
@@ -1024,15 +1028,17 @@ def test_live_resets_queue_one_read_without_releasing_pagination_focus(
     next_page.focus()
     next_page.press("Enter")
     page.wait_for_function("() => window.resetHistoryReads === 1")
+    response = (
+        page.request.get(held[0].request.url, headers={"Authorization": f"Bearer {TOKEN}"}).json()
+        if not first_failure
+        else None
+    )
     _assert_two_replay_resets_are_coalesced(page, url, held, requests, next_page)
     if move_focus:
         day_trigger(page).focus()
     if first_failure:
         held[0].fulfill(status=503)
     else:
-        response = page.request.get(
-            held[0].request.url, headers={"Authorization": f"Bearer {TOKEN}"}
-        ).json()
         held[0].fulfill(json=response)
     page.wait_for_function("() => window.resetHistoryReads === 2")
     expect(next_page).to_be_disabled()
@@ -1395,6 +1401,27 @@ def test_activity_keeps_live_history_bounded_and_later_schedules_visible(app_pag
         url + "/_test/activity-burst", headers={"Authorization": f"Bearer {TOKEN}"}
     ).ok
     expect(page.locator("#activity-list .activity-row")).to_have_count(1)
+
+
+@pytest.mark.parametrize("app_site", ["activity"], indirect=True)
+@pytest.mark.parametrize("new_activity", [False, True])
+def test_initial_snapshot_reuses_the_history_page_until_activity_changes(app_page, new_activity):
+    """A held initial snapshot needs a second history read only when unseen work was recorded."""
+    page, url = app_page
+    discover(page, url)
+    initial_events, history = open_activity_with_held_snapshot(page, url)
+    expect(page.locator("#activity-list .activity-row")).to_have_count(25)
+    wait_for_product_reads(page)
+    assert len(history) == 1
+    if new_activity:
+        response = page.request.post(
+            url + "/_test/activity", headers={"Authorization": f"Bearer {TOKEN}"}
+        )
+        assert response.ok
+    release_activity_snapshot(page, url, initial_events)
+    assert len(history) == (2 if new_activity else 1)
+    if new_activity:
+        expect(page.locator("#activity-list")).to_contain_text("Live weather refresh")
 
 
 @pytest.mark.parametrize("app_site", ["activity"], indirect=True)

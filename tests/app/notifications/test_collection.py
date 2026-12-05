@@ -170,6 +170,20 @@ def test_healthy_source_reads_do_not_reset_a_failing_explanation_transition(capl
     assert "private explanation input" not in caplog.text
 
 
+def test_invalid_explanation_does_not_hide_the_next_owner(caplog):
+    """An invalid provider cannot override valid text supplied by a later owner."""
+    valid_text = NoticeText("Missing input", "Restore the selected source")
+    center = NotificationCenter()
+    center.register("invalid", lambda: (), explain=lambda _reason, _detail: "private input")
+    center.register("owner", lambda: (), explain=lambda _reason, _detail: valid_text)
+    with caplog.at_level(logging.ERROR):
+        assert center.explain("missing") == valid_text
+        assert center.explain("missing") == valid_text
+    assert len(caplog.records) == 1
+    assert "invalid failed (TypeError)" in caplog.text
+    assert "private input" not in caplog.text
+
+
 def test_resolved_input_cause_keeps_dependent_operation_recovery_visible():
     """A healthy owner cannot clear the same cause while its dependent operation still confirms recovery."""
     key = "resource:one"

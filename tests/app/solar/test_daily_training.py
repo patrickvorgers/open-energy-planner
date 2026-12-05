@@ -10,7 +10,7 @@ from open_energy_planner.solar.boosting import TrainingResult, TrainingStatus, T
 from open_energy_planner.solar.calculation.model import version
 from open_energy_planner.solar.runtime import SolarRuntime
 from open_energy_planner.solar.storage import SolarStore
-from open_energy_planner.solar.training import DailySolarTraining
+from open_energy_planner.solar.training import DailySolarTraining, TrainingEvidence
 from open_energy_planner.solar.wire import document
 from tests.app.solar.boosting_support import runtime_case
 from tests.app.solar.support import SITE, plant, weather
@@ -29,7 +29,12 @@ def training_case(tmp_path, status=TrainingStatus.BASELINE_PREFERRED):
         "sensor.pv0",
         tuple(EnergyHour(NOW - timedelta(hours=120 - index), index, index) for index in range(48)),
     )
-    arguments = (definition.sources[0], definition.inverters[0], SITE, history, (), (), None)
+    arguments = (
+        definition.sources[0],
+        definition.inverters[0],
+        SITE,
+        TrainingEvidence(history, (), (), None),
+    )
     cached, token = learner.prepare(*arguments, NOW)
     assert cached is None
     result = TrainingResult(None, TrainingSummary(status, 47, 40, 7, {}, ()))
@@ -66,10 +71,11 @@ def test_unchanged_completed_data_reuses_report_on_following_day(tmp_path):
 def test_following_day_with_new_completed_data_requests_training(tmp_path):
     """New completed source hours become a new daily cohort without rewriting the old report."""
     _store, learner, arguments, _original = training_case(tmp_path)
-    history = arguments[3]
+    evidence = arguments[3]
+    history = evidence.history
     changed = replace(history, hours=(*history.hours, EnergyHour(NOW, 49, 49)))
     cached, token = learner.prepare(
-        *arguments[:3], changed, *arguments[4:], NOW + timedelta(days=1)
+        *arguments[:3], replace(evidence, history=changed), NOW + timedelta(days=1)
     )
     assert cached is None
     assert token["previous"] is not None
@@ -92,15 +98,20 @@ def test_incomplete_attempt_retries_only_when_admitted_inputs_change(tmp_path, s
     """Unchanged missing data does not flood reports, while a completed historical import permits a retry."""
     _store, learner, arguments, original = training_case(tmp_path, status)
     assert learner.prepare(*arguments, NOW + timedelta(minutes=15))[0] == original
-    history = arguments[3]
+    evidence = arguments[3]
+    history = evidence.history
     open_day = replace(history, hours=(*history.hours, EnergyHour(NOW, 49, 49)))
     assert (
-        learner.prepare(*arguments[:3], open_day, *arguments[4:], NOW + timedelta(minutes=30))[0]
+        learner.prepare(
+            *arguments[:3], replace(evidence, history=open_day), NOW + timedelta(minutes=30)
+        )[0]
         == original
     )
     changed = replace(history, hours=(*history.hours, EnergyHour(NOW - timedelta(days=1), 49, 49)))
     assert (
-        learner.prepare(*arguments[:3], changed, *arguments[4:], NOW + timedelta(minutes=30))[0]
+        learner.prepare(
+            *arguments[:3], replace(evidence, history=changed), NOW + timedelta(minutes=30)
+        )[0]
         is None
     )
 
@@ -225,10 +236,7 @@ def test_inadequate_new_attempt_preserves_usable_model_after_restart(tmp_path):
         source,
         definition.inverters[0],
         SITE,
-        history,
-        runtime.weather,
-        runtime.forecast_runs,
-        None,
+        TrainingEvidence(history, runtime.weather, runtime.forecast_runs, None),
     )
     learner = DailySolarTraining(runtime.store)
     cached, token = learner.prepare(*arguments, now + timedelta(days=1))

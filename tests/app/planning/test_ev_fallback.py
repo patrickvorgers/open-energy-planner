@@ -18,6 +18,8 @@ from open_energy_planner.optimization.adapters.process import worker
 from open_energy_planner.optimization.domain import (
     Battery,
     Interval,
+    SolvePhase,
+    SolveProgress,
     SolveResult,
     Status,
     Strategy,
@@ -157,7 +159,7 @@ def test_verified_fallback_publishes_and_has_no_ev_permissions(monkeypatch, reje
         assert options.time_limit_s == 30
         return original_solve(solver, inputs, options)
 
-    def run_child(target, primary, timeout, *options):
+    def run_child(target, primary, timeout, *options, on_progress):
         """Run both sides of the worker contract without crossing a process boundary."""
         assert timeout == (125 if primary.ev_work else 35)
         received = []
@@ -173,7 +175,9 @@ def test_verified_fallback_publishes_and_has_no_ev_permissions(monkeypatch, reje
                 """Complete the in-memory worker channel."""
 
         target(primary, Sender(), *options)
-        return received[0]
+        for progress in received[:-1]:
+            on_progress(progress)
+        return received[-1]
 
     async def scenario():
         """Publish through the coordinator using the independent validation path."""
@@ -241,10 +245,9 @@ def test_failed_fallback_preserves_primary_stop_and_records_both_attempts(monkey
     primary = snapshot().problem
     fallback = uncontrolled_snapshot(snapshot()).problem
     primary_result = SolveResult(Status.NO_CANDIDATE, None, "ev_service_time_limit", 0, 0, None)
-    alternative = SolveResult(Status.ERROR, None, "worker_timeout", 0, 0, None)
     clock = [0]
 
-    def run_child(_target, inputs, timeout, budget, strategy):
+    def run_child(_target, inputs, timeout, budget, strategy, *, on_progress):
         assert strategy == Strategy.COST
         if inputs is primary:
             assert (timeout, budget) == (125, 120)
@@ -252,7 +255,8 @@ def test_failed_fallback_preserves_primary_stop_and_records_both_attempts(monkey
             return primary_result
         assert inputs is fallback and (timeout, budget) == (35, 30)
         clock[0] += 35
-        return alternative
+        on_progress(SolveProgress(SolvePhase.FINANCIAL, True))
+        raise TimeoutError("worker_timeout")
 
     monkeypatch.setattr(worker, "run_child", run_child)
     monkeypatch.setattr(worker, "monotonic", lambda: clock[0])
@@ -260,6 +264,7 @@ def test_failed_fallback_preserves_primary_stop_and_records_both_attempts(monkey
     assert result is primary_result
     assert (attempt.primary_seconds, attempt.fallback_seconds) == (120, 35)
     assert attempt.fallback_reason == "worker_timeout"
+    assert attempt.fallback_timeout_progress == SolveProgress(SolvePhase.FINANCIAL, True)
     assert not attempt.used
 
 
