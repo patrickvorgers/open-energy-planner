@@ -191,15 +191,30 @@ evidence. If there are no findings, say so explicitly after reviewing the report
 Every new head, base, or replacement scan requires a matching disposition.
 
 The formal review-state and candidate admission checks require one authentic
-successful RepoWise report and a matching human disposition. They reject a scan
-that changed while the other gates ran. The operator remains responsible for the
-reasoning and for resolving discussions. The existing Dependabot exception applies.
-The change takes effect in trusted-main review checks once it is on main.
+successful RepoWise report and a matching human disposition. A terminal neutral
+RepoWise result can supply scope evidence for a content edit limited to the
+existing root `README.md`. Both gates require the latest authentic RepoWise
+App report for the exact head, base and run, with the no-files-in-scope result,
+no open findings, and the same human disposition. GitHub's exact comparison and
+both immutable root trees must confirm that only the regular README blob changed.
+This result means RepoWise skipped its scan. Document the scope evidence in the
+disposition. Both gates reject a replacement result or a change to the reviewed
+report content while other checks run.
+The operator remains responsible for the reasoning and for resolving discussions.
+The existing Dependabot exception applies. The change takes effect in trusted-main
+review checks once it is on main.
 
-If Ready starts a replacement scan and admission stops before the build,
-wait for that scan, read its report and record the new disposition. Use the
-documented `ci: run` retry on the same ready PR if the reviewed head and base
-still match.
+An ordinary Ready event requires an authentic RepoWise scan started strictly
+after its recorded Ready transition. A prior completed scan, an in-progress
+replacement, or a completed replacement awaiting disposition parks before image
+builds. For automatic Ready, the disposition must be posted at or after the
+replacement scan completes. A parked run does not satisfy candidate CI. When
+GitHub publishes the replacement, read its report, record the new disposition
+and request candidate CI deliberately with `ci: run` on the same reviewed head and base. The label
+independently requires the latest exact scan and disposition. It does not need
+another Ready transition. A delayed Ready event parks when the authenticated
+label timeline already shows a deliberate `ci: run` in the same Ready epoch.
+There is no automatic restart.
 
 ## Choose the reviewer before requesting a review
 
@@ -700,8 +715,9 @@ resumption schedule only handles existing explicit review requests and never
 starts candidate CI. The ordinary matrix still selects suites.
 Ready does not force the full suite or add query performance tests by itself.
 
-Use `ci: run` only for a deliberate retry on an already reviewed, non-Draft
-candidate. It uses exactly the same admission gates as Ready. Wait until Quick
+Use `ci: run` to deliberately request candidate CI after a parked Ready run, or
+retry an already reviewed, non-Draft candidate. It retains all substantive
+admission gates. The post-transition timestamp applies only to automatic Ready. Wait until Quick
 checks and signature verification finish. Request another run by removing and reapplying it:
 
 ```console
@@ -818,6 +834,9 @@ capability requires an ownership decision and regression coverage. Keep process
 execution in its reviewed owner rather than widening the proof boundary. This
 static architecture guard complements review. It is not an adversarial Python
 security sandbox.
+The ownership and import-boundary tests share reads of checked-out Python sources
+within one test process. A bounded syntax cache uses exact source text as its key,
+so generated fixtures are read fresh and their edits are visible to both guards.
 
 Quick checks already run CI regressions without app dependencies or Docker.
 The candidate's native CI service has no network, database services or Docker

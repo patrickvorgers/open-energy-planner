@@ -1,17 +1,18 @@
 """Settle frozen shadow decisions with realized metering, never hindsight optimization."""
 
-from dataclasses import replace
+from collections.abc import Sequence
+from dataclasses import dataclass, replace
 from datetime import datetime
-from functools import partial
 from math import fsum
 
 from open_energy_planner.core.units import SECONDS_PER_HOUR, WATTS_PER_KW
 from open_energy_planner.installation.location import SiteLocation
 from open_energy_planner.optimization.calculation.consumption import evaluate_consumption
 
+from ..contracts.model import ContractSchedule
 from ..installation.model import InstallationPlan
 from ..optimization.domain import Costs, Interval
-from ..savings.accounting import bill, inventory
+from ..savings.accounting import BonusUsage, bill, inventory
 from ..savings.context import physical_context
 from ..savings.model import ENERGY_TOLERANCE_KWH, PendingSettlement, parse_frame
 from ..solar.learning import INVERTER_CLIPPING_THRESHOLD
@@ -39,16 +40,15 @@ def frozen_commands(steps, start, end):
     raise ValueError("Frozen command coverage is incomplete")
 
 
-def realized_inputs(problem, bindings, records, start, end):
+def realized_inputs(problem, bindings, records, window):
     """Require contiguous recorded quarters and independently observable available PV.
 
     Estimated hourly/boundary reconstruction, hybrid AC-only production, enabled
     curtailment or clipped production cannot prove available DC. These remain
     valid settlement inputs elsewhere but cannot promote a forecasting model.
     """
-    cursor = start
-    inverters = {row.inverter_id: row for row in problem.inverters}
-    sources = {row["source_id"]: row for row in bindings["solar"]}
+    cursor, end = window
+    solar = _RecordedSolar(problem, bindings["solar"])
     result = []
     for record in records:
         frame = parse_frame(record["frame"])
@@ -60,7 +60,7 @@ def realized_inputs(problem, bindings, records, start, end):
         if load < -ENERGY_TOLERANCE_KWH:
             raise ValueError("Realized household balance is negative")
         duration = (frame.end - frame.start).total_seconds() / SECONDS_PER_HOUR
-        pv = _realized_pv(problem.pv_sources, inverters, sources, frame, duration)
+        pv = solar.realize(frame, duration)
         result.append(
             (
                 frame,
@@ -81,44 +81,64 @@ def realized_inputs(problem, bindings, records, start, end):
     return tuple(result)
 
 
-def _realized_pv(pv_sources, inverters, bindings, frame, duration):
-    """Convert independent PV observations to DC and reject aggregate inverter clipping."""
-    totals = {
-        identity: fsum(
-            frame.channels[bindings[source.source_id]["entity_id"]]
-            * (
-                inverter.efficiency
-                if bindings[source.source_id].get("measurement_boundary", "ac") == "dc"
-                else 1
+class _RecordedSolar:
+    """Bind the plan's observed Solar sources and converters for the measured window."""
+
+    def __init__(self, problem, bindings):
+        """Index physical converters and the original source bindings once per replay."""
+        self.sources = problem.pv_sources
+        self.inverters = {row.inverter_id: row for row in problem.inverters}
+        self.bindings = {row["source_id"]: row for row in bindings}
+
+    def realize(self, frame, duration):
+        """Convert independent PV observations to DC and reject aggregate inverter clipping."""
+        pv_sources, inverters, bindings = self.sources, self.inverters, self.bindings
+        totals = {
+            identity: fsum(
+                frame.channels[bindings[source.source_id]["entity_id"]]
+                * (
+                    inverter.efficiency
+                    if bindings[source.source_id].get("measurement_boundary", "ac") == "dc"
+                    else 1
+                )
+                for source in pv_sources
+                if source.inverter_id == identity
             )
-            for source in pv_sources
-            if source.inverter_id == identity
-        )
-        for identity, inverter in inverters.items()
-    }
-    pv = []
-    for source in pv_sources:
-        inverter = inverters[source.inverter_id]
-        if source.can_curtail or inverter.hybrid:
-            raise ValueError("Available PV needs uncurtailed, independent production evidence")
-        amount = frame.channels[bindings[source.source_id]["entity_id"]]
-        if (
-            totals[source.inverter_id]
-            >= inverter.ac_limit_w / WATTS_PER_KW * duration * INVERTER_CLIPPING_THRESHOLD
-        ):
-            raise ValueError("Clipped PV cannot establish available production")
-        pv.append(
-            (
-                source.source_id,
-                amount
-                if bindings[source.source_id].get("measurement_boundary", "ac") == "dc"
-                else amount / inverter.efficiency,
+            for identity, inverter in inverters.items()
+        }
+        pv = []
+        for source in pv_sources:
+            inverter = inverters[source.inverter_id]
+            if source.can_curtail or inverter.hybrid:
+                raise ValueError("Available PV needs uncurtailed, independent production evidence")
+            amount = frame.channels[bindings[source.source_id]["entity_id"]]
+            if (
+                totals[source.inverter_id]
+                >= inverter.ac_limit_w / WATTS_PER_KW * duration * INVERTER_CLIPPING_THRESHOLD
+            ):
+                raise ValueError("Clipped PV cannot establish available production")
+            pv.append(
+                (
+                    source.source_id,
+                    amount
+                    if bindings[source.source_id].get("measurement_boundary", "ac") == "dc"
+                    else amount / inverter.efficiency,
+                )
             )
-        )
-    return tuple(pv)
+        return tuple(pv)
 
 
-def score(capture, original, records, market_rows, contract, replay, seeds=()):
+@dataclass(frozen=True)
+class ReplayEvidence:
+    """Share the exact measured quarters, retained tariffs and original counters across scenarios."""
+
+    records: Sequence[dict]
+    market_rows: Sequence[dict]
+    contract: ContractSchedule
+    seeds: Sequence[dict] = ()
+
+
+def score(capture, original, evidence, replay):
     """Score both retained command sequences with identical actuals, prices and inventory valuation.
 
     Billing reuses exact dated formula/bonus settlement. Each scenario maintains
@@ -127,8 +147,8 @@ def score(capture, original, records, market_rows, contract, replay, seeds=()):
     with its own more optimistic ending-stock valuation.
     """
     problem = physical_context(original)
-    start, end = (datetime.fromisoformat(capture[key]) for key in ("start", "end"))
-    actual = realized_inputs(problem, original["comparison_bindings"], records, start, end)
+    window = tuple(datetime.fromisoformat(capture[key]) for key in ("start", "end"))
+    actual = realized_inputs(problem, original["comparison_bindings"], evidence.records, window)
     opening = actual[0][0].battery_start
     if set(opening) != {unit.device_id for unit in problem.batteries}:
         raise ValueError("Measured opening battery stock is missing")
@@ -141,10 +161,17 @@ def score(capture, original, records, market_rows, contract, replay, seeds=()):
     )
     location = original["input_snapshot"].get("site_location")
     location = SiteLocation(**location) if location else None
-    bill_frame = partial(bill, contract, seeds=seeds, market_rows=market_rows, location=location)
+
+    def bill_frame(frame, flows, counters):
+        """Use this quarter's measured physical opening with the shared original seeds."""
+        usage = BonusUsage(counters, evidence.seeds, frame.meter_start)
+        return bill(
+            evidence.contract, frame, flows, evidence.market_rows, location, bonus_usage=usage
+        )
+
+    scorer = _ScenarioScorer(problem, actual, bill_frame, replay)
     result = {
-        scenario: _score_scenario(problem, actual, capture[scenario]["steps"], bill_frame, replay)
-        for scenario in COMPARISON_SCENARIOS
+        scenario: scorer.score(capture[scenario]["steps"]) for scenario in COMPARISON_SCENARIOS
     }
     return {
         "start": capture["start"],
@@ -154,39 +181,48 @@ def score(capture, original, records, market_rows, contract, replay, seeds=()):
     }
 
 
-def _score_scenario(problem, actual, commands, bill_frame, replay):
-    """Replay one frozen sequence with independently owned counters and inventory."""
-    stored = dict(actual[0][0].battery_start)
-    counters = {}
-    bill_frame(actual[0][0], 0, 0, counters)
-    opening_value = inventory(problem, stored)
-    purchase = sale = bonus = wear = 0.0
-    flows, tariffs = [], []
-    for frame, step in actual:
-        command = frozen_commands(commands, frame.start, frame.end)
-        flow, step_wear = replay(problem, step, stored, command)
-        stored = {row.device_id: row.end_kwh for row in flow.batteries}
-        amounts = bill_frame(frame, flow.grid_import, flow.grid_export, counters)
-        purchase += amounts["purchase"]
-        sale += amounts["sale"]
-        bonus += amounts["bonus"]
-        wear += step_wear
-        tariffs.extend(amounts["tariffs"])
-        flows.append(flow)
-    consumption = evaluate_consumption(
-        problem, InstallationPlan(tuple(flows), Costs(0, 0, 0, 0, 0, 0, 0))
-    )
-    inventory_change = inventory(problem, stored) - opening_value
-    return {
-        "purchase": purchase,
-        "sale": sale,
-        "bonus": bonus,
-        "wear": wear,
-        "inventory_change": inventory_change,
-        "economic_cost": purchase - sale - bonus + wear - inventory_change,
-        "corrected_import_kwh": consumption.corrected_import_kwh,
-        "import_kwh": consumption.grid_import_kwh,
-        "end_stored": stored,
-        "counters": counters,
-        "tariffs": tariffs,
-    }
+class _ScenarioScorer:
+    """Share the physical and pricing inputs while each scenario owns its counters and stock."""
+
+    def __init__(self, problem, actual, bill_frame, replay):
+        """Bind the fixed measurement and billing inputs once."""
+        self.problem, self.actual = problem, actual
+        self.bill_frame, self.replay = bill_frame, replay
+
+    def score(self, commands):
+        """Replay one frozen sequence with independently owned counters and inventory."""
+        problem, actual = self.problem, self.actual
+        stored = dict(actual[0][0].battery_start)
+        counters = {}
+        self.bill_frame(actual[0][0], (0, 0), counters)
+        opening_value = inventory(problem, stored)
+        purchase = sale = bonus = wear = 0.0
+        flows, tariffs = [], []
+        for frame, step in actual:
+            command = frozen_commands(commands, frame.start, frame.end)
+            flow, step_wear = self.replay(problem, step, stored, command)
+            stored = {row.device_id: row.end_kwh for row in flow.batteries}
+            amounts = self.bill_frame(frame, (flow.grid_import, flow.grid_export), counters)
+            purchase += amounts["purchase"]
+            sale += amounts["sale"]
+            bonus += amounts["bonus"]
+            wear += step_wear
+            tariffs.extend(amounts["tariffs"])
+            flows.append(flow)
+        consumption = evaluate_consumption(
+            problem, InstallationPlan(tuple(flows), Costs(0, 0, 0, 0, 0, 0, 0))
+        )
+        inventory_change = inventory(problem, stored) - opening_value
+        return {
+            "purchase": purchase,
+            "sale": sale,
+            "bonus": bonus,
+            "wear": wear,
+            "inventory_change": inventory_change,
+            "economic_cost": purchase - sale - bonus + wear - inventory_change,
+            "corrected_import_kwh": consumption.corrected_import_kwh,
+            "import_kwh": consumption.grid_import_kwh,
+            "end_stored": stored,
+            "counters": counters,
+            "tariffs": tariffs,
+        }

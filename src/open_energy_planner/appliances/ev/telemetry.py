@@ -246,9 +246,9 @@ def _observe_vehicle_samples(vehicles, cars, report):
     return new_samples
 
 
-def _linked_vehicle(reading, assignment):
+def linked_vehicle(reading, assignment):
     """Bind observation only to an explicitly connected and matching assigned session."""
-    if reading["connected"] is not True:
+    if reading.get("connected") is not True:
         return None
     if assignment.get("session_id") != reading["session_id"]:
         return None
@@ -279,7 +279,7 @@ def _retained_session_credit(previous_session, same_session):
 def _session_checkpoint(reading, previous_session, assignment, charger, captured_at):
     """Build a detached checkpoint and identify intervals from the same meter and attribution."""
     session_id = reading["session_id"]
-    vehicle_id = _linked_vehicle(reading, assignment)
+    vehicle_id = linked_vehicle(reading, assignment)
     same_session = previous_session.get("session_id") == session_id
     continuous = same_session and _same_meter_attribution(
         previous_session, vehicle_id, charger["energy_entity"]

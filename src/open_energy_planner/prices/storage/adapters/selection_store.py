@@ -3,7 +3,7 @@
 from itertools import batched
 from pathlib import Path
 
-from sqlalchemy import case, create_engine, func, inspect, null, select, tuple_, union_all
+from sqlalchemy import case, create_engine, func, null, select, tuple_, union_all
 from sqlalchemy.engine import URL, Engine
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -16,7 +16,6 @@ from open_energy_planner.storage.adapters.lifecycle.schema import (
     COMPARISON_PAIRS,
     DECISIONS,
     PAIRS,
-    PRICE_PAIR_TARGETS,
     SCHEMA,
     SELECTION_TABLES,
 )
@@ -63,24 +62,14 @@ class SqlAlchemySelectionStore:
         )
 
     def _initialize(self):
-        """Create missing tables and reconcile the scoring index without changing retained evidence.
+        """Initialize standalone price tables under the shared writer guard.
 
-        Existing tables are skipped by create_all. Replace an older index definition
-        before serving queries. Failed DDL is reported through the public storage calls.
-        Initialization uses the same guarded connection as its DDL and inspection.
-        Ordinary reads remain independent once initialization has committed.
+        The app-owned database already has these tables when the adapter opens.
+        Existing index definitions are owned by the database schema version.
         """
         if not self.initialized:
             with lifecycle_transaction(self.engine) as connection:
                 SCHEMA.create_all(connection, tables=SELECTION_TABLES)
-                expected = [column.name for column in PRICE_PAIR_TARGETS.columns]
-                for index in inspect(connection).get_indexes(PAIRS.name):
-                    if (
-                        index["name"] == PRICE_PAIR_TARGETS.name
-                        and index["column_names"] != expected
-                    ):
-                        PRICE_PAIR_TARGETS.drop(connection)
-                PRICE_PAIR_TARGETS.create(connection, checkfirst=True)
             self.initialized = True
 
     def _scope(self, table):

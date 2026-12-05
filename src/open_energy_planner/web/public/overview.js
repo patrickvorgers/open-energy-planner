@@ -1070,6 +1070,28 @@ function overviewChartInspection({id, balance, axisTime, tooltip, hideTooltip}) 
     return {onHover, readout: {enabled: false, external, callbacks}};
 }
 
+/** Keep a Battery plan touch reading until another input takes ownership. */
+function batteryPlanTouchInspection(canvas, hideTooltip, signal) {
+    let touchReading = false;
+    const dismissOutside = (event) => {
+        if (touchReading && event.target !== canvas) hideTooltip();
+        touchReading = false;
+    };
+    document.addEventListener("pointerdown", (event) => {
+        dismissOutside(event);
+        touchReading = event.target === canvas && event.pointerType === "touch";
+    }, {signal});
+    document.addEventListener("pointermove", (event) => {
+        if (touchReading && event.pointerType === "mouse") dismissOutside(event);
+    }, {signal});
+    return {
+        id: "batteryPlanTouchInspection",
+        beforeEvent(_chart, {event}) {
+            if (touchReading && event.type === "mouseout") return false;
+        }
+    };
+}
+
 /** Install chart overlays in drawing order and dispose every listener with its owner. */
 function overviewPlugins({canvas, id, calendarDates, gridSteps, linked, syncLegend, tooltip, tooltipEvents, hideTooltip}) {
     const plugins = [intervalWidths];
@@ -1077,6 +1099,7 @@ function overviewPlugins({canvas, id, calendarDates, gridSteps, linked, syncLege
     if (!calendarDates) plugins.push(calendarDays);
     if (gridSteps) plugins.push(gridModeStrip(gridSteps, positionDayTooltip));
     if (linked) plugins.push(linkedChartInteraction(canvas, tooltip, hideTooltip, tooltipEvents.signal));
+    if (id === "battery-plan-chart") plugins.push(batteryPlanTouchInspection(canvas, hideTooltip, tooltipEvents.signal));
     plugins.push(
         {id: "deviceLegend", beforeUpdate: syncLegend},
         {id: "ownedTooltip", afterDestroy() { hideTooltip(); tooltipEvents.abort(); tooltip.remove(); }}
@@ -1099,24 +1122,32 @@ function overviewTimeAxis({id, canvas, datasets, utcDays, calendarDates, axisTim
         title: {display: utcDays || calendarDates, text: "Calendar date"}};
 }
 
-/** Configure layout, axes and the chart's read-only input handlers. */
-function overviewChartOptions({
-    id, canvas, series, datasets, unit, minimum, balance, linked, hasSoc, gridSteps,
-    utcDays, calendarDates, axisTime, planningLegend, onHover, readout,
-    tooltip, daySummary, hideTooltip
-}) {
+/** Attach a heading only where the chart has original-plan day evidence. */
+function overviewDayHeading({id, unit, series, planningLegend, tooltip, daySummary, hideTooltip}) {
     const priceOwner = id === "price-chart" && priceInputPlanId ? {
         id: priceInputPlanId, currency: unit.split("/")[0], windows: new Map(),
         start: inspectSteps[0]?.start, end: inspectSteps.at(-1)?.end
     } : null;
-    const onHeading = planningLegend || priceOwner ? (instance, heading, day) => {
+    if (!planningLegend && !priceOwner) return null;
+    return (instance, heading, day) => {
         hideTooltip();
         chartDayHeading({tooltip, summary: daySummary, heading,
             label: `Expected ${priceOwner ? "electricity costs" : "energy totals"} for ${day.full}`,
             render: priceOwner ? button => renderPriceDay(tooltip, button, priceOwner, day)
                 : button => renderPlanningDay(instance, series, tooltip, button, day)
         });
-    } : null;
+    };
+}
+
+/** Configure layout, axes and the chart's read-only input handlers. */
+function overviewChartOptions({
+    id, canvas, series, datasets, unit, minimum, balance, linked, hasSoc, gridSteps,
+    utcDays, calendarDates, axisTime, planningLegend, onHover, readout,
+    tooltip, daySummary, hideTooltip
+}) {
+    const onHeading = overviewDayHeading({
+        id, unit, series, planningLegend, tooltip, daySummary, hideTooltip
+    });
     return {
         responsive: true, maintainAspectRatio: false, animation: false, parsing: false,
         layout: {padding: {right: linked && !hasSoc ? LINKED_RIGHT_AXIS_PX : 0, bottom: gridSteps ? GRID_MODE_STRIP_HEIGHT_PX : 0}},

@@ -360,18 +360,19 @@ class OpenMeteoWeatherSource:
         self.history_retry_after = None
 
     def _next_history_import(self, now, first):
-        """Prefer due retries, then new completed runs, then descending backfill."""
+        """Prefer eligible due retries, then new completed runs, then descending backfill."""
         for initialized, retry in sorted(self._missing_run_retries.items(), reverse=True):
             if retry <= now and initialized.date() >= first:
                 return initialized, "retry"
-        if self._history_updates:
-            return self._history_updates[0], "recent"
+        for initialized in self._history_updates:
+            if initialized.date() >= first:
+                return initialized, "recent"
         return self._history_cursor, "backfill"
 
     def _advance_history_import(self, initialized, queue):
         """Consume new or backfill work independently of retries for existing gaps."""
         if queue == "recent":
-            self._history_updates.popleft()
+            self._history_updates.remove(initialized)
         elif queue == "backfill":
             self._history_cursor = initialized - timedelta(days=1)
 

@@ -5,7 +5,7 @@ HA OS is the default installation route. After installing the app and the Market
 ## Trusted connection
 
 1. Supervisor supplies its credential to the app. The app announces its service to load the integration and opens Supervisor's authenticated HA WebSocket proxy.
-2. The app sends only `open_energy_planner/supervisor_link`, including its UUID, persistent certificate fingerprint, local endpoint and a fresh private bootstrap proof. This bootstrap client never reads HA configuration, measurements or Recorder data.
+2. A single 15-second deadline covers the Supervisor WebSocket challenge and authentication reply. If it expires, the app closes that connection and retries after the normal 10-second delay. Once authenticated, the app sends only `open_energy_planner/supervisor_link`, including its UUID, persistent certificate fingerprint, local endpoint and a fresh private bootstrap proof. This bootstrap client never reads HA configuration, measurements or Recorder data.
 3. The integration requires an authenticated HA administrator. It calls the app's pinned-TLS `/pair/supervisor` endpoint with that private proof and the HA instance identity. Public mDNS metadata alone cannot invoke automatic authorization.
 4. The app durably creates a separate peer credential, or retains the credential of the same HA owner. It refuses a different owner. The integration reconciles the one config entry. Same-installation reconnects retain entity identities and reject an unexpected certificate change.
 5. The app retries startup failures every ten seconds. Successful idempotent handshakes run every thirty seconds. App/HA restart and lost peer credentials recover without user action. Existing plan validity rules remain unchanged.

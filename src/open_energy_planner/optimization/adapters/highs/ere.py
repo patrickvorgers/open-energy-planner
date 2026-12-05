@@ -1,6 +1,6 @@
 """Model estimated ERE revenue without valuing unrelated gross grid imports."""
 
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from time import perf_counter
 
 import highspy
@@ -16,20 +16,30 @@ MATERIAL_DIFFERENCE_EUR = 0.0001
 from open_energy_planner.core.units import WATTS_PER_KW
 
 
-def _attributable(context, net_import, ac, surplus, maximum, converter_limit):
+@dataclass(frozen=True)
+class AttributionLimits:
+    """The interval's independent EV, solar and converter energy bounds."""
+
+    maximum_kwh: float
+    surplus_kwh: float
+    converter_kwh: float
+
+
+def _attributable(context, net_import, ac, limits):
     """Bound gross import attributed to eligible EV energy beyond available solar."""
     native = context.native
-    if maximum <= surplus:
+    grid_charge_limit = limits.maximum_kwh - limits.surplus_kwh
+    if grid_charge_limit <= 0:
         return 0
-    attributable = native.addVariable(lb=0, ub=maximum - surplus)
-    if not surplus and not converter_limit:
+    attributable = native.addVariable(lb=0, ub=grid_charge_limit)
+    if not limits.surplus_kwh and not limits.converter_kwh:
         native.addConstr(attributable <= net_import)
         native.addConstr(attributable <= ac)
         return attributable
     uses_grid = native.addBinary()
-    native.addConstr(attributable <= (maximum - surplus) * uses_grid)
-    native.addConstr(attributable <= ac - surplus * uses_grid)
-    native.addConstr(attributable <= net_import + converter_limit * (1 - uses_grid))
+    native.addConstr(attributable <= grid_charge_limit * uses_grid)
+    native.addConstr(attributable <= ac - limits.surplus_kwh * uses_grid)
+    native.addConstr(attributable <= net_import + limits.converter_kwh * (1 - uses_grid))
     return attributable
 
 
@@ -56,15 +66,17 @@ def _period_credit(context, problem, grid, credit):
         charging.append(ac)
         if not cap_can_bind:
             continue
-        maximum = maximum_kw * step.duration_h
+        limits = AttributionLimits(
+            maximum_kw * step.duration_h,
+            solar_surplus(problem, step),
+            converter_limit * step.duration_h,
+        )
         imports.append(
             _attributable(
                 context,
                 grid[interval_index] - sum(rows[interval_index] for rows in converter_imports),
                 ac,
-                solar_surplus(problem, step),
-                maximum,
-                converter_limit * step.duration_h,
+                limits,
             )
         )
     if not cap_can_bind or not charging:

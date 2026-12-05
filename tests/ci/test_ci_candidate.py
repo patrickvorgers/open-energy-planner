@@ -6,12 +6,16 @@ from pathlib import Path
 
 import pytest
 
+from script.ci import review_state
 from script.ci.check_ci_candidate import check, main
 from script.ci.check_commit_signatures import VerificationError
 
 REPOSITORY = "owner/planner"
 BASE = "1" * 40
 HEAD = "2" * 40
+READY_AT = "2026-12-04T00:55:57Z"
+REPLACEMENT_AT = "2026-12-04T00:56:00Z"
+COMPLETED_AT = "2026-12-04T00:57:00Z"
 
 
 @pytest.fixture
@@ -22,7 +26,7 @@ def candidate():
         "repository": {"full_name": REPOSITORY},
         "action": "labeled",
         "label": {"name": "ci: run"},
-        "pull_request": {"base": {"sha": BASE}, "head": {"sha": HEAD}},
+        "pull_request": {"base": {"sha": BASE}, "head": {"sha": HEAD}, "updated_at": READY_AT},
     }
     current = {
         "state": "open",
@@ -61,7 +65,9 @@ def candidate():
             "| Publish review results | Completed | 1s |\n"
         ),
     }
-    checks[-1]["output"] = repowise_output(9001)
+    checks[-1].update(
+        output=repowise_output(9001), started_at=REPLACEMENT_AT, completed_at=COMPLETED_AT
+    )
     return event, current, checks
 
 
@@ -103,6 +109,7 @@ class Evidence:
         self.repowise = [
             {
                 "id": 302,
+                "created_at": COMPLETED_AT,
                 "user": {"type": "User", "id": 99},
                 "body": f"<!-- oep-repowise-disposition:{HEAD}:{BASE}:9001 -->\nReviewed the current signals.",
             },
@@ -111,6 +118,11 @@ class Evidence:
         self.changed = changed
         self.pr_reads = 0
         self.requests = []
+        self.comparison_files = []
+        self.git_objects = {}
+        self.readme_files = None
+        self.transitions = [{"__typename": "ReadyForReviewEvent", "createdAt": READY_AT}]
+        self.labels_applied = {"nodes": [], "pageInfo": {"hasPreviousPage": False}}
 
     def get(self, path):
         """Return PR metadata or one independently paginated hundred-record check page."""
@@ -119,7 +131,13 @@ class Evidence:
             self.pr_reads += 1
             return deepcopy(self.changed if self.changed and self.pr_reads > 1 else self.current)
         if path == f"repos/{REPOSITORY}/compare/{BASE}...{HEAD}?per_page=1":
-            return {"merge_base_commit": {"sha": BASE}, "status": "ahead"}
+            return {
+                "merge_base_commit": {"sha": BASE},
+                "status": "ahead",
+                "files": self.comparison_files,
+            }
+        if path in self.git_objects:
+            return deepcopy(self.git_objects[path])
         assert path.startswith(
             f"repos/owner/planner/commits/{HEAD}/check-runs?filter=all&per_page=100&page="
         )
@@ -132,6 +150,20 @@ class Evidence:
     def post(self, path, payload):
         """The fixture's completed review has no unresolved discussions."""
         assert path == "graphql"
+        if "query ReadyTransition" in payload["query"]:
+            return {
+                "data": {
+                    "repository": {
+                        "pullRequest": {
+                            "headRefOid": HEAD,
+                            "baseRefOid": BASE,
+                            "isDraft": False,
+                            "timelineItems": {"nodes": self.transitions},
+                            "labelsApplied": self.labels_applied,
+                        }
+                    }
+                }
+            }
         if "reviewDecision" in payload["query"]:
             return {
                 "data": {
@@ -170,7 +202,185 @@ class Evidence:
             comments = self.repowise + self.comments
             return deepcopy(comments[(page - 1) * 100 : page * 100])
         assert path == "repos/owner/planner/pulls/12/files?per_page=100&page=1"
+        if self.readme_files is not None:
+            return deepcopy(self.readme_files)
         return [{"filename": f"file-{index}.py"} for index in range(3)]
+
+
+def _readme_scope_evidence(candidate):
+    """Provide the app result and both immutable root trees as returned by GitHub."""
+    _, current, checks = candidate
+    current["base"].update(ref="main", repo={"full_name": REPOSITORY})
+    current["changed_files"] = 1
+    state = {
+        "head": HEAD,
+        "base": BASE,
+        "run": 9001,
+        "status": "skipped",
+        "setup_state": "ok",
+        "open": {key: 0 for key in ("p0", "p1", "p2", "p3")},
+        "threads": [],
+    }
+    output = {
+        "title": "Not reviewed: no changed files in scope",
+        "summary": "Every changed file is ignored or not code.",
+    }
+    checks[-1].update(conclusion="neutral", output=output)
+    client = Evidence(current, checks)
+    client.comparison_files = [{"filename": "README.md", "status": "modified"}]
+    client.readme_files = client.comparison_files
+    for commit, tree, blob in ((BASE, "3" * 40, "5" * 40), (HEAD, "4" * 40, "6" * 40)):
+        client.git_objects[f"repos/{REPOSITORY}/git/commits/{commit}"] = {
+            "sha": commit,
+            "tree": {"sha": tree},
+        }
+        client.git_objects[f"repos/{REPOSITORY}/git/trees/{tree}"] = {
+            "sha": tree,
+            "truncated": False,
+            "tree": [{"path": "README.md", "type": "blob", "mode": "100644", "sha": blob}],
+        }
+    return client, state
+
+
+@pytest.mark.parametrize("gate", ["candidate", "review-state"])
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "pending",
+        "failed",
+        "wrong-app",
+        "stale-base",
+        "wrong-run",
+        "needs-setup",
+        "unknown-scope",
+        "open-finding",
+        "success-skip",
+        "wrong-path",
+        "rename",
+        "delete",
+        "mixed-diff",
+        "wrong-mode",
+        "truncated",
+        "wrong-tree",
+        "same-blob",
+        "missing-disposition",
+    ],
+)
+def test_readme_scope_skip_is_exact_and_fail_closed(candidate, gate, fault):
+    """Only both pinned trees and the authorized disposition can admit an authentic scope skip."""
+    event, current, checks = candidate
+    client, state = _readme_scope_evidence(candidate)
+    scan = checks[-1]
+    result = scan["output"]
+    tree = client.git_objects[f"repos/{REPOSITORY}/git/trees/{'4' * 40}"]
+    file = client.comparison_files[0]
+    if fault == "pending":
+        scan.update(status="in_progress", conclusion=None)
+    elif fault in {"failed", "success-skip"}:
+        scan["conclusion"] = "failure" if fault == "failed" else "success"
+    elif fault == "wrong-app":
+        scan["app"]["id"] = 99
+    elif fault == "stale-base":
+        state["base"] = "7" * 40
+    elif fault == "wrong-run":
+        state["run"] = 8999
+    elif fault == "needs-setup":
+        state["setup_state"] = "not_paid"
+    elif fault == "unknown-scope":
+        result["title"] = "Not reviewed"
+    elif fault == "open-finding":
+        state["open"]["p1"] = 1
+    elif fault == "wrong-path":
+        file["filename"] = "docs/README.md"
+    elif fault == "rename":
+        file.update(status="renamed", previous_filename="AGENTS.md")
+    elif fault == "delete":
+        file["status"] = "removed"
+    elif fault == "mixed-diff":
+        client.comparison_files.append({"filename": "src/app.py", "status": "modified"})
+        current["changed_files"] = 2
+    elif fault == "wrong-mode":
+        tree["tree"][0]["mode"] = "120000"
+    elif fault == "truncated":
+        tree["truncated"] = True
+    elif fault == "wrong-tree":
+        tree["sha"] = "7" * 40
+    elif fault == "same-blob":
+        tree["tree"][0]["sha"] = "5" * 40
+    elif fault == "missing-disposition":
+        client.repowise.clear()
+    result["text"] = "```json\n" + json.dumps(state) + "\n```"
+
+    def run_gate():
+        """Enter each gate through its public flow."""
+        if gate == "candidate":
+            return check(event, REPOSITORY, client)
+        return review_state.check(REPOSITORY, 12, HEAD, BASE, client)
+
+    if fault:
+        with pytest.raises(VerificationError, match="RepoWise"):
+            run_gate()
+    else:
+        assert run_gate() == (HEAD if gate == "candidate" else None)
+
+
+@pytest.mark.parametrize("gate", ["candidate", "review-state"])
+@pytest.mark.parametrize(
+    "replacement", ["new-check", "same-id-success", "same-id-content", "formatting", "pending"]
+)
+def test_readme_scope_rechecks_the_exact_app_result(candidate, gate, replacement):
+    """The final gate reread rejects a replacement or altered outcome on the same revision."""
+    event, _, checks = candidate
+    client, state = _readme_scope_evidence(candidate)
+    base_output = checks[-1]["output"]
+    fence = chr(96) * 3
+
+    def report(payload):
+        """Keep the original output reason and replace only the machine state."""
+        return {**base_output, "text": f"{fence}json\n{json.dumps(payload)}\n{fence}"}
+
+    base_output.update(report(state))
+    new = deepcopy(checks[-1])
+    if replacement == "new-check":
+        new.update(id=9002, output=report({**state, "run": 9002}))
+    elif replacement == "same-id-success":
+        new.update(conclusion="success", output=report({**state, "status": "clean"}))
+    elif replacement == "same-id-content":
+        new["output"]["text"] = (
+            "The app report now contains another finding.\n\n" + base_output["text"]
+        )
+    elif replacement == "formatting":
+        reformatted = json.dumps(state, sort_keys=True, indent=2)
+        new["output"]["text"] = f"\r\n{fence}json\r\n{reformatted}\r\n{fence}\r\n"
+        new["updated_at"] = "2026-12-04T10:00:00Z"
+    else:
+        new.update(id=9002, status="in_progress", conclusion=None)
+    read = client.get
+    checks_read = False
+
+    def with_rescan(path):
+        """Return a stable first read followed by a changed result from the same app."""
+        nonlocal checks_read
+        if "/check-runs?" in path:
+            if checks_read:
+                client.checks = [*checks[:-1], new]
+            checks_read = True
+        return read(path)
+
+    client.get = with_rescan
+
+    def run_gate():
+        """Enter each gate through its public flow."""
+        if gate == "candidate":
+            return check(event, REPOSITORY, client)
+        return review_state.check(REPOSITORY, 12, HEAD, BASE, client)
+
+    if replacement == "formatting":
+        assert run_gate() == (HEAD if gate == "candidate" else None)
+    else:
+        with pytest.raises(VerificationError, match="RepoWise"):
+            run_gate()
 
 
 def test_reviewed_candidate_is_bound_to_current_head_twice(candidate):
@@ -279,14 +489,124 @@ def test_ready_rescan_uses_check_output_when_bot_comment_still_names_old_run(can
     )
     rescan = {**checks[-1], "id": 9002, "status": "in_progress", "conclusion": None}
     checks.append(rescan)
-    with pytest.raises(VerificationError, match="finish successfully"):
-        check(event, REPOSITORY, client)
+    assert check(event, REPOSITORY, client) is None
 
     rescan.update(status="completed", conclusion="success", output=repowise_output(9002))
-    with pytest.raises(VerificationError, match="disposition"):
-        check(event, REPOSITORY, client)
+    assert check(event, REPOSITORY, client) is None
 
     client.repowise[0]["body"] = client.repowise[0]["body"].replace(":9001", ":9002")
+    assert check(event, REPOSITORY, client) == HEAD
+
+
+def test_ready_requires_disposition_created_after_completed_replacement(candidate):
+    """An early marker cannot attest the finished scan, even if its ID was known."""
+    event, current, checks = candidate
+    event["action"] = "ready_for_review"
+    scan = checks[-1]
+    client = Evidence(current, checks)
+    client.repowise[0].update(created_at=REPLACEMENT_AT)
+    scan.update(status="in_progress", conclusion=None)
+    assert check(event, REPOSITORY, client) is None
+    scan.update(status="completed", conclusion="success")
+    assert check(event, REPOSITORY, client) is None
+
+    # The existing explicit candidate action and review gate retain their disposition contract.
+    event["action"] = "labeled"
+    assert check(event, REPOSITORY, client) == HEAD
+    current["base"].update(ref="main", repo={"full_name": REPOSITORY})
+    assert review_state.check(REPOSITORY, 12, HEAD, BASE, client) is None
+    event["action"] = "ready_for_review"
+    client.repowise.append({**client.repowise[0], "id": 303, "created_at": COMPLETED_AT})
+    assert check(event, REPOSITORY, client) == HEAD
+
+
+@pytest.mark.parametrize("started_at", ["2026-12-04T00:30:21Z", READY_AT])
+def test_ready_never_admits_before_the_replacement_scan_is_registered(candidate, started_at):
+    """The valid Draft scan cannot satisfy automatic Ready, even before a new check exists."""
+    event, current, checks = candidate
+    event["action"] = "ready_for_review"
+    checks[-1]["started_at"] = started_at
+    client = Evidence(current, checks)
+    assert check(event, REPOSITORY, client) is None
+    event["action"] = "labeled"
+    assert check(event, REPOSITORY, client) == HEAD
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "failed_scan",
+        "failed_pre_ready",
+        "invalid_scan",
+        "no_scan",
+        "bad_quick",
+        "later_ready",
+        "drafted",
+    ],
+)
+def test_ready_parks_only_the_known_race_and_rejects_stale_events(candidate, fault):
+    """A parked outcome cannot hide failed gates or authorize a different Ready transition."""
+    event, current, checks = candidate
+    event["action"] = "ready_for_review"
+    client = Evidence(current, checks)
+    if fault in {"failed_scan", "failed_pre_ready"}:
+        checks[-1]["conclusion"] = "failure"
+        if fault == "failed_pre_ready":
+            checks[-1]["started_at"] = READY_AT
+    elif fault == "invalid_scan":
+        checks[-1].pop("output")
+    elif fault == "no_scan":
+        checks.pop()
+    elif fault == "bad_quick":
+        checks[-1]["started_at"] = READY_AT
+        checks[0]["conclusion"] = "failure"
+    elif fault == "later_ready":
+        client.transitions.append(
+            {"__typename": "ReadyForReviewEvent", "createdAt": REPLACEMENT_AT}
+        )
+    else:
+        client.transitions.append(
+            {"__typename": "ConvertToDraftEvent", "createdAt": REPLACEMENT_AT}
+        )
+    with pytest.raises(VerificationError):
+        check(event, REPOSITORY, client)
+
+
+@pytest.mark.parametrize("recorded_at", [READY_AT, REPLACEMENT_AT, "2026-12-03T00:00:00Z"])
+def test_delayed_ready_gives_the_same_epoch_manual_request_priority(candidate, recorded_at):
+    """A newer explicit label owns the heavy run without invalidating the manual gate."""
+    event, current, checks = candidate
+    event["action"] = "ready_for_review"
+    client = Evidence(current, checks)
+    client.labels_applied["nodes"] = [{"createdAt": recorded_at, "label": {"name": "ci: run"}}]
+    minimum = HEAD if recorded_at < READY_AT else None
+    assert check(event, REPOSITORY, client) == minimum
+    event["action"] = "labeled"
+    assert check(event, REPOSITORY, client) == HEAD
+
+
+def test_ready_refuses_an_incomplete_manual_request_timeline(candidate):
+    """A bounded inspection cannot infer absence from a partial Ready epoch."""
+    event, current, checks = candidate
+    event["action"] = "ready_for_review"
+    client = Evidence(current, checks)
+    client.labels_applied["pageInfo"]["hasPreviousPage"] = True
+    with pytest.raises(VerificationError, match="candidate-label evidence"):
+        check(event, REPOSITORY, client)
+
+
+def test_ready_keeps_exact_neutral_readme_and_dependabot_rules(candidate):
+    """Post-Ready neutral scope remains verified; Dependabot needs no scan or Ready clock."""
+    event, current, checks = candidate
+    event["action"] = "ready_for_review"
+    client, state = _readme_scope_evidence(candidate)
+    checks[-1]["output"]["text"] = f"""```json
+{json.dumps(state)}
+```"""
+    assert check(event, REPOSITORY, client) == HEAD
+    event["pull_request"].pop("updated_at")
+    current["user"]["login"] = "dependabot[bot]"
+    checks.pop()
     assert check(event, REPOSITORY, client) == HEAD
 
 

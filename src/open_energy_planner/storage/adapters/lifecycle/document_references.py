@@ -2,9 +2,8 @@
 
 import json
 import re
-from collections import defaultdict
 from datetime import UTC, datetime
-from itertools import batched
+from itertools import batched, filterfalse
 
 from sqlalchemy import func, select
 
@@ -122,25 +121,24 @@ def _target_ids(connection, hashes):
     """Intern distinct target hashes in bounded statements."""
     targets = DOCUMENT_LINK_TARGETS.c
     ids = {}
-    for batch in batched(sorted(hashes), VALUE_REFERENCE_BATCH_ROWS):
-        found = dict(
+    ordered_hashes = sorted(hashes)
+    for batch in batched(ordered_hashes, VALUE_REFERENCE_BATCH_ROWS):
+        ids.update(
             connection.execute(
                 select(targets.target_hash, targets.id).where(targets.target_hash.in_(batch))
             ).all()
         )
-        missing = [target for target in batch if target not in found]
-        if missing:
-            first = next_archive_id(connection, DOCUMENT_LINK_TARGETS)
-            additions = dict(zip(missing, range(first, first + len(missing)), strict=True))
-            connection.execute(
-                DOCUMENT_LINK_TARGETS.insert(),
-                [
-                    {"id": target_id, "target_hash": target}
-                    for target, target_id in additions.items()
-                ],
-            )
-            found.update(additions)
-        ids.update(found)
+    missing = list(filterfalse(ids.__contains__, ordered_hashes))
+    if not missing:
+        return ids
+    first = next_archive_id(connection, DOCUMENT_LINK_TARGETS)
+    additions = zip(missing, range(first, first + len(missing)), strict=True)
+    for batch in batched(additions, VALUE_REFERENCE_BATCH_ROWS):
+        connection.execute(
+            DOCUMENT_LINK_TARGETS.insert(),
+            [{"id": target_id, "target_hash": target} for target, target_id in batch],
+        )
+        ids.update(batch)
     return ids
 
 
@@ -233,24 +231,10 @@ def _document_metadata(namespace, name, value, now):
     }
 
 
-def index_document_page(connection, documents, now):
-    """Index one already bounded page, retaining existing first-storage metadata."""
-    new_metadata, references = [], defaultdict(dict)
-    for namespace, name, value, metadata_exists in documents:
-        if not metadata_exists:
-            new_metadata.append(_document_metadata(namespace, name, value, now))
-        references[namespace][name] = reference_hashes(value)
-    if new_metadata:
-        connection.execute(DOCUMENT_METADATA.insert(), new_metadata)
-    for namespace, owners in references.items():
-        _replace_links(connection, DOCUMENT_OWNER, namespace, owners)
-
-
 def index_document(connection, namespace, name, value, now=None, *, metadata_exists=None):
     """Keep first-storage age and current outgoing links atomic with a document write.
 
-    Old databases acquire their age when first indexed. Embedded model or
-    provider timestamps cannot establish when that particular archive was saved.
+    Embedded model timestamps cannot establish when the archive was saved.
     Mutable pointers retain their first-storage age but are never expiry candidates.
     A caller may supply a presence check from the same serialized writer transaction.
     """
@@ -291,6 +275,6 @@ def forget_documents(connection, namespace, names):
         )
 
 
-def forget_value(connection, digest):
-    """Remove links only after their shared original-plan leaf becomes unreachable."""
-    _replace_links(connection, VALUE_OWNER, "", {digest: set()})
+def forget_plan_value_page(connection, identities):
+    """Release the references of one bounded page of unreachable plan leaves."""
+    _replace_links(connection, VALUE_OWNER, "", {identity: set() for identity in identities})

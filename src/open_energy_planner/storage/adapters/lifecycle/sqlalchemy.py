@@ -23,23 +23,20 @@ from open_energy_planner.storage.adapters.lifecycle.files import atomic_json
 from open_energy_planner.storage.adapters.lifecycle.schema import (
     ACTIVATION_CONTEXTS,
     ACTIVATIONS,
-    ARCHIVE_INCOMING_INDEXES,
     FIELD_LENGTH,
     IDENTITY_LENGTH,
-    META,
     PARTS,
     PLAN_CONTEXTS,
     PLANS,
     RECORDS,
-    SCHEMA,
     STATE,
     VALUES,
 )
 from open_energy_planner.storage.adapters.payloads import decode_payload, encode_payload
 
+from .schema_versions import prepare_archive_schema
 from .transactions import lifecycle_transaction
 
-SCHEMA_VERSION = 1
 SQLITE_BUSY_TIMEOUT_SECONDS = 5
 SQLITE_BUSY_TIMEOUT_MS = SQLITE_BUSY_TIMEOUT_SECONDS * 1000
 CONNECT_TIMEOUT_SECONDS = 5
@@ -253,25 +250,10 @@ class SqlPlanRepository:
 
     def _restore_archive_state(self, recorded):
         """Restore schema and active state while their database transaction remains open."""
-        SCHEMA.create_all(self.engine)
-        # create_all does not add indexes to already existing tables.
-        for index in ARCHIVE_INCOMING_INDEXES:
-            index.create(self.engine, checkfirst=True)
         with lifecycle_transaction(self.engine) as connection:
             required = bool(recorded)
-            self._check_archive_schema(connection, required=required)
+            prepare_archive_schema(connection, required=required)
             self._load_active_state(connection, required=required)
-
-    @staticmethod
-    def _check_archive_schema(connection, *, required):
-        """Reject lost or unsupported metadata before reading any active state."""
-        version = connection.scalar(select(META.c.version).where(META.c.id == STATE_KEY))
-        if version is None:
-            if required:
-                raise OSError("Active archive metadata is missing. Restore it before starting")
-            connection.execute(META.insert().values(id=STATE_KEY, version=SCHEMA_VERSION))
-        elif version != SCHEMA_VERSION:
-            raise ValueError("Unsupported archive schema version")
 
     def _load_active_state(self, connection, *, required):
         """Load the retained plan with the original identity and state in the same read."""
@@ -383,7 +365,7 @@ class SqlPlanRepository:
 
     @staticmethod
     def _context_row(plan):
-        """Prepare the immutable context shared by publication and legacy backfill."""
+        """Pack an independently verifiable immutable calculation context at publication."""
         controls = plan.get("forecast_quality_controlled", [])
         context = historical_context(plan)
         return {
@@ -396,51 +378,6 @@ class SqlPlanRepository:
             "payload": encode_payload(canonical(context)),
             "payload_hash": digest(context),
         }
-
-    def preserve_history(self, *, limit=16):
-        """Backfill a bounded batch of original contexts and activation identities before any thinning.
-
-        New publications already write these projections atomically. Old plans
-        remain untouched until their context and every activation identity are
-        durably preserved. Repeated calls safely resume an interrupted upgrade.
-        """
-        with lifecycle_transaction(self.engine) as connection:
-            missing = connection.execute(
-                select(PLANS.c.plan_id, PLANS.c.record_ref)
-                .select_from(
-                    PLANS.outerjoin(PLAN_CONTEXTS, PLANS.c.plan_id == PLAN_CONTEXTS.c.plan_id)
-                )
-                .where(PLAN_CONTEXTS.c.plan_id.is_(None))
-                .order_by(PLANS.c.generated_at, PLANS.c.plan_id)
-                .limit(limit)
-            ).all()
-            if missing:
-                context_rows = [
-                    self._context_row(self._read_referenced_plan(connection, identity, reference))
-                    for identity, reference in missing
-                ]
-                connection.execute(PLAN_CONTEXTS.insert(), context_rows)
-            activations = (
-                connection.execute(
-                    select(ACTIVATIONS.c.activated_at, ACTIVATIONS.c.plan_id)
-                    .select_from(
-                        ACTIVATIONS.join(
-                            PLAN_CONTEXTS, ACTIVATIONS.c.plan_id == PLAN_CONTEXTS.c.plan_id
-                        ).outerjoin(
-                            ACTIVATION_CONTEXTS,
-                            ACTIVATIONS.c.activated_at == ACTIVATION_CONTEXTS.c.activated_at,
-                        )
-                    )
-                    .where(ACTIVATION_CONTEXTS.c.activated_at.is_(None))
-                    .order_by(ACTIVATIONS.c.activated_at)
-                    .limit(limit)
-                )
-                .mappings()
-                .all()
-            )
-            if activations:
-                connection.execute(ACTIVATION_CONTEXTS.insert(), [dict(row) for row in activations])
-        return {"contexts": len(missing), "activations": len(activations)}
 
     def save(self):
         """Commit a complete archive and active pointer atomically. Restore memory on failed publication."""
@@ -464,6 +401,25 @@ class SqlPlanRepository:
             if isinstance(error, SQLAlchemyError):
                 raise OSError("Archive transaction failed. No new plan was published") from None
             raise
+
+    def record_plan_acknowledgement(self, plan_id):
+        """Record receipt of the active plan under the app lock without rewriting plan evidence."""
+        committed = {**self._committed, "acknowledged_plan": plan_id}
+        state = {key: value for key, value in committed.items() if key != "plan"}
+        payload = encode_payload(canonical(state))
+        try:
+            with lifecycle_transaction(self.engine) as connection:
+                result = connection.execute(
+                    STATE.update()
+                    .where(STATE.c.id == STATE_KEY, STATE.c.plan_id == plan_id)
+                    .values(payload=payload)
+                )
+                if result.rowcount != 1:
+                    raise OSError("Archive no longer retains the acknowledged plan")
+        except SQLAlchemyError:
+            raise OSError("Archive transaction failed. The plan receipt was not recorded") from None
+        self._committed = committed
+        self.state["acknowledged_plan"] = plan_id
 
     def _record_activation(self, connection, plan, plan_id):
         """Append the durable command transition and its historical context before moving the pointer."""
@@ -685,16 +641,9 @@ class SqlPlanRepository:
             query = select(PLAN_CONTEXTS).where(PLAN_CONTEXTS.c.plan_id == plan_id)
             with self.engine.connect() as connection:
                 row = connection.execute(query).mappings().first()
-            if row is None:
-                with lifecycle_transaction(self.engine) as connection:
-                    # A competing lazy reader or backfill may have created it while we waited.
-                    row = connection.execute(query).mappings().first()
-                    if row is None:
-                        plan = self._read_plan(connection, plan_id)
-                        if plan is None:
-                            return None
-                        self._write_context(connection, plan)
-                        return historical_context(plan)
+                if row is None:
+                    plan = self._read_plan(connection, plan_id)
+                    return historical_context(plan) if plan is not None else None
             if row["payload"] is None:
                 return None
             context = json.loads(decode_payload(row["payload"]))

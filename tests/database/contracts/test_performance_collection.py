@@ -44,8 +44,8 @@ def _functional_variants(cases):
     return Counter(case.partition("[")[0].rsplit("::", 1)[1] for case in cases if "[" in case)
 
 
-def test_real_collection_partitions_volume_cases_without_losing_index_repair():
-    """All twelve four-backend volume variants collect only in performance while small index repairs stay functional."""
+def test_real_collection_partitions_volume_cases_without_losing_index_checks():
+    """All twelve four-backend volume variants collect only in performance while small index checks stay functional."""
     environment = {
         **os.environ,
         "PYTHONPATH": str(ROOT / "src"),
@@ -63,6 +63,6 @@ def test_real_collection_partitions_volume_cases_without_losing_index_repair():
     assert functional.isdisjoint(performance)
 
     variants = _functional_variants(functional)
-    assert variants["test_existing_scoring_index_is_repaired_without_changing_evidence"] == 8
+    assert variants["test_price_read_leaves_existing_scoring_index_and_evidence_intact"] == 4
     assert variants["test_compact_price_history_keeps_latest_buckets_and_excludes_old_errors"] == 8
     assert variants["test_sparse_multi_year_query_preserves_year_bounds_and_bounded_details"] == 4

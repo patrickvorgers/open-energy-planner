@@ -24,7 +24,7 @@ Open Energy Planner (OEP) is a local **home energy management system (HEMS) for 
 
 ## Install in Home Assistant
 
-OEP needs two parts: the **integration** connects to Home Assistant, and the **app** runs the planner and its interface. Install both using the steps below. You do not need HACS, Python, a source checkout or a manually created Home Assistant access token.
+Open Energy Planner has two parts. The **app** calculates the plan and provides the planning interface. The **Home Assistant integration** reads measurements from your installation and automatically manages the virtual devices and entities for your configured equipment. These devices are how the app publishes its plan to Home Assistant. Install the integration through Home Assistant Marketplace and the app through the Home Assistant app store using the steps below. The setup uses your existing Home Assistant login.
 
 ### Before you start
 
@@ -77,6 +77,7 @@ OEP brings the following energy management system (EMS) capabilities together in
 | What you already have or need | How OEP uses it | What you can do with it |
 |---|---|---|
 | A configured Home Assistant Energy dashboard | Reuses selected grid, solar, battery and individual-consumer sources and supported panel metadata | Confirm detected sources and add planning limits instead of entering every meter again |
+| Home Assistant automations or local controllers | The integration automatically creates and updates virtual devices and entities that expose the plan's targets, modes and permissions | Select the provided sensors directly in your automations without creating template sensors |
 | Energy-sensor history | Reconstructs household use, builds weekday/hour demand patterns, learns supported appliance cycles and evaluates weather-sensitive candidates | Start with an annual estimate, then inspect predictions and their measured evidence as history becomes usable |
 | A dynamic electricity contract | Applies dated import/export formulas, negative prices and separate conditional export bonuses | Model the marginal rates and bonus restrictions that actually influence your plan |
 | Batteries and solar on different inverters | Models separate batteries, shared hybrid converters, AC/DC routes, losses, reserves and connection limits | Plan with your installation topology rather than treating every battery as an ideal energy bucket |
@@ -131,7 +132,9 @@ Worked Dutch examples cover Zonneplan, NextEnergy and Budget Energie bonus struc
 
 The target horizon is 48 hours in quarter-hour decisions when inputs cover it. Planning compares the optimizer with ordinary battery self-consumption and a without-battery baseline under the same original inputs. It accounts for configured losses, wear and remaining stored-energy value. Separate **Savings** and **Forecast quality** views answer different questions using retained evidence.
 
-The calculation app runs separately from Home Assistant. The integration exchanges measurements and publishes virtual advice. Your automation/controller implements physical actions. An accepted command proves receipt, not execution. Missing measurements remain unknown and expired commands become unavailable.
+The app sends the current plan to the integration, which publishes targets, modes and permissions on its virtual devices. For example, a battery automation reads **Control mode** first. In `fixed_power`, the battery’s **Power target** gives signed DC watts. In `follow_grid_target`, that sensor reports `unknown` with `applicable: false`, and the automation follows the Grid device’s target. The integration creates these entities and updates them as your configuration changes, so you can select them directly in Home Assistant without creating template sensors. See the [virtual device and sensor guide](docs/users/virtual-device-sensors.md).
+
+Your own Home Assistant automations or local controllers translate the plan into physical actions and enforce equipment safety. An accepted command confirms receipt. Missing measurements remain unknown and expired commands become unavailable.
 
 ## Get your first plan
 

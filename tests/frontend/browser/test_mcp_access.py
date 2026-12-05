@@ -24,7 +24,7 @@ def test_access_mcp_access_shows_each_token_once_and_revokes(app_page):
     expect(panel.locator("#mcp-status")).to_have_text("Manual MCP access is disabled.")
     expect(panel.locator("#mcp-url")).to_have_value(url + "/mcp")
     expect(panel.get_by_label("New read token")).to_be_hidden()
-    instance_id = panel.locator("#mcp-installation-id").inner_text()
+    expect(panel.get_by_text("Installation ID", exact=True)).to_have_count(0)
     panel.get_by_role("button", name="Enable and create token").click()
     token = panel.get_by_label("New read token")
     expect(token).to_be_visible()
@@ -41,7 +41,6 @@ def test_access_mcp_access_shows_each_token_once_and_revokes(app_page):
     expect(panel.locator("#mcp-copy-status")).to_have_text("Copy the selected Setup prompt.")
     page.reload()
     _sign_in(page)
-    expect(panel.locator("#mcp-installation-id")).to_have_text(instance_id)
     expect(token).to_be_hidden()
     panel.get_by_role("button", name="Replace token").click()
     expect(token).to_be_visible()
@@ -87,10 +86,20 @@ def test_ingress_mcp_address_uses_the_mapped_lan_port(app_page):
 
 
 @pytest.mark.parametrize("app_site", ["ingress"], indirect=True)
-def test_https_access_requires_this_installation_and_keeps_manual_host_editable(app_page):
+def test_https_access_requires_this_installation_and_keeps_manual_host_editable(
+    app_page, monkeypatch
+):
     """Offer OAuth only on a verified HTTPS resource, retaining a prefilled manual URL."""
     from urllib.parse import urlsplit
 
+    from open_energy_planner.mcp import network_settings
+
+    async def primary_addresses(_token):
+        """Return synthetic primary-interface data in Supervisor's address format."""
+        return ["192.168.10.31/24", "192.168.10.32/24", "fe80::31/64", "fd12:3456::31/64"]
+
+    monkeypatch.setenv("SUPERVISOR_TOKEN", "synthetic-supervisor-token")
+    monkeypatch.setattr(network_settings, "primary_network_addresses", primary_addresses)
     page, app_url = app_page
     origin = "https://home.example.test"
     resource = "/api/open_energy_planner/mcp"
@@ -205,15 +214,26 @@ def test_https_access_requires_this_installation_and_keeps_manual_host_editable(
     scope.select_option("local")
     allowed = panel.get_by_label("Allowed local networks")
     expect(allowed).to_be_visible()
-    allowed.fill("0.0.0.0/0")
-    panel.get_by_role("button", name="Save network access").click()
-    expect(panel.locator("#mcp-network-status")).to_contain_text("Enter up to 16 private networks")
-    allowed.fill("192.168.10.0/24")
+    expect(allowed).to_have_value("192.168.10.0/24, fd12:3456::/64")
+    expect(panel.get_by_text("Review the networks detected by Home Assistant.")).to_be_visible()
+    expect(panel.get_by_text("Separate private subnets with commas", exact=False)).to_be_visible()
+    allowed.fill("192.168.11.0/24,10.20.0.0/24")
     panel.get_by_role("button", name="Save network access").click()
     expect(panel.locator("#mcp-network-status")).to_have_text("Network access saved.")
+    allowed.fill("0.0.0.0/0")
+    panel.get_by_role("button", name="Save network access").click()
+    expect(panel.locator("#mcp-network-status")).to_contain_text("Network access was not saved.")
+    expect(allowed).to_have_value("0.0.0.0/0")
+    expect(allowed).to_have_attribute("aria-invalid", "true")
+    expect(allowed).to_be_focused()
+    assert allowed.evaluate("(field) => field.validationMessage").startswith(
+        "Network access was not saved."
+    )
+    allowed.fill("192.168.11.0/24")
+    assert allowed.evaluate("(field) => field.validationMessage") == ""
     page.reload()
     expect(scope).to_have_value("local")
-    expect(allowed).to_have_value("192.168.10.0/24")
+    expect(allowed).to_have_value("192.168.11.0/24, 10.20.0.0/24")
     _recover_network_access(page, panel, origin + resource)
     page.evaluate(
         "handle => sessionStorage.setItem('open-energy-planner:mcp-consent', handle)", handle_id

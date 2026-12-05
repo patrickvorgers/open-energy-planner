@@ -153,6 +153,30 @@ async def _discovery(client):
     assert "/.well-known/oauth-protected-resource" + RESOURCE_PATH in rejected["challenge"]
 
 
+@pytest.mark.parametrize(
+    "body", [[], {"operation": "server", "origin": "http://home.example.test"}]
+)
+def test_oauth_bridge_requires_an_object_with_an_https_origin(tmp_path, body):
+    """Reject malformed transport documents while retaining discovery for the paired origin."""
+
+    async def scenario():
+        app = create_app(
+            tmp_path,
+            _ADMIN["Authorization"].split()[-1],
+            solver=ImmediateSolver(),
+            ingress_peer="127.0.0.1",
+        )
+        async with TestClient(TestServer(app)) as client:
+            async with client.post(BRIDGE_PATH, headers=_BRIDGE, json=body) as response:
+                assert response.status == 200
+                reply = await response.json()
+            assert reply == {"status": 400, "body": {"error": "invalid_target"}, "challenge": None}
+            discovery = await _bridge(client, "server", origin="https://HOME.EXAMPLE.TEST/")
+            assert discovery["body"]["issuer"] == _ISSUER + "/api/open_energy_planner/oauth"
+
+    asyncio.run(scenario())
+
+
 async def _authorized_clients(client):
     """Expose the current client names only through authenticated ingress."""
     async with client.get(CONSENT_PATH, headers=_ADMIN) as response:

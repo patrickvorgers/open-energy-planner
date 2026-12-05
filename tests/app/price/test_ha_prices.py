@@ -7,11 +7,15 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from open_energy_planner.activities.events import Events, Health
 from open_energy_planner.prices.adapters.home_assistant import AutomaticPublishedPrices
 from open_energy_planner.prices.adapters.nord_pool import NordPoolPrices
 from open_energy_planner.prices.model import PricesUnavailable
 from open_energy_planner.prices.service import PriceService, PublicationSchedule
+from open_energy_planner.prices.storage.adapters.store import PriceStore
+from open_energy_planner.storage.adapters.activities import ActivityStore
 from tests.app.price.test_prices import published
+from tests.database.support.archive import make_store
 
 
 class MemoryStore:
@@ -60,7 +64,7 @@ def response(source, day, now, *, value=-50):
 
 
 @pytest.mark.parametrize("day, hours", [(date(2026, 3, 29), 23), (date(2026, 10, 25), 25)])
-def test_ha_day_uses_existing_admission_and_keeps_dst_negative_prices(day, hours):
+def test_ha_day_uses_existing_admission_and_keeps_dst_negative_prices(day, hours, tmp_path):
     """HA values convert once to EUR/kWh and preserve the full 23/25-hour delivery day."""
 
     async def scenario():
@@ -68,17 +72,37 @@ def test_ha_day_uses_existing_admission_and_keeps_dst_negative_prices(day, hours
         now = datetime.combine(day, datetime.min.time(), UTC)
         direct = AsyncMock()
         source = AutomaticPublishedPrices("NL", direct)
-        store = MemoryStore()
+        store = make_store(tmp_path, PriceStore)
         service = PriceService("NL", source, None, store)
-        await service.refresh(now)
-        body = report(source, now)
-        body["responses"] = [response(source, day, now)]
-        source.receive(body, now)
-        service.attempts.clear()
-        await service.refresh(now)
+        service.events = Events(ActivityStore(store.documents.engine), lambda: now)
+        owner = service.activity_owner(source)
+        try:
+            await service.refresh(now)
+            (pending,) = service.activity_requests.values()
+            assert service.events.health[owner]["state"] == Health.UNKNOWN
+            assert (
+                "Waiting for the requested Home Assistant price delivery"
+                in (service.events.running[pending]["detail"])
+            )
+            body = report(source, now)
+            body["responses"] = [response(source, day, now)]
+            source.receive(body, now)
+            service.attempts.clear()
+            await service.refresh(now)
+        finally:
+            await service.events.close()
         assert service.complete(day)
-        assert len(store.series[0].points) == hours
-        assert {point.value for point in store.series[0].points} == {-0.05}
+        (accepted,) = store.load()
+        assert len(accepted.points) == hours
+        assert {point.value for point in accepted.points} == {-0.05}
+        assert service.events.health[owner]["state"] == Health.AVAILABLE
+        assert not service.activity_requests and not service.events.running
+        (completed,) = (
+            frame["value"]
+            for frame in service.events.replay
+            if frame["topic"] == "activity" and frame["value"]["state"] == "completed"
+        )
+        assert completed["id"] == pending
         direct.fetch_day.assert_not_awaited()
 
     asyncio.run(scenario())

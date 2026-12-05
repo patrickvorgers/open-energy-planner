@@ -12,6 +12,7 @@ import re
 import shutil
 import socket
 import subprocess
+from functools import cache
 from http.client import HTTPException
 from pathlib import Path
 from time import monotonic, sleep
@@ -25,8 +26,6 @@ from script.release.verify_deployment import verify
 from script.supervisor import dev_bundle
 from script.supervisor.platform_images import platform_pin
 
-SUPERVISOR_IMAGE, SUPERVISOR_VERSION = platform_pin("supervisor")
-CORE_IMAGE, CORE_VERSION = platform_pin("core")
 APP_SLUG = "local_open_energy_planner"
 SUPERVISOR_ROOT = Path("/mnt/supervisor")
 DEVELOPER_ROOT = SUPERVISOR_ROOT / "oep-dev"
@@ -40,6 +39,12 @@ STORE_RELOAD_TIMEOUT_SECONDS = 180
 MAX_STORE_RESPONSE_BYTES = 65536
 PRIVATE_SUPERVISOR_ADDRESS = "172.30.32.2"
 DOCKER = ["docker", "--host", "unix:///run/docker.sock"]
+
+
+@cache
+def _pinned_platform(service):
+    """Load platform recipe pins only for platform operations, once per process."""
+    return platform_pin(service)
 
 
 class IsolationError(RuntimeError):
@@ -263,12 +268,13 @@ def prepare_core_image():
     configuration = SUPERVISOR_ROOT / "homeassistant.json"
     if configuration.exists():
         return
-    run(*DOCKER, "pull", CORE_IMAGE)
-    tag = CORE_IMAGE.split("@", 1)[0]
-    run(*DOCKER, "tag", CORE_IMAGE, tag)
+    image, version = _pinned_platform("core")
+    run(*DOCKER, "pull", image)
+    tag = image.split("@", 1)[0]
+    run(*DOCKER, "tag", image, tag)
     configuration.write_text(
         json.dumps(
-            {"image": tag.rsplit(":", 1)[0], "version": CORE_VERSION, "override_image": True},
+            {"image": tag.rsplit(":", 1)[0], "version": version, "override_image": True},
             indent=2,
         )
         + "\n",
@@ -279,8 +285,8 @@ def prepare_core_image():
 def require_platform_images():
     """Reject running image bytes that differ from either reviewed platform digest without upgrading anything."""
     for container, image in (
-        ("homeassistant", CORE_IMAGE),
-        ("hassio_supervisor", SUPERVISOR_IMAGE),
+        ("homeassistant", _pinned_platform("core")[0]),
+        ("hassio_supervisor", _pinned_platform("supervisor")[0]),
     ):
         actual = run(*DOCKER, "inspect", "--format", "{{.Image}}", container)
         try:
@@ -370,7 +376,7 @@ def start_supervisor():
         "SUPERVISOR_SYSTEMD_JOURNAL_GATEWAYD_URL=http://172.30.32.1:19531/",
     ):
         arguments.extend(("--env", setting))
-    run(*arguments, SUPERVISOR_IMAGE)
+    run(*arguments, _pinned_platform("supervisor")[0])
 
 
 def read_app(app_url, token, route="setup"):
@@ -420,10 +426,10 @@ async def finish_setup():
         app_url=app_url, token=token
     ) as example_request:
         await provision_ha.provision(examples_journal=journal, example_request=example_request)
-    setup = read_app(app_url, token)
-    if not setup.get("annual_estimate", {}).get("days"):
+    estimate = read_app(app_url, token).get("annual_estimate")
+    if not isinstance(estimate, dict) or not estimate.get("days"):
         raise RuntimeError("Historical training inputs are not ready")
-    print(f"Simulated training history: {setup['annual_estimate']['days']} complete days.")
+    print(f"Simulated training history: {estimate['days']} complete days.")
 
 
 def _start_platform():
@@ -432,7 +438,7 @@ def _start_platform():
     start_supervisor()
     supervisor = wait_for(lambda: ha("supervisor", "info"), "Supervisor")
     print("Actual Supervisor is ready.", flush=True)
-    if supervisor["version"] != SUPERVISOR_VERSION:
+    if supervisor["version"] != _pinned_platform("supervisor")[1]:
         raise RuntimeError("Unexpected Supervisor version. No automatic platform change is allowed")
     ha("supervisor", "options", "--auto-update=false")
 
@@ -442,7 +448,7 @@ def _start_platform():
         return core if core.get("version") not in (None, "landingpage") else None
 
     core = wait_for(installed_core, "Home Assistant")
-    if core["version"] != CORE_VERSION:
+    if core["version"] != _pinned_platform("core")[1]:
         raise RuntimeError("Unexpected Core version. Review the development platform pins")
     wait_for(lambda: ha("info").get("state") == "running", "Supervisor startup completion")
     require_platform_images()
@@ -472,6 +478,8 @@ def main():
     """Provision the isolated local app once, preserving its storage and skipping unchanged rebuilds."""
     import fcntl
 
+    _pinned_platform("supervisor")
+    _pinned_platform("core")
     wait_for(require_private_engine, "the private Docker engine")
     print("Private development Docker engine verified.", flush=True)
     DEVELOPER_ROOT.mkdir(parents=True, exist_ok=True, mode=0o700)

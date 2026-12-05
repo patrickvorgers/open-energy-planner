@@ -33,7 +33,6 @@ from open_energy_planner.storage.adapters.lifecycle.sqlalchemy import (
     archive_engine,
 )
 from tests.database.support.backends import BACKENDS
-from tests.database.support.document_retention import finish_index
 from tests.database.support.solar import forecast_evidence
 
 NOW = datetime(2026, 7, 1, 12, tzinfo=UTC)
@@ -351,7 +350,6 @@ def test_legacy_inline_native_forecast_stays_exact_and_nonexpiring(archive):
             .values(created_at=(now - timedelta(days=31)).isoformat(timespec="microseconds"))
         )
     maintenance = SqlDocuments(archive, "savings")
-    finish_index(maintenance, now)
     for _attempt in range(4):
         maintain_documents(maintenance, now)
     retained = documents.read(name)["model_parameters"]

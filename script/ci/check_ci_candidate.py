@@ -3,10 +3,11 @@
 import json
 import re
 import sys
+from datetime import datetime
 from os import environ
 from pathlib import Path
 
-from script.ci.check_commit_signatures import GitHub, VerificationError, identity
+from script.ci.check_commit_signatures import GitHub, VerificationError, identity, sha
 from script.ci.pr_readiness import require_clear_formal_reviews, require_resolved_threads
 
 REQUEST_CI_LABEL = "ci: run"
@@ -31,6 +32,80 @@ PREREQUISITE_CHECKS = (
 )
 
 
+class ReadyCandidateParked(Exception):
+    """The ordinary Ready event is awaiting new RepoWise evidence or has a manual request."""
+
+
+def _ready_timestamp(value):
+    """Require the UTC timestamps used in the authenticated GitHub payloads."""
+    if not isinstance(value, str) or not re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", value):
+        raise VerificationError("Missing or invalid Ready/RepoWise timestamp")
+    return datetime.fromisoformat(value)
+
+
+def _ready_transition(event, repository, number, base, head, client):
+    """Bind the webhook to the latest distinct readiness transition for this revision."""
+    webhook_at = _ready_timestamp(event["pull_request"].get("updated_at"))
+    owner, name = repository.split("/")
+    result = client.post(
+        "graphql",
+        {
+            "query": """
+        query ReadyTransition($owner: String!, $name: String!, $number: Int!) {
+          repository(owner: $owner, name: $name) {
+            pullRequest(number: $number) {
+              headRefOid baseRefOid isDraft
+              labelsApplied: timelineItems(last: 100, itemTypes: [LABELED_EVENT]) {
+                pageInfo { hasPreviousPage }
+                nodes { ... on LabeledEvent { createdAt label { name } } }
+              }
+              timelineItems(last: 2, itemTypes: [READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT]) {
+                nodes {
+                  __typename
+                  ... on ReadyForReviewEvent { createdAt }
+                  ... on ConvertToDraftEvent { createdAt }
+                }
+              }
+            }
+          }
+        }
+        """,
+            "variables": {"owner": owner, "name": name, "number": number},
+        },
+    )
+    if result.get("errors"):
+        raise VerificationError("GitHub Ready transition evidence unavailable")
+    pr = result["data"]["repository"]["pullRequest"]
+    nodes = pr["timelineItems"]["nodes"]
+    current_revision = (pr["headRefOid"], pr["baseRefOid"], pr["isDraft"] is False)
+    if current_revision != (head, base, True):
+        raise VerificationError("Ready event is stale or its exact transition is ambiguous")
+    if not nodes or nodes[-1]["__typename"] != "ReadyForReviewEvent":
+        raise VerificationError("Ready event is stale or its exact transition is ambiguous")
+    observed_at = _ready_timestamp(nodes[-1]["createdAt"])
+    if observed_at != webhook_at or (
+        len(nodes) == 2 and _ready_timestamp(nodes[0]["createdAt"]) >= observed_at
+    ):
+        raise VerificationError("Ready event is stale or its exact transition is ambiguous")
+    _require_no_later_candidate_label(pr["labelsApplied"], webhook_at)
+    return webhook_at
+
+
+def _require_no_later_candidate_label(timeline, ready_at):
+    """Keep the deliberate same-epoch label request ahead of delayed Ready delivery."""
+    nodes = timeline["nodes"]
+    if not isinstance(nodes, list) or len(nodes) > 100:
+        raise VerificationError("Invalid Ready-epoch candidate-label evidence")
+    earlier = False
+    for event in nodes:
+        if _ready_timestamp(event["createdAt"]) < ready_at:
+            earlier = True
+        elif event["label"]["name"] == REQUEST_CI_LABEL:
+            raise ReadyCandidateParked
+    if timeline["pageInfo"]["hasPreviousPage"] is not False and not earlier:
+        raise VerificationError("Incomplete Ready-epoch candidate-label evidence")
+
+
 def require_included_base(repository, head, base, client):
     """Require the selected current main revision in the frozen head before final review."""
     comparison = client.get(f"repos/{repository}/compare/{base}...{head}?per_page=1")
@@ -43,6 +118,7 @@ def require_included_base(repository, head, base, client):
         raise VerificationError(
             "Include the current main in this PR and retest before final review"
         )
+    return comparison
 
 
 def _add_file_names(rows, names):
@@ -241,36 +317,24 @@ def provider_comment(comment, login, bot_id, app_id):
     )
 
 
-def _repowise_report_state(check_run):
-    """Parse only the trailing bounded state block from the check body."""
+def _repowise_report(check_run):
+    """Read the human report and its trailing bounded machine state."""
     output = check_run.get("output")
     report = output.get("text") if isinstance(output, dict) else None
     if not isinstance(report, str):
-        return None
+        return None, None
     # A report with no findings can begin with the metadata fence.
     normalized = "\n" + report.replace("\r\n", "\n").rstrip()
-    _, fence, state_block = normalized.rpartition("\n```json\n")
+    findings, fence, state_block = normalized.rpartition("\n```json\n")
     if not fence or not state_block.endswith("\n```"):
-        return None
+        return None, None
     state_json = state_block.removesuffix("\n```")
     if len(state_json) > MAX_REPOWISE_STATE_CHARACTERS:
-        return None
+        return None, None
     try:
-        return json.loads(state_json)
+        return json.loads(state_json), findings.strip()
     except ValueError:
-        return None
-
-
-def repowise_summary_matches(check_run, head, base):
-    """Bind the selected app's published check output to its head, base and run."""
-    state = _repowise_report_state(check_run)
-    if not isinstance(state, dict) or type(state.get("run")) is not int:
-        return False
-    return (state.get("head"), state.get("base"), state["run"]) == (
-        head,
-        base,
-        check_run["id"],
-    )
+        return None, None
 
 
 def recorded_repowise_disposition(comment, marker, author_ids):
@@ -285,14 +349,117 @@ def recorded_repowise_disposition(comment, marker, author_ids):
     return first.rstrip("\r") == marker and bool(explanation.strip())
 
 
-def require_repowise_scan(checks, head, base):
-    """Return the latest successful RepoWise check ID with matching app output."""
+def _repowise_readme_skip(output, state):
+    """Recognize the app's recorded no-code scope result and reject setup skips."""
+    counts = state.get("open")
+    return (
+        output.get("title") == "Not reviewed: no changed files in scope"
+        and output.get("summary") == "Every changed file is ignored or not code."
+        and state.get("status") == "skipped"
+        and state.get("setup_state") == "ok"
+        and state.get("threads") == []
+        and isinstance(counts, dict)
+        and set(counts) == {"p0", "p1", "p2", "p3"}
+        and all(type(value) is int and value == 0 for value in counts.values())
+    )
+
+
+def _repowise_report_evidence(output, state, findings):
+    """Compare the reviewed content independently of JSON layout and line endings."""
+    summary = (output.get("title"), output.get("summary"))
+    if any(value is not None and not isinstance(value, str) for value in summary):
+        raise VerificationError("Invalid RepoWise report title or summary")
+    visible = tuple((value or "").replace("\r\n", "\n").strip() for value in summary)
+    return visible, findings, json.dumps(state, sort_keys=True, separators=(",", ":"))
+
+
+def _repowise_scan(checks, head, base, *, ready_at=None):
+    """Return the latest matching scan, its README scope requirement and report evidence."""
     latest = latest_check(checks, "Repowise review", REPOWISE_APP_ID)
-    if not latest or (latest.get("status"), latest.get("conclusion")) != ("completed", "success"):
+    status = latest.get("status") if latest else None
+    if status != "completed":
+        if ready_at is not None and status in {
+            "queued",
+            "in_progress",
+            "pending",
+            "requested",
+            "waiting",
+        }:
+            raise ReadyCandidateParked
         raise VerificationError("Wait for the current-head RepoWise scan to finish successfully")
-    if not repowise_summary_matches(latest, head, base):
+    conclusion = latest.get("conclusion")
+    if conclusion not in {"success", "neutral"}:
+        raise VerificationError("Wait for the current-head RepoWise scan to finish successfully")
+    state, findings = _repowise_report(latest)
+    if (
+        not isinstance(state, dict)
+        or type(state.get("run")) is not int
+        or (state.get("head"), state.get("base"), state.get("run")) != (head, base, latest["id"])
+    ):
         raise VerificationError("Missing or invalid RepoWise check output for this head and base")
-    return latest["id"]
+    output = latest["output"]
+    report = _repowise_report_evidence(output, state, findings)
+    needs_scope = conclusion == "neutral"
+    acceptable_scope = (
+        _repowise_readme_skip(output, state) if needs_scope else state.get("status") != "skipped"
+    )
+    if not acceptable_scope:
+        raise VerificationError("Wait for the current-head RepoWise scan to finish successfully")
+    completed_at = _ready_scan_completion(latest, ready_at) if ready_at is not None else None
+    return latest["id"], needs_scope, report, completed_at
+
+
+def _ready_scan_completion(scan, ready_at):
+    """Prove the completed scan belongs to this Ready epoch and can be dispositioned."""
+    started_at = _ready_timestamp(scan.get("started_at"))
+    if started_at <= ready_at:
+        raise ReadyCandidateParked
+    completed_at = _ready_timestamp(scan.get("completed_at"))
+    if completed_at < started_at:
+        raise VerificationError("RepoWise completion precedes scan start")
+    return completed_at
+
+
+def _root_readme_blob(repository, revision, client):
+    """Resolve the regular README blob through the exact Git commit and root tree."""
+    commit = client.get(f"repos/{repository}/git/commits/{revision}")
+    if commit.get("sha") != revision or not isinstance(commit.get("tree"), dict):
+        raise VerificationError("Invalid RepoWise README scope commit")
+    tree_sha = sha(commit["tree"].get("sha"))
+    tree = client.get(f"repos/{repository}/git/trees/{tree_sha}")
+    rows = tree.get("tree")
+    if (
+        tree.get("sha") != tree_sha
+        or tree.get("truncated") is not False
+        or not isinstance(rows, list)
+    ):
+        raise VerificationError("Invalid RepoWise README scope tree")
+    entries = [row for row in rows if isinstance(row, dict) and row.get("path") == "README.md"]
+    if len(entries) != 1 or (entries[0].get("type"), entries[0].get("mode")) != ("blob", "100644"):
+        raise VerificationError("RepoWise scope skip requires a regular root README.md")
+    return sha(entries[0].get("sha"))
+
+
+def _require_readme_scope(current, comparison, repository, client):
+    """Accept scope evidence only for a complete one-file README content edit."""
+    files = comparison.get("files")
+    count = current.get("changed_files")
+    if type(count) is not int or count != 1 or not isinstance(files, list) or len(files) != 1:
+        raise VerificationError("RepoWise scope skip requires exactly one modified root README.md")
+    file = files[0]
+    if not isinstance(file, dict) or (
+        file.get("filename"),
+        file.get("status"),
+        file.get("previous_filename"),
+    ) != (
+        "README.md",
+        "modified",
+        None,
+    ):
+        raise VerificationError("RepoWise scope skip requires exactly one modified root README.md")
+    head, base = current["head"]["sha"], current["base"]["sha"]
+    if _root_readme_blob(repository, base, client) == _root_readme_blob(repository, head, client):
+        raise VerificationError("RepoWise scope skip requires a README.md content edit")
 
 
 def repowise_disposition_author_ids(current):
@@ -306,26 +473,43 @@ def repowise_disposition_author_ids(current):
     ]
 
 
-def require_repowise_disposition(checks, comments, current):
-    """Return the exact scan ID once its findings have an author or owner disposition."""
+def require_repowise_disposition(
+    checks, comments, current, comparison, repository, client, *, ready_at=None
+):
+    """Return the exact scan identity and scope after checking the author or owner disposition."""
     head, base = current["head"]["sha"], current["base"]["sha"]
-    check_id = require_repowise_scan(checks, head, base)
+    accepted_scan = _repowise_scan(checks, head, base, ready_at=ready_at)
+    check_id, needs_scope, _, completed_at = accepted_scan
+    if needs_scope:
+        _require_readme_scope(current, comparison, repository, client)
     author_ids = repowise_disposition_author_ids(current)
     marker = f"<!-- oep-repowise-disposition:{head}:{base}:{check_id} -->"
-    if not any(recorded_repowise_disposition(comment, marker, author_ids) for comment in comments):
+    if not any(
+        recorded_repowise_disposition(comment, marker, author_ids)
+        and (completed_at is None or _ready_timestamp(comment.get("created_at")) >= completed_at)
+        for comment in comments
+    ):
+        if ready_at is not None:
+            raise ReadyCandidateParked
         raise VerificationError(
             "Record the RepoWise disposition for the current head, base and scan"
         )
-    return check_id
+    return accepted_scan
 
 
-def require_unchanged_repowise_scan(repository, head, base, client, accepted_scan_id):
-    """Reject a newer or invalid app result published while other gate checks ran."""
-    if accepted_scan_id is None:
+def require_unchanged_repowise_scan(
+    repository, head, base, client, accepted_scan, *, ready_at=None
+):
+    """Reject new or changed report evidence published during the other gate checks."""
+    if accepted_scan is None:
         return
-    latest_scan_id = require_repowise_scan(current_checks(repository, head, client), head, base)
-    if latest_scan_id != accepted_scan_id:
-        raise VerificationError("RepoWise scanned this revision again. Review the replacement scan")
+    latest_scan = _repowise_scan(
+        current_checks(repository, head, client), head, base, ready_at=ready_at
+    )
+    if ready_at is not None and latest_scan[0] != accepted_scan[0]:
+        raise ReadyCandidateParked
+    if latest_scan != accepted_scan:
+        raise VerificationError("RepoWise report changed. Review the current scan output")
 
 
 def _require_codex_completion_fields(state):
@@ -480,23 +664,40 @@ def check(event, repository, client):
         return current
 
     current = current_pr()
-    require_included_base(repository, head, base, client)
+    comparison = require_included_base(repository, head, base, client)
     file_count = changed_files(repository, number, current, client)
     checks = current_checks(repository, head, client)
     require_prerequisites(checks)
-    accepted_scan_id = None
-    if current.get("user", {}).get("login") != "dependabot[bot]":
+    reviewed = current.get("user", {}).get("login") != "dependabot[bot]"
+    if reviewed:
         require_automated_review(checks, repository, number, head, client)
-        accepted_scan_id = require_repowise_disposition(
-            checks, review_comments(repository, number, client), current
-        )
     require_resolved_threads(repository, number, client)
     require_clear_formal_reviews(repository, number, head, base, client)
+    admitted = head
+    accepted = ready_at = None
+    if reviewed:
+        try:
+            if event["action"] == "ready_for_review":
+                ready_at = _ready_transition(event, repository, number, base, head, client)
+            accepted = require_repowise_disposition(
+                checks,
+                review_comments(repository, number, client),
+                current,
+                comparison,
+                repository,
+                client,
+                ready_at=ready_at,
+            )
+        except ReadyCandidateParked:
+            admitted = None
     final_count = current_pr().get("changed_files")
     if type(final_count) is not int or final_count != file_count:
         raise VerificationError("PR file count changed during admission")
-    require_unchanged_repowise_scan(repository, head, base, client, accepted_scan_id)
-    return head
+    try:
+        require_unchanged_repowise_scan(repository, head, base, client, accepted, ready_at=ready_at)
+    except ReadyCandidateParked:
+        return None
+    return admitted
 
 
 def main():
@@ -514,6 +715,11 @@ def main():
                 else "Candidate evidence unavailable or invalid."
             )
             return 1
+        if head is None:
+            with Path(environ["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
+                output.write("parked=true\n")
+            print("Ready candidate parked for updated RepoWise evidence or a newer manual request.")
+            return 0
         print(f"Reviewed candidate admitted: {head}, base: {event['pull_request']['base']['sha']}")
     return 0
 

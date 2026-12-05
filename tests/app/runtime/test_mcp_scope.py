@@ -157,6 +157,33 @@ def test_activity_cursor_and_current_work(tmp_path):
     asyncio.run(scenario())
 
 
+async def _verify_ev_selection(client, token):
+    """Distinguish a vehicle, its assigned point, an idle point and unfiltered EV evidence."""
+    vehicle = (await _call(client, token, "get_device_status", kind="ev", device_id="vehicle"))[
+        "structuredContent"
+    ]
+    assert vehicle["vehicles"][0]["actual"]["soc"] == 55
+    assert vehicle["points"][0]["schedule"]["predicted_soc"] == 72
+    assert vehicle["points"][0]["schedule"]["shortfall_kwh"] == 4.8
+    point = (await _call(client, token, "get_device_status", kind="ev", device_id="charge-point"))[
+        "structuredContent"
+    ]
+    assert point == vehicle
+    idle = (await _call(client, token, "get_device_status", kind="ev", device_id="idle-point"))[
+        "structuredContent"
+    ]
+    assert [point["id"] for point in idle["points"]] == ["idle-point"]
+    assert idle["vehicles"] == []
+    assert idle["timeline"] is None
+    missing = (await _call(client, token, "get_device_status", kind="ev", device_id="unknown"))[
+        "structuredContent"
+    ]
+    assert missing["points"] == missing["vehicles"] == []
+    assert missing["timeline"] is None
+    all_devices = (await _call(client, token, "get_device_status", kind="ev"))["structuredContent"]
+    assert [vehicle["id"] for vehicle in all_devices["vehicles"]] == ["vehicle"]
+
+
 def test_device_question_answers_keep_predictions_and_commands_separate(tmp_path):
     """Selected devices expose expected outcomes and omit command claims."""
 
@@ -243,21 +270,7 @@ def test_device_question_answers_keep_predictions_and_commands_separate(tmp_path
         )
         async with TestClient(TestServer(app)) as client:
             token = (await _settings(client, "POST"))["token"]
-            ev = (await _call(client, token, "get_device_status", kind="ev", device_id="vehicle"))[
-                "structuredContent"
-            ]
-            assert ev["vehicles"][0]["actual"]["soc"] == 55
-            assert ev["points"][0]["schedule"]["predicted_soc"] == 72
-            assert ev["points"][0]["schedule"]["shortfall_kwh"] == 4.8
-            idle = (
-                await _call(client, token, "get_device_status", kind="ev", device_id="idle-point")
-            )["structuredContent"]
-            assert [point["id"] for point in idle["points"]] == ["idle-point"]
-            assert idle["vehicles"] == []
-            all_devices = (await _call(client, token, "get_device_status", kind="ev"))[
-                "structuredContent"
-            ]
-            assert [vehicle["id"] for vehicle in all_devices["vehicles"]] == ["vehicle"]
+            await _verify_ev_selection(client, token)
             boiler = (
                 await _call(client, token, "get_device_status", kind="thermal", device_id="boiler")
             )["structuredContent"]

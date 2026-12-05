@@ -5,13 +5,13 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
+import highspy
 import pytest
 from sqlalchemy import create_engine
 
 from open_energy_planner.appliances.ev.model import EVWork, refine
 from open_energy_planner.installation.calibration import (
     BatteryCalibration,
-    available_charge_w,
     forecast_hold_end,
 )
 from open_energy_planner.installation.model import (
@@ -227,16 +227,17 @@ def test_battery_source_and_permission_errors_precede_invalid_calibration(
 
 
 @pytest.mark.parametrize("interval_days", [1, 14, 180])
-def test_selected_interval_sets_the_actual_deadline(tracker, interval_days):
-    """The chosen 1, 14 or 180 days survives serialization and determines when charging becomes due."""
+def test_selected_interval_sets_the_target_and_planning_opening(tracker, interval_days):
+    """The chosen interval survives serialization and opens planning one day before the target."""
     settings, battery = configured(tracker, calibration_interval_days=interval_days)
     assert parse(json.loads(json.dumps(settings.record()))) == settings
     assert tracker.due_at(battery) == NOW + timedelta(days=interval_days)
     restored = BatteryCalibration(tracker.documents)
     assert restored.issue is None
     assert restored.due_at(battery) == NOW + timedelta(days=interval_days)
-    assert tracker.directive(battery, NOW, 4000) == (False, None)
-    assert tracker.directive(battery, NOW + timedelta(days=interval_days), 4000) == (True, None)
+    opening = restored.due_at(battery) - timedelta(hours=24)
+    assert restored.directive(battery, opening - timedelta(seconds=1)) == (False, None)
+    assert restored.directive(battery, opening) == (True, None)
 
 
 @pytest.mark.parametrize("timestamp_key", ["enabled_at", "completed_at", "hold_started_at"])
@@ -356,7 +357,7 @@ def test_natural_full_charge_enforces_hold_before_charging_window(tracker):
 
     settings, battery = configured(tracker)
     tracker.observe(settings, observation(NOW))
-    charge, hold_until = tracker.directive(battery, NOW, 4000)
+    charge, hold_until = tracker.directive(battery, NOW)
     original = problem(interval_count=2)
     unit = replace(
         original.batteries[0],
@@ -389,7 +390,7 @@ def test_calibration_is_only_planned_when_enabled(tracker, enabled):
     """Past the selected 180-day deadline, only opt-in charges through the expensive first quarter."""
     _settings, battery = configured(tracker, calibration_interval_days=180)
     selected = replace(battery, calibration_enabled=enabled)
-    charge, hold_until = tracker.directive(selected, NOW + timedelta(days=181), 4000)
+    charge, hold_until = tracker.directive(selected, NOW + timedelta(days=181))
     original = problem(interval_count=4)
     inputs = replace(
         original,
@@ -429,7 +430,7 @@ def test_completed_hold_does_not_restart_until_next_calibration_cycle(tracker):
         assert tracker.state["battery"]["hold_started_at"] is None
         assert tracker.state["battery"]["completed_at"] == completed.isoformat()
     tracker = BatteryCalibration(tracker.documents)
-    charge, hold_until = tracker.directive(battery, completed + timedelta(minutes=1), 4000)
+    charge, hold_until = tracker.directive(battery, completed + timedelta(minutes=1))
     original = problem(interval_count=2)
     inputs = replace(
         original,
@@ -452,7 +453,7 @@ def test_completed_hold_does_not_restart_until_next_calibration_cycle(tracker):
     assert (
         tracker.state["battery"]["hold_started_at"] == (next_due - timedelta(hours=4)).isoformat()
     )
-    assert tracker.directive(battery, next_due - timedelta(hours=4), 4000) == (
+    assert tracker.directive(battery, next_due - timedelta(hours=4)) == (
         False,
         next_due - timedelta(hours=1),
     )
@@ -493,7 +494,7 @@ def test_a_full_capture_after_a_gap_starts_a_new_hold_only_when_required(tracker
 
     restored = BatteryCalibration(tracker.documents)
     start = NOW if seconds == 300 else captured
-    assert restored.directive(battery, captured, 4000) == (False, start + timedelta(minutes=15))
+    assert restored.directive(battery, captured) == (False, start + timedelta(minutes=15))
     assert restored.state["battery"]["completed_at"] is None
 
 
@@ -530,29 +531,38 @@ def test_reordered_capture_cannot_erase_progress(tracker):
 
 
 def test_policy_opens_the_full_price_window_and_does_not_complete_from_a_plan(tracker):
-    """A two-day price window surrounds the nominal date and completion still needs measurements."""
-    _settings, battery = configured(tracker)
+    """Planning opens one day before the target and remains available until measured completion."""
+    from open_energy_planner.installation.basis import InstallationBasisSource, _basis_version
+
+    settings, battery = configured(tracker)
     assert tracker.due_at(battery) == NOW + timedelta(days=14)
-    window_start, window_end, _ = tracker.completion_window(battery, 4000)
-    assert window_start == NOW + timedelta(days=13)
-    assert window_end == NOW + timedelta(days=15)
-    assert tracker.directive(battery, window_start - timedelta(seconds=1), 4000) == (False, None)
-    assert tracker.directive(battery, window_start, 4000) == (True, None)
-    assert tracker.document(battery, NOW + timedelta(days=14))["status"] == "scheduled"
-    assert (
-        tracker.document(battery, NOW + timedelta(days=14))["window_end_at"]
-        == window_end.isoformat()
+    target = tracker.due_at(battery)
+    opening = target - timedelta(hours=24)
+    assert tracker.directive(battery, opening - timedelta(seconds=1)) == (False, None)
+    assert tracker.directive(battery, opening) == (True, None)
+    assert tracker.directive(battery, target + timedelta(days=3)) == (True, None)
+    assert tracker.document(battery, target)["status"] == "overdue"
+    assert tracker.document(battery, target)["due_at"] == target.isoformat()
+    source = InstallationBasisSource(SimpleNamespace(calibration=tracker), None, None)
+    observations = SimpleNamespace(state=lambda _battery: problem().batteries[0].battery)
+    forecast = SimpleNamespace(version="forecast")
+    before = source._battery_states(settings, observations, opening)
+    later = target + timedelta(days=3, hours=4)
+    after = source._battery_states(settings, observations, later)
+    assert before[0].calibration_due_at == target
+    assert after[0].calibration_due_at == later + timedelta(hours=24)
+    assert _basis_version(settings, forecast, "solar", before) == _basis_version(
+        settings, forecast, "solar", after
     )
-    assert tracker.document(battery, NOW + timedelta(days=15))["status"] == "overdue"
     assert tracker.state["battery"]["completed_at"] is None
 
 
 @pytest.mark.parametrize("shared_converter", [True, False])
 @pytest.mark.planner_scenario
-def test_start_time_shares_converter_capacity_between_connected_batteries(
+def test_calibration_shares_converter_capacity_between_connected_batteries(
     tracker, shared_converter
 ):
-    """Two 10 kWh batteries require 5 h through one 4 kW inverter, or 3 rounded hours each on separate inverters."""
+    """Converter sharing limits physical charging while both batteries enter planning together."""
     settings, original_battery = configured(
         tracker, charge_efficiency=1, calibration_interval_days=1
     )
@@ -573,15 +583,9 @@ def test_start_time_shares_converter_capacity_between_connected_batteries(
     rows = tracker.configured(settings, NOW)
     tracker.write(rows)
     tracker.install(rows)
-    expected_hours = 5 if shared_converter else 3
-    lead = expected_hours + 3.25
-    deadline = NOW + timedelta(days=1)
-    start = deadline - timedelta(hours=lead + (24 - lead) / 2)
     for selected in settings.batteries:
-        converter = next(unit for unit in converters if unit.inverter_id == selected.inverter_id)
-        power_w = available_charge_w(settings, selected, converter)
-        assert tracker.directive(selected, start - timedelta(seconds=1), power_w) == (False, None)
-        assert tracker.directive(selected, start, power_w) == (True, None)
+        assert tracker.directive(selected, NOW - timedelta(seconds=1)) == (False, None)
+        assert tracker.directive(selected, NOW) == (True, None)
     if shared_converter:
         inputs = InstallationProblem(
             tuple(Interval(NOW + timedelta(hours=index), 1, 1, 0) for index in range(5)),
@@ -606,18 +610,18 @@ def test_start_time_shares_converter_capacity_between_connected_batteries(
         assert [unit.end_kwh for unit in result.plan.flows[4].batteries] == pytest.approx([10, 10])
 
 
-def test_extreme_charge_duration_starts_immediately_without_datetime_underflow(tracker):
-    """An accepted 20,000 kWh battery at 1 W needs 20 million hours and must charge now rather than subtract past year one."""
+def test_extreme_charge_duration_uses_the_same_rolling_policy(tracker):
+    """A very slow battery enters planning at the same target-relative time as any other."""
     settings, original_battery = configured(tracker, charge_efficiency=1)
     battery = replace(original_battery, capacity_kwh=20000, charge_limit_w=1)
     settings = replace(settings, batteries=(battery,))
     rows = tracker.configured(settings, NOW)
     tracker.write(rows)
     tracker.install(rows)
-    assert tracker.directive(battery, NOW, 1) == (True, None)
-    assert tracker.directive(battery, NOW + timedelta(days=15), 1) == (True, None)
+    assert tracker.directive(battery, NOW) == (False, None)
+    assert tracker.directive(battery, NOW + timedelta(days=15)) == (True, None)
     tracker.observe(settings, observation(NOW))
-    assert tracker.directive(battery, NOW, 1) == (False, NOW + timedelta(hours=3))
+    assert tracker.directive(battery, NOW) == (False, NOW + timedelta(hours=3))
 
 
 @pytest.mark.parametrize("stale_key", ["soc", "power"])
@@ -768,6 +772,51 @@ def test_scheduled_calibration_uses_cheap_quarters_then_forecasts_discharge(
     assert battery[release_index].discharge_kwh == pytest.approx(1)
 
 
+def test_relaxed_calibration_preserves_reachable_charge_for_both_hold_choices():
+    """Two fractional hold choices retain the combined energy needed before and during the hold."""
+    baseline = problem(interval_count=10)
+    unit = baseline.batteries[0]
+    battery = replace(
+        unit.battery,
+        initial_kwh=0.25,
+        minimum_kwh=0.25,
+        charge_efficiency=0.95,
+        discharge_limit_w=4000,
+        discharge_efficiency=0.8,
+    )
+    unit = replace(
+        unit,
+        battery=battery,
+        calibration_charge=True,
+        calibration_hold_hours=0.75,
+        calibration_due_at=NOW + timedelta(hours=2),
+    )
+    inputs = replace(baseline, batteries=(unit,))
+    model = HighsSolver().factory.build(inputs)
+    native = model.context.native
+    binding = model.context.binding("bat:battery")
+    assert native.setOptionValue("solve_relaxation", True) == highspy.HighsStatus.kOk
+    for start, choice in binding.ports["calibration_starts"]:
+        fraction = 0.5 if start in (2, 4) else 0
+        assert native.changeColBounds(int(choice), fraction, fraction) == highspy.HighsStatus.kOk
+
+    # At 00:30 one choice needs 2 kWh and the other can still start from the 0.25 kWh floor.
+    native.setObjective(binding.variables["energy"][1])
+    assert native.run() == highspy.HighsStatus.kOk
+    assert native.getModelStatus() == highspy.HighsModelStatus.kOptimal
+    assert native.getObjectiveValue() == pytest.approx(1.125)
+
+    # Both holds cover the 01:00 boundary, so their combined floor is full capacity.
+    native.setObjective(binding.variables["energy"][3])
+    assert native.run() == highspy.HighsStatus.kOk
+    assert native.getObjectiveValue() == pytest.approx(2)
+
+    # At 01:30 the earlier hold can have spent 1.25 kWh and the later one is still full.
+    native.setObjective(binding.variables["energy"][5])
+    assert native.run() == highspy.HighsStatus.kOk
+    assert native.getObjectiveValue() == pytest.approx(1.375)
+
+
 @pytest.mark.planner_scenario
 def test_ev_departure_precedes_overdue_calibration_after_reserve_recovery():
     """Recover the reserve in the first quarter and schedule the hold around the EV deadline."""
@@ -776,7 +825,7 @@ def test_ev_departure_precedes_overdue_calibration_after_reserve_recovery():
         original.batteries[0],
         calibration_charge=True,
         calibration_hold_hours=0.75,
-        calibration_due_at=NOW - timedelta(days=1),
+        calibration_due_at=NOW + timedelta(hours=24),
     )
     deadline = NOW + timedelta(hours=1)
     request = EVWork(
@@ -841,6 +890,42 @@ def test_scheduled_calibration_can_use_cheaper_hours_after_the_nominal_date():
 
 
 @pytest.mark.planner_scenario
+def test_rolling_calibration_selects_the_cheap_night_inside_the_window():
+    """Choose cheaper charging after the target, but reject a still cheaper hold outside the window."""
+    original = problem()
+    unit = replace(
+        original.batteries[0],
+        calibration_charge=True,
+        calibration_hold_hours=3,
+        calibration_due_at=NOW + timedelta(hours=24),
+    )
+    inputs = replace(
+        original,
+        batteries=(unit,),
+        intervals=tuple(
+            Interval(
+                NOW + timedelta(hours=3 * index),
+                3,
+                {4: 0.1, 8: 0.01}.get(index, 1),
+                0,
+            )
+            for index in range(10)
+        ),
+    )
+    result = HighsSolver().solve(inputs)
+    assert result.status == Status.OPTIMAL, result.stop_reason
+    validate(inputs, result.plan)
+    ((device_id, start_index),) = result.plan.calibration_starts
+    assert device_id == "battery"
+    assert 5 <= start_index <= 7
+    assert inputs.intervals[start_index].start + timedelta(hours=3) <= unit.calibration_due_at
+    assert result.plan.flows[4].batteries[0].charge_kwh == pytest.approx(2)
+    assert all(flow.batteries[0].charge_kwh == 0 for flow in result.plan.flows[:4])
+    with pytest.raises(ValueError, match="after the planning window"):
+        validate(inputs, replace(result.plan, calibration_starts=(("battery", 9),)))
+
+
+@pytest.mark.planner_scenario
 @pytest.mark.parametrize("hold_minutes", [20, 30])
 def test_scheduled_hold_can_finish_in_the_final_interval(hold_minutes):
     """Complete a provable hold even when no further command interval follows."""
@@ -892,16 +977,17 @@ def test_frozen_calibration_window_requires_valid_bounds(changes, message):
 
 
 @pytest.mark.planner_scenario
-@pytest.mark.parametrize("scheduled", [False, True])
+@pytest.mark.parametrize("release_source", ["measured", "scheduled", "legacy"])
 @pytest.mark.parametrize("follow_grid", [False, True])
-def test_predicted_hold_release_expires_the_live_command_plan(scheduled, follow_grid):
-    """Expire before fixed discharge or local regulation despite zero forecast flow."""
+def test_predicted_hold_release_expires_the_live_command_plan(release_source, follow_grid):
+    """Expire before discharge or grid following for measured and both predicted hold formats."""
     from open_energy_planner.installation.commands import plan_document
     from open_energy_planner.synthetic import capture
 
     original = problem(interval_count=4)
     original_unit = original.batteries[0]
     deadline = NOW + timedelta(minutes=15)
+    scheduled = release_source != "measured"
     calibration = (
         {
             "calibration_charge": True,
@@ -928,22 +1014,28 @@ def test_predicted_hold_release_expires_the_live_command_plan(scheduled, follow_
     )
     result = HighsSolver().solve(inputs)
     assert result.status == Status.OPTIMAL, result
+    if release_source == "legacy":
+        result = replace(result, plan=replace(result.plan, calibration_starts=None))
     costs = validate(inputs, result.plan)
     document = plan_document(replace(snapshot, problem=inputs), result, costs, NOW)
     assert document["steps"][0]["devices"]["battery"]["power_w"] == 0
     assert document["steps"][0]["grid_control_mode"] == "inactive"
-    released_step = document["steps"][1]
-    assert released_step["grid_control_mode"] == ("zero_grid" if follow_grid else "inactive")
-    assert released_step["devices"]["battery"] == {
-        "kind": "battery",
-        "mode": "follow_grid_target" if follow_grid else "fixed_power",
-        "power_w": None if follow_grid else 4000,
-    }
+    _assert_released_battery_commands(document["steps"][1], follow_grid)
     assert document["valid_until"] == deadline.isoformat()
     assert document["battery_calibration"]["battery"] == {
         "hold_hours": 0.25 if scheduled else 3,
         "hold_until": deadline.isoformat(),
         "estimated": scheduled,
+    }
+
+
+def _assert_released_battery_commands(step, follow_grid):
+    """Check that the released battery returns to its configured command mode."""
+    assert step["grid_control_mode"] == ("zero_grid" if follow_grid else "inactive")
+    assert step["devices"]["battery"] == {
+        "kind": "battery",
+        "mode": "follow_grid_target" if follow_grid else "fixed_power",
+        "power_w": None if follow_grid else 4000,
     }
 
 
@@ -1018,7 +1110,8 @@ def test_charge_after_calibration_release_requires_a_whole_watt(choose_later_hol
     document = plan_document(snapshot, result, result.plan.costs, NOW)
     expected_end = hold_end if choose_later_hold else discharge.start
     assert document["battery_calibration"]["battery"]["hold_until"] == expected_end.isoformat()
-    with pytest.raises(ValueError, match="continuous full-charge hold"):
+    error = "continuous full-charge hold" if choose_later_hold else "after the planning window"
+    with pytest.raises(ValueError, match=error):
         validate(inputs, replace(result.plan, calibration_starts=(("battery", 1),)))
 
 

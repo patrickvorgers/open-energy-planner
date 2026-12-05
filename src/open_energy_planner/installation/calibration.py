@@ -3,19 +3,11 @@
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from math import ceil
 from typing import Protocol
 
-from open_energy_planner.core.units import (
-    FULL_SOC_PERCENT,
-    HOURS_PER_DAY,
-    SECONDS_PER_HOUR,
-    WATTS_PER_KW,
-)
-from open_energy_planner.planning_policy import PLANNING_HORIZON_HOURS
+from open_energy_planner.core.units import FULL_SOC_PERCENT
 
 from .calibration_ledger import (
-    CALIBRATION_WINDOW_MARGIN_HOURS,
     MAX_CALIBRATION_HOLD_HOURS,
     MAX_CALIBRATION_INTERVAL_DAYS,
     MIN_CALIBRATION_HOLD_HOURS,
@@ -31,7 +23,6 @@ __all__ = [
     "MAX_CALIBRATION_INTERVAL_DAYS",
     "MIN_CALIBRATION_HOLD_HOURS",
     "BatteryCalibration",
-    "available_charge_w",
     "definition",
 ]
 
@@ -40,7 +31,7 @@ DEFAULT_CALIBRATION_HOLD_HOURS = 3
 CALIBRATION_MINIMUM_HOLD_SOC = 98.0
 CALIBRATION_MAX_CAPTURE_GAP_SECONDS = 300
 CALIBRATION_CHECKPOINT_SECONDS = 60
-CALIBRATION_CHARGE_MARGIN_HOURS = 0.25
+CALIBRATION_PLANNING_WINDOW = timedelta(hours=24)
 CALIBRATION_FORECAST_TOLERANCE_KWH = 1e-07
 
 
@@ -48,25 +39,40 @@ def forecast_hold_end(unit, intervals, flows):
     """Find a continuous forecasted full-charge hold using only detached energy evidence."""
     hold = timedelta(hours=unit.calibration_hold_hours)
     capacity = unit.battery.capacity_kwh - CALIBRATION_FORECAST_TOLERANCE_KWH
-    full_since = intervals[0].start if unit.battery.initial_kwh >= capacity else None
+    duration_complete_at = (
+        intervals[0].start + hold if unit.battery.initial_kwh >= capacity else None
+    )
     for step, flow in zip(intervals, flows, strict=True):
-        battery = next((row for row in flow.batteries if row.device_id == unit.device_id), None)
+        battery = _calibration_flow(flow, unit.device_id)
         if battery is None:
             return None
-        end = step.start + timedelta(hours=step.duration_h)
-        if full_since is not None:
-            completion = full_since + hold
-            if unit.calibration_earliest_at is not None:
-                completion = max(completion, unit.calibration_earliest_at)
-            if step.start >= completion or (
-                end >= completion and battery.discharge_kwh <= CALIBRATION_FORECAST_TOLERANCE_KWH
-            ):
-                return completion
+        completion = _forecast_completion(unit, duration_complete_at, step, battery)
+        if completion is not None:
+            return completion
         if battery.end_kwh < capacity:
-            full_since = None
-        elif full_since is None:
-            full_since = end
+            duration_complete_at = None
+        elif duration_complete_at is None:
+            duration_complete_at = step.start + timedelta(hours=step.duration_h) + hold
     return None
+
+
+def _forecast_completion(unit, completion, step, battery):
+    """Release at the first elapsed hold compatible with the frozen completion window."""
+    if completion is None:
+        return None
+    if unit.calibration_earliest_at is not None:
+        completion = max(completion, unit.calibration_earliest_at)
+    if step.start >= completion:
+        return completion
+    end = step.start + timedelta(hours=step.duration_h)
+    if end >= completion and battery.discharge_kwh <= CALIBRATION_FORECAST_TOLERANCE_KWH:
+        return completion
+    return None
+
+
+def _calibration_flow(flow, device_id):
+    """Find the battery's detached energy observation for one candidate interval."""
+    return next((row for row in flow.batteries if row.device_id == device_id), None)
 
 
 def _scheduled_window_end(unit, intervals, start_index):
@@ -83,6 +89,8 @@ def _scheduled_window_end(unit, intervals, start_index):
     end = first.start + timedelta(hours=unit.calibration_hold_hours)
     if unit.calibration_earliest_at is not None and end < unit.calibration_earliest_at:
         raise ValueError("Scheduled calibration ends before the allowed window")
+    if end > unit.calibration_due_at:
+        raise ValueError("Scheduled calibration ends after the planning window")
     return end
 
 
@@ -91,10 +99,7 @@ def _scheduled_hold_end(unit, intervals, flows, start_index):
     end = _scheduled_window_end(unit, intervals, start_index)
     stored = unit.battery.initial_kwh
     if start_index:
-        prior = next(
-            (row for row in flows[start_index - 1].batteries if row.device_id == unit.device_id),
-            None,
-        )
+        prior = _calibration_flow(flows[start_index - 1], unit.device_id)
         if prior is None:
             raise ValueError("Missing scheduled calibration battery flow")
         stored = prior.end_kwh
@@ -102,7 +107,7 @@ def _scheduled_hold_end(unit, intervals, flows, start_index):
         raise ValueError("Scheduled calibration does not start full")
 
     for step, flow in zip(intervals[start_index:], flows[start_index:], strict=True):
-        battery = next((row for row in flow.batteries if row.device_id == unit.device_id), None)
+        battery = _calibration_flow(flow, unit.device_id)
         if battery is None or battery.discharge_kwh > CALIBRATION_FORECAST_TOLERANCE_KWH:
             raise ValueError("Scheduled calibration requires a continuous full-charge hold")
         if step.start + timedelta(hours=step.duration_h) >= end:
@@ -161,21 +166,6 @@ def definition(battery):
         battery.calibration_interval_days,
         battery.calibration_hold_hours,
     ]
-
-
-def available_charge_w(settings, battery, converter):
-    """Bound deadline preparation by terminal, converter and shared connection power in watts."""
-    return min(
-        battery.charge_limit_w,
-        converter.ac_limit_w
-        * converter.efficiency
-        * battery.dc_efficiency
-        / sum(unit.inverter_id == battery.inverter_id for unit in settings.batteries),
-        settings.import_limit_w
-        * converter.efficiency
-        * battery.dc_efficiency
-        / max(1, len(settings.batteries)),
-    )
 
 
 def _matching_capture_pair(battery, soc, power, captured_at):
@@ -237,22 +227,6 @@ class _MeasuredCapture:
     def full(self):
         """Check for observed full charge without positive terminal discharge."""
         return self.power.value <= 0 and self.soc.value >= FULL_SOC_PERCENT
-
-
-def _window_end(row, interval_days):
-    """Compute the booked end of the current scheduled or recovery window."""
-    recovery_start = row.get("recovery_window_started_at")
-    if recovery_start:
-        start = instant(recovery_start)
-    else:
-        start = instant(row["completed_at"] or row["enabled_at"]) + timedelta(days=interval_days)
-    return start + timedelta(hours=CALIBRATION_WINDOW_MARGIN_HOURS)
-
-
-def _renew_recovery_window(row, captured_at, interval_days):
-    """Anchor a missed window at the first subsequent capture without an active hold."""
-    if row["hold_started_at"] is None and captured_at >= _window_end(row, interval_days):
-        row["recovery_window_started_at"] = captured_at.isoformat()
 
 
 def _transitions(row):
@@ -322,42 +296,19 @@ class BatteryCalibration:
         self.state, self.persisted = rows, deepcopy(rows)
 
     def due_at(self, battery):
-        """Return the maximum elapsed-time interval, without inventing historical success."""
+        """Return the target time from measured completion or first enabling."""
         row = self.state[battery.device_id]
         return instant(row["completed_at"] or row["enabled_at"]) + timedelta(
             days=battery.calibration_interval_days
         )
-
-    def window_end(self, battery):
-        """Return the last permitted completion time relative to the nominal date."""
-        return _window_end(self.state[battery.device_id], battery.calibration_interval_days)
-
-    def completion_window(self, battery, available_charge_w):
-        """Return both completion bounds and the rated preparation time in hours."""
-        charge_hours = (
-            battery.capacity_kwh
-            / max(available_charge_w, 1)
-            * WATTS_PER_KW
-            / battery.charge_efficiency
-        )
-        lead = ceil(charge_hours) + battery.calibration_hold_hours + CALIBRATION_CHARGE_MARGIN_HOURS
-        free_hours = max(0, battery.calibration_interval_days * HOURS_PER_DAY - lead)
-        early_margin = min(CALIBRATION_WINDOW_MARGIN_HOURS, free_hours / 2)
-        recovery_start = self.state[battery.device_id].get("recovery_window_started_at")
-        start = (
-            instant(recovery_start)
-            if recovery_start
-            else self.due_at(battery) - timedelta(hours=early_margin)
-        )
-        return start, self.window_end(battery), lead
 
     @property
     def command_revision(self):
         """Expose transitions that can change the next command plan."""
         return tuple((identity, *_transitions(row)) for identity, row in sorted(self.state.items()))
 
-    def directive(self, battery, now, available_charge_w):
-        """Admit calibration once the window fits the forecast or preparation cannot wait."""
+    def directive(self, battery, now):
+        """Begin planning one search window before the calibration target."""
         if not battery.calibration_enabled:
             return False, None
         if self.issue or battery.device_id not in self.state:
@@ -367,13 +318,7 @@ class BatteryCalibration:
             return False, instant(row["hold_started_at"]) + timedelta(
                 hours=battery.calibration_hold_hours
             )
-        start, end, lead = self.completion_window(battery, available_charge_w)
-        until_start = (start - now).total_seconds() / SECONDS_PER_HOUR
-        until_end = (end - now).total_seconds() / SECONDS_PER_HOUR
-        return (
-            lead >= until_end or (lead >= until_start and until_end <= PLANNING_HORIZON_HOURS),
-            None,
-        )
+        return now >= self.due_at(battery) - CALIBRATION_PLANNING_WINDOW, None
 
     def observe(self, settings, report):
         """Advance only fresh SoC/power captures. Gaps, discharge and excessive sag restart the hold.
@@ -401,12 +346,10 @@ class BatteryCalibration:
     def _apply_observations(self, settings, report, rows, enabled):
         """Apply every eligible device capture before deciding whether a write is needed."""
         readings = {reading.key: reading for reading in report.readings}
-        converters = {converter.inverter_id: converter for converter in settings.inverters}
 
         def needs_charge(battery):
-            """Read rated capacity only when evaluating the next charging window."""
-            power = available_charge_w(settings, battery, converters[battery.inverter_id])
-            return self.directive(battery, report.captured_at, power)[0]
+            """Check whether charging is eligible at the observation capture time."""
+            return self.directive(battery, report.captured_at)[0]
 
         force = rows != self.state
         for battery in enabled:
@@ -434,7 +377,6 @@ class BatteryCalibration:
         start_allowed = _start_allowed(row, previous_transitions[0], needs_charge, battery)
         _record_hold(row, capture, valid and start_allowed, battery.calibration_hold_hours)
         row["observed_at"] = capture.at.isoformat()
-        _renew_recovery_window(row, capture.at, battery.calibration_interval_days)
         return _transitions(row) != previous_transitions
 
     def document(self, battery, now):
@@ -449,11 +391,10 @@ class BatteryCalibration:
             if row["hold_started_at"]
             else None
         )
-        window_end = self.window_end(battery)
+        target = self.due_at(battery)
         return {
-            "status": "overdue" if now >= window_end else "holding" if hold_end else "scheduled",
-            "due_at": self.due_at(battery).isoformat(),
-            "window_end_at": window_end.isoformat(),
+            "status": "overdue" if now >= target else "holding" if hold_end else "scheduled",
+            "due_at": target.isoformat(),
             "completed_at": row["completed_at"],
             "hold_until": hold_end.isoformat() if hold_end else None,
         }
